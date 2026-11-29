@@ -142,9 +142,7 @@ async function measure(records) {
         ? Number((out.search_hybrid.p50 / out.search_vector.p50).toFixed(2))
         : null;
     out.rss_mb_after_search = rssMb();
-    out.rss_mb_growth = Number(
-      (out.rss_mb_after_search - out.rss_mb_after_insert).toFixed(1),
-    );
+    out.rss_mb_growth = Number((out.rss_mb_after_search - out.rss_mb_after_insert).toFixed(1));
   } finally {
     await db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -161,8 +159,12 @@ const main = async () => {
   console.log("VantaDB native (N-API) search probe — FIND-668");
   console.log(`  dim=${DIM} top_k=${TOP_K} searches=${SEARCHES}`);
   console.log("");
-  console.log("records | insert (ms) | vec p50 | vec p95 | hyb p50 | hyb p95 | hyb/vec | vec@budget | rss MB (+growth)");
-  console.log("--------+-------------+---------+---------+---------+---------+--------+------------+----------------");
+  console.log(
+    "records | insert (ms) | vec p50 | vec p95 | hyb p50 | hyb p95 | hyb/vec | vec@budget | rss MB (+growth)",
+  );
+  console.log(
+    "--------+-------------+---------+---------+---------+---------+--------+------------+----------------",
+  );
 
   const results = [];
   for (const n of sizes) {
