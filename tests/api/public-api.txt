@@ -1710,6 +1710,7 @@ pub vantadb::config::Config::circuit_breaker_open_timeout_secs: u64
 pub vantadb::config::Config::confidence_threshold: core::option::Option<f32>
 pub vantadb::config::Config::dashboard_dir: core::option::Option<std::path::PathBuf>
 pub vantadb::config::Config::dedup_policy: vantadb::DedupPolicy
+pub vantadb::config::Config::embed_on_put: bool
 pub vantadb::config::Config::embedding_provider: alloc::string::String
 pub vantadb::config::Config::enable_json_shredding: bool
 pub vantadb::config::Config::encryption_key: core::option::Option<alloc::string::String>
@@ -1786,6 +1787,7 @@ pub fn vantadb::config::Config::with_audit_max_files(self, u32) -> Self
 pub fn vantadb::config::Config::with_backend(self, vantadb::BackendKind) -> Self
 pub fn vantadb::config::Config::with_batch_size(self, usize) -> Self
 pub fn vantadb::config::Config::with_bulk_commit_interval(self, usize) -> Self
+pub fn vantadb::config::Config::with_embed_on_put(self, bool) -> Self
 pub fn vantadb::config::Config::with_encryption(self, alloc::string::String) -> Self
 pub fn vantadb::config::Config::with_encryption_key_cmd(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn vantadb::config::Config::with_encryption_key_file(self, impl core::convert::Into<std::path::PathBuf>) -> Self
@@ -9565,6 +9567,7 @@ pub vantadb::Config::circuit_breaker_open_timeout_secs: u64
 pub vantadb::Config::confidence_threshold: core::option::Option<f32>
 pub vantadb::Config::dashboard_dir: core::option::Option<std::path::PathBuf>
 pub vantadb::Config::dedup_policy: vantadb::DedupPolicy
+pub vantadb::Config::embed_on_put: bool
 pub vantadb::Config::embedding_provider: alloc::string::String
 pub vantadb::Config::enable_json_shredding: bool
 pub vantadb::Config::encryption_key: core::option::Option<alloc::string::String>
@@ -9641,6 +9644,7 @@ pub fn vantadb::config::Config::with_audit_max_files(self, u32) -> Self
 pub fn vantadb::config::Config::with_backend(self, vantadb::BackendKind) -> Self
 pub fn vantadb::config::Config::with_batch_size(self, usize) -> Self
 pub fn vantadb::config::Config::with_bulk_commit_interval(self, usize) -> Self
+pub fn vantadb::config::Config::with_embed_on_put(self, bool) -> Self
 pub fn vantadb::config::Config::with_encryption(self, alloc::string::String) -> Self
 pub fn vantadb::config::Config::with_encryption_key_cmd(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn vantadb::config::Config::with_encryption_key_file(self, impl core::convert::Into<std::path::PathBuf>) -> Self
