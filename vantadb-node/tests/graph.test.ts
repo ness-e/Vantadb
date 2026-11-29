@@ -148,8 +148,12 @@ describe("vantadb-node graph + explain (native backend)", () => {
       expect(Array.isArray(explanation.hits)).toBe(true);
       expect(explanation.hits.length).toBeGreaterThan(0);
       // Each explained hit carries the record identity and a score.
-      expect(explanation.hits[0].identity).toBeTruthy();
+      // Was `toBeTruthy()`: it accepts null/undefined/"" alike, so a cursor that
+      // returned NOTHING would have passed (the shape that loops clients).
+      expect(typeof explanation.hits[0].identity).toBe("string");
+      expect(explanation.hits[0].identity.length).toBeGreaterThan(0);
       expect(typeof explanation.hits[0].score).toBe("number");
+      expect.hasAssertions();
     } finally {
       await db.close();
     }

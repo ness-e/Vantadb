@@ -147,6 +147,57 @@ winpath() {
         *) printf '%s' "$1" ;;
     esac
 }
+# ── H-04 closure invariant (2026-11-28): row out <=> avance entry ───────────
+# `dev-tools/check-closure.ps1 -Diff` validates the invariant that no other gate
+# covered — a Backlog row leaving the file with NO entry in docs/dev/avance/, or
+# a task file whose `**Estado:**` is outside the canonical set — and it was
+# wired into NO hook: the rule existed, the check existed, and nothing ran it
+# (measured: exit 0, 1.5 s). Two seconds per commit is strictly better than the
+# "discipline" that produced the drift.
+#
+# -Paths narrows rule (a) to the STAGED files: the default would judge the whole
+# worktree and go red for a row another lane retired, or a task file it is still
+# editing (measured 2026-11-28: docs/dev/tasks/FIND-829.md mid-edit).
+# Rule (b) is intentionally NOT scoped: a removed row is a closure whatever else
+# you stage. Exit 2 = usage/IO, and it blocks too: a gate that cannot measure is
+# not green.
+if [ "$FAILED" -eq 0 ]; then
+    CLOSURE_SKIP=0
+    case ",${SKIP:-}," in *",check-closure,"*) CLOSURE_SKIP=1 ;; esac
+    if [ "$CLOSURE_SKIP" -eq 1 ]; then
+        echo "pre-commit: closure gate SKIPPED (SKIP=check-closure) — the invariant was NOT verified."
+    elif command -v pwsh >/dev/null 2>&1; then
+        CLOSURE_PS1_WIN="$(winpath "$REPO_ROOT/dev-tools/check-closure.ps1")"
+        CLOSURE_LIST=""
+        CLOSURE_N=0
+        while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            # A path deleted by this commit does not exist on disk and -Paths
+            # exits 2 on it: the list is "files I am committing", not "names".
+            [ -f "$f" ] || continue
+            CLOSURE_N=$((CLOSURE_N + 1))
+            if [ -z "$CLOSURE_LIST" ]; then CLOSURE_LIST="$f"; else CLOSURE_LIST="$CLOSURE_LIST,$f"; fi
+        done <<EOF
+$(git diff --staged --name-only --no-ext-diff --diff-filter=ACMRTUXB 2>/dev/null || true)
+EOF
+        if [ -n "$CLOSURE_LIST" ]; then
+            echo "pre-commit: closure invariant over $CLOSURE_N staged path(s)..."
+            if pwsh -NoProfile -File "$CLOSURE_PS1_WIN" -Diff -Paths "$CLOSURE_LIST"; then
+                echo "pre-commit: closure invariant holds."
+            else
+                echo "pre-commit: closure invariant FAILED (see above)." >&2
+                echo "pre-commit:   fix: register the avance entry / canonicalise '**Estado:**'" >&2
+                echo "pre-commit:   a red that is FOREIGN work: SKIP=check-closure git commit ..." >&2
+                FAILED=1
+            fi
+        else
+            echo "pre-commit: empty staged-commit list (deletions only) — closure rule over files skipped."
+        fi
+    else
+        echo "pre-commit: no PowerShell — closure invariant NOT verified (yaml gates still run)."
+    fi
+fi
+
 if [ "$FAILED" -eq 0 ]; then
     STAGED_PS1_WIN="$(winpath "$REPO_ROOT/dev-tools/verify_staged.ps1")"
     if command -v pwsh >/dev/null 2>&1; then
@@ -177,10 +228,43 @@ if command -v actionlint >/dev/null 2>&1; then
     # FIND-784: `actionlint` sin argumentos lee stdin y un DIRECTORIO no lo acepta
     # ("Incorrect function" en Windows); acepta FICHEROS. Y `2>/dev/null` ocultaba el
     # motivo del fallo. Se le pasan los workflows y se deja ver el error.
-    if actionlint .github/workflows/*.yml; then
-        echo "pre-commit: actionlint ok."
+    #
+    # FIND-8xx (2026-11-28) — INSTRUMENTO = SUJETO, y NUNCA SIN TECHO:
+    #   (a) CI lints with the actionlint PINNED in docs-gates.yml (1.7.7, sha256
+    #       checked); the hook linted with whatever the PATH had (measured: 1.7.12).
+    #       A local-only rule that CI does not enforce (or vice versa) makes this
+    #       gate answer about a different tool. The pin is READ from the workflow
+    #       (same idiom as fmt-range.ps1 reading the toolchain from ci-rust.yml) so
+    #       it cannot drift, and a mismatch is named: CI is the verdict.
+    #   (b) the 33 h / 0.8 s-CPU hang was never a CI risk (that job has
+    #       timeout-minutes: 5); it was a risk of the SESSION. `timeout 60` is the
+    #       ceiling, and a killed run is reported as a HANG, not as a lint result.
+    AL_PIN=$(grep -oE 'actionlint_[0-9]+\.[0-9]+\.[0-9]+_linux' .github/workflows/docs-gates.yml 2>/dev/null | head -n 1 | sed -E 's/^actionlint_(.*)_linux$/\1/')
+    AL_LOCAL=$(actionlint --version 2>&1 | head -n 1 | tr -d '\r')
+    if [ -n "$AL_PIN" ]; then
+        case "$AL_LOCAL" in
+            "$AL_PIN"*) echo "pre-commit: actionlint $AL_PIN (same pin as docs-gates.yml)." ;;
+            *) echo "pre-commit: WARNING — actionlint local '$AL_LOCAL' != CI pin '$AL_PIN' (docs-gates.yml). CI is the verdict; a rule only the local one knows is not enforced."
+               echo "pre-commit:   align with: winget install rhysd.actionlint --version $AL_PIN" ;;
+        esac
     else
-        echo "pre-commit: actionlint FAILED."
+        echo "pre-commit: WARNING — could not read the CI actionlint pin from docs-gates.yml; local '$AL_LOCAL' is unverified against CI."
+    fi
+    AL_RC=0
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 60 actionlint .github/workflows/*.yml || AL_RC=$?
+    else
+        actionlint .github/workflows/*.yml || AL_RC=$?
+    fi
+    if [ "$AL_RC" -eq 0 ]; then
+        echo "pre-commit: actionlint ok."
+    elif [ "$AL_RC" -eq 124 ]; then
+        echo "pre-commit: actionlint HUNG (>60 s) and was killed — no lint verdict." >&2
+        echo "pre-commit:   this is a defect of the instrument, not of the workflows:" >&2
+        echo "pre-commit:   SKIP=actionlint git commit ... (CI still lints, timeout-minutes: 5)" >&2
+        FAILED=1
+    else
+        echo "pre-commit: actionlint FAILED (exit $AL_RC)." >&2
         FAILED=1
     fi
 else

@@ -16,7 +16,12 @@ const pkg = JSON.parse(
 
 describe("native packaging (EGO-17)", () => {
   it("declares vantadb-node as a production dependency", () => {
-    expect(pkg.dependencies?.["vantadb-node"]).toBeTruthy();
+    expect.hasAssertions();
+    // Was `toBeTruthy()`: a dependency declared as an empty string, `0` or
+    // `null` all passed, and none of them resolves at runtime.
+    const declared = pkg.dependencies?.["vantadb-node"];
+    expect(typeof declared).toBe("string");
+    expect((declared ?? "").length).toBeGreaterThan(0);
   });
 
   it("does not rely on devDependencies for the native runtime", () => {

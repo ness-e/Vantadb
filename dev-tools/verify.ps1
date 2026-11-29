@@ -6,7 +6,7 @@
 # env var (and as pre-commit's native SKIP). A skipped step NAMES itself and the run
 # summary repeats it: a silent skip is a disguised red. It is additive: callers that
 # pass nothing get the exact same ten steps as before.
-param([switch]$IncludeCoverage, [string[]]$Skip)
+param([switch]$IncludeCoverage, [switch]$IncludeDownstream, [string[]]$Skip)
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -70,6 +70,39 @@ $feats = Get-CoreFeatures
 $fastGateFilter = Get-FastGateFilter
 $pass = 0; $fail = 0
 
+# ── Downstream consumers (2026-11-28) ────────────────────────────────────────
+# The resolution used to be MEASURED AND DISCARDED: verify_changed.ps1:19-23
+# runs `codegraph affected --stdin` and prints only `affected.Count`, so the
+# list itself — the thing a gate could act on — was thrown away. A break in
+# `src/**` shows up in the crates that DEPEND on it, not in `-p vantadb` alone;
+# FIND-903 was exactly that shape and was found 44 min later, in CI.
+#
+# Here the resolver is `cargo tree -i vantadb --workspace --depth 1` (measured
+# 2026-11-28: 0.9 s warm, 6 consumers) and its size is printed on EVERY run, so
+# a subset can never pass for the whole.
+#
+# ponytail: -IncludeDownstream is opt-in, and that is a DELIBERATE ceiling, not
+# an oversight. The consumer run costs +3-8 min and the public_api test needs a
+# nightly rustdoc build (~81 s warm); neither could be verified green in the
+# session that wired them (no Rust compile allowed while another lane held the
+# tree), and an unverified multi-minute gate on the shared push path would block
+# every lane. CI already runs 4 of these 6 packages (ci-rust.yml test-windows:
+# vantadb_py, vanta-memory, vantadb-server, vantadb-mcp). Upgrade path: flip the
+# default once one hot run shows it green, then delete the switch.
+$consumers = @()
+# `--prefix depth --format {p}` and NOT the default tree: the box-drawing glyphs
+# arrive mojibake'd through the Windows console codepage (measured: U+251C read
+# as U+0393), so a glyph regex matched nothing and the resolver silently
+# returned an empty list — an instrument that measures zero because it cannot
+# read its own subject. Depth-prefixed ASCII cannot be re-encoded into failure.
+$treeOut = @(& cargo tree -i vantadb --workspace --depth 1 --prefix depth --format '{p}' 2>$null)
+if ($LASTEXITCODE -eq 0) {
+    $consumers = @($treeOut | ForEach-Object {
+            if ($_ -match '^1([A-Za-z0-9_-]+) v') { $Matches[1] }
+        } | Where-Object { $_ -and $_ -ne 'vantadb' } | Sort-Object -Unique)
+}
+Write-Host ("downstream consumers of vantadb: {0} [{1}]" -f $consumers.Count, ($consumers -join ', ')) -ForegroundColor DarkGray
+
 # ── -Skip (FIND-760) ─────────────────────────────────────────────────────────
 # Accepts both `-Skip fmt,check` (array) and `-Skip "fmt,check"` (one string):
 # the pre-push hook passes a single comma-joined argument.
@@ -118,6 +151,30 @@ try {
             run "nextest" (("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--build-jobs", "1", "-E", $fastGateFilter, "--no-tests", "fail"))
         } else {
             run "test" (("cargo", "test", "-p", "vantadb") + $feats + @("-j", "1", "--", "--skip", "benchmark", "--skip", "competitive", "--skip", "recall", "--skip", "sift", "--skip", "chaos", "--skip", "hnsw_hard_validation", "--skip", "stress_protocol", "--skip", "vector_scale", "--skip", "certification", "--skip", "security_audit", "--skip", "deserialize_absurd_node_count", "--skip", "test_search_with_bizarre_text_query", "--skip", "test_malformed_payload_extremely_large"))
+        }
+    }
+    if (-not (Skip-Step "downstream")) {
+        if ($IncludeDownstream) {
+            # Fail CLOSED on an empty resolution: an unmeasured downstream is not
+            # a clean downstream (cargo tree failed, wrong -p, offline fetch).
+            if ($consumers.Count -eq 0) {
+                Write-Host "  downstream... FAIL" -ForegroundColor Red
+                throw "downstream: cargo tree resolved 0 consumers of vantadb — nothing could be measured"
+            }
+            $pkgArgs = @()
+            foreach ($c in $consumers) { $pkgArgs += @("-p", $c) }
+            run "downstream" (("cargo", "nextest", "run", "--profile", "audit") + $pkgArgs + @("--build-jobs", "1", "--no-tests", "fail"))
+            # The cheap public-API detector (golden tests/api/public-api.txt):
+            # 81 s warm vs 14.6 min for cargo-semver-checks, and it needs no
+            # crates.io baseline — which is why semver-checks stays scoped to
+            # `main` and this is the one a lane can run before pushing.
+            run "public_api" (("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--test", "public_api", "--run-ignored", "ignored-only", "--build-jobs", "1", "--no-tests", "fail"))
+        } else {
+            # NOT a silent skip: the step names itself and prints the exact
+            # commands, the same way coverage-budget does.
+            Write-Host "  downstream... not run (-IncludeDownstream): $($consumers.Count) consumer(s) NOT exercised" -ForegroundColor DarkYellow
+            Write-Host ("    cargo nextest run --profile audit {0} --build-jobs 1" -f (($consumers | ForEach-Object { "-p $_" }) -join ' ')) -ForegroundColor DarkGray
+            Write-Host "    cargo nextest run --profile audit -p vantadb --test public_api --run-ignored ignored-only" -ForegroundColor DarkGray
         }
     }
     if (-not (Skip-Step "coverage-budget")) {

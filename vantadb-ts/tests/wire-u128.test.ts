@@ -24,8 +24,13 @@ describe("API-01: QueryResult::Write.node_id > 2^53 exacto (string|bigint)", () 
   });
 
   it("INSERT con id > 2^53 devuelve node_id exacto (string o bigint)", () => {
+    // A test whose assertions all sit behind a branch passes with ZERO
+    // assertions executed — and the runners report it green.
+    expect.hasAssertions();
     const result = db.query(`INSERT NODE#${BIG} TYPE Person {}`);
-    expect(result.Write, "expected a Write result").toBeTruthy();
+    // Was `toBeTruthy()`: it accepts null/undefined/0/"" alike, so a missing
+    // `Write` would have passed and the very next line would have thrown.
+    expect(result.Write, "expected a Write result").toBeDefined();
 
     const nodeId = result.Write!.node_id;
     // Representation depends on the serializer at the boundary:

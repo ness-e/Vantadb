@@ -247,6 +247,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: rustfmt
           swap-mb: 0
@@ -281,6 +282,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: false
           install-system-deps: true
@@ -324,6 +326,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: false
           install-llvm-cov: false
@@ -339,7 +342,19 @@ jobs:
         run: cargo semver-checks --version
 
       - name: Semver check (vantadb vs latest published)
-        continue-on-error: true # CATEGORY: INFORMATIONAL - pre-release delta signal on develop->main PR; exits 0 on release commit bump (docs/api/COMPATIBILITY.md)
+        # 2026-11-28: `continue-on-error: true` REMOVED. It made the public-API
+        # gate structurally unable to fail anything — the job ran, printed a
+        # finding and the run stayed green, including on `main`. That is the
+        # worst possible shape for the one check that protects the published
+        # contract: a gate whose whole design is "cannot tumble anything".
+        # The job's own scope guard is what keeps it affordable: only `main`
+        # pushes and PRs aimed at `main` reach it (`if:` above), so a green
+        # develop run never pays the 14.6 min of compiling two revisions.
+        # NOT extended to develop on purpose: there the crates.io baseline is
+        # permanently red pre-release and hides real regressions, at 14.6 min a
+        # run. The cheap local detector already exists and is what a lane runs:
+        #   cargo nextest run -p vantadb --test public_api --run-ignored ignored-only
+        # (~81 s warm, compares against the golden tests/api/public-api.txt).
         run: cargo semver-checks -p vantadb --release-type minor
 
   public-api-snapshot:
@@ -367,6 +382,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: true
           install-llvm-cov: false
@@ -455,6 +471,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: true
           install-system-deps: true
@@ -500,6 +517,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: 1.95.0
           components: clippy
           install-nextest: true
@@ -543,6 +561,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: true
           shared-key: macos-stable
@@ -752,6 +771,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: true
           install-system-deps: true
           swap-mb: 8192
@@ -772,6 +792,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: 1.95.0
           install-nextest: false
           install-llvm-cov: false
@@ -792,6 +813,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: false
           install-llvm-cov: false
@@ -810,6 +832,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: llvm-tools-preview
           install-nextest: true
           install-llvm-cov: true
@@ -1002,6 +1025,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
@@ -1041,6 +1065,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
@@ -1077,6 +1102,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
@@ -1096,6 +1122,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -1154,6 +1181,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -1177,6 +1205,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: miri
           install-system-deps: true
@@ -1238,6 +1267,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -1271,6 +1301,7 @@ jobs:
       - name: Install nightly
         uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: rust-src
           install-system-deps: true
@@ -1394,6 +1425,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly-2026-10-02
           components: rust-src
           install-nextest: true

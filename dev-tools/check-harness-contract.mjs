@@ -1171,6 +1171,141 @@ function checkNextestSelect() {
   return bad;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// JS/TS test laxity (2026-11-28)
+// ─────────────────────────────────────────────────────────────────────────────
+// Two rules, both about the same defect: a test that cannot distinguish a real
+// answer from an empty one.
+//   1. `toBeFalsy`/`toBeTruthy` accept `null`, `undefined`, `0` and `""` alike.
+//      Measured 2026-11-28: 3 sites (graph.test.ts:151, wire-u128.test.ts:28,
+//      native-packaging.test.ts:19) — the identity one would have passed for a
+//      cursor that returned nothing, which is the case that loops clients.
+//   2. `expect.hasAssertions()` appears in ZERO files. A test whose assertions
+//      all sit behind a branch passes with no assertion executed at all, and
+//      vitest reports it green. Required in the test files the change TOUCHES
+//      (not the whole repo retroactively: that would be a gate nobody can turn
+//      green in one commit).
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const TEST_DIR = /(^|\/)__tests__\//;
+const LAX_ASSERTION = /\bto(BeFalsy|BeTruthy)\s*\(/;
+const HAS_ASSERTIONS = /\bexpect\s*\.\s*hasAssertions\s*\(/;
+const isJsTestPath = (p) => TEST_FILE.test(p) || (TEST_DIR.test(p) && /\.[cm]?[jt]sx?$/.test(p));
+const isCommentLine = (line) => /^\s*(\/\/|\/\*|\*)/.test(line);
+
+/** Every JS/TS test file in the repo (tracked + untracked, node_modules excluded). */
+function jsTestFiles() {
+  // `git ls-files` and NOT a directory walk: the walk cost 18 s per run
+  // (measured 2026-11-28: the check went from ~6 s to 24 s) because it stat()ed
+  // every file in the repo to find 41 tests. One git call lists the same corpus
+  // in 0.25 s, and it also sees the files the repo actually HAS (tracked or
+  // about to be committed) instead of whatever happens to sit on disk.
+  let listed = null;
+  try {
+    listed = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    listed = null; // no git (exported tarball): fall through to the walk
+  }
+  if (listed) {
+    return listed
+      .split(/\r?\n/)
+      .filter((p) => p && !p.includes("node_modules/") && isJsTestPath(p))
+      .map((p) => join(ROOT, p))
+      .filter((p) => exists(p));
+  }
+  const out = [];
+  const scan = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (
+        e.name === "node_modules" ||
+        e.name === ".git" ||
+        e.name === ".opencode" ||
+        e.name === "target" ||
+        e.name === "dist" ||
+        e.name === "pkg" ||
+        e.name === "web" // untracked Next.js worktree; not part of this repo
+      )
+        continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) scan(p);
+      else if (isJsTestPath(rel(p))) out.push(p);
+    }
+  };
+  scan(ROOT);
+  return out;
+}
+
+function checkJsTestLaxity() {
+  const bad = [];
+  const files = jsTestFiles();
+  if (!files.length)
+    bad.push("no JS/TS test file found — the laxity rule cannot verify anything (empty corpus)");
+  // A COMMENT that names the anti-pattern is documentation, not a lax assertion
+  // (this file's own contract: prose describing a forbidden idiom is allowed —
+  // `FORBIDDEN_COMMIT` has the same escape). ponytail: the check is "the line
+  // starts with a comment", so a `// …` TRAILING a real assertion does not hide
+  // it, and a commented-out assertion is skipped. A block comment that opens
+  // mid-line (`x; /* …`) is not stripped: rare, and it would need a parser.
+  const isComment = (line) => isCommentLine(line);
+  for (const f of files) {
+    read(f)
+      .split(/\r?\n/)
+      .forEach((line, i) => {
+        if (isComment(line)) return;
+        const m = line.match(LAX_ASSERTION);
+        if (!m) return;
+        bad.push(
+          `${rel(f)}:${i + 1} uses ${m[1]}() — it accepts null, undefined, 0 and "" alike. ` +
+            `Assert the value: toBeNull() / toBe("…") / toBeDefined() / toBeGreaterThan(0).`,
+        );
+      });
+  }
+  return bad;
+}
+
+function checkJsTestHasAssertions() {
+  const bad = [];
+  let diff;
+  try {
+    // -HEAD so staged and unstaged both count: a test file staged for the
+    // commit under review is exactly what this rule is about.
+    diff = execFileSync("git", ["diff", "--name-only", "HEAD"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch (e) {
+    // Fail CLOSED: without a diff this rule cannot say which files it judged,
+    // and "I could not measure" is not "nothing to measure".
+    return [
+      `git diff --name-only HEAD failed (${
+        e.message.split("\n")[0]
+      }) — cannot tell which test files this change touches`,
+    ];
+  }
+  const touched = diff.split(/\r?\n/).filter((p) => p && isJsTestPath(p));
+  for (const p of touched) {
+    const abs = join(ROOT, p);
+    if (!exists(abs)) continue; // deleted by this change: nothing to assert
+    if (!HAS_ASSERTIONS.test(read(abs)))
+      bad.push(
+        `${p} is modified but never calls expect.hasAssertions() — a test whose assertions all sit ` +
+          `behind a branch passes with ZERO assertions executed. Add it to the test body you touched.`,
+      );
+  }
+  return bad;
+}
+
 const CHECKS = [
   ["commit-path (H-03)", checkCommitPath],
   ["commit-authority (FIND-776)", checkCommitAuthority],
@@ -1181,6 +1316,8 @@ const CHECKS = [
   ["premise (H-07)", checkPremise],
   ["wave-quotas (H-06)", checkWaveQuotas],
   ["nextest-select (FIND-794)", checkNextestSelect],
+  ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
+  ["js-test-hasAssertions (2026-11-28)", checkJsTestHasAssertions],
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1894,6 +2031,30 @@ function runSelfTest() {
   );
   ok("reverify: a bare 8-digit date is not a commit", hasReverifyEvidence("20261127") === false);
   ok("reverify: a sha with a letter is evidence", hasReverifyEvidence("b312482da") === true);
+
+  // 2026-11-28: the two JS/TS test rules must be able to fail.
+  ok(
+    "laxity: toBeTruthy is rejected",
+    LAX_ASSERTION.test("expect(hits[0].identity).toBeTruthy();"),
+  );
+  ok("laxity: toBeFalsy is rejected", LAX_ASSERTION.test("expect(cursor).toBeFalsy();"));
+  ok("laxity: toBeNull is allowed", !LAX_ASSERTION.test("expect(cursor).toBeNull();"));
+  ok('laxity: toBe("string") is allowed', !LAX_ASSERTION.test('expect(typeof id).toBe("string");'));
+  ok("laxity: a test file is recognised", isJsTestPath("vantadb-node/tests/graph.test.ts"));
+  ok("laxity: a source file is not a test", !isJsTestPath("vantadb-node/src/graph.ts"));
+  ok("hasAssertions: the call is recognised", HAS_ASSERTIONS.test("    expect.hasAssertions();"));
+  ok(
+    "hasAssertions: a plain expect is not the call",
+    !HAS_ASSERTIONS.test("    expect(x).toBe(1);"),
+  );
+  ok(
+    "laxity: a comment that names the anti-pattern is not a violation",
+    isCommentLine("      // Was `toBeTruthy()`: it accepts null alike"),
+  );
+  ok(
+    "laxity: a real assertion is not a comment",
+    !isCommentLine("  expect(x).toBeTruthy(); // reason"),
+  );
 
   let failed = 0;
   for (const [name, pass] of cases) {

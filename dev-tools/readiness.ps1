@@ -1,0 +1,247 @@
+<#
+.SYNOPSIS
+  The cheap, NON-Rust battery: the gates that cost seconds and that CI used to
+  discover after ~40 minutes of Rust measurement that was already green.
+
+.DESCRIPTION
+  Measured 2026-11-28 (this machine; TOTAL 22-27 s with the six gates green):
+
+    gen-index --check ............ 1.5 s   947 docs indexed, 6 generated files
+    check-docs ................... 5.0 s   999 documents
+    check-harness-contract ....... 7.0 s   11 checks
+    check-links .................. 2.2 s   999 files, ~3745 internal links
+    check-closure -Diff .......... 2.0 s   (1.5 s when it stops on a violation)
+    actionlint (21 workflows) .... 8.4 s
+                                        ~26 s total
+
+  Twenty-odd seconds cover the three gates that cost 60-minute cycles last week.
+  The pre-push hook spends ~40 min measuring Rust and then CI discovers, in
+  seconds, what this battery answers locally.
+
+  ORDER: cheapest first, and it STOPS at the first gate that fails — a later
+  gate's output is not worth reading when an earlier invariant is broken.
+
+  EVERY GATE PRINTS THE SIZE OF ITS SUBJECT. This is the rule the harness audit
+  asked for after the `gh cache list --limit 1000` case: a subset presented as
+  the whole is the defect, so a gate that cannot say how many files/rows/
+  workflows it measured is not allowed to say "ok". The subject line comes from
+  the gate's OWN output (gen-index reports `documents indexed`; check-docs and
+  check-links report their budgets; the harness contract reports its check
+  count) so it cannot drift from what was measured.
+
+  LONG GATES: a gate slower than 120 s is KILLED, reported as TIMEOUT, and the
+  battery CONTINUES to the next one — a hang is a defect of the instrument, not
+  a finding about the code (the 33 h / 0.8 s-CPU incident). The run still
+  exits 1: measuring the rest must not turn a hang into a green.
+
+  NOT FOR A HOT PATH: pre-push only. Nobody pushes while another lane commits
+  from the same checkout, so 14 s here buys the CI round-trip.
+
+.PARAMETER Skip
+  Gate ids to skip: gen-index, check-docs, harness-contract, check-links,
+  check-closure, actionlint. Same idiom as verify.ps1 -Skip / SKIP=<id>.
+  A skipped gate NAMES itself; it is never silently absent.
+
+.PARAMETER TimeoutSeconds
+  Per-gate wall-clock ceiling. Default 120.
+
+.PARAMETER ClosureBase
+  Git ref passed to `check-closure -Base`. The pre-push hook passes the base of
+  the range it is judging, so rule (b) measures what TRAVELS instead of every
+  lane's pending work. Standalone default: HEAD (your own pending work).
+
+.PARAMETER ClosurePaths
+  Paths passed to `check-closure -Paths`, narrowing rule (a) to the files in the
+  range. Without it a task file another lane is editing (measured 2026-11-28:
+  `docs/dev/tasks/FIND-829.md` mid-edit, no `**Estado:**` yet) turns this gate
+  red for a commit that is not yours — the "red for everyone" gate that
+  check-closure's own header warns about. Non-existent paths are dropped: a
+  deleted file in the range would make the gate exit 2 for the wrong reason.
+
+.EXAMPLE
+  pwsh dev-tools/readiness.ps1
+  pwsh dev-tools/readiness.ps1 -Skip actionlint,check-links
+#>
+param(
+    [string[]]$Skip = @(),
+    [int]$TimeoutSeconds = 120,
+    [string]$ClosureBase = "",
+    [string[]]$ClosurePaths = @()
+)
+
+$ErrorActionPreference = "Continue"
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $ProjectRoot
+
+$SkipSet = @{}
+foreach ($entry in $Skip) {
+    foreach ($id in ($entry -split ',')) { $t = $id.Trim().ToLower(); if ($t) { $SkipSet[$t] = $true } }
+}
+
+$tmp = Join-Path $env:TEMP ("readiness-" + $PID)
+New-Item -ItemType Directory -Force $tmp | Out-Null
+$sw = [Diagnostics.Stopwatch]::StartNew()
+
+# One uniform runner: the child is a real process so a hang can be killed.
+# Output goes to FILES, not to a pipe: a gate that dies mid-line must not take
+# the battery down with it, and the failing gate's output is what the operator
+# needs to read whole.
+function Invoke-Gate {
+    param([string]$File, [string[]]$ArgList)
+    $safe = ($File -replace '[^A-Za-z0-9]', '_')
+    $outF = Join-Path $tmp "$safe.out"
+    $errF = Join-Path $tmp "$safe.err"
+    # Start-Process joins -ArgumentList with spaces and does NOT quote: an
+    # argument with a space (this repo lives under "VantaDB Proyect") arrives
+    # split. Quote each one; drop the internal quotes PowerShell would double.
+    $quoted = @($ArgList | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } })
+    $g = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Process -FilePath $File -ArgumentList $quoted -NoNewWindow -PassThru `
+        -RedirectStandardOutput $outF -RedirectStandardError $errF
+    $done = $p.WaitForExit($TimeoutSeconds * 1000)
+    if (-not $done) {
+        try { $p.Kill($true) } catch { }
+        $g.Stop()
+        return @{ Code = -9; Seconds = $g.Elapsed.TotalSeconds; TimedOut = $true; Text = ""; Err = "timed out after ${TimeoutSeconds}s" }
+    }
+    $g.Stop()
+    $text = if (Test-Path $outF) { [IO.File]::ReadAllText($outF, [Text.Encoding]::UTF8) } else { "" }
+    if (-not $text) { $text = if (Test-Path $errF) { [IO.File]::ReadAllText($errF, [Text.Encoding]::UTF8) } else { "" } }
+    return @{ Code = $p.ExitCode; Seconds = $g.Elapsed.TotalSeconds; TimedOut = $false; Text = $text; Err = "" }
+}
+
+# Subject-size line: taken from the gate's OWN census, never invented here — a
+# number this script computed would be the "subset presented as the whole"
+# defect with extra steps. Each script prints its census; this reads it.
+function Get-Subject([string]$Id, [string]$Text) {
+    $pick = {
+        param($re, $fmt)
+        $m = [regex]::Match($Text, $re)
+        if ($m.Success) { return ($fmt -f ($m.Groups[1..($m.Groups.Count - 1)] | ForEach-Object { $_.Value })) }
+        return $null
+    }
+    switch ($Id) {
+        "gen-index" {
+            $d = & $pick '(?m)^documents indexed\s*:\s*(\d+)' '{0} docs indexed'
+            $f = & $pick '(?m)^generated files \((\d+)\)' '{0} generated files'
+            if ($d) { return "$d, $(if ($f) { $f } else { '? generated files' })" }
+        }
+        "check-docs" {
+            $d = & $pick '(?m)^documents\s*:\s*(.+)$' '{0} documents'
+            $g2 = & $pick '(?m)^GATING \(fail -> 1\)\s*:\s*(.+)$' 'gating: {0}'
+            if ($d) { return "$d, $(if ($g2) { $g2 } else { 'gating: unknown' })" }
+        }
+        "check-links" {
+            $f = & $pick '(?m)^files scanned\s*:\s*(\d+)' '{0} files'
+            $l = & $pick '(?m)^internal links checked\s*:\s*(\d+)' '{0} internal links'
+            $b = & $pick '(?m)^broken markdown links\s*:\s*(.+)$' 'broken: {0}'
+            if ($f) { return "$f, $(if ($l) { $l } else { '? links' }), $(if ($b) { $b } else { 'broken: ?' })" }
+        }
+        "harness-contract" {
+            $c = & $pick '(?m)^harness contract holds \((\d+) checks\)' '{0} checks'
+            if ($c) { return $c }
+        }
+    }
+    $lines = @($Text -split "`r?`n" | Where-Object { $_.Trim() })
+    if (-not $lines.Count) { return "(no output - nothing reported)" }
+    return $lines[-1].Trim()
+}
+
+$workflows = @(Get-ChildItem ".github/workflows" -Filter *.yml -ErrorAction SilentlyContinue)
+$nodePresent = [bool](Get-Command node -ErrorAction SilentlyContinue)
+
+# check-closure arguments: the range, when the caller knows it (pre-push), so
+# the invariant is judged about what travels instead of about the whole shared
+# worktree. Paths that do not exist are dropped: `-Paths` exits 2 on a typo and
+# a file deleted in the range is not a typo.
+$closureArgs = @("-NoProfile", "-File", (Join-Path $ProjectRoot "dev-tools/check-closure.ps1"), "-Diff")
+if ($ClosureBase) { $closureArgs += @("-Base", $ClosureBase) }
+# Accepts `-ClosurePaths "a,b"` (one string, as the hook passes it) and the
+# array form — same idiom as `verify.ps1 -Skip` and the commit helper's -Paths.
+$closureFlat = @($ClosurePaths | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$closureExisting = @($closureFlat | Where-Object { Test-Path -LiteralPath $_ })
+if ($closureExisting.Count -gt 0) { $closureArgs += @("-Paths", ($closureExisting -join ',')) }
+
+$gates = @(
+    @{
+        Id = "gen-index"; Desc = "docs index vs frontmatter"
+        File = "node"; Args = @("scripts/docs/gen-index.mjs", "--check")
+        Subject = $null   # parsed from the gate's own "documents indexed"
+    },
+    @{
+        Id = "check-docs"; Desc = "frontmatter + link syntax contract"
+        File = "node"; Args = @("scripts/docs/check-docs.mjs"); Subject = $null
+    },
+    @{
+        Id = "harness-contract"; Desc = "harness contract (H-02..H-07)"
+        File = "node"; Args = @("dev-tools/check-harness-contract.mjs"); Subject = $null
+    },
+    @{
+        Id = "check-links"; Desc = "relative links resolve"
+        File = "node"; Args = @("scripts/docs/check-links.mjs"); Subject = $null
+    },
+    @{
+        Id = "check-closure"; Desc = "closure invariant (row out <=> avance entry)"
+        File = "pwsh"; Args = $closureArgs; Subject = $null
+    },
+    @{
+        Id = "actionlint"; Desc = "workflow syntax"
+        File = "actionlint"; Args = @($workflows | ForEach-Object { $_.FullName })
+        Subject = "$($workflows.Count) workflows"
+    }
+)
+
+Write-Host "=== readiness: $($gates.Count) non-Rust gates (measured ~25 s; stop at the first red) ===" -ForegroundColor Cyan
+
+$failed = 0; $ran = 0; $timedOut = 0
+for ($i = 0; $i -lt $gates.Count; $i++) {
+    $g = $gates[$i]
+    $label = "[$($i + 1)/$($gates.Count)] $($g.Id)"
+    if ($SkipSet.ContainsKey($g.Id)) {
+        Write-Host "$label — SKIPPED (-Skip $($g.Id)): NOT verified" -ForegroundColor DarkYellow
+        continue
+    }
+    $ran++
+
+    # Fail CLOSED on a missing instrument: a gate that cannot run is not green.
+    $missing = $null
+    if ($g.Id -eq "actionlint" -and -not $workflows.Count) { $missing = "no .github/workflows/*.yml found" }
+    elseif ($g.Id -eq "actionlint" -and -not (Get-Command actionlint -ErrorAction SilentlyContinue)) { $missing = "actionlint not installed (winget install actionlint)" }
+    elseif (-not $nodePresent) { $missing = "node not found on PATH" }
+    if ($missing) {
+        Write-Host "$label — ERROR: $missing" -ForegroundColor Red
+        $failed++
+        break
+    }
+
+    Write-Host "$label  $($g.Desc)..." -ForegroundColor Yellow -NoNewline
+    $r = Invoke-Gate $g.File $g.Args
+    $subject = if ($g.Subject) { $g.Subject } else { Get-Subject $g.Id $r.Text }
+
+    $secs = "{0:n1}s" -f $r.Seconds
+    if ($r.TimedOut) {
+        Write-Host " TIMEOUT ${secs} — killed, instrument defect (NOT a code finding); continuing" -ForegroundColor Red
+        $timedOut++
+        continue
+    }
+    if ($r.Code -ne 0) {
+        Write-Host " FAIL ${secs} (exit $($r.Code))" -ForegroundColor Red
+        Write-Host "  measured: $subject" -ForegroundColor Yellow
+        if ($r.Text) { Write-Host $r.Text.TrimEnd() -ForegroundColor DarkGray }
+        Write-Host "  escape if this red is FOREIGN work (a file you are not pushing): SKIP=$($g.Id) git push — the skip names itself as NOT verified." -ForegroundColor Yellow
+        Write-Host "`nREADINESS FAILED at $label after $("{0:n1}s" -f $sw.Elapsed.TotalSeconds). Gates after it did NOT run." -ForegroundColor Red
+        $failed++
+        break
+    }
+    Write-Host " ok ${secs} | $subject" -ForegroundColor Green
+}
+
+$total = "{0:n1}s" -f $sw.Elapsed.TotalSeconds
+Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($failed -gt 0) { exit 1 }
+if ($timedOut -gt 0) {
+    Write-Host "`nREADINESS INCOMPLETE: $timedOut gate(s) timed out and were not measured — this is NOT green." -ForegroundColor Red
+    exit 1
+}
+Write-Host "`nREADINESS OK: $ran/$($gates.Count) gates in $total" -ForegroundColor Green
+exit 0

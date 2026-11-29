@@ -1053,3 +1053,29 @@ datasets. You can also trigger it manually from the GitHub Actions UI:
 
 Docker support was removed repo-wide by owner decision: the `docker-image` job was deleted from `release-binaries.yml`, the Dockerfiles/compose files were removed, and deployment docs no longer cover containers.
 
+
+## Two measured non-findings - do not spend hours here (2026-11-28)
+
+Both were investigated to the end and closed without a code change. They are
+written down so the next agent does not re-derive them.
+
+### The Windows cache DOES hit (it is not a cache bug)
+
+Measured in runs `46146244316` and `46116019992`: `Cache hit for:
+v0-rust-windows-...`, `Restored ... full match: true`, about **821 MB**. The
+roughly 13 min of `Tests (Windows)` is the compilation of the workspace crates
+under the **test** profile, which `rust-cache` excludes **by design**
+(`cache-workspace-crates: false`). `sccache` does not cover them either: on
+Windows it registers `Compile requests 0`. Do not chase a lost cache - there is
+none. Only action taken: `use-sccache` removed from every `rust-setup` call in
+`ci-rust.yml` (5 min saved, about -1 GB/day of cache churn; measured 0 hits on
+Linux too, 0/218).
+
+### Backlog rows with more than 11 pipes are CORRECT
+
+Of 250 rows, 241 have exactly 11 pipes and 9 have more. The excess are `\|`
+ESCAPED inside a cell, which is how CommonMark escapes a pipe in a table: **no
+cell is lost and no column shifts**. A check that counts raw pipes would create
+9 false reds. The harness contract splits on UNESCAPED pipes only
+(`splitCells` in `dev-tools/check-harness-contract.mjs`, FIND-779 c) for exactly
+this reason.

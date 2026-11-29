@@ -118,10 +118,13 @@
        literal and a NOTE says so: the old code split it and could pass by
        matching a fragment that exists somewhere else.
     3. THREE DIAGNOSED STATES (FIND-796). (i) absent from the commit's blob ->
-       content failure (exit 1); (ii) present but not attributable to this commit
-       — it matches more than one site, or the matched line is byte-identical to
-       the parent — `AMBIGUOUS EXPECTATION` with `file:line` of every site and
-       exit 7; (iii) the commit or the path is not there -> says exactly that.
+       content failure (exit 1); (ii) a `-ExpectAbsent` phrase that is present at
+       MORE THAN ONE site, or whose single site is byte-identical to the parent —
+       `AMBIGUOUS EXPECTATION` with `file:line` of every site and exit 7. Exit 7
+       is ONLY about an absolute claim ("must NOT appear") that cannot be proven
+       about the phrase meant; a `-ExpectPresent` fragment that appears twice is
+       NOT ambiguous, it is satisfied (see the `-ExpectPresent` parameter);
+       (iii) the commit or the path is not there -> says exactly that.
        The old text `REVERTED: the commit did not carry your edit` was a cause the
        script never measured, and in the measured case it was false (`git show
        <commit>:<path>` had the content, tree intact). It is gone: every claim
@@ -135,6 +138,16 @@
        created) when a removed row's ID is not named by an expectation. The check
        is deliberately exact about Backlog rows and silent about every other
        file: refusing on any diff would block the repository.
+    5. DOC INDEX (2026-11-28). When the staged set touches `docs/dev/tasks/**` or
+       `docs/dev/avance/**` the frontmatter corpus changed, so the generated
+       index (`docs/index.md`, `llms.txt`, the section indexes, the ADR table)
+       goes stale and `gen-index --check` fails on the NEXT lane's push — a
+       closure commit is the only place that can know. `gen-index --write` is a
+       pure function of the frontmatter (two lanes writing the same corpus emit
+       the same bytes: the one benign concurrent write in this repo), so the
+       helper regenerates it, adds ONLY the files whose blob differs from HEAD,
+       and refuses (nothing created) if the index is still stale afterwards,
+       naming the exact command.
 
 .PARAMETER ExpectAbsent
   `<path>::<literal>` that must NOT appear in the committed blob of `<path>`.
@@ -143,8 +156,11 @@
   argument is split only if every part has the `<path>::` shape.
 
 .PARAMETER ExpectPresent
-  `<path>::<literal>` that MUST appear in the committed blob of `<path>`.
-  Repeatable, same rules.
+  `<path>::<literal>` that MUST appear in the committed blob of `<path>` — ONE
+  occurrence is enough, several are NOT an error (the contract says "must
+  appear", and a phrase repeated in an honest file satisfies it). When the
+  fragment matches more than once every site is printed as a NOTE, and the check
+  passes. Repeatable, same rules as `-ExpectAbsent`.
 
 .PARAMETER ExpectBlob
   `<path>::<oid>` where `<oid>` is the blob the commit must contain for that
@@ -177,8 +193,10 @@
   REFUSED by the FIND-778 result guards (nothing was created, or HEAD was
   restored) · 5 restore itself failed · 6 REFUSED but HEAD is another lane's
   commit — or HEAD moved while the hooks ran (kept, never clobbered) ·
-  7 AMBIGUOUS expectation: the fragment is in the blob but not attributable to
-  this commit (multiple sites, or the matched line is unchanged from the parent).
+  7 AMBIGUOUS expectation: a `-ExpectAbsent` phrase present at more than one
+  site, or its single site byte-identical to the parent — an absolute claim that
+  cannot be proven about the phrase meant. A repeated `-ExpectPresent` fragment
+  PASSES (it must appear, and it does).
   The commit IS created and is NOT wrong — do not retry it · 8 EXPECTATION
   UNTRUSTWORTHY: it differs from the blob only in non-ASCII bytes (encoding
   corrupted in transport) or it is malformed. The commit IS created — do not
@@ -301,6 +319,7 @@ $entriesBefore = if ($headBefore) { Get-TreeEntryCount $headBefore } else { 0 }
 
 $treeSeeded = $null      # tree of the private index BEFORE the hooks
 $treePlanned = $null      # tree this commit must carry (the one we create)
+$extraPaths = @()         # generated files (doc index) this commit carries too
 $preCommitError = $null   # failure before a commit object exists
 # Set when we refuse BEFORE creating a commit. Never `exit` from inside the try
 # to report it: `exit` terminates the script, so the FIND-778 restore policy below
@@ -447,6 +466,75 @@ try {
 
     & git add -- @Paths
     if ($LASTEXITCODE -ne 0) { throw "git add failed for: $($Paths -join ', ')" }
+
+    # ══ GENERATED DOC INDEX (2026-11-28) ═════════════════════════════════════
+    # Closing a task or registering an avance entry changes the frontmatter
+    # corpus, so docs/index.md + llms.txt go stale and `gen-index --check` (CI,
+    # readiness) fails on the NEXT lane's push — the closure commit is the only
+    # one that can know. `gen-index --write` is a PURE FUNCTION of frontmatter:
+    # two lanes writing the same corpus produce the same bytes, which makes this
+    # the one benign concurrent write in the repo (measured: --write is
+    # idempotent; a second run changes nothing).
+    #
+    # It runs HERE and not in the pre-commit hook on purpose: a hook that writes
+    # to the shared tree destroyed other lanes' work three times (FIND-720/721/723,
+    # `.githooks/pre-commit:8-9`). The helper already owns a private index and
+    # already reports when a hook moved the tree (:501-506), so the write lives
+    # where the staged set is already known and no other lane's files can ride.
+    $stagedForIndex = @(& git diff --cached --name-only 2>$null | Where-Object { $_ })
+    $closureDocPath = @($stagedForIndex | Where-Object {
+            $p = $_; ($p.StartsWith('docs/dev/tasks/') -or $p.StartsWith('docs/dev/avance/'))
+        })
+    if ($closureDocPath.Count -gt 0) {
+        if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+            Write-Host "WARNING: node not found — the doc index was NOT regenerated; gen-index --check will be stale." -ForegroundColor Yellow
+        } else {
+            Write-Host "closure doc in the commit ($($closureDocPath.Count) path(s)) — regenerating the doc index..."
+            $genOut = @(& node scripts/docs/gen-index.mjs --write 2>&1)
+            $genExit = $LASTEXITCODE
+            if ($genExit -ne 0) {
+                Write-Host ($genOut -join "`n") -ForegroundColor Red
+                throw "gen-index --write failed (exit $genExit); fix with: node scripts/docs/gen-index.mjs --write"
+            }
+            # The generator names the files it owns. Ask IT, never a hardcoded
+            # list that drifts the day a section index is added.
+            $genFiles = New-Object System.Collections.Generic.List[string]
+            $inList = $false
+            foreach ($gLine in $genOut) {
+                if ($gLine -match '^generated files \(\d+\):') { $inList = $true; continue }
+                if ($inList) {
+                    if ($gLine -match '^\s{2}(\S.*)$') { $genFiles.Add($Matches[1].Trim()) } else { $inList = $false }
+                }
+            }
+            # Add ONLY what actually changed, by BLOB IDENTITY (same idiom as
+            # -ExpectBlob): a regenerated file that is byte-identical to HEAD is
+            # not part of this commit.
+            $addedGen = New-Object System.Collections.Generic.List[string]
+            foreach ($gf in $genFiles) {
+                if (-not (Test-Path -LiteralPath $gf)) { continue }
+                $inHead = "$(& git rev-parse --verify --quiet "HEAD:$gf" 2>$null)".Trim()
+                $onDisk = "$(& git hash-object -- $gf 2>$null)".Trim()
+                if (-not $onDisk) { continue }
+                if ($inHead -eq $onDisk) { continue }
+                & git add -- $gf
+                if ($LASTEXITCODE -ne 0) { throw "git add failed for the generated file $gf" }
+                $addedGen.Add($gf)
+                $extraPaths += $gf
+            }
+            if ($addedGen.Count -gt 0) {
+                Write-Host "doc index updated in this commit: $($addedGen -join ', ')"
+            } else {
+                Write-Host "doc index already current - nothing to add."
+            }
+            # Stale anyway = the write did not converge (another lane writing the
+            # corpus mid-run, or a frontmatter the generator cannot index). Fail
+            # with the EXACT command instead of committing a red index.
+            & node scripts/docs/gen-index.mjs --check *> $null
+            if ($LASTEXITCODE -ne 0) {
+                throw "the generated doc index is STILL stale after --write. Run: node scripts/docs/gen-index.mjs --write  (then retry this commit)"
+            }
+        }
+    }
 
     $staged = & git diff --cached --name-status
     if (-not $staged) { throw "nothing to commit: no named path differs from HEAD" }
@@ -756,17 +844,17 @@ if ($preCommitError) {
 # for a modification, an addition AND a deletion (`git add` cannot express the
 # last one: the path is gone from both worktree and index, exit 128). Other
 # lanes' staged entries are not touched.
-& git reset -q -- @Paths 2>&1 | Out-Null
+& git reset -q -- @Paths @extraPaths 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
     # Never report success here: if the shared index keeps the OLD HEAD, any lane's
     # bare `git commit` reverts this commit (FIND-753 / `Unable to create
     # .git/index.lock`, measured 8 consecutive times with 4 lanes).
     Write-Host "commit ok but the SHARED INDEX REFRESH FAILED (git reset exit $LASTEXITCODE)." -ForegroundColor Red
-    Write-Host "  fix now: git reset -- $($Paths -join ' ')" -ForegroundColor Red
+    Write-Host "  fix now: git reset -- $((@($Paths) + @($extraPaths)) -join ' ')" -ForegroundColor Red
     Write-Host "  until then a bare 'git commit' from any lane can revert $commit." -ForegroundColor Red
     exit 3
 }
-Write-Host "shared index refreshed for: $($Paths -join ', ')"
+Write-Host "shared index refreshed for: $((@($Paths) + @($extraPaths)) -join ', ')"
 
 # ── Verification BY BLOB IDENTITY (FIND-792/793/795/796) ────────────────────
 # Deliberately not `git log`/exit-code based: a concurrent commit can bake a stale
@@ -816,16 +904,21 @@ function Test-Expectation([string]$spec, [bool]$mustBePresent) {
     $hits = Find-Fragment $nText $nFrag
 
     if ($mustBePresent) {
-        if ($hits.Count -eq 1) {
+        # MUST APPEAR (the documented contract, `:145-147`) means >= 1 site, not
+        # exactly 1. Requiring exactly one made the helper stricter than its own
+        # contract and returned class 7 (AMBIGUOUS) for a fragment that is simply
+        # repeated in an honest file — measured 2026-11-28: 7 aborts per session
+        # for expectations that were TRUE. Every site is printed as a NOTE so the
+        # operator can see which occurrence they matched; the check itself is
+        # satisfied by the first one.
+        if ($hits.Count -ge 1) {
             $line = Get-LineOf $nText $hits[0]
             Write-Host "ok present: $path`:$line :: $frag" -ForegroundColor Green
+            if ($hits.Count -gt 1) {
+                Write-Host "NOTE: '$frag' appears $($hits.Count) times in $path — the contract is 'MUST appear', so this passes. All sites:" -ForegroundColor Yellow
+                foreach ($h in $hits) { Write-MatchSite $path $nText $h | Out-Null }
+            }
             return 0
-        }
-        if ($hits.Count -gt 1) {
-            Write-Host "AMBIGUOUS EXPECTATION: '$frag' matches $($hits.Count) times in $path — a passing check would not say WHICH one you meant:" -ForegroundColor Red
-            foreach ($h in $hits) { Write-MatchSite $path $nText $h | Out-Null }
-            Write-Host "  narrow the expectation (include the surrounding structure) or pass each site as its own spec." -ForegroundColor Yellow
-            return 7
         }
         # Zero hits. Is the difference the TRANSPORT or the CONTENT? Measured:
         # (a) accents/structure folded away, (b) the classic Latin-1 double decode.

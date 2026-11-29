@@ -17,8 +17,10 @@
 #   16 a comma inside the expected text (blind split -> verified a fragment);
 #   17 an accent: NFD vs NFC (console text), and a double-encoded expectation
 #      (the blob is read as UTF-8 bytes, and the class is ENCODING, not content);
-#   18 a fragment that matches twice -> AMBIGUOUS with both `file:line`s and an
-#      exit code of its own, and never the unmeasured "did not carry your edit";
+#   18 a `-ExpectPresent` fragment that matches twice PASSES (the contract is
+#      "MUST appear") with both `file:line`s as a NOTE; 18a keeps class 7 for
+#      the claim that really is unprovable: `-ExpectAbsent` at two sites;
+#      and never the unmeasured "did not carry your edit" (2026-11-28);
 #   19 a `docs/dev/Backlog.md` commit that would retire ANOTHER lane's row;
 #   20 blob identity (`-ExpectBlob`), the form that does not depend on text.
 #
@@ -582,22 +584,41 @@ $odd = "can" + [char]0x00E7 + "i" + [char]0x00F3 + "n"
     Check ($res17d.Out -match "cannot separate them") "states BOTH hypotheses instead of inventing the cause"
     Check ($res17d.Out -notmatch "were corrupted on the command line") "never asserts the transport corrupted the bytes"
 
-    # ── Scenario 18: three states, and no invented cause (FIND-796) ────────────
-    # `REVERTED: the commit did not carry your edit` was a cause the helper never
-    # measured; in the measured case the commit DID carry the edit. A fragment
-    # matching two sites must now say AMBIGUOUS, name both `file:line`, and exit 7.
-    Write-Host "`n[18] a fragment matching twice is AMBIGUOUS, with both sites (FIND-796)" -ForegroundColor Cyan
+    # ── Scenario 18: 'MUST appear' means >= 1 site (2026-11-28) ───────────────
+    # The helper used to require EXACTLY one occurrence and return class 7 for a
+    # fragment that appeared twice — stricter than its own documented contract
+    # ("MUST appear"), and measured 2026-11-28 to abort 7 legitimate commits in
+    # one session. Repeating a phrase in an honest file is not ambiguity; the
+    # sites are printed as a NOTE and the check passes. Class 7 is now reserved
+    # for the claim that really cannot be proven: an ABSOLUTE one
+    # (`-ExpectAbsent` at >= 2 sites, or byte-identical to the parent).
+    Write-Host "`n[18] a -ExpectPresent fragment matching twice PASSES and names both sites" -ForegroundColor Cyan
     $r18 = New-TestRepo "s18"
     [IO.File]::WriteAllText((Join-Path $r18 "docs/file0.txt"),
         "status: completed`nprose explaining the change`nstatus: completed again in the notes`n", $utf8)
-    $res18 = Invoke-Helper $r18 @("-Message", "test: ambiguous", "-Paths", "docs/file0.txt",
+    $res18 = Invoke-Helper $r18 @("-Message", "test: two sites", "-Paths", "docs/file0.txt",
         "-ExpectPresent", "docs/file0.txt::status: completed")
-    Check ($res18.Code -eq 7) "exit 7 = AMBIGUOUS (got $($res18.Code))"
-    Check ($res18.Out -match "AMBIGUOUS EXPECTATION") "names the class"
+    Check ($res18.Code -eq 0) "exit 0 = the phrase appears, twice is not an error (got $($res18.Code))"
+    Check ($res18.Out -match "ok present") "says the expectation was satisfied"
+    Check ($res18.Out -match "NOTE:") "prints the repetition as a NOTE, not a failure"
+    Check ($res18.Out -match "appears 2 times") "states how many times it appears (the size of the subject)"
     Check ($res18.Out -match "docs/file0\.txt:1") "names the first site (file:line)"
     Check ($res18.Out -match "docs/file0\.txt:3") "names the second site (file:line)"
     Check ($res18.Out -notmatch "did not carry your edit") "the unmeasured cause is gone"
-    Check ($res18.Out -match "commit exists") "says the commit exists and is not the problem"
+
+    # 18a: the OTHER side of the same contract. `-ExpectAbsent` is an absolute
+    # claim ("this must NOT appear"): if the phrase sits at two sites, the check
+    # cannot say WHICH one you meant, and that IS class 7.
+    Write-Host "`n[18a] a -ExpectAbsent fragment matching twice is STILL AMBIGUOUS" -ForegroundColor Cyan
+    $r18a = New-TestRepo "s18a"
+    [IO.File]::WriteAllText((Join-Path $r18a "docs/file0.txt"),
+        "status: completed`nprose explaining the change`nstatus: completed again in the notes`n", $utf8)
+    $res18a = Invoke-Helper $r18a @("-Message", "test: absent twice", "-Paths", "docs/file0.txt",
+        "-ExpectAbsent", "docs/file0.txt::status: completed")
+    Check ($res18a.Code -eq 7) "exit 7 = AMBIGUOUS (got $($res18a.Code))"
+    Check ($res18a.Out -match "AMBIGUOUS EXPECTATION") "names the class"
+    Check ($res18a.Out -match "narrow the expectation") "says what to do about it"
+    Check ($res18a.Out -match "commit exists") "says the commit exists and is not the problem"
 
     # 18b (P2-01 round 1, HIGH): the "pre-existing" test must ask whether the
     # FRAGMENT is in the parent, not whether the same line NUMBER is. Deleting one

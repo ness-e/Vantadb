@@ -1,5 +1,11 @@
 #!/bin/sh
 # VantaDB pre-push — barrera multi-area. Juzga EL RANGO QUE VIAJA, no el working tree.
+# - readiness.ps1 PRIMERO (2026-11-28): los seis gates no-Rust en ~14 s
+#   (gen-index --check, check-docs, check-harness-contract, check-links,
+#   check-closure -Diff sobre el rango, actionlint). Cubren los tres reds que
+#   costaron ciclos de 60 min; el resto de este hook mide Rust (~40 min) que ya
+#   estaba verde. Skip ids propios: gen-index check-docs harness-contract
+#   check-links check-closure (actionlint ya existía).
 # - Rust (cualquier .rs o Cargo.* DENTRO DEL RANGO): fmt sobre los .rs del rango
 #   (rustfmt --check por fichero) + verify.ps1 (check/clippy/audit/deny/tests/
 #   docs-coverage/cli-probes/consumo-guard). Sin Rust en el rango esos gates no
@@ -101,6 +107,7 @@ fi
 
 CHANGED=""
 RS_CHANGED=0
+RANGE_BASE=""
 
 while read -r local_ref local_sha remote_ref remote_sha; do
     # Strip CR: a '\r' left in a sha makes `git diff` fail silently and the hook
@@ -126,6 +133,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         echo "pre-push: ERROR — no base commit for $local_sha; the range cannot be measured. Push BLOCKED." >&2
         exit 1
     fi
+    # Base of the range: readiness passes it to check-closure so the closure
+    # invariant is judged about what travels, not about the shared worktree.
+    if [ -z "$RANGE_BASE" ]; then RANGE_BASE="$base"; fi
     RANGE_FILES=$(git diff --name-only "$base..$local_sha" 2>/dev/null) || {
         echo "pre-push: ERROR — cannot diff $base..$local_sha. Push BLOCKED." >&2
         exit 1
@@ -146,6 +156,54 @@ echo "pre-push: $(wc -l < "$RANGE_LIST" | tr -d ' ') archivos en el rango (lo qu
 if [ "$RS_CHANGED" -eq 1 ]; then
     echo "pre-push: archivos Rust/Cargo en el rango:"
     grep -E '\.rs$|Cargo\.(toml|lock)$' "$RANGE_LIST" | sed 's/^/  /' | head -20
+fi
+
+# ── READINESS: los gates no-Rust, PRIMERO (2026-11-28) ──────────────────────
+# Medido: los seis gates no-Rust cuestan ~14 s y cubren los tres que costaron
+# ciclos de 60 minutos (índice de docs stale, contrato del harness, invariante
+# de cierre). El resto del hook gasta ~40 min midiendo Rust que ya estaba verde
+# y deja que CI descubra en segundos lo que se comprueba acá.
+#
+# Va PRIMERO y no es un camino caliente: nadie pushea mientras otro carril
+# commitea en este checkout, así que 14 s compran el round-trip a CI.
+#
+# -ClosureBase/-ClosurePaths acotan el invariante de cierre a LO QUE VIAJA: sin
+# eso, un fichero de tarea que otro carril está editando (medido 2026-11-28:
+# docs/dev/tasks/FIND-829.md) pone el gate rojo por trabajo ajeno — el gate
+# "rojo para todos" que el propio check-closure advierte.
+READY_SCRIPT="$REPO_ROOT/dev-tools/readiness.ps1"
+if [ -f "$READY_SCRIPT" ]; then
+    READY_SKIP=""
+    for rid in gen-index check-docs harness-contract check-links check-closure actionlint; do
+        if is_skipped "$rid"; then
+            skip_gate "$rid"
+            if [ -z "$READY_SKIP" ]; then READY_SKIP="$rid"; else READY_SKIP="$READY_SKIP,$rid"; fi
+        fi
+    done
+    READY_ARGS="-NoProfile -ExecutionPolicy Bypass -File"
+    READY_RC=0
+    READY_EXTRA=""
+    if [ -n "${RANGE_BASE:-}" ]; then READY_EXTRA="-ClosureBase $RANGE_BASE"; fi
+    # Rule (a) reads ONLY docs/dev/tasks/*: scoped to the task files this push
+    # carries. When none travels, the sentinel switches rule (a) OFF instead of
+    # letting it judge every lane's pending task file (a red nobody can fix).
+    # docs/index.md exists and is not a task file, so the narrowed set is empty.
+    RANGE_TASKS=$(grep -E '^docs/dev/tasks/' "$RANGE_LIST" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    if [ -z "$RANGE_TASKS" ]; then RANGE_TASKS="docs/index.md"; fi
+    READY_EXTRA="$READY_EXTRA -ClosurePaths $RANGE_TASKS"
+    if [ -n "$READY_SKIP" ]; then READY_EXTRA="$READY_EXTRA -Skip $READY_SKIP"; fi
+    # shellcheck disable=SC2086  # READY_EXTRA is a deliberately split flag list
+    "$PS_EXE" $READY_ARGS "$(winpath "$READY_SCRIPT")" $READY_EXTRA || READY_RC=$?
+    if [ "$READY_RC" -ne 0 ]; then
+        echo "" >&2
+        echo "pre-push: readiness FAILED (exit $READY_RC). Push BLOCKED." >&2
+        echo "pre-push: this battery is ~14 s and covers the gates CI would otherwise discover." >&2
+        echo "pre-push: if the red is FOREIGN work (a file NOT in this range), the granular escape is" >&2
+        echo "pre-push:   SKIP=<gate> git push   (gen-index|check-docs|harness-contract|check-links|check-closure|actionlint)" >&2
+        exit "$READY_RC"
+    fi
+else
+    echo "pre-push: readiness script not found at $READY_SCRIPT — the non-Rust battery did NOT run."
 fi
 
 # ── fmt: SOLO los .rs del rango (FIND-760) ──────────────────────────────────
@@ -359,12 +417,31 @@ if [ -n "$PROV_RS" ]; then
 fi
 
 # --- Workflows: actionlint ---
-if grep -q '^\.github/workflows/' "$RANGE_LIST" 2>/dev/null; then
+# readiness (primer gate del hook) ya lintó los workflows con la versión de CI y
+# techo de 60 s, así que este bloque solo existe como fallback si readiness.ps1
+# no está. Y el fallback llama a actionlint con FICHEROS: sin argumentos lee
+# STDIN, y en un hook eso es un cuelgue esperando algo que nunca llega (el
+# incidente de 33 h con 0,8 s de CPU — nunca fue un riesgo de CI, que tiene
+# timeout-minutes: 5).
+if [ ! -f "$REPO_ROOT/dev-tools/readiness.ps1" ] && grep -q '^\.github/workflows/' "$RANGE_LIST" 2>/dev/null; then
     if is_skipped actionlint; then
         skip_gate actionlint
     elif command -v actionlint >/dev/null 2>&1; then
-        echo "pre-push: running actionlint..."
-        actionlint || { echo "pre-push: actionlint FAILED. Push BLOCKED."; exit 1; }
+        echo "pre-push: running actionlint (readiness.ps1 absent)..."
+        AL_RC=0
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 60 actionlint .github/workflows/*.yml || AL_RC=$?
+        else
+            actionlint .github/workflows/*.yml || AL_RC=$?
+        fi
+        if [ "$AL_RC" -eq 124 ]; then
+            echo "pre-push: actionlint HUNG (>60 s) and was killed — NOT a lint result. Push BLOCKED." >&2
+            exit 1
+        elif [ "$AL_RC" -ne 0 ]; then
+            echo "pre-push: actionlint FAILED. Push BLOCKED." >&2
+            exit 1
+        fi
+        echo "pre-push: actionlint ok."
     else
         echo "pre-push: actionlint not found, skipped (CI covers)."
     fi
