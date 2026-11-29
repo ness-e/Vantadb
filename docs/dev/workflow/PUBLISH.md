@@ -99,6 +99,39 @@ below is green (assets + registries + smoke).
 ## develop→main: merge commit, no squash (2026-10-02)
 
 Los PRs `develop → main` se mergean con **merge commit** (`gh pr merge --merge`), no `--squash`: release-plz lee los commits convencionales del historial para generar el changelog, y con squash solo ve el commit resumen (changelog "### Other" — pasó en 0.7.0 y 0.8.0). Con merge commit el changelog sale rico automáticamente (validado en 0.6.x). Los Release PR de release-plz siguen squash (1 commit).
+
+### El check `Semver Checks` en el PR develop→main (2026-11-29)
+
+El job `semver-checks` de `ci-rust.yml` perdió su `continue-on-error` el 2026-11-28, así que
+**el PR `develop → main` es el primer sitio donde este check puede ponerse rojo**. No es una
+regresión: el árbol de `develop` acumula deltas de API aceptados para el próximo MINOR y el
+baseline publicado no los tiene.
+
+**Comando exacto (el mismo que corre CI):**
+
+```sh
+cargo semver-checks -p vantadb --release-type minor
+```
+
+**Por qué `minor`.** El crate está por debajo de 1.0: bajo reglas 0.x el salto MINOR
+(0.9 → 0.10) es **el que puede llevar breaking changes** (`docs/api/VERSIONING.md`
+§ Pre-1.0). `--release-type major` exigiría `1.0.0` y `--release-type patch` exigiría que
+ningún delta rompa nada; ninguno de los dos es la pregunta que hace este PR.
+
+**Qué significa cada resultado:**
+
+| Resultado | Lectura | Acción |
+|---|---|---|
+| exit 0 con `--release-type minor` | Los deltas acumulados caben en el próximo MINOR | Mergear |
+| exit 100 con `minor` | Un delta queda fuera de los rails aceptados | Registrarlo con su nota de migración en `docs/api/COMPATIBILITY.md` § "Pre-release deltas", o corregirlo. **No** relajar el flag para obtener verde |
+| exit 1 / rojo por compilación | No es semver: es el gate de API diciendo que no pudo medir | Tratarlo como cualquier otro rojo de CI |
+
+La lista medida de deltas vive en `docs/api/COMPATIBILITY.md` § "Pre-release deltas" — se
+regenera con el comando de arriba, no se cita congelada acá. El detector barato que puede
+correr cualquier carril antes del PR es
+`cargo nextest run -p vantadb --test public_api --run-ignored ignored-only` (compara contra
+`tests/api/public-api.txt`, ~81 s en caliente).
+
 ## crates.io — `release.yml`
 
 - Trigger: `push: branches: [main]` only.

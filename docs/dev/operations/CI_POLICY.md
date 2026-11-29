@@ -57,11 +57,11 @@ governance semantics are excluded from the default fast lane.
 | `coverage` | Code Coverage (`cargo-llvm-cov`, gate root crate ≥80% por ADR-0018) |
 | `audit` | Security Audit (`cargo audit`) |
 | `deny` | License & Policy (`cargo deny check`) |
-| `semver-checks` | Public API Semver (RELEASE-01) — `cargo semver-checks -p vantadb` vs última publicada en crates.io. Ver `ci-cd-guide.md` § "Semver-checks gate (public API)" |
-| `miri` | Miri UB Detection (nightly) |
+| `semver-checks` | Public API Semver (RELEASE-01) — `cargo semver-checks -p vantadb --release-type minor` vs última publicada en crates.io. `continue-on-error` retirado el 2026-11-28: **puede** ponerse rojo, y el PR `develop→main` es su primera víctima legítima — comando y lectura por resultado en `docs/dev/workflow/PUBLISH.md` § "El check Semver Checks en el PR develop→main" |
+| `miri` | Miri UB Detection (nightly) — dos alcances: `-p vantadb` (patrones unsafe del core, sin `roaring`) y `-p vanta-memory --test cascade_compaction_count` (FIND-826 D3; hasta 2026-11-29 ese test **nunca** pasó por el checker) |
 | `deny` | Dependency Policy Check (`cargo deny`) |
 | `experimental-check` | Experimental Crates Check (continue-on-error, non-blocking) |
-| `sanitizer-asan` | AddressSanitizer (nightly, continue-on-error) |
+| `sanitizer-asan` | AddressSanitizer (nightly, continue-on-error). Medido 2026-11-29 sobre 20 pushes: 18 verdes con el step en verde (10m46s del presupuesto de 75m), **2 rojos reales** (`certified_delete` SIGABRT) — uno de ellos tapado por la tolerancia en el run `46105912226`. Cero falsos positivos en la ventana: retirar la clave es decisión de gate pendiente, no un arreglo mecánico |
 | `sanitizer-tsan` | ThreadSanitizer with an **instrumented `std`** (`-Zbuild-std`, nightly pinned) — **dispatch only**, never on PR/push; the verdict is "no report carries an engine frame", not a warning count (FIND-737) |
 | `release-combo` | Release Combo Check — `cargo check --release` of `vanta-cli` (`server,jemalloc`) + `vantadb-server` (`jemalloc`) with `RUSTFLAGS=-D warnings`; the exact combo of `release-binaries.yml` (FIND-231) |
 
