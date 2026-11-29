@@ -200,25 +200,30 @@ fn txn_rollback_restores_the_previous_payload() {
         "commit must fail on the unrepresentable edge count"
     );
 
-    let node = engine.get(2).expect("get(2)");
-    // FIND-222 owns one thing here: the *rejected* payload must never be served.
-    // The KV row is restored, but the rollback does not rebuild the HNSW entry
-    // (the op loop removed it before applying, and nothing re-adds the previous
-    // offset), so `get()` answers `None` instead of the restored payload — a
-    // separate pre-existing gap, filed as its own finding.
+    // FIND-831: restoring the KV row without restoring the index entry left the
+    // row invisible (`get()` → `None` for a live record). The restored row must
+    // be *readable* — that is the invariant, and it is what makes the "never
+    // the rejected payload" claim meaningful instead of vacuously true.
     assert!(
-        node.as_ref().and_then(payload_of) != Some("new".to_string()),
-        "the rolled-back payload must never be served, got {node:?}"
+        engine.lookup_index_offset(2).is_some(),
+        "FIND-831: the rollback must leave node 2 indexed, or get() answers None \
+         for a row that is still in the KV"
     );
-    assert!(
-        !engine.cache.volatile.read().contains_key(&2),
+    let node = engine.get(2).expect("get(2)");
+    assert_eq!(
+        node.as_ref().and_then(payload_of),
+        Some("old".to_string()),
+        "the rollback restores the previous payload, got {node:?}"
+    );
+    // Content, not presence: the invariant is that the *rejected* payload never
+    // reaches the cache. `!contains_key(&2)` asserted an absence that only held
+    // because `get()` could not find the row at all (FIND-831) — it would go red
+    // on the correct behaviour if the restored payload were cached.
+    assert_ne!(
+        engine.cache.volatile.read().get(&2).and_then(payload_of),
+        Some("new".to_string()),
         "the rejected payload must not stay in the cache"
     );
-    // NOTA (review, Optional): este `!contains_key` es MÁS estricto que el
-    // invariante. Un fix correcto de `FIND-831` que re-indexe el nodo y
-    // re-publique el payload restaurado ("old") en el cache hará fallar esta
-    // aserción con el comportamiento correcto: al cerrar FIND-831, relajarla a
-    // "el cache no contiene el payload rechazado".
 }
 
 /// `txn` path, delete half (`commit_transaction` → `apply_delete_inner`).

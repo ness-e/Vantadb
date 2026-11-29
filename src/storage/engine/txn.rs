@@ -368,11 +368,17 @@ impl StorageEngine {
                             .flatten();
                         let pre = self.existing_meta(node.id);
                         pre_existing_for_insert.push(pre);
-                        // Remove old from HNSW/cache so the new insert can take its place
-                        {
-                            let hnsw = self.hnsw.load();
-                            hnsw.remove_node(node.id);
-                        }
+                        // FIND-831: the previous index entry is NOT removed here.
+                        // `CPIndex::add` upserts in place for an id that already
+                        // exists (`validate_node` overwrites bitset/vector/offset
+                        // and keeps the layer links), so the old entry is only
+                        // replaced when the pending op drains — the same contract
+                        // the non-txn `apply_insert` relies on. Removing it up
+                        // front opened a window where the KV held the new row and
+                        // the index held nothing, and the rollback below made that
+                        // window permanent: `get()` answered `None` for a row the
+                        // KV still had. A failing apply now leaves the previous
+                        // entry untouched, which is the state the rollback wants.
                         // FIND-222: raw remove (no bump) on purpose — this runs
                         // *before* the KV write, so the bump belongs after it
                         // (below). Removing the later `invalidate` because this

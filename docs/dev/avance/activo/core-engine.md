@@ -2194,3 +2194,28 @@ el propio SDK ya usa— los arregla a los tres.
   (2.7 MiB en crudo) — ~124× el volumen de vectores.
 - **Ids:** `FIND-669` (retirada del Backlog), **`FIND-906`** (sucesora: el trabajo de motor, mismo
   número medido y la decisión abierta), `FIND-675` (misma familia: el soak como verificación)
+
+## FIND-831 — el rollback de una txn deja el nodo indexado (retirada, 2026-11-29)
+
+- **El defecto:** `commit_transaction` hacía `hnsw.remove_node(id)` **antes** de
+  `apply_insert_with_txn`. Un op posterior del mismo txn que falla restauraba los bytes del KV
+  y no devolvía la entry del índice (la pending op se descarta con `pending_hnsw_batch.clear()`),
+  así que `get(id)` contestaba `None` **para una fila que seguía viva**. Clase: dato correcto en
+  disco, invisible por el índice — el mismo silencio que `FIND-812`, pero en el path de error.
+- **El arreglo no captura el offset previo: deja de desindexar.** `CPIndex::add` ya hace upsert
+  in-place para un id existente (`validate_node`, `src/index/graph/core.rs:331-336`), que es el
+  mecanismo del que ya dependía `apply_insert` no-txn. Re-añadir en el rollback exigía reconstruir
+  `bitset`+`vector`+offset; el puerto `VectorStoreRef` no expone el `FilterBitset`, y reconstruirlo
+  desde el header del vstore lo **trunca a 128 bits** (`src/storage/ops.rs:92`), perdiendo el filtro
+  de tenants con más de 128 bits. Con la entry en su sitio, el rollback no tiene nada que re-indexar.
+- **Coste aceptado (`ponytail:`):** en el path de éxito, un overwrite por txn actualiza el nodo en
+  su sitio en vez de re-insertarlo en el grafo (mismas vecindades, mismo nivel) — idéntico a
+  `insert()` no-txn. Un `rebuild_derived_indexes` recupera la calidad de vecindad si hiciera falta.
+- **Tests:** `txn_rollback_restores_the_previous_payload` (2 aserciones nuevas). Prove-It: en HEAD
+  cae con `lookup_index_offset(2)` → `None`; verde tras el arreglo con `get(2) == Some("old")`.
+  La aserción de cache de `FIND-222` pasa de **presencia** (`!contains_key(&2)`, que sólo era verde
+  porque no se servía nada) a **contenido** (el cache no contiene el payload rechazado), ahora
+  respaldada por dos aserciones positivas: la propiedad dejó de ser vacuamente cierta.
+- **Medido:** área `storage::engine` 444/444 · `certified_delete` 17/17 a 12 hilos.
+- **Ids:** `FIND-831` (retirada del Backlog), `FIND-222` (de donde salió la review R1), `FIND-812`
+  (misma clase: fila viva tratada como ausente), `FIND-826` (la lección de medir antes de atribuir)
