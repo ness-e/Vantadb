@@ -2,7 +2,7 @@
 title: "FIND-829: el tag ciego es recuperable por diccionario - falta la clave del indice"
 kind: task
 status: active
-description: "PARCIAL (D5): medicion del ataque de diccionario contra el indice real (40/40 tokens recuperados, 100 por ciento), contrato de la version con clave (k_blind) y DECISION DE ARQUITECTURA cerrada (vanta-arch, 2026-11-28): k_blind por familia desde el DEK de Artifact::BackendKv, TagKey explicito (no thread_local), modo sin clave = formato de hoy (rebuild cero para bases planas), master rotation no invalida tags. NO implementado: k_blind aparece en 0 ficheros de src."
+description: "PARCIAL (D5): medicion del ataque de diccionario contra el indice real (40/40 tokens, 100 por ciento), contrato de la version con clave y DECISION DE ARQUITECTURA cerrada (vanta-arch, 2026-11-28): k_blind por familia desde el DEK del backend, TagKey explicito, modo sin clave = formato de hoy (rebuild cero para bases planas), master rotation no invalida tags. NO implementado."
 ---
 
 # FIND-829: el `tag8` del índice es reversible por diccionario (PARCIAL: medición + contrato)
@@ -10,7 +10,8 @@ description: "PARCIAL (D5): medicion del ataque de diccionario contra el indice 
 ## Metadata
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-829`)
 - **Origen:** cierre de `FIND-513` (2026-11-27) · **Ver:** `FIND-513`, `FIND-830`
-- **Prioridad:** 🟡 Media · **Estado:** 🟡 PARCIAL — **medición + contrato + decisión de arquitectura (§2.5); implementación pendiente**
+- **Prioridad:** 🟡 Media
+- **Estado:** ⏳ IN PROGRESS - medicion + contrato + decision de arquitectura (2.5); implementacion pendiente, dueno vanta-arch
 - **Dueño del delta:** `vanta-arch` (el secreto por base y su registro) → después un carril Rust
 
 ## Lo que YA está hecho
