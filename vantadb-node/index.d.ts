@@ -493,11 +493,19 @@ export declare class VantaDb {
    * Insert or update a persistent memory record.
    *
    * `record`: `{ namespace, key, payload, metadata?, vector?, ttl_ms? }`.
+   * `vector` (EGO-13): optional `Float32Array` that **replaces**
+   * `record.vector` when given — the typed array crosses the boundary
+   * zero-copy instead of being boxed per element through serde.
    * Returns the created/updated record with system timestamps and version.
    */
-  put(record: MemoryInput): Promise<MemoryRecord>;
-  /** Insert or update multiple records. Returns the resulting records. */
-  putBatch(records: MemoryInput[]): Promise<MemoryRecord[]>;
+  put(record: MemoryInput, vector?: Float32Array): Promise<MemoryRecord>;
+  /**
+   * Insert or update multiple records. Returns the resulting records.
+   *
+   * `vectors` (EGO-13): optional parallel array of `Float32Array`, one per
+   * record (`vectors[i]` replaces `records[i].vector`). Lengths must match.
+   */
+  putBatch(records: MemoryInput[], vectors?: Float32Array[]): Promise<MemoryRecord[]>;
   /** Retrieve a memory record by namespace and key. Returns `null` if absent. */
   get(namespace: string, key: string): Promise<MemoryRecord | null>;
   /**
@@ -554,6 +562,7 @@ export declare class VantaDb {
   search(
     request: SearchRequest,
     abort?: AbortHandle | undefined | null,
+    queryVector?: Float32Array,
   ): Promise<MemorySearchHit[]>;
   /** Return stable runtime capabilities. */
   capabilities(): Capabilities;
@@ -718,7 +727,7 @@ export declare class VantaDb {
   graphragSearch(
     namespace: string,
     query?: string | undefined | null,
-    queryVector?: Array<number> | undefined | null,
+    queryVector?: number[] | Float32Array,
     abort?: AbortHandle | undefined | null,
     maxDegreePerNode?: number | undefined | null,
     minEdgeWeight?: number | undefined | null,

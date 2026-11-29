@@ -15,6 +15,7 @@
 //! - All `Error`s map to `napi::Error` with a `"{VANTADB_CODE}: {Display}"`
 //!   message so the TS wrapper can recover the stable error code (ERR-TS-01).
 
+use napi::bindgen_prelude::{Either, Float32Array};
 use napi::Error;
 use napi_derive::napi;
 use serde_json::{json, Map, Value};
@@ -397,34 +398,57 @@ impl VantaDB {
     /// Insert or update a persistent memory record.
     ///
     /// `record`: `{ namespace, key, payload, metadata?, vector?, ttl_ms? }`.
+    /// `vector` (EGO-13): optional `Float32Array` that **replaces**
+    /// `record.vector` when given — the typed array crosses the boundary
+    /// zero-copy instead of being boxed per element through serde.
     /// Returns the created/updated record with system timestamps and version.
     #[napi(ts_return_type = "Promise<MemoryRecord>")]
     pub async fn put(
         &self,
         #[napi(ts_arg_type = "MemoryInput")] record: Value,
+        #[napi(ts_arg_type = "Float32Array")] vector: Option<Float32Array>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
-        let input = parse_memory_input(&record)?;
+        let mut input = parse_memory_input(&record)?;
+        if let Some(buf) = vector.as_ref() {
+            input.vector = Some(typed_vector(buf, "vector")?);
+        }
         let out = spawn_blocking(move || engine.put(input)).await?;
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 
     /// Insert or update multiple records. Returns the resulting records.
+    ///
+    /// `vectors` (EGO-13): optional parallel array of `Float32Array`, one per
+    /// record (`vectors[i]` replaces `records[i].vector`). Lengths must match.
     #[napi(ts_return_type = "Promise<MemoryRecord[]>")]
     pub async fn put_batch(
         &self,
         #[napi(ts_arg_type = "MemoryInput[]")] records: Value,
+        #[napi(ts_arg_type = "Float32Array[]")] vectors: Option<Vec<Float32Array>>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
         let arr = records
             .as_array()
             .ok_or_else(|| Error::from_reason("records must be an array"))?;
-        let inputs = arr
+        let mut inputs = arr
             .iter()
             .map(parse_memory_input)
             .collect::<napi::Result<Vec<MemoryInput>>>()?;
+        if let Some(buffers) = vectors.as_ref() {
+            if buffers.len() != inputs.len() {
+                return Err(Error::from_reason(format!(
+                    "`vectors` must carry one Float32Array per record (got {} for {} records)",
+                    buffers.len(),
+                    inputs.len()
+                )));
+            }
+            for (input, buf) in inputs.iter_mut().zip(buffers.iter()) {
+                input.vector = Some(typed_vector(buf, "vector")?);
+            }
+        }
         let out = spawn_blocking(move || engine.put_batch(inputs)).await?;
         serde_json::to_value(&out).map_err(serde_map_err)
     }
@@ -547,10 +571,16 @@ impl VantaDB {
         &self,
         #[napi(ts_arg_type = "SearchRequest")] request: Value,
         abort: Option<&AbortHandle>,
+        #[napi(ts_arg_type = "Float32Array")] query_vector: Option<Float32Array>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
-        let request = parse_search_request(&request)?;
+        let mut request = parse_search_request(&request)?;
+        // EGO-13: a typed array here replaces `request.query_vector`, skipping
+        // the per-element serde box for the whole vector.
+        if let Some(buf) = query_vector.as_ref() {
+            request.query_vector = typed_vector(buf, "query_vector")?;
+        }
         // The borrow ends here: only the cloned `Arc` (Send + Sync) crosses
         // the await below, so the future stays `Send`.
         let abort_notify: Option<Arc<Notify>> = abort.map(|h| h.notify.clone());
@@ -1022,15 +1052,20 @@ impl VantaDB {
         &self,
         namespace: String,
         query: Option<String>,
-        query_vector: Option<Vec<f64>>,
+        #[napi(ts_arg_type = "number[] | Float32Array")] query_vector: Option<
+            Either<Vec<f64>, Float32Array>,
+        >,
         abort: Option<&AbortHandle>,
         max_degree_per_node: Option<u32>,
         min_edge_weight: Option<f64>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
+        // EGO-13: a `Float32Array` crosses zero-copy; a plain `number[]` keeps
+        // the f64 → f32 narrowing with the range guard.
         let query_vector = match query_vector {
-            Some(v) => {
+            Some(Either::B(buf)) => Some(typed_vector(&buf, "query_vector")?),
+            Some(Either::A(v)) => {
                 if v.len() > MAX_VEC_DIM {
                     return Err(Error::from_reason(format!(
                         "`query_vector` exceeds max vector dimension {MAX_VEC_DIM}"
@@ -1994,6 +2029,26 @@ fn get_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Vec<f32>> {
             "missing required field `{key}`"
         ))),
     }
+}
+
+/// EGO-13: zero-copy `Float32Array` → `Vec<f32>`.
+///
+/// The same guards the serde path applies (`MAX_VEC_DIM`, finiteness), applied
+/// to the borrowed slice: a `Float32Array` already holds `f32`, so nothing is
+/// narrowed or boxed per element — the whole point of the typed path.
+fn typed_vector(buf: &Float32Array, key: &str) -> napi::Result<Vec<f32>> {
+    let slice: &[f32] = buf.as_ref();
+    if slice.len() > MAX_VEC_DIM {
+        return Err(Error::from_reason(format!(
+            "`{key}` exceeds max vector dimension {MAX_VEC_DIM}"
+        )));
+    }
+    if let Some(pos) = slice.iter().position(|f| !f.is_finite()) {
+        return Err(Error::from_reason(format!(
+            "`{key}[{pos}]` must be a finite number"
+        )));
+    }
+    Ok(slice.to_vec())
 }
 
 fn get_opt_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Option<Vec<f32>>> {
