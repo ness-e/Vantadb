@@ -3051,6 +3051,63 @@ Interleaves `1,000` episodic writes, `1,000` filtered hybrid searches (`exclude_
 | **Hybrid search latency (overall)** | p50 **27.72 ms** · p95 **108.94 ms** · p99 **168.25 ms** | ⚠️ Linear drift: Turn 100 p50 `0.91 ms` → Turn 1,000 p50 `63.59 ms` (p95 `166.43 ms`) |
 | **Process RSS & Disk** | RSS `36.82 MiB` → **`126.53 MiB`** (`+89.71 MiB`) · Disk `71.71 MiB` | Tracked for incremental tombstone/segment compaction |
 
+### 27.1 Drift attribution (2026-11-27): **it is the corpus, not the tombstones** — `FIND-669` → `FIND-906`
+
+> **Source of truth:** [`evals/soak_test.py`](../../../evals/soak_test.py) `--variant` and
+> [`evals/search_scaling_probe.py`](../../../evals/search_scaling_probe.py); artifacts
+> `evals/results/soak_1000t_{baseline,no-supersede,no-forget,full}.json`,
+> `evals/results/soak_10000t_full.json`, `evals/results/search_scaling_probe.json`.
+
+The drift above was attributed to tombstones/supersession chains. It is not: **four
+variants of the same workload**, one mechanism off each, 1,000 turns each in its own run
+(`python evals/soak_test.py --turns 1000 --variant <v> --max-slope-factor 3.0`):
+
+| Variant | Mechanisms active | p50 first→last checkpoint | Factor | Live keys | superseded | purges |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | put | 0.383 → 27.457 ms | **71.69×** | 100 → 1 000 | **0** | **0** |
+| `no-supersede` | put + forget | 0.500 → 24.706 ms | **49.41×** | 100 → 1 000 | 0 | 10 |
+| `no-forget` | put + supersede | 0.832 → 23.474 ms | **28.21×** | 105 → 1 050 | 48 | 0 |
+| `full` | put + supersede + forget | 0.542 → 20.886 ms | **38.54×** | 105 → 1 050 | 48 | 10 |
+
+The variant with **zero tombstones, zero chains and zero rewrites** (`baseline`:
+`superseded = 0`, `purges = 0`) drifts **more** than the complete one (71.69× vs 38.54×).
+58 events in 1,000 turns cannot produce a sustained slope.
+
+The fixed-size probe separates the two things the soak mixes (a fresh database per N,
+exactly N keys, 100 identical searches, median of 3):
+
+| n_keys | p50 (ms) | p95 (ms) | p99 (ms) | µs/key |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 3.099 | 3.540 | 3.892 | 30.989 |
+| 250 | 9.697 | 12.500 | 15.718 | 38.789 |
+| 500 | 25.460 | 31.000 | 35.690 | 50.921 |
+| 1 000 | 59.447 | 68.411 | 71.268 | 59.447 |
+| 2 000 | 85.096 | 117.179 | 127.484 | 42.548 |
+
+**Growth exponent (log–log slope of p50 vs n_keys): `1.148`**; `µs/key` ×1.373 over a
+corpus 20× larger. The search is **linear in the corpus** — the soak gains one key per
+turn, so the "drift" is the search space growing, not an accumulation inside the engine.
+`flat_threshold: Some(10_000)` (`HnswConfig`) makes the index do a **flat scan** below
+10 000 nodes, and no run above goes past it.
+
+Re-measured on 2026-11-28 with the binding rebuilt from `HEAD` (`c73e5787b`) on a machine
+carrying another lane's full test suite (5 `cargo`/`rustc`): exponent **1.393** (`µs/key`
+×3.08), with the run's own p99 reaching 1 413 ms against a 267 ms p50. The two runs bracket
+**1.15–1.39** — both far from the quadratic 2.0, and the invariant that survives both is the
+one that matters: the cost **follows the corpus**, per-key cost stays the same order.
+
+Cross-check at the scale the row asked for (`--turns 10000 --variant full`, a real ~2 h
+run, artifact `soak_10000t_full.json`): p50 0.455 → 163.131 ms (**factor 358.53**, gate
+`--max-slope-factor 3.0` **FAILED**, exit 1) while the corpus grew **100×** (105 → 10 500
+keys) and `µs/key` only **×3.586** ⇒ implicit exponent **1.277**, far from the quadratic
+2.0. Measured and **not attributed**: RSS **371.04 MiB (delta +334.44 MiB)** for 10 500
+64d vectors (**2.7 MiB** raw) — ~124× the vector volume, which neither the corpus nor the
+tombstones explain.
+
+**Why pruning is not the fix:** there are no tombstones to prune. The work that remains is
+`src/index/**` (the flat-scan threshold, and whether the drift gate is defined on absolute
+p50 or on `µs/key`) and is tracked as **`FIND-906`**.
+
 ---
 
 ## 28. WASM Comparative & Lock-Free `SharedArrayBuffer` Multi-Worker Benchmarks

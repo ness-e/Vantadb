@@ -2166,3 +2166,31 @@ el propio SDK ya usa— los arregla a los tres.
 - **Ids:** `FIND-222`, `FIND-190` (misma clase: write path que invalida), `FIND-809` (`purge_lock`,
   el lock que se comprobó antes de añadir el contador), `FIND-826` (test de carrera no determinista),
   `FIND-831` (rollback sin re-indexar, colateral)
+
+## FIND-669 — la deriva del soak no son los tombstones: es el corpus lineal (retirada, 2026-11-28)
+
+- **La premisa de la fila se refutó con medición.** La fila pedía atribuir la deriva del soak a
+  `(a)` tombstones, `(b)` re-escaneo de cadenas `superseded` o `(c)` re-escritura en `forget(certified)`,
+  y arreglarlo con poda/compactación incremental. Cuatro variantes del mismo workload, apagando un
+  mecanismo por vez a 1 000 turnos: `baseline` (put solo) **71.69×**, `no-supersede` 49.41×,
+  `no-forget` 28.21×, `full` 38.54×. La variante sin supersede **ni** forget —cero tombstones, cero
+  cadenas, cero reescrituras (`superseded = 0`, `purges = 0` en el artefacto)— deriva **más** que la
+  completa: ni los tombstones ni las cadenas ni la reescritura son el cuello.
+- **El mecanismo real, medido con un instrumento determinista** (`evals/search_scaling_probe.py`: base
+  nueva por N, N claves, 100 búsquedas, mediana de 3): p50 3.099 ms a 100 claves → 85.096 ms a 2 000,
+  **exponente log-log 1.148**, `us/clave` ×1.373 sobre un corpus 20× mayor. La búsqueda es **lineal en
+  el corpus** y el soak gana una clave por turno. Confirmado a 10 000 turnos (corrida real, ~2 h):
+  factor **358.53** con corpus ×100 ⇒ exponente implícito **1.277**.
+- **Por qué no se arregla aquí:** `flat_threshold: Some(10_000)` en `HnswConfig` hace que el índice
+  escanee plano por debajo de 10 000 nodos y ninguna corrida lo pasa; **podar no cambia nada porque no
+  hay tombstones que podar**. El arreglo y la decisión de qué mide el gate (p50 absoluto vs `us/clave`)
+  son de `src/index/**`.
+- **Lo que quedó entregado en `evals/`:** gate `--max-slope-factor` (sale 1 cuando la pendiente supera
+  el techo, y **falla hoy** en las cuatro variantes), `--variant` de atribución, la sonda con exponente,
+  y dos defectos del arnés corregidos: el RSS devolvía `0.0` en cualquier fallo y se imprimía como
+  medición (ahora `None`/`rss_available: false`), y `Certified Forgets Verified` estaba hardcodeado a
+  `/10` (ahora `/{total_purged}`).
+- **Deuda medida y no atribuida:** RSS 371.04 MiB (delta +334.44 MiB) para 10 500 vectores de 64d
+  (2.7 MiB en crudo) — ~124× el volumen de vectores.
+- **Ids:** `FIND-669` (retirada del Backlog), **`FIND-906`** (sucesora: el trabajo de motor, mismo
+  número medido y la decisión abierta), `FIND-675` (misma familia: el soak como verificación)
