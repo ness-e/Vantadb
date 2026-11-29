@@ -1,14 +1,19 @@
 //! Local filesystem wiki sources (MEM-29 — D36: local paths only, no network).
 //!
-//! Recursively discovers `.md` files under a root directory, enforcing:
+//! Recursively discovers the files accepted by the document-ingestor registry
+//! ([`super::ingestors::default_ingestors`]) under a root directory, enforcing:
 //! - **Path traversal guard**: every file is canonicalized and must remain
 //!   inside the canonicalized root (`starts_with`) — symlink escapes and
 //!   `..`-crafted paths are rejected/skipped.
+//! - **Traversal denylist**: dependency/build trees (`node_modules`, `dist`,
+//!   `target`, …) and lock files are never walked ([`SKIP_DIRS`],
+//!   [`SKIP_FILES`]). Without it, widening acceptance to the registry would
+//!   index `package-lock.json`, which is json.
 //! - **SOURCE_CHAR_BUDGET**: at most [`SOURCE_CHAR_BUDGET`] characters of
 //!   source content are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
 //!   file that crosses the budget is truncated to fit.
-//! - Non-`.md`, unreadable or non-UTF-8 files are skipped with a trace log
-//!   (pre-mortem: binary files mixed into the tree).
+//! - Unreadable or non-UTF-8 files are skipped with a trace log (pre-mortem:
+//!   binary files mixed into the tree).
 //!
 //! The traversal itself (`collect_text_files`, `pub(crate)`) is shared with
 //! the document ingestors (MEMG-08, `super::ingestors`) so the traversal guard
@@ -18,10 +23,47 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
+use super::ingestors::default_ingestors;
+
 /// Total character budget for scanned sources (Vanta memory engine ingest-v2/index.ts:78).
 pub const SOURCE_CHAR_BUDGET: usize = 28_000;
 
-/// One discovered markdown source.
+/// Directories the traversal never enters: dependency trees, build output and
+/// VCS metadata. Matched on the directory **name** at any depth.
+///
+/// `ponytail:` hardcoded denylist, not a `.gitignore` reader — it covers the
+/// noise every JS/Rust/Python repo produces without a parser. A gitignore-aware
+/// walk is the remaining half of `FIND-120` item (a).
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".next",
+    ".turbo",
+    ".venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "venv",
+    "vendor",
+];
+
+/// File names never accepted, lowercased. Lock files are generated, huge, and
+/// carry no knowledge a reader would want back.
+const SKIP_FILES: &[&str] = &[
+    "cargo.lock",
+    "composer.lock",
+    "gemfile.lock",
+    "package-lock.json",
+    "pipfile.lock",
+    "poetry.lock",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
+
+/// One discovered source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceFile {
     /// Path relative to the scan root, forward-slash separated (stable across OS).
@@ -30,27 +72,32 @@ pub struct SourceFile {
     pub content: String,
 }
 
-/// Recursively collect `.md` sources under `root`, oldest-budget-first in
-/// lexicographic path order. Errors with [`Error::InvalidInput`] when the
-/// root does not exist / is not a directory.
+/// Recursively collect the sources the ingestor registry accepts under `root`,
+/// oldest-budget-first in lexicographic path order. Errors with
+/// [`Error::InvalidInput`] when the root does not exist / is not a directory.
 pub fn scan_local_sources(root: &Path) -> Result<Vec<SourceFile>> {
     let mut files = Vec::new();
     let mut budget = SOURCE_CHAR_BUDGET;
-    collect_text_files(root, &|ext| ext == "md", &mut |rel_path, content| {
-        let char_count = content.chars().count();
-        if char_count >= budget {
-            // Budget exhausted: include the truncation that fits, then stop.
-            files.push(SourceFile {
-                rel_path,
-                content: content.chars().take(budget).collect(),
-            });
-            budget = 0;
-            return false;
-        }
-        budget -= char_count;
-        files.push(SourceFile { rel_path, content });
-        true
-    })?;
+    let registry = default_ingestors();
+    collect_text_files(
+        root,
+        &|ext| registry.iter().any(|i| i.extensions().contains(&ext)),
+        &mut |rel_path, content| {
+            let char_count = content.chars().count();
+            if char_count >= budget {
+                // Budget exhausted: include the truncation that fits, then stop.
+                files.push(SourceFile {
+                    rel_path,
+                    content: content.chars().take(budget).collect(),
+                });
+                budget = 0;
+                return false;
+            }
+            budget -= char_count;
+            files.push(SourceFile { rel_path, content });
+            true
+        },
+    )?;
     Ok(files)
 }
 
@@ -71,9 +118,9 @@ fn ensure_within_root(root: &Path, path: &Path) -> bool {
 /// error — unreadable files, non-UTF-8 content and escaping paths are skipped
 /// with a trace log (pre-mortem: binary files mixed into the tree).
 ///
-/// This is the single traversal implementation shared by the `.md` wiki
-/// scanner ([`scan_local_sources`]) and the document ingestors
-/// (`super::ingestors`) — the path-traversal guard must not be duplicated.
+/// This is the single traversal implementation shared by the wiki scanner
+/// ([`scan_local_sources`]) and the document ingestors (`super::ingestors`) —
+/// the path-traversal guard must not be duplicated.
 pub(crate) fn collect_text_files(
     root: &Path,
     accept: &dyn Fn(&str) -> bool,
@@ -114,13 +161,28 @@ fn walk_files(
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if meta.is_dir() {
+            // FIND-120: `node_modules`, `dist`, `target` and friends are noise
+            // in every repo; walking them costs I/O and pollutes the index.
+            if SKIP_DIRS.contains(&name.as_str()) {
+                tracing::debug!(path = %path.display(), "wiki scan: denylisted directory");
+                continue;
+            }
             if !walk_files(root, &path, accept, visit) {
                 return false;
             }
             continue;
         }
         if !meta.is_file() {
+            continue;
+        }
+        if SKIP_FILES.contains(&name.as_str()) {
+            tracing::debug!(path = %path.display(), "wiki scan: lock/generated file skipped");
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -196,16 +258,64 @@ mod tests {
     }
 
     #[test]
-    fn scanner_filters_non_md_and_empty_files() {
+    fn scanner_filters_non_registry_and_empty_files() {
         let root = temp_root();
         write(root.path(), "keep.md", "real");
-        write(root.path(), "skip.txt", "not markdown");
+        write(root.path(), "skip.png", "not text");
         write(root.path(), "empty.md", "");
 
         let files = scan_local_sources(root.path()).expect("scan");
 
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].rel_path, "keep.md");
+    }
+
+    /// FIND-120: the `.md`-only predicate was a relic — a multi-format registry
+    /// (`ingestors::default_ingestors`) has decided acceptance since `42fb7c86a`.
+    /// A scanner that answers a narrower format set than the registry is a second
+    /// source of truth for the same decision.
+    #[test]
+    fn scanner_accepts_every_registry_format() {
+        let root = temp_root();
+        write(root.path(), "a.md", "doc");
+        write(root.path(), "b.txt", "plain");
+        write(root.path(), "c.json", "{}");
+        write(root.path(), "d.csv", "x,y\n1,2\n");
+        write(root.path(), "e.markdown", "doc");
+        write(root.path(), "f.jsonl", "{}\n");
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec!["a.md", "b.txt", "c.json", "d.csv", "e.markdown", "f.jsonl"],
+            "every extension the registry declares must be collected"
+        );
+    }
+
+    /// The widening above is only safe with the traversal denylist: `json` is a
+    /// registry format and `package-lock.json` is a json file. Measured against
+    /// the widened predicate *without* the denylist, this test goes red — that
+    /// is the whole point of keeping them in one commit.
+    #[test]
+    fn scanner_skips_dependency_noise() {
+        let root = temp_root();
+        write(root.path(), "keep.md", "real");
+        write(root.path(), "node_modules/pkg/readme.md", "vendor noise");
+        write(root.path(), "node_modules/pkg/data.json", "{}");
+        write(root.path(), "dist/bundle.txt", "build output");
+        write(root.path(), ".git/config.json", "{}");
+        write(root.path(), "package-lock.json", "{}");
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec!["keep.md"],
+            "node_modules/dist/.git and lock files must not be indexed"
+        );
     }
 
     #[test]
