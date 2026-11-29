@@ -94,6 +94,12 @@ async function measure(records) {
       await db.putBatch(docs.slice(i, i + BATCH));
     }
     out.insert_ms = Number((performance.now() - t0).toFixed(2));
+    // FIND-668: the lexical leg now keeps scored posting lists in RAM. The RSS
+    // after the insert is the baseline; the delta after the searches is what
+    // warming the index costs (FIND-906 already carries unattributed growth, so
+    // a cache that adds memory has to say how much).
+    const rssMb = () => Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+    out.rss_mb_after_insert = rssMb();
 
     const q = vec(42);
     const vecSamples = [];
@@ -117,10 +123,28 @@ async function measure(records) {
     }
     out.search_hybrid = summarize(hybSamples);
 
+    // FIND-668: the hybrid calls the dense leg with the *candidate budget*
+    // (`hybrid_candidate_budget`, 4×top_k), not with top_k, so the dense cost
+    // the hybrid actually pays is not the `search_vector` column above. This is
+    // that leg at the budget the hybrid really asks for — without it the
+    // residual gets attributed to the wrong module.
+    const budget = Math.max(TOP_K * 4, 32);
+    const vecBudgetSamples = [];
+    for (let i = 0; i < SEARCHES; i++) {
+      const t = performance.now();
+      await db.search({ namespace: NS, query_vector: q, top_k: budget });
+      vecBudgetSamples.push(performance.now() - t);
+    }
+    out.search_vector_at_budget = summarize(vecBudgetSamples);
+
     out.hybrid_over_vector_p50 =
       out.search_vector.p50 > 0
         ? Number((out.search_hybrid.p50 / out.search_vector.p50).toFixed(2))
         : null;
+    out.rss_mb_after_search = rssMb();
+    out.rss_mb_growth = Number(
+      (out.rss_mb_after_search - out.rss_mb_after_insert).toFixed(1),
+    );
   } finally {
     await db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -137,8 +161,8 @@ const main = async () => {
   console.log("VantaDB native (N-API) search probe — FIND-668");
   console.log(`  dim=${DIM} top_k=${TOP_K} searches=${SEARCHES}`);
   console.log("");
-  console.log("records | insert (ms) | vec p50 | vec p95 | hyb p50 | hyb p95 | hyb/vec");
-  console.log("--------+-------------+---------+---------+---------+---------+--------");
+  console.log("records | insert (ms) | vec p50 | vec p95 | hyb p50 | hyb p95 | hyb/vec | vec@budget | rss MB (+growth)");
+  console.log("--------+-------------+---------+---------+---------+---------+--------+------------+----------------");
 
   const results = [];
   for (const n of sizes) {
@@ -152,7 +176,9 @@ const main = async () => {
         `${String(r.search_hybrid.p50).padStart(7)} | ${String(r.search_hybrid.p95).padStart(
           7,
         )} | ` +
-        `${String(r.hybrid_over_vector_p50).padStart(6)}x`,
+        `${String(r.hybrid_over_vector_p50).padStart(6)}x | ` +
+        `${String(r.search_vector_at_budget.p50).padStart(10)} | ` +
+        `${String(r.rss_mb_after_search).padStart(7)} (+${r.rss_mb_growth})`,
     );
   }
 

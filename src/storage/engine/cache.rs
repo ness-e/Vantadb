@@ -3,13 +3,15 @@
 //! [`CacheLayer`] owns the five pure-cache fields extracted from
 //! `StorageEngine` (C2S3b, SRP): volatile LRU-ish map, the two BM25
 //! caches, the cardinality map and the predictive
-//! [`CacheWarmer`](crate::cache_warmer::CacheWarmer).
+//! [`CacheWarmer`](crate::cache_warmer::CacheWarmer). `FIND-668` adds a sixth:
+//! the scored posting lists behind a generation stamp.
 //! No I/O, no WAL, no backend access — unit-testable without storage.
 //! Delegation is 1:1, same lock discipline the engine used inline
 //! (`try_write` fast path with `read` fallback on contention, ERR-036).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use parking_lot::RwLock;
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -39,6 +41,16 @@ pub(crate) struct CacheLayer {
     pub(crate) text_stats: RwLock<HashMap<(String, String), crate::text_index::TextTermStats>>,
     /// In-memory cache for BM25 namespace stats.
     pub(crate) text_ns: RwLock<HashMap<String, crate::text_index::TextNamespaceStats>>,
+    /// Text-index generation (`FIND-668`): bumped by every committed
+    /// `TextIndex` write. A cached posting list stamped with an older value is
+    /// stale and is ignored on sight.
+    ///
+    /// The stamp is intentionally global rather than per term: a namespace
+    /// write invalidates every cached list, which costs a rebuild and can never
+    /// answer from a corpus state that no longer exists.
+    pub(crate) text_generation: AtomicU64,
+    /// Already-scored posting lists, per `(namespace, token tag hex)`.
+    pub(crate) text_postings: RwLock<TextPostingsCache>,
     /// Lightweight cardinality statistics for query optimization.
     pub(crate) cardinality_stats: RwLock<HashMap<String, HashMap<String, usize>>>,
     /// Predictive cache warmer for co-access tracking and prefetch (OLD-20).
@@ -57,6 +69,8 @@ impl CacheLayer {
             invalidation_generation: AtomicU64::new(0),
             text_stats: RwLock::new(HashMap::new()),
             text_ns: RwLock::new(HashMap::new()),
+            text_generation: AtomicU64::new(0),
+            text_postings: RwLock::new(TextPostingsCache::default()),
             cardinality_stats: RwLock::new(cardinality_stats),
             warmer: crate::cache_warmer::CacheWarmer::new(),
         }
@@ -109,6 +123,114 @@ impl CacheLayer {
         let mut guard = self.volatile.write();
         self.note_invalidation();
         guard.remove(&id);
+    }
+
+    // ── Scored posting lists (FIND-668) ───────────────────────────────────
+
+    /// Generation a cached posting list must match to be usable.
+    pub(crate) fn text_index_generation(&self) -> u64 {
+        self.text_generation.load(Ordering::SeqCst)
+    }
+
+    /// Declare every cached posting list stale. Callers bump **after** the
+    /// `TextIndex` write committed, so a list can only be built from a corpus
+    /// state that includes that write.
+    pub(crate) fn bump_text_index_generation(&self) {
+        self.text_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The scored list for one term, or `None` when absent or stale.
+    pub(crate) fn cached_scored_postings(
+        &self,
+        key: &(String, String),
+    ) -> Option<Arc<Vec<(u128, f32)>>> {
+        let guard = self.text_postings.read();
+        let (stamp, list) = guard.lists.get(key)?;
+        (*stamp == self.text_index_generation()).then(|| Arc::clone(list))
+    }
+
+    /// Whether a term with this many matching documents is worth caching.
+    ///
+    /// One list longer than [`MAX_CACHEABLE_POSTING_LIST`] would evict every
+    /// other list and is better paid per query.
+    pub(crate) fn caches_scored_postings(&self, df: u64) -> bool {
+        df <= MAX_CACHEABLE_POSTING_LIST as u64
+    }
+
+    /// Cache one term's scored postings, stamped with `generation`.
+    ///
+    /// A list longer than [`MAX_CACHEABLE_POSTING_LIST`] is not cached: one
+    /// such term would evict the whole cache and is better paid per query.
+    pub(crate) fn store_scored_postings(
+        &self,
+        key: (String, String),
+        generation: u64,
+        list: Arc<Vec<(u128, f32)>>,
+    ) {
+        let mut guard = self.text_postings.write();
+        guard.store(key, generation, list);
+    }
+}
+
+/// Ceiling on the postings held across every cached term list.
+///
+/// One entry is 32 B (`u128` + `f32` with the `u128` alignment), so the ceiling
+/// is the whole memory knob: 2 M postings ≈ 64 MB worst case. Past it the cache
+/// drops half of its lists — same watermark policy as the stats caches, and the
+/// only cost of an eviction is a rebuild.
+pub(crate) const MAX_CACHED_POSTINGS: usize = 2_000_000;
+
+/// A single term matching more documents than this is scored on every query
+/// instead of being cached: one such list would evict every other list.
+pub(crate) const MAX_CACHEABLE_POSTING_LIST: usize = 250_000;
+
+/// Already-scored posting lists, keyed by `(namespace, token tag hex)`.
+///
+/// BM25's contribution for one posting is fixed for a given corpus state —
+/// `idf` and `avg_doc_len` are namespace-level, `tf` and `doc_len` per document
+/// — so the list can be stored already scored. A repeated term then costs one
+/// hash probe plus a linear walk instead of a `range` scan of `Σdf` entries,
+/// a decode per entry, and a doc-stats pass (measured: 9.8 ms + 6.5 ms + 6.5 ms
+/// of a 23 ms lexical leg at 10 000 documents, `FIND-668`).
+///
+/// Staleness is handled by the stamp, never by the key: any `TextIndex` write
+/// bumps the engine's generation and every list built before it stops matching.
+/// A stale list is ignored on sight and reclaimed by the watermark, so a write
+/// costs correctness nothing and memory only until the next eviction.
+#[derive(Default)]
+pub(crate) struct TextPostingsCache {
+    /// `(generation, scored list)` per term.
+    lists: HashMap<(String, String), (u64, Arc<Vec<(u128, f32)>>)>,
+    /// Postings currently held (sum of the cached list lengths).
+    held: usize,
+}
+
+impl TextPostingsCache {
+    fn store(&mut self, key: (String, String), generation: u64, list: Arc<Vec<(u128, f32)>>) {
+        if list.len() > MAX_CACHEABLE_POSTING_LIST {
+            return;
+        }
+        let len = list.len();
+        if let Some((_, replaced)) = self.lists.insert(key, (generation, list)) {
+            self.held = self.held.saturating_sub(replaced.len());
+        }
+        self.held += len;
+        if self.held > MAX_CACHED_POSTINGS {
+            // ponytail: watermark eviction — drop half the lists, arbitrary
+            // order. Picking victims by recency or hit rate is a policy the
+            // numbers do not ask for yet; a miss only costs a rebuild.
+            let surplus: Vec<(String, String)> = self
+                .lists
+                .keys()
+                .take(self.lists.len() / 2)
+                .cloned()
+                .collect();
+            for victim in surplus {
+                if let Some((_, dropped)) = self.lists.remove(&victim) {
+                    self.held = self.held.saturating_sub(dropped.len());
+                }
+            }
+        }
     }
 }
 

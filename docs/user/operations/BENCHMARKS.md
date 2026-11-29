@@ -1224,14 +1224,68 @@ reconstruye): medido hoy da `search_hybrid` p50 **94.36 ms** contra 12.90 ms
 nativo a la misma shape, consistente con el comportamiento viejo. Reconstruir
 `vantadb-wasm` mide la mejora del lado WASM.
 
-**Delta declarado (FIND-668 sigue abierto por esto):** a 10 000 registros con
-**ambos** términos del query matcheando **el corpus entero** (Σdf = 2n), la
-híbrida queda en **14.58×** la vectorial, no en el ≤4× de la vara. El residuo no
-es materialización — es el **scan + decode de los postings** (O(Σdf): ~0,9 µs por
-posting en la pata léxica, verificado plano respecto del tamaño del payload) más
-un scan de doc-stats por namespace. Bajarlo exige que los postings dejen de ser
-un range-scan del backend (caché en RAM o decoding sin copia): `src/text_index.rs`
-y `src/storage/**`, dueño `vanta-engine`.
+### Segundo pase 2026-11-29 — el residuo era el `range` de postings
+
+El pase 1 dejó la híbrida en `14.6–15.7×` y el delta escrito apuntaba al scan de
+postings. Antes de elegir una solución se **midió el reparto** con
+instrumentación opt-in de la pata léxica (`VANTA_TEXT_PROFILE=1` imprime una
+línea `LEXPROF` por query con scan, loop, doc-stats e hidratación). Mediana de 20
+queries híbridas a 10 000 registros, 2 términos, Σdf = 20 000 postings:
+
+| etapa de la pata léxica | antes | después |
+|---|---:|---:|
+| `scan_partition_prefix_iter` (fjall `range` + `to_vec` por entrada) | 10.43 ms | 0 (hit) |
+| decode postcard + `doc_len` + BM25 + acumular | 6.33 ms | 0 (hit) |
+| scan de doc-stats del namespace (10 000 entradas) | 6.42 ms | 0 (hit) |
+| hidratar la ventana (`get_many` 40) | 0.41 ms | 0.61 ms |
+| acumular + ordenar + co-access | ~0.90 ms | ~0.42 ms |
+| **pata léxica** | **24.53 ms** | **1.03 ms** |
+
+La solución: **caché en RAM de las listas ya puntuadas** por
+`(namespace, tag del término)`, válidas contra un contador de generación que
+sube en cada escritura al `TextIndex` (`src/storage/engine/cache.rs` +
+`partition.rs`). La contribución BM25 es fija por estado del corpus, así que se
+guarda ya calculada: un término repetido cuesta un hash probe y un recorrido
+lineal. Las queries con **frases** siguen por el camino con scan (necesitan las
+posiciones, que la lista puntuada no lleva).
+
+Descartadas con el reparto en la mano: el **decode sin copia** ahorraría el 26 %
+del loop pero deja el scan intacto (ratio ~11×), y **cambiar la estructura de
+postings** (un blob por término) sigue leyendo Σdf postings, así que no elimina
+ni decode ni doc-stats, y agrega read-modify-write por inserción.
+
+**Mediana de 9 corridas del addon reconstruido** (`--searches 20`, `top_k=10` →
+budget 40):
+
+| registros | vector p50 | híbrida p50 | rango híbrida | `hyb/vec` |
+|---:|---:|---:|---:|---:|
+| 500 | 0.92 ms | **4.98 ms** | 4.93–5.22 | 4.7–6.8× |
+| 2 000 | 1.06 ms | **5.83 ms** | 5.51–8.99 | 3.99–6.97× |
+| 10 000 | 2.87 ms | **7.93 ms** | 7.17–11.31 | **2.94×** (2.40–4.06) |
+
+Pendiente 2 000 → 10 000: ×1.36 → exponente **0.19** (antes 0.83).
+
+**Arnés oficial, pase 2 (2 000 × 384d × 200q, native):**
+
+| operación | p50 / p99 |
+| :--- | ---: |
+| search_vector | 2.24 / 2.72 ms |
+| **search_hybrid** | **6.77 / 12.49 ms** |
+
+**RSS:** el probe reporta el crecimiento de `process.memoryUsage().rss` tras
+calentar el índice: **+6.3 a +7.3 MB** a 10 000 registros (70 000 postings;
+mediana 6.6). El escalón entre 2 000 y 10 000 (≈ 2 MB por 8 000 documentos)
+coincide con el techo analítico de la caché (70 000 × 32 B ≈ 2.2 MB); el piso de
+~5 MB es estado caliente previo. Techo de la caché: 2 M postings ≈ 64 MB con
+evicción por marca de agua.
+
+**Dónde quedó el residuo:** la pata léxica es ahora **1.03 ms de los 7.93 ms** de
+la híbrida. El resto se fue a la **pata densa con el candidate budget de la
+híbrida** (4×`top_k` = 40): una sonda nueva del probe
+(`search_vector_at_budget`) mide esa pata en **7.43 ms** de mediana a 10 000. Es
+decir, `hyb/vec` ya casi no mide el índice de texto: mide HNSW a 40 candidatos
+contra HNSW a 10. Eso es `FIND-906` (búsqueda lineal / `flat_threshold`), y es la
+evidencia que se anota ahí.
 
 ---
 

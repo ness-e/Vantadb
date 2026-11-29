@@ -21,7 +21,11 @@ impl StorageEngine {
     ) -> Result<()> {
         self.ensure_writable()?;
         let _guard = self.acquire_insert_lock("acquire insert_lock in put_to_partition")?;
-        self.backend.put(partition, key, value)
+        self.backend.put(partition, key, value)?;
+        if partition == BackendPartition::TextIndex {
+            self.cache.bump_text_index_generation();
+        }
+        Ok(())
     }
 
     /// Execute a batch of write operations atomically against the backend.
@@ -31,8 +35,21 @@ impl StorageEngine {
     /// `insert_lock` (non-reentrant).
     pub(crate) fn write_backend_batch(&self, ops: Vec<BackendWriteOp>) -> Result<()> {
         self.ensure_writable()?;
+        // FIND-668: every `TextIndex` mutation funnels through here or through
+        // `put_to_partition`, so this is the one place that has to make cached
+        // posting lists stale. Bumped only after the batch committed: a list
+        // may then be rebuilt from the new state, never from a half state.
+        let rewrites_text = ops.iter().any(|op| match op {
+            BackendWriteOp::Put { partition, .. } | BackendWriteOp::Delete { partition, .. } => {
+                *partition == BackendPartition::TextIndex
+            }
+        });
         let _guard = self.acquire_insert_lock("acquire insert_lock in write_backend_batch")?;
-        self.backend.write_batch(ops)
+        self.backend.write_batch(ops)?;
+        if rewrites_text {
+            self.cache.bump_text_index_generation();
+        }
+        Ok(())
     }
 
     /// Scan all key-value pairs in the given backend partition.

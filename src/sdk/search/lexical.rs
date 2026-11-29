@@ -6,9 +6,60 @@ use super::text_index;
 use crate::backend::BackendPartition;
 use crate::error::{ChainedError, Error, Result};
 use crate::node::{FilterBitset, UnifiedNode};
+use ahash::AHashMap;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use web_time::Instant;
+
+/// Per-query stage timings for the lexical leg, on stderr, when
+/// `VANTA_TEXT_PROFILE` is set (`FIND-668`).
+///
+/// "It is the posting scan" is an inference until the stages are separated: the
+/// call that returns the iterator already materializes every entry (the backend
+/// collects the prefix eagerly), while the loop pays decode + BM25 + the score
+/// accumulator. This prints both, plus the doc-stats pass and the hydration
+/// window, so a change is chosen against a number instead of a guess (Regla 9).
+///
+/// Disabled cost: one `OnceLock` read per query — the timestamps themselves are
+/// taken only when the flag is on.
+fn text_profile_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| std::env::var_os("VANTA_TEXT_PROFILE").is_some())
+}
+
+/// Accumulated nanoseconds per lexical stage (see [`text_profile_enabled`]).
+#[derive(Default)]
+struct TextProfile {
+    ns_stats: u64,
+    doc_stats: u64,
+    postings_scan: u64,
+    postings_loop: u64,
+    hydrate: u64,
+    postings: u64,
+}
+
+impl TextProfile {
+    /// Accumulate one stage, or nothing when profiling is off.
+    fn add(slot: &mut u64, started: Option<Instant>) {
+        if let Some(started) = started {
+            *slot = slot.saturating_add(started.elapsed().as_nanos() as u64);
+        }
+    }
+
+    fn report(&self, total: Instant) {
+        eprintln!(
+            "LEXPROF ns_us={} docstats_us={} scan_us={} loop_us={} hydrate_us={} total_us={} postings={}",
+            self.ns_stats / 1_000,
+            self.doc_stats / 1_000,
+            self.postings_scan / 1_000,
+            self.postings_loop / 1_000,
+            self.hydrate / 1_000,
+            total.elapsed().as_nanos() as u64 / 1_000,
+            self.postings,
+        );
+    }
+}
 
 impl Embedded {
     pub(super) fn lexical_search(
@@ -19,6 +70,8 @@ impl Embedded {
         top_k: usize,
     ) -> Result<Vec<MemorySearchHit>> {
         let started = Instant::now();
+        let profile_on = text_profile_enabled();
+        let mut profile = TextProfile::default();
         let engine = self.engine_handle()?;
         text_index::ensure_text_index_query_ready(&engine)?;
 
@@ -33,10 +86,12 @@ impl Embedded {
             return Ok(Vec::new());
         }
 
+        let ns_stats_started = profile_on.then(Instant::now);
         let Some(namespace_stats) = Self::load_text_namespace_stats(&engine, namespace)? else {
             crate::metrics::record_text_lexical_query(started.elapsed().as_millis() as u64, 0);
             return Ok(Vec::new());
         };
+        TextProfile::add(&mut profile.ns_stats, ns_stats_started);
         if namespace_stats.doc_count == 0 {
             crate::metrics::record_text_lexical_query(started.elapsed().as_millis() as u64, 0);
             return Ok(Vec::new());
@@ -48,11 +103,15 @@ impl Embedded {
         } else {
             namespace_stats.total_doc_len as f32 / doc_count
         };
-        let mut scores: BTreeMap<u128, f32> = BTreeMap::new();
+        let mut scores: AHashMap<u128, f32> = AHashMap::new();
         // Positions are only needed to check phrase membership; a term-only
         // query never reads them, so 10 000 matching docs do not build 10 000
         // position maps for nothing.
         let needs_positions = !query_plan.phrases.is_empty();
+        // FIND-668: a phrase query needs the posting positions, which the
+        // scored-list cache does not carry — the cached path is terms only.
+        // Phrases are rare; they keep the scan-and-decode path.
+        let cache_term_scores = !needs_positions;
         let mut candidate_positions: BTreeMap<u128, BTreeMap<&str, Vec<u32>>> = BTreeMap::new();
         // FIND-513: the posting key carries the blind tag of the record key,
         // not the record key — doc-stats are looked up by that tag.
@@ -71,16 +130,60 @@ impl Embedded {
             if term_stats.df == 0 {
                 continue;
             }
+
+            // FIND-668: a repeated term is answered from its scored list. The
+            // scan, the decode and the doc-stats pass are all fixed work per
+            // posting, and none of it depends on the query.
+            let cache_key = cache_term_scores.then(|| {
+                (
+                    namespace.to_string(),
+                    crate::text_index::tag_hex(&crate::text_index::token_tag(token)),
+                )
+            });
+            if let Some(list) = cache_key
+                .as_ref()
+                .and_then(|key| engine.cache.cached_scored_postings(key))
+            {
+                for (node_id, contribution) in list.iter() {
+                    scores
+                        .entry(*node_id)
+                        .and_modify(|score| *score += *contribution)
+                        .or_insert(*contribution);
+                }
+                candidates_scored = candidates_scored.saturating_add(list.len() as u64);
+                profile.postings = candidates_scored;
+                continue;
+            }
+            // Sampled before the scan: if a write lands meanwhile the next
+            // lookup sees a newer generation and rebuilds — never a wrong list.
+            let cacheable = cache_key
+                .as_ref()
+                .map(|_| engine.cache.caches_scored_postings(term_stats.df));
+            let generation = cache_key
+                .as_ref()
+                .map(|_| engine.cache.text_index_generation());
+            let mut cache_build: Option<Vec<(u128, f32)>> = match cacheable {
+                Some(true) => Some(Vec::with_capacity(term_stats.df as usize)),
+                _ => None,
+            };
+
             if doc_stats_map.is_none()
                 && term_stats.df.saturating_mul(DOC_STATS_SCAN_RATIO) >= namespace_stats.doc_count
             {
+                let doc_stats_started = profile_on.then(Instant::now);
                 doc_stats_map = Some(Self::load_text_doc_stats_map(&engine, namespace)?);
+                TextProfile::add(&mut profile.doc_stats, doc_stats_started);
             }
 
             let df = term_stats.df as f32;
             let idf = (1.0 + ((doc_count - df + 0.5) / (df + 0.5))).ln();
             let prefix = crate::text_index::posting_prefix(namespace, token);
-            for entry in engine.scan_partition_prefix_iter(BackendPartition::TextIndex, &prefix)? {
+            let scan_started = profile_on.then(Instant::now);
+            let postings_iter =
+                engine.scan_partition_prefix_iter(BackendPartition::TextIndex, &prefix)?;
+            TextProfile::add(&mut profile.postings_scan, scan_started);
+            let loop_started = profile_on.then(Instant::now);
+            for entry in postings_iter {
                 let (posting_key, posting_value) = entry?;
                 if crate::text_index::is_internal_key(&posting_key) {
                     continue;
@@ -131,6 +234,9 @@ impl Embedded {
                     .entry(posting.node_id)
                     .and_modify(|score| *score += contribution)
                     .or_insert(contribution);
+                if let Some(build) = cache_build.as_mut() {
+                    build.push((posting.node_id, contribution));
+                }
                 if needs_positions {
                     candidate_positions
                         .entry(posting.node_id)
@@ -138,6 +244,15 @@ impl Embedded {
                         .insert(token.as_str(), posting.positions);
                 }
                 candidates_scored += 1;
+            }
+            TextProfile::add(&mut profile.postings_loop, loop_started);
+            profile.postings = candidates_scored;
+
+            if let (Some(build), Some(key), Some(generation)) = (cache_build, cache_key, generation)
+            {
+                engine
+                    .cache
+                    .store_scored_postings(key, generation, std::sync::Arc::new(build));
             }
         }
 
@@ -157,6 +272,7 @@ impl Embedded {
             })
             .collect();
 
+        let hydrate_started = profile_on.then(Instant::now);
         let selected = select_ranked_candidates(
             ranked,
             top_k,
@@ -167,6 +283,7 @@ impl Embedded {
                 })
             },
         )?;
+        TextProfile::add(&mut profile.hydrate, hydrate_started);
 
         let mut hits: Vec<MemorySearchHit> = selected
             .into_iter()
@@ -196,6 +313,9 @@ impl Embedded {
             started.elapsed().as_millis() as u64,
             candidates_scored,
         );
+        if profile_on {
+            profile.report(started);
+        }
         Ok(hits)
     }
     /// Per-namespace doc-stats map (`record_tag → stats`) in a single prefix
@@ -371,6 +491,103 @@ mod tests {
 
     fn fake_fetch(ids: &[u128]) -> Result<Vec<UnifiedNode>> {
         Ok(ids.iter().map(|id| UnifiedNode::new(*id)).collect())
+    }
+
+    /// Open a throwaway base and search it by text only.
+    ///
+    /// `FIND-668`: a scored posting list is a cache over the **corpus state**,
+    /// not over the term, so two things have to hold — a warm list scores
+    /// exactly like a cold one, and a write makes it stale. The generation bump
+    /// in `write_backend_batch` is what ties the two.
+    fn open_base() -> (tempfile::TempDir, Embedded) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Embedded::open_with_config(crate::config::Config {
+            storage_path: dir.path().join("db").to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .expect("open db");
+        (dir, db)
+    }
+
+    fn text_search(db: &Embedded, query: &str) -> Vec<(String, f32)> {
+        let hits = db
+            .search(MemorySearchRequest {
+                namespace: "ns1".into(),
+                text_query: Some(query.into()),
+                top_k: 10,
+                ..Default::default()
+            })
+            .expect("text search");
+        hits.into_iter().map(|h| (h.record.key, h.score)).collect()
+    }
+
+    #[test]
+    fn a_warm_scored_list_answers_exactly_like_the_cold_one() {
+        let (_dir, db) = open_base();
+        for i in 0..8 {
+            db.put(MemoryInput::new(
+                "ns1",
+                format!("doc-{i}"),
+                "alpha beta gamma",
+            ))
+            .expect("put");
+        }
+        db.put(MemoryInput::new("ns1", "doc-odd", "alpha beta alpha"))
+            .expect("put");
+
+        let cold = text_search(&db, "alpha beta");
+        let warm = text_search(&db, "alpha beta");
+        assert_eq!(cold.len(), 9);
+        assert_eq!(
+            cold, warm,
+            "the cached list must carry the same scores, order included"
+        );
+    }
+
+    #[test]
+    fn a_posting_written_after_the_list_was_cached_is_found() {
+        let (_dir, db) = open_base();
+        db.put(MemoryInput::new("ns1", "doc-1", "alpha beta"))
+            .expect("put");
+        assert_eq!(text_search(&db, "alpha").len(), 1);
+        // Warm the list, then add a document carrying the same term.
+        assert_eq!(text_search(&db, "alpha").len(), 1);
+
+        db.put(MemoryInput::new("ns1", "doc-2", "alpha gamma"))
+            .expect("put");
+
+        let keys: Vec<String> = text_search(&db, "alpha")
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            keys.len(),
+            2,
+            "a write must invalidate the list, not freeze the corpus: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_document_disappears_from_the_cached_list() {
+        let (_dir, db) = open_base();
+        db.put(MemoryInput::new("ns1", "doc-1", "alpha beta"))
+            .expect("put");
+        db.put(MemoryInput::new("ns1", "doc-2", "alpha gamma"))
+            .expect("put");
+        assert_eq!(text_search(&db, "alpha").len(), 2);
+        assert_eq!(text_search(&db, "alpha").len(), 2, "warm");
+
+        db.delete("ns1", "doc-1").expect("delete");
+
+        let keys: Vec<String> = text_search(&db, "alpha")
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["doc-2".to_string()],
+            "the deleted posting is gone"
+        );
     }
 
     /// FIND-668: the hydration window is the ranking window, never the

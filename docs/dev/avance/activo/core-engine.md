@@ -2219,3 +2219,68 @@ el propio SDK ya usa— los arregla a los tres.
 - **Medido:** área `storage::engine` 444/444 · `certified_delete` 17/17 a 12 hilos.
 - **Ids:** `FIND-831` (retirada del Backlog), `FIND-222` (de donde salió la review R1), `FIND-812`
   (misma clase: fila viva tratada como ausente), `FIND-826` (la lección de medir antes de atribuir)
+
+## FIND-668 - la hibrida escalaba con el corpus, no con `top_k` (cerrada, 2026-11-29)
+
+- **El defecto (dos mecanismos, medidos por separado):** la pata lexica de
+  `search_hybrid` hidrataba **el matching set entero** (`engine.get_many` con
+  todos los `node_id` del termino) antes de truncar al budget, y `get_many`
+  alimenta la tabla de co-access del `CacheWarmer`, que es **O(k^2)** en el largo
+  del lote: 10 000 ids = **50 M de pares**, dos veces por query. Pendiente
+  log-log 2K->10K **1.99**; hibrida **1 982 ms** a 10 000 contra 1.56 ms la
+  vectorial (**1 271x**).
+- **Pase 1 (proyeccion):** se rankea `(node_id, score)` y se materializa solo la
+  ventana (`select_ranked_candidates`, lotes acotados por `top_k`), las
+  posiciones solo se recolectan si la query tiene frases, y doc-stats se resuelve
+  con un scan de prefijo cuando `df >= 25 %` del namespace. Pendiente **0.83**,
+  ratio **14.6-15.7x** -> queda abierto el residuo.
+- **Pase 2 - el reparto medido (esto es lo que faltaba):** instrumentacion
+  opt-in (`VANTA_TEXT_PROFILE=1`, una linea `LEXPROF` por query) separo las
+  etapas a 10 000 registros, 2 terminos, Sum df = 20 000: **scan de postings
+  10.43 ms + loop (decode + BM25 + acumular) 6.33 ms + scan de doc-stats 6.42 ms
+  + hidratar 0.41 ms** = **24.53 ms** de pata lexica. Ninguno de los tres
+  dominantes depende de la query: son trabajo fijo por posting (0.52 us y
+  0.32 us) o por documento (0.64 us).
+- **La solucion:** cache en RAM de las **listas ya puntuadas** por
+  `(namespace, tag del termino)`. La contribucion BM25 es fija por estado del
+  corpus (`idf` y `avg_doc_len` del namespace, `tf` y `doc_len` del documento),
+  asi que se guarda calculada. Invalidez por **generacion** que sube en
+  `write_backend_batch`/`put_to_partition` cuando el lote toca `TextIndex` (los
+  dos unicos caminos de escritura) y la lista guarda la generacion con la que se
+  construyo. Techo `MAX_CACHED_POSTINGS = 2 M` postings (~64 MB) con eviccion
+  por marca de agua; un termino con `df > 250 000` no se cachea. Las queries con
+  **frases** siguen por el camino con scan: necesitan posiciones que la lista
+  puntuada no lleva.
+- **Descartadas con el numero del reparto:** *decode sin copia* ahorra el 26 %
+  del loop y deja el scan intacto (ratio ~11x); *cambiar la estructura de
+  postings* (un blob por termino) sigue leyendo Sum df postings, asi que no
+  elimina decode ni doc-stats y agrega read-modify-write por insercion (cambio de
+  formato mayor, otro carril).
+- **Coste aceptado (`ponytail:`):** la invalidacion es **gruesa** (un write a
+  cualquier namespace tira todas las listas). Con escritura y busqueda
+  intercaladas la cache casi no acierta: el coste vuelve al de antes (nunca peor
+  - el rebuild es el camino de siempre) y la memoria se paga hasta la eviccion.
+  Recencia/hit-rate como politica de eviccion no lo piden los numeros todavia.
+- **Medido (addon N-API reconstruido, 9 corridas, `--searches 20`):** hibrida a
+  10 000 **7.93 ms** de mediana (rango 7.17-11.31), `hyb/vec` **2.94x** de mediana
+  (2.40-4.06; 8 de 9 <= 4x), pendiente 2K->10K **0.19** (antes 0.83). Pata lexica
+  **24.53 -> 1.03 ms** (-96 %). Arnes oficial `bench-abi.mjs` (2 000 x 384d x
+  200q): `search_hybrid` p50 **12.90 -> 6.77 ms**. RSS tras calentar: **+6.3 a
+  +7.3 MB** a 10 000 (escalon marginal ~2 MB por 8 000 documentos, igual al techo
+  analitico de 70 000 postings x 32 B).
+- **Lo que queda, y de quien es:** a 10 000 la pata lexica es **1.03 ms de los
+  7.93 ms**; el resto es la **pata densa con el candidate budget de la hibrida**
+  (`4x top_k` = 40), medida en **7.43 ms** con la sonda nueva
+  `search_vector_at_budget`. `hyb/vec` ya casi no mide el indice de texto: mide
+  HNSW a 40 candidatos contra HNSW a 10. Es `FIND-906` (busqueda lineal /
+  `flat_threshold`), anotado ahi como evidencia, sin cerrarla.
+- **Tests:** 3 nuevos en `src/sdk/search/lexical.rs` (lista caliente == fria con
+  scores y orden identicos; `put` posterior aparece; `delete` desaparece - el
+  tercero es el que prueba la invalidacion).
+- **Medido (suite):** `cargo test -p vantadb --lib -- sdk::search` **152/152** -
+  `certified_delete` **17/17** a 12 hilos - `cargo nextest run -p vantadb
+  --profile audit --build-jobs 2` **3059/3059**.
+- **Ids:** `FIND-668` (cerrada), `FIND-906` (evidencia cruzada, abierta),
+  `FIND-222` (la generacion de invalidacion del prefetch no se toca),
+  `FIND-830` (el guard de schema sigue corriendo antes de todo), `FIND-513` (el
+  tag del termino es la clave de cache).
