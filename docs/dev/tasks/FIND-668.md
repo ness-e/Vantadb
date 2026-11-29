@@ -1,7 +1,7 @@
 ---
 title: "FIND-668: search_hybrid pagaba por candidato - el co-access O(n^2) alimentado con todo el matching set"
 kind: task
-status: in-progress
+status: completed
 description: "Medido: la hibrida escalaba con el corpus porque lexical_search hidrataba TODO el matching set y se lo pasaba a get_many, que registra co-access cuadratico. Proyectar (doc_id, score) hasta llenar la ventana bajo la pendiente de 1.99 a 0.83; cachear las listas puntuadas por (namespace, termino) bajo la de 0.19 y el ratio hyb/vec de 1271x a 2.94x."
 id: FIND-668
 type: bug
