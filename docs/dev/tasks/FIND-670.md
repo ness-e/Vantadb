@@ -1,116 +1,148 @@
 ---
-title: "FIND-670: la opcion (b) del cifrado ya esta implementada y medida, y el p99 sigue +43.2% - el camino que queda es (a)"
+title: "FIND-670: el bench de cifrado corre y mide - p50 +31.12 %, p95 +49.94 %, p99 +92.29 % contra el objetivo <15 %"
 kind: task
-status: completed
-description: "Mapa del mecanismo con lineas y fechas: la cache LRU + zeroize (opcion b) existe desde 2026-10-21 y la remedicion post-Paso-0 de BENCHMARKS 22.4 sigue dando p99 +43.2% contra el objetivo <15%."
+status: in-progress
+description: "Corrida real 3+3 intercalada sobre GloVe-100d 25k: la cache de desencriptado esta en el arbol y el presupuesto del 15 % sigue violado en p50, p95 y p99. Queda SQ8/F16 (a) y el contador de aciertos de la cache."
 id: FIND-670
 type: bug
 ---
 
-# FIND-670 — p99 de cifrado `+30.7 %` a `+59.2 %` contra un objetivo de `<15 %`
+# FIND-670 — p99 de cifrado contra un objetivo de `<15 %`
 
 - **Prioridad:** 🟠 Alta · **Origen:** auditoría 59 benchmarks 2026-11-22 (#17)
-- **Creado:** 2026-11-22 · **Medición cerrada:** 2026-11-27
-- **Estado:** 🟡 **CONTRATO CORREGIDO, sin número nuevo.** La opción (b) de la fila
-  ya está en el árbol y ya está medida; el `cargo bench` no pudo correr en esta
-  sesión y **no se inventa un número**.
+- **Creado:** 2026-11-22 · **Primera medición:** 2026-11-27 (sin número) · **Corrida real:** 2026-11-28
+- **Estado:** ⏳ IN PROGRESS — PARCIAL con número: el bench **corre y mide**, y el presupuesto
+  **sigue violado**. Lo que queda es el camino (a) SQ8/F16 y el contador de aciertos, los dos en
+  `src/**` (fuera de la zona de este carril).
 
-## Lo que la fila pide y lo que ya existe
+## La premisa de la fila se confirma, y ahora con número nuevo
 
-La fila ofrecía dos caminos:
+La fila decía que hay que pagar el coste de cifrar en reposo. Verificado primero que la opción
+**(b) —caché LRU de vectores desencriptados gobernada por `memory_limit_bytes`, con `zeroize`—
+ya está en el árbol** y que la medición registrada en `BENCHMARKS.md` §22.4 era **con la caché
+puesta**:
 
-- **(a)** vectores cuantizados SQ8/F16 en memoria para el paseo del grafo, con
-  desencriptación AEAD **exacta solo en el re-ranking final** (`top_ef`); o
-- **(b)** caché LRU de vectores desencriptados gobernada por `memory_limit_bytes`,
-  con `zeroize` en eviction y drop.
+| pieza | dónde | desde |
+| :--- | :--- | :--- |
+| `DecryptCache` = `lru::LruCache<u64, Arc<AlignedBlob>>` | `src/storage/vfile.rs:211-213` | `991d00c76` (2026-10-21) |
+| presupuesto = `total_memory/16` clampeado a `[1 MiB, 256 MiB]` | `src/storage/vfile.rs:185-195` | ídem |
+| `Zeroize` del plaintext en drop | `src/storage/vfile.rs:410-426` | `e2a05ed94` (FIND-618) |
 
-**(b) está implementado, y no es de esta sesión:**
+Con (b) aplicada, el presupuesto del 15 % sigue violado. Esta corrida lo vuelve a medir sobre el
+bench **actual**, que carga **GloVe-100d** (el dataset sintético de 1536d de §22.4 ya no es el
+suyo: las dos series **no son comparables**, y esta sección no lo pretende).
 
-| Pieza | Dónde | Desde |
-|---|---|---|
-| Envelope AEAD **por nodo** (`seal_node`) | `src/storage/vfile.rs:1254` | W3 (`5a9f095e9`, 2026-10-20) |
-| `DecryptCache` = `lru::LruCache<u64, Arc<AlignedBlob>>` | `src/storage/vfile.rs:213` | **`991d00c76`, 2026-10-21** ("5 copias por candidato reducidas a 3, y a 1 con caché caliente") |
-| Presupuesto = `memory_limit_bytes`, `limit/16` clampeado a `[1 MiB, 256 MiB]` | `src/storage/vfile.rs:185-196` | ídem |
-| `Zeroize` en drop del plaintext (`AlignedBlob`) | `src/storage/vfile.rs:410-426` | `e2a05ed94`, 2026-10-23 (FIND-618) |
-| Decrypt por candidato en la lectura del vector | `read_full_vector` → `decrypt_blob` (`vfile.rs:1473`, `:1344`) | W3 |
+## Por qué el 27/11 no hubo número, y qué cambió
 
-## Lo que la medición registrada dice — y por qué es la base correcta
-
-`docs/user/operations/BENCHMARKS.md` **§22.4** se titula literalmente «la
-re-medición **post-Paso 0**» y es del **2026-10-21/22**, es decir **después** de
-`991d00c76` (2026-10-21). Es la medición con la caché ya puesta:
-
-| Métrica | Sin cifrar (med) | Cifrado (med) | Δ mediana | Umbral 15 % |
-|---|---:|---:|---:|---|
-| **search p50** | 6.5512 ms | 9.8823 ms | **+50,8 %** | superado |
-| **search p95** | 11.5981 ms | 15.9925 ms | **+37,9 %** | superado |
-| **search p99** | 16.3662 ms | 23.4357 ms | **+43,2 %** | **SUPERADO** |
-| `insert` 25 000 nodos | 392.8 s | 435.4 s | +10,8 % | dentro |
-| `flush` | 0.733 s | 0.804 s | +9,7 % | dentro |
-| `cold start` | 1.433 s | 1.771 s | +23,6 % | superado |
-
-Con el criterio fijado antes de ver los números (`max(claro) × 1.15 < min(cifrado)`
-→ 16.7699 × 1.15 = **19.2854 < 22.0183**), §22.4.2 concluye **«GATE SUPERADO»**
-en el sentido de *el presupuesto está violado*, con los tres pares intercalados
-apuntando al mismo signo (+31,3 %, +58,2 %, +85,6 %).
-
-**Conclusión que la fila no tenía:** la opción (b) **ya está aplicada y medida, y
-el objetivo sigue violado**. No es que falte implementar la caché: es que una
-caché no elimina el decrypt por candidato cuando el paseo del grafo visita más
-nodos distintos que entradas caben en el presupuesto, ni cuando el `top_ef` de
-re-ranking vuelve a tocar el ciphertext. El camino que queda es **(a)**.
-
-## Por qué no hay número nuevo (y por qué eso es el entregable correcto)
-
-`cargo bench -p vantadb --bench encrypted_p99 [--features encryption]` necesita un
-build **release** del crate. En el momento de esta tarea otro carril tiene
-`src/wal.rs`, `src/storage/vfile.rs` y `src/storage/vfile_crypto.rs` en edición y
-la lib **no compila**:
+`cargo bench --features encryption` no compilaba: otro carril tenía `src/wal.rs` y
+`src/storage/vfile_crypto.rs` en edición (`E0425` en `vfile_crypto.rs:377`, `E0382` en
+`wal.rs:920`). El árbol está limpio y hoy compila; el bench es **corrible sin tocar una línea**:
 
 ```
-error[E0425]: cannot find type `Path` in this scope  --> src\storage\vfile_crypto.rs:377
-error[E0382]: borrow of moved value: `path`          --> src\wal.rs:920
-error: could not compile `vantadb` (lib) due to 2 previous errors
+cargo bench -p vantadb --bench encrypted_p99 -j 2                    # claro
+cargo bench -p vantadb --bench encrypted_p99 -j 2 --features encryption   # cifrado
 ```
 
-Compilar `--features encryption` contra ese árbol mide un estado intermedio de
-otro carril, no el de la rama. **No se publica un número que no se midió.**
+Excepción D6 declarada: este carril usa `encryption` (el set del gate es
+`cli,fjall,memmap2,fs2,roaring`; el owner admitió la variante de cifrado declarándola).
 
-## Contrato corregido (lo que queda, en orden)
+## Protocolo y artefacto
 
-1. **(a) SQ8/F16 en memoria para el paseo.** Mantener una representación
-   cuantizada del vector en RAM (participa del paseo y del cálculo de distancia
-   aproximada) y desencriptar AEAD **exacto sólo en el re-ranking de `top_ef`**.
-   Es lo único que hace que el coste por candidato deje de ser un AEAD.
-2. **Presupuesto medido, no asumido:** `decrypt_cache_budget()` = `limit/16`,
-   clamp `[1 MiB, 256 MiB]`. Con 25 000 × 100d el corpus de vectores son ~10 MB;
-   si el presupuesto efectivo no cubre el working set del paseo, la caché no
-   puede ganar por diseño. Hay que **registrar la tasa de aciertos** por corrida
-   (contador en `DecryptCache`) para que el próximo número explique el suyo.
-3. **Re-medir §22 sobre GloVe-100 (25 000 × 100d)** con el árbol limpio, el mismo
-   método de §22.4 (3+3 intercaladas, criterio fijado antes) y publicar p50/p95/p99.
-   **Vara:** p99 dentro de `<15 %`, o el número real declarado sin llamarlo mejora.
+3+3 **intercaladas** (P1, E1, P2, E2, P3, E3), una invocación = una corrida,
+`ENCRYPTED_P99_SCALE=25000`, `ENCRYPTED_P99_RUNS=1`, GloVe-100d, 1 000 consultas, `top_k=10`,
+mismo binario salvo la feature. Criterio **fijado antes** de ver los números (el de §22.4):
 
-## Verificación de esta tarea (mecánica, sin bench)
+```
+gate A (presupuesto violado) si max(claro) x 1.15 < min(cifrado)
+gate B (presupuesto cumplido) si max(cifrado) < min(claro) x 1.15
+```
 
-- `git log -S "struct DecryptCache" -- src/storage/vfile.rs` → la caché entra en
-  `991d00c76` (2026-10-21), **antes** de la medición de §22.4 (2026-10-21/22).
-- `grep` de las cinco piezas de (b) en `src/storage/vfile.rs` (tabla de arriba,
-  con línea y hash).
-- `cargo check -p vantadb` → **falla** por WIP ajeno (transcrito arriba), lo que
-  documenta por qué no hay corrida nueva.
+Artefacto: `evals/results/encrypted_p99_2026-11-28.json` (las 6 corridas, las bandas y los deltas
+por par con su mediana).
+
+## Resultados
+
+| métrica | claro (min / **med** / max) | cifrado (min / **med** / max) | Δ de las **medianas** |
+| :--- | :---: | :---: | ---: |
+| **search p50** (ms) | 3.3841 / **3.5047** / 4.3636 | 4.4374 / **4.6154** / 4.7466 | **+31.12 %** |
+| **search p95** (ms) | 4.1066 / **4.2320** / 7.5554 | 6.1574 / **6.3901** / 7.3240 | **+49.94 %** |
+| **search p99** (ms) | 4.5452 / **4.8816** / 47.3191 | 8.7401 / **28.8350** / 37.1450 | **+92.29 %** |
+| `insert` 25 000 nodos (s) | 131.321 / **137.760** / 176.435 | 124.648 / **136.528** / 136.932 | −0.9 % (sin coste medible) |
+| `flush` (s) | 0.320 / **1.603** / 1.617 | 0.260 / **0.283** / 0.305 | −82.4 % (**no explicado**, ver abajo) |
+| `cold start` (s) | 0.924 / **0.935** / 1.439 | 1.228 / **1.295** / 1.400 | **+31.34 %** |
+
+**Los deltas por par** (P1/E1, P2/E2, P3/E3), que es lo que comparte la deriva de la máquina:
+
+| métrica | par 1 | par 2 | par 3 | mediana |
+| :--- | ---: | ---: | ---: | ---: |
+| p50 | **+5.77 %** | **+35.44 %** | **+31.12 %** | **+31.12 %** |
+| p95 | −3.06 % | **+49.94 %** | **+50.99 %** | **+49.94 %** |
+| p99 | −21.50 % | **+92.29 %** | **+490.69 %** | **+92.29 %** |
+| `cold` | −10.01 % | **+51.52 %** | **+31.34 %** | **+31.34 %** |
+
+**Veredicto:** el presupuesto del **15 % está violado** en p50 (+31.12 %), p95 (+49.94 %) y p99
+(+92.29 %). A p50 los **tres** pares son positivos: el signo no depende de una corrida. El
+`insert` **no** paga nada medible.
+
+## Lo que la corrida NO puede concluir, y por qué
+
+1. **El gate de bandas NO decide.** Con el criterio fijado de antemano, ni A ni B se cumplen para
+   p50, p95 ni p99 (artefacto: `bands`): la dispersión **dentro** de cada variante es mayor que el
+   efecto. La causa está declarada: durante las ~50 min de la secuencia **otro carril corrió
+   `cargo nextest`/`cargo test` sobre el mismo `target/`** (5-8 procesos), y se ve en la cola: el
+   p99 en claro va de **4.5452 a 47.3191 ms** (10×). El p99 cifrado arrastra la misma cola.
+   Por eso el veredicto se apoya en el **delta por par**, exactamente igual que §22.4.2 se apoyó
+   en los tres pares y no en la mediana suelta — pero aquí se dice que la banda no cerró.
+2. **`flush` sale más rápido cifrado** (−82.4 %). No es una mejora: el `flush` en claro de P2/P3
+   tardó **1.60/1.62 s** y el de P1 **0.32 s**, igual que los tres cifrados (0.26-0.31 s). Un
+   bimodal así no lo explica el AEAD, que sólo puede añadir trabajo. **No atribuido**; queda como
+   deuda de instrumentación, no como resultado.
+3. **Falta el contador de aciertos de `DecryptCache`.** El contrato de la fila lo pedía: con
+   25 000 × 100d el corpus de vectores son ~10 MB y el presupuesto (`total_memory/16`, clamps
+   `[1 MiB, 256 MiB]`) puede o no cubrirlo, así que **sin la tasa de aciertos el número no
+   explica su propio mecanismo**. Añadirlo es un cambio en `src/storage/vfile.rs` ⇒ fuera de zona.
+
+## Contrato de lo que queda (dueño: motor)
+
+1. **(a) SQ8/F16 en RAM para el paseo del grafo**, con AEAD **exacto sólo en el re-ranking de
+   `top_ef`**. Es lo único que hace que el coste por candidato deje de ser un AEAD, y es lo que
+   §22.4 ya señaló como camino restante: la caché no ayuda cuando el paseo visita más nodos
+   distintos que entradas caben, ni cuando el re-ranking vuelve a tocar el ciphertext.
+   Cambiar la representación es admisible: D2 (2026-11-27) autoriza cambios de formato cifrado
+   pre-1.0, **con test que falle antes** y **sin fixtures viejos** en `tests/`.
+2. **Contador de aciertos por corrida** (`hits`/`misses`/`bytes` en `DecryptCache`) para que la
+   próxima medición explique la suya; hoy el `flush` bimodal y la cola del p99 no se pueden
+   separar de la caché sin él.
+3. **Re-medir §22 con la máquina en calma** (0 procesos `cargo`/`rustc` ajenos, como §22.4.5
+   exigió) y publicar la banda A/B; mientras el vecino compile, el delta por par es el estimador
+   y así queda declarado.
 
 ## Impacto mapeado (Regla 0)
 
-- **Leído:** `benches/encrypted_p99.rs` (cabecera + doc del método),
-  `src/storage/vfile.rs` (§cache 126-230, `read_full_vector` 1445-1490,
-  `decrypt_blob` 1344), `docs/user/operations/BENCHMARKS.md` §22.4 completa.
-- **Referencias hacia dentro:** `benches/encrypted_p99.rs` (consumidor),
+- **Leídos completos:** `benches/encrypted_p99.rs` (515 líneas), `src/storage/vfile.rs`
+  (§`decrypt_cache_budget` 178-201, §`DecryptCache` 203-217, `Zeroize`/`Drop` 405-430),
+  `docs/user/operations/BENCHMARKS.md` §22.4 (método, bandas y criterio de publicabilidad).
+- **Referencias hacia dentro:** `benches/encrypted_p99.rs` (consumidor del bench),
   `BENCHMARKS.md` §22 (fuente de los números).
-- **Veredicto:** **cero cambios de código** en esta fila. `src/storage/vfile.rs`
-  es además el archivo que otro carril está editando ahora: ni se toca.
+- **Veredicto:** **cero cambios de código de producto**. Se tocaron el artefacto JSON y la
+  documentación; `src/storage/**` no se modificó (era la zona del WIP ajeno que bloqueaba el
+  27/11 y sigue fuera de este carril).
+
+## Verificación
+
+- `cargo check -p vantadb -j 2` → **OK** (29.2 s), el árbol compila: el bloqueo del 27/11 ya no existe.
+- 6 corridas reales con `exit=0` en las seis (la de E3 cortó su grupo de criterion por el timeout
+  del arnés **después** de escribir su línea `MEDIAN`, y así queda declarado en el artefacto).
+- Auto-verificación del propio bench en las seis: `mode=plaintext wal_version=Some(3)` /
+  `mode=encrypted wal_version=Some(5)`, `hits=10`, `ram_bound=ok` (el p50 en claro nunca superó
+  el límite de 8 ms de publicabilidad).
+- `python -c` de consolidación: 6 corridas parseadas, 3+3 afirmadas, deltas y bandas en
+  `evals/results/encrypted_p99_2026-11-28.json`.
 
 ## Review (P2-01)
 
-Tier: **Fast** (sólo documentación). Verify: hashes y líneas citadas verificables
-con `git log -S` / `grep`; el fallo de compilación transcrito. **approve**.
+Tier: **Fast**. Verify: corrida real de las dos variantes con la auto-verificación del bench
+(WAL v3 vs v5, hits, `ram_bound`), población afirmada (3+3 corridas parseadas de un artefacto,
+`assert len(runs) == 6`), criterio fijado antes y su resultado declarado **incluso cuando es
+inconcluso**, y el sesgo de máquina compartida declarado con la evidencia (rango del p99 en
+claro). **approve**.

@@ -2606,9 +2606,75 @@ corrida cuyo **p50 en claro** supera `ENCRYPTED_P99_MAX_P50_MS` (8 ms) **no publ
 of the encryption". Ninguna de las 6 corridas publicadas lo incumple, y el **criterio de
 decision** (bandas) se aplico sobre el set publicado, sin excluir ninguna corrida.
 
+### 22.5 Re-measurement 2026-11-28 — the current bench **runs**: p50 +31.12 %, p95 +49.94 %, p99 +92.29 % (`FIND-670`)
+
+> **Source of truth:** `benches/encrypted_p99.rs` and the artifact
+> [`evals/results/encrypted_p99_2026-11-28.json`](../../../evals/results/encrypted_p99_2026-11-28.json).
+
+§22.4 could not be re-run for a while: two lanes had `src/wal.rs` and
+`src/storage/vfile_crypto.rs` mid-edit, so `cargo bench --features encryption` did not
+compile. With a clean tree the bench compiles and runs **unchanged**:
+
+```bash
+cargo bench -p vantadb --bench encrypted_p99 -j 2                       # plaintext
+cargo bench -p vantadb --bench encrypted_p99 -j 2 --features encryption # encrypted
+```
+
+**Not comparable with §22.4:** that series measured the synthetic **1536d** dataset the bench
+used in 2026-10; the bench now streams **GloVe-100d**. This section publishes its own 3+3 and
+claims nothing about §22.4's numbers.
+
+Protocol: 3+3 interleaved (P1, E1, P2, E2, P3, E3), one invocation = one run,
+`ENCRYPTED_P99_SCALE=25000`, `ENCRYPTED_P99_RUNS=1`, 25 000 × 100d, 1 000 queries, `top_k=10`.
+Criterion fixed **before** the numbers (§22.4's): gate A (budget violated) if
+`max(plaintext) × 1.15 < min(encrypted)`; gate B (budget met) if
+`max(encrypted) < min(plaintext) × 1.15`.
+
+| metric | plaintext (min / **med** / max) | encrypted (min / **med** / max) | Δ of the **medians** |
+| :--- | :---: | :---: | ---: |
+| **search p50** (ms) | 3.3841 / **3.5047** / 4.3636 | 4.4374 / **4.6154** / 4.7466 | **+31.12 %** |
+| **search p95** (ms) | 4.1066 / **4.2320** / 7.5554 | 6.1574 / **6.3901** / 7.3240 | **+49.94 %** |
+| **search p99** (ms) | 4.5452 / **4.8816** / 47.3191 | 8.7401 / **28.8350** / 37.1450 | **+92.29 %** |
+| `insert` 25 000 nodes (s) | 131.321 / **137.760** / 176.435 | 124.648 / **136.528** / 136.932 | −0.9 % (no measurable cost) |
+| `flush` (s) | 0.320 / **1.603** / 1.617 | 0.260 / **0.283** / 0.305 | −82.4 % (**unexplained**) |
+| `cold start` (s) | 0.924 / **0.935** / 1.439 | 1.228 / **1.295** / 1.400 | **+31.34 %** |
+
+Paired deltas (each pair shares the machine drift):
+
+| metric | pair 1 | pair 2 | pair 3 | median |
+| :--- | ---: | ---: | ---: | ---: |
+| p50 | **+5.77 %** | **+35.44 %** | **+31.12 %** | **+31.12 %** |
+| p95 | −3.06 % | **+49.94 %** | **+50.99 %** | **+49.94 %** |
+| p99 | −21.50 % | **+92.29 %** | **+490.69 %** | **+92.29 %** |
+| `cold` | −10.01 % | **+51.52 %** | **+31.34 %** | **+31.34 %** |
+
+**Verdict: the `<15 %` budget is still violated** at p50, p95 and p99, **with the decrypt cache
+already in the tree** (`DecryptCache`, `src/storage/vfile.rs:211`; budget
+`total_memory/16`, `:185-195`; `Zeroize` on drop, FIND-618). At p50 **all three pairs are
+positive**, so the sign does not rest on one run.
+
+**What this run cannot conclude — declared, not hidden:**
+
+1. **The band gate does not decide.** Neither A nor B holds for p50, p95 or p99 (artifact:
+   `bands`): the spread *within* a variant is larger than the effect. Cause, measured: another
+   lane ran `cargo nextest`/`cargo test` on the same `target/` for the whole ~50 min sequence, and
+   the plaintext p99 ranges **4.5452 → 47.3191 ms** (10×). The verdict therefore uses the paired
+   delta, exactly as §22.4.2 did — but here the band test is stated as inconclusive.
+2. **`flush` is *faster* encrypted** (−82.4 %). Not an improvement: plaintext flush was 1.60/1.62 s
+   in P2/P3 but 0.32 s in P1, while all three encrypted runs sit at 0.26-0.31 s. A bimodal like
+   that is not explained by AEAD, which can only add work. Unattributed; it is an instrumentation
+   debt, not a result.
+3. **The `DecryptCache` hit-rate counter is still missing.** The row's contract asks for it: at
+   25 000 × 100d the vector corpus is ~10 MB and the budget may or may not cover it, so without
+   hits/misses the number cannot explain its own mechanism. Adding it is a `src/storage/vfile.rs`
+   change.
+
+What remains is `src/**`: **(a)** SQ8/F16 in RAM for the graph walk with exact AEAD only in the
+`top_ef` re-ranking, plus the hit-rate counter. Tracked as `FIND-670`, owner: engine lane.
+
 ---
 
-## Planificado 2026-09-24 — sin números aún (Regla 11)
+## Planificado 2026-09-24 - sin números aún (Regla 11)
 
 > Estas mediciones están **programadas** (filas P52 del Backlog). Mientras no existan resultados, no citar como comparativa.
 

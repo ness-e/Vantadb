@@ -1195,3 +1195,34 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   carril, así que el **nivel** está inflado; la aserción no depende de tiempos.
 - **Artefacto:** `evals/results/certified_unlearning_bench.json`.
 - **Task file:** [FIND-675](../../tasks/FIND-675.md)
+
+## FIND-670 — el bench de cifrado corre y mide: p50 +31.12 %, p95 +49.94 %, p99 +92.29 % (2026-11-28)
+
+- **Lo que bloqueaba el número era el árbol, no el bench.** El 27/11 `cargo bench --features
+  encryption` no compilaba porque otro carril tenía `src/wal.rs` y `src/storage/vfile_crypto.rs` en
+  edición (`E0425` en `vfile_crypto.rs:377`, `E0382` en `wal.rs:920`). Con el árbol limpio el bench
+  compila y corre **sin tocar una línea**.
+- **La premisa se confirma:** la opción (b) —caché LRU de vectores desencriptados gobernada por
+  `memory_limit_bytes`, con `zeroize` en eviction/drop— **ya estaba en el árbol**
+  (`DecryptCache`, `src/storage/vfile.rs:211`; presupuesto `total_memory/16` clampeado a
+  `[1 MiB, 256 MiB]`, `:185-195`; `Zeroize` desde `e2a05ed94`/FIND-618) y el presupuesto del
+  **`<15 %` sigue violado**.
+- **Corrida 3+3 intercalada** (P1,E1,P2,E2,P3,E3) sobre **GloVe-100d 25 000 × 100d**, 1 000
+  consultas: p50 **3.5047 → 4.6154 ms (+31.12 %)**, p95 **4.2320 → 6.3901 (+49.94 %)**, p99
+  **4.8816 → 28.8350 (+92.29 %)**; `insert` **−0.9 %** (sin coste medible) y `cold start`
+  **+31.34 %**. Los **tres pares** dan p50 positivo (+5.77, +35.44, +31.12 %).
+- **No comparable con §22.4:** esa serie midió el dataset sintético **1536d** que el bench usaba en
+  2026-10; hoy carga GloVe-100d. La serie nueva publica su propio 3+3 en §22.5 y no reclama nada
+  sobre la vieja.
+- **Declarado, no oculto:** el **gate de bandas de §22.4 salió INCONCLUSO** (ni A ni B) porque otro
+  carril corrió `cargo nextest` sobre el mismo `target/` durante los ~50 min — el p99 en claro va de
+  **4.5452 a 47.3191 ms**. El `flush` sale **más rápido** cifrado (−82.4 %, bimodal 0.32 vs 1.60 s
+  en claro) y **no se atribuye**: el AEAD sólo puede añadir trabajo. Y falta el **contador de
+  aciertos de `DecryptCache`** que la fila pedía, así que el número no puede explicar todavía su
+  propio mecanismo.
+- **Contrato de lo que queda (`vanta-engine`):** (a) SQ8/F16 en RAM para el paseo con AEAD exacto
+  sólo en el re-ranking de `top_ef` (D2 admite el cambio de formato pre-1.0, con test que falle
+  antes y sin fixtures viejos) + contador hits/misses/bytes + re-medir con la máquina en calma.
+  Cero cambios en `src/**` desde este carril.
+- **Artefacto:** `evals/results/encrypted_p99_2026-11-28.json`.
+- **Task file:** [FIND-670](../../tasks/FIND-670.md)
