@@ -2,7 +2,7 @@
 title: "FIND-829: el tag ciego es recuperable por diccionario - falta la clave del indice"
 kind: task
 status: active
-description: "PARCIAL (D4): medicion del ataque de diccionario contra el indice real (40/40 tokens recuperados, 100 por ciento) y contrato completo de la version con clave (k_blind). NO implementado: exige plumbar un secreto por base desde el registro de claves de ADR-0057 a ocho helpers puros sin handle del motor. Medido: k_blind aparece en 0 ficheros de src."
+description: "PARCIAL (D5): medicion del ataque de diccionario contra el indice real (40/40 tokens recuperados, 100 por ciento), contrato de la version con clave (k_blind) y DECISION DE ARQUITECTURA cerrada (vanta-arch, 2026-11-28): k_blind por familia desde el DEK de Artifact::BackendKv, TagKey explicito (no thread_local), modo sin clave = formato de hoy (rebuild cero para bases planas), master rotation no invalida tags. NO implementado: k_blind aparece en 0 ficheros de src."
 ---
 
 # FIND-829: el `tag8` del índice es reversible por diccionario (PARCIAL: medición + contrato)
@@ -10,7 +10,7 @@ description: "PARCIAL (D4): medicion del ataque de diccionario contra el indice 
 ## Metadata
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-829`)
 - **Origen:** cierre de `FIND-513` (2026-11-27) · **Ver:** `FIND-513`, `FIND-830`
-- **Prioridad:** 🟡 Media · **Estado:** 🟡 PARCIAL — **medición + contrato entregados, implementación pendiente**
+- **Prioridad:** 🟡 Media · **Estado:** 🟡 PARCIAL — **medición + contrato + decisión de arquitectura (§2.5); implementación pendiente**
 - **Dueño del delta:** `vanta-arch` (el secreto por base y su registro) → después un carril Rust
 
 ## Lo que YA está hecho
@@ -95,6 +95,11 @@ garantía queda acotada a "con cifrado activo, el índice no es reversible por
 diccionario", que es una frase verdadera y medible; (b) reintroduce justo el
 problema de gestión de claves que motivó dejar el cifrado fuera de `default`.
 
+> **DECIDIDA: (a)**, con una corrección de forma que abarata el cambio a cero
+> para las bases existentes. Ver §2.5 (decisión de arquitectura) — la opción (a)
+> **no** introduce un marcador nuevo para el modo sin clave: el modo sin clave
+> **es** el formato de hoy, byte a byte.
+
 #### 2.3 Versionado y rebuild
 
 Mismo mecanismo que `FIND-513`/`FIND-830`, con marcadores nuevos:
@@ -128,8 +133,10 @@ los dos casos).
    `k_blind` ya derivado) desde el registro de claves a quien construye claves.
    Hoy `src/text_index.rs` es un módulo **puro** sin handle del motor, y
    `derived_put_ops` / `sparse_put_ops` son funciones **estáticas** sin `&self`.
-   Camino recomendado: un `Arc<TagKey>` en `StorageEngine` (que ya tiene el
-   registro de claves), y las funciones puras pasan a recibir `&TagKey`.
+   Camino **decidido** en §2.5: `DbEncryption::tag_key(&self, data_dir)` en
+   `init.rs` (junto a `wal_context`/`hnsw_context`) resuelve un
+   `crate::text_index::TagKey` una vez por open y se guarda **por valor** en
+   `StorageEngine`; las funciones puras pasan a recibir `&TagKey`.
 
 2. **Las firmas (carril Rust).** Siete constructores de clave necesitan la clave:
    `token_tag`/`record_tag` (→ `posting_key`, `posting_prefix`, `doc_stats_key`,
@@ -155,6 +162,413 @@ los dos casos).
 
 **Coste estimado:** 2-4 h de la fila **no** cubren el plumbing del secreto; es un
 día con el diseño de Arch ya escrito.
+
+---
+
+## 2.5 Decisión de arquitectura (`vanta-arch`, 2026-11-28)
+
+### DECISIÓN
+
+Se deriva **una** clave ciega por familia de etiquetas desde el **DEK del
+artefacto `backend`** (`Artifact::BackendKv`) con HKDF-SHA256, y los siete
+constructores de clave pasan a recibir un `&TagKey` explícito; el modo sin clave
+es un **variante del tipo** (`TagKey::Unkeyed`) que reproduce exactamente los
+bytes de hoy, de modo que **ninguna base existente con cifrado apagado paga
+rebuild**.
+
+```rust
+// src/text_index.rs — el tipo existe en todas las compilaciones
+pub(crate) enum TagKey {
+    /// Base plana: los tags históricos sin clave (`SHA-256(domain‖v)[0..8]`).
+    Unkeyed,
+    /// Base cifrada: HMAC-SHA256 bajo cinco subclaves derivadas del DEK.
+    #[cfg(feature = "encryption")]
+    Blind(BlindKeys),
+}
+```
+
+### FUENTE DEL SECRETO
+
+```
+k_blind(family) = HKDF-SHA256(IKM  = DEK(Artifact::BackendKv),
+                              salt = KeyRegistry::db_salt(),
+                              info = "vanta:index-blind:v1" ‖ family,
+                              L    = 32)
+tag8k(domain, v) = HMAC-SHA256(k_blind(family), domain ‖ v)[0..8]
+```
+
+Cinco familias, cinco subclaves (una por keyspace, para conservar la separación
+que `FIND-830` introdujo): `token`, `record`, `derived-namespace`,
+`derived-payload`, `sparse-record`. La derivación ocurre **una vez por open**; el
+camino caliente es un `HMAC` sin HKDF.
+
+**De dónde sale exactamente, con nombre real.** No hay que abrir ningún acceso
+nuevo: `src/storage/engine/init.rs` ya tiene el patrón. `DbEncryption` guarda
+`mode: EncryptionMode`, `encrypted: BTreeSet<Artifact>` (el *mode record*,
+`ensure_dek` de los cuatro artefactos en `:1289-1296`) y `material`, y expone un
+contexto por artefacto (`wal_context` `:1304`, `hnsw_context` `:1337`). Se añade
+el cuarto, al lado:
+
+```rust
+// src/storage/engine/init.rs — junto a wal_context / hnsw_context
+fn tag_key(&self, data_dir: &Path) -> Result<crate::text_index::TagKey> {
+    use crate::crypto::registry::Artifact;
+    if self.mode != EncryptionMode::Encrypted
+        || !self.encrypted.contains(&Artifact::BackendKv)
+    {
+        return Ok(crate::text_index::TagKey::Unkeyed);   // el índice sigue al backend
+    }
+    let Some(material) = self.material.as_ref() else {
+        return Ok(crate::text_index::TagKey::Unkeyed);
+    };
+    // `open_existing` nunca escribe: vale también para un open read-only.
+    let registry = crate::crypto::registry::KeyRegistry::open_existing(data_dir, &material[..])
+        .map_err(crypto_error)?;
+    let dek = registry.dek(Artifact::BackendKv).ok_or(crate::error::Error::EncryptionKeyRequired {
+        artifact: "text-index".to_string(),
+    })?;                                                     // fail-closed, nunca Unkeyed
+    Ok(crate::text_index::TagKey::blind(&dek[..], &registry.db_salt()))
+}
+```
+
+Se resuelve en el open, **después** de construir el backend (`init.rs:452-457`),
+y se guarda en `StorageEngine` como `pub(crate) tag_key: TagKey` con acceso
+`pub(crate) fn tag_key(&self) -> &TagKey`. Tres propiedades que hacen esto
+correcto y no una segunda decisión:
+
+1. **La condición de "cifrado" no se re-deriva: se lee del mismo snapshot**
+   (`self.encrypted`) que ya usa `hnsw_context`. No hay dos predicados que
+   puedan discrepar.
+2. **Fail-closed en la única rama peligrosa:** el modo dice "cifrado" pero el DEK
+   no está ⇒ `EncryptionKeyRequired`, nunca `Unkeyed`. Un fallback silencioso a
+   `Unkeyed` sería escribir tags sin clave en un índice con clave, que es
+   exactamente el fallo que hay que evitar.
+3. **No añade lock ni epoch.** `open_existing` no persiste (mismo camino que
+   `BackendKvCrypto::open_read`, `src/backends/kv_crypto.rs:142`), así que un
+   open read-only sigue sin escribir nada (ADR-0001) y el open escribible no
+   toca la tabla de locks de ADR-0057 D5.
+
+**Por qué el DEK del `backend` y no un `Artifact::DerivedIndex` nuevo:** los tres
+keyspaces (texto, derivado, sparse) **no son artefactos**: no tienen bytes
+propios, son particiones dentro del backend KV (ADR-0057 §1.2, fila 5). Un quinto
+`Artifact` reclamaría un DEK para algo que no cifra nada y, además, **rompe la
+compatibilidad del registro hacia atrás**: `Artifact::from_code` devuelve `None`
+para un código desconocido y el parseo falla con `RegistryInvalid`
+(`src/crypto/registry.rs:530-535`), así que un build anterior **no podría abrir**
+un registro con la entrada 5 — ni siquiera para el rollback manual que ADR-0057
+§7.2 garantiza con `encryption.registry.bak`. HKDF con `info` distinto compra la
+misma independencia sin tocar el formato del registro.
+
+**Primitiva:** `ring::hmac` (y `ring::hkdf`), ya dependencia de la feature
+`encryption` (`Cargo.toml:151,181`). **Cero dependencias nuevas.** No se usa
+`hmac = 0.12` aunque esté en el árbol: sólo lo habilita la feature `server`
+(`Cargo.toml:191`), así que bajo `--features encryption` sin `server` no
+compilaría, y añadirlo a `encryption` sería una línea de Cargo por nada.
+
+### CUANDO EL CIFRADO ESTÁ APAGADO
+
+**`TagKey::Unkeyed` y los bytes de hoy, sin excepción.** No se introduce un
+marcador nuevo para ese modo: el formato sin clave **es** el formato actual
+(`\xffvanta_text_v4\0`, schema 5/4, `KEY_FORMAT = "namespace\0tag8(...)"`,
+derived `:v2`, sparse `v2`/`v2`). Consecuencia directa y es la razón de la
+elección: **el 100 % de las bases existentes no paga ni un byte ni un rebuild**,
+porque su modo (plano) es el que ya tienen.
+
+**Por qué (a) y no (b) ni (c)** — la razón no es comodidad, es que la alternativa
+no compra nada:
+
+- Con la base plana, **el vocabulario ya está en claro en los registros**: el
+  payload va en el VantaFile sin cifrar. Blindar el índice mientras el payload es
+  legible es teatro: el atacante con disco y diccionario lee `strings
+  vstore_L0.vanta` y recupera el vocabulario sin tocar el índice. La protección
+  del índice sólo tiene sentido **condicionada** a que el payload esté cerrado.
+- (b) — fichero de secreto local — reintroduce la gestión de claves que motivó
+  dejar el cifrado fuera de `default` **y no protege nada**: el fichero vive al
+  lado de los datos y lo lee el mismo atacante que lee el índice. Para que fuera
+  un secreto habría que atarlo a DPAPI/Keychain, que es gestión de claves por
+  plataforma y un ADR propio.
+- (c) — prohibir el índice sin secreto — rompe todas las bases existentes y el
+  caso "sólo quiero memoria local", a cambio de una garantía que, como se ve
+  arriba, no es una garantía.
+
+La frase publicable queda: *"con el cifrado activo, el vocabulario y los ids del
+índice no son recuperables por diccionario sin la clave; con el cifrado apagado
+el índice no protege nada, igual que no protege el payload."* Verdadera, acotada
+y medible — y `SECURITY.md` la tiene que decir tal cual.
+
+### RADIO DEL CAMBIO
+
+**Los siete constructores** (todos ganan `tag_key: &TagKey` como primer
+parámetro; ninguno cambia de forma de salida):
+
+| # | Constructor | Fichero:línea | Etiqueta que construye |
+|---|---|---|---|
+| 1 | `posting_key` | `text_index.rs:597` | token + record |
+| 2 | `posting_prefix` | `text_index.rs:607` | token |
+| 3 | `term_stats_key` | `text_index.rs:688` | token |
+| 4 | `doc_stats_key` | `text_index.rs:705` | record |
+| 5 | `namespace_index_key` | `serialization/mod.rs:324` | derived-namespace |
+| 6 | `payload_index_key` | `serialization/mod.rs:407` | derived-payload |
+| 7 | `sparse_posting_key` | `impl_sparse_index.rs:61` | sparse-record |
+
+Encima de ellas, cuatro primitivas de etiqueta, todas de una línea:
+`blind_tag` (raíz, `text_index.rs:69`), `token_tag` (`:572`), `record_tag`
+(`:578`), `derived_record_tag` (`mod.rs:319`). La quinta (sparse) está inline en
+el constructor 7.
+
+**Decisión de contrato:** el dominio deja de ser un argumento del llamante. Hoy
+`blind_tag(domain, value)` permite emparejar un valor con el dominio equivocado
+en silencio; con cinco subclaves distintas ese error se vuelve un tag
+silenciosamente incorrecto (búsqueda que devuelve vacío). El `TagKey` expone
+métodos tipados —`token(t)`, `record(k)`, `derived_namespace(k)`,
+`derived_payload(k)`, `sparse_record(k)`— que eligen **la subclave y el dominio
+juntos**. El dominio dentro del mensaje HMAC se queda igualmente: es redundante
+con la subclave y por eso es barato, y mantiene la garantía de `FIND-830` incluso
+si alguien reutiliza una subclave en el futuro.
+
+**Call sites (producción, ~26 + 8):**
+
+| Zona | Sitios |
+|---|---|
+| Escritura texto | `text_index.rs:827` (`posting_ops_from_terms`), `:840` (`posting_delete_ops`), `:868` (`doc_stats_op_from_terms`), `:877` (`doc_stats_delete_op`), `:885` (`term_stats_put_op`), `:894` (`term_stats_delete_op`) |
+| Escritura derived | `impl_index.rs:124,145` (namespace), `:132,152` (payload) |
+| Escritura sparse | `impl_sparse_index.rs:121` (`sparse_put_ops`), `:138` (`sparse_delete_ops`) |
+| Op-builders estáticas | `derived_put_ops` (`impl_index.rs:120`), `derived_delete_ops` (`:141`), `sparse_put_ops`, `sparse_delete_ops`, `sparse_index_ops_for_replace` → siguen **estáticas**, ganan `&TagKey`; 8 llamadas (`impl_index.rs:168,171,302,332`, `memory.rs:3038,3044`, `attestation.rs:302`, `impl_rebuild.rs:43`) |
+| Lectura texto | `lexical.rs:68` (`posting_prefix`), `impl_text_index.rs:171` (clave de caché `tag_hex(token_tag)`), `:177` (`term_stats_key`) |
+| Rebuild / auditoría | `impl_rebuild.rs:242,259,276` |
+| Debug / repair | `debug.rs:109,134,175`, `debug_ops.rs:102,124,145,159,196` |
+| Attestation | `attestation.rs:696` (`namespace_index_key`) |
+
+**No cambian** (no llevan etiqueta): `posting_namespace_prefix`,
+`namespace_index_prefix`, `payload_index_prefix`, `sparse_posting_prefix`,
+`term_stats_prefix`, `doc_stats_prefix`, `namespace_stats_key`,
+`doc_stats_key_for_tag` (recibe la etiqueta ya calculada — y por eso el camino de
+BM25 en `impl_text_index.rs:219` **no** necesita la clave), y
+`posting_record_tag`.
+
+**¿Sin tocar firmas, por `thread_local`/contexto ambiente?** No. Descartado, y el
+precedente del repo dice justo lo contrario de lo que parece: `PrefetchGuard`
+(`storage/engine/get.rs:11-21`) documenta que `thread_local` es **suficiente
+porque el fallo máximo es un prefetch de menos** — una optimización. Aquí el
+secreto es una **entrada de corrección**: una instalación que falta escribe una
+clave sin etiquetar dentro de un índice etiquetado, y el único síntoma es una
+búsqueda que devuelve vacío (el fallo `R1` de `FIND-830`). Además, en cuanto
+haya que pasar por un pool (rayon, workers del server) el `thread_local` del
+llamante no es el del ejecutor, y el repo ya tiene una tabla de claves
+**proceso-global indexada por root** (`PROCESS_KEYS`, `crypto.rs:365`) justamente
+porque un global simple no alcanza para varias bases en un proceso. Ahorro de la
+opción `thread_local`: ~35 líneas de firma; coste: un fallo silencioso y de
+seguridad. No compensa. **Firma explícita.**
+
+### VERSIONADO
+
+El marcador **es** el modo. Cinco combinaciones, ninguna ambigua:
+
+| Keyspace | Sin clave (bytes de hoy, **sin cambios**) | Con clave (`TagKey::Blind`) |
+|---|---|---|
+| Text index | `\xffvanta_text_v4\0`, schema **5**/4, `KEY_FORMAT = "namespace\0tag8(token)tag8(record_key)"` | `\xffvanta_text_v5\0`, schema **6**/5, `KEY_FORMAT = "namespace\0tag8k(token)tag8k(record_key)"` |
+| Derived | `DERIVED_INDEX_SCHEMA_VERSION = 2` | **3** |
+| Sparse | `SPARSE_INDEX_SCHEMA_VERSION = 2`, prefijo `v2` | **3**, prefijo `v3` |
+
+Las tres constantes dejan de ser `const` y pasan a ser función del modo
+(`TagKey::text_schema_version()`, `derived_schema_version()`,
+`sparse_schema_version()`, `sparse_key_prefix()`); `TextIndexSpec::default()`
+pasa a `TextIndexSpec::current(&TagKey)` (7 usos, todos mecánicos). **No se
+añade ningún campo a `TextIndexState`/`DerivedIndexState`**: postcard no es
+auto-descriptivo, así que añadir un campo a un struct persistido rompería el
+parseo de los estados existentes; el par `(schema_version, key_format)` ya
+distingue los dos modos sin tocar el layout.
+
+**¿Se puede migrar sin rebuild O(datos)? No.** Un `k_blind` nuevo invalida todos
+los tags por definición: si los tags viejos se pudieran recalcular sin la clave,
+el ataque seguiría funcionando. El rebuild ya existe y no se inventa nada:
+`ensure_indexes_current` (`impl_index.rs:24`) compara `schema_version` y
+`KEY_FORMAT` y reconstruye; `rebuild_text_index_with_report`
+(`impl_rebuild.rs:102`) **borra la partición entera** (`:128-133`) antes de
+re-materializar, así que el reemplazo es limpio y no deja claves viejas. Y es
+**resumible**: la derivación es una función pura de `(DEK, db_salt)`, que no
+cambia entre opens, así que un rebuild cortado por un crash re-arranca desde el
+estado anterior (el `schema_version` sólo se escribe al final, `:203`) y
+converge al mismo resultado.
+
+**Coste del rebuild y cómo se declara:**
+
+- **Sólo lo paga una base cifrada con el cifrado activo** — y el cifrado está
+  fuera de `default`, es opt-in **dos veces** (ADR-0057 D7) y ADR-0057 §5.3.6 lo
+  dice. La población afectada es ~0. Para la base plana: 0 s, 0 bytes, formato
+  idéntico.
+- Para la cifrada: una pasada sobre todos los registros × 3 keyspaces. El
+  término dominante es el ya existente (tokenizar + escribir el batch), no el
+  HMAC; el coste marginal del HMAC sobre lo que ya cuesta un bump de schema es
+  despreciable (≈400 ns por etiqueta con SHA-NI, contra una escritura de backend
+  por posting).
+- **Se declara offline, no en caliente.** El operador que actualice una base
+  cifrada corre `vanta-cli rebuild-index --db <path>` (`cli_handlers/index.rs:14`)
+  antes de arrancar el servidor, o acepta el rebuild en el primer open
+  escribible. Precedente exacto y ya escrito en el repo:
+  `cli_handlers/crud.rs:785` — *"written by an older CLI needs one
+  `rebuild-index` after upgrading"*.
+
+**Un open read-only no reconstruye** (`builder.rs:245`), así que el rechazo lo
+tiene que dar el **camino de consulta**, no el rebuild: `ensure_text_index_query_ready`
+(`sdk/search/text_index.rs:18`) sigue comparando contra el spec, ahora
+`current(&tag_key)`, y devuelve `Validation` con "reopen writable or run
+rebuild_index". Lo mismo para sparse (`sdk/search/sparse.rs:31`) y para el
+derived (`api/memory.rs:3141,3167`). Sin ese guard, read-only devuelve vacío en
+silencio — es el fallo `R1` de `FIND-830`.
+
+### ROTACIÓN
+
+**Rotar la master key no invalida nada y no exige rebuild. Verificado en el
+código, no asumido:** `KeyRegistry::rotate` (`registry.rs:709`) re-envuelve cada
+DEK con el KEK nuevo y **no toca el DEK** (`:763-775` lee el DEK y sólo cambia
+`wrapped`/`dek_id`), y deja `db_salt` intacto a propósito (`:756`, *"The salt is
+public and stays: only the wrapping changes"*). Por tanto
+`(DEK, db_salt)` es invariante bajo rotación ⇒ `k_blind` invariante ⇒ **todos los
+tags invariantes** ⇒ el índice queda válido.
+
+```
+procedimiento (O(artefactos) = 4, no O(datos)):
+  vanta-cli encryption rotate --new-key-file <path>   # deja encryption.registry.bak
+  reabrir                                             # mismos tags, índice intacto
+```
+
+**Lo que sí invalidaría los tags, y por eso queda prohibido por contrato:** rotar
+el **DEK** (re-cifrado de datos). No existe hoy; el día que exista, **obliga a
+bump de schema** (rebuild completo) porque cambia el IKM de `k_blind`. Se protege
+con un test, no con un comentario: el test de rotación del contrato (punto 3)
+falla si alguien implementa rotación de DEK sin tocar el versionado.
+
+### LO QUE **NO** SE CUBRE
+
+Dicho sin adornos:
+
+1. **El ataque de frecuencia sigue funcionando.** El número de postings bajo un
+   tag y el `df` que guarda el value de `term_stats` son el *document frequency*.
+   Un atacante ordena los tags por `df` y los empareja con el ranking de un
+   vocabulario de referencia (Zipf). `HMAC` impide **probar una palabra
+   concreta** (el ataque medido, 40/40 → 0/40); no impide **ordenar** el
+   vocabulario. Cerrar eso exige padding/bucketing de postings y es un diseño
+   distinto, no un parámetro.
+2. **El payload index sigue en claro, por diseño.** El prefijo
+   `namespace \0 field \0 s:value \0` no se puede cegar: el filtro de igualdad
+   necesita encontrar `(field, value)` sin el registro
+   (`mod.rs:390-400`). Consecuencia: en una base cifrada, los **nombres de campo
+   y sus valores son legibles en las claves**. El `FIND-829` cierra el
+   vocabulario del **texto** y los **ids de registro**, no los metadatos del
+   payload. `SECURITY.md` ya lo declara (ADR-0057 §5.3.1) y hay que repetirlo
+   junto al nuevo número para que el 0/40 no se lea como "el índice es privado".
+3. **El namespace sigue en claro** (es el prefijo de scan y la purga por
+   namespace, `FIND-513`). Legibles: número de namespaces, número de registros
+   por namespace, longitudes de documento.
+4. **Sin acceso físico al disco no cambia nada**: no hay protección en memoria,
+   y quien tenga la master key tiene el DEK (`ADR-0057 §5.3.4`). El modelo de
+   amenaza es "disco robado / backup filtrado / snapshot en un bucket público".
+5. **WASM no puede tener tags con clave** (`ring` no compila para
+   `wasm32-unknown-unknown`, y `encryption` no está en la feature `wasm`). No es
+   un agujero: un build wasm tampoco puede descifrar, así que no abre una base
+   cifrada. Queda declarado.
+6. **La colisión de 64 bits no cambia** (2⁻⁶⁴ por par, ya declarada): con
+   `HMAC` sigue siendo el mismo espacio de tags. No se sube a 16 bytes porque el
+   ataque medido no es de colisiones, y subirlo re-cambia `KEY_FORMAT` y el ancho
+   fijo de `posting_record_tag` sin ninguna medición que lo justifique.
+
+### CONTRATO PARA EL CARRIL DE IMPLEMENTACIÓN
+
+Orden estricto (cada paso compila y se verifica solo):
+
+1. **`TagKey` + derivación** (`text_index.rs`): el enum, `BlindKeys` con cinco
+   `ring::hmac::Key`, `TagKey::blind(dek, db_salt)` (HKDF, 5 `info`), los cinco
+   métodos tipados, y `Unkeyed` = la función actual. *Verificación:* vectores
+   RFC 4231 para el HMAC; `Unkeyed.tag(...)` byte-idéntico a `blind_tag` de hoy
+   (test con los 4 dominios actuales).
+2. **`DbEncryption::tag_key()`** (`init.rs`) + campo en `StorageEngine` +
+   accesor + cableado en el open. *Verificación:* `debug_assert_eq!(tag_key.is_keyed(),
+   mode == Encrypted && encrypted.contains(BackendKv))` en open; test de
+   base plana ⇒ `Unkeyed`, base nueva con clave ⇒ `Blind`; read-only no escribe
+   el registro (el test de ADR-0001 ya existe).
+3. **Siete constructores + cuatro primitivas** con `&TagKey`. *Verificación:*
+   `cargo check` sin features y con `encryption`; los tests de forma de clave
+   existentes (`posting_key_preserves_namespace_token_key_boundaries`,
+   `test_namespace_index_key_format`, `sparse_posting_key_roundtrip`) pasan sin
+   cambios pasando `&TagKey::Unkeyed`.
+4. **Los ~26 call sites + 5 op-builders + 8 llamadas.** *Verificación:* suite
+   completa; ningún `#[allow]` nuevo.
+5. **Versionado mode-aware** (3 constantes → métodos, `INTERNAL_PREFIX`,
+   `KEY_FORMAT`, `TextIndexSpec::current`). *Verificación:* base plana reabierta
+   **no** reconstruye (test: `record_text_index_rebuild` no se incrementa en el
+   segundo open); base con clave y estado v4 ⇒ reconstruye.
+6. **Guards de consulta** (texto, sparse, derived) con el spec del modo actual.
+   *Verificación:* read-only sobre índice v4 en base con clave ⇒ `Validation`,
+   **nunca** resultados vacíos.
+7. **Tests del contrato** (los cuatro de abajo, más el invertido).
+8. **Declaración**: `SECURITY.md` (§ "Text index keys", § "Derived index and
+   sparse postings") y el runbook de upgrade (`rebuild-index` offline).
+9. **Matriz CI** (`vanta-lead`): `cargo check` y `nextest` en
+   `--no-default-features`, `--features encryption` y `--features "encryption
+   server"`.
+
+Contrato de verificación (lo que tiene que pasar, no lo que hay que escribir):
+
+```
+cargo nextest run -p vantadb --profile audit --build-jobs 2 \
+  -E 'test(f829) or test(f830) or test(f513) or test(text_index) or test(posting)' \
+  --no-tests fail
+```
+
+1. Dos bases con `k_blind` distinto (mismo binario, distinto `db_salt`) ⇒ mismo
+   token, tag distinto.
+2. Diccionario sobre el índice **real** de una base con clave ⇒ **0/40**
+   (el test medido se invierte: `recovered == 0`).
+3. Rotar la master key y reabrir ⇒ mismos resultados, sin rebuild del índice
+   (y el test falla si alguien implementa rotación de DEK sin bump).
+4. Índice v4/v2 viejo en base con clave ⇒ rechazado y reconstruido en el open
+   escribible; rechazado con error en el read-only (nunca vacío).
+
+### COSTE ESTIMADO
+
+| Paso | Horas |
+|---|---|
+| 1. `TagKey` + derivación + vectores | 2.0 |
+| 2. `DbEncryption::tag_key` + campo en el engine + cableado | 1.5 |
+| 3. 7 constructores + 4 primitivas | 1.5 |
+| 4. ~34 call sites y op-builders (mecánico, alto en número) | 3.0 |
+| 5. Versionado mode-aware (3 constantes + prefijo + spec, 7 usos) | 2.0 |
+| 6. Guards de consulta (texto, sparse, derived) | 1.5 |
+| 7. Tests del contrato + invertir `f829` | 2.5 |
+| 8. `SECURITY.md` + runbook | 1.0 |
+| 9. Matriz CI | 1.0 |
+| **Total** | **16 h** |
+
+≈ **2 días** de un carril, no uno. El task file decía "un día con el diseño
+escrito"; la diferencia es el número de sitios (34 mecánicos) y que el versionado
+toca constantes usadas en 7 lugares, no una. Lo que **no** crece es el diseño:
+está cerrado aquí.
+
+### RIESGO
+
+| Riesgo | Cómo rompe | Detección |
+|---|---|---|
+| **Tag sin clave escrito en índice con clave** (un call site que se pase de `&TagKey::Unkeyed`) | ese registro deja de aparecer en búsquedas de texto/derived/sparse — fallo silencioso | el audit profundo (`build_text_index_audit_report_deep`, `expected_text_index_entries`) recalcula el conjunto esperado **con la clave del modo** y difiere; es un test del paso 7 y un comando de operador. `run_audit_deep` ya existe |
+| Deriva entre el modo del índice y el del backend | modo mixto (índice ciego + valores planos, o al revés) | el índice no decide: lee `self.encrypted`, el mismo snapshot que los otros tres artefactos. Guard de modo en consulta + `debug_assert` en el open |
+| Rebuild cortado (crash a mitad) | índice parcial | el estado sólo se escribe al final (`impl_rebuild.rs:203`); el siguiente open ve el schema viejo y vuelve a reconstruir. Es idempotente porque los tags son puros de `(DEK, db_salt)` |
+| Rotación de DEK implementada sin bump | todos los tags se invalidan → índice mudo | test 3 del contrato falla; además el procedimiento de rotación del runbook dice explícitamente "DEK ⇒ bump de schema" |
+| Build sin `ring` (WASM, target exótico) sobre base cifrada | no hay `Blind` ⇒ `Unkeyed` contra un estado v5 | el guard de modo rechaza la consulta con `Validation`; nunca devuelve vacío. Y ese build tampoco puede descifrar, así que no llega ahí |
+| Coste de HMAC en el camino caliente de escritura | regresión de p99 | ≈400 ns por etiqueta contra una escritura de backend por posting: ruido. Medirlo igualmente en `BENCHMARKS.md` con `canonical_p99` antes/después (Regla 9) |
+
+### ALTERNATIVAS DESCARTADAS
+
+| Alternativa | Por qué no |
+|---|---|
+| **Secreto por `thread_local`** (precedente `PrefetchGuard`) | el fallo máximo de `PrefetchGuard` es un prefetch de menos; aquí es un tag sin clave en un índice con clave — silencioso y de seguridad. Además el `thread_local` del llamante no es el del ejecutor en cuanto haya pool. Ahorra ~35 líneas; cuesta un fallo invisible |
+| **`OnceLock`/global del proceso** | un proceso puede tener varias bases (los tests lo hacen); un global las cruza. El repo ya tiene `PROCESS_KEYS` indexado por root por esta razón (`crypto.rs:365`) |
+| **`Artifact::DerivedIndex` nuevo** | `Artifact::from_code` devuelve `None` ⇒ `RegistryInvalid` ⇒ un build anterior no abre el registro, ni para el rollback con `.bak`. Y no hay bytes que cifrar: es un keyspace del backend |
+| **Derivar de la master key o del KEK** | cada rotación de master invalidaría el índice ⇒ O(datos) en una operación que ADR-0057 D2 hizo O(artefactos) |
+| **Marcador nuevo también para el modo sin clave** | obliga a rebuild en el 100 % de las bases existentes para **cero** ganancia de seguridad (el payload ya está en claro) |
+| **Fichero de secreto local (§2.2 opción b)** | reintroduce la gestión de claves que motivó `encryption` fuera de `default`; y un fichero junto a los datos no es un secreto frente a quien tiene el disco |
+| **Prohibir el índice sin secreto (§2.2 opción c)** | rompe todas las bases existentes y el caso local; garantía incondicional a cambio de matar el producto |
+| **Tags de 16 bytes** | dobla el ancho de clave y re-cambia `KEY_FORMAT` y `posting_record_tag`; el ataque medido no es de colisiones. Sin medición que lo justifique: no (Regla 9) |
+| **No hacerlo** (dejarlo declarado como residual) | el ataque está medido al 100 % contra el índice real; el contrato de la fila es un número, no una opinión. Con la derivación del DEK **no hay coste para ninguna base existente** y el coste del código es de 2 días: la relación es favorable, así que la fila se implementa |
 
 ## Contrato de verificación (cuando se implemente)
 
@@ -189,7 +603,14 @@ que no necesita el secreto: el número medido y el diseño con sus opciones.
 ## Context Save Point
 
 - **Hecho:** medición (`impl_index::tests::f829_unkeyed_tag_is_recovered_by_dictionary_measured`),
-  este task file, `SECURITY.md` (residual declarado), `Backlog.md` (fila → PARCIAL).
-- **No hecho a propósito:** ninguna línea de `k_blind`, ningún cambio de firma.
-- **Próximo paso:** `vanta-arch` decide §2.2 y expone el secreto; después un
-  carril Rust ejecuta §2.4 con los cuatro tests del contrato.
+  este task file, `SECURITY.md` (residual declarado), `Backlog.md` (fila → PARCIAL),
+  y **decisión de arquitectura cerrada** (§2.5, `vanta-arch` 2026-11-28): fuente
+  del secreto, modo sin cifrado, radio de firmas, versionado, rotación y techo real.
+- **No hecho a propósito:** ninguna línea de `k_blind`, ningún cambio de firma,
+  ningún cambio en `src/**`.
+- **Próximo paso:** un carril Rust ejecuta el contrato de §2.5 en su orden
+  (1→9). Corre en paralelo sin conflicto con el otro carril salvo en los ficheros
+  `src/text_index.rs`, `src/sdk/serialization/{mod,impl_index,impl_sparse_index,
+  impl_rebuild,impl_text_index}.rs`, `src/sdk/search/{lexical,debug,debug_ops,
+  text_index,sparse}.rs`, `src/storage/engine/init.rs`, `src/attestation.rs`,
+  `src/sdk/api/memory.rs` — que hay que coordinar antes de empezar.
