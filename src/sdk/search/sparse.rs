@@ -8,7 +8,6 @@ use super::super::serialization::{
 use super::super::types::*;
 use crate::backend::BackendPartition;
 use crate::error::{Error, Result};
-use crate::node::UnifiedNode;
 use crate::storage::StorageEngine;
 use std::collections::BTreeMap;
 
@@ -88,29 +87,30 @@ impl Embedded {
             }
         }
 
-        let mut hits = Vec::with_capacity(top_k);
-        let node_ids: Vec<u128> = scores.keys().copied().collect();
-        if !node_ids.is_empty() {
-            let mut node_map: std::collections::HashMap<u128, UnifiedNode> =
-                std::collections::HashMap::with_capacity(node_ids.len());
-            for n in engine.get_many(&node_ids)? {
-                node_map.insert(n.id, n);
-            }
-            for (node_id, score) in scores {
-                if let Some(node) = node_map.get(&node_id) {
-                    if let Some(record) = record_from_node(node) {
-                        if record.namespace == namespace && matches_memory_filters(&record, filters)
-                        {
-                            hits.push(MemorySearchHit {
-                                record,
-                                score,
-                                explanation: None,
-                            });
-                        }
-                    }
-                }
-            }
-        }
+        // FIND-668: same contract as the lexical leg — rank `(node_id, score)`
+        // and hydrate only the window that can reach `top_k`, so the batch
+        // handed to `get_many` (and to the cache warmer's co-access table,
+        // which is quadratic in batch length) never grows with the corpus.
+        let ranked: Vec<(u128, f32)> = scores.into_iter().collect();
+        let selected = super::lexical::select_ranked_candidates(
+            ranked,
+            top_k,
+            |ids| engine.get_many(ids),
+            |node| {
+                record_from_node(&node).filter(|record| {
+                    record.namespace == namespace && matches_memory_filters(record, filters)
+                })
+            },
+        )?;
+
+        let mut hits: Vec<MemorySearchHit> = selected
+            .into_iter()
+            .map(|(record, score)| MemorySearchHit {
+                record,
+                score,
+                explanation: None,
+            })
+            .collect();
 
         super::fusion::sort_hits(&mut hits);
         hits.truncate(top_k);

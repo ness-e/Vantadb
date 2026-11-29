@@ -48,7 +48,16 @@ import { performance } from "node:perf_hooks";
 process.env.RUST_LOG = process.env.RUST_LOG ?? "warn";
 
 import { VantaDb as NativeVantaDb } from "../index.js";
-import { VantaDB as WasmVantaDB } from "../../vantadb-ts/dist/vantadb.js";
+
+// FIND-668: the WASM/TS peer is loaded lazily, inside `benchWasm()`.
+//
+// It used to be a module-level `import { VantaDB } from
+// "../../vantadb-ts/dist/vantadb.js"`, which made the whole harness
+// unloadable — the native half never ran, which is why the `search_hybrid`
+// number in BENCHMARKS.md §10/§15/§16 went five months without being
+// reproduced. The TS SDK exports the class as `Client` (not `VantaDB`), and
+// the `dist/` directory only exists after building that workspace: the native
+// backend needs neither.
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -58,6 +67,9 @@ const RECORDS = Number(arg("records", 500));
 const DIM = Number(arg("dim", 64));
 const SEARCHES = Number(arg("searches", 100));
 const BACKENDS = arg("backend", "native,wasm").split(",");
+
+/// Cached WASM/TS backend class (`undefined` = not loaded yet, `null` = absent).
+let wasmBackend;
 
 const NS = "bench";
 
@@ -151,7 +163,27 @@ async function benchNative() {
   return results;
 }
 
-function benchWasm() {
+/// Load the WASM/TS peer on demand. Returns `null` (and says why) when the
+/// `vantadb-ts` workspace has not been built — the native numbers are the
+/// contract here, and they must not depend on that build.
+async function loadWasm() {
+  if (wasmBackend !== undefined) return wasmBackend;
+  try {
+    const mod = await import("../../vantadb-ts/dist/vantadb.js");
+    wasmBackend = mod.Client ?? null;
+    if (!wasmBackend) {
+      console.log("SKIP wasm backend: vantadb-ts/dist exports no `Client`");
+    }
+  } catch (e) {
+    wasmBackend = null;
+    console.log(`SKIP wasm backend: ${e.message} (run: cd vantadb-ts && npm run build)`);
+  }
+  return wasmBackend;
+}
+
+async function benchWasm() {
+  const WasmVantaDB = await loadWasm();
+  if (!WasmVantaDB) return null;
   const db = WasmVantaDB.create();
   const results = {};
   try {
@@ -238,8 +270,12 @@ console.log("");
 
 const rows = [];
 for (const backend of BACKENDS) {
-  const res = backend === "native" ? await benchNative() : backend === "wasm" ? benchWasm() : null;
-  if (!res) throw new Error(`unknown backend '${backend}' (use native|wasm|native,wasm)`);
+  const res =
+    backend === "native" ? await benchNative() : backend === "wasm" ? await benchWasm() : null;
+  if (backend !== "native" && backend !== "wasm") {
+    throw new Error(`unknown backend '${backend}' (use native|wasm|native,wasm)`);
+  }
+  if (!res) continue; // wasm skipped (see SKIP line above)
   rows.push({ backend, ...res });
   console.log(`── ${backend} ──`);
   for (const [label, value] of fmt(res)) console.log(`  ${label.padEnd(24)} ${value}`);

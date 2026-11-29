@@ -387,6 +387,16 @@ Dataset canónico: **10 000 inserts × 1536d + 100 search queries**, seed 42, to
 - **search_vector** está en el rango esperado para HNSW con 1536d en dataset chico: p50 7 ms, **p99 17 ms** — el p99 captura el cold path (recorrido del HNSW hasta hoja más lejana).
 - **search_hybrid** paga el costo de **materializar snippets + BM25 + RRF** por cada hit (top_k=10) en cada query. No es comparable al search_vector puro sin esa sobrecarga — está documentada como `search_hybrid` distinto. A 10k vectores el corpus BM25 se cachea en RAM, pero la materialización de snippets por hit domina.
 
+> ⚠️ **La lectura de `search_hybrid` de esta sección era incorrecta.** El
+> mecanismo real, medido el 2026-11-29 (`FIND-668`): la pata léxica hidrataba
+> **el matching set entero** (un `get_many` con todos los `node_id` del término,
+> 10 000 en el probe) y `get_many` registra co-access con **todos** esos ids en
+> una tabla **cuadrática** (`src/cache_warmer.rs:131`) → 50 M de pares por
+> query. No eran snippets ni N-API: era la cantidad de candidatos. Ver
+> §15/§16 para los números antes/después y `docs/dev/tasks/FIND-668.md` para el
+> mecanismo.
+
+
 ### Comparación tamaño binario (ambos prebuilt, 2026-08-30)
 
 | Backend | Artefacto | Tamaño |
@@ -1165,6 +1175,63 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
   WASM (compilacion streaming ~50–150 ms medida en §10). El `.wasm` (2.40 MiB)
   mantiene ventaja de tamano para browser (2.1x menor que el `.node` de 5.13 MiB).
 - **No medido aca:** rama browser con OPFS/IDB; shape canonico 100k x 1536d x 1k.
+
+### Re-medición 2026-11-29 — `search_hybrid` deja de pagar por candidato (FIND-668)
+
+> **Source of truth:** `evals/node_abi_search_probe.mjs` (addon N-API prebuilt,
+> `top_k=10`, 20 queries, LCG determinístico) + `vantadb-node/bench/bench-abi.mjs`
+> (arnés oficial, reparado en el mismo cambio).
+>
+> **Reproduce (Regla 11):**
+>
+> ```bash
+> # probe (addon prebuilt; NO recompila Rust): 500/2 000/10 000 registros
+> node evals/node_abi_search_probe.mjs --sweep 500,2000,10000 --searches 20
+> # arnés oficial (ambas ramas en un proceso)
+> node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
+> ```
+>
+> El arnés oficial **no arrancaba** desde 2026-08: importaba
+> `../../vantadb-ts/dist/vantadb.js` a nivel de módulo y pedía un export
+> `VantaDB` que la SDK publica como `Client` — con el módulo sin construir, la
+> mitad nativa tampoco corría. Ahora la rama WASM se carga bajo demanda y, si el
+> `dist` no existe o no exporta `Client`, imprime `SKIP wasm backend` y sigue.
+
+**Probe (dim 64, top_k 10, 20 queries) — antes / después** (después = corrida
+registrada en `evals/results/node_abi_search_probe.json`; tres corridas dan
+14.6–15.7× a 10 000):
+
+| registros | vector p50 | híbrida p50 antes | híbrida p50 después | ratio antes | ratio después |
+|---:|---:|---:|---:|---:|---:|
+| 500 | 0.566–1.288 ms | 21.897 ms | **5.558 ms** | 17.0× | **9.82×** |
+| 2 000 | 0.736–0.983 ms | 80.891 ms | **9.452 ms** | 109.9× | **9.62×** |
+| 10 000 | 1.559–2.466 ms | **1 982.179 ms** | **36.179 ms** | **1 271×** | **14.67×** |
+
+Pendiente log-log de 2 000 a 10 000 (×5 datos): **1.99 → 0.67–0.91**. La híbrida
+ya no es superlineal: crece ~3.8× con 5× datos, como la vectorial.
+
+**Arnés oficial (§16 shape, 2 000 × 384d × 200q) — antes / después (native):**
+
+| operación | antes (2026-09-07) | después (2026-11-29) |
+| :--- | ---: | ---: |
+| search_vector p50 / p99 | 2.26 / 4.60 ms | 1.13 / 2.37 ms |
+| **search_hybrid p50 / p99** | **115.07 / 290.98 ms** | **12.90 / 15.45 ms** |
+
+**Lo que NO cambió en esta tabla:** la columna WASM. El `.wasm` del árbol es un
+artefacto **anterior al arreglo** (el fix vive en el core compartido
+`src/sdk/search/`, así que llega a cada binding cuando su artefacto se
+reconstruye): medido hoy da `search_hybrid` p50 **94.36 ms** contra 12.90 ms
+nativo a la misma shape, consistente con el comportamiento viejo. Reconstruir
+`vantadb-wasm` mide la mejora del lado WASM.
+
+**Delta declarado (FIND-668 sigue abierto por esto):** a 10 000 registros con
+**ambos** términos del query matcheando **el corpus entero** (Σdf = 2n), la
+híbrida queda en **14.58×** la vectorial, no en el ≤4× de la vara. El residuo no
+es materialización — es el **scan + decode de los postings** (O(Σdf): ~0,9 µs por
+posting en la pata léxica, verificado plano respecto del tamaño del payload) más
+un scan de doc-stats por namespace. Bajarlo exige que los postings dejen de ser
+un range-scan del backend (caché en RAM o decoding sin copia): `src/text_index.rs`
+y `src/storage/**`, dueño `vanta-engine`.
 
 ---
 
