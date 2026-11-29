@@ -1155,3 +1155,25 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Deuda:** `scripts/verify_datasets.ps1:21` y `datasets/README.md` siguen nombrandolo como aprovisionador (ahora el lector cae en un desvio correcto, pero el metadato deberia decir `download_ground_truth.py --datasets sift-1m`). Fila propuesta, fuera de zona.
 - **Commit:** `9b9f45fee` (script + este task file); local, sin push - Regla 7.
 - **Task file:** [FIND-824](../../tasks/FIND-824.md)
+
+## FIND-674 — el benchmark de MCP Server / Code Mode, medido contra el servidor real (2026-11-28)
+
+- **Dos premisas de la fila eran falsas y se corrigieron antes de medir:** `vantadb-mcp` no
+  produce binario (es librería: `publish = false`, sin `src/main.rs`, sin `[[bin]]`); el servidor
+  MCP stdio es **`vantadb-server --mcp`** (`vantadb-server/src/main.rs:26,72`). Y **no existe un
+  perfil `code`**: `McpProfile` es `agent|brain|full|dev|memory` (`vantadb-mcp/src/config.rs:22-39`);
+  la superficie de Code Mode es **una tool**, `vanta_dispatch`, invocable sólo en `brain`
+  (`handlers/tools.rs:5391,5411`).
+- **Lo que se añadió:** el cliente stdio JSON-RPC que faltaba en
+  `benchmarks/mcp_profile_bench.py` (hilo lector + timeouts, `stderr` a fichero, poblaciones
+  afirmadas) y la pata de proxy (segunda instancia sobre la misma base).
+- **Medido** (`vantadb-server 0.9.0`, commit `c73e5787b`): `full` **84 tools / 68 643 B
+  (~17 161 tok)**; `brain` **16 / 17 273 B (−74.84 %)**; `vanta_dispatch` solo **535 B
+  (−99.22 %)**. Dispatch `memory_recall` 0.755 → 0.776 ms (**×1.0278**, criterio `<2×` **MET**).
+  Proxy: **432 B → 432 B, +0.0000 %** (criterio `<5 %` **MET**), p50 0.741 → 1.626 ms (×2.1943,
+  coste del hop declarado). 30 muestras/tool, `errors=0`.
+- **Hallazgo de paso, a fila propia:** `initialize` anuncia 88 tools, `full` lista 84 y el
+  comentario de `brain` dice 90 ⇒ `FIND-908`. La pata de `vanta-proxy` (write-back de chat, otra
+  pieza) no se midió y **no se deja caer**: `FIND-909`.
+- **Artefactos:** `evals/results/mcp_profile_bench.json`, `evals/results/mcp_captures/{full,brain,code}.json`.
+- **Task file:** [FIND-674](../../tasks/FIND-674.md)

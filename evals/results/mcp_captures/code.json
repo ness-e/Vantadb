@@ -1,0 +1,32 @@
+{
+  "result": {
+    "tools": [
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Vanta Dispatch"
+        },
+        "description": "Universal meta-tool for VantaDB: executes any tool across the 90-tool catalog with full privileges. Rejects recursive dispatch.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "description": "Arguments for target tool",
+              "type": "object"
+            },
+            "tool": {
+              "description": "Target VantaDB tool name",
+              "type": "string"
+            }
+          },
+          "required": ["tool"],
+          "type": "object"
+        },
+        "name": "vanta_dispatch"
+      }
+    ]
+  }
+}

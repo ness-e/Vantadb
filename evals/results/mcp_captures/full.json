@@ -1,0 +1,2680 @@
+{
+  "result": {
+    "tools": [
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Put"
+        },
+        "description": "Inserts or updates a memory record in a namespace with payload, vector, optional sparse vector, optional metadata, optional TTL, and optional provenance fields (confidence, confidence_class, derived_from \u2014 FIND-278). Records without 'vector' are auto-embedded via the active provider (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning' (never a hard error).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "confidence": {
+              "description": "Optional declared confidence score in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' \u2014 a derived score is computed from parents (FIND-278).",
+              "type": "number"
+            },
+            "confidence_class": {
+              "description": "Optional provenance class: 'asserted' (default, direct claim from a writer) or 'derived' (computed from 'derived_from' parents). Case-insensitive (FIND-278).",
+              "enum": ["asserted", "derived"],
+              "type": "string"
+            },
+            "dedup_policy": {
+              "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683).",
+              "enum": ["off", "exact", "semantic"],
+              "type": "string"
+            },
+            "derived_from": {
+              "description": "Optional same-namespace parent keys. Required non-empty when confidence_class is 'derived'; forbidden when asserted (FIND-278).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "expires_at_ms": {
+              "description": "Optional absolute Unix-ms timestamp after which the record expires (TTL)",
+              "type": "number"
+            },
+            "key": {
+              "description": "Unique key for the record",
+              "type": "string"
+            },
+            "metadata": {
+              "description": "Optional metadata key-value pairs",
+              "type": "object"
+            },
+            "namespace": {
+              "description": "Target namespace",
+              "type": "string"
+            },
+            "payload": {
+              "description": "Text content of the memory. For L1 recall (`memory_recall`, `context_assemble`) the payload of an `l1/*` namespace must be the serialized L1 envelope `{\"id\",\"content\",\"type\",\"priority\",\"scene_name\",\"created_at\",\"updated_at\",\"session_key\",\"agent_id\"?,\"team_id\"?}`: recall decodes that envelope, and scoping for scope=\"agent\"|\"team\" comes from it (FIND-699). A plain-text payload is stored and searchable via memory_search but will NOT be recalled; its metadata.agent_id/team_id are honoured as a fallback.",
+              "type": "string"
+            },
+            "quarantine": {
+              "description": "Mark the record as quarantined (untrusted content; excluded from default search/list/recall until explicitly promoted). Default false (SCH-05).",
+              "type": "boolean"
+            },
+            "sparse_vector": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Optional sparse term-weight vector, e.g. {\"0\": 0.5, \"7\": 1.25} (dimension id -> weight)",
+              "type": "object"
+            },
+            "vector": {
+              "description": "Optional embedding vector",
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["namespace", "key", "payload"],
+          "type": "object"
+        },
+        "name": "memory_put",
+        "outputSchema": {
+          "description": "The stored record (structuredContent mirrors the JSON text content)",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Put Batch"
+        },
+        "description": "Stores multiple memory records in a single batch operation. Each input carries namespace, key, payload and optional vector/sparse_vector/metadata/expires_at_ms plus optional per-record provenance fields (confidence, confidence_class, derived_from \u2014 FIND-278). Stage A (staging) validates and resolves the WHOLE batch before any write: shape/namespace/key/metadata/vector-dimension checks, namespace quota pre-check, existing-record resolution, and domain invariants (missing derived_from parent, derivation cycles, depth limits, valid_at_ms) all run up front, so any validation or domain failure leaves zero records committed (FIND-640). Stage B commits all staged nodes via batch_insert_with_opts (internally chunked in 1000-node WAL/KV chunks with in-process rollback across chunks on error; residual: an OS/process crash mid-batch between 1000-node WAL chunks can leave an already-flushed prefix durable on reopen). Stage C commits derived/text/sparse index updates in one backend batch (reconciled on next open if post-commit bookkeeping fails). Duplicate keys are UPSERTs (version bumps). Inputs without 'vector' are auto-embedded in one batch call (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning'.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "inputs": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "confidence": {
+                    "description": "Optional declared confidence in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' (FIND-278).",
+                    "type": "number"
+                  },
+                  "confidence_class": {
+                    "description": "Optional provenance class: 'asserted' (default) or 'derived' \u2014 requires 'derived_from' (FIND-278).",
+                    "enum": ["asserted", "derived"],
+                    "type": "string"
+                  },
+                  "dedup_policy": {
+                    "description": "Optional deduplication policy override ('off', 'exact', or 'semantic' \u2014 FIND-683).",
+                    "enum": ["off", "exact", "semantic"],
+                    "type": "string"
+                  },
+                  "derived_from": {
+                    "description": "Optional same-namespace parent keys; required when 'derived', forbidden when asserted (FIND-278).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expires_at_ms": {
+                    "description": "Optional absolute Unix-ms TTL timestamp",
+                    "type": "number"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "namespace": {
+                    "type": "string"
+                  },
+                  "payload": {
+                    "type": "string"
+                  },
+                  "quarantine": {
+                    "description": "Mark this record as quarantined (SCH-05). Default false.",
+                    "type": "boolean"
+                  },
+                  "sparse_vector": {
+                    "additionalProperties": {
+                      "type": "number"
+                    },
+                    "type": "object"
+                  },
+                  "vector": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": ["namespace", "key", "payload"],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["inputs"],
+          "type": "object"
+        },
+        "name": "memory_put_batch"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Get"
+        },
+        "description": "Retrieves a memory record by namespace and key.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "key"],
+          "type": "object"
+        },
+        "name": "memory_get",
+        "outputSchema": {
+          "description": "The record (structuredContent mirrors the JSON text content)",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Delete"
+        },
+        "description": "Deletes a memory record by namespace and key. With attest:true, also emits a VER-02 purge certificate (per-surface residue inventory, integrity hash, VER-01 WAL chain reference) under `certificate` \u2014 verify it with `memory_verify_certificate`.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "attest": {
+              "description": "When true, include a VER-02 purge certificate for the deleted record.",
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "key"],
+          "type": "object"
+        },
+        "name": "memory_delete"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Verify Certificate"
+        },
+        "description": "DIST-16 (VER-02): verifies a stored purge certificate against the live database \u2014 counterpart of `memory_delete {attest:true}`. Checks schema + integrity hash, then re-scans the re-checkable surfaces (store, shred, vector index, version history, derived index). Accepts the certificate as a JSON object, a JSON string, or the `{deleted, certificate}` envelope returned by `memory_delete {attest:true}`. Valid \u2192 structuredContent `{valid:true, verification}`; edited/corrupted certificate or residues reappeared \u2192 typed error (isError). The certificate is not bound to a database instance \u2014 verification matches by namespace/key/node_id against whichever database is open. The VER-01 WAL hash-chain is cited by the certificate (`chain.verify_command`), not re-verified here.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "certificate": {
+              "description": "The purge certificate as a JSON object or JSON string, or the {deleted, certificate} envelope from memory_delete attest:true",
+              "type": ["object", "string"]
+            }
+          },
+          "required": ["certificate"],
+          "type": "object"
+        },
+        "name": "memory_verify_certificate",
+        "outputSchema": {
+          "description": "{valid: true, verification: {schema_version, namespace, key, status, integrity, rechecked_surfaces, residues_now}}",
+          "properties": {
+            "valid": {
+              "type": "boolean"
+            },
+            "verification": {
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Delete By Filter"
+        },
+        "description": "Batch-deletes every memory record in a namespace whose metadata matches the given filters (AND semantics, operators $eq/$neq/$gt/$gte/$lt/$lte, flat values are implicit $eq). Returns the number of records deleted. Requires at least one filter item to prevent accidental full-namespace deletion.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "filters": {
+              "description": "Metadata filters; same shape as memory_list filters, e.g. {\"env\": \"dev\"} or {\"priority\": {\"$gt\": 1}}",
+              "type": "object"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "filters"],
+          "type": "object"
+        },
+        "name": "memory_delete_by_filter"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory List"
+        },
+        "description": "Lists memory records in a namespace with optional pagination and filters.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "as_of_ms": {
+              "description": "Valid-time point (ADR-046 \u00a7D3, SCH-03/SCH-07): keep only records whose validity window contains this unix-ms instant. Omit for no temporal filter (default)",
+              "type": "number"
+            },
+            "cursor": {
+              "description": "Optional pagination cursor",
+              "type": "number"
+            },
+            "exclude_superseded": {
+              "description": "Exclude superseded/invalidated records (FIND-577). Default false",
+              "type": "boolean"
+            },
+            "filters": {
+              "description": "Optional metadata filters",
+              "type": "object"
+            },
+            "include_quarantined": {
+              "description": "Include quarantined records (SCH-05/SCH-07). Default false: quarantined content is excluded by default",
+              "type": "boolean"
+            },
+            "limit": {
+              "description": "Max records, default 100",
+              "type": "number"
+            },
+            "min_confidence": {
+              "description": "Opt-in confidence filter (ADR-046 \u00a7D2, SCH-07): keep only records whose confidence is >= this value (finite, within [0, 1]); omit for no filter (default)",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "valid_window": {
+              "description": "Valid-time window overlap (SCH-03/SCH-07): half-open `[from_ms, to_ms)`; `from_ms < to_ms` validated at the core boundary. Omit for no filter",
+              "properties": {
+                "from_ms": {
+                  "type": "number"
+                },
+                "to_ms": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": ["namespace"],
+          "type": "object"
+        },
+        "name": "memory_list"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory List Namespaces"
+        },
+        "description": "Lists all available namespaces in the database (API-04 canonical name). The legacy `collection_list` alias stays dispatchable but is not listed; it returns rich collection metadata while this tool returns the bare namespace list.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "memory_list_namespaces"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Versions"
+        },
+        "description": "Lists every retained version of a memory record, ascending (v1..vN). Empty if the key does not exist or has no history. Expired versions are included as historical data until purged.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "key"],
+          "type": "object"
+        },
+        "name": "memory_versions"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Supersede"
+        },
+        "description": "Marks an existing memory record as superseded by another existing record (durable soft-dead, recoverable). Errors if either key is missing, if old_key equals new_key, or if the old record is already superseded.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "type": "string"
+            },
+            "new_key": {
+              "description": "Key of the record that supersedes it",
+              "type": "string"
+            },
+            "old_key": {
+              "description": "Key of the record to mark as superseded",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "old_key", "new_key"],
+          "type": "object"
+        },
+        "name": "memory_supersede"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Reinforce"
+        },
+        "description": "MEMG-02: outcome loop \u2014 report the outcome of a recalled memory and feed it back into the record's confidence (explicit host signal; the engine never infers it). outcome: 'used' (the recall resolved with this memory) bumps confidence +0.05 (saturated at 1.0) and stamps last_validated_at_ms, at most once per 5-minute window; 'corrected' (the memory was wrong) decays confidence -0.10 (floored at 0.0) without stamping; 'unused' is neutral (audit-only). Derived records are rejected \u2014 their score is computed from parents. Returns the resulting record state (confidence, last_validated_at_ms). Policy: docs/api/scores.md \u00a7Reinforcement.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "description": "Record key (for L1 recall hits, the source_key returned by memory_recall)",
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "outcome": {
+              "description": "Explicit host signal \u2014 used/corrected/unused (never inferred)",
+              "enum": ["used", "corrected", "unused"],
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "key", "outcome"],
+          "type": "object"
+        },
+        "name": "memory_reinforce",
+        "outputSchema": {
+          "description": "{namespace, key, confidence, last_validated_at_ms, outcome}",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Query IQL"
+        },
+        "description": "Executes an IQL statement against TYPED GRAPH NODES and memory namespaces. Each memory namespace is queryable as an IQL table named by its sanitized form ('/' and '-' become '_', a leading digit/dot gets a '_' prefix; e.g. namespace 'mmd/s1/history' \u2192 'SELECT * FROM mmd_s1_history'). Records written before this feature are visible too (no migration). Graph workflow: create nodes with 'INSERT NODE#<id> TYPE <Type> { field: value }', then query them with 'SELECT * FROM <Type>' or read a single node with 'FROM NODE#<id>'. A type/namespace collision returns the union of both. Scanning an unknown or empty name returns [] without error. LISP is not supported; statements must be IQL.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "IQL statement",
+              "type": "string"
+            }
+          },
+          "required": ["query"],
+          "type": "object"
+        },
+        "name": "query_iql"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Recall"
+        },
+        "description": "MEM-59: high-level recall that mirrors vanta-memory's auto-recall hook (MEM-18) over the public MCP surface. Runs keyword/embedding/hybrid search over L1 records visible under the given scope (session/agent/team), ranks with the same D38 dual-pool + RRF logic, and returns the structured hits plus the prepended context block. Read-only; idempotent; does not require a session_key (clients pick scope explicitly).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "Raw query text (same shape as the auto-recall hook's user_text)",
+              "type": "string"
+            },
+            "scope": {
+              "description": "Cross-session reach of the L1 recall pool (D22). Default: agent.",
+              "enum": ["session", "agent", "team"],
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Maximum memories returned, default 5 (RecallConfig::default)",
+              "type": "number"
+            }
+          },
+          "required": ["query"],
+          "type": "object"
+        },
+        "name": "memory_recall",
+        "outputSchema": {
+          "description": "{prepend_context, recalled: [{content, score, type}], effective_mode}",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Search"
+        },
+        "description": "Hybrid memory search in a namespace (API-04 canonical name, mem0/Letta parity): text/vector/hybrid modes, filters, distance metric, RRF tuning, and explain output. SCH-07: accepts the temporal (`as_of_ms`/`valid_window`) and quarantine-view (`include_quarantined`) query params and reports the selective-abstention signal (`abstained`/`abstention_reason`) in structuredContent when the configured `confidence_threshold` filters every candidate. The legacy `search_memory` alias stays dispatchable but is not listed.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "as_of_ms": {
+              "description": "Valid-time point (ADR-046 \u00a7D3, SCH-03): keep only records whose validity window contains this unix-ms instant (`valid_at_ms <= as_of_ms < invalid_at_ms`). Omit for no temporal filter (default)",
+              "type": "number"
+            },
+            "distance_metric": {
+              "enum": ["cosine", "euclidean"],
+              "type": "string"
+            },
+            "exclude_superseded": {
+              "description": "Exclude superseded/invalidated records (FIND-577). Default false",
+              "type": "boolean"
+            },
+            "explain": {
+              "type": "boolean"
+            },
+            "filters": {
+              "type": "object"
+            },
+            "include_quarantined": {
+              "description": "Include quarantined records (SCH-05, ADR-046 \u00a7D5). Default false: quarantined content is excluded from search/list/retrieval",
+              "type": "boolean"
+            },
+            "min_confidence": {
+              "description": "Opt-in confidence filter (ADR-046 \u00a7D2, SCH-04): keep only hits whose record confidence is >= this value (finite, within [0, 1]); omit for no filter (default)",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "query_vector": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "search_profile": {
+              "description": "Optional search profile (MEM-01): mode forces the retrieval channel (keyword/vector/hybrid); rrf_k/candidate_k tune RRF. Wire format matches the native API and the IQL PROFILE clause.",
+              "properties": {
+                "candidate_k": {
+                  "description": "Per-channel candidate budget (1..max_candidate_k, default core)",
+                  "type": "number"
+                },
+                "mode": {
+                  "enum": ["keyword", "vector", "hybrid"],
+                  "type": "string"
+                },
+                "rrf_k": {
+                  "description": "RRF k parameter (1..max_rrf_k, default core)",
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "text_query": {
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Top K hits, default 10",
+              "type": "number"
+            },
+            "valid_window": {
+              "description": "Valid-time window overlap (SCH-03): half-open `[from_ms, to_ms)`; `from_ms < to_ms` is validated at the core boundary. Omit for no filter",
+              "properties": {
+                "from_ms": {
+                  "type": "number"
+                },
+                "to_ms": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": ["namespace"],
+          "type": "object"
+        },
+        "name": "memory_search",
+        "outputSchema": {
+          "description": "Budgeted envelope {hits, byte_count, truncated, abstained, abstention_reason} (text payload stays the raw hits array). `abstained=true` + a stable reason code (`no_candidates_above_threshold` | `all_quarantined`) when the configured `confidence_threshold` emptied the page \u2014 never a silent empty page (ADR-046 \u00a7D2, SCH-07)",
+          "properties": {
+            "abstained": {
+              "type": "boolean"
+            },
+            "abstention_reason": {
+              "type": ["string", "null"]
+            },
+            "byte_count": {
+              "type": "number"
+            },
+            "hits": {
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Search Semantic"
+        },
+        "description": "Raw semantic vector search directly in the HNSW index.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "k": {
+              "description": "Top K neighbors",
+              "type": "number"
+            },
+            "vector": {
+              "description": "F32 query vector",
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["vector", "k"],
+          "type": "object"
+        },
+        "name": "search_semantic",
+        "outputSchema": {
+          "description": "Budgeted envelope {hits, byte_count, truncated} (text payload stays the raw hits array)",
+          "properties": {
+            "byte_count": {
+              "type": "number"
+            },
+            "hits": {
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Search With Method"
+        },
+        "description": "MCP-24: memory search with an explicit dense-index backend override. Same parameters as search_memory plus `method` (hnsw | ivf | flat | diskann | scann); omit `method` to keep automatic engine routing. SCH-07: also reports the selective-abstention signal (`abstained`/`abstention_reason`) in structuredContent.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "as_of_ms": {
+              "description": "Valid-time point (ADR-046 \u00a7D3, SCH-03): keep only records whose validity window contains this unix-ms instant (`valid_at_ms <= as_of_ms < invalid_at_ms`). Omit for no temporal filter (default)",
+              "type": "number"
+            },
+            "distance_metric": {
+              "enum": ["cosine", "euclidean"],
+              "type": "string"
+            },
+            "exclude_superseded": {
+              "description": "Exclude superseded/invalidated records (FIND-577). Default false",
+              "type": "boolean"
+            },
+            "explain": {
+              "type": "boolean"
+            },
+            "filters": {
+              "type": "object"
+            },
+            "include_quarantined": {
+              "description": "Include quarantined records (SCH-05, ADR-046 \u00a7D5). Default false: quarantined content is excluded from search/list/retrieval",
+              "type": "boolean"
+            },
+            "method": {
+              "description": "Dense-index backend override (MCP-24); omit to keep automatic routing",
+              "enum": ["hnsw", "ivf", "flat", "diskann", "scann"],
+              "type": "string"
+            },
+            "min_confidence": {
+              "description": "Opt-in confidence filter (ADR-046 \u00a7D2, SCH-04): keep only hits whose record confidence is >= this value (finite, within [0, 1]); omit for no filter (default)",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "query_vector": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "search_profile": {
+              "description": "Optional search profile (MEM-01): mode forces the retrieval channel (keyword/vector/hybrid); rrf_k/candidate_k tune RRF. Wire format matches the native API and the IQL PROFILE clause.",
+              "properties": {
+                "candidate_k": {
+                  "description": "Per-channel candidate budget (1..max_candidate_k, default core)",
+                  "type": "number"
+                },
+                "mode": {
+                  "enum": ["keyword", "vector", "hybrid"],
+                  "type": "string"
+                },
+                "rrf_k": {
+                  "description": "RRF k parameter (1..max_rrf_k, default core)",
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "text_query": {
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Top K hits, default 10",
+              "type": "number"
+            },
+            "valid_window": {
+              "description": "Valid-time window overlap (SCH-03): half-open `[from_ms, to_ms)`; `from_ms < to_ms` is validated at the core boundary. Omit for no filter",
+              "properties": {
+                "from_ms": {
+                  "type": "number"
+                },
+                "to_ms": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": ["namespace"],
+          "type": "object"
+        },
+        "name": "search_with_method",
+        "outputSchema": {
+          "description": "Budgeted envelope {hits, byte_count, truncated, abstained, abstention_reason} (text payload stays the raw hits array). `abstained=true` + a stable reason code when the configured `confidence_threshold` emptied the page (ADR-046 \u00a7D2, SCH-07)",
+          "properties": {
+            "abstained": {
+              "type": "boolean"
+            },
+            "abstention_reason": {
+              "type": ["string", "null"]
+            },
+            "byte_count": {
+              "type": "number"
+            },
+            "hits": {
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Search Multi"
+        },
+        "description": "MCP-24: run one search request across multiple namespaces and merge the results (sorted by descending score, capped at `top_k` globally). `namespaces` is required; the other parameters match search_memory (temporal/quarantine/confidence params included, SCH-07). Returns a flat hit array; the multi-namespace merge has no page-level abstention signal (N/A).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "as_of_ms": {
+              "description": "Valid-time point (ADR-046 \u00a7D3, SCH-03): keep only records whose validity window contains this unix-ms instant (`valid_at_ms <= as_of_ms < invalid_at_ms`). Omit for no temporal filter (default)",
+              "type": "number"
+            },
+            "distance_metric": {
+              "enum": ["cosine", "euclidean"],
+              "type": "string"
+            },
+            "exclude_superseded": {
+              "description": "Exclude superseded/invalidated records (FIND-577). Default false",
+              "type": "boolean"
+            },
+            "explain": {
+              "type": "boolean"
+            },
+            "filters": {
+              "type": "object"
+            },
+            "include_quarantined": {
+              "description": "Include quarantined records (SCH-05, ADR-046 \u00a7D5). Default false: quarantined content is excluded from search/list/retrieval",
+              "type": "boolean"
+            },
+            "min_confidence": {
+              "description": "Opt-in confidence filter (ADR-046 \u00a7D2, SCH-04): keep only hits whose record confidence is >= this value (finite, within [0, 1]); omit for no filter (default)",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "namespaces": {
+              "description": "Namespaces to search; results are merged (must not be empty)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "query_vector": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "search_profile": {
+              "description": "Optional search profile (MEM-01): mode forces the retrieval channel (keyword/vector/hybrid); rrf_k/candidate_k tune RRF. Wire format matches the native API and the IQL PROFILE clause.",
+              "properties": {
+                "candidate_k": {
+                  "description": "Per-channel candidate budget (1..max_candidate_k, default core)",
+                  "type": "number"
+                },
+                "mode": {
+                  "enum": ["keyword", "vector", "hybrid"],
+                  "type": "string"
+                },
+                "rrf_k": {
+                  "description": "RRF k parameter (1..max_rrf_k, default core)",
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "text_query": {
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Global top K after merging, default 10",
+              "type": "number"
+            },
+            "valid_window": {
+              "description": "Valid-time window overlap (SCH-03): half-open `[from_ms, to_ms)`; `from_ms < to_ms` is validated at the core boundary. Omit for no filter",
+              "properties": {
+                "from_ms": {
+                  "type": "number"
+                },
+                "to_ms": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": ["namespaces"],
+          "type": "object"
+        },
+        "name": "search_multi"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Get Node Neighbors"
+        },
+        "description": "Inspects neighbors or lineage of a node.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "node_id": {
+              "description": "Node ID to explore (decimal string; u128 ids exceed JSON number precision)",
+              "type": "string"
+            }
+          },
+          "required": ["node_id"],
+          "type": "object"
+        },
+        "name": "get_node_neighbors"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Graph Page Rank"
+        },
+        "description": "MCP-21: computes PageRank over the subgraph reachable from the given root node ids. Returns {scores: {\"<node_id>\": rank}} with node ids as decimal strings.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "damping_factor": {
+              "description": "Damping factor, default 0.85",
+              "type": "number"
+            },
+            "max_iterations": {
+              "description": "Maximum iterations, default 100",
+              "type": "number"
+            },
+            "roots": {
+              "description": "Root node IDs (decimal strings)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "tolerance": {
+              "description": "Convergence threshold, default 1e-6",
+              "type": "number"
+            }
+          },
+          "required": ["roots"],
+          "type": "object"
+        },
+        "name": "graph_page_rank"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Graph Degree Centrality"
+        },
+        "description": "MCP-21: degree centrality (incoming/outgoing edge counts) for every node in the subgraph reachable from the given roots. Returns {degrees: {\"<node_id>\": {in, out}}}.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "roots": {
+              "description": "Root node IDs (decimal strings)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["roots"],
+          "type": "object"
+        },
+        "name": "graph_degree_centrality"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Graph Traverse"
+        },
+        "description": "MCP-22: multi-hop traversal (BFS or DFS) from one or more start nodes. Optional filter restricts traversal to edges whose label is in 'labels' and/or whose created_at_ms falls inside 'time_range' [from_ms, to_ms]. Returns visited node ids in traversal order.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "description": "Edge direction to follow, default forward",
+              "enum": ["forward", "reverse", "both"],
+              "type": "string"
+            },
+            "filter": {
+              "description": "Optional label/temporal edge filter",
+              "properties": {
+                "labels": {
+                  "description": "Only follow edges whose label id is listed",
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "time_range": {
+                  "description": "[from_ms, to_ms] inclusive window on edge creation time",
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "max_depth": {
+              "description": "Maximum hops from the start nodes",
+              "type": "number"
+            },
+            "mode": {
+              "description": "Traversal order",
+              "enum": ["bfs", "dfs"],
+              "type": "string"
+            },
+            "start": {
+              "description": "Start node IDs (decimal strings)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["start", "mode", "max_depth"],
+          "type": "object"
+        },
+        "name": "graph_traverse"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Graph Topological Sort"
+        },
+        "description": "MCP-22: topological sort of the subgraph reachable from the given roots. Errors if the subgraph contains a cycle.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "roots": {
+              "description": "Root node IDs (decimal strings)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["roots"],
+          "type": "object"
+        },
+        "name": "graph_topological_sort"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Graph Is DAG"
+        },
+        "description": "MCP-22: returns true when the subgraph reachable from the given roots is a directed acyclic graph (DAG).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "roots": {
+              "description": "Root node IDs (decimal strings)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["roots"],
+          "type": "object"
+        },
+        "name": "graph_is_dag"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Remove Edge"
+        },
+        "description": "Removes all edges between two nodes with the given label (both directions). Node ids are u128 decimal strings (JSON numbers lose precision above 2^53).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "description": "Edge label to remove",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source node ID (decimal string)",
+              "type": "string"
+            },
+            "target_id": {
+              "description": "Target node ID (decimal string)",
+              "type": "string"
+            }
+          },
+          "required": ["source_id", "target_id", "label"],
+          "type": "object"
+        },
+        "name": "remove_edge"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Inject Context"
+        },
+        "description": "Injects external state or context connecting it to a specific thread for subsequent consolidation.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "description": "Context content",
+              "type": "string"
+            },
+            "thread_id": {
+              "description": "Thread ID it belongs to (u128 decimal string; legacy non-negative JSON integers are still accepted \u2014 use the string form above 2^53)",
+              "type": "string"
+            }
+          },
+          "required": ["content", "thread_id"],
+          "type": "object"
+        },
+        "name": "inject_context"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Read Axioms"
+        },
+        "description": "Returns the active Devil's Advocate Axioms (Iron Axioms) in the database.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "read_axioms"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Write Axiom"
+        },
+        "description": "MCP-33: registers or updates an agent axiom (an invariant rule). Axioms live in the reserved '_axioms' namespace; the built-in Iron Axioms are read-only and never affected. Upsert by name; the returned id is auto-assigned (> 4).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "corroboration_count": {
+              "description": "TrustGuard (NOT-05): Number of corroborating episodes (requires >= 2 if provenance not verified)",
+              "type": "number"
+            },
+            "description": {
+              "description": "Axiom rule description",
+              "type": "string"
+            },
+            "name": {
+              "description": "Axiom name (unique key in the _axioms namespace)",
+              "type": "string"
+            },
+            "verified_provenance": {
+              "description": "TrustGuard (NOT-05): Whether the axiom originates from verified human/trusted authority",
+              "type": "boolean"
+            }
+          },
+          "required": ["name", "description"],
+          "type": "object"
+        },
+        "name": "write_axiom"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Delete Axiom"
+        },
+        "description": "MCP-33: removes an agent axiom by name from the reserved '_axioms' namespace. The built-in Iron Axioms cannot be deleted.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Axiom name to delete",
+              "type": "string"
+            }
+          },
+          "required": ["name"],
+          "type": "object"
+        },
+        "name": "delete_axiom"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Collection Stats"
+        },
+        "description": "Returns statistics for a namespace/collection including record count, byte size, vector index info, and creation time.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "description": "Target namespace",
+              "type": "string"
+            }
+          },
+          "required": ["namespace"],
+          "type": "object"
+        },
+        "name": "collection_stats"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Collection Delete"
+        },
+        "description": "Deletes an entire namespace/collection and all its records. Requires 'confirm' set to 'yes'.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "description": "Must be 'yes' to confirm deletion",
+              "type": "string"
+            },
+            "namespace": {
+              "description": "Target namespace to delete",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "confirm"],
+          "type": "object"
+        },
+        "name": "collection_delete"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Rehydrate"
+        },
+        "description": "Recover shadow-archived nodes that belonged to a summary node from TombstoneStorage.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "summary_id": {
+              "description": "Summary node ID (u128 as string) whose archived nodes to recover",
+              "type": "string"
+            }
+          },
+          "required": ["summary_id"],
+          "type": "object"
+        },
+        "name": "rehydrate"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Purge Expired"
+        },
+        "description": "Scans all memory records and physically deletes those whose TTL expiry has passed. Returns the number of records purged.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "purge_expired"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Compact WAL"
+        },
+        "description": "Flushes, archives the current WAL file, and starts a fresh one to reclaim WAL space.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "compact_wal"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Flush"
+        },
+        "description": "Flushes the WAL and memory-mapped files to disk (manual durability checkpoint).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "flush"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Compact Layout"
+        },
+        "description": "Compacts the vector store file grouping nodes in BFS order from the HNSW entry point. Returns the number of bytes reclaimed.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "compact_layout"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Vacuum"
+        },
+        "description": "Purges tombstoned nodes from the HNSW index. Returns a report with scanned_nodes, removed_nodes, reclaimed_bytes, duration_ms, and success.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "vacuum"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Rebuild Index"
+        },
+        "description": "MCP-20: rebuilds the HNSW vector index, derived indexes, and text index from scratch (recovery primitive for a corrupted index). Returns a report: scanned_nodes, indexed_vectors, skipped_tombstones, duration_ms, derived_rebuild_ms, index_path, success.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "rebuild_index"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Audit Text Index"
+        },
+        "description": "MCP-20: read-only integrity audit of the derived persistent text index (BM25 postings/stats vs canonical memory records). With deep=true also verifies posting positions, term frequencies and stats values. Returns a report; passed=true and status='ok' mean no drift.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deep": {
+              "description": "Run value-level deep audit (slower), default false",
+              "type": "boolean"
+            },
+            "namespace": {
+              "description": "Optional namespace filter; omit to audit all namespaces",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "name": "audit_text_index"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Repair Text Index"
+        },
+        "description": "MCP-20: repairs the derived text index by rebuilding it from canonical storage. Use when audit_text_index reports drift (status='repair_recommended'). Returns a repair report with record/posting/stats counts and duration_ms.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "repair_text_index"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Capabilities"
+        },
+        "description": "MCP-26: introspects the engine's supported features. Returns {runtime_profile, persistence, vector_search, iql_queries, read_only, embedding} so the agent can discover what the connected database supports. `embedding` is the DEF-08 visible-fallback probe: {provider, fallback, reason, detail, model_dir, model_present, notice} \u2014 `fallback:true` means the local embedding setup is degraded (ORT unusable or model missing): embedding calls fail closed in strict mode and inserts are stored without a vector \u2014 synthetic embeddings are never served \u2014 and `notice` carries the user-facing message plus the remedy.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "capabilities"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Generate Snippet"
+        },
+        "description": "MCP-26: generates a text snippet from a payload, highlighting matched query terms when with_highlighting=true. Returns {snippet: \"...\"} or {snippet: null} when no query terms match.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "payload": {
+              "description": "Text content to extract the snippet from",
+              "type": "string"
+            },
+            "text_query": {
+              "description": "Query whose terms drive term selection/highlighting",
+              "type": "string"
+            },
+            "with_highlighting": {
+              "description": "Wrap matched terms in markers, default false",
+              "type": "boolean"
+            }
+          },
+          "required": ["payload", "text_query"],
+          "type": "object"
+        },
+        "name": "generate_snippet"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "List Snapshots"
+        },
+        "description": "MCP-26: lists existing physical snapshot names stored under <data_dir>/snapshots (sorted). Logical backup/restore lives in 'export'/'import'; snapshots are physical Fjall copies.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "name": "list_snapshots"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Snapshot Create"
+        },
+        "description": "Creates a physical filesystem snapshot under <data_dir>/snapshots/<name>. Returns {path, created_at}.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Snapshot name; a plain identifier, no path separators",
+              "type": "string"
+            }
+          },
+          "required": ["name"],
+          "type": "object"
+        },
+        "name": "snapshot_create"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Snapshot Restore"
+        },
+        "description": "DESTRUCTIVE: schedules snapshot <name> to restore on the next writable open. Requires \"confirm\": true. Restart the server; writes made before restart are discarded. Delete .restore_pending to cancel.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "description": "Must be literal true \u2014 destructive operation confirmation",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Snapshot name; a plain identifier, no path separators",
+              "type": "string"
+            }
+          },
+          "required": ["name", "confirm"],
+          "type": "object"
+        },
+        "name": "snapshot_restore"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Export"
+        },
+        "description": "Exports memory records as JSONL (one JSON object per line). Pass 'namespace' to export a single namespace, omit it to export all namespaces. Returns the raw JSONL as text content (max 10 MB per call). Pair with 'import' for backup/restore.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "description": "Optional namespace to export; omit to export all namespaces",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "name": "export"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Import"
+        },
+        "description": "Imports records from a JSONL string as produced by the 'export' tool (one record per line, schema_version 1). Empty lines are skipped and malformed lines are counted as errors in the returned report instead of failing the call. Max 10 MB per call.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "description": "JSONL content (one record per line)",
+              "type": "string"
+            }
+          },
+          "required": ["content"],
+          "type": "object"
+        },
+        "name": "import"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Bulk Import File"
+        },
+        "description": "Bulk-imports records from a binary .vdbdump file on the host filesystem (bypasses per-record validation for raw throughput). Returns a report with total_records, batches_committed, and duration_ms.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "description": "Absolute path to a .vdbdump file on the host running the MCP server",
+              "type": "string"
+            }
+          },
+          "required": ["path"],
+          "type": "object"
+        },
+        "name": "bulk_import_file"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Bulk Import Stream"
+        },
+        "description": "Bulk-imports records from inline content: either NDJSON (one MemoryInput per line: namespace, key, payload, optional metadata/vector/ttl_ms) or a raw .vdbdump payload starting with the VDBJSON magic. Bypasses per-record validation for raw throughput; imported nodes are raw engine entries NOT addressable via memory_get/memory_list \u2014 use search or re-export paths that scan the engine. Max 10 MB per call.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "description": "NDJSON content (one record per line) or raw .vdbdump payload",
+              "type": "string"
+            }
+          },
+          "required": ["content"],
+          "type": "object"
+        },
+        "name": "bulk_import_stream"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Embed Texts"
+        },
+        "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch (local ONNX default, deterministic 384d fallback). Returns fallback:true + warning when serving deterministic vectors (Q5, never silent). Supports pagination via cursor/next_cursor and budgeting via max_embed_tokens / max_embed_batch_size.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "cursor": {
+              "description": "Pagination offset (default 0)",
+              "type": "number"
+            },
+            "model": {
+              "description": "Optional model id override (e.g. multilingual-e5-small)",
+              "type": "string"
+            },
+            "texts": {
+              "description": "Texts to embed (1-128 items, each 1-8000 chars)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["texts"],
+          "type": "object"
+        },
+        "name": "embed_texts"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Skill List"
+        },
+        "description": "Lists skills owned by an agent, with optional name prefix and pagination.",
+        "inputSchema": {
+          "properties": {
+            "limit": {
+              "description": "Max skills, default 50",
+              "type": "number"
+            },
+            "name_prefix": {
+              "description": "Only list skills whose name starts with this prefix",
+              "type": "string"
+            },
+            "offset": {
+              "description": "Number of skills to skip",
+              "type": "number"
+            },
+            "owner_agent": {
+              "description": "Agent whose skills to list (scope filter)",
+              "type": "string"
+            }
+          },
+          "required": ["owner_agent"],
+          "type": "object"
+        },
+        "name": "skill_list"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Skill View"
+        },
+        "description": "Reads a skill (current head or a specific version) including its resource files.",
+        "inputSchema": {
+          "properties": {
+            "owner_agent": {
+              "description": "Caller identity; must own the skill",
+              "type": "string"
+            },
+            "skill_id": {
+              "description": "Skill identifier",
+              "type": "string"
+            },
+            "version": {
+              "description": "Optional version to read; defaults to the head",
+              "type": "number"
+            }
+          },
+          "required": ["skill_id", "owner_agent"],
+          "type": "object"
+        },
+        "name": "skill_view"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Skill Create"
+        },
+        "description": "Creates a new skill (version 1). Idempotent for the same owner, name and content.",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "Skill body content (e.g. SKILL.md text)",
+              "type": "string"
+            },
+            "description": {
+              "description": "Optional human-readable description",
+              "type": "string"
+            },
+            "metadata": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Optional metadata key-value pairs",
+              "type": "object"
+            },
+            "name": {
+              "description": "Skill name, unique per owner_agent",
+              "type": "string"
+            },
+            "owner_agent": {
+              "description": "Owning agent identifier",
+              "type": "string"
+            },
+            "ttl_secs": {
+              "description": "Optional TTL: skill expires after this many seconds",
+              "type": "number"
+            }
+          },
+          "required": ["name", "owner_agent", "content"],
+          "type": "object"
+        },
+        "name": "skill_create"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Skill Update"
+        },
+        "description": "Replaces a skill's head content (and optionally description), appending a new version. Requires expected_version (optimistic lock).",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "New skill content",
+              "type": "string"
+            },
+            "description": {
+              "description": "Optional new description; omitted keeps the current one",
+              "type": "string"
+            },
+            "expected_version": {
+              "description": "Current head version the caller believes it is editing",
+              "type": "number"
+            },
+            "owner_agent": {
+              "description": "Caller identity; must own the skill",
+              "type": "string"
+            },
+            "skill_id": {
+              "description": "Skill identifier",
+              "type": "string"
+            }
+          },
+          "required": ["skill_id", "owner_agent", "expected_version", "content"],
+          "type": "object"
+        },
+        "name": "skill_update"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Skill Patch"
+        },
+        "description": "Substring replacement in a skill's content (standard specification). Requires expected_version; use replace_all when the string occurs more than once.",
+        "inputSchema": {
+          "properties": {
+            "expected_version": {
+              "description": "Current head version the caller believes it is editing",
+              "type": "number"
+            },
+            "new_string": {
+              "description": "Replacement substring",
+              "type": "string"
+            },
+            "old_string": {
+              "description": "Substring to find",
+              "type": "string"
+            },
+            "owner_agent": {
+              "description": "Caller identity; must own the skill",
+              "type": "string"
+            },
+            "replace_all": {
+              "description": "Replace every occurrence (required when old_string occurs more than once)",
+              "type": "boolean"
+            },
+            "skill_id": {
+              "description": "Skill identifier",
+              "type": "string"
+            }
+          },
+          "required": ["skill_id", "owner_agent", "expected_version", "old_string", "new_string"],
+          "type": "object"
+        },
+        "name": "skill_patch"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Skill Files Write"
+        },
+        "description": "Writes a resource file into a skill (stored in the skill's metadata manifest). Limits: 5 MB per resource, 50 MB total per skill.",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "File content (utf-8 by default, or base64 when encoding='base64')",
+              "type": "string"
+            },
+            "encoding": {
+              "description": "Content encoding, default utf-8",
+              "enum": ["utf-8", "base64"],
+              "type": "string"
+            },
+            "expected_version": {
+              "description": "Current head version the caller believes it is editing",
+              "type": "number"
+            },
+            "is_executable": {
+              "description": "Whether the file is executable",
+              "type": "boolean"
+            },
+            "mime_type": {
+              "description": "Optional MIME type",
+              "type": "string"
+            },
+            "owner_agent": {
+              "description": "Caller identity; must own the skill",
+              "type": "string"
+            },
+            "path": {
+              "description": "Relative file path (e.g. 'scripts/tool.py'). No absolute paths, no '..' segments.",
+              "type": "string"
+            },
+            "skill_id": {
+              "description": "Skill identifier",
+              "type": "string"
+            }
+          },
+          "required": ["skill_id", "owner_agent", "expected_version", "path", "content"],
+          "type": "object"
+        },
+        "name": "skill_files_write"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Skill Extract Candidates"
+        },
+        "description": "Reviews a transcript and returns reusable-skill candidates WITHOUT writing anything (candidates-only, read-only). No LLM runner is configured in MCP, so non-empty transcripts honestly degrade to {success:false, candidates:[], error}; empty transcripts succeed trivially with [].",
+        "inputSchema": {
+          "properties": {
+            "existing_skills": {
+              "description": "Optional known skills to prefer updating over duplicating: [{name, description}].",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "messages": {
+              "description": "Transcript turns to review: [{role, content}]. Max 512 turns.",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["messages"],
+          "type": "object"
+        },
+        "name": "skill_extract"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Bugfix Record"
+        },
+        "description": "Records a structured bugfix pattern (symptom, root cause, fix summary, files touched, regression test) into the skill store.",
+        "inputSchema": {
+          "properties": {
+            "files_touched": {
+              "description": "List of modified file paths",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "fix_summary": {
+              "description": "Summary of the fix",
+              "type": "string"
+            },
+            "id": {
+              "description": "Optional bugfix pattern identifier (auto-generated if omitted)",
+              "type": "string"
+            },
+            "regression_test": {
+              "description": "Regression test name or command verifying the fix",
+              "type": "string"
+            },
+            "root_cause": {
+              "description": "Root cause analysis",
+              "type": "string"
+            },
+            "symptom": {
+              "description": "Observed symptom or error message",
+              "type": "string"
+            }
+          },
+          "required": ["symptom", "root_cause", "fix_summary"],
+          "type": "object"
+        },
+        "name": "bugfix_record"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Bugfix Query"
+        },
+        "description": "Queries previously recorded bugfix patterns by keyword/symptom or touched file path.",
+        "inputSchema": {
+          "properties": {
+            "file": {
+              "description": "Filter bugfix patterns by touched file path",
+              "type": "string"
+            },
+            "query": {
+              "description": "Search query matching against symptom, root cause, or fix summary",
+              "type": "string"
+            },
+            "symptom": {
+              "description": "Alias for query (matches symptom, root cause, or fix summary)",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bugfix_query"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Code Search"
+        },
+        "description": "GraphRAG search over the built-in pipeline (seed \u2192 expand \u2192 retrieve \u2192 context). Read-only.",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "description": "Namespace to search",
+              "type": "string"
+            },
+            "query": {
+              "description": "Text query used to seed the pipeline",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "query"],
+          "type": "object"
+        },
+        "name": "code_search"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Code Explore"
+        },
+        "description": "Inspects a node plus its direct neighborhood, separating outgoing (callees) from incoming (callers) neighbors. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "node_id": {
+              "description": "Node ID to explore (decimal string; u128 ids exceed JSON number precision)",
+              "type": "string"
+            }
+          },
+          "required": ["node_id"],
+          "type": "object"
+        },
+        "name": "code_explore"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Code Index"
+        },
+        "description": "Indexes a Rust source tree into a namespace: chunks by symbol and writes file-per-node memory records plus `defines` edges so code_search/code_explore/code_callers/code_callees/code_impact work over the result. Idempotent by content hash; changed files reconcile stale symbols. Writes only its own `file:`/`sym:` keys in the target namespace.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "max_files": {
+              "description": "Max files to index this run (default 200, capped at 2000)",
+              "type": "number"
+            },
+            "namespace": {
+              "description": "Target memory namespace (dedicated, e.g. \"code\")",
+              "type": "string"
+            },
+            "path": {
+              "description": "Root directory to scan (Rust files only; denylist dirs skipped)",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "path"],
+          "type": "object"
+        },
+        "name": "code_index"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Wiki Search"
+        },
+        "description": "BM25-style full-text search over the pages of a ready wiki (title terms weighted x5). Read-only.",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "description": "Wiki namespace",
+              "type": "string"
+            },
+            "query": {
+              "description": "Text query",
+              "type": "string"
+            },
+            "slug": {
+              "description": "Wiki slug",
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Max results, default 10",
+              "type": "number"
+            }
+          },
+          "required": ["namespace", "slug", "query"],
+          "type": "object"
+        },
+        "name": "wiki_search"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Wiki Read"
+        },
+        "description": "Reads a single wiki page by canonical path; managed pages carry locked:true as visible metadata. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "description": "Wiki namespace",
+              "type": "string"
+            },
+            "path": {
+              "description": "Canonical page path, e.g. wiki/person/alice-smith.md",
+              "type": "string"
+            },
+            "slug": {
+              "description": "Wiki slug",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "slug", "path"],
+          "type": "object"
+        },
+        "name": "wiki_read"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Wiki List"
+        },
+        "description": "Lists every page of a wiki ordered by canonical path. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "description": "Wiki namespace",
+              "type": "string"
+            },
+            "slug": {
+              "description": "Wiki slug",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "slug"],
+          "type": "object"
+        },
+        "name": "wiki_list"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Wiki Graph"
+        },
+        "description": "Breadth-first multi-hop traversal over the [[wikilink]] edges of a ready wiki, capped at 200 visited nodes. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "max_hops": {
+              "description": "Max hops, default 2, capped at 10",
+              "type": "number"
+            },
+            "namespace": {
+              "description": "Wiki namespace",
+              "type": "string"
+            },
+            "root_path": {
+              "description": "Canonical path of the root page",
+              "type": "string"
+            },
+            "slug": {
+              "description": "Wiki slug",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "slug", "root_path"],
+          "type": "object"
+        },
+        "name": "wiki_graph"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Wiki Ingest"
+        },
+        "description": "Starts an async wiki build from local markdown under 'root' (recursively scanned). Returns a run_id immediately; poll wiki_ingest_status until state is ready, then use wiki_read/wiki_search. Without an LLM configured the build completes with sources skipped (P4 degraded mode).",
+        "inputSchema": {
+          "properties": {
+            "namespace": {
+              "description": "Wiki namespace",
+              "type": "string"
+            },
+            "root": {
+              "description": "Absolute path of the local markdown source directory",
+              "type": "string"
+            },
+            "slug": {
+              "description": "Wiki slug",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "slug", "root"],
+          "type": "object"
+        },
+        "name": "wiki_ingest"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Wiki Ingest Status"
+        },
+        "description": "Reports the lifecycle state (pending/processing/ready/failed) and latest progress snapshot of an async wiki build started with wiki_ingest, by run_id.",
+        "inputSchema": {
+          "properties": {
+            "run_id": {
+              "description": "run_id returned by wiki_ingest",
+              "type": "string"
+            }
+          },
+          "required": ["run_id"],
+          "type": "object"
+        },
+        "name": "wiki_ingest_status"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Context Assemble"
+        },
+        "description": "Assembles a ready-to-send context window under a token budget with the memory OS context engine: compacts the provided chat history and injects session recall (relevant L1 memories for the query, user persona, scene navigation) when session_key matches a known session. Returns {messages, report{mode,msgs_conserved,msgs_before,tokens_before,tokens_after}, mmd_injected, recall_injected}. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "messages": {
+              "description": "Optional chat history to compact; each item is {role: system|user|assistant|tool_call|tool_result, content: string, id?: string}. Omit to get recall blocks only.",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "query": {
+              "description": "Optional user text that drives L1 memory search",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session whose memories/persona/scenes feed the recall blocks",
+              "type": "string"
+            },
+            "token_budget": {
+              "description": "Token budget for the assembled context (must be > 0)",
+              "type": "number"
+            }
+          },
+          "required": ["session_key", "token_budget"],
+          "type": "object"
+        },
+        "name": "context_assemble"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Dream List"
+        },
+        "description": "Lists every dream consolidation run for a session (metadata only: run_id, started_at_ms, ended_at_ms, inputs_scanned, runner_label). Load a run via dream_load. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "session_key": {
+              "description": "Session whose dream runs are listed",
+              "type": "string"
+            }
+          },
+          "required": ["session_key"],
+          "type": "object"
+        },
+        "name": "dream_list"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Dream Load"
+        },
+        "description": "Loads the full persisted dream run (consolidated view living in dream/<session>/<run_id>; the original L1 store is never replaced). Missing runs answer a 'not found' message. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "run_id": {
+              "description": "Run id returned by dream_list",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session that owns the run",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "run_id"],
+          "type": "object"
+        },
+        "name": "dream_load"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Dream Discard"
+        },
+        "description": "Discards one dream run (deletes dream/<session>/<run_id>) after review. The original L1 store remains untouched. Idempotent: discarding twice is safe. Scoped destructive (dream namespace only).",
+        "inputSchema": {
+          "properties": {
+            "run_id": {
+              "description": "Run id returned by dream_list",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session that owns the run",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "run_id"],
+          "type": "object"
+        },
+        "name": "dream_discard"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Dream Consolidate"
+        },
+        "description": "Runs one LLM-free consolidation pass over a session's L1 records (dedupe + contradiction provenance + relative-date normalization) and persists the view to dream/<session>/<run_id>. The original L1 store is never mutated. Fails as an error-content message when the session is not idle. Write path.",
+        "inputSchema": {
+          "properties": {
+            "idle_threshold_ms": {
+              "description": "Optional idle threshold in ms (default 600000 = 10min)",
+              "type": "number"
+            },
+            "last_active_at_ms": {
+              "description": "Epoch ms of the last agent activity; now_ms - last_active_at_ms must reach idle_threshold_ms",
+              "type": "number"
+            },
+            "now_ms": {
+              "description": "Wall-clock epoch ms (caller clock; anchors the run and the idle check)",
+              "type": "number"
+            },
+            "run_id_salt": {
+              "description": "Optional salt for deterministic run ids (tests)",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session to consolidate",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "now_ms", "last_active_at_ms"],
+          "type": "object"
+        },
+        "name": "dream_consolidate"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Dream Promote"
+        },
+        "description": "Promotes a dream run into l1/<session>: reports the record-level diff {action: ADD|UPDATE|DELETE|NOOP, key, reason} and, with dry_run:false, applies it (ADD/UPDATE upsert the record; DELETE removes a record the run scanned and dropped). Defaults to dry_run:true \u2014 the plan is reported and nothing mutates. Idempotent: re-promoting an applied run returns an all-NOOP plan and writes nothing. Fail-closed quality gate on supersedes; post-run additions to L1 are never part of the plan.",
+        "inputSchema": {
+          "properties": {
+            "dry_run": {
+              "description": "true (default) = report the promotion plan only; false = apply it to l1/<session>",
+              "type": "boolean"
+            },
+            "run_id": {
+              "description": "Run id returned by dream_list",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session that owns the run",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "run_id"],
+          "type": "object"
+        },
+        "name": "dream_promote"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Scene Read"
+        },
+        "description": "Reads one live memory scene block by name from a session's structured scene store. Returns {scene:{scene_name, meta{created,updated,summary,heat}, content}}. Missing or soft-deleted scenes answer a 'not found' message (indistinguishable by design). Read-only.",
+        "inputSchema": {
+          "properties": {
+            "scene_name": {
+              "description": "Scene name to read",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session whose scene store is queried",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "scene_name"],
+          "type": "object"
+        },
+        "name": "scene_read"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Scene List"
+        },
+        "description": "Lists the scene index of a session (heat descending, soft-deleted excluded). Returns {scenes:[{filename,summary,heat,created,updated}]} where filename is the scene id for scene_read. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "session_key": {
+              "description": "Session whose scene index is listed",
+              "type": "string"
+            }
+          },
+          "required": ["session_key"],
+          "type": "object"
+        },
+        "name": "scene_list"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Scene Query"
+        },
+        "description": "Keyword search over the live scene blocks of a session: ranks scenes by term overlap between the keyword and summary+content (ties by heat). Returns {hits:[{scene_name,summary,heat,updated,score}]}; empty when nothing matches. Load hits via scene_read. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "keyword": {
+              "description": "Free-text keyword query",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session whose scene store is searched",
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Optional maximum hits (default 5)",
+              "type": "number"
+            }
+          },
+          "required": ["session_key", "keyword"],
+          "type": "object"
+        },
+        "name": "scene_query"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Scene Write"
+        },
+        "description": "Creates or fully replaces one scene block in a session's scene store (CREATE/UPDATE via upsert: heat bump, created preserved on update). Returns {scene:{...}} the stored block. Empty/whitespace-only content is rejected as an error-content message (it never deletes). Write path.",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "Full scene content (must not be empty or whitespace-only)",
+              "type": "string"
+            },
+            "scene_name": {
+              "description": "Scene name to create or replace",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session whose scene store is written",
+              "type": "string"
+            },
+            "summary": {
+              "description": "Short summary of the scene",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "scene_name", "summary", "content"],
+          "type": "object"
+        },
+        "name": "scene_write"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Scene Edit"
+        },
+        "description": "Patches summary and/or content of an existing scene block (at least one field required; missing scene answers a 'not found' message). Returns {scene:{...}} the merged block. Write path.",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "New content (optional if summary given)",
+              "type": "string"
+            },
+            "scene_name": {
+              "description": "Scene name to patch",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session whose scene store is edited",
+              "type": "string"
+            },
+            "summary": {
+              "description": "New summary (optional if content given)",
+              "type": "string"
+            }
+          },
+          "required": ["session_key", "scene_name"],
+          "type": "object"
+        },
+        "name": "scene_edit"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Thread Create"
+        },
+        "description": "Creates a conversation thread. Returns {thread_id} (u128 as string). Pass ttl_secs for auto-expiry (optional; purged later via thread_purge_expired).",
+        "inputSchema": {
+          "properties": {
+            "title": {
+              "description": "Short human-readable thread title",
+              "type": "string"
+            },
+            "ttl_secs": {
+              "description": "Optional time-to-live in seconds",
+              "type": "number"
+            }
+          },
+          "required": ["title"],
+          "type": "object"
+        },
+        "name": "thread_create"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Thread Send"
+        },
+        "description": "Appends one message (role, content) to a thread AND feeds the memory pipeline: 'user'/'assistant' turns are captured as L0 records and one L1 extraction task is queued for the writer's scheduler. Roles are free-form strings ('user', 'assistant', ...); other roles are stored but not captured. Returns {ok:true, memory:{captured,queued}} \u2014 `queued` means a scheduler will consolidate it (see capabilities.ingest when it is `none`).",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "Message body",
+              "type": "string"
+            },
+            "role": {
+              "description": "Sender role label",
+              "type": "string"
+            },
+            "thread_id": {
+              "description": "Thread id (u128 as returned by thread_create)",
+              "type": "string"
+            }
+          },
+          "required": ["thread_id", "role", "content"],
+          "type": "object"
+        },
+        "name": "thread_send"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Thread Get"
+        },
+        "description": "Reads one thread with its full message history: {thread:{thread_id,title,messages:[{role,content,timestamp}],created_at,updated_at}}. Missing threads answer an error_content 'not found'.",
+        "inputSchema": {
+          "properties": {
+            "thread_id": {
+              "description": "Thread id",
+              "type": "string"
+            }
+          },
+          "required": ["thread_id"],
+          "type": "object"
+        },
+        "name": "thread_get"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Thread List"
+        },
+        "description": "Lists threads (insertion order) with pagination: {threads:[...],count}. Use offset+limit to page. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "limit": {
+              "description": "Optional page size (default 20)",
+              "type": "number"
+            },
+            "offset": {
+              "description": "Optional skip count (default 0)",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "thread_list"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Thread Delete"
+        },
+        "description": "Deletes a thread and its message history permanently. Returns {deleted:true}. There is no undo.",
+        "inputSchema": {
+          "properties": {
+            "thread_id": {
+              "description": "Thread id to delete",
+              "type": "string"
+            }
+          },
+          "required": ["thread_id"],
+          "type": "object"
+        },
+        "name": "thread_delete"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Thread Purge Expired"
+        },
+        "description": "Removes all threads whose TTL has expired. Returns {purged:n}. No-op when no TTLs were set.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "thread_purge_expired"
+      }
+    ]
+  }
+}

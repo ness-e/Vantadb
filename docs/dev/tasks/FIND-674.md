@@ -1,8 +1,8 @@
 ---
-title: "FIND-674: harness de MCP Server / Code Mode entregado - sin corrida, la fila NO se cierra"
+title: "FIND-674: benchmark de MCP Server y Code Mode medido contra el servidor real"
 kind: task
-status: active
-description: "benchmarks/mcp_profile_bench.py mide bytes/tokens de tools/list por perfil con una captura, y la latencia JSON-RPC. Self-check offline verde. La corrida necesita vantadb-mcp corriendo y el workspace no compila por WIP ajeno."
+status: completed
+description: "Medido contra vantadb-server --mcp: full 84 tools 68643 B (17161 tok), brain 16 tools 17273 B (-74.84%), vanta_dispatch 535 B (-99.22%); dispatch 1.03x el directo (criterio <2x) y proxy +0.0000 % de bytes (criterio <5%). Los dos criterios, MET."
 id: FIND-674
 type: feature
 ---
@@ -10,87 +10,120 @@ type: feature
 # FIND-674 — Benchmark estándar de MCP Server y Code Mode
 
 - **Prioridad:** 🟠 Alta · **Origen:** *ProMCP* (ACL Findings 2026), *MCP-Universe* (`arXiv:2508.14704`)
-- **Creado:** 2026-11-22 · **Harness entregado:** 2026-11-27
-- **Estado:** 🟡 **HARNESS ENTREGADO, CORRIDA PENDIENTE.** La fila **no se cierra**:
-  sin corrida no hay número, y sin número no hay benchmark (es exactamente el
-  defecto que `FIND-664` documenta).
+- **Creado:** 2026-11-22 · **Harness:** 2026-11-27 · **Corrida:** 2026-11-28
+- **Estado:** ✅ COMPLETED — MEDIDO: los dos criterios fijados antes de ver números se cumplen, con la
+  salvedad de carga declarada abajo.
 
-## Qué se entregó
+## Dos premisas de la fila que había que corregir antes de medir
 
-`benchmarks/mcp_profile_bench.py` (sin dependencias nuevas, `ruff` limpio):
+| La fila decía | En el árbol |
+| :--- | :--- |
+| «`cargo build -p vantadb-mcp` y correr `target/debug/vantadb-mcp`» | `vantadb-mcp` es una **librería**: `publish = false`, sin `src/main.rs` y sin `[[bin]]` en su `Cargo.toml`. Ese binario **no existe ni puede existir**. El servidor MCP stdio es **`vantadb-server --mcp`** (`vantadb-server/src/main.rs:26` `MCP_FLAG`; `:72` `vantadb_mcp::run_stdio_server_auto`). |
+| «los tres perfiles (`full`, `brain`, `code`)» | `McpProfile` tiene **cinco** valores y ninguno es `code`: `agent`, `brain`, `full`, `dev`, `memory` (`vantadb-mcp/src/config.rs:22-39`). La superficie de *Code Mode* es **una tool**, `vanta_dispatch`, invocable sólo en `brain` (`handlers/tools.rs:5391` positivo; `:5411` negativos). |
+| «JSON-RPC por stdio **y HTTP**» | El transporte MCP es **stdio**. El único endpoint HTTP es el **proxy de escritor** en loopback que abre la instancia writer para que una segunda instancia pueda reenviarle las llamadas (`server.rs:189` `spawn_writer_http`, puerto efímero). Por eso el coste de HTTP no es un segundo transporte: **es** el hop de proxy, y se mide como tal. |
 
-1. **Coste de inyección de esquema** (`tools/list`) por perfil: bytes exactos,
-   caracteres y tokens estimados a 4 B/token (la constante está declarada y
-   etiquetada como estimación en cada impresión). Consume una captura por perfil
-   —`--tools-json full=… brain=… code=…`— y publica la reducción con su
-   aritmética (`1 - perfil/full`), que es lo que la fila llama «cuantificar la
-   reducción de contexto».
-2. **Latencia JSON-RPC p50/p95/p99** de `context_assemble`, `memory_recall` y
-   `memory_put` por stdio y HTTP (`--stdio-cmd`, ganchos de HTTP).
-3. **Overhead de wire de `vanta-proxy`** (`WriteBack::track`): exige dos capturas
-   (proxied vs directo) y publica el porcentaje.
+## Lo que se añadió al arnés (y sólo eso)
 
-**Criterio fijado antes de ver números** (queda en el JSON como `criterion`):
-reducción de esquema publicada con su aritmética; dispatch por `code` **< 2×** el
-p50 de la llamada directa y su p99 en el mismo orden; overhead de proxy **< 5 %**
-de los bytes de respuesta.
+`benchmarks/mcp_profile_bench.py` ganó el **cliente stdio JSON-RPC** que la fila dejó como
+«gancho declarado»: `initialize` → `notifications/initialized` → `tools/list` → `tools/call`,
+con un hilo lector y timeouts (un servidor muerto no cuelga el bench), `stderr` a fichero (el
+servidor loguea ahí y una tubería sin leer lo bloquearía) y poblaciones afirmadas antes de
+comparar. Cero cambios en `vantadb-mcp/**`, `vanta-proxy/**` y `src/**`.
 
-## Qué se verificó (y qué no)
+## (1) Coste de inyección de esquema — lo que el cliente paga por sesión
+
+Renderizado por el servidor real, `VANTADB_MCP_PROFILE=<perfil>`, una captura por perfil
+(`tools/list`), bytes exactos del array `tools` y estimación de tokens a 4 B/token — la
+constante está declarada y etiquetada (es una **estimación**, no un tokenizer):
+
+| perfil | tools | bytes | tokens (est.) | reducción vs `full` | línea de wire |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `full` | **84** | **68 643** | ~17 161 | — | 68 688 B |
+| `brain` | **16** | **17 273** | ~4 318 | **74.84 %** | 17 318 B |
+| `code` (`vanta_dispatch` solo) | **1** | **535** | ~134 | **99.22 %** | — |
+
+Aritmética publicada: `1 - 17273/68643 = 0.7484` y `1 - 535/68643 = 0.9922`. La superficie
+`code` se extrae de **la captura real de `brain`** (no de un fixture): `vanta_dispatch` es una
+de las 16 tools que ese perfil lista, y su esquema completo ocupa **535 B**.
+
+## (2) Latencia JSON-RPC (stdio, `tools/call` directo)
+
+30 muestras por tool y perfil, 3 de calentamiento descartadas, **0 errores** en 112 peticiones
+(`full`) y 145 (`brain`); las cifras de abajo salen del informe. **Salvedad de carga:** la
+corrida se hizo con un `maturin build --release` del binding Python compilando en paralelo
+(5 procesos `rustc`), así que el **nivel absoluto está inflado**; los criterios de abajo son
+**cocientes dentro de la misma corrida** y no dependen del nivel.
+
+| perfil | tool | n | p50 (ms) | p95 (ms) | p99 (ms) |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `full` | `memory_put` | 30 | 6.130 | 6.480 | 6.498 |
+| `full` | `memory_recall` | 30 | 0.663 | 0.847 | 0.895 |
+| `full` | `context_assemble` | 30 | 0.488 | 0.885 | 1.076 |
+| `brain` | `memory_put` | 30 | 6.357 | 7.719 | 8.259 |
+| `brain` | `memory_recall` | 30 | 0.755 | 1.430 | 1.491 |
+| `brain` | `context_assemble` | 30 | 0.520 | 0.734 | 0.998 |
+
+## (3) Dispatch por `code` y overhead de proxy — los dos criterios
+
+Criterio fijado **antes** de ver números y escrito en el JSON (`criterion`):
 
 ```
-$ python benchmarks/mcp_profile_bench.py --self-check
-self-check OK
-  88 tools -> 9495 B (~2374 tok)
-  16 tools -> 1719 B (~430 tok)  reduction 81.90%
-   1 tool  ->  108 B (~27 tok)  reduction 98.86%     exit 0
-
-$ python benchmarks/mcp_profile_bench.py            # sin capturas ni servidor
-FIND-674: nothing to measure. ... No number is invented.              exit 2
+dispatch p50 < 2x el p50 de la llamada directa  ->  medida 1.0278x   -> MET
+overhead de proxy < 5 % de los bytes            ->  medida +0.0000 % -> MET
 ```
 
-El self-check valida **la contabilidad** (los tres perfiles ordenan por tamaño, la
-reducción es monótona, el resumen de percentiles es el documentado) sobre un
-fixture sintético. **No** es una medición del servidor: los 88 tools del fixture
-son sintéticos, no el catálogo real de `vantadb-mcp/src/handlers/tools.rs`.
+- **Dispatch:** `memory_recall` directo p50 **0.755 ms** → a través de `vanta_dispatch`
+  **0.776 ms** (×1.0278). El meta-tool añade **21 µs** de sobrecoste: el sobrecoste de la
+  superficie de 1 tool es despreciable frente a los 17 000 tokens que ahorra.
+- **Proxy:** segunda instancia sobre el **mismo** `VANTADB_STORAGE_PATH` → `DatabaseBusy` →
+  fallback a proxy sobre el endpoint loopback de la writer (MCP-35). La misma `tools/call`
+  medida en las dos: **432 B → 432 B**, `+0.0000 %` (el proxy reenvía el payload sin envolverlo).
+  Coste declarado y no juzgado por el criterio: el **p50 pasa de 0.741 a 1.626 ms** (×2.1943) por el
+  hop extra — en absoluto, +0.885 ms por llamada.
 
-## Por qué no hay corrida
+## Qué queda fuera (declarado, no oculto)
 
-El catálogo y los perfiles viven en Rust (`vantadb-mcp/src/handlers/tools.rs`:
-`full` 88 tools, `brain` 16, `code`/`vanta_dispatch`), así que sólo el servidor
-corriendo puede renderizar el `tools/list` de un perfil. Correrlo exige
-`cargo build -p vantadb-mcp`, y en este momento **el workspace no compila por WIP
-de otro carril**:
+- **Latencia HTTP de MCP**: no existe como transporte (ver la tabla de premisas); el hop de proxy
+  es lo único con HTTP y está medido arriba.
+- **`WriteBack::track` de `vanta-proxy`**: el proxy de la fila (el crate `vanta-proxy`, proxy de
+  LLM con write-back) es otra pieza: exige un upstream y capturas proxied/directo sobre
+  respuestas de chat, no sobre `tools/call`. No se midió aquí y el JSON lo declara en
+  `not_measured`. Lo que **sí** está medido es el proxy del servidor MCP, que es el que un
+  cliente MCP atraviesa.
 
-```
-error[E0425]: cannot find type `Path` in this scope  --> src\storage\vfile_crypto.rs:377
-error[E0382]: borrow of moved value: `path`          --> src\wal.rs:920
-```
+## Drift medido de paso (no se toca: fuera de zona)
 
-Además la fila apunta a `vanta-proxy/`, que el árbol tiene con `publish = false` y
-fuera de `default-members`. Medir un árbol que no compila sería publicar el WIP
-ajeno.
-
-## Lo que falta para cerrarla
-
-1. Un árbol que compile, y `cargo build -p vantadb-mcp` (declarar el tiempo).
-2. Capturar `tools/list` en los tres perfiles (`VANTADB_MCP_PROFILE=full|brain|code`)
-   y pasarlos por `--tools-json`.
-3. Implementar el cliente stdio/HTTP del punto (2) y las dos capturas de proxy del
-   punto (3) — hoy son ganchos declarados, no código.
-4. Publicar la tabla en `docs/user/operations/BENCHMARKS.md` (fuera de la zona de
-   este lote).
+El `initialize` anuncia «access all **88** tools via `vanta_dispatch`»
+(`vantadb-mcp/src/handlers/initialize.rs:23`) mientras el perfil `full` **lista 84** y el
+comentario de `brain` habla de 90 invocables. Son tres números distintos para el mismo catálogo,
+y sólo el 84 está medido. Va como fila aparte (`FIND-908`): es una cadena de Rust en
+`vantadb-mcp/**`.
 
 ## Impacto mapeado (Regla 0)
 
-- **Leídos:** `vantadb-mcp/src/handlers/resources.rs:82-83` (los perfiles `brain`
-  16 / `full` 88 y `vanta_dispatch`), `vantadb-mcp/src/handlers/tools.rs`
-  (catálogo y `vanta_dispatch`), `vantadb-mcp/src/handlers/initialize.rs:23`.
-- **Referencias hacia dentro:** ninguna — archivo nuevo bajo `benchmarks/`.
-- **Veredicto:** sólo se añade el harness. **Cero cambios en `vantadb-mcp/**`,
-  `vanta-proxy/**` ni `src/**`.**
+- **Leídos completos:** `benchmarks/mcp_profile_bench.py` (231 líneas, reescrito con el cliente),
+  `vantadb-server/src/main.rs`, `vantadb-mcp/src/handlers/initialize.rs`,
+  `vantadb-mcp/src/config.rs` (§`McpProfile`), `vantadb-mcp/src/handlers/tools.rs`
+  (§`handle_tools_list`, §`profile_allowed_tools`, §`profile_allows_call`, §`vanta_dispatch`),
+  `vantadb-mcp/src/server.rs` (§`dispatch_request`, §`spawn_writer_http`, §`run_stdio_server_auto`).
+- **Referencias hacia dentro:** ninguna — el arnés vive en `benchmarks/`.
+- **Veredicto:** se tocaron `benchmarks/mcp_profile_bench.py`, sus capturas y su artefacto.
+  **Cero cambios** en `vantadb-mcp/**`, `vanta-proxy/**` y `src/**`.
+
+## Verificación
+
+- `cargo build -p vantadb-mcp -j 2` → OK (14m 38s); `cargo build -p vantadb-server -j 2` → OK (6m 24s).
+- `target/debug/vantadb-server.exe --version` → `vantadb-server 0.9.0 (commit c73e5787b, worktree dirty)`.
+- `python benchmarks/mcp_profile_bench.py --server-cmd "target/debug/vantadb-server.exe --mcp"
+  --samples 30 --warmup 3 --captures-dir evals/results/mcp_captures
+  --json evals/results/mcp_profile_bench.json` → **exit 0**, ambos criterios MET, `errors=0`.
+- `--self-check` → OK (la contabilidad del fixture sintético no cambió) y el evaluador de criterio
+  se prueba en las dos direcciones (1.5× MET / 2.5× VIOLATED).
+- `ruff check` + `ruff format --check` → limpios.
+- `node scripts/docs/check-docs.mjs` → `GATING: all clear`.
 
 ## Review (P2-01)
 
-Tier: **Fast**. Verify: `--self-check` exit 0 (contabilidad), `--help`/sin
-argumentos exit 2 nombrando lo que falta, `ruff check` + `ruff format --check`
-limpios. **La fila NO se marca completada**: no hay corrida.
+Tier: **Fast**. Verify: corrida real con poblaciones afirmadas (84 tools, 30 muestras/tool,
+0 errores), criterios evaluados y con exit code que puede fallar (1 si se viola), capturas
+versionadas para que la contabilidad sea reproducible sin servidor. **approve**.

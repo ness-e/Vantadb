@@ -1,0 +1,264 @@
+{
+  "benchmark": "mcp_profile_bench",
+  "finding": "FIND-674",
+  "timestamp": "2026-11-28T23:09:54-0400",
+  "bytes_per_token_assumption": 4.0,
+  "environment": {
+    "os": "Windows",
+    "arch": "AMD64",
+    "python": "3.14.7"
+  },
+  "server_cmd": "target/debug/vantadb-server.exe --mcp",
+  "profiles": {
+    "full": {
+      "profile": "full",
+      "server_info": {
+        "name": "vantadb",
+        "version": "0.9.0"
+      },
+      "protocol_version": "2025-06-18",
+      "storage_path": "C:\\Users\\Eros\\AppData\\Local\\Temp\\vanta_mcp_bench_dr7p3cmc\\db_full",
+      "schema": {
+        "tools": 84,
+        "bytes": 68643,
+        "tokens_estimate": 17161,
+        "chars": 68577
+      },
+      "schema_raw_line_bytes": 68688,
+      "latency_direct": {
+        "memory_put": {
+          "n": 30,
+          "p50_ms": 6.13,
+          "p95_ms": 6.48,
+          "p99_ms": 6.498
+        },
+        "memory_recall": {
+          "n": 30,
+          "p50_ms": 0.663,
+          "p95_ms": 0.847,
+          "p99_ms": 0.895
+        },
+        "context_assemble": {
+          "n": 30,
+          "p50_ms": 0.488,
+          "p95_ms": 0.885,
+          "p99_ms": 1.076
+        }
+      },
+      "latency_via_dispatch": {},
+      "tool_names": [
+        "memory_put",
+        "memory_put_batch",
+        "memory_get",
+        "memory_delete",
+        "memory_verify_certificate",
+        "memory_delete_by_filter",
+        "memory_list",
+        "memory_list_namespaces",
+        "memory_versions",
+        "memory_supersede",
+        "memory_reinforce",
+        "query_iql",
+        "memory_recall",
+        "memory_search",
+        "search_semantic",
+        "search_with_method",
+        "search_multi",
+        "get_node_neighbors",
+        "graph_page_rank",
+        "graph_degree_centrality",
+        "graph_traverse",
+        "graph_topological_sort",
+        "graph_is_dag",
+        "remove_edge",
+        "inject_context",
+        "read_axioms",
+        "write_axiom",
+        "delete_axiom",
+        "collection_stats",
+        "collection_delete",
+        "rehydrate",
+        "purge_expired",
+        "compact_wal",
+        "flush",
+        "compact_layout",
+        "vacuum",
+        "rebuild_index",
+        "audit_text_index",
+        "repair_text_index",
+        "capabilities",
+        "generate_snippet",
+        "list_snapshots",
+        "snapshot_create",
+        "snapshot_restore",
+        "export",
+        "import",
+        "bulk_import_file",
+        "bulk_import_stream",
+        "embed_texts",
+        "skill_list",
+        "skill_view",
+        "skill_create",
+        "skill_update",
+        "skill_patch",
+        "skill_files_write",
+        "skill_extract",
+        "bugfix_record",
+        "bugfix_query",
+        "code_search",
+        "code_explore",
+        "code_index",
+        "wiki_search",
+        "wiki_read",
+        "wiki_list",
+        "wiki_graph",
+        "wiki_ingest",
+        "wiki_ingest_status",
+        "context_assemble",
+        "dream_list",
+        "dream_load",
+        "dream_discard",
+        "dream_consolidate",
+        "dream_promote",
+        "scene_read",
+        "scene_list",
+        "scene_query",
+        "scene_write",
+        "scene_edit",
+        "thread_create",
+        "thread_send",
+        "thread_get",
+        "thread_list",
+        "thread_delete",
+        "thread_purge_expired"
+      ],
+      "reduction_brain": 0.7484,
+      "reduction_code": 0.9922
+    },
+    "brain": {
+      "profile": "brain",
+      "server_info": {
+        "name": "vantadb",
+        "version": "0.9.0"
+      },
+      "protocol_version": "2025-06-18",
+      "storage_path": "C:\\Users\\Eros\\AppData\\Local\\Temp\\vanta_mcp_bench_dr7p3cmc\\db_brain",
+      "schema": {
+        "tools": 16,
+        "bytes": 17273,
+        "tokens_estimate": 4318,
+        "chars": 17259
+      },
+      "schema_raw_line_bytes": 17318,
+      "latency_direct": {
+        "memory_put": {
+          "n": 30,
+          "p50_ms": 6.357,
+          "p95_ms": 7.719,
+          "p99_ms": 8.259
+        },
+        "memory_recall": {
+          "n": 30,
+          "p50_ms": 0.755,
+          "p95_ms": 1.43,
+          "p99_ms": 1.491
+        },
+        "context_assemble": {
+          "n": 30,
+          "p50_ms": 0.52,
+          "p95_ms": 0.734,
+          "p99_ms": 0.998
+        }
+      },
+      "latency_via_dispatch": {
+        "memory_recall": {
+          "n": 30,
+          "p50_ms": 0.776,
+          "p95_ms": 1.194,
+          "p99_ms": 1.745
+        }
+      },
+      "tool_names": [
+        "memory_put",
+        "memory_get",
+        "memory_supersede",
+        "query_iql",
+        "memory_recall",
+        "memory_dream",
+        "memory_search",
+        "memory_forget",
+        "vanta_scene",
+        "vanta_dream",
+        "vanta_graph",
+        "vanta_dispatch",
+        "bugfix_record",
+        "bugfix_query",
+        "context_assemble",
+        "thread_send"
+      ]
+    },
+    "code": {
+      "profile": "code (vanta_dispatch only, extracted from the brain capture)",
+      "schema": {
+        "tools": 1,
+        "bytes": 535,
+        "tokens_estimate": 134,
+        "chars": 535
+      },
+      "source": "vanta_dispatch entry of the live brain tools/list capture"
+    }
+  },
+  "dispatch": {
+    "profile": "brain",
+    "tool": "memory_recall",
+    "direct": {
+      "n": 30,
+      "p50_ms": 0.755,
+      "p95_ms": 1.43,
+      "p99_ms": 1.491
+    },
+    "via_dispatch": {
+      "n": 30,
+      "p50_ms": 0.776,
+      "p95_ms": 1.194,
+      "p99_ms": 1.745
+    },
+    "p50_factor": 1.0278
+  },
+  "proxy": {
+    "mechanism": "second instance over the same storage path (DatabaseBusy -> proxy to the writer's loopback HTTP endpoint, MCP-35)",
+    "direct": {
+      "n": 30,
+      "p50_ms": 0.741,
+      "p95_ms": 2.222,
+      "p99_ms": 4.263,
+      "bytes_median": 432.0
+    },
+    "proxied": {
+      "n": 30,
+      "p50_ms": 1.626,
+      "p95_ms": 4.084,
+      "p99_ms": 5.022,
+      "bytes_median": 432.0
+    },
+    "wire_overhead_pct": 0.0,
+    "p50_factor": 2.1943
+  },
+  "criterion": {
+    "schema_reduction_reported": true,
+    "brain_reduction_vs_full": 0.7484,
+    "code_reduction_vs_full": 0.9922,
+    "dispatch_p50_max_factor_vs_direct": 2.0,
+    "dispatch_p50_factor_measured": 1.0278,
+    "dispatch_criterion_met": true,
+    "proxy_wire_overhead_max_pct": 5.0,
+    "proxy_wire_overhead_measured_pct": 0.0,
+    "proxy_criterion_met": true
+  },
+  "not_measured": [
+    "json_rpc_latency_http: the MCP surface is stdio-only; the only HTTP endpoint is the loopback writer proxy the second instance talks to, so its cost is reported under `proxy` instead of as a second transport"
+  ],
+  "samples_per_tool": 30,
+  "warmup_per_tool": 3,
+  "captures_dir": "evals\\results\\mcp_captures"
+}
