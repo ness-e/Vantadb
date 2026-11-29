@@ -1957,11 +1957,11 @@ impl Embedded {
     /// engine's, and the engine treats a backend-compaction error as non-fatal
     /// (`src/storage/engine/maintenance.rs`, `FIND-343` design). A failed rewrite
     /// therefore makes this method **fail** rather than emit a certificate — but
-    /// a *skipped* one is invisible to the SDK. The certificate also attests the
-    /// vector surface from a constant, not from a byte scan
-    /// (`src/attestation.rs`). Byte-level certification under concurrency is the
-    /// delta carried by `FIND-826`; this method is honest about the rewrite it
-    /// performs, not a proof over media the engine owns.
+    /// a *skipped* one is invisible to the SDK. The vector surface is measured by
+    /// scanning the segment payloads (`FIND-903`/`FIND-904`), not from a
+    /// constant. Byte-level certification under concurrency is the delta carried
+    /// by `FIND-826`; this method is honest about the rewrite it performs, not a
+    /// proof over media the engine owns.
     ///
     /// # Durability (cross-process verification)
     ///
@@ -1978,20 +1978,78 @@ impl Embedded {
         namespace: &str,
         key: &str,
     ) -> Result<crate::attestation::PurgeCertificate> {
-        let deleted = self.delete_inner(namespace, key)?;
-        // FIND-826: the certificate must not outrun the erase. The delete above
-        // is logical (KV + HNSW/vstore tombstones); the purged bytes stay in the
-        // WAL/backend journal and the vector store until those files are
-        // rewritten. Compact before attesting when there was something to erase.
-        //
-        // Review P2-01 (HIGH, applied): the delete has already committed when the
-        // compaction runs, so a compaction error must not look like "nothing
-        // happened" — the record IS gone and a retry returns `not_found`. The
-        // error names that state and the command that finishes the job.
-        if deleted.is_some() {
+        // One target is the degenerate case of the batch (FIND-826 D3); the
+        // `None` arm keeps the documented `not_found` behaviour: a key that did
+        // not exist still inventories its surfaces and never claims `purged`.
+        match self.delete_certified_batch(&[(namespace, key)])?.pop() {
+            Some(certificate) => Ok(certificate),
+            None => self.purge_certificate(namespace, key, None),
+        }
+    }
+
+    /// Certified erase for a **set** of `(namespace, key)` targets: every target
+    /// is removed logically first, the byte store is rewritten **once**, and only
+    /// then are the certificates built (FIND-826 D3).
+    ///
+    /// The rewrite (`compact_wal` + `compact_layout`) is database-wide — the WAL
+    /// journal and the vector store are not per-namespace — so a per-key caller
+    /// rewrites the same bytes N times for one logical erasure. `cascade_forget`
+    /// (`vanta-memory`) was exactly that: five loops calling
+    /// [`Embedded::delete_certified`] per record.
+    ///
+    /// # Contract
+    ///
+    /// Same as [`Embedded::delete_certified`], batched:
+    /// - Every target is deleted **before** the first rewrite starts, so the
+    ///   rewrite already covers all of them.
+    /// - Fails **closed** (FIND-826 D1): a failed rewrite returns `Err` and **no**
+    ///   certificate is emitted — the caller must not attest bytes still on disk.
+    ///   The records are already erased logically; the error message says so.
+    /// - Targets that do not exist produce no certificate (no `not_found` receipt
+    ///   is fabricated for a key the caller invented). Use
+    ///   [`Embedded::delete_certified`] when a `not_found` certificate is wanted.
+    /// - Every target is validated **before** the first delete, so an invalid key
+    ///   cannot leave the earlier targets tombstoned with no rewrite and no
+    ///   certificate (review P2-01 F1).
+    ///
+    /// # Declared ceilings
+    ///
+    /// - Memory: the deleted records (payload + vector) are held until the
+    ///   rewrite finishes, because after the delete they cannot be re-read for
+    ///   the certificate binding. A cascade holds O(N) instead of O(1) — inherent
+    ///   to "erase everything first, rewrite once".
+    /// - Crash window: between the first tombstone and the rewrite there are up
+    ///   to N records erased logically whose bytes are still on disk. Still
+    ///   fail-closed (nothing is ever signed), but the exposure grows with the
+    ///   batch.
+    #[tracing::instrument(skip_all, fields(n = targets.len()), err)]
+    pub fn delete_certified_batch(
+        &self,
+        targets: &[(&str, &str)],
+    ) -> Result<Vec<crate::attestation::PurgeCertificate>> {
+        self.check_read_only()?;
+        // Validate all of them first: a rejected key at position k must not leave
+        // targets 0..k tombstoned with no rewrite (review P2-01 F1).
+        for (namespace, key) in targets.iter().copied() {
+            validate_namespace(namespace)?;
+            validate_key(key)?;
+        }
+        let mut erased: Vec<(&str, &str, MemoryRecord)> = Vec::with_capacity(targets.len());
+        for (namespace, key) in targets.iter().copied() {
+            if let Some(record) = self.delete_inner(namespace, key)? {
+                erased.push((namespace, key, record));
+            }
+        }
+        // The certificates must not outrun the erase: rewrite the journal and the
+        // vector store **once**, after every target is a tombstone, and only then
+        // attest. `compact_purged` is the fail-closed path (FIND-826 D1).
+        if !erased.is_empty() {
             self.compact_purged()?;
         }
-        self.purge_certificate(namespace, key, deleted.as_ref())
+        erased
+            .into_iter()
+            .map(|(namespace, key, record)| self.purge_certificate(namespace, key, Some(&record)))
+            .collect()
     }
 
     /// Rewrite the on-disk surfaces that still hold a purged record's bytes
@@ -2225,23 +2283,16 @@ impl Embedded {
                 // `hard` forget, while the receipt said `purged`.
                 //
                 // A certified erasure is the GDPR Art. 17 path, so the receipt
-                // must not outrun the erase: compact **before** emitting it, once
-                // per call (not per key — same two commands the bench uses to
-                // reach 0 bytes: `compact_wal` + `compact_layout`).
-                let mut erased: Vec<(String, MemoryRecord)> = Vec::new();
-                for key in target_keys {
-                    if let Some(record) = self.delete_inner(namespace, &key)? {
-                        forgotten_count += 1;
-                        erased.push((key, record));
-                    }
-                }
-                if !erased.is_empty() {
-                    self.compact_purged()?;
-                }
-                for (key, record) in erased {
-                    certificates.push(self.purge_certificate(namespace, &key, Some(&record))?);
-                    keys.push(key);
-                }
+                // must not outrun the erase: every key is deleted first, then the
+                // byte store is rewritten **once** (`delete_certified_batch`,
+                // FIND-826 D3), and only then are the certificates built.
+                let pairs: Vec<(&str, &str)> = target_keys
+                    .iter()
+                    .map(|key| (namespace, key.as_str()))
+                    .collect();
+                certificates = self.delete_certified_batch(&pairs)?;
+                forgotten_count = certificates.len();
+                keys = certificates.iter().map(|cert| cert.key.clone()).collect();
             }
         }
 

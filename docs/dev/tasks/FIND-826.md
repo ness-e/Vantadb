@@ -1,8 +1,8 @@
 ---
-title: "FIND-826: forget(mode=certified) borra los bytes antes de firmar el recibo - IMPLEMENTADO, delta abierto"
+title: "FIND-826: forget(mode=certified) borra los bytes antes de firmar el recibo - CERRADO (D1, D2 y D3)"
 kind: task
-status: in-progress
-description: "La compactacion se ejecuta ANTES del recibo y el path certificado falla cerrado si la reescritura del backend no ocurre (D1; causa real: el tmp de compactacion era por proceso). D2 cerrado como not-assessed con motivo, porque medir expuso otro hueco (el borrado no alcanza 0 con registro unico) que pasa a FIND-903. Queda D3."
+status: completed
+description: "La compactacion se ejecuta ANTES del recibo y el path certificado falla cerrado si la reescritura del backend no ocurre (D1; causa real: el tmp de compactacion era por proceso). D2 cerrado como not-assessed con motivo, y luego medido por FIND-903. D3 cerrado: el cascade compacta una vez, no una por registro."
 id: FIND-826
 ---
 
@@ -11,9 +11,11 @@ id: FIND-826
 ## Metadata
 
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-826`, medida por `FIND-675`)
-- **Origen:** `FIND-675` (bench de borrado certificado, 2026-11-27) · **Ver:** `FIND-675`, `FIND-618`, `FIND-343`
+- **Origen:** `FIND-675` (bench de borrado certificado, 2026-11-27) · **Ver:** `FIND-675`, `FIND-618`, `FIND-343`, `FIND-903`
 - **Esfuerzo:** 🟠 1-2 d · **Creado:** 2026-11-27
-- **Estado:** 🟡 **PARCIAL** — implementado y medido en secuencial; **delta abierto** (ver §Delta). Por D4 la fila **no** se cierra.
+- **Estado:** ✅ COMPLETED — D1, D2 y D3 cerrados y medidos (2026-11-29). `FIND-903` (el hueco
+  que D2 destapó) también está cerrado. La fila se retira del Backlog.
+
 
 ## Premisa (re-medida en HEAD, no re-derivada)
 
@@ -138,7 +140,30 @@ testigo vivo, y que `compact_wal`/`compact_layout` no toman `purge_lock` (sin in
 | M2 | MEDIUM | este task file afirmaba `verify.ps1` verde sin matizar que el contrato citado está rojo con el runner por defecto | **APLICADO**: §Contrato de verificación |
 | L1 | LOW | `ensure_edge` perdió `#[tracing::instrument]` en el split de `FIND-809` | **APLICADO** en `FIND-809` |
 
-## Delta abierto (lo que la fila NO cierra — por D4)
+### P2-01 ronda 2 (`vanta-review`, contexto fresco, agente distinto) — **APPROVE**
+
+Alcance: la deuda **D3** (el cascade compactaba N veces). El reviewer re-ejecutó la medición en vez
+de heredarla (`cargo test -p vanta-memory --test cascade_compaction_count` → 2/2; forma previa
+5→5, cascade →1) y el contrato del golden (`cargo test -p vantadb --test public_api -- --ignored`
+→ 1/1, o sea el snapshot regenerado es exactamente lo que produce el árbol). **0 Blocking.**
+
+| # | Sev | Hallazgo | Estado |
+|---|---|---|---|
+| F1 | MEDIUM | `delete_certified_batch` validaba **por target**: una clave inválida en la posición *k* dejaba los targets `0..k` tombstoneados, sin reescritura y sin certificado, y el reintento "corregido" no compactaba nunca (`erased.is_empty()`) | **APLICADO**: primer loop de `check_read_only` + `validate_namespace`/`validate_key` sobre **todos** los targets antes de borrar ninguno |
+| F2 | MEDIUM | el task file seguía en PARCIAL con D3 abierto, y su §Delta describía D2 como `not-assessed` cuando `FIND-903` (`7ca61ebb4`) ya lo pasó a `scanned` con conteo medido | **APLICADO**: este documento (Estado, D3, nota en D2 y este §Review) |
+| L2 | LOW | `#[instrument(skip(self), err)]` formateaba la lista entera de targets (hasta 10 000 claves) en el span | **APLICADO**: `skip_all, fields(n = targets.len())` |
+| L3 | LOW | techos no declarados del batch: memoria O(N) (los registros borrados se retienen hasta la reescritura) y ventana de crash de N tombstones antes de reescribir | **APLICADO**: §Declared ceilings en el rustdoc del método |
+| L4 | LOW | el comentario del test decía "4 registros ⇒ 4" y la medición ejecutada es 5⇒5 | **APLICADO**: comentarios alineados y `>= 5` → `== 5` |
+| L5 | LOW | el rustdoc de `delete_certified` seguía diciendo que la superficie `vector_store` se atesta "from a constant" | **APLICADO**: ahora dice que se mide escaneando los segmentos (`FIND-903`/`FIND-904`). Drift **pre-existente**, corregido de paso |
+| N1 | NIT | `delete_certified_batch(&[])` sobre una base `read_only` devolvía `Ok(vec![])` | **APLICADO** por el mismo `check_read_only()` de F1 |
+
+Un hallazgo del reviewer que se anota como **mejora no reclamada**: en el brazo de persona, el
+`db.delete(&prof_ns, &pkey)` del namespace de profile ocurría *después* de la última compactación
+de esa iteración, así que sus bytes sobrevivían a un recibo `purged`. Con la reescritura única al
+final, ese borrado cae dentro de la reescritura. Es el mismo defecto de la fila, cerrado sin
+buscarlo.
+
+## Delta (D1, D2 y D3 — los tres cerrados)
 
 **D1 — CERRADO (2026-11-28).** El diagnóstico escrito abajo era correcto en el síntoma y
 **incompleto en la causa**: la compactación del backend no "se omitía bajo carga" de forma
@@ -206,6 +231,12 @@ ocurre); sin testigo da **1** — y los dos tests de contrato VER-02 que borran 
 único (`certified_delete_reports_zero_residues_with_verifiable_certificate`,
 `delete_certified_erases_payload_bytes_too`) pasan de verde a exigir `status: "residues"`.
 
+> **Nota (2026-11-29):** ese hueco lo cerró **`FIND-903`** (`7ca61ebb4`), no esta fila. La
+> superficie `vector_store` dejó de ser `not-assessed` y pasó a **`scanned`** con el conteo real
+> (sigue `not-assessed` sólo con segmentos cifrados, donde un escaneo plaintext daría 0 por la
+> razón equivocada). Esta es la pieza de D2 que la ronda 2 del review pidió dejar escrita acá en
+> vez de sólo en el Backlog.
+
 Ese hueco **no es de esta fila** (es del motor de segmentos: hace falta una reescritura que
 vacíe un segmento sin nodos vivos, o un scrubbing del rango muerto, y eso lo decide
 Arch/Engine). Declarar `residues: 1` habría dejado en rojo el contrato VER-02 y en
@@ -213,10 +244,81 @@ Arch/Engine). Declarar `residues: 1` habría dejado en rojo el contrato VER-02 y
 deuda elimina. Por eso: `not-assessed` **con el motivo escrito en el certificado**, y el
 hueco pasa a **`FIND-903`** con la receta de medición y el criterio de cierre.
 
-**D3 — sigue abierto.** `cascade_forget` compacta N veces (`vanta-memory/**`, prohibido en
-este carril). Dueño: `vanta-memory`. **Verificación:** un test de cascade con 5 claves que
-cuente 1 compactación, no 5.
+**D3 — CERRADO (2026-11-29).** `cascade_forget` compactaba **una vez por registro**. No se
+infirió: los cinco bucles del brazo `Certified` llamaban `delete_certified` por clave
+(`cascade_forget.rs:375,409,462,500,528`), y una `delete_certified` es una `compact_purged`, que
+es `compact_wal` + `compact_layout` — una reescritura de **toda la base**, porque ni el journal
+del backend ni el vector store son por namespace. Un cascade que borra 5 registros reescribía
+los mismos bytes 5 veces.
 
-**No cerrada la fila, aunque D1 y D2 estén cerrados.** Queda D3 y `FIND-903`. El documento
-sigue siendo la prueba: mientras esos dos estén abiertos, un recibo `purged` bajo
-concurrencia no está instrumentado para ser verdad.
+**Medición (contador de spans `compact_wal`; `vanta-memory/tests/cascade_compaction_count.rs`).**
+El span es el instrumento honesto: `compact_purged` llama `compact_wal` y `compact_layout`
+seguidas, así que un `compact_wal` = un ciclo de compactación.
+
+| Camino | Antes | Después |
+|---|---|---|
+| Forma previa del cascade (`delete_certified` por registro), cascade de **5** registros | **5** | — (esa forma ya no existe en el cascade) |
+| `forget(session, ep, Certified)` sobre el mismo cascade de **5** registros (L1 + escena L2 + persona L3 + axioma L3 + triplete) | **5** | **1** |
+
+El "antes" está medido, no heredado: el test `the_pre_fix_path_is_measured_not_assumed` ejecuta
+la forma previa (5 `delete_certified` seguidos) y exige **5** spans — también prueba que el
+contador se mueve con el número de compactaciones en vez de devolver siempre 1. El "después" es
+`certified_cascade_compacts_once_not_once_per_record`: mismo escenario, exige **1**, con un
+testigo (`ep_b`, episodio y escena que no derivan del borrado) que debe sobrevivir.
+
+**El fix.** El cascade junta los targets de los cinco niveles en `certified_targets` y hace
+**una** llamada, al final, a `Embedded::delete_certified_batch(&[(namespace, key)])` — nuevo en
+`src/sdk/api/memory.rs`:
+
+1. borra **lógicamente** cada target (`delete_inner`: tombstone KV + HNSW/vstore);
+2. reescribe el almacén **una vez** (`compact_purged`, el mismo camino de D1);
+3. recién entonces construye los certificados.
+
+**Por qué es seguro eliminar las otras cuatro compactaciones.** La reescritura es global por
+construcción: `compact_wal` rota y redacta los segmentos del WAL de la base y compacta el journal
+del backend; `compact_layout` reescribe el `vstore`. Ninguna de las dos sabe de namespaces, así
+que la segunda reescritura del cascade no purgaba nada que la primera no hubiera purgado ya — su
+único efecto era repetir el mismo trabajo sobre un estado que ya estaba limpio. Lo que el
+contrato exige — *cada nivel purgado antes de firmar* — sigue en pie y ahora es más fuerte: todos
+los niveles se borran antes de **la única** reescritura, y ningún certificado se construye antes
+de que esa reescritura ocurra.
+
+**Semántica que cambia, declarada.** El cascade se tragaba el error por clave (`if let Ok(cert)`):
+un fallo de reescritura devolvía `Ok` con certificados parciales. Ahora la operación aborta con
+`Err` y **sin** certificados. Es el sentido de D1: un recibo que no puede probar la reescritura no
+se emite. No hay llamador en el repo que dependa del tragado (el `forget` del cascade sólo se
+reexporta desde `core/record/mod.rs`; no lo consume ningún binding).
+
+**Superficies que no cambian:** `delete_certified` sigue siendo una clave → una compactación, y una
+clave inexistente sigue dando el certificado `not_found` **sin** compactar (el batch devuelve
+cero certificados para targets que no existen). `forget(Certified)` conserva su reporte
+(`forgotten_count` = registros realmente borrados, `keys` = sus claves en el orden de los targets,
+`certificates` no vacío) y ahora se apoya en el mismo batch en vez de en una copia inline del
+mismo invariante.
+
+**Verificación:**
+
+```
+cargo test -p vanta-memory -j 2                             → 0 (todas las suites verdes)
+cargo test -p vanta-memory --test gdpr_cascade_forget        → 1 passed; 0 failed
+cargo test -p vanta-memory --test erasure                    → ok (0 tests: gateado por feature)
+cargo test -p vanta-memory --test cascade_compaction_count   → 2 passed; 0 failed
+cargo test -p vantadb --test certified_delete                → 17 passed; 0 failed  (12 hilos: D1 intacto)
+cargo nextest run -p vantadb --profile audit --build-jobs 2  → 3046 passed; 4 skipped
+cargo clippy -p vantadb -p vanta-memory --all-targets -- -D warnings → ✅
+cargo fmt --all -- --check                                   → ✅
+```
+
+`tests/api/public-api.txt` se regeneró: el símbolo nuevo (`delete_certified_batch`) tenía que estar
+ahí, y el golden ya estaba **stale en HEAD** por cuatro cambios ajenos a esta fila
+(`planner::rrf_arm_failure_stats`, `planner::reset_rrf_arm_failure_stats`,
+`VFILE_LEGACY_ENCRYPTED_VERSION`, `WAL_LEGACY_ENCRYPTED_FORMAT_VERSION`) más la firma de
+`StorageEngine::compact_wal` que cambió D1 (`Result<()>` → `Result<bool>`). Delta neto: **+7 / −1**,
+atribuible línea por línea.
+
+**La fila se cierra.** D1, D2, D3 y `FIND-903` están cerrados, cada uno con su medición escrita
+arriba. No queda deuda viva de esta fila; el techo que sigue en pie —compactación bajo
+concurrencia medida por bytes, y el coste de clase mantenimiento de un `forget(certified)` sobre
+una base persistente— está declarado en el rustdoc de `forget`, `delete_certified` y
+`delete_certified_batch`, no aquí.
+

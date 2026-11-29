@@ -164,6 +164,12 @@ pub fn put_l3_axiom(
 }
 
 /// Execute a GDPR Right to Erasure cascade forget across L1, L2, and L3.
+///
+/// `ForgetMode::Certified` erases the bytes, not just the tombstones: every
+/// level is deleted **first**, then the byte store is rewritten **once**
+/// (`delete_certified_batch`, FIND-826 D3), and only then are the certificates
+/// built. A failed rewrite aborts the call with `Err` — no receipt is emitted
+/// over bytes that are still on disk (FIND-826 D1, fail-closed).
 pub fn forget(
     db: &Embedded,
     session_id: &str,
@@ -360,6 +366,11 @@ pub fn forget(
     let mut certificates: Vec<PurgeCertificate> = Vec::new();
     let mut details: Vec<CascadedItemDetail> = Vec::new();
     let mut cascaded_ids: Vec<String> = Vec::new();
+    // FIND-826 D3: the byte-store rewrite (`compact_wal` + `compact_layout`) is
+    // database-wide, so it must run **once**, after every level is a tombstone,
+    // and before the first certificate is signed. Deleting per key with
+    // `delete_certified` rewrote the same journal/vstore once per record.
+    let mut certified_targets: Vec<(String, String)> = Vec::new();
 
     // A. Apply to primary L1 targets
     for key in &primary_records {
@@ -372,11 +383,7 @@ pub fn forget(
                 let _ = db.delete(&l1_ns, &skey);
             }
             ForgetMode::Certified => {
-                if let Ok(cert) = db.delete_certified(&l1_ns, &skey) {
-                    if cert.status != "not_found" {
-                        certificates.push(cert);
-                    }
-                }
+                certified_targets.push((l1_ns.clone(), skey));
             }
         }
     }
@@ -406,9 +413,7 @@ pub fn forget(
                 });
             }
             ForgetMode::Certified => {
-                if let Ok(cert) = db.delete_certified(&scene_ns, &skey) {
-                    certificates.push(cert);
-                }
+                certified_targets.push((scene_ns.clone(), skey));
                 details.push(CascadedItemDetail {
                     layer: "L2".into(),
                     namespace: scene_ns.clone(),
@@ -459,9 +464,7 @@ pub fn forget(
                 });
             }
             ForgetMode::Certified => {
-                if let Ok(cert) = db.delete_certified(&persona_ns, &pkey) {
-                    certificates.push(cert);
-                }
+                certified_targets.push((persona_ns.clone(), pkey.clone()));
                 let _ = db.delete(&prof_ns, &pkey);
                 details.push(CascadedItemDetail {
                     layer: "L3".into(),
@@ -497,9 +500,7 @@ pub fn forget(
                 });
             }
             ForgetMode::Certified => {
-                if let Ok(cert) = db.delete_certified(&l1_ns, &akey) {
-                    certificates.push(cert);
-                }
+                certified_targets.push((l1_ns.clone(), akey));
                 details.push(CascadedItemDetail {
                     layer: "L3".into(),
                     namespace: l1_ns.clone(),
@@ -525,11 +526,20 @@ pub fn forget(
                 let _ = db.delete(&triplets_ns, trip_key);
             }
             ForgetMode::Certified => {
-                if let Ok(cert) = db.delete_certified(&triplets_ns, trip_key) {
-                    certificates.push(cert);
-                }
+                certified_targets.push((triplets_ns.clone(), trip_key.clone()));
             }
         }
+    }
+
+    // F. One physical rewrite for the whole cascade (FIND-826 D3), then the
+    // certificates. Fails closed: a failed rewrite aborts the cascade with `Err`
+    // instead of returning a receipt over bytes that are still in the journal.
+    if !certified_targets.is_empty() {
+        let pairs: Vec<(&str, &str)> = certified_targets
+            .iter()
+            .map(|(namespace, key)| (namespace.as_str(), key.as_str()))
+            .collect();
+        certificates.extend(db.delete_certified_batch(&pairs)?);
     }
 
     // Deduplicate and sort cascaded_ids

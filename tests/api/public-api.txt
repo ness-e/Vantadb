@@ -4955,6 +4955,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::planner::SearchRoute
 pub const vantadb::planner::HIGH_SELECTIVITY_THRESHOLD: f32
 pub fn vantadb::planner::classify(core::option::Option<&str>, bool) -> vantadb::planner::SearchRoute
 pub fn vantadb::planner::optimize_and_compile<'a>(&vantadb::query::LogicalPlan, &'a vantadb::storage::StorageEngine) -> vantadb::error::Result<alloc::boxed::Box<(dyn vantadb::query::PhysicalOperator + 'a)>>
+pub fn vantadb::planner::reset_rrf_arm_failure_stats()
+pub fn vantadb::planner::rrf_arm_failure_stats() -> u64
 pub mod vantadb::query
 pub enum vantadb::query::AggregateFunc
 pub vantadb::query::AggregateFunc::Count
@@ -6150,6 +6152,7 @@ pub fn vantadb::Embedded::bulk_import_file(&self, &str) -> vantadb::error::Resul
 pub fn vantadb::Embedded::bulk_import_stream<R: alloc::io::read::Read>(&self, &mut R) -> vantadb::error::Result<vantadb::BulkImportReport>
 pub fn vantadb::Embedded::delete(&self, &str, &str) -> vantadb::error::Result<bool>
 pub fn vantadb::Embedded::delete_certified(&self, &str, &str) -> vantadb::error::Result<vantadb::attestation::PurgeCertificate>
+pub fn vantadb::Embedded::delete_certified_batch(&self, &[(&str, &str)]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::attestation::PurgeCertificate>>
 pub fn vantadb::Embedded::forget(&self, &str, vantadb::ForgetTarget, vantadb::ForgetMode) -> vantadb::error::Result<vantadb::ForgetReport>
 pub fn vantadb::Embedded::get(&self, &str, &str) -> vantadb::error::Result<core::option::Option<vantadb::MemoryRecord>>
 pub fn vantadb::Embedded::get_version(&self, &str, &str, u64) -> vantadb::error::Result<core::option::Option<vantadb::MemoryRecord>>
@@ -7780,6 +7783,7 @@ impl core::marker::UnsafeUnpin for vantadb::storage::vfile::File
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::storage::vfile::File
 impl core::panic::unwind_safe::UnwindSafe for vantadb::storage::vfile::File
 pub const vantadb::storage::vfile::VFILE_ENCRYPTED_VERSION: u16
+pub const vantadb::storage::vfile::VFILE_LEGACY_ENCRYPTED_VERSION: u16
 pub const vantadb::storage::vfile::VFILE_MAX_READABLE_VERSION: u16
 pub const vantadb::storage::vfile::VFILE_VERSION: u16
 pub fn vantadb::storage::vfile::decrypt_cache_budget() -> u64
@@ -8096,7 +8100,7 @@ pub fn vantadb::storage::StorageEngine::insert_batch(&self, &[vantadb::NodeInput
 impl vantadb::storage::StorageEngine
 pub fn vantadb::storage::StorageEngine::compact_layout_bfs(&self) -> vantadb::error::Result<u64>
 pub fn vantadb::storage::StorageEngine::compact_level(&self, u8) -> vantadb::error::Result<vantadb::storage::engine::LsmReport>
-pub fn vantadb::storage::StorageEngine::compact_wal(&self) -> vantadb::error::Result<()>
+pub fn vantadb::storage::StorageEngine::compact_wal(&self) -> vantadb::error::Result<bool>
 pub fn vantadb::storage::StorageEngine::consolidate_node(&self, &vantadb::UnifiedNode) -> vantadb::error::Result<()>
 pub fn vantadb::storage::StorageEngine::create_life_insurance(&self, &str) -> vantadb::error::Result<()>
 pub fn vantadb::storage::StorageEngine::evict_cold_nodes(&self, f64) -> vantadb::error::Result<vantadb::storage::EvictionReport>
@@ -8479,6 +8483,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wal::WalWriter
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wal::WalWriter
 pub const vantadb::wal::WAL_ENCRYPTED_FORMAT_VERSION: u16
 pub const vantadb::wal::WAL_FORMAT_VERSION: u16
+pub const vantadb::wal::WAL_LEGACY_ENCRYPTED_FORMAT_VERSION: u16
 pub const vantadb::wal::WAL_MAX_READABLE_VERSION: u16
 pub const vantadb::wal::WAL_POSTCARD_VERSION: u16
 pub fn vantadb::wal::compute_crc32c(&[u8]) -> u32
@@ -9779,6 +9784,7 @@ pub fn vantadb::Embedded::bulk_import_file(&self, &str) -> vantadb::error::Resul
 pub fn vantadb::Embedded::bulk_import_stream<R: alloc::io::read::Read>(&self, &mut R) -> vantadb::error::Result<vantadb::BulkImportReport>
 pub fn vantadb::Embedded::delete(&self, &str, &str) -> vantadb::error::Result<bool>
 pub fn vantadb::Embedded::delete_certified(&self, &str, &str) -> vantadb::error::Result<vantadb::attestation::PurgeCertificate>
+pub fn vantadb::Embedded::delete_certified_batch(&self, &[(&str, &str)]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::attestation::PurgeCertificate>>
 pub fn vantadb::Embedded::forget(&self, &str, vantadb::ForgetTarget, vantadb::ForgetMode) -> vantadb::error::Result<vantadb::ForgetReport>
 pub fn vantadb::Embedded::get(&self, &str, &str) -> vantadb::error::Result<core::option::Option<vantadb::MemoryRecord>>
 pub fn vantadb::Embedded::get_version(&self, &str, &str, u64) -> vantadb::error::Result<core::option::Option<vantadb::MemoryRecord>>
