@@ -2284,3 +2284,41 @@ el propio SDK ya usa— los arregla a los tres.
   `FIND-222` (la generacion de invalidacion del prefetch no se toca),
   `FIND-830` (el guard de schema sigue corriendo antes de todo), `FIND-513` (el
   tag del termino es la clave de cache).
+
+## FIND-598 - el p99 del cifrado no esta en el sobre por nodo (parcial, 2026-11-29)
+
+- **La fila pedia el sobre por pagina** (envelope de 64 KiB) para cerrar el
+  +30,7 %..+92 % del p99 cifrado, atribuyendo la cola a la granularidad del
+  envelope del VantaFile (1 AEAD por nodo). El contrato exigia medir el reparto
+  por etapa antes de escribir el formato.
+- **Reparto medido** (sonda `decrypt_probe` en `src/storage/vfile.rs`, leida por
+  `benches/encrypted_p99.rs` con `ENCRYPTED_P99_PROBE=1`; 25 000 x 100d, 1 000
+  queries): **aead 0,47 %** (19,3 ms en una pasada ENTERA; la LRU del Paso 0 da
+  **0 misses en caliente** y 25 misses/query en frio, uno por nodo), **copy
+  0,16 %**, **materializacion 9,03 %**, **residual 90,35 %**. El techo del sobre
+  por pagina es ese 0,47 %.
+- **Decision:** el sobre por pagina **no se implementa** - no hay bump a v5 del
+  VantaFile, ni cache de paginas, ni breaking change de `VectorStoreRef`. La vara
+  sigue violada (**+45,44 % / +71,45 %** de p99 en dos pares intercalados en
+  caliente, mediana **+58,45 %**), pero el AEAD no es la causa.
+- **Se envia:** la sonda que parte el p99 por etapa - cierra la deuda que
+  `BENCHMARKS.md` 22.5 punto 3 declaraba (faltaba el contador de hit-rate de
+  `DecryptCache`) - y el reparto por query en el bench.
+- **Segunda hipotesis, refutada:** el prefetch del recorrido calienta
+  `header.vector_offset`, que en un segmento cifrado es el in-blob (64) y
+  pagaria un descifrado por vecino no visitado. Se implemento la guardia y el
+  conteo de lecturas **no se movio: 4 608 542 antes y despues**, porque
+  `PrefetchMode::Disabled` es el default. Se revierte: sin efecto medido no
+  compra superficie publica (Regla 9).
+- **Siguiente palanca medida:** el 9 % de materializacion (retorno con dueno
+  sobre el blob cacheado) y la indireccion por lectura del residual (4 608
+  lecturas/query contra mutex + hash + `Arc`; el espejo descifrado por paginas
+  las vuelve aritmetica de direcciones **sin** tocar el formato en disco).
+- **Tests:** `--lib --features failpoints,encryption` **2860/2860** -
+  `snapshot_certification +encryption` **59/59** - `certified_delete` **17/17** a
+  12 hilos - `--profile audit` **3059/3059** - clippy `-D warnings` con
+  `--all-targets --features encryption` limpio - `public-api.txt` **0 lineas**
+  (la sonda vive bajo `cfg(feature = "encryption")` y el snapshot se genera con
+  las features por defecto).
+- **Ids:** `FIND-598` (parcial), `FIND-670` (el bench que la mide), `FIND-586`
+  (AAD y VantaFile v4), `FIND-610` (Paso 0 del descifrado).

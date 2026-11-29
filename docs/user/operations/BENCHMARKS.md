@@ -2793,6 +2793,87 @@ positive**, so the sign does not rest on one run.
 What remains is `src/**`: **(a)** SQ8/F16 in RAM for the graph walk with exact AEAD only in the
 `top_ef` re-ranking, plus the hit-rate counter. Tracked as `FIND-670`, owner: engine lane.
 
+### 22.6 The p99 split by stage, 2026-11-29 — the page envelope is **not** the lever (`FIND-598`)
+
+> **Source of truth:** `benches/encrypted_p99.rs` (`ENCRYPTED_P99_PROBE=1`) and the artifact
+> [`evals/results/encrypted_p99_2026-11-29_find598.json`](../../../evals/results/encrypted_p99_2026-11-29_find598.json).
+
+§22.3–§22.5 price the encrypted search as **one** number (p50/p95/p99) and the backlog row
+attributed the tail to the granularity of the VantaFile envelope (**one AEAD per node**). That
+attribution was never measured *per stage*. This section measures it: a probe in
+`src/storage/vfile.rs` (`decrypt_probe`, off by default) splits each query into four buckets, and the
+bench reports the split of the **p99 query** — the metric the gate is about.
+
+| Bucket | What it times |
+|---|---|
+| `aead` | `open_node` — AES-256-GCM over one node record, including the plaintext `Vec` it allocates |
+| `copy` | the plaintext copy into the 8-byte-aligned blob (`AlignedBlob::from_bytes`) |
+| `mat` | the `to_vec` of `read_full_vector` — the copy an **owning** return type removes |
+| `residual` | latency − (aead + copy + mat): HNSW walk, distance arithmetic, mmap page faults, scheduling |
+
+**Protocol.** `ENCRYPTED_P99_SCALE=25000`, `ENCRYPTED_P99_RUNS=1`, one invocation = one run,
+25 000 × GloVe-100d, 1 000 queries, `top_k=10`. Two protocols: **warm** (`ENCRYPTED_P99_WARMUP=1`,
+one discarded pass fills the OS page cache) and **cold** (the default, the one §22.5 used).
+
+**The variable is still violated** (this is the RED of `FIND-598`): two interleaved warm pairs on
+this box, 2026-11-29 —
+
+| pair | plaintext p50 / p95 / p99 (ms) | encrypted p50 / p95 / p99 (ms) | Δ p50 | Δ p95 | Δ p99 |
+| :--- | :---: | :---: | ---: | ---: | ---: |
+| 1 | 2.3588 / 4.0292 / 4.4424 | 3.5569 / 5.6815 / 6.4612 | +50.79 % | +41.01 % | **+45.44 %** |
+| 2 | 2.2942 / 3.8578 / 4.2172 | 3.8818 / 6.5270 / 7.2306 | +69.19 % | +69.19 % | **+71.45 %** |
+| **median** | — | — | **+59.99 %** | **+55.10 %** | **+58.45 %** |
+
+Consistent with the certified §22.4 (+43.2 % / +59.2 %) and with §22.5 (+92.29 %): **the p99
+budget of ADR-0057 §6 (≤ +15 %) is violated, and the two pairs agree on the sign.**
+
+**Warm** (the decrypt cache is filled by the warm-up pass):
+
+```
+PROBE TOTAL queries=1000 latency_ms=3661.6638 hits=4608542 misses=0  miss_rate_pct=0.00
+            aead_ms=0.0000 copy_ms=0.0000 mat_ms=342.2004 residual_ms=3319.4634
+            aead_pct=0.00  copy_pct=0.00  mat_pct=9.35  residual_pct=90.65
+PROBE q_p99 latency_ms=6.4612 hits=6992 misses=0 aead_ms=0.0000 mat_ms=0.6079 residual_ms=5.8533
+```
+
+**Cold** (the default protocol):
+
+```
+PROBE TOTAL queries=1000 latency_ms=4138.9505 hits=4583546 misses=24996 miss_rate_pct=0.54
+            aead_ms=19.3012 copy_ms=6.4201 mat_ms=373.6966 residual_ms=3739.5326
+            aead_pct=0.47  copy_pct=0.16  mat_pct=9.03  residual_pct=90.35
+PROBE q_p99 latency_ms=8.2149 hits=7563 misses=17 aead_ms=0.0357 mat_ms=0.8862 residual_ms=7.2833
+```
+
+**Reading — three facts, and one decision.**
+
+1. **The per-node AEAD is already amortised by `DecryptCache` (`FIND-610`, Paso 0).** Warm: **0
+   misses in 4 608 542 reads**. Cold: 24 996 misses = **25 per query**, i.e. exactly one decrypt
+   per node, paid by the first query that touches it. The AEAD of a **whole 1 000-query pass is
+   19.3 ms — 0.47 %** of the pass. A cipher of infinite speed would buy 0.47 %.
+   ⇒ **the page envelope's ceiling is 0.47 %**, not the 15-point gap.
+2. **What survives the cache is the materialisation: 9.0–9.4 %**, paid on **every** read (hit or
+   miss). It is removed by an **owning** return type, not by a page.
+3. **The remaining ~90 % is residual**, which the plaintext path pays too (walk + distance)
+   *except* the per-read indirection the encrypted path adds (mutex + hash + `Arc` clone per
+   lookup: **4 608 lookups per query**).
+
+**A second hypothesis, refuted by the same probe.** The traversal prefetches each unvisited
+neighbour's vector at `header.vector_offset` (`src/index/search/layer.rs`). In an encrypted
+segment that value is the **in-blob** offset (`ENCRYPTED_PAYLOAD_OFFSET = 64`), so the prefetch
+would warm the segment header — the wrong bytes — and pay one `decrypt_blob` per neighbour. It
+looked like free money. It is not: `PrefetchMode::Disabled` **is the default** (`src/config.rs:163`),
+so the loop never runs, and the probe proved it — the lookup count of a whole pass is
+**4 608 542 reads before and after** guarding the loop for encrypted stores, byte for byte the
+same. A guard with a zero measured effect does not ship: it would buy a permanent trait method for
+a non-default configuration. Registered instead as an open observation in
+`docs/dev/tasks/FIND-598.md`.
+
+**Decision: the page envelope is not implemented.** Its measured ceiling (0.47 % + 0.16 %) does
+not pay for a disk-format bump to v5, a page cache, and the `VectorStoreRef` break. The remaining
+lever is the **owning return type** (9 %) and the read indirection (inside the 90 %) — neither
+needs a byte of the file to change. See `docs/dev/tasks/FIND-598.md` §Step 3/4.
+
 ---
 
 ## Planificado 2026-09-24 - sin números aún (Regla 11)

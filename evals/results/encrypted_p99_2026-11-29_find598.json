@@ -1,0 +1,172 @@
+{
+  "benchmark": "encrypted_p99",
+  "finding": "FIND-598",
+  "timestamp": "2026-11-29T04:30:00-0400",
+  "question": "De que esta hecho el p99 del cifrado en reposo: cuanto AEAD por nodo, cuanto materializacion, cuanto I/O?",
+  "answer": "El AEAD por nodo es el 0,47 % del tiempo de una pasada entera de 1000 queries (la cache LRU del Paso 0 lo amortiza); la materializacion es el 9,03-9,35 %; el resto es recorrido e indireccion por lectura. El techo del sobre por pagina es ese 0,47 %.",
+  "decision": "El sobre por pagina NO se implementa: no hay bump de formato (VantaFile sigue en v4, WAL en v5) ni breaking change de VectorStoreRef. Se envia la sonda que hace medible el reparto (cierra la deuda declarada en BENCHMARKS 22.5 punto 3: falta el contador de hit-rate de DecryptCache).",
+  "command": {
+    "warm_plaintext": "ENCRYPTED_P99_WARMUP=1 cargo bench -p vantadb --bench encrypted_p99 -j 2",
+    "warm_encrypted": "ENCRYPTED_P99_WARMUP=1 ENCRYPTED_P99_PROBE=1 cargo bench -p vantadb --bench encrypted_p99 -j 2 --features encryption",
+    "cold_plaintext": "ENCRYPTED_P99_WARMUP=0 cargo bench -p vantadb --bench encrypted_p99 -j 2",
+    "cold_encrypted": "ENCRYPTED_P99_WARMUP=0 ENCRYPTED_P99_PROBE=1 cargo bench -p vantadb --bench encrypted_p99 -j 2 --features encryption",
+    "env": {
+      "ENCRYPTED_P99_SCALE": "25000",
+      "ENCRYPTED_P99_RUNS": "1",
+      "protocol": "one invocation = one run; P/E pairs interleaved"
+    }
+  },
+  "bench_source": "benches/encrypted_p99.rs",
+  "probe_source": "src/storage/vfile.rs (decrypt_probe)",
+  "dataset": "GloVe-100 (data/benchmark/glove-100), 25000 x 100d, 1000 queries, top_k=10",
+  "buckets": {
+    "aead": "open_node (AES-256-GCM over one node record, plus the plaintext Vec it allocates)",
+    "copy": "AlignedBlob::from_bytes (plaintext into the 8-byte aligned blob)",
+    "mat": "read_full_vector's to_vec (the copy an owning return type removes)",
+    "residual": "latency - (aead + copy + mat): HNSW walk, distance arithmetic, mmap page faults, scheduling"
+  },
+  "split_warm": {
+    "source": "encrypted pass, ENCRYPTED_P99_WARMUP=1",
+    "queries": 1000,
+    "latency_ms_total": 3661.6638,
+    "hits": 4608542,
+    "misses": 0,
+    "miss_rate_pct": 0.0,
+    "aead_ms": 0.0,
+    "copy_ms": 0.0,
+    "mat_ms": 342.2004,
+    "residual_ms": 3319.4634,
+    "aead_pct": 0.0,
+    "copy_pct": 0.0,
+    "mat_pct": 9.35,
+    "residual_pct": 90.65,
+    "q_p99": {
+      "latency_ms": 6.4612,
+      "hits": 6992,
+      "misses": 0,
+      "aead_ms": 0.0,
+      "copy_ms": 0.0,
+      "mat_ms": 0.6079,
+      "residual_ms": 5.8533
+    }
+  },
+  "split_cold": {
+    "source": "encrypted pass, ENCRYPTED_P99_WARMUP=0 (the FIND-670 protocol)",
+    "queries": 1000,
+    "latency_ms_total": 4138.9505,
+    "hits": 4583546,
+    "misses": 24996,
+    "miss_rate_pct": 0.54,
+    "aead_ms": 19.3012,
+    "copy_ms": 6.4201,
+    "mat_ms": 373.6966,
+    "residual_ms": 3739.5326,
+    "aead_pct": 0.47,
+    "copy_pct": 0.16,
+    "mat_pct": 9.03,
+    "residual_pct": 90.35,
+    "decrypts_per_query": 25,
+    "note": "24996 misses = one decrypt per unique node (25000 nodes); the AEAD is a warm-up cost, not a steady-state one",
+    "q_p99": {
+      "latency_ms": 8.2149,
+      "hits": 7563,
+      "misses": 17,
+      "aead_ms": 0.0357,
+      "copy_ms": 0.0,
+      "mat_ms": 0.8862,
+      "residual_ms": 7.2833
+    }
+  },
+  "pairs": [
+    {
+      "tag": "warm-P1",
+      "mode": "plaintext",
+      "wal": "3",
+      "p50": 2.3588,
+      "p95": 4.0292,
+      "p99": 4.4424,
+      "insert_s": 99.705,
+      "flush_s": 0.191,
+      "cold_s": 0.777
+    },
+    {
+      "tag": "warm-E1",
+      "mode": "encrypted",
+      "wal": "5",
+      "p50": 3.5569,
+      "p95": 5.6815,
+      "p99": 6.4612,
+      "insert_s": 101.163,
+      "flush_s": 0.199,
+      "cold_s": 0.909
+    },
+    {
+      "tag": "warm-P2",
+      "mode": "plaintext",
+      "wal": "3",
+      "p50": 2.2942,
+      "p95": 3.8578,
+      "p99": 4.2172,
+      "insert_s": 84.691,
+      "flush_s": 0.178,
+      "cold_s": 0.702
+    },
+    {
+      "tag": "warm-E2",
+      "mode": "encrypted",
+      "wal": "5",
+      "p50": 3.8818,
+      "p95": 6.527,
+      "p99": 7.2306,
+      "insert_s": 86.777,
+      "flush_s": 0.367,
+      "cold_s": 0.932
+    },
+    {
+      "tag": "cold-E1",
+      "mode": "encrypted",
+      "wal": "5",
+      "p50": 3.7064,
+      "p95": 7.0689,
+      "p99": 8.2149,
+      "insert_s": 131.776,
+      "flush_s": 0.178,
+      "cold_s": 0.972
+    },
+    {
+      "tag": "cold-P1",
+      "mode": "plaintext",
+      "wal": "3",
+      "p50": 5.0423,
+      "p95": 13.8736,
+      "p99": 22.6559,
+      "insert_s": 116.174,
+      "flush_s": 0.479,
+      "cold_s": 1.878
+    }
+  ],
+  "paired_deltas_pct": {
+    "warm_pair_1": { "p50": 50.79, "p95": 41.01, "p99": 45.44 },
+    "warm_pair_2": { "p50": 69.19, "p95": 69.19, "p99": 71.45 },
+    "warm_median": { "p50": 59.99, "p95": 55.1, "p99": 58.45 },
+    "cold": { "p50": -26.49, "p95": -49.05, "p99": -63.74 },
+    "note": "the cold pair is not a verdict: the plaintext p99 (22.66 ms) is 5x its own warm p99 (4.22-4.44 ms) on an idle machine, i.e. it measured page faults of a cold OS cache, not the cipher. Only the warm pairs are a like-for-like comparison, and both agree on the sign."
+  },
+  "refuted_hypothesis": {
+    "id": "prefetch-warmer",
+    "claim": "The traversal's prefetch block reads header.vector_offset per unvisited neighbour; in an encrypted segment that is the in-blob offset (64), so it warms the segment header and pays one decrypt per neighbour.",
+    "measured": "zero effect in the default configuration",
+    "evidence": {
+      "lookups_before_guard": 4608542,
+      "lookups_after_guard": 4608542,
+      "cause": "PrefetchMode::Disabled is the default (src/config.rs:163), so the block never runs"
+    },
+    "outcome": "reverted: a guard with a zero measured effect does not buy a permanent public trait method. Kept as an open observation in docs/dev/tasks/FIND-598.md."
+  },
+  "environment": {
+    "os": "Windows 11 AMD64",
+    "cpu_ram": "not captured this run (the bench does not record it); see BENCHMARKS 22.2 for the canonical box",
+    "noise": "another lane ran cargo/rustc on the same target dir for part of the sequence; the split percentages are within-query ratios and are therefore robust to it, the absolute paired timings are not",
+    "pairs_1_and_2_same_code": "pair 2 was measured with the (now reverted) prefetch guard compiled in. The guard is functionally inert (PrefetchMode::Disabled is the default) and the probe proves it: 4608542 lookups in all three encrypted runs, identical. Both pairs therefore price the same behaviour and are comparable to each other."
+  }
+}

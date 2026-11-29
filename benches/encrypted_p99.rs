@@ -239,6 +239,38 @@ fn bench_config() -> Config {
         .with_flush_threshold(WAL_FLUSH_THRESHOLD)
 }
 
+/// One query as the decryption probe saw it (FIND-598, step 0).
+///
+/// `residual = latency − (aead + copy + materialize)`: everything the query
+/// spent outside the three encrypted-path stages (traversal, distance
+/// arithmetic, mmap page faults, scheduler).
+#[derive(Debug, Clone, Copy, Default)]
+struct QueryRecord {
+    latency: Duration,
+    hits: u64,
+    misses: u64,
+    aead: Duration,
+    copy: Duration,
+    materialize: Duration,
+}
+
+impl QueryRecord {
+    fn residual(&self) -> Duration {
+        self.latency
+            .saturating_sub(self.aead + self.copy + self.materialize)
+    }
+}
+
+/// The outcome of one measured pass over the query set.
+struct SearchMeasure {
+    p50: Duration,
+    p95: Duration,
+    p99: Duration,
+    hits: usize,
+    /// Per-query latency and probe counters, **sorted by latency**.
+    records: Vec<QueryRecord>,
+}
+
 /// The search phase: 1000 queries through the index **and** the vector store.
 ///
 /// The vector store is what makes this an at-rest measurement: the engine
@@ -248,15 +280,15 @@ fn bench_config() -> Config {
 /// Returns the percentiles **and** the number of hits of the first query —
 /// the sanity check that both variants really search the same index (a search
 /// that returned no candidate would be "fast" for the wrong reason).
-fn measure_search(
-    engine: &StorageEngine,
-    queries: &[Vec<f32>],
-) -> (Duration, Duration, Duration, usize) {
+fn measure_search(engine: &StorageEngine, queries: &[Vec<f32>]) -> SearchMeasure {
     let hnsw = engine.vec_index();
     let vs = engine.vector_store_read(0);
-    let mut latencies: Vec<Duration> = Vec::with_capacity(queries.len());
+    // The probe is off unless asked for: with the feature compiled out the
+    // snapshot is all zeros and the records are pure latency.
+    let mut records: Vec<QueryRecord> = Vec::with_capacity(queries.len());
     let mut hits = 0usize;
     for (i, query) in queries.iter().enumerate() {
+        let before = probe_snapshot();
         let start = Instant::now();
         let result = hnsw.search_nearest(
             std::hint::black_box(query),
@@ -266,20 +298,140 @@ fn measure_search(
             TOP_K,
             Some(&*vs),
         );
-        latencies.push(start.elapsed());
+        let latency = start.elapsed();
+        let after = probe_snapshot();
+        records.push(QueryRecord {
+            latency,
+            hits: after.0 - before.0,
+            misses: after.1 - before.1,
+            aead: Duration::from_nanos(after.2 - before.2),
+            copy: Duration::from_nanos(after.3 - before.3),
+            materialize: Duration::from_nanos(after.4 - before.4),
+        });
         if i == 0 {
             hits = result.len();
         }
     }
     drop(vs);
     drop(hnsw);
+    let mut latencies: Vec<Duration> = records.iter().map(|r| r.latency).collect();
     latencies.sort_unstable();
-    (
-        percentile(&latencies, 0.50),
-        percentile(&latencies, 0.95),
-        percentile(&latencies, 0.99),
+    let p50 = percentile(&latencies, 0.50);
+    let p95 = percentile(&latencies, 0.95);
+    let p99 = percentile(&latencies, 0.99);
+    records.sort_unstable_by_key(|r| r.latency);
+    SearchMeasure {
+        p50,
+        p95,
+        p99,
         hits,
-    )
+        records,
+    }
+}
+
+/// `(hits, misses, aead_ns, copy_ns, materialize_ns)` from the decrypt probe.
+#[cfg(feature = "encryption")]
+fn probe_snapshot() -> (u64, u64, u64, u64, u64) {
+    let s = vantadb::storage::vfile::decrypt_probe::snapshot();
+    (s.hits, s.misses, s.aead_ns, s.copy_ns, s.materialize_ns)
+}
+
+/// Without the `encryption` feature there is no decrypted path to probe.
+#[cfg(not(feature = "encryption"))]
+fn probe_snapshot() -> (u64, u64, u64, u64, u64) {
+    (0, 0, 0, 0, 0)
+}
+
+/// Turn the probe on when `ENCRYPTED_P99_PROBE=1`.
+fn probe_requested() -> bool {
+    std::env::var("ENCRYPTED_P99_PROBE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+#[cfg(feature = "encryption")]
+fn set_probe(on: bool) {
+    if on {
+        vantadb::storage::vfile::decrypt_probe::enable();
+    } else {
+        vantadb::storage::vfile::decrypt_probe::disable();
+    }
+}
+
+#[cfg(not(feature = "encryption"))]
+fn set_probe(_on: bool) {}
+
+#[cfg(feature = "encryption")]
+fn reset_probe() {
+    vantadb::storage::vfile::decrypt_probe::reset();
+}
+
+#[cfg(not(feature = "encryption"))]
+fn reset_probe() {}
+
+/// Report the stage split of one measured pass.
+///
+/// Three lines: the **p50 query**, the **p99 query** and the pass total. The
+/// gate of ADR-0057 §6 is about the p99, so the p99 query is the one that
+/// decides what to optimise: a p99 dominated by `aead` justifies the page
+/// envelope, one dominated by `residual` (page faults, traversal) does not.
+fn report_probe(measure: &SearchMeasure) {
+    let records = &measure.records;
+    if records.is_empty() {
+        return;
+    }
+    for (label, q) in [("q_p50", 0.50_f64), ("q_p95", 0.95), ("q_p99", 0.99)] {
+        let idx = ((records.len() as f64 - 1.0) * q).round() as usize;
+        let r = records[idx];
+        report(&format!(
+            "encrypted_p99 PROBE {label} latency_ms={:.4} hits={} misses={} aead_ms={:.4} \
+             copy_ms={:.4} mat_ms={:.4} residual_ms={:.4}",
+            r.latency.as_secs_f64() * 1000.0,
+            r.hits,
+            r.misses,
+            r.aead.as_secs_f64() * 1000.0,
+            r.copy.as_secs_f64() * 1000.0,
+            r.materialize.as_secs_f64() * 1000.0,
+            r.residual().as_secs_f64() * 1000.0,
+        ));
+    }
+    let total: Duration = records.iter().map(|r| r.latency).sum();
+    let aead: Duration = records.iter().map(|r| r.aead).sum();
+    let copy: Duration = records.iter().map(|r| r.copy).sum();
+    let mat: Duration = records.iter().map(|r| r.materialize).sum();
+    let residual: Duration = records.iter().map(|r| r.residual()).sum();
+    let hits: u64 = records.iter().map(|r| r.hits).sum();
+    let misses: u64 = records.iter().map(|r| r.misses).sum();
+    let total_s = total.as_secs_f64();
+    let pct = |d: Duration| {
+        if total_s > 0.0 {
+            d.as_secs_f64() / total_s * 100.0
+        } else {
+            0.0
+        }
+    };
+    report(&format!(
+        "encrypted_p99 PROBE TOTAL queries={} latency_ms={:.4} hits={} misses={} miss_rate_pct={:.2} \
+         aead_ms={:.4} copy_ms={:.4} mat_ms={:.4} residual_ms={:.4} aead_pct={:.2} copy_pct={:.2} \
+         mat_pct={:.2} residual_pct={:.2}",
+        records.len(),
+        total_s * 1000.0,
+        hits,
+        misses,
+        if hits + misses > 0 {
+            misses as f64 / (hits + misses) as f64 * 100.0
+        } else {
+            0.0
+        },
+        aead.as_secs_f64() * 1000.0,
+        copy.as_secs_f64() * 1000.0,
+        mat.as_secs_f64() * 1000.0,
+        residual.as_secs_f64() * 1000.0,
+        pct(aead),
+        pct(copy),
+        pct(mat),
+        pct(residual),
+    ));
 }
 
 /// The on-disk WAL format version of the database under `<root>/data`.
@@ -333,7 +485,14 @@ fn run_once(dir: &TempDir, corpus: &Corpus, n: usize) -> (RunMetrics, StorageEng
     for _ in 0..warmup_passes() {
         let _ = measure_search(&engine, queries);
     }
-    let (p50, p95, p99, hits) = measure_search(&engine, queries);
+    // The probe only prices the measured pass: the warm-up is discarded.
+    set_probe(probe_requested());
+    reset_probe();
+    let measured = measure_search(&engine, queries);
+    if probe_requested() {
+        report_probe(&measured);
+    }
+    let (p50, p95, p99, hits) = (measured.p50, measured.p95, measured.p99, measured.hits);
     // A search that found nothing would be "fast" for the wrong reason: the
     // bench must not publish a number for a run that measured an empty
     // index. Fail loudly instead.

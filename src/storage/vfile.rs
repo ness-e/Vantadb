@@ -318,6 +318,119 @@ fn count_copy(bytes: usize) {
     let _ = bytes;
 }
 
+// ─── The p99 breakdown probe (FIND-598, step 0) ─────────────────────────
+//
+// The page envelope is a **bet** until the tail is split by stage: the
+// encrypted search of `benches/encrypted_p99.rs` measures one p99, not where
+// it is paid. This probe splits it in three buckets so the decision is a
+// number, not an argument:
+//
+//   * `aead_ns`        — `open_node` (AES-256-GCM over one node record;
+//                        includes the plaintext `Vec` it allocates).
+//   * `copy_ns`        — the plaintext copy into the 8-byte aligned blob.
+//   * `materialize_ns` — the `to_vec` of `read_full_vector` (the copy the
+//                        additive trait would remove).
+//
+// Everything the query spent outside those three is the **residual**:
+// traversal, distance arithmetic, mmap page faults and scheduling. The
+// page envelope only amortises the first two (and faults less); the
+// materialisation is amortised by an *owning* return type, not by pages.
+//
+// Off by default: one relaxed load per cache lookup when disabled.
+#[cfg(feature = "encryption")]
+pub mod decrypt_probe {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+    static HITS: AtomicU64 = AtomicU64::new(0);
+    static MISSES: AtomicU64 = AtomicU64::new(0);
+    static AEAD_NS: AtomicU64 = AtomicU64::new(0);
+    static COPY_NS: AtomicU64 = AtomicU64::new(0);
+    static MATERIALIZE_NS: AtomicU64 = AtomicU64::new(0);
+    static PLAINTEXT_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    /// Turn the probe on (the bench drives this; production never does).
+    pub fn enable() {
+        ENABLED.store(true, Ordering::Relaxed);
+    }
+
+    /// Turn the probe off.
+    pub fn disable() {
+        ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the probe is on.
+    #[inline]
+    pub fn enabled() -> bool {
+        ENABLED.load(Ordering::Relaxed)
+    }
+
+    /// Zero every counter (the warm-up passes are discarded this way).
+    pub fn reset() {
+        HITS.store(0, Ordering::Relaxed);
+        MISSES.store(0, Ordering::Relaxed);
+        AEAD_NS.store(0, Ordering::Relaxed);
+        COPY_NS.store(0, Ordering::Relaxed);
+        MATERIALIZE_NS.store(0, Ordering::Relaxed);
+        PLAINTEXT_BYTES.store(0, Ordering::Relaxed);
+    }
+
+    /// One reading of the counters.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Snapshot {
+        /// Cache hits (no AEAD).
+        pub hits: u64,
+        /// Cache misses (one AEAD each).
+        pub misses: u64,
+        /// Nanoseconds inside `open_node`.
+        pub aead_ns: u64,
+        /// Nanoseconds copying the plaintext into the aligned blob.
+        pub copy_ns: u64,
+        /// Nanoseconds materialising the `f32` vector of `read_full_vector`.
+        pub materialize_ns: u64,
+        /// Plaintext bytes produced by the decrypts.
+        pub plaintext_bytes: u64,
+    }
+
+    /// Read every counter.
+    pub fn snapshot() -> Snapshot {
+        Snapshot {
+            hits: HITS.load(Ordering::Relaxed),
+            misses: MISSES.load(Ordering::Relaxed),
+            aead_ns: AEAD_NS.load(Ordering::Relaxed),
+            copy_ns: COPY_NS.load(Ordering::Relaxed),
+            materialize_ns: MATERIALIZE_NS.load(Ordering::Relaxed),
+            plaintext_bytes: PLAINTEXT_BYTES.load(Ordering::Relaxed),
+        }
+    }
+
+    #[inline]
+    pub(super) fn record_hit() {
+        HITS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn record_miss(bytes: u64) {
+        MISSES.fetch_add(1, Ordering::Relaxed);
+        PLAINTEXT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn add_aead(ns: u64) {
+        AEAD_NS.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn add_copy(ns: u64) {
+        COPY_NS.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn add_materialize(ns: u64) {
+        MATERIALIZE_NS.fetch_add(ns, Ordering::Relaxed);
+    }
+}
+
 /// The payload size (un-aligned) of a persisted header.
 ///
 /// Mirrors the writer in [`crate::storage::ops::write_node_to_vstore`]:
@@ -1342,8 +1455,12 @@ impl File {
     /// The AEAD runs **outside** the cache lock: the critical section is a
     /// hash lookup, never the cipher.
     fn decrypt_blob(&self, offset: u64) -> Result<Option<Arc<AlignedBlob>>> {
+        let probe = decrypt_probe::enabled();
         // Fast path: the node is already decrypted.
         if let Some(blob) = self.decrypted.lock().get(offset) {
+            if probe {
+                decrypt_probe::record_hit();
+            }
             return Ok(Some(blob));
         }
         let Some(crypto) = self.crypto.as_ref() else {
@@ -1354,11 +1471,22 @@ impl File {
         // The ciphertext is read **in place** out of the mapping: no copy.
         let record = self.read_record_bytes(offset)?;
         let segment = crate::storage::vfile_crypto::segment_identifier(&self.path);
+        let aead_start = probe.then(std::time::Instant::now);
         let plaintext = crypto.open_node(segment, offset, record)?;
+        if let Some(t) = aead_start {
+            decrypt_probe::add_aead(t.elapsed().as_nanos() as u64);
+        }
         // The AEAD writes the plaintext into a fresh buffer: 1 copy.
         count_copy(plaintext.len());
         // The plaintext is copied into the 8-byte aligned buffer: 1 copy.
+        let copy_start = probe.then(std::time::Instant::now);
         let blob = Arc::new(AlignedBlob::from_bytes(&plaintext));
+        if let Some(t) = copy_start {
+            decrypt_probe::add_copy(t.elapsed().as_nanos() as u64);
+        }
+        if probe {
+            decrypt_probe::record_miss(plaintext.len() as u64);
+        }
         // The consumer keeps its own `Arc`: an eviction (or a write) of the
         // entry never invalidates the buffer the consumer is looking at.
         self.decrypted.lock().insert(offset, blob.clone());
@@ -1490,7 +1618,11 @@ impl crate::index_port::VectorStoreRef for File {
             // `&self` and the cache may evict the blob. They are
             // materialised — with a `memcpy`, not with the byte-by-byte loop
             // this path used to run (FIND-598, Paso 0).
+            let mat_start = decrypt_probe::enabled().then(std::time::Instant::now);
             let out = words.to_vec();
+            if let Some(t) = mat_start {
+                decrypt_probe::add_materialize(t.elapsed().as_nanos() as u64);
+            }
             count_copy(out.len() * 4);
             Some(std::borrow::Cow::Owned(out))
         }
