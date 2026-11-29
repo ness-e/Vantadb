@@ -1177,3 +1177,21 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   pieza) no se midió y **no se deja caer**: `FIND-909`.
 - **Artefactos:** `evals/results/mcp_profile_bench.json`, `evals/results/mcp_captures/{full,brain,code}.json`.
 - **Task file:** [FIND-674](../../tasks/FIND-674.md)
+## FIND-675 — la aserción del borrado certificado PASA (re-medido 2026-11-28)
+
+- **La fila se cerró con número, no con una promesa:** el bench entregado el 27/11 fallaba porque
+  `forget(mode="certified")` dejaba el marcador en disco. Hoy, con el binding **reconstruido desde
+  HEAD** (`maturin build --release` → wheel abi3 instalado en `target/bench-venv`; el instalado en
+  el sistema era del 20/11, anterior a los arreglos), el mismo bench da **0 ficheros con el payload
+  y 0 con el vector** (antes 2 y 3), **testigo vivo**, `certified_assertion: PASS`, **exit 0**.
+- **No es un 0 vacío:** `forgotten = 1`, 40 ficheros escaneados (antes 55: la compactación previa
+  al recibo borra ficheros), y `soft`/`hard` siguen dejando 3/5 y 2/3 ⇒ el instrumento distingue
+  los modos.
+- **El hueco que lo causaba, cerrado en tres filas:** `FIND-826` (compactar antes del recibo y
+  fallar cerrado), `FIND-903` (el segmento vacío se reescribe) y `FIND-904` (todos los tiers del
+  vector store).
+- **Churn** (degradación monótona, sin resultados vacíos): p50 0.985 / 1.003 / 1.677 ms a 10/30/50 %
+  de churn, QPS 807 / 852 / 603. Declarado: la corrida coincidió con 5 `cargo`/`rustc` de otro
+  carril, así que el **nivel** está inflado; la aserción no depende de tiempos.
+- **Artefacto:** `evals/results/certified_unlearning_bench.json`.
+- **Task file:** [FIND-675](../../tasks/FIND-675.md)
