@@ -1238,6 +1238,14 @@ pub struct Config {
     pub enable_json_shredding: bool,
     /// Deduplication policy for memory writes (default: `DedupPolicy::Off`).
     pub dedup_policy: crate::sdk::DedupPolicy,
+    /// EGO-07: embed the payload on `put` when the caller supplied no `vector`
+    /// (default: `false`). Requires the `embed-local` feature (local ONNX model,
+    /// model files **not** shipped in any package — the `setup-embeddings`
+    /// wizard fetches them) or `remote-inference`. With neither compiled in, a
+    /// put that needs an embedding fails with an explicit error naming the
+    /// feature instead of storing a vectorless record. Configured via
+    /// `VANTADB_EMBED_ON_PUT`.
+    pub embed_on_put: bool,
     /// Hot-reloadable config snapshot.
     ///
     /// When `cfg(feature = "hot-reload")` is enabled, a background watcher
@@ -1338,7 +1346,8 @@ impl fmt::Debug for Config {
             .field("audit_max_files", &self.audit_max_files)
             .field("segment_optimizer", &self.segment_optimizer)
             .field("enable_json_shredding", &self.enable_json_shredding)
-            .field("dedup_policy", &self.dedup_policy);
+            .field("dedup_policy", &self.dedup_policy)
+            .field("embed_on_put", &self.embed_on_put);
         #[cfg(feature = "hot-reload")]
         s.field("hot_reload_config", &self.hot_reload_config);
         s.finish()
@@ -1946,6 +1955,16 @@ impl Default for Config {
                     _ => crate::sdk::DedupPolicy::Off,
                 }
             },
+            embed_on_put: {
+                match env::var("VANTADB_EMBED_ON_PUT") {
+                    Ok(s) => {
+                        let on = matches!(s.trim().to_lowercase().as_str(), "1" | "true" | "yes");
+                        debug!(val = on, "VANTADB_EMBED_ON_PUT");
+                        on
+                    }
+                    Err(_) => false,
+                }
+            },
             #[cfg(feature = "hot-reload")]
             hot_reload_config: Arc::new(RwLock::new(HotReloadConfig::default())),
         }
@@ -1965,6 +1984,12 @@ impl Config {
     /// Sets whether JSON shredding is enabled on `put` operations.
     pub fn with_json_shredding(mut self, enabled: bool) -> Self {
         self.enable_json_shredding = enabled;
+        self
+    }
+
+    /// EGO-07: embed the payload on `put` when the caller supplied no `vector`.
+    pub fn with_embed_on_put(mut self, enabled: bool) -> Self {
+        self.embed_on_put = enabled;
         self
     }
     /// Creates a configuration from environment variables.

@@ -1688,6 +1688,16 @@ fn build_config(path: &str, options: Option<&Value>) -> napi::Result<Config> {
                 .ok_or_else(|| Error::from_reason("memory_limit must be a number"))?;
             config.memory_limit = (value > 0).then_some(value);
         }
+        // EGO-07: embed the payload on `put` when the host supplied no vector.
+        // Only meaningful in a build compiled with `--features embed-local`
+        // (the model files are NOT shipped in the npm package — the
+        // `setup-embeddings` wizard fetches them); without the feature a put
+        // that needs an embedding fails with an explicit error.
+        if let Some(embed) = obj.get("embed_on_put") {
+            config.embed_on_put = embed
+                .as_bool()
+                .ok_or_else(|| Error::from_reason("embed_on_put must be a boolean"))?;
+        }
         // FIND-517: the pre-reserve of the LSM segments is now a knob
         // instead of a hidden 64 MiB per level. `reserve_bytes` is the size
         // of ONE segment (a store has 4), so the store reserves

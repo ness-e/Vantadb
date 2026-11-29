@@ -1,0 +1,67 @@
+---
+title: "EGO-07: embed_on_put existe - flag en Config, inferencia en put/put_batch y feature en el binding"
+kind: task
+status: in-progress
+description: "Config.embed_on_put (default false) con inferencia perezosa en put/put_batch y error que nombra la feature cuando no hay proveedor. La feature embed-local entra en vantadb-node como opt-in y compila. Queda el default del binding y el prebuilt."
+id: EGO-07
+---
+
+# EGO-07 (parcial): `embed_on_put` deja de ser una promesa de la doc
+
+## Metadata
+
+- **Fuente:** `docs/dev/Backlog.md` (fila `EGO-07`)
+- **Origen:** Ego `VDB-INC-01` (2026-10-07) · **Ver:** `FIND-325` (misma puerta, Python), `FIND-326` (TS)
+- **Esfuerzo:** 🔴 1-2 sem la fila completa; este slice 🟡 2 h · **Creado:** 2026-11-29
+- **Estado:** ⏳ IN PROGRESS — el flag y la puerta de inferencia están; el default del binding
+  y el prebuilt con ONNX siguen abiertos (D4: no se cierra a medias).
+
+## Premisa (medida en HEAD antes de tocar)
+
+```
+rg -c "embed_on_put" src/config.rs          -> 0 match (exit 1)
+rg -n "embed-local" vantadb-node/Cargo.toml -> 0 match (la feature existe, Cargo.toml:166)
+rg -l "\bort::" src/                        -> src/embedding_health.rs, src/llm.rs
+```
+
+`put_one` (`src/sdk/api/memory.rs:971`) filtraba `input.vector` sin inferir: un `put` sin
+vector guardaba el registro **vectorless** en silencio. Con la flag encendida eso es un
+dato que el llamador cree buscable por significado y no lo es.
+
+## Lo implementado
+
+- **`Config.embed_on_put: bool`** — default `false`, env `VANTADB_EMBED_ON_PUT`, builder
+  `Config::with_embed_on_put`, campo en el `Debug` (sin secretos).
+- **`MemoryService::embed_missing_vectors`** (`src/sdk/api/memory.rs`): rellena el vector de
+  cada input que no traiga uno usable, en dos únicas puertas — `put_one` (antes del dedup
+  semántico, para que la etapa vea el mismo vector que se guarda) y `put_batch_inner` (antes
+  de la validación de dimensión, all-or-nothing).
+  - Con `embed-local`/`remote-inference` compilados: `llm::get_embedding_provider()` (la
+    sesión ONNX es perezosa y compartida por proceso — FIND-706). Si el proveedor es
+    sintético se avisa con `warn!` y se guarda igual (Q5: nunca error duro, nunca silencio).
+  - Sin ninguno de los dos: `Error::InvalidInput` que **nombra `embed-local`** y el wizard
+    `scripts/setup-embeddings.ps1`. Un put rechazado no deja registro.
+- **`vantadb-node`**: `build_config` acepta `embed_on_put` del objeto de opciones (validado
+  como booleano) y `[features] embed-local = ["vantadb/embed-local"]`. **No** va en el build
+  por defecto: `ort`+`tokenizers` meten un runtime nativo por plataforma en el cdylib y los
+  pesos (~470 MB) no se empaquetan en npm — se bajan con el wizard.
+
+## Medición
+
+- RED (probing `embed_missing_vectors` neutro): `embed_on_put_without_provider_fails_loudly`
+  y `embed_on_put_batch_rejects_the_whole_batch_without_provider` **FAILED**; el default-off
+  pasaba. Verde con la implementación: 3/3.
+- `cargo check --manifest-path vantadb-node/Cargo.toml --features embed-local` → **Finished**
+  (la feature del binding compila de verdad, no sólo está declarada).
+
+## Delta que queda (la fila NO se cierra)
+
+1. **El default del binding.** Compilar `embed-local` por defecto en `vantadb-node` exige
+   decidir el coste: runtime nativo por plataforma + tamaño del prebuilt. Dueño: release
+   (`vanta-lead`) con el owner; hoy se enciende con `npm run build -- --features embed-local`.
+2. **Provisión del modelo en el flujo npm**: reusar `scripts/setup-embeddings.ps1` y un
+   mensaje de primer uso. El error del path sin feature ya nombra la feature; falta el
+   análogo para "feature sí, modelo no" (lo emite el proveedor; verificar con el modelo real).
+3. **Test del path con proveedor real**: `cargo test -p vantadb --features embed-local --lib
+   embed_on_put` — requiere el modelo en `VANTADB_LOCAL_MODEL` (~470 MB), por eso vive en CI,
+   no en el gate local.

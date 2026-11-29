@@ -333,6 +333,58 @@ impl Embedded {
         !vector.is_empty() && vector.iter().any(|x| *x != 0.0)
     }
 
+    /// EGO-07: fill `vector` from the active embedding provider for every input
+    /// that carries none (or an unusable one) when [`Config::embed_on_put`] is on.
+    ///
+    /// A no-op — by far the common case — when the flag is off or every input
+    /// already has a usable vector: it never touches the provider.
+    ///
+    /// With neither `embed-local` nor `remote-inference` compiled in there is no
+    /// provider at all, so the write fails **loudly** naming the missing feature
+    /// instead of silently storing a vectorless record the caller thinks is
+    /// searchable.
+    pub(super) fn embed_missing_vectors(&self, inputs: &mut [MemoryInput]) -> Result<()> {
+        if !self.config.embed_on_put {
+            return Ok(());
+        }
+        let pending: Vec<usize> = inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| !input.vector.as_deref().is_some_and(Self::usable_vector))
+            .map(|(idx, _)| idx)
+            .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(any(feature = "remote-inference", feature = "embed-local"))]
+        {
+            let provider = crate::llm::get_embedding_provider();
+            // Q5: never a hard error on a synthetic provider, never silent either.
+            if provider.is_synthetic() {
+                tracing::warn!(
+                    records = pending.len(),
+                    "embed_on_put is on but the embedding provider is synthetic: \
+                     the stored vectors are deterministic fallbacks, not semantic"
+                );
+            }
+            for idx in pending {
+                inputs[idx].vector = Some(provider.embed(&inputs[idx].payload)?);
+            }
+            Ok(())
+        }
+        #[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]
+        {
+            let _ = pending;
+            Err(Error::InvalidInput(
+                "embed_on_put requires the `embed-local` feature (local ONNX model, fetched by \
+                 `scripts/setup-embeddings.ps1`) or `remote-inference`; this build has neither, \
+                 so the payload cannot be embedded"
+                    .to_string(),
+            ))
+        }
+    }
+
     pub(super) fn check_read_only(&self) -> Result<()> {
         if self.config.read_only {
             return Err(Error::Validation {
@@ -968,13 +1020,16 @@ impl Embedded {
 
     /// Shared logic for inserting/updating a single memory record with FastGate deduplication.
     /// Used by both `put()` and `put_batch()`.
-    fn put_one(&self, input: MemoryInput) -> Result<MemoryRecord> {
+    fn put_one(&self, mut input: MemoryInput) -> Result<MemoryRecord> {
         // The guard precedes ANY state mutation: `dedup_filter.check_and_mark`
         // below *marks* the bloom — previously a read_only `put` marked the
         // key and only then failed inside `insert_one_internal`, leaving the
         // bloom claiming content the store never accepted (and letting the
         // exact-match → `reinforce` fallback return `Ok` on a rejected write).
         self.check_read_only()?;
+        // EGO-07: before dedup, so the semantic stage sees the same vector the
+        // record will be stored with. No-op unless `Config::embed_on_put`.
+        self.embed_missing_vectors(std::slice::from_mut(&mut input))?;
         let dedup_policy = input.dedup_policy.unwrap_or(self.config.dedup_policy);
         if dedup_policy == DedupPolicy::Off {
             return self.insert_one_internal(input);
@@ -1483,7 +1538,7 @@ impl Embedded {
         res
     }
 
-    fn put_batch_inner(&self, inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {
+    fn put_batch_inner(&self, mut inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {
         use crate::storage::engine::{BatchInsertOptions, InsertMode};
 
         // Reject before any work: Stage A's `resolve_existing_for_write_locked`
@@ -1503,6 +1558,12 @@ impl Embedded {
                 "put_batch",
             )?;
         }
+
+        // EGO-07: embed whatever came without a vector, before the dimension
+        // check below (a fresh embedding establishes the dimension like any
+        // caller-supplied vector). All-or-nothing: a provider error rejects the
+        // whole batch before Stage A writes anything.
+        self.embed_missing_vectors(&mut inputs)?;
 
         let engine = self.engine_handle()?;
         // FIND-411: dimension validation is part of the up-front, all-or-nothing
@@ -3470,6 +3531,61 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::error::Error;
+
+    /// EGO-07: with `embed_on_put` on and **no** embedding feature compiled in,
+    /// a put that needs an embedding must fail loudly, naming the missing
+    /// feature — not store a vectorless record the caller believes is
+    /// searchable by meaning.
+    #[test]
+    fn embed_on_put_without_provider_fails_loudly() {
+        let db = Embedded::open_with_config(Config::in_memory().with_embed_on_put(true))
+            .expect("open db");
+
+        let err = db
+            .put(MemoryInput::new("ns", "k", "needs an embedding"))
+            .expect_err("no provider is compiled in this build");
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("embed-local"),
+            "the error must name the feature that would make it work, got: {msg}"
+        );
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "a rejected put must leave no record behind"
+        );
+    }
+
+    /// EGO-07: the default is off — a vectorless put keeps its documented
+    /// behaviour (stored without a vector, no provider touched).
+    #[test]
+    fn embed_on_put_default_is_off() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        assert!(!Config::default().embed_on_put, "default must be false");
+
+        let rec = db
+            .put(MemoryInput::new("ns", "k", "vectorless by default"))
+            .expect("put");
+        assert!(rec.vector.is_none(), "no vector was requested nor inferred");
+    }
+
+    /// EGO-07: the batch path is all-or-nothing on the embedding step too.
+    #[test]
+    fn embed_on_put_batch_rejects_the_whole_batch_without_provider() {
+        let db = Embedded::open_with_config(Config::in_memory().with_embed_on_put(true))
+            .expect("open db");
+
+        let err = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "a", "first"),
+                MemoryInput::new("ns", "b", "second"),
+            ])
+            .expect_err("no provider is compiled in this build");
+        assert!(err.to_string().contains("embed-local"), "got: {err}");
+
+        assert!(db.get("ns", "a").expect("get a").is_none());
+        assert!(db.get("ns", "b").expect("get b").is_none());
+    }
 
     #[test]
     fn test_max_namespace_records_enforced() {
