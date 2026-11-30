@@ -303,6 +303,25 @@ impl IngestRunnerCfg {
         Self::from_storage_path(root.as_ref())
     }
 
+    /// The host's per-pass runner factory (WIRE-19 / WIRE-21): the **one**
+    /// place the P4 degradation `Some(ConcreteRunner::None) → None` is written.
+    ///
+    /// `None` means "no real engine" — local provider, or OpenAI without a key
+    /// (see [`Self::build_runner`]) — so a pass skips observably instead of
+    /// burning tasks through retry/dead-letter (P4, WIRE-15 contract). Hosts
+    /// call this instead of re-mapping `build_runner`'s output themselves; the
+    /// invariant used to live by hand in `vantadb-server` and `vantadb-mcp`.
+    ///
+    /// `&self` + `clone()`: the closure must be `'static`, so it cannot borrow
+    /// the config it was built from.
+    pub fn runner_factory(&self) -> impl Fn() -> Option<ConcreteRunner> + Send + Sync + 'static {
+        let cfg = self.clone();
+        move || match cfg.build_runner() {
+            Some(ConcreteRunner::None) => None,
+            other => other,
+        }
+    }
+
     /// Boundary validation (api-and-interface-design §3): clamps + safe
     /// defaults, never panics.
     pub fn validate(&mut self) {
@@ -467,6 +486,24 @@ mod tests {
         // Without env key the openai provider degrades, never authenticates.
         let runner = cfg.build_runner().expect("Some");
         assert!(matches!(runner, ConcreteRunner::None));
+    }
+
+    /// WIRE-19 / WIRE-21: the P4 degradation (`Some(ConcreteRunner::None)` →
+    /// `None`) lives **here, once**, so no two hosts can keep their own copy of
+    /// the invariant. `None` means "skip the pass observably, leave the queue
+    /// untouched"; a configured provider must build a real runner.
+    #[test]
+    fn ingest_runner_cfg_runner_factory_degrades_to_none_and_builds_when_configured() {
+        let degraded = IngestRunnerCfg::defaults();
+        assert!(
+            degraded.runner_factory()().is_none(),
+            "local default has no chat engine → skip (P4), never burn tasks"
+        );
+        let configured = IngestRunnerCfg::from_toml_str("[ingest]\nprovider = \"ollama\"\n");
+        assert!(
+            configured.runner_factory()().is_some(),
+            "a configured provider must build a real runner"
+        );
     }
 
     #[test]

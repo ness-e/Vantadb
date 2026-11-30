@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vanta_memory::core::abstractions::LlmRunner;
-use vanta_memory::ingest::runner_config::{build_ingest_runner, ConcreteRunner, IngestRunnerCfg};
+use vanta_memory::ingest::runner_config::{ConcreteRunner, IngestRunnerCfg};
 use vanta_memory::services::conversation_hook::HttpCaptureBridge;
 use vanta_memory::services::scheduler::spawn_memory_scheduler;
 use vanta_memory::utils::{LocalStateBackend, SystemClock};
@@ -68,17 +68,17 @@ pub fn ingest_runner_cfg(storage_path: &str) -> IngestRunnerCfg {
 }
 
 /// Production runner factory (built once, called once per pass — FIND-112):
-/// maps the concrete runner from the config. A degraded config (no real
-/// engine: local provider, or OpenAI without a key) maps to `None`, so the
-/// pass skips observably instead of burning tasks through retry/dead-letter
-/// (P4; WIRE-15 contract).
+/// delegates to [`IngestRunnerCfg::runner_factory`], the single owner of the
+/// P4 degradation (no real engine → `None`, so the pass skips observably
+/// instead of burning tasks through retry/dead-letter; WIRE-15 contract).
+///
+/// WIRE-19/WIRE-21: this is a shim, not a second rule — it keeps the
+/// `vantadb_server::scheduler::ingest_runner_factory` path `vantadb-pro`
+/// imports.
 pub fn ingest_runner_factory(
     cfg: IngestRunnerCfg,
 ) -> impl Fn() -> Option<ConcreteRunner> + Send + Sync + 'static {
-    move || match build_ingest_runner(&cfg) {
-        Some(ConcreteRunner::None) => None,
-        other => other,
-    }
+    cfg.runner_factory()
 }
 
 /// Wire the conversation bridge + scheduler into `hooks` using the server's
