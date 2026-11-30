@@ -58,6 +58,18 @@ fn check_fallback_warning() {
     }
 }
 
+/// Safety factor on the commutation bound: the skip only happens when the
+/// estimated match count exceeds `top_k.max(32)` by this margin (FIND-906).
+///
+/// The estimate is a measurement of the same population (see
+/// [`CostEstimator::single_namespace_stats_population`]) but not a proof about
+/// `records.len()`: `records_for_namespace` also drops nodes it cannot rebuild
+/// into a record, and a `forget` that lands between the stats update and the
+/// query moves the real count down. A 4x margin keeps the claim "the probe
+/// could not have commuted" true against those residuals while still opening
+/// for any corpus where the filter matches a meaningful slice.
+const PROBE_SKIP_MARGIN: usize = 4;
+
 /// Is the O(namespace) selectivity probe of `vector_memory_search` provably
 /// unable to change the outcome? (FIND-906)
 ///
@@ -65,33 +77,40 @@ fn check_fallback_warning() {
 /// namespace on every filtered query. It exists only to decide two things:
 /// commute to `exact_scan` when the filtered set is tiny, and feed the
 /// *measured* selectivity to `adaptive_ef_search`. Both are impossible — so the
-/// hydration is pure loss — when all four of these hold:
+/// hydration is pure loss — when all of these hold:
 ///
 /// * `strategy == PostFilter`: that budget is `(top_k * 10).min(500)` and never
 ///   reads the measured selectivity, so the second use does not exist.
-/// * every filter field is tracked by the cardinality stats: the estimate is a
-///   measurement (a count over the population the probe would count), not the
-///   UNKNOWN 0.5 placeholder.
+/// * `stats_population` is `Some`: the cardinality stats describe EXACTLY the
+///   population the probe would count (one namespace, one tracked scalar
+///   field), so `est_sel * population` is a count of that same set.
 /// * `est_sel >= EXACT_SCAN_SELECTIVITY_THRESHOLD`: the commutation needs the
-///   measured ratio below that, and the estimate is at or above it.
-/// * `est_sel * population > top_k.max(32)`: the estimated match count is above
-///   the commutation's cardinality bound.
+///   ratio below that, and the estimate is at or above it.
+/// * `est_sel * population > top_k.max(32) * PROBE_SKIP_MARGIN`: the estimated
+///   match count clears the commutation's cardinality bound with margin.
 ///
-/// Under those four the probe would have found `real_sel >= 0.005` **and**
+/// Under those the probe would have found `real_sel >= 0.005` **and**
 /// `records.len() > top_k.max(32)` — exactly the case in which the code does NOT
-/// commute. Skipping it returns the same `top_k`, in the same order, with the
-/// same scores. Any other combination keeps the probe: recall is untouched.
+/// commute — and a non-empty namespace. Skipping it returns the same `top_k`,
+/// in the same order, with the same scores. Any other combination keeps the
+/// probe.
+///
+/// Ceiling (declared, not silent): the empty-result early return is not
+/// re-checked. A stale stat (a `forget` that did not decrement) could make a
+/// zero-match query take the `hits.is_empty()` fallback and bump the
+/// brute-fallback telemetry — cost and metrics, never recall.
 fn filter_probe_is_wasteful(
     strategy: FilterStrategy,
     est_sel: f32,
-    every_field_tracked: bool,
-    population: usize,
+    stats_population: Option<usize>,
     top_k: usize,
 ) -> bool {
+    let Some(population) = stats_population else {
+        return false;
+    };
     strategy == FilterStrategy::PostFilter
-        && every_field_tracked
         && est_sel >= crate::cost_estimator::EXACT_SCAN_SELECTIVITY_THRESHOLD
-        && est_sel * population as f32 > top_k.max(32) as f32
+        && est_sel * population as f32 > (top_k.max(32) * PROBE_SKIP_MARGIN) as f32
 }
 
 impl Embedded {
@@ -213,15 +232,13 @@ impl Embedded {
         // hydrates and sorts every record — and it ran on EVERY filtered query,
         // which is what made search linear in the corpus (85 % of a hybrid query
         // at 2 000 keys; the flat scan it was blamed on is 1 %). When the
-        // planner's cardinality stats already settle the decision, skip it.
+        // planner's cardinality stats are a measurement of THIS namespace they
+        // settle the decision for free; otherwise the probe is paid as always.
         let probe_is_wasteful = !filters.is_empty()
             && filter_probe_is_wasteful(
                 strategy,
                 estimator.joint_selectivity(filters),
-                filters
-                    .iter()
-                    .all(|(field, _)| estimator.has_field_stats(field)),
-                engine.hnsw.load().node_count(),
+                estimator.single_namespace_stats_population(filters),
                 top_k,
             );
         let (matching_records, real_selectivity) = if !filters.is_empty() && !probe_is_wasteful {
@@ -687,28 +704,27 @@ mod tests {
         assert_eq!(ratio_after, 0.0);
     }
 
-    /// FIND-906: the skip is an equivalence, not a heuristic. Every condition
-    /// that would make the probe matter must keep it running.
+    /// FIND-906: the skip is conservative, not "equivalent". Every shape where
+    /// the estimate is not a count of THIS namespace must keep the probe.
     #[test]
-    fn test_filter_probe_is_wasteful_is_an_equivalence() {
-        // The measured shape: 1.0 selectivity (every row matches), tracked
-        // field, 2 000 rows, top_k 10 → the probe cannot commute (2000 > 40)
-        // and PostFilter never reads the measured ratio.
+    fn test_filter_probe_is_wasteful_is_conservative() {
+        // The measured shape: one namespace, 10 000 rows, filter matches all,
+        // top_k 10 → the probe cannot commute and PostFilter never reads the
+        // measured ratio. 10 000 > 32 * 4 margin.
         assert!(filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
             1.0,
-            true,
-            2_000,
+            Some(10_000),
             10
         ));
 
-        // Untracked field: the estimate is the UNKNOWN 0.5 placeholder, so a
-        // genuinely tiny filtered set could hide behind it → keep the probe.
+        // Multi-namespace store (or untracked/list-valued/single-field-mismatch
+        // filter): the estimate is namespace-blind, so it is NOT a count of the
+        // namespace → the probe is never skipped (H1 of the P2-01 review).
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            0.5,
-            false,
-            2_000,
+            1.0,
+            None,
             10
         ));
 
@@ -716,8 +732,7 @@ mod tests {
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::InFilter,
             0.05,
-            true,
-            2_000,
+            Some(10_000),
             10
         ));
 
@@ -725,28 +740,108 @@ mod tests {
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
             0.004,
-            true,
-            100_000,
+            Some(100_000),
             10
         ));
 
-        // Small corpus: the estimated count is still under the cardinality
-        // bound, so `records.len() <= top_k.max(32)` may fire → keep the probe.
+        // The margin is what protects the bound: at top_k 10 the bound is 128,
+        // so 128 rows are NOT enough and 129 are (4x margin over 32).
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
             1.0,
-            true,
-            30,
+            Some(128),
             10
         ));
-        // ... and one row above that bound flips it: 33 > 32 → the commutation
-        // can no longer trigger, the probe is loss again.
         assert!(filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
             1.0,
-            true,
-            33,
+            Some(129),
             10
         ));
+
+        // A tiny corpus never qualifies, whatever the selectivity.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            1.0,
+            Some(30),
+            10
+        ));
+    }
+
+    /// FIND-906: with the probe skipped, the returned page must still be the
+    /// exact top-k of the filtered set (the invariant the equivalence claim
+    /// rests on, asserted end-to-end against brute force).
+    #[test]
+    fn test_filter_probe_skip_returns_the_exact_top_k_of_the_filtered_set() {
+        let db = connect(":memory:").expect("in-memory db open");
+        let namespace = "probe_skip_topk";
+        let dims = 8;
+        let n = 300;
+        let query: Vec<f32> = (0..dims).map(|d| 0.1 * (d as f32 + 1.0)).collect();
+
+        // 250 rows carry the filtered value (0.83 selectivity → PostFilter),
+        // 50 do not. Vectors are deterministic and distinct, so the top-k is
+        // unique and a tie cannot hide a wrong answer.
+        let mut truth: Vec<(String, f32)> = Vec::new();
+        for i in 0..n {
+            let wide = i < 250;
+            let mut meta = MemoryMetadata::new();
+            meta.insert(
+                "tag".into(),
+                Value::String(if wide { "wide" } else { "narrow" }.into()),
+            );
+            let v: Vec<f32> = (0..dims)
+                .map(|d| {
+                    let x = (i as f32) * 0.017 + (d as f32) * 0.271;
+                    x.sin() + 0.5 * x.cos()
+                })
+                .collect();
+            db.put(MemoryInput {
+                namespace: namespace.into(),
+                key: format!("k{i:04}"),
+                payload: format!("doc {i}"),
+                metadata: meta,
+                vector: Some(v.clone()),
+                ..Default::default()
+            })
+            .expect("put record");
+            if wide {
+                truth.push((format!("k{i:04}"), cosine_sim_f32(&query, &v)));
+            }
+        }
+
+        let mut filters = MemoryMetadata::new();
+        filters.insert("tag".into(), Value::String("wide".into()));
+
+        // The test only covers the skip if the stats really describe this
+        // namespace (otherwise the probe is kept and the search is the old
+        // path, which would pass this assertion vacuously).
+        let engine = db.engine_handle().expect("engine handle");
+        let estimator = CostEstimator::new(&engine);
+        assert_eq!(
+            estimator.single_namespace_stats_population(&filters),
+            Some(300),
+            "cardinality stats must describe the single namespace of this store"
+        );
+
+        let hits = db
+            .vector_memory_search(namespace, &query, &filters, 5, DistanceMetric::Cosine, None)
+            .expect("filtered search");
+
+        truth.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let expected: Vec<&str> = truth.iter().take(5).map(|(k, _)| k.as_str()).collect();
+        let got: Vec<&str> = hits.iter().map(|h| h.record.key.as_str()).collect();
+
+        assert_eq!(got, expected, "top-5 must be the exact top-5 of the filter");
+        for (hit, (_, score)) in hits.iter().zip(truth.iter()) {
+            assert!(
+                (hit.score - score).abs() < 1e-5,
+                "score of {} must match brute force",
+                hit.record.key
+            );
+        }
+        assert!(hits
+            .iter()
+            .all(|h| h.record.metadata.get("tag") == Some(&Value::String("wide".into()))));
     }
 }

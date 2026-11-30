@@ -208,18 +208,48 @@ impl<'a> CostEstimator<'a> {
         eq_sel.clamp(0.0, 1.0)
     }
 
-    /// Whether the cardinality stats carry a distribution for `field`.
+    /// Population of the cardinality stats when those stats count **exactly the
+    /// set a per-namespace probe would count**, else `None` (FIND-906).
     ///
-    /// [`Self::selectivity`] answers UNKNOWN (0.5) both for an untracked field
-    /// and for a tracked field that really matches half the rows, so a caller
-    /// that needs to know whether an estimate is a **measurement** — not a
-    /// placeholder — has to ask here (FIND-906). One read lock, no scan.
-    pub(crate) fn has_field_stats(&self, field: &str) -> bool {
-        self.storage
-            .cache
-            .cardinality_stats
-            .read()
-            .contains_key(field)
+    /// [`Self::selectivity`] is namespace-blind: `cardinality_stats` is
+    /// `field → value → count` over the WHOLE store (`CacheLayer`), while
+    /// `records_for_namespace` filters by namespace. Multiplying one by the
+    /// other would be arithmetic on two different populations — the same
+    /// mistake `FIND-554` documents for the index population as a denominator.
+    /// The estimate is usable as a count only when:
+    ///
+    /// * the store holds exactly ONE namespace (then the global population IS
+    ///   the namespace's), and
+    /// * the filter is a single field (`joint_selectivity` multiplies
+    ///   per-field estimates assuming independence, which over-counts
+    ///   correlated filters), and
+    /// * the tracked value is scalar (`selectivity` keys on
+    ///   `to_cardinality_keys().first()` while `matches_memory_filters` compares
+    ///   the whole list, so a list value would over-count).
+    ///
+    /// `None` on every other shape: the caller keeps paying for the real count.
+    pub(crate) fn single_namespace_stats_population(
+        &self,
+        filters: &MemoryMetadata,
+    ) -> Option<usize> {
+        if filters.len() != 1 {
+            return None;
+        }
+        let (field, value) = filters.iter().next()?;
+        if FieldValue::from(value.clone()).to_cardinality_keys().len() != 1 {
+            return None;
+        }
+        let stats = self.storage.cache.cardinality_stats.read();
+        if !stats.contains_key(field.as_str()) {
+            return None;
+        }
+        let namespaces = stats
+            .get(crate::sdk::serialization::FIELD_NAMESPACE)
+            .map_or(0, |values| values.len());
+        if namespaces != 1 {
+            return None;
+        }
+        Some(stats_population(&stats))
     }
 
     /// Calculate estimated joint selectivity across all filters in `filters`.

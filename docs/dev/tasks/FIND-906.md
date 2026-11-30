@@ -2,7 +2,7 @@
 title: "FIND-906: la busqueda es lineal en el corpus - el reparto dice que la paga el sondeo de filtros, no el escaneo plano"
 kind: task
 status: active
-description: "El exponente 1.15-1.39 no lo produce flat_threshold: el escaneo plano es el 1 % de la consulta. El 85 % es el sondeo de selectividad de filtros (records_for_namespace), que hidrata y ordena TODO el namespace en cada busqueda filtrada. Se salta cuando las stats de cardinalidad ya prueban que la conmutacion a exact_scan no puede dispararse."
+description: "El exponente 1.5 no lo produce flat_threshold: el escaneo plano es el 1 % de la consulta. El 85 % es el sondeo de selectividad de filtros (records_for_namespace), que hidrata y ordena TODO el namespace en cada busqueda filtrada. Se salta solo cuando las stats de cardinalidad miden ESA misma poblacion (un namespace, un campo escalar) y el recuento supera el bound de conmutacion con margen 4x."
 ---
 
 # FIND-906: la búsqueda es lineal en el corpus (el reparto acusa al sondeo de filtros)
@@ -11,7 +11,7 @@ description: "El exponente 1.15-1.39 no lo produce flat_threshold: el escaneo pl
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-906`)
 - **Origen:** carril de escalado de `FIND-669` · **Ver:** `FIND-669`, `FIND-668`
 - **Prioridad:** 🔴 Alta (última Alta del motor)
-- **Estado:** ⏳ IN PROGRESS - implementado y medido (2026-11-30): exponente 1.508 → 0.050, recall idéntico, RSS −94 %. Pendiente: veredicto adversarial P2-01 (`src/sdk/**`).
+- **Estado:** ⏳ IN PROGRESS - implementado, medido y con el review adversarial pasado (2026-11-30): exponente 1.507 → 0.088, recall idéntico (240 casos, 1 y 2 namespaces), RSS −94 %. H1/H2/H3/M1 del review corregidos y re-medidos.
 - **Instrumento:** `evals/search_scaling_probe.py` (mismo pyd que produjo el `1.393` del 28/11) + sonda de reparto propia
 
 ## 1. El reparto del coste (medido ANTES de tocar nada)
@@ -50,40 +50,68 @@ plano, en cambio, vale 0.88 → 1.19 ms (crece, pero es el 1 % del total).
 El `.pyd` de `target/bench-venv` venía del 28/11: compararlo con un build de hoy
 atribuye al cambio **también** lo que aterrizó en `develop` entre esas dos fechas. Por eso
 la comparación buena es **mismo linaje**: se compila `HEAD` (sin el cambio), después
-`HEAD + cambio`, y se verifican los dos `.pyd` por sha256 (7 356 416 B / 7 360 512 B,
-distintos). Mismo script, back-to-back, CPU 51 % → 46 %.
+`HEAD + cambio`, y se verifican los dos `.pyd` por sha256 (9B5BD995… / 7930854E…,
+distintos). Mismo script, back-to-back, CPU 63 % → 52 %.
 
 `evals/search_scaling_probe.py --sizes 500 2000 10000 --queries 40 --repeats 2`:
 
 | n_keys | p50 antes | p50 después | Δ | p95 después | p99 después |
 |---|---|---|---|---|---|
-| 500 | 22.934 ms | 10.399 ms | −54.7 % | 13.6 ms | 14.4 ms |
-| 2 000 | 89.004 ms | 9.720 ms | −89.1 % | 17.4 ms | 18.4 ms |
-| 10 000 | **2 027.563 ms** | **12.004 ms** | **−99.4 % (169×)** | 36.4 ms | 38.7 ms |
+| 500 | 19.070 ms | 7.685 ms | −59.7 % | 9.5 ms | 10.1 ms |
+| 2 000 | 80.102 ms | 8.159 ms | −89.8 % | 14.6 ms | 15.6 ms |
+| 10 000 | **1 687.327 ms** | **9.960 ms** | **−99.4 % (169×)** | 31.1 ms | 32.4 ms |
 
 | | antes | después |
 |---|---|---|
-| **exponente log-log** | **1.508** | **0.050** |
-| µs/clave (500 → 10 000) | 45.9 → 202.8 (×4.42) | 20.8 → 1.2 (×0.058) |
-| RSS tras 50 búsquedas a 10 000 claves | 2 867.8 MiB (pico 2 876.5) | **167.9 MiB (pico 167.9)** |
+| **exponente log-log** | **1.507** | **0.088** |
+| µs/clave (500 → 10 000) | 38.1 → 168.7 (×4.42) | 15.4 → 1.0 (×0.065) |
+| RSS tras 50 búsquedas a 10 000 claves | 2 868.9 MiB (pico 2 877.7) | **166.8 MiB (pico 166.8)** |
 
-El exponente 1.508 cae en la banda que la fila ya había medido (1.15–1.39, y 1.508 aquí
-con la máquina al 51 %). Después del cambio el coste **no sigue al corpus**: 10 000 claves
-cuestan menos que 2 000 (ruido) y menos de la mitad que 500.
+El exponente 1.508/1.507 cae por encima de la banda que la fila había medido (1.15–1.39),
+no por debajo: la misma linealidad, con la máquina al 63 % y el 10 000 en el borde del
+`flat_threshold`. Después del cambio el coste **no sigue al corpus**: 10 000 claves cuestan
+menos que 2 000.
 
-RSS: el pico baja **−2 699.9 MiB (−94 %)**. Es el "+334 MiB sin atribuir" de la fila
+RSS: el pico baja **−2 710.9 MiB (−94,2 %)**. Es el "+334 MiB sin atribuir" de la fila
 llevado a su forma extrema: cada consulta materializaba el namespace entero
 (`Vec<MemoryRecord>` de 10 000 registros) y el allocator no lo devolvía.
 
-### 1.2 Recall: no se movió un solo hit
-`find906_equiv.py` ejecuta 80 casos por tamaño (4 variantes × 20 consultas: híbrida
-filtrada, vectorial filtrada, vectorial sin filtro, híbrida con filtro de cardinalidad
-baja) y vuelca `(key, score)` de cada hit. sha256 de los dos volcados:
+### 1.2 Recall: no se movió un hit (ni en un namespace ni en dos)
 
-| n | HEAD | HEAD + cambio | |
+`evals/find906_equivalence_probe.py` (versionado en el repo, reproducible) vuelca
+`(key, score)` de 240 casos = **3 layouts × 4 variantes × 20 consultas**:
+
+- `single_ns` — un namespace: **la puerta se abre** (este es el camino rápido que compra el
+  cambio, y el que no puede mover ni un hit);
+- `two_ns_small` / `two_ns_large` — dos namespaces con el mismo campo, uno de 40 claves y
+  otro de 500: la estimación es ciega al namespace, así que **la puerta debe quedarse
+  cerrada** (el agujero que encontró el review) y el resultado debe ser el mismo.
+
+| | HEAD | HEAD + cambio | |
 |---|---|---|---|
-| 500 | `E072AEA04C983B6F` | `E072AEA04C983B6F` | **idéntico** |
-| 2 000 | `BFA48CB1AF794D83` | `BFA48CB1AF794D83` | **idéntico** |
+| 240 casos | `09029E78E3467E6D` | `09029E78E3467E6D` | **idéntico** |
+
+`hnsw_recall_certification` verde. Test de integración nuevo que además comprueba que el
+pyd/paso se ejercita: `test_filter_probe_skip_returns_the_exact_top_k_of_the_filtered_set`
+(300 registros, filtro al 83 %, top-5 contra fuerza bruta, y assert
+`single_namespace_stats_population == Some(300)` para que el test falle si algún día deja
+de pasar por la puerta).
+
+### 1.2b Lo que el review adversarial cambió (P2-01, tier `src/sdk/**`)
+
+Veredicto inicial: **changes-required**. Los tres High eran reales y se corrigieron:
+
+| Hallazgo | Qué decía | Arreglo |
+|---|---|---|
+| **H1** | `cardinality_stats` es `field → value → count` **sin dimensión de namespace** (`storage/engine/cache.rs:55`), y el sondeo cuenta por namespace: en un store multi-namespace `est_sel` es global y podía abrir la puerta con un conjunto real diminuto → se perdía `recall@k = 1.0` | la puerta exige `single_namespace_stats_population(...)` = `Some(pop)` sólo con **un** namespace (vía `FIELD_NAMESPACE`), **un** campo y valor **escalar**; en cualquier otro caso `None` y el sondeo se paga |
+| **H2** | el doc-comment negaba el tercer efecto del sondeo (`records.is_empty()` → `return` vacío) y la telemetría de `brute_fallback` podía contaminarse con una consulta sin matches | documentado como **techo declarado** (coste/métrica, nunca recall) y el margen 4× hace que el conjunto estimado no pueda quedar por debajo del bound de conmutación |
+| **H3** | `est_sel` divide por `stats_population` y el predicado multiplicaba por `node_count()` (poblaciones distintas — el bug que documenta `FIND-554`) | el predicado usa **la población de las stats**, no la del índice vectorial |
+| **M1** | la sonda de equivalencia no estaba en el repo y sólo cubría un namespace (donde la equivalencia *sí* se cumple: evidencia de la parte fácil) | `evals/find906_equivalence_probe.py` versionado + layouts `single_ns`/`two_ns_*` + test de integración contra fuerza bruta |
+| Nits | condición 3 inalcanzable por construcción (`PostFilter` ya implica `est >= 0.1`); 2×N tomas del read-lock | la condición se conserva como defensa (barata) con el comentario corregido; **una sola** lectura del mapa por consulta |
+
+El margen **4×** sobre `top_k.max(32)` (`PROBE_SKIP_MARGIN`) cubre los residuos que la
+estimación no prueba: registros que `record_from_node` no puede reconstruir y un `forget`
+que aterrice entre la actualización de stats y la consulta.
 
 ### 1.3 El soak NO cierra su gate con este cambio (declarado, no escondido)
 
@@ -132,23 +160,26 @@ el planificador ya tiene una estimación gratis (`joint_selectivity`, leída de
 | (c) distancia/kernels | dentro del 1.1 % | no |
 | **(d) saltar el sondeo cuando no puede pagar** | **85 %** | **sí** |
 
-Regla del salto (equivalencia, no heurística): el sondeo sólo puede cambiar el resultado si
+Regla del salto (conservadora, no "equivalente"): el sondeo sólo puede cambiar el resultado si
 (a) conmuta a `exact_scan`, o (b) alimenta `adaptive_ef_search` con la selectividad medida.
-Ambas son imposibles cuando se cumplen las cuatro condiciones a la vez:
+Ambas son imposibles cuando se cumplen todas estas condiciones a la vez:
 
 1. `strategy == PostFilter` — con `est_sel >= 0.1` el presupuesto no usa la selectividad
    medida (`(top_k*10).min(500)`), así que (b) no existe;
-2. todos los campos del filtro están en `cardinality_stats` — la estimación es una medición,
-   no el 0.5 de "campo desconocido";
-3. `est_sel >= 0.005` — por debajo, la conmutación sí puede dispararse;
-4. `est_sel * population > top_k.max(32)` — el recuento estimado supera el umbral de la
-   conmutación.
+2. `single_namespace_stats_population(filters) == Some(pob)` — las stats describen
+   **exactamente** la población que el sondeo contaría: **un** namespace en el store, **un**
+   campo de filtro y valor **escalar**. Sin esto la estimación es ciega al namespace (H1) o
+   multiplica selectividades que no son independientes (H3);
+3. `est_sel >= 0.005` — por debajo, la conmutación sí puede dispararse (defensa: `PostFilter`
+   ya implica `>= 0.1`);
+4. `est_sel * pob > top_k.max(32) * 4` — el recuento estimado supera el umbral de la
+   conmutación **con margen 4×**, que absorbe los residuos que la estimación no prueba
+   (registros no reconstruibles, `forget` concurrente).
 
-Con las cuatro, `real_selectivity` sería `>= 0.005` **y** `records.len() > top_k.max(32)`,
-es decir, exactamente el caso en que el código de hoy **no** conmuta. Saltarse el sondeo deja
-el mismo `top_k` que hoy, con el mismo orden y la misma puntuación. Cualquier otra
-combinación (InFilter, campo sin stats, conjunto pequeño) conserva el sondeo actual: el
-recall no se mueve.
+Con las cuatro, el sondeo habría medido `real_sel >= 0.005` **y** `records.len() > top_k.max(32)`,
+es decir, exactamente el caso en que el código **no** conmuta, y el namespace no está vacío.
+Cualquier otra combinación (multi-namespace, campo sin stats, valor lista, filtro de varios
+campos, conjunto pequeño) conserva el sondeo actual: el recall no se mueve.
 
 ## 3. Impacto mapeado (Regla 0)
 
@@ -159,29 +190,33 @@ recall no se mueve.
 | `src/index/flat.rs` | sí (1-140) | `calculate_similarity`, `FilterBitset` | `index/search/nearest.rs` (ruteo por `use_flat_search`) | **no se toca**: 1.1 % del coste |
 | `src/index/search/nearest.rs` · `neighbors.rs` | sí | `flat_search`, `search_layer` | `port_impl.rs`, 65 callers | **no se toca**: `src/index/search/**` está prohibido en esta tarea |
 | `src/sdk/serialization/impl_export.rs` | sí (1-254) | `indexed_ids_by_filter`, `get_many` | `records_for_namespace` (aquí vive el O(N)) | **no se toca**: carril de `FIND-829` |
-| `src/sdk/search/fusion.rs` | sí | `hybrid_candidate_budget` | `sdk/search/*` | no se toca (opción (b) descartada por número) |
+| `src/storage/engine/cache.rs` | sí (entorno) | — | `cardinality_stats: HashMap<field, HashMap<value, usize>>` | **no se toca**: es la fuente de la estimación; se lee, no se cambia (H1 del review) |
 | `evals/search_scaling_probe.py` | sí | `vantadb.Client` | — | se reusa; no se modifica la sonda |
+| `evals/find906_equivalence_probe.py` | nuevo | `vantadb.Client` | — | **se añade**: la evidencia del recall versionada y re-ejecutable (M1) |
 
 ## 4. Pasos
 
 | # | Step | Estado |
 |---|---|---|
 | 1 | Medir el reparto (arriba) | ✅ |
-| 2 | `CostEstimator::has_field_stats` + (la puerta lo usa) | ✅ `src/cost_estimator.rs:211-221` |
-| 3 | Puerta del sondeo en `vector_memory_search` + test del predicado | ✅ `src/sdk/search/vector.rs:61-100,208-225` + `test_filter_probe_is_wasteful_is_an_equivalence` |
+| 2 | `CostEstimator::single_namespace_stats_population` (una lectura del mapa, `Some` sólo si mide ESA población) | ✅ `src/cost_estimator.rs` |
+| 3 | Puerta del sondeo + predicado conservador + 2 tests | ✅ `src/sdk/search/vector.rs` |
 | 4 | Re-medir: sonda oficial 500/2000/10000, A/B mismo linaje | ✅ §1.1 (`evals/results/search_scaling_probe{,before_find906}.json`) |
-| 5 | Gate: `--lib -- index`, nextest audit, `certified_delete` 17/17 | ✅ 397 / 3077 / 17 |
-| 6 | Recall: volcado de equivalencia + `hnsw_recall_certification` | ✅ §1.2 (idéntico) + cert verde |
+| 5 | Gate: `--lib -- index`, nextest audit, `certified_delete` 17/17 | ✅ |
+| 6 | Recall: sonda de equivalencia versionada (240 casos, 1 y 2 namespaces) + cert | ✅ §1.2 |
+| 7 | Review adversarial P2-01 → H1/H2/H3/M1 corregidos y re-medidos | ✅ §1.2b |
 
 ## 5. Verificación (mecánica, al cerrar)
 
 ```
 cargo test -p vantadb --lib -- index                                             → 397 passed, 0 failed (2 ignored)
-cargo test -p vantadb --lib -- sdk::search::vector::tests                        → 4 passed
-cargo nextest run -p vantadb --profile audit --build-jobs 2                      → 3077 passed, 0 failed (337.9 s)
+cargo test -p vantadb --lib -- sdk::search::vector::tests                        → 5 passed
+cargo nextest run -p vantadb --profile audit --build-jobs 2                      → 3078 passed, 0 failed (180.5 s)
 cargo test -p vantadb --test certified_delete -- --test-threads=12               → 17 passed
 cargo test -p vantadb --test hnsw_recall_certification                           → 1 passed (recall ≥ 0.90)
 RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib                  → exit 0
+cargo clippy -p vantadb --lib -- -D warnings                                     → exit 0
+python evals/find906_equivalence_probe.py --out X.json  (por build)               → 240 casos, sha256 idéntico
 rustfmt --check src/sdk/search/vector.rs src/cost_estimator.rs                   → OK
 cargo fmt --all -- --check                                                       → ROJO por ficheros de OTROS carriles
     (src/wiki/mod.rs, src/wiki/sources.rs, src/wiki/gitignore.rs,
