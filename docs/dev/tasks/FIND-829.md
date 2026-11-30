@@ -54,7 +54,11 @@ El test `impl_index::tests::f829_unkeyed_tag_is_recovered_by_dictionary_measured
 **asserta el número de hoy** (40/40) a propósito: el día que la versión con clave
 entre, ese assert falla y obliga a invertirlo (`recovered == 0` sin la clave).
 
-### 2. Contrato de la versión con clave (diseño, no implementado)
+### 2. Contrato de la versión con clave (diseño) — SUPERSEDIDO el 2026-11-30, implementado
+
+> **SUPERSEDIDO el 2026-11-30:** implementado. El contrato vigente es §2.5
+> (decisión de arquitectura) y su estado real está en §Contrato cerrado. Esta
+> sección se conserva como historia del diseño previo.
 
 #### 2.1 De dónde sale el secreto
 
@@ -588,12 +592,20 @@ cargo nextest run -p vantadb --profile audit --build-jobs 2 \
 
 ## Por qué NO se implementó aquí (D4, nunca cierre falso)
 
+> **SUPERSEDIDO el 2026-11-30.** `k_blind` **sí** está implementado (pasos 1-8 de
+> §2.5). Esta sección describe el estado del 2026-11-28, cuando el registro de
+> claves estaba fuera de zona; se conserva como historia. Lo que queda abierto es
+> la lane CI de §Matriz CI, no el código.
+
 Lo dice la propia fila: "NO lo implementes si exige tocar el registro de claves
 (fuera de zona)". Exige exactamente eso (punto 1 de §2.4), así que la fila queda
 **abierta** con la medición y el contrato, no cerrada. La mitad entregada es la
 que no necesita el secreto: el número medido y el diseño con sus opciones.
 
 ## Deuda declarada
+
+> **SUPERSEDIDO el 2026-11-30:** el primer punto ya no aplica (`k_blind` existe y
+> está medido). El segundo lo resolvió el owner con la opción (a), §2.5.
 
 - `k_blind` **no existe**: la protección del índice depende hoy de tener cifrado
   activo sólo en el sentido de que el *valor* va sellado; la **clave** nunca lo
@@ -602,6 +614,9 @@ que no necesita el secreto: el número medido y el diseño con sus opciones.
   publicar.
 
 ## Context Save Point
+
+> **SUPERSEDIDO el 2026-11-30** por §Contrato cerrado. Se conserva para leer el
+> punto de partida del carril anterior.
 
 - **Hecho:** medición (`impl_index::tests::f829_unkeyed_tag_is_recovered_by_dictionary_measured`),
   este task file, `SECURITY.md` (residual declarado), `Backlog.md` (fila → PARCIAL),
@@ -696,13 +711,16 @@ cargo nextest run -p vantadb --profile audit --build-jobs 2 \
 | `tag_key().is_keyed()` + `tag ≠ Unkeyed.token(..)` | la premisa no es vacua: la base está cifrada y los tags son HMAC |
 | `rotate()` devuelve `key_version + 1` | la rotación **ocurrió**; sin esto el test probaría que nada cambió en un no-op |
 | `tag_after == tag_before` | `k_blind` es invariante ⇒ **el DEK no cambió** |
-| `state_after.rebuilt_at_ms == state_before.rebuilt_at_ms` | **no hubo rebuild** (el marcador sólo lo escribe el rebuild, `impl_rebuild.rs:211`) |
+| `state_after.rebuilt_at_ms == state_before.rebuilt_at_ms` | **no hubo rebuild** ni rewrite del estado: el marcador lo escriben el rebuild (`impl_rebuild.rs:211`) y la rama de estado nuevo (`impl_text_index.rs:108`), y con estado presente y contadores iguales no se escribe nada (`impl_text_index.rs:58-66`) |
 | `keys_after == keys_before` (byte a byte, ordenados) | el índice quedó idéntico, no re-materializado con otro resultado |
 | `text_hits("secret1")` igual antes y después | la consulta sigue contestando |
 
-Si alguien implementa **rotación de DEK** sin bump de schema, los tres últimos
-asserts fallan: es la protección que §2.5 (ROTACIÓN) prometió "con un test, no
-con un comentario".
+**Alcance exacto del assert:** pincha la rotación de **master key**. Cualquier
+rotación de **DEK** —la correcta con bump de schema, no sólo la que se olvida
+del bump— también cambia los tags (el DEK **es** el IKM de `k_blind`), así que
+este test falla y obliga a revisarlo: es un forcing function, no una garantía de
+que "sólo falla la implementación mala". Y si la rotación de DEK entra como API
+aparte, `rotate()` no la ejercita: ese carril tiene que traer su propio test.
 
 ### Test 4 — índice sin clave dentro de una base con clave: `Validation`, nunca vacío
 
@@ -714,15 +732,48 @@ con un comentario".
    `KEY_FORMAT`) — es exactamente lo que deja un build anterior sobre una base
    que después se cifra.
 3. **Open read-only** con la clave: `search` devuelve
-   `Validation { field: "text_index_schema" }`. Sin el guard el resultado sería
-   `Ok(vec![])` — indistinguible de "no hay coincidencias", el fallo `R1` de
-   `FIND-830`.
-4. **Open escribible**: `ensure_indexes_current` reconstruye, el estado vuelve a
-   coincidir con el spec y la misma consulta devuelve los dos registros.
+   `Validation { field: "text_index_schema" }` en vez de contestar. Lo que el
+   assert pincha es **"un spec que no coincide se rechaza, nunca se responde"**;
+   la forma concreta del fallo `R1` (`[]` indistinguible de "no hay
+   coincidencias") la cierra el mismo guard, pero este test **no la demuestra**:
+   el estado degradado es sólo el registro, las claves de la partición siguen
+   con clave, así que sin el guard la consulta contestaría con sus dos
+   registros (`Ok([k1, k2])`) en vez de `Ok(vec![])`. Simular el layout viejo
+   entero (re-materializar la partición sin clave) sería el molde fiel; queda
+   como delta explícito si alguien quiere esa mitad.
+4. **Open escribible**: `ensure_indexes_current` **reconstruye** — el assert no
+   es "el spec coincide" (eso también lo deja un simple rewrite del estado) sino
+   `rebuilt_at_ms` **estrictamente mayor** que el del estado degradado, el mismo
+   marcador que el test 3 usa para probar lo contrario.
 
 El paso 3 es el que el contrato de §2.5 pedía: un open read-only **no**
 reconstruye (`builder.rs:244`), así que el rechazo sólo puede venir del camino
 de consulta.
+
+### Review P2-01 (tier adversarial, 2026-11-30)
+
+Veredicto del primer pase: **`changes-required`** (`vanta-review`, contexto
+distinto al autor). Aplicado en este mismo carril:
+
+| Id | Hallazgo | Estado |
+|---|---|---|
+| M-1 | el test 4 no pinchaba que el open escribible **reconstruya** (un rewrite del estado también dejaba el spec coincidiendo) | ✅ arreglado: `state.rebuilt_at_ms > stale_rebuilt_at_ms` |
+| M-2 | el contrafáctico del doc era falso: sin el guard el resultado sería `Ok([k1,k2])`, no `Ok(vec![])`, porque sólo se degrada el estado y las claves siguen con clave | ✅ corregido: el alcance del assert queda dicho ("spec que no coincide se rechaza, nunca se responde") y la simulación fiel queda declarada como delta |
+| M-3 | el documento afirmaba en cuatro sitios que `k_blind` no existe | ✅ marcados SUPERSEDIDOS (§2, `## Deuda declarada`, `## Context Save Point`, `## Por qué NO se implementó aquí`) |
+| O-1 | "sólo falla la implementación mala" era falso: una rotación de DEK **correcta** también cambia los tags | ✅ corregido: es un forcing function, y una API de rotación de DEK necesita su propio test |
+| N-1 | cita `impl_rebuild.rs:203` | ✅ `:211`, y el assert es más fuerte de lo que decía (tampoco hubo rewrite de estado) |
+| N-2 | faltaban dos filas en la matriz CI (`:413`, `:1525`) | ✅ añadidas; la conclusión no cambia |
+| N-3 | el paso 9 pedía `--no-default-features` a secas, que **no compila** | ✅ corregido con la combinación medida |
+| H-1 | el árbol lleva otros dos carriles | ✅ el commit es por path (`git-commit-isolated.ps1`), nunca `add -A` |
+
+Lo que el review confirmó re-midiendo, no leyendo el resumen: `rotate` conserva
+el DEK y `db_salt` (`registry.rs:756,763-775`), el open read-only salta el
+rebuild (`builder.rs:244`), y el guard es la única barrera de consulta
+(`lexical.rs:76`). Además corrió los 6 tests en el **otro** juego de features
+(`--no-default-features --features "fjall,encryption,advanced-tokenizer"` → 6/6
+en 2.89 s), que es la prueba de que la elección de
+`TEXT_INDEX_SCHEMA_VERSION`/`KEY_FORMAT` en vez de literales es correcta en las
+dos variantes de schema.
 
 ### Matriz CI — qué cubre el cambio y qué falta
 
@@ -735,6 +786,8 @@ Medido sobre `.github/workflows/ci-rust.yml` (2026-11-30):
 | `--features "cli,fjall,memmap2,fs2,encryption"` (`:1254,1296`) | Miri | corre bajo Miri con filtro `-- miri`: los `f829` no matchean |
 | `--features failpoints,encryption` (`snapshot-certification.yml:258`) | CERT snapshot | es la **única** lane que ejecuta el `--lib` con `encryption`, pero su selector es `test(snapshot) or test(pending_restore)`: `f829` no matchea |
 | `--features "cli,arrow,tls,opentelemetry,<embed>"` (`:802`) | ci-rust | ❌ sin `encryption` |
+| `public_api` (default features, `:413`) | ci-rust | ❌ sin `encryption` |
+| TSan (`cli,arrow,tls,opentelemetry`, `:1525`) | ci-rust | ❌ sin `encryption` |
 
 **Conclusión:** hoy **ninguna lane ejecuta** los tests del modo con clave
 (`f829_keyed_tag_is_not_recovered_by_dictionary`,
@@ -756,6 +809,16 @@ Barato: 6 tests, 4 s de ejecución; el coste es el `cargo build` con
 (`--no-default-features` y `--features "encryption server"`) ya están cubiertas
 por `cargo clippy --all-features` para **compilación**; lo que no existe es una
 lane de **ejecución** con `encryption`, que es la de arriba.
+
+**Corrección al paso 9 tal como lo escribió §2.5** (medido el 2026-11-30, no
+asumido): `cargo check -p vantadb --no-default-features --features
+"encryption,advanced-tokenizer"` **no compila** — `src/backends/kv_crypto.rs:602`
+no resuelve `crate::backends::fjall_backend` y `src/migration.rs:918` no tiene
+`disk_backend`. Es preexistente y ajeno a esta fila, pero la lane tiene que
+pedir el backend explícito (`--features "fjall,…,encryption"`) o no se puede
+escribir. La combinación que sí compila y **ejecuta** los 6 tests, medida:
+`--no-default-features --features "fjall,encryption,advanced-tokenizer"` →
+6 passed en 2.89 s (verificado por el review P2-01, no por este carril).
 
 ### Verificación corrida (2026-11-30)
 
