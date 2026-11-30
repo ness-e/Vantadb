@@ -11,7 +11,7 @@ description: "El exponente 1.5 no lo produce flat_threshold: el escaneo plano es
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-906`)
 - **Origen:** carril de escalado de `FIND-669` · **Ver:** `FIND-669`, `FIND-668`
 - **Prioridad:** 🔴 Alta (última Alta del motor)
-- **Estado:** ⏳ IN PROGRESS - implementado, medido y con el review adversarial pasado (2026-11-30): exponente 1.507 → 0.088, recall idéntico (240 casos, 1 y 2 namespaces), RSS −94 %. H1/H2/H3/M1 del review corregidos y re-medidos.
+- **Estado:** ✅ COMPLETED - implementado, medido y aprobado por el review adversarial (2026-11-30): exponente 1.507 → 0.088, recall idéntico (240 casos, 1 y 2 namespaces), RSS −94 %. H1/H2/H3/M1 corregidos y re-medidos; los dos Medium quedan declarados en §6.6.
 - **Instrumento:** `evals/search_scaling_probe.py` (mismo pyd que produjo el `1.393` del 28/11) + sonda de reparto propia
 
 ## 1. El reparto del coste (medido ANTES de tocar nada)
@@ -111,7 +111,10 @@ Veredicto inicial: **changes-required**. Los tres High eran reales y se corrigie
 
 El margen **4×** sobre `top_k.max(32)` (`PROBE_SKIP_MARGIN`) cubre los residuos que la
 estimación no prueba: registros que `record_from_node` no puede reconstruir y un `forget`
-que aterrice entre la actualización de stats y la consulta.
+que aterrice entre la actualización de stats y la consulta. **No es una cota**: el factor
+de sobre-estimación por TTL expirado o por un nodo de entidad que comparte el nombre del
+campo filtrado no está acotado (§6.6). Veredicto final del review: **approve**, con los dos
+Medium declarados como seguimiento, no como arreglo en este commit.
 
 ### 1.3 El soak NO cierra su gate con este cambio (declarado, no escondido)
 
@@ -249,6 +252,23 @@ cargo fmt --all -- --check                                                      
    carril de `FIND-829`). Con la puerta conservadora el shape del soak medido en aislamiento
    da **empate exacto a 315 claves** (0.700 vs 0.715 ms: el margen 4× la mantiene cerrada) y
    **−29 % a 2 000** (14.741 → 10.517 ms).
+6. **Dos Medium del review, declarados y NO arreglados (fuera de zona):**
+   - **6.1 — el techo que limita el alcance del arreglo.** `cap_cardinality`
+     (`src/storage/engine/insert.rs:40-52`) expulsa el campo con **menos valores distintos**
+     cuando se pasa de `MAX_CARDINALITY_PAIRS = 10_000` (`src/config.rs:33`).
+     `FIELD_NAMESPACE` tiene exactamente 1 → **es el primero en caer**, y entonces
+     `map_or(0) → 0 ≠ 1` y la puerta **se cierra para siempre** justo en los stores grandes
+     que la fila quería acelerar. Es conservador (no rompe recall) pero es una pérdida
+     silenciosa del beneficio: el `evals` a 10 000 claves no lo ve porque tiene ~100 pares
+     totales. Arreglo natural: no expulsar nunca `FIELD_NAMESPACE`. Carril: storage.
+   - **6.2 — `stats[FIELD_NAMESPACE].len() == 1` prueba "un solo valor de namespace en las
+     stats", no "el store tiene un namespace".** Los nodos de entidad/grafo ponen campos
+     arbitrarios sin `FIELD_NAMESPACE` (`src/sdk/api/graph.rs:38,42,347`) y `bump_cardinality`
+     los cuenta aunque `record_from_node` los descarte → si una entidad tiene un campo con el
+     mismo nombre que el filtro, `freq` los suma. Endurecerlo son ~3 líneas (exigir "ningún
+     nodo sin `FIELD_NAMESPACE`"), al precio de apagar la puerta en stores con plano de
+     entidades. Junto con **TTL** (los expirados no decrementan stats,
+     `src/sdk/serialization/mod.rs:628-635`) forma el techo del margen 4×.
 
 ## Invariantes (no romper)
 

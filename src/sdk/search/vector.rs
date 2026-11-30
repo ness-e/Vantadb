@@ -96,9 +96,16 @@ const PROBE_SKIP_MARGIN: usize = 4;
 /// probe.
 ///
 /// Ceiling (declared, not silent): the empty-result early return is not
-/// re-checked. A stale stat (a `forget` that did not decrement) could make a
-/// zero-match query take the `hits.is_empty()` fallback and bump the
-/// brute-fallback telemetry — cost and metrics, never recall.
+/// re-checked. A stale stat (a `forget` that did not decrement, a TTL-expired
+/// record that nobody purged, a graph node whose field happens to share the
+/// filter's name — `bump_cardinality` counts those, `record_from_node` does
+/// not) can make `est_sel` OVERSTATE the namespace's matching count, so a
+/// query that the old code answered with `exact_scan` may take the ANN path.
+/// Below `flat_threshold` the scan is exact and the `FIND-596` short-page
+/// fallback still rescues the page, so recall is unchanged; above it, on a real
+/// HNSW, the window is narrow (all four conditions plus a stale stat) but not
+/// empty: cost and telemetry are always the worst case, recall below
+/// `flat_threshold` only.
 fn filter_probe_is_wasteful(
     strategy: FilterStrategy,
     est_sel: f32,
@@ -765,6 +772,21 @@ mod tests {
             1.0,
             Some(30),
             10
+        ));
+
+        // The bound tracks `top_k`: with top_k 50 the floor is 50 and the
+        // margin puts the bound at 200, so 128 rows no longer clear it.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            1.0,
+            Some(128),
+            50
+        ));
+        assert!(filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            1.0,
+            Some(201),
+            50
         ));
     }
 
