@@ -233,7 +233,7 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 | `FIND-295` | 🟡 Media | **`AfterToolCallHook` (offload de tool-calls) sin callers productivos: los records `offload/<session>` nunca se escriben en producción** | `vanta-memory/src/offload/hooks/after_tool_call.rs:57-115` (hook + tests propios) · `vanta-memory/src/offload/storage.rs` · `vanta-memory/src/offload/reclaimer.rs` (GC sin entradas que reclamar) | 🟢 2-4h | 🟡 P2 | 🆕 Pendiente | Detectado por MEMG-06 (2026-10-05, Task 51 — verificación del plan L1470 re-confirmada: `AfterToolCallHook` solo tiene callers en su propio módulo de tests): el mecanismo de offload de resultados de tool-calls (storage + cursor + reclaimer, MEM-20) está entregado y probado pero ningún host lo invoca — no hay wiring en el pipeline_worker/MCP/desktop. MEMG-06 eligió el path `assemble` para el spill (la pérdida de contenido ocurre en `stub_message`, no en el hook) y dejó el hook como está. Acción propuesta: decidir el wiring del hook en el host de agentes (captura post-tool-call) o declarar el módulo como API de host no cableada; mientras tanto el reclaimer GC no tiene entradas productivas. | Origen: MEMG-06 (master-plan 0.9.0, Task 51) · DISCOVERY 2026-10-05 | MEM-20 |
 | `FIND-298` | 🟡 Media | **MGR-25 restante: ingestores html/pdf/docx fuera del corte (txt/json/csv entregados e2e)** | `src/wiki/ingestors.rs` | 🟠 1-2sem | 🟠 Media | 🆕 Pendiente | Detectado por MEMG-08 (2026-10-05, stop condition del plan L1503: "2sem sin los 5 formatos → entregar trait + txt/json/csv end-to-end + FIND de html/pdf/docx"): el trait `Ingestor` + registry `default_ingestors()` + pipeline `scan_ingestable_sources` quedaron entregados con txt/json/csv; html (`html2text` + URL/título), pdf (`pdf-extract`, páginas como chunks) y docx (parser pesado) NO entraron — requieren deps nuevas cuya sanción vive en la spec Notion de MGR-25 (no verificable en el run; pre-mortem 1 del plan: "deps solo si la spec las sanciona"). Acción propuesta: triage de deps por formato (html→`html2text`, pdf→`pdf-extract`) + `impl Ingestor` por formato registrados en `default_ingestors()` + tests por formato (pdf: `page` real en proveniencia, `chunk` por página). | Origen: MEMG-08 (master-plan 0.9.0, Task 52) · stop L1503 2026-10-05 | MGR-25 |
 | `FIND-299` | 🟡 Media | **MGR-22 restante v1: tree-sitter multi-idioma + watcher `code_watch` + scene repo-map + ranking (slice v0 `code_index` Rust entregado)** | `vantadb-mcp/src/code_index.rs` (slice v0) · `vantadb-mcp/src/code.rs:326-327` (`code_files` no soportado) | 🟠 1-2sem | 🟠 Media | 🆕 Pendiente | Detectado por MEMG-09 (2026-10-05, stop del plan Task 53 L1531: "research-doc/spec + slice mínimo (chunker por símbolo + `code_index` 1 lenguaje) + FIND"): entregados spec completa + slice v0 (`code_index` Rust con file-per-node + edges `defines`, idempotencia por content-hash y reconcile de símbolos stale). Quedan: chunker v1 tree-sitter (Rust+Python+TypeScript, decisión owner 2026-09-14), watcher `code_watch` (triggers git hooks + fs; decisión content-hash en spec), scene `repo-map` (estructura/stack/comandos/owners), ranking dependiente de tarea (PageRank) + presupuestos de carga, y `code_files` (listado de archivos indexados). Acción propuesta: seguir el roadmap §3.7 de `git show 7114ec20f^:docs/dev/research/mgr-22-repo-map.md` (la spec ya no esta en el arbol) por slices (tree-sitter → watcher → scene → ranking). Medición: `rg -n "not supported" vantadb-mcp/src/code.rs` -> `:19`, `:327` (2026-11-30). | Origen: MEMG-09 (master-plan 0.9.0, Task 53) · stop L1531 2026-10-05 | MGR-22 |
-| `FIND-301` | 🟠 Media | **MGR-04 restante: enforcement RBAC por acción (roles configurables + `NamespaceDelete`) + trust en retrieval HTTP + promoción curada** | `src/rbac.rs:17-27` · `src/server/middleware.rs:243-251` · `src/server/router.rs:141-159` · `src/config.rs:260-270` (`RbacCfg.roles`) | 🟠 1-2sem | 🟠 Media | 🆕 Pendiente | Detectado por MEMG-10 (2026-10-05, stop del plan Task 54 L1559: "1mes sin contrato → spec + clase mínima (trusted/tainted + gate de inyección) + FIND del RBAC por acción restante"): entregados spec MGR-04 (`git show 7114ec20f^:docs/dev/research/mgr-04-policy-engine.md`) + trust gate trusted/tainted end-to-end en las 4 superficies VER-04 (proxy/MCP, knobs opt-in) + audit de denials RBAC por acción (`auth_rbac`, tests read/write/delete). Quedan: (a) enforcement por acción — `Permission::NamespaceDelete` + separación estricta delete≠write opt-in (hoy DELETE mapea a `AccessMode::Write`, `middleware.rs:243-251`); (b) roles namespace-scoped configurables (hoy solo admin/reader/writer hardcoded en `router.rs:141-159`; `NamespaceRead/Write` no registrables desde `RbacCfg`) — **MEMG-04 (2026-10-05) entregó el registro mínimo programático (`RbacCfg.roles` read/write); quedan env/TOML + acciones estrictas**; (c) trust aplicado al retrieval HTTP explícito (search/list — es la vía de revisión hoy; requiere store de clasificación core + decisión de wire); (d) promoción curada trusted con linaje (alineada con MGR-12/SCH-01) + split de razón `deny=<acl\|trust>`; (e) superficie no gobernada `pipeline_worker` L3 (`run_context_assembly` → `perform_auto_recall` allow-all → `context/<session>/__assembled`, default on, scheduler 60s — review P2-01 R1): dotar al worker de policy (global/por sesión) o declarar el límite. Acción propuesta: slices — (a)+(b) juntos (modelo de acciones + `RbacCfg` extendido aditivo/opt-in + **ADR** por cambio de semántica de auth), luego (c), (d), (e). Medición: `rg -n "strict per-action separation is FIND-301" src/server/middleware.rs` -> `:244` y `rg -n "NamespaceRead|NamespaceWrite" src/server/router.rs` -> `:152`, `:158` (2026-11-30). | Origen: MEMG-10 (master-plan 0.9.0, Task 54) · stop L1559 2026-10-05 | MGR-04 |
+| `FIND-301` | 🟠 Media | **MGR-04 restante: enforcement RBAC por acción (roles configurables + `NamespaceDelete`) + trust en retrieval HTTP + promoción curada** | `src/rbac.rs:17-27` · `src/server/middleware.rs:243-251` · `src/server/router.rs:141-159` · `src/config.rs:260-270` (`RbacCfg.roles`) | 🟠 1-2sem | 🟠 Media | 🆕 Pendiente | Detectado por MEMG-10 (2026-10-05, stop del plan Task 54 L1559: "1mes sin contrato → spec + clase mínima (trusted/tainted + gate de inyección) + FIND del RBAC por acción restante"): entregados spec MGR-04 (`git show 7114ec20f^:docs/dev/research/mgr-04-policy-engine.md`) + trust gate trusted/tainted end-to-end en las 4 superficies VER-04 (proxy/MCP, knobs opt-in) + audit de denials RBAC por acción (`auth_rbac`, tests read/write/delete). Quedan: (a) enforcement por acción — `Permission::NamespaceDelete` + separación estricta delete≠write opt-in (hoy DELETE mapea a `AccessMode::Write`, `middleware.rs:243-251`); (b) roles namespace-scoped configurables (hoy solo admin/reader/writer hardcoded en `router.rs:141-159`; `NamespaceRead/Write` no registrables desde `RbacCfg`) — **MEMG-04 (2026-10-05) entregó el registro mínimo programático (`RbacCfg.roles` read/write); quedan env/TOML + acciones estrictas**; (c) trust aplicado al retrieval HTTP explícito (search/list — es la vía de revisión hoy; requiere store de clasificación core + decisión de wire); (d) promoción curada trusted con linaje (alineada con MGR-12/SCH-01) + split de razón `deny=<acl\|trust>`; (e) superficie no gobernada `pipeline_worker` L3 (`run_context_assembly` → `perform_auto_recall` allow-all → `context/<session>/__assembled`, default on, scheduler 60s — review P2-01 R1): dotar al worker de policy (global/por sesión) o declarar el límite. Acción propuesta: slices — (a)+(b) juntos (modelo de acciones + `RbacCfg` extendido aditivo/opt-in + **ADR** por cambio de semántica de auth), luego (c), (d), (e). Medición: `rg -n "strict per-action separation is FIND-301" src/server/middleware.rs` -> `:244` y `rg -n "NamespaceRead\|NamespaceWrite" src/server/router.rs` -> `:152`, `:158` (2026-11-30). | Origen: MEMG-10 (master-plan 0.9.0, Task 54) · stop L1559 2026-10-05 | MGR-04 |
 | `FIND-302` | 🟡 Media | **MEMG-17 restante: integrar el DEK registry al write path L1 (erasure de memorias L1 end-to-end) + recibos de rollback + firma de recibos** | `vanta-memory/src/core/record/l1_writer.rs` · `vanta-memory/src/utils/erasure.rs` | 🟠 1-2sem | 🟡 P2 | 🆕 Pendiente | Detectado por MEMG-17 (2026-10-05, scope declarado de las 3 piezas): entregados rollback semántico (versión append-only + snapshot con linaje/declaración FIND-287), erasure criptográfica (registry de DEK random por scope, wrapped con el master `Cipher`, destrucción + tombstone) y recibo verificable de erasure (contrato VER-02, no claim-driven, sin firma). Queda fuera del corte declarado: (a) sellar los payloads L1 con envelopes por scope/registro en el write path (`write_memory`/`put_record`) para que la erasure cubra memorias L1 reales, no solo blobs sellados vía `seal` (blobs caller-held); (b) recibos de rollback (atadura criptográfica del linaje — el contrato L1585 no los exige; `RollbackReport` cubre el linaje semántico); (c) firma ML-DSA-65 de recibos — no sancionada por spec en el run, delegada a vanta-audit (VER-01 §Diseño). | Origen: MEMG-17 (master-plan 0.9.0, Task 55) · scope declarado 2026-10-05 | MEMG-13 · VER-02 |
 
 | `FIND-303` | 🟡 Media | **MEMG-05 restante: transporte sync event-log + bindings de `merge_record` + vector-clock/CRDT-lite** | `src/sdk/merge.rs` · `src/sdk/api/memory.rs` (`merge_record`) · `src/wal_shipping.rs` | 🔴 2-3sem | 🟠 Media | 🆕 Pendiente | Detectado por MEMG-05 (2026-10-05, stop del plan Task 57 L1648: "2-3sem sin contrato → estrategia declarada + implementación mínima en el escenario único fijado + FIND del resto (réplicas/CRDT)"): entregados ADR-0055 (escenario federación + estrategia + límites + upgrade) + `Embedded::merge_record` (LWW explícito `(updated_at_ms, contenido canónico)` + detección de conflicto + `merge_lock` + tests de convergencia determinista, 9/9) en el core SDK. Quedan: (a) **transporte de sync** device↔device (event-log) que lleve los registros a la ruta de merge — `wal_shipping` sigue siendo replicación unidireccional sin merge; (b) **bindings** de `merge_record` (MCP/HTTP/Python/WASM/TS) para que la federación no sea solo Rust; (c) upgrade **vector clocks** (detectar concurrencia causal real + corregir skew de relojes de pared) → CRDT-lite field-level sobre update operations (strategy:412); (d) persistencia de conflictos (conflict log/cuarentena del perdedor) si el producto la quiere; (e) `merge_record` batch si un transporte lo pide. Acción propuesta: slice por consumidor (transporte primero, bindings con él). | Origen: MEMG-05 (master-plan 0.9.0, Task 57) · stop L1648 2026-10-05 | MEMG-05 |
@@ -259,7 +259,7 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 | `FIND-399` | 🟡 Media | **100 referencias a nombres de workflow renombrados en 24 ficheros de documentacion viva** | `docs/dev/operations/CI_POLICY.md:494`, `docs/dev/operations/TEST_MAP.md:17-33`, `docs/dev/operations/ci-cd-guide.md:29`, `docs/dev/master-index.md:279-287`, `docs/index.md:415-431`, `docs/dev/workflow/gate-docs-21.md:2`, `docs/dev/workflow/sec-codeql-30.md:2`, `docs/dev/workflow/heavy-certification-50.md:2`, `docs/user/operations/BENCHMARKS.md:20`, `docs/user/glosario/ci-cd.md:61` | 🟡 1d | 🟠 Media | 🆕 Pendiente | Conteo: 100 ocurrencias en 24 `.md` vivos (excluyendo archive/plans/tasks/avance/reviews/research/CHANGELOG). Nombres viejos: `heavy-certification-50.yml`/`heavy-certification.yml` (real `certification.yml`), `gate-docs-21.yml`/`gate-docs.yml` (real `docs-gates.yml`), `sec-codeql-30.yml`/`sec-codeql.yml` (real `platform-ops.yml`), `ci-rust-10.yml` (real `ci-rust.yml`), `fuzz-40.yml`, `heavy-bench-nightly-51.yml`. Los propios runbooks titulan el workflow por el nombre viejo y `docs/index.md` (generado) los indexa asi. **Amplia** `FIND-204` (que cubria solo `CONTRIBUTING.md` + `.config/nextest.toml` y quedo "sweep incompleto"), sin duplicarlo. Fix: sweep completo empezando por `CI_POLICY.md` (politica normativa) y `TEST_MAP.md`; renombrar los ficheros de runbook. | Origen: docs/dev/reviews/audit-deep-w5-docs-20261020-033416.md | Ver: FIND-204, FIND-385, FIND-409 |
 | `FIND-400` | 🟡 Media | **README.md afirma que el entorno del benchmark §1 esta versionado en el repo; BENCHMARKS.md dice lo contrario** | `README.md:480` vs `docs/user/operations/BENCHMARKS.md:20` | 🟢 2h | 🟠 Media | 🆕 Pendiente | `README.md:480` -> "Regla 11: bench file + environment versioned in-repo" para las cifras de §1. `BENCHMARKS.md:20` -> "GitHub rotates the underlying runner hardware - treat these values as run-scoped certification output, not a fixed-machine baseline". Afirmaciones opuestas sobre el mismo conjunto de numeros (Recall@10 0.9560, p50 1.2 ms, 4.88x) que el README publica. Fix: propagar en el README la advertencia de run-scoped, o versionar un entorno de referencia en el repo. Medición: `rg -n "environment versioned in-repo" README.md` -> `:480` y `rg -n "not a fixed-machine baseline" docs/user/operations/BENCHMARKS.md` -> `:20` (2026-11-30). | Origen: docs/dev/reviews/audit-deep-w5-docs-20261020-033416.md | Ver: FIND-393, FIND-394 |
 | `FIND-409` | 🟡 Media | **Un ADR aceptado afirma un resultado de verificacion que es falso** | `docs/dev/architecture/adr/ADR-0030-brand-identity-naming-convention.md:46` | 🟡 1d | 🟠 Media | 🆕 Pendiente | El ADR afirma "NO hay badges rotos - todos los workflows referenciados en README (`ci-rust.yml`, `gate-docs-21.yml`, `sec-codeql-30.yml`, ...)". Dos de los tres no existen, y el README cita ademas `gate-docs.yml` y `sec-codeql.yml`, que tampoco. `documentation-skill` §4: un ADR aceptado es inmutable, asi que el fix es un ADR nuevo que lo sustituya via `supersedes:`, no editar el cuerpo. | Origen: docs/dev/reviews/audit-deep-w5-docs-20261020-033416.md | Ver: FIND-385, FIND-399 |
-| `FIND-403` | 🟡 Media | **4 modulos de `src/` sin ninguna referencia desde la suite de tests** | `src/tui/mod.rs:1` (`utils`, `shred` y `skills` si aparecen en `tests/`) | 🟡 1d | 🟠 Media | 🆕 Pendiente | Busqueda de cada modulo como `modulo::` en los 135 ficheros de `tests/`: `tui` -> 0 refs (873 lineas, REPL 447), `utils` -> 0 (327 lineas, incluye `confidence_metrics.rs` y `duplicate_prevention.rs`), `shred` -> 0, `skills` -> 0. `wiki` -> 1, `agentic` -> 1, `physical_plan` -> 2. Modulos de produccion sin test. Fix: anadir tests para la logica pura de `src/utils` y para el REPL de `src/tui`; test de humo para `shred` y `skills`. Medición: `rg -c "tui::" tests` -> 0 hits, y `rg -c "utils::|shred::|skills::" tests` -> 88/67/56 en `tests/api/public-api.txt` y `tests/fastgate_and_group_commit_test.rs` (2026-11-30). | Origen: docs/dev/reviews/audit-deep-w6-tests-20261020-033416.md | - |
+| `FIND-403` | 🟡 Media | **4 modulos de `src/` sin ninguna referencia desde la suite de tests** | `src/tui/mod.rs:1` (`utils`, `shred` y `skills` si aparecen en `tests/`) | 🟡 1d | 🟠 Media | 🆕 Pendiente | Busqueda de cada modulo como `modulo::` en los 135 ficheros de `tests/`: `tui` -> 0 refs (873 lineas, REPL 447), `utils` -> 0 (327 lineas, incluye `confidence_metrics.rs` y `duplicate_prevention.rs`), `shred` -> 0, `skills` -> 0. `wiki` -> 1, `agentic` -> 1, `physical_plan` -> 2. Modulos de produccion sin test. Fix: anadir tests para la logica pura de `src/utils` y para el REPL de `src/tui`; test de humo para `shred` y `skills`. Medición: `rg -c "tui::" tests` -> 0 hits, y `rg -c "utils::\|shred::\|skills::" tests` -> 88/67/56 en `tests/api/public-api.txt` y `tests/fastgate_and_group_commit_test.rs` (2026-11-30). | Origen: docs/dev/reviews/audit-deep-w6-tests-20261020-033416.md | - |
 | `FIND-393` | 🟡 Media | **Los resultados de recall (BEIR) y los de north-star/memoria no tienen artefacto versionado** | `benchmarks/beir_recall_report.json`, `evals/memory_bench_report.json`, `evals/memory_harness_report.json` | 🟠 1-2d | 🟠 Media | 🆕 Pendiente | Los 4 JSON de resultados de calidad estan gitignored; los unicos artefactos de benchmark versionados son `benchmarks/criterion_baseline.json`, `benchmarks/python_baseline.json`, `benchmarks/wasm_threads_results*.json` y `embeddings/sanity_report.json`. Consecuencia (Regla 11): las cifras de recall/nDCG y de north-star que aparezcan en docs no son reproducibles por un tercero. Fix: versionar un subconjunto pequeno y determinista (p.ej. el SciFact ya medido) usando los markers `<!-- BENCHMARK_METRICS_START/END -->` que ya usa `BENCHMARKS.md`. | Origen: docs/dev/reviews/audit-deep-w7-benchmarks-20261020-033416.md | Ver: FIND-315, FIND-400 |
 | `FIND-394` | 🟡 Media | **El benchmark canonico `canonical_p99` nunca se mide en el gate de PR: solo se compila** | `.github/workflows/nightly.yml:437` (compile-gate), `.github/workflows/nightly.yml:622` (medicion) | 🟡 1d | 🟠 Media | 🆕 Pendiente | `nightly.yml:437` = `cargo bench -p vantadb --bench canonical_p99 --no-run` (compile-gate, no mide). La medicion real esta en `nightly.yml:622` (nightly = Heavy). En `ci-rust.yml` (Fast Gate) no hay ninguna invocacion de `cargo bench`. El baseline publicado (`BENCHMARKS.md:450`) es de 2026-10-29 y nadie lo re-mide antes de mergear, pese a que la Regla 9 exige before/after contra el. Fix: anadir al Fast Gate un step que mida y compare el p99 contra `benchmarks/criterion_baseline.json` con un margen. Medición: `rg -n "cargo bench" .github/workflows/ci-rust.yml` -> 0 hits y `rg -n "canonical_p99" .github/workflows/nightly.yml` -> `:437` compile-gate, `:622` medicion (2026-11-30). | Origen: docs/dev/reviews/audit-deep-w7-benchmarks-20261020-033416.md | Ver: FIND-393, FIND-395 |
 | `FIND-395` | 🟡 Media | **13 de los 23 benches Rust no se ejecutan en ningun workflow** | `benches/param_sweep.rs:1`, `benches/scores_semantics.rs:1`, `benches/sparse_hot_path.rs:1`, `benches/purge_expired.rs:1`, `benches/wal_throughput.rs:1` | 🟠 1-2d | 🟠 Media | 🆕 Pendiente | `certification.yml` invoca 10 benches (hnsw_pure, hybrid_queries, stress_test, bench_concurrent, ingestion_concurrent, canonical_p99, memory_budget, incremental_bench, ivf_bench, high_density); los 13 restantes no aparecen en ningun workflow. Entre ellos estan los que miden las caracteristicas documentadas: `scores_semantics` (contrato de scoring), `memory_budget` (presupuesto de memoria), `sparse_hot_path`, `purge_expired` (TTL), `wal_throughput` (durabilidad de la WAL). Fix: clasificarlos explicitamente (Fast / Heavy / no mantenidos) y mover `param_sweep` y `backend_compare` a Heavy. | Origen: docs/dev/reviews/audit-deep-w7-benchmarks-20261020-033416.md | Ver: FIND-394 |
@@ -677,97 +677,17 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 
-## Media 2026-11-24 - Triage de la certificación pesada (derivadas de FIND-328)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
 ## Media 2026-11-24 - Higiene de gates locales (derivadas del cierre de Fase 1)
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-907` | 🟡 Media | **`actionlint` no es lento: CUELGA — 33 h con 0,8 s de CPU consumida, y ningún gate puede distinguir un cuelgue de un lint lento** — `Medición:` 33 h de pared contra 0,8 s de CPU en una sesión; re-medido el 2026-11-28 fichero por fichero sobre 21 workflows con 1.7.7 (pinneada de CI) y 1.7.12 (PATH) → 0-1 s cada uno, exit 0 | `.githooks/pre-commit` (§actionlint) · `.githooks/pre-push` · `.github/workflows/docs-gates.yml:238-242` | 🟢 2-4h (bisección) | 🟢 Baja | 🟡 Pendiente (2026-11-28) — mitigado con `timeout 60`, causa raíz sin diagnosticar | **Síntoma:** el proceso cuelga, no corre lento (33 h de reloj, 0,8 s de CPU: cero progreso, no trabajo). Bloquea commits porque el hook espera. **Sin reproducción el 2026-11-28:** los 21 workflows se lintean en 0-1 s con las dos versiones, y el árbol previo (`e69bc7def^:ci-rust.yml`) tampoco reproduce. **Disparador documentado:** un `run:` grande, o un comentario DENTRO de `run:` que parezca shell (el propio `docs-gates.yml:238-242` lo registró y lo esquivó partiendo el step). **Mitigación aplicada (2026-11-28):** `timeout 60` en los dos hooks + versión fijada y comparada contra el pin de CI, y un cuelgue se reporta como HANG, nunca como resultado de lint. **No es riesgo de CI:** allí ya hay `timeout-minutes: 5`; es riesgo de sesión. **Coste de reproducirlo para upstream:** 2-4 h de bisección y hoy no hay sujeto que reproduzca. **Criterio de cierre:** un caso mínimo reproducible en un workflow del repo, o el reporte upstream con la versión afectada. Si no aparece, la fila queda como limitación conocida y el `timeout` es la respuesta definitiva. | Origen: auditoría del harness de esta sesión (2026-11-28) · Ver: `.githooks/pre-commit` §actionlint, `FIND-784` (el mismo binario leía stdin) | — |
 
-## Media 2026-11-24 - Gates que no muerden (derivadas del cierre de Fase 1/2)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-24 - Bench canónico sin baseline (derivada de FIND-317)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-24 - Residuales de los bindings AST JSON (derivadas de FIND-156)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-24 - Flake de macOS y gate de WASM por `head_commit` (derivadas del monitor de CI)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-24 - El hook nuevo y el árbol compartido (derivada de FIND-718)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
 ## Media 2026-11-25 - Flaky bajo carga que contamina el baseline de mutación (derivada de FIND-717)
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-727` | 🟡 Media | **Test flaky bajo carga: `mcp_init::tests::test_brain_profile_degraded_warning_on_probe_timeout` rompe el baseline de mutación y puede fabricar un falso "caught"** | `vantadb-mcp/tests/` · job `mutation-test` (`.github/workflows/certification.yml`) | 🟢 2-3h | 🟡 Media | 🟡 Pendiente (2026-11-25) | Detectado al medir el presupuesto de `FIND-717`: con el corpora completo bajo carga, este test rompe el baseline (exit 4 de cargo-mutants, que es "baseline del proyecto no verde"), así que el job queda rojo por un motivo que no es la mutación. Peor: si el baseline falla después de aplicar un mutante, el mutante se cuenta como **caught** aunque el test no lo haya matado → señal falsa en la dirección optimista, que es la peligrosa. Acción: hacer el test determinista (mismo patrón que `FIND-724`: sincronizar por señal, no por tiempo) o excluirlo del baseline con justificación. Contrato: 20 corridas del filtro bajo carga sin un fallo, y el job de mutación publica `baseline: ok`. | Origen: `FIND-717` (2026-11-25) | Ver: `FIND-717`, `FIND-724` |
-
-## Media 2026-11-25 - Gates que faltan en `vantadb-ts` (derivada de FIND-728)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-25 - El verificador de TSan no verifica (derivada del monitor del push)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-25 - El golden de API pública puede auto-actualizarse con una variable vacía (derivada de FIND-722)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-25 - Tests con path fijo en `%TEMP%` (derivada de FIND-732)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-25 - El extractor de API cuenta `impl` de tipos privados (derivada de FIND-733)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-25 - Devolver el detector de data races (derivada de FIND-734)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-25 - Los binarios locales stale hacen que cualquier verificación MCP mienta (derivada de MCP-47)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-25 - El recolector de temporales es ciego a los ficheros sueltos (derivada de FIND-735)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-26 - El check de frescura del CLI existe pero nadie lo ejecuta (derivada de FIND-98)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-26 - `cargo doc -D warnings` sigue roto en cuatro crates más (derivada de FIND-740)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
 
 ## Media 2026-11-26 - Los ids de escena/persona no son nodos del grafo: la arista de linaje nunca se crea (derivada de FIND-747)
 
@@ -787,56 +707,11 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-772` | 🟡 Media | **Los records escritos antes del fix de `FIND-756` no ganan sus aristas de linaje hasta que se reescriban: no hay backfill** | `vanta-memory/src/core/scene/scene_index.rs` · `persona_generator.rs` · `l1_writer.rs` | 🟡 no medido | 🟡 Media | 🟡 Pendiente (2026-11-26) | Consecuencia directa de la decisión de `ADR-0066`: las aristas se crean **después del `put`**, así que sólo existen para lo que se escriba a partir del fix. Todo L1/L2/L3 histórico queda sin linaje hasta que se reescriba, y **nadie ha medido cuánto es eso** — el arquitecto lo declara explícitamente como "coste no medido" en vez de estimarlo. Consecuencia práctica: `graph_bfs` sobre datos viejos devuelve menos de lo que el usuario espera, y no hay forma de distinguir "no hay linaje" de "el linaje no se calculó". **Contrato:** (a) medir el volumen (cuántos records L1/L2/L3 no tienen arista `derived_from`), y (b) decidir por escrito: backfill por script de una pasada, backfill perezoso al leer, o **declarar el hueco** con una marca visible (p. ej. `lineage: "pre-ADR-0066"`). Sin (a), cualquier opción es una apuesta. | Origen: `FIND-756` (2026-11-26) | Ver: `FIND-756`, `ADR-0066` |
 
-## Alta 2026-11-26 - `add_edge` es get-modify-insert sin lock y el fix de linaje lo activa (derivada de FIND-756)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-26 - El campaign MCP no es una fuente de estado fiable: el plan file ES la base de datos (derivada de la auditoría del harness)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-26 - El parser del campaign devuelve 0 tareas: el state machine entero está apagado en silencio (derivada de la auditoría del harness)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Critica 2026-11-26 - El helper de commit creó dos commits de arbol vacio (2.365 borrados) reportando "failed" (derivada de la ronda 3 del harness)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-26 - Cinco aristas conocidas del gate de contrato del harness (cierre de H-02-H-07)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-26 - El helper sigue siendo vulnerable a la muerte del proceso antes de validar (cierre de H-02-H-07)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
 ## Baja 2026-11-26 - Las cifras y las sondas del harness no son reproducibles desde el repo (cierre de H-02-H-07)
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-781` | 🔵 Baja | **El informe y el task file del harness publican cifras que no coinciden entre sí y sondas sin comando: `11/11` vs `12/12`, y "9/9 sondas" cita `MEMG-03.md`, que **no existe** en HEAD** | `docs/dev/reviews/2026-11-26-harness-hardening.md` §D.2-D.3 · `docs/dev/tasks/H-02-H-07.md:249` y `:167` | 🟢 30min | 🔵 Baja | 🟡 Pendiente (2026-11-26) | Es el defecto que el propio gate combate, dentro del gate: dos documentos con **dos números** para la misma corrida, y una sonda publicada sin el input que la hace re-ejecutable — `MEMG-03.md` fue **borrado el 2026-10-22** en `2d9d66a`, así que "MEMG-03 con fila propia → exit 0" no se puede repetir sin saber que el revisor lo **reconstruyó** con `git show 83ef556f7:docs/dev/tasks/MEMG-03.md`. **Contrato:** una sola cifra por corrida, y cada sonda con su **comando exacto y su input** — incluida la reconstrucción, si el fichero ya no existe. | Origen: review de cierre de `H-02-H-07` (2026-11-26) | Ver: `FIND-779` |
-
-## Alta 2026-11-26 - La resolucion del TOML de ingest existe tres veces y la de produccion usa data_dir (derivada de WIRE-19)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-26 - El contador de FIND-768 cuenta 0 tests y aborta la certificacion (regresion del wave)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-26 - Un required check en skipped satisface el candado: el merge se cierra con tres suites sin ejecutar
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
 
 ## Media 2026-11-26 - Dos jobs de HEAVY fallan sin dejar log y nadie sabe por que (derivada del inventario de workflows)
 
@@ -849,28 +724,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-791` | 🟡 Media | **`Linux Snapshot Certification` **no es required**, así que el bug del contador pudo haber pasado verde; y `Adapter compat` exporta el nombre **sin expandir la matrix**, así que si algún día fuera required **jamás** satisfaría** | ruleset `23692587` · `.github/workflows/snapshot-certification.yml` (`on.push.paths`) · `.github/workflows/ci-fleet.yml` (`name: Adapter compat` con la matrix sin expandir) | 🟡 no medido | 🟡 Media | 🟡 Pendiente (2026-11-26) | Dos casos de la misma clase, medidos por el monitor de `dca7d5818`. **(a)** La lane de certificación de snapshots **no está en el ruleset** de `develop`, así que el contador roto de `FIND-785` —que daba **0 de 42**— habría pasado inadvertido si nadie mirase el run. **Pero añadirla no es trivial:** su `on.pull_request` tiene un filtro de `paths` de ~20 entradas, así que en cualquier PR que no las toque el context quedaría **ausente** (deadlock `FIND-765`) — y quitarlo cuesta **214 tests en 7 fases** por PR, un coste **no medido**. Es la misma decisión que `FIND-770` (570 s vs 9062 s) y merece la misma medición. **(b)** `Adapter compat` publica el literal de la matrix (dos `${…` sin expandir): hoy no es required y no duele, pero el nombre real del check **nunca** existe, así que el día que alguien lo añada al ruleset se quedará esperándolo para siempre. **Contrato:** (a) medir la wall-clock de la lane y decidir con el número: required + filtro fuera (con guard interno, patrón `FIND-770`), o declarar por escrito que no se exige y por qué; (b) expandir el nombre del check de `Adapter compat` a un literal por combinación, o aceptar que nunca será required y decirlo en el workflow. **Caso de prueba:** un PR que no toque ninguna ruta de `paths` debe reportar el context (verde, rojo o `skipped`) o el ruleset no debe exigirlo. | Origen: monitor de `dca7d5818` (2026-11-26) | Ver: `FIND-787`, `FIND-765`, `FIND-770`, `FIND-785` |
-
-## Alta 2026-11-26 - Un filtro nextest que matchea 0 tests sale verde: el gate se apaga solo con un typo
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - La certificacion no corre cuando cambia la resolucion del ingest ni el proxy: el paths: cubre el 9 % de los ficheros que certifica
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - AG-03: un create fallido deja el hilo persistido y reintentar lo duplica
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-
-## Media 2026-11-27 - AG-05: el TTL de los threads nunca expira porque el GcWorker esta muerto
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
 
 ## Media 2026-11-27 - UT-03: el docstring del filtro enseña la composición racy (el primitivo atómico ya existe)
 
@@ -892,88 +745,11 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-806` | 🟡 Media | **el modo Monitor no muestra nada** y su mensaje miente: `refresh()` es un no-op y el texto dice que las consultas se ven ahí, pero **ni el REPL ni la API alimentan ese campo** | `src/tui/monitor.rs:33-37` | 🟢 1-2h | 🟡 Media | 🟡 Pendiente (2026-11-27) | Un panel que promete visibilidad y no la tiene es peor que no tenerlo: el operador cree estar mirando y no mira nada. **Contrato:** o se alimenta (y `refresh()` lee algo real) o **se retira el modo** — la tercera opción, dejarlo mintiendo, es la que hay hoy. Verificación: con consultas en curso el panel muestra **el conteo real**; si se retira, el modo no aparece en la UI ni en el doc. | Origen: `FIND-607` (partida 2026-11-27) | Ver: `FIND-607`, `FIND-800` |
 
-## Alta 2026-11-27 - El guard required no reporta en pushes docs-only: hereda el paths de ci-rust
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-27 - FEATURES.md miente en tres puntos medidos: nueve vs cinco flags, wheel y un workflow inexistente
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-
-## Baja 2026-11-27 - Cuatro ficheros citan vantadb/src/lib.rs en comentarios: el prefijo que la norma prohibe
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - "re-verificado" no significa verificado: 4 de 9 hijas describian codigo borrado 24 dias antes
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - El rebuild borra el id sin prueba positiva de ausencia: corrupcion leida como "no existe"
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - Una rama es estado global: un checkout -b movio cuatro commits de tres carriles
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - tests/ esta allowlisteado entero en gitleaks: un secreto ahi es invisible
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - docs-gates filtra el push por 21 patrones y el 18 por ciento queda fuera
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - El guard no mide si un upstream falla y el scope es docs-only
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-27 - benches/common/gen_dataset.rs rompe el pre-push de cualquier carril Rust
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-27 - Barrido de marcas verificado: cerrado (4 lotes, censo a 0; el gate queda en check-harness-contract)
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Baja 2026-11-27 - La matriz de features quedo stale porque el doc que la cita se corrigio
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Media 2026-11-27 - El WIP cronico de H-02-H-07 envenena el indice generado
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
-## Alta 2026-11-27 - El repositorio del harness no tiene hooks: sus commits saltan el gate entero
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
 ## Media 2026-11-27 - El tag del indice de texto es reversible por diccionario: falta k_blind
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-829` | 🟡 Media | **el `tag8` del índice de texto es recuperable por diccionario**: sin `k_blind` del registro, un atacante con el disco puede probar tokens y confirmar cuáles están indexados | `src/text_index.rs` (`tag8`) · `ADR-0057` | 🟡 2-4h | 🟡 Media | 🟡 **PARCIAL** (2026-11-28) — medición + contrato entregados, **implementación pendiente** | Lo declaró el cierre de `FIND-513`: la clave del posting ya no lleva el token **en claro** (`tag8(x)=SHA-256(domain‖x)[0..8]`, componentes legibles 5→0), pero un hash **sin clave** de un espacio pequeño es reversible por diccionario. **Medido** (2026-11-28, contra una partición `TextIndex` real, 200 palabras de diccionario y 40 tokens indexados): **40/40 recuperados = 100 %**, 0 falsos positivos; `rg -c 'k_blind' src` → **0**. **Entregado:** la medición como test (`f829_unkeyed_tag_is_recovered_by_dictionary_measured`, asserta el número de hoy para obligar a invertirlo) y el contrato completo en `docs/dev/tasks/FIND-829.md` §2 (`k_blind = HKDF-SHA256(DEK del artefacto, info="vanta:text-index:blind:v1")`, marcador v5/derived 3/sparse v3 + rebuild, y la decisión abierta: qué tag cuando el cifrado está apagado). **Falta:** exponer el secreto desde el registro de `ADR-0057` a las funciones de clave (hoy puras, sin handle del motor) — **dueño: `vanta-arch`**, después un carril Rust. | Origen: cierre de `FIND-513` (2026-11-27) | Ver: `FIND-513`, `FIND-830` |
-
-## Alta 2026-11-27 - El indice derivado y los sparse postings siguen con la clave en claro
-
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|---|---|---|---|---|---|---|---|---|---|
-
 
 ## Media 2026-11-29 - Dos tests de vantadb-mcp se contaminan por estado global
 
