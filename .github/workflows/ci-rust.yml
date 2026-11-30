@@ -1358,10 +1358,12 @@ jobs:
     #   green. Zero false positives in the window, one real red swallowed.
     # READING IT: cost is NOT what justifies this key — 10m46s is affordable
     # and the scope is already narrow (`-p vantadb`, Heavy tier skipped below,
-    # 16 `--skip`s). Dropping it is a gate decision for the owner, not a
-    # mechanical edit: it makes ASan red on real breakage, i.e. it starts
-    # working. Until then, a red under this key is still a red to triage.
-    continue-on-error: true # CATEGORY: NON-CRITICAL - ASan no bloquea el PR: es una senal de seguridad costosa y ruidosa; los required checks siguen siendo fmt, clippy y la matriz de tests
+    # 16 `--skip`s). The owner decided to DROP it (2026-11-29): ASan is now a
+    # blocking signal. Evidence behind the decision, measured over the last 20
+    # push runs: 17 green, 2 red, 1 omitted; ZERO false positives; the last run
+    # spent 10m46s of a 75m budget, so the tolerance was never used for cost —
+    # and on 2026-11-28 it swallowed a real red (3 `certified_delete` tests in
+    # SIGABRT, run concluded `success`). A red here is now a red to fix.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1398,7 +1400,8 @@ jobs:
           echo "ASAN_SYMBOLIZER_PATH=$SYMBOLIZER" >> "$GITHUB_ENV"
           echo "Using symbolizer: $SYMBOLIZER"
 
-      # CATEGORY: BEST-EFFORT — job-level continue-on-error covers this
+      # CATEGORY: BLOCKING since 2026-11-29 — the job-level continue-on-error
+      # was removed, so a failure here fails the job (and the workflow).
       # FIND-236 (2026-10-04): `sift1m_competitive_benchmark` is skipped below —
       # it carries a release-only guard that panics in debug by design
       # (tests/certification/competitive_bench.rs:64), keeping this job red with
