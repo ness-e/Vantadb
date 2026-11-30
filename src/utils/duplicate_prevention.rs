@@ -21,15 +21,42 @@ const K_SALTS: [u64; 3] = [0x5A5A5A5A5A5A5A5A, 0x3C3C3C3C3C3C3C3C, 0x1E1E1E1E1E1
 /// Useful in multi-writer concurrent scenarios where multiple agents
 /// may attempt to insert the same record simultaneously.
 ///
+/// # Two disjoint hash domains
+///
+/// One bit array, two position derivations that never overlap:
+///
+/// | Domain | Entry points | Hashed as |
+/// |---|---|---|
+/// | **bytes** | [`Self::check_and_mark`] | the content bytes (`calculate_dual_hashes_bytes`) |
+/// | **key** | [`Self::is_duplicate`], [`Self::mark_processed`], [`Self::is_role_blocked`], [`Self::block_role`] | `u128` ids and `&str` roles (`calculate_hashes`) |
+///
+/// A bit set through one domain is **not** visible through the other: marking
+/// record `42u128` does not make `b"42"` a duplicate, and admitting content
+/// does not block any id. Pick one domain per key and stay in it — mixing them
+/// silently loses the duplicate protection.
+///
+/// # Atomic admission
+///
+/// [`Self::check_and_mark`] tests and sets under **one** write-lock
+/// acquisition: of N threads offering the same content, exactly one gets
+/// `false` (fresh, it owns the insert) and the rest get `true`.
+///
+/// The `is_duplicate` + `mark_processed` pair is **not** atomic — two
+/// acquisitions of the same lock, so two threads can both read "fresh" and
+/// both proceed. It has no atomic form for `u128` ids: there is no
+/// `check_and_mark(u128)`. Do not compose that pair to decide admission; it is
+/// for single-writer inspection only. A concurrent caller holding an id can
+/// hash the id's bytes and use [`Self::check_and_mark`] instead.
+///
 /// # Example
-/// ```no_run
+/// ```
 /// use vantadb::utils::duplicate_prevention::DuplicatePreventionFilter;
 ///
 /// let filter = DuplicatePreventionFilter::new(100_000);
-/// let record_id = 12345u128;
+/// let record = br#"{"user":"a","fact":"prefers dark mode"}"#;
 ///
-/// if !filter.is_duplicate(record_id) {
-///     filter.mark_processed(record_id);
+/// // One lock acquisition: fresh means this writer owns the insert.
+/// if !filter.check_and_mark(record) {
 ///     // Proceed with insert
 /// }
 /// ```
@@ -131,6 +158,10 @@ impl DuplicatePreventionFilter {
     }
 
     /// Mark a record ID as processed to prevent future duplicates.
+    ///
+    /// **Key domain** — invisible to [`Self::check_and_mark`]. Pairing this
+    /// with [`Self::is_duplicate`] is *not* an atomic admission test: two
+    /// threads can both observe "fresh". Single-writer use only.
     pub fn mark_processed(&self, record_id: u128) {
         let idxs = self.calculate_hashes(&record_id);
         self.set_bits(&idxs);
@@ -139,6 +170,10 @@ impl DuplicatePreventionFilter {
     /// Check if a record ID has already been processed.
     ///
     /// Returns `true` if the record is likely a duplicate (false positives possible).
+    ///
+    /// **Key domain** — blind to anything [`Self::check_and_mark`] marked. See
+    /// the type-level note before composing it with
+    /// [`Self::mark_processed`].
     pub fn is_duplicate(&self, record_id: u128) -> bool {
         let idxs = self.calculate_hashes(&record_id);
         self.check_bits(&idxs)
@@ -148,6 +183,11 @@ impl DuplicatePreventionFilter {
     /// atomically in a single write lock acquisition.
     ///
     /// Returns `true` if it was already marked (duplicate), `false` if it was fresh and is now marked.
+    ///
+    /// **Bytes domain** — positions come from `calculate_dual_hashes_bytes`, so
+    /// nothing marked through the key domain ([`Self::mark_processed`],
+    /// [`Self::block_role`]) is visible here, and vice versa. This is the only
+    /// atomic admission primitive on the type.
     pub fn check_and_mark(&self, content: &[u8]) -> bool {
         let idxs = self.calculate_dual_hashes_bytes(content);
         let mut bit_array = self.bit_array.write();
@@ -294,6 +334,97 @@ mod tests {
 
         assert!(!filter.check_and_mark(content));
         assert!(filter.check_and_mark(content));
+    }
+
+    /// FIND-804: the primitive the docstring now publishes is atomic — of N
+    /// threads offering the same content at the same instant, exactly one is
+    /// admitted (`false`). The racy `is_duplicate` + `mark_processed`
+    /// composition this replaces admits two or more.
+    #[test]
+    fn check_and_mark_admits_exactly_one_of_n_racing_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+
+        const THREADS: usize = 8;
+        for round in 0..100 {
+            let filter = DuplicatePreventionFilter::new_with_bits(1 << 16);
+            let barrier = Barrier::new(THREADS);
+            let winners = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..THREADS {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        if !filter.check_and_mark(b"same content") {
+                            winners.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+            assert_eq!(
+                winners.load(Ordering::Relaxed),
+                1,
+                "round {round}: exactly one thread may be admitted"
+            );
+        }
+    }
+
+    /// FIND-804 (RED): the composition the docstring used to publish —
+    /// `is_duplicate` then `mark_processed` — is **not** atomic. The barrier
+    /// forces both threads to have read before either writes, which is exactly
+    /// the interleaving a real multi-writer gets by luck: both are admitted.
+    /// This is the defect the doc used to teach, kept as a guard — if someone
+    /// rewrites `check_and_mark` as this pair, the atomicity test above fails
+    /// and this one says why.
+    #[test]
+    fn the_racy_composition_the_doc_used_to_publish_admits_both_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+
+        let filter = DuplicatePreventionFilter::new_with_bits(1 << 20);
+        let key = 12_345u128;
+        let barrier = Barrier::new(2);
+        let winners = AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let fresh = !filter.is_duplicate(key);
+                    barrier.wait(); // both have read: the window is open
+                    if fresh {
+                        filter.mark_processed(key);
+                        winners.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(
+            winners.load(Ordering::Relaxed),
+            2,
+            "the two-acquisition pair admits both writers — that is why the \
+             docstring now publishes `check_and_mark`"
+        );
+    }
+
+    /// FIND-804: the two hash domains are disjoint, as the type doc declares.
+    /// A key-domain mark is invisible to the bytes domain and vice versa — so
+    /// mixing them silently loses the protection instead of sharing it.
+    #[test]
+    fn key_and_byte_domains_do_not_see_each_other() {
+        // 2^20 bits keeps accidental bit overlap negligible (3 positions each).
+        let filter = DuplicatePreventionFilter::new_with_bits(1 << 20);
+        filter.mark_processed(42u128);
+        assert!(
+            !filter.check_and_mark(b"42"),
+            "the bytes domain must be blind to a key-domain mark"
+        );
+
+        let filter = DuplicatePreventionFilter::new_with_bits(1 << 20);
+        assert!(!filter.check_and_mark(b"42"), "first sighting is fresh");
+        assert!(
+            !filter.is_duplicate(42u128),
+            "the key domain must be blind to a bytes-domain mark"
+        );
     }
 
     #[test]
