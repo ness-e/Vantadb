@@ -8,7 +8,7 @@ description: "Vulnerabilidad P0 de integridad/confidencialidad en cifrado at-res
 
 - **Plan:** docs/dev/plans/2026-11-07-consolidacion-tecnica-pre-v0100.md
 - **Prioridad:** 🔴 P0 · **Esfuerzo:** 🟡 4h · **Wave:** 1
-- **Estado:** ⏳ IN PROGRESS
+- **Estado:** ✅ COMPLETED - el predicado unico (`encryption_decision_for`) y el fail-closed entraron en `a59e7927e`, con los tests de registry borrado y de decision del engine. La fila salio del Backlog en su dia y este fichero quedo en IN PROGRESS: `check-closure.ps1 -All` lo reportaba como huerfano (cerrado el 2026-11-30).
 - **SDP:** security-and-hardening, systematic-debugging, test-driven-development, doubt-driven-development
 
 ## Spec

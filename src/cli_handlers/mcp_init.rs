@@ -22,6 +22,44 @@ const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Polling interval while waiting for the version probe subprocess to exit.
 const VERSION_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+/// Spawn attempts while the resolved binary is still busy (see [`is_binary_busy`]).
+const VERSION_PROBE_SPAWN_ATTEMPTS: u32 = 5;
+
+/// Whether a spawn failed because the executable is still being written or scanned.
+///
+/// `ETXTBSY` ("Text file busy") is transient and reproducible: any process that
+/// inherits a writable fd for a freshly written binary makes `exec` fail, which
+/// happens under parallel test execs (`fork` storms) and while an antivirus scans
+/// a file it has just seen created. Windows reports the same situation as
+/// `ERROR_SHARING_VIOLATION` / `ERROR_LOCK_VIOLATION`.
+fn is_binary_busy(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::ExecutableFileBusy {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(32) | Some(33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Runs `op`, retrying a bounded number of times while it fails with a busy binary.
+fn retry_while_binary_busy<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut attempt = 1;
+    loop {
+        match op() {
+            Err(e) if is_binary_busy(&e) && attempt < VERSION_PROBE_SPAWN_ATTEMPTS => {
+                std::thread::sleep(Duration::from_millis(10 * u64::from(attempt)));
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Result of probing a resolved CLI binary for its semantic version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BinaryVersionProbe {
@@ -48,13 +86,14 @@ fn parse_semver_triple(output: &str) -> Option<(u64, u64, u64)> {
 
 /// Runs `<binary> --version` with a strict timeout so `mcp init` never hangs.
 fn probe_binary_version(binary: &Path, timeout: Duration) -> BinaryVersionProbe {
-    let mut child = match Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    let mut child = match retry_while_binary_busy(|| {
+        Command::new(binary)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    }) {
         Ok(child) => child,
         Err(e) => return BinaryVersionProbe::Unverifiable(e.to_string()),
     };
@@ -365,6 +404,50 @@ fn cmd_mcp_init_with_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ASan (required since `3ae7fd37e`) caught this on 2026-11-30:
+    // `test_brain_profile_no_warning_when_binary_meets_minimum_version` panicked
+    // with "Text file busy (os error 26)" because the fixture writes a binary and
+    // execs it immediately — under ASan's fork storm another process inherits a
+    // writable fd and `exec` fails. Both branches of the retry are pinned here so
+    // the guard cannot silently become "never retry" or "retry forever".
+    #[test]
+    fn test_busy_binary_is_retried_but_other_errors_are_not() {
+        let mut attempts = 0;
+        let out: std::io::Result<()> = retry_while_binary_busy(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(out.is_ok(), "a transient busy binary must be retried");
+        assert_eq!(attempts, 3, "two busy failures then success = 3 attempts");
+
+        let mut not_found_attempts = 0;
+        let err = retry_while_binary_busy(|| {
+            not_found_attempts += 1;
+            Err::<(), _>(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        assert!(err.is_err());
+        assert_eq!(
+            not_found_attempts, 1,
+            "a permanently missing binary must not be retried"
+        );
+
+        let mut exhausted = 0;
+        let err = retry_while_binary_busy(|| {
+            exhausted += 1;
+            Err::<(), _>(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+        });
+        assert!(err.is_err());
+        assert_eq!(
+            exhausted,
+            i32::try_from(VERSION_PROBE_SPAWN_ATTEMPTS).unwrap(),
+            "a binary that stays busy must stop after the bounded attempts"
+        );
+    }
 
     #[test]
     fn test_unsupported_client_rejected() {

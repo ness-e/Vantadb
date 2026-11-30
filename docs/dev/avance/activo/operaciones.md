@@ -1281,3 +1281,18 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Task file:** [FIND-909](../../tasks/FIND-909.md)
 
 
+
+### El probe de `mcp init` fallaba con el binario ocupado, y el reintento es acotado (`FIND-922`)
+
+- **Quién lo encontró:** ASan, el primer push después de que `3ae7fd37e` le quitara la tolerancia. El rojo era real y preexistente: `test_brain_profile_no_warning_when_binary_meets_minimum_version` paniqueaba con `Text file busy (os error 26)`.
+- **Premisa medida:** el spawn se ejecutaba **una sola vez** y convertía todo error en `Unverifiable`, sin distinguir "no existe" de "está ocupado un instante". `ETXTBSY` lo produce cualquier proceso que herede un fd escribible del fichero: bajo la tormenta de `fork()` de ASan, otro test lo provoca.
+- **El cambio:** `is_binary_busy` (`ExecutableFileBusy` en Unix, `ERROR_SHARING_VIOLATION`/`LOCK_VIOLATION` en Windows) y `retry_while_binary_busy` con **5 intentos** y backoff de 10-40 ms (≤150 ms, contra un techo de 2 s). Cualquier otro error no se reintenta.
+- **Medición:** `cargo test -p vantadb --lib -- cli_handlers::mcp_init::tests` → **14/14**; el binario ocupado se reintenta (**3 intentos** para 2 fallos), `NotFound` **no** se reintenta, y el busy perpetuo para en **5**.
+- **No se tocó el fixture:** es el input del defecto. Arreglarlo ahí habría escondido que el producto tenía el mismo problema con un binario recién instalado y el antivirus encima.
+- **Task file:** [FIND-922](../../tasks/FIND-922.md)
+
+### Tres cierres que quedaron a medias, y ahora estan escritos (`FIND-585`, `FIND-587`, `H-02-H-07`)
+
+- **Qué pasaba:** `check-closure.ps1 -All` estaba **rojo desde hace días** por tres task files en `IN PROGRESS` cuya fila ya había salido del Backlog. El invariante de cierre estaba bien; lo que faltaba era la última línea.
+- **Lo verificado, uno por uno:** `FIND-585` entró en `a59e7927e` (predicado único `encryption_decision_for` + fail-closed con `EncryptionCorrupt`); `FIND-587` entró con su review de auditoría (`8f2a5f867`, `28586b96f`, `69662a0bc`: lock `.vanta.lock`, `.bak` durable, `--new-key` retirado); `H-02-H-07` tenía el frontmatter en `completed` y el review P2-01 aprobado, y sólo el cuerpo decía `IN PROGRESS`.
+- **Resultado:** `check-closure.ps1 -All` → **CLOSURE OK (whole tree)**, por primera vez en la sesión. Las tres eran **P0 de seguridad** (`FIND-585`/`587`) con el código y los tests en `HEAD`: el riesgo no era el código, era que nadie podía probar que estaban cerradas.

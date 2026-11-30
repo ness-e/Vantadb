@@ -8,7 +8,7 @@ description: Tres defectos en vanta-cli encryption rotate (src/clihandlers/encry
 
 - **Plan:** docs/dev/plans/2026-11-07-consolidacion-tecnica-pre-v0100.md (Task 10)
 - **Prioridad:** 🔴 P0 · **Esfuerzo:** 🟡 4h · **Wave:** 1 (tras FIND-585 `a59e7927e`, convive con FIND-508)
-- **Estado:** ⏳ IN PROGRESS
+- **Estado:** ✅ COMPLETED - el lock `.vanta.lock`, la durabilidad del `.bak` y el retiro de `--new-key` en favor de `--new-key-file`/`--new-key-stdin` entraron con su review de auditoria (`8f2a5f867`, `28586b96f`, `69662a0bc`). La fila salio del Backlog y este fichero quedo en IN PROGRESS: `check-closure.ps1 -All` lo reportaba como huerfano (cerrado el 2026-11-30).
 - **SDP:** security-and-hardening, test-driven-development, systematic-debugging, documentation-skill
 
 ## Spec
