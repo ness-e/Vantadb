@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Harness contract gate — H-02..H-07.
+ * Harness contract gate — H-02..H-08.
  *
  * Source of truth for what is checked: docs/dev/reviews/2026-11-26-harness-hardening.md
  * (§B). Every check here exists because a rule that lives only as prose can be
@@ -1056,6 +1056,60 @@ function checkPremise() {
   return bad;
 }
 
+function gitOut(argv) {
+  try {
+    return execFileSync("git", argv, {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function backlogIdsAt(rev) {
+  const txt = gitOut(["show", `${rev}:docs/dev/Backlog.md`]);
+  if (!txt) return null;
+  const s = new Set();
+  for (const m of txt.matchAll(/^\| `([A-Z][A-Z0-9]*-[A-Z0-9]+)` \|/gm)) s.add(m[1]);
+  return s;
+}
+
+/**
+ * H-08 — a closed row must have a task file.
+ *
+ * The task file is the CONTRACT declared before acting (pipeline-full.md,
+ * `⬜ PENDING`: DISCOVERY creates it). When the row leaves the Backlog and no
+ * task file exists, the only evidence left is the commit — and a commit cannot
+ * be contradicted. Measured 2026-11-30: three lanes worked without one and one
+ * closure (`FIND-911`) had none, so this gate exists because it already fired.
+ */
+function checkTaskFile() {
+  const bad = [];
+  const i = args.indexOf("--base");
+  let base = i >= 0 && args[i + 1] ? args[i + 1] : "origin/develop";
+  let before = backlogIdsAt(base);
+  if (!before) {
+    base = "HEAD~20";
+    before = backlogIdsAt(base);
+  }
+  const head = backlogIdsAt("HEAD");
+  if (!before || !head) {
+    return ["taskfile: cannot read docs/dev/Backlog.md at base/HEAD (H-08)"];
+  }
+  for (const id of [...before].filter((x) => !head.has(x)).sort()) {
+    const rel = `docs/dev/tasks/${id}.md`;
+    if (!exists(join(ROOT, rel))) {
+      bad.push(
+        `${id}: row closed in ${base}..HEAD with NO task file (${rel}) — a closure without a contract cannot be audited (H-08)`,
+      );
+    }
+  }
+  return bad;
+}
+
 function checkWaveQuotas() {
   const bad = [];
   const run = join(OPENCODE, "task-system/prompts/pipeline-run.md");
@@ -1314,6 +1368,7 @@ const CHECKS = [
   ["medicion (H-02)", checkMedicion],
   ["reverify (FIND-811)", checkReverify],
   ["premise (H-07)", checkPremise],
+  ["taskfile (H-08)", checkTaskFile],
   ["wave-quotas (H-06)", checkWaveQuotas],
   ["nextest-select (FIND-794)", checkNextestSelect],
   ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
