@@ -127,15 +127,18 @@ La razón es que la consulta del soak no es la de la sonda: filtra por `session_
 **rotativo** (8 sesiones) y con `exclude_superseded=True`, así que el PostFilter descarta
 la mayor parte de la ventana ANN, la página sale corta y entra el **fallback exacto**
 (`FIND-596`), que materializa el espacio candidato entero — un contrato de recall, no un
-descuido. Medido aparte con el shape del soak (8 sesiones, N fijo, 20 consultas):
+descuido. Medido aparte con el shape del soak (8 sesiones, N fijo, 20 consultas) y la
+puerta **conservadora**:
 
-| n | HEAD | HEAD + cambio |
-|---|---|---|
-| 315 | 0.717 ms | 1.146 ms (dentro del ruido) |
-| 2 000 | 15.328 ms | 9.786 ms (−36 %) |
+| n | HEAD | HEAD + cambio | ¿puerta abierta? |
+|---|---|---|---|
+| 315 | 0.700 ms | 0.715 ms | **no**: 0.125 × 315 = 39 < 32 × 4 = 128 → el margen la mantiene cerrada |
+| 2 000 | 14.741 ms | **10.517 ms (−29 %)** | sí: 0.125 × 2 000 = 250 > 128 |
 
-Es decir: la puerta **sí** se abre con el shape del soak, pero a 315 claves manda el
-fallback, y ese fallback es de quien posee `records_for_namespace`
+Es decir: con el shape del soak y ~8 sesiones, la puerta se abre a partir de ~1 024 claves
+(`128 / selectivity`), y por debajo **no hay regresión ni mejora** — se paga lo mismo que
+antes, que es exactamente el objetivo de un margen. El residual del soak a 300 turnos es
+el fallback exacto, y ese fallback es de quien posee `records_for_namespace`
 (`src/sdk/serialization/impl_export.rs`, carril de `FIND-829`) — no de esta tarea.
 Queda como delta (§6) con el número, no como arreglo silencioso.
 
@@ -243,8 +246,9 @@ cargo fmt --all -- --check                                                      
    que esta tarea apaga: es el **fallback exacto de página corta** (`FIND-596`), que
    materializa el espacio candidato entero cuando `exclude_superseded=True` vacía la
    ventana ANN. Vive en `records_for_namespace` (`src/sdk/serialization/impl_export.rs`,
-   carril de `FIND-829`). El shape del soak medido en aislamiento da −36 % a 2 000 claves
-   y empate a 315.
+   carril de `FIND-829`). Con la puerta conservadora el shape del soak medido en aislamiento
+   da **empate exacto a 315 claves** (0.700 vs 0.715 ms: el margen 4× la mantiene cerrada) y
+   **−29 % a 2 000** (14.741 → 10.517 ms).
 
 ## Invariantes (no romper)
 
