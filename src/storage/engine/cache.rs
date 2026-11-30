@@ -57,6 +57,30 @@ pub(crate) struct CacheLayer {
     pub(crate) warmer: crate::cache_warmer::CacheWarmer,
 }
 
+/// Evict the field with the fewest distinct values once `stats` holds more than
+/// `MAX_CARDINALITY_PAIRS` pairs — the single authority for that policy
+/// (FIND-915; call sites: insert, the two delete paths and the startup rebuild).
+///
+/// The tie-break is the FIELD NAME, never the map's iteration order. The old
+/// `min_by_key(|(_, m)| m.len())` left the survivor set to `HashMap` iteration
+/// order, which `RandomState` re-seeds per process: two runs over the same data
+/// could keep different fields, and a test that asserts which field falls passed
+/// three runs and failed the fourth in the same binary. Ordering by
+/// `(len, name)` makes the result a function of the data alone.
+pub(crate) fn cap_cardinality_pairs(stats: &mut HashMap<String, HashMap<String, usize>>) {
+    let total: usize = stats.values().map(|m| m.len()).sum();
+    if total <= crate::config::MAX_CARDINALITY_PAIRS {
+        return;
+    }
+    let victim = stats
+        .iter()
+        .min_by(|a, b| a.1.len().cmp(&b.1.len()).then(a.0.cmp(b.0)))
+        .map(|(field, _)| field.clone());
+    if let Some(field) = victim {
+        stats.remove(&field);
+    }
+}
+
 impl CacheLayer {
     /// Build an empty layer around a pre-built cardinality map.
     ///

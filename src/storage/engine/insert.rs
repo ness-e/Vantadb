@@ -37,18 +37,12 @@ pub(crate) fn batch_should_insert_hnsw(opts: &BatchInsertOptions, batch_len: usi
 }
 
 /// Cap cardinality pairs (was tripled inline: bump + both batch branches).
+///
+/// Delegates to [`crate::storage::engine::cache::cap_cardinality_pairs`], which
+/// is the single authority for the eviction policy and its deterministic
+/// tie-break (FIND-915).
 pub(crate) fn cap_cardinality(stats: &mut CardStats) {
-    let total: usize = stats.values().map(|m| m.len()).sum();
-    if total <= crate::config::MAX_CARDINALITY_PAIRS {
-        return;
-    }
-    if let Some(min_field) = stats
-        .iter()
-        .min_by_key(|(_, m)| m.len())
-        .map(|(k, _)| k.clone())
-    {
-        stats.remove(&min_field);
-    }
+    crate::storage::engine::cache::cap_cardinality_pairs(stats);
 }
 
 /// Decrement cardinality counts for an overwritten node's old fields.

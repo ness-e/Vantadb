@@ -252,17 +252,10 @@ impl StorageEngine {
                 }
             }
         }
-        // ponytail: drop the field with fewest entries if total pairs > global cap
-        let total: usize = stats.values().map(|m| m.len()).sum();
-        if total > crate::config::MAX_CARDINALITY_PAIRS {
-            if let Some(min_field) = stats
-                .iter()
-                .min_by_key(|(_, m)| m.len())
-                .map(|(k, _)| k.clone())
-            {
-                stats.remove(&min_field);
-            }
-        }
+        // Single authority for the eviction policy and its deterministic
+        // tie-break: a rebuild must keep the same fields a live insert would
+        // (FIND-915).
+        crate::storage::engine::cache::cap_cardinality_pairs(&mut stats);
         stats
     }
 

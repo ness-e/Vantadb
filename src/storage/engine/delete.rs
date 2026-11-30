@@ -95,17 +95,10 @@ impl StorageEngine {
                     val_map.retain(|_, &mut v| v > 0);
                 }
             }
-            // ponytail: drop the field with fewest entries if total pairs > global cap
-            let total: usize = stats.values().map(|m| m.len()).sum();
-            if total > crate::config::MAX_CARDINALITY_PAIRS {
-                if let Some(min_field) = stats
-                    .iter()
-                    .min_by_key(|(_, m)| m.len())
-                    .map(|(k, _)| k.clone())
-                {
-                    stats.remove(&min_field);
-                }
-            }
+            // Drop the field with fewest entries if total pairs > global cap.
+            // Single authority: `cap_cardinality_pairs` owns the policy AND its
+            // deterministic tie-break (FIND-915).
+            crate::storage::engine::cache::cap_cardinality_pairs(&mut stats);
         }
 
         // PERF-07: cascade — remove all edges referencing this node
@@ -230,17 +223,10 @@ impl StorageEngine {
                     }
                 }
             }
-            // ponytail: drop the field with fewest entries if total pairs > global cap
-            let total: usize = stats.values().map(|m| m.len()).sum();
-            if total > crate::config::MAX_CARDINALITY_PAIRS {
-                if let Some(min_field) = stats
-                    .iter()
-                    .min_by_key(|(_, m)| m.len())
-                    .map(|(k, _)| k.clone())
-                {
-                    stats.remove(&min_field);
-                }
-            }
+            // Drop the field with fewest entries if total pairs > global cap.
+            // Single authority: `cap_cardinality_pairs` owns the policy AND its
+            // deterministic tie-break (FIND-915).
+            crate::storage::engine::cache::cap_cardinality_pairs(&mut stats);
         }
 
         // Phase 2-3: WAL batch append + HNSW removal under one insert_lock guard

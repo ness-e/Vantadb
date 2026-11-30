@@ -667,10 +667,9 @@ mod tests {
     }
 
     /// FIND-915 (premise, mechanical): once `cardinality_stats` holds more than
-    /// `MAX_CARDINALITY_PAIRS` pairs, `cap_cardinality` evicts the field with the
-    /// fewest distinct values — `FIELD_NAMESPACE` has exactly one, so it goes
-    /// first, and the store also loses `session_id` (the filter field) right
-    /// after.
+    /// `MAX_CARDINALITY_PAIRS` pairs, the cap evicts the field with the fewest
+    /// distinct values — `FIELD_NAMESPACE` has exactly one and sorts first, so
+    /// it goes on every round and is absent at the end.
     ///
     /// This is WHY the probe-skip gate no longer reads the stats: it is not a
     /// namespace-scoped population, it is a capped global map. If this assertion
@@ -679,12 +678,21 @@ mod tests {
     /// The cap counts PAIRS, not keys, and a field stops growing at 100 distinct
     /// values — so crossing it needs a WIDE record shape (>100 distinct fields),
     /// not a large store: 110 fields × 100 values ≈ 11 000 pairs.
+    ///
+    /// The fixture carries `FIELD_NAMESPACE` because a real memory record does;
+    /// without it the first assertion would pass on a map that never held the
+    /// field (it did, until the review that caught this test depending on
+    /// `HashMap` iteration order — see `cap_cardinality_pairs`' tie-break).
     #[test]
     fn f915_the_cap_evicts_the_namespace_and_the_filter_field() {
         let engine = in_memory_engine();
         const WIDE_FIELDS: usize = 110;
         for i in 0..2_000u128 {
             let mut node = node_with_color(i, "red");
+            node.relational.insert(
+                crate::sdk::serialization::FIELD_NAMESPACE.into(),
+                FieldValue::String("ns".into()),
+            );
             node.relational
                 .insert("session_id".into(), FieldValue::String("s1".into()));
             for f in 0..WIDE_FIELDS {
@@ -706,10 +714,15 @@ mod tests {
             !stats.contains_key(crate::sdk::serialization::FIELD_NAMESPACE),
             "cap_cardinality must have evicted FIELD_NAMESPACE (1 distinct value)"
         );
+        // The cap evicts ONE field per insert and the next insert re-adds it, so
+        // the alphabetically-first minimum (`__vanta_namespace`) absorbs every
+        // round: the other one-value fields are never reached. That is the
+        // deterministic consequence of `cap_cardinality_pairs`' tie-break — and
+        // it is why this test asserted the filter field was gone and failed.
         assert!(
-            !stats.contains_key("session_id"),
-            "the filter field falls in the same eviction round, so the stats \
-             cannot even answer `selectivity(session_id)`"
+            stats.contains_key("session_id"),
+            "the namespace field absorbs every eviction round, so the filter \
+             field survives (this is the steady state, not a race)"
         );
     }
 

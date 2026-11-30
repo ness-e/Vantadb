@@ -1341,6 +1341,55 @@ fn d1a_cap_cardinality_drops_min_field_over_cap() {
 }
 
 #[test]
+fn d1a_cap_cardinality_tie_break_is_the_field_name_not_the_map_order() {
+    // FIND-915: `session_id` (1 value) tied with `color` and `__vanta_namespace`
+    // in the cost_estimator fixture and survived some runs and not others,
+    // because `min_by_key` broke the tie by HashMap iteration order. Same data
+    // inserted in the opposite order must now keep the SAME fields: the victim
+    // is chosen by (len, name), so `__vanta_namespace` falls first, then
+    // `color`, then `session_id` — and the 100-value fields stay.
+    use crate::storage::engine::cache::cap_cardinality_pairs;
+
+    let build = |order: [&str; 3]| {
+        let mut stats: std::collections::HashMap<String, std::collections::HashMap<String, usize>> =
+            Default::default();
+        for field in order {
+            stats.insert(
+                field.to_string(),
+                [("only".to_string(), 1)].into_iter().collect(),
+            );
+        }
+        // One field with 10 001 distinct values: over the cap on its own, and
+        // never the minimum, so it is never the victim.
+        stats.insert(
+            "wide".to_string(),
+            (0..crate::config::MAX_CARDINALITY_PAIRS + 1)
+                .map(|i| (format!("v{i}"), 1))
+                .collect(),
+        );
+        cap_cardinality_pairs(&mut stats);
+        let mut kept: Vec<String> = stats.keys().cloned().collect();
+        kept.sort();
+        kept
+    };
+
+    let forward = build(["__vanta_namespace", "color", "session_id"]);
+    let reverse = build(["session_id", "color", "__vanta_namespace"]);
+    assert_eq!(
+        forward, reverse,
+        "the survivor set must not depend on insertion/iteration order"
+    );
+    assert!(
+        !forward.iter().any(|f| f == "__vanta_namespace"),
+        "the alphabetically-first minimum is the victim, got {forward:?}"
+    );
+    assert!(
+        forward.iter().any(|f| f == "wide"),
+        "the 10 001-value field is never the minimum, got {forward:?}"
+    );
+}
+
+#[test]
 fn d1a_batch_wal_skip_flag_is_noop() {
     use super::super::BatchInsertOptions;
     let engine = in_memory_engine();

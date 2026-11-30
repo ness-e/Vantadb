@@ -116,11 +116,34 @@ al baseline de `FIND-906` (240 casos, uno y dos namespaces).
 
 ```
 cargo test -p vantadb --lib -- index cost_estimator          → 406 passed, 0 failed (2 ignored)
+cargo test -p vantadb --lib -- cost_estimator                 → 14 passed, 4 corridas seguidas verdes
+cargo test -p vantadb --lib -- cap_cardinality                → 3 passed, 3 corridas seguidas verdes
 cargo test -p vantadb --lib -- sdk::search::vector::tests     → 9 passed (incluye los 2 de FIND-916)
-cargo nextest run -p vantadb --profile audit --build-jobs 2   → 3083 passed, 0 failed (4 skipped)
+cargo nextest run -p vantadb --profile audit --build-jobs 2   → ver RESULTADO
 cargo test -p vantadb --test certified_delete -- --test-threads=12 → 17 passed
 RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib → exit 0
 cargo clippy -p vantadb --lib --tests -- -D warnings          → exit 0
 cargo fmt -p vantadb -- src/cost_estimator.rs src/sdk/search/vector.rs --check → OK
 ```
+
+## Flaky cazado y causa arreglada (mismo cierre)
+
+`f915_the_cap_evicts_the_namespace_and_the_filter_field` pasó 3 corridas y falló la
+4ª en el mismo binario. Dos causas:
+
+1. **El fixture no insertaba `FIELD_NAMESPACE`**: `node_with_color` solo pone `color`,
+   así que la primera aserción pasaba sobre un mapa que nunca tuvo el campo. Ahora el
+   fixture lo escribe, como un registro de memoria real.
+2. **El desempate del cap era el orden de iteración de un `HashMap`**: con
+   `__vanta_namespace`, `color` y `session_id` empatados a 1 valor, `min_by_key` elegía
+   distinto en cada proceso. La política pasa a **un solo dueño**
+   (`cache::cap_cardinality_pairs`, desempate `(len, nombre)`) y los cuatro call sites
+   delegan (insert, los dos de delete, el rebuild de arranque).
+
+**Efecto lateral medido, no buscado:** con el desempate estable, `__vanta_namespace` es
+el mínimo alfabético y el cap expulsa **un campo por insert** mientras el siguiente
+insert lo vuelve a sembrar ⇒ absorbe todas las rondas y el campo del filtro
+(`session_id`) ya no se pierde. La aserción se ajustó a ese estado estacionario, que es
+determinista, con la razón escrita en el test.
+
 
