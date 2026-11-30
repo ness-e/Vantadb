@@ -484,6 +484,12 @@ pub struct StorageEngine {
     /// Bidirectional edge label interner: String ↔ u32.
     /// Reduces per-edge label overhead from ~24-32 bytes to 4 bytes.
     pub(crate) label_intern: parking_lot::Mutex<LabelIntern>,
+    /// The key of the index blind tags (`FIND-829`), resolved once at the open.
+    ///
+    /// It is a **correctness input**, not a tunable: a keyless tag written into
+    /// a keyed index makes the record silently unreachable (the `R1` failure of
+    /// `FIND-830`). Passed by reference everywhere, never cloned into a global.
+    pub(crate) tag_key: crate::text_index::TagKey,
 }
 
 // ─── Internal helpers used across sub-modules ──────────────────
@@ -504,6 +510,12 @@ impl StorageEngine {
     /// `pub(crate)` so the surface is a deliberate accessor.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The key of the index blind tags (`FIND-829`) — `Unkeyed` for a plaintext
+    /// database, `Blind` when the backend is encrypted.
+    pub(crate) fn tag_key(&self) -> &crate::text_index::TagKey {
+        &self.tag_key
     }
 
     /// Mutable access to the engine's configuration.

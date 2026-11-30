@@ -106,7 +106,7 @@ fn bm25_terms_for_record(
     let Some(doc_stats) = Embedded::load_text_doc_stats(
         engine,
         &record.namespace,
-        &crate::text_index::record_tag(&record.key),
+        &crate::text_index::record_tag(engine.tag_key(), &record.key),
     )?
     else {
         return Ok(Vec::new());
@@ -131,7 +131,12 @@ fn bm25_terms_for_record(
         };
         let Some(posting_value) = engine.get_from_partition(
             BackendPartition::TextIndex,
-            &crate::text_index::posting_key(&record.namespace, &token, &record.key),
+            &crate::text_index::posting_key(
+                engine.tag_key(),
+                &record.namespace,
+                &token,
+                &record.key,
+            ),
         )?
         else {
             continue;
@@ -172,7 +177,12 @@ fn matched_phrases_for_record(
     for token in query_plan.terms {
         if let Some(value) = engine.get_from_partition(
             BackendPartition::TextIndex,
-            &crate::text_index::posting_key(&record.namespace, &token, &record.key),
+            &crate::text_index::posting_key(
+                engine.tag_key(),
+                &record.namespace,
+                &token,
+                &record.key,
+            ),
         )? {
             let posting = crate::text_index::decode_posting(&value)?;
             term_positions.insert(token, posting.positions);

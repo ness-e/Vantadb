@@ -26,8 +26,8 @@ pub(crate) fn ensure_text_index_query_ready(engine: &StorageEngine) -> Result<Te
             id: "bm25".into(),
         });
     };
-    if !Embedded::text_index_state_matches_spec(&state) {
-        let spec = crate::text_index::TextIndexSpec::default();
+    if !Embedded::text_index_state_matches_spec(engine.tag_key(), &state) {
+        let spec = crate::text_index::TextIndexSpec::current(engine.tag_key());
         return Err(Error::Validation {
             field: "text_index_schema".into(),
             reason: format!(

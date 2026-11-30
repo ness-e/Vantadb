@@ -133,8 +133,51 @@ keys additionally moved to a `v2` key prefix, so a stale entry is not even in th
 same keyspace. Pinned by
 `impl_index::tests::f830_no_clear_record_key_in_derived_or_sparse_keys` and
 `impl_rebuild::tests::f830_clear_key_indexes_are_rejected_and_rebuilt`. Design and
-delta: [`FIND-830`](../tasks/FIND-830.md); the keyed-tag contract that would make
-these tags non-reversible is [`FIND-829`](../tasks/FIND-829.md).
+delta: [`FIND-830`](../tasks/FIND-830.md).
+
+### Keyed blind tags (`FIND-829`): the mode is the marker
+
+The tag stops being a bare `SHA-256` **only when the database is encrypted**. The
+mode is the version: there is no migration step for a plaintext database, because
+the plaintext layout **is** the byte-for-byte layout of today.
+
+| Keyspace | Plaintext (unchanged) | Encrypted (`TagKey::Blind`) |
+|---|---|---|
+| Text index | marker `\xffvanta_text_v4\0`, schema 5/4, `KEY_FORMAT = "namespace\0tag8(token)tag8(record_key)"` | `\xffvanta_text_v5\0`, schema **6/5**, `KEY_FORMAT = "namespace\0tag8k(token)tag8k(record_key)"` |
+| Derived | `DERIVED_INDEX_SCHEMA_VERSION = 2` | **3** |
+| Sparse | `SPARSE_INDEX_SCHEMA_VERSION = 2`, key prefix `v2` | **3**, key prefix `v3` |
+
+`tag8k(x) = HMAC-SHA256(k_blind(family), domain \u2016 x)[0..8]`, with
+`k_blind(family) = HKDF-SHA256(DEK(Artifact::BackendKv), db_salt,
+"vanta:index-blind:v1" \u2016 family)` resolved **once per open** in
+`src/storage/engine/init.rs` (`DbEncryption::tag_key`) and carried on
+`StorageEngine` as an explicit `TagKey` \u2014 never a `thread_local`, never a global:
+a missing key writes a keyless tag into a keyed index, and the only symptom is a
+query that returns nothing.
+
+**Rebuild cost.** Only an **encrypted** database pays it (one pass over all records
+\u00d7 3 keyspaces, on the next writable open or offline with
+`vanta-cli rebuild-index --db <path>`); encryption is opt-in twice and outside
+`default`, so the affected population is ~0. The derivation is a pure function of
+`(DEK, db_salt)` \u2014 invariant under a master-key rotation, which re-wraps the DEK
+without changing it \u2014 so an interrupted rebuild converges to the same result.
+
+**Read-only opens do not rebuild** (`src/sdk/builder.rs`), so the rejection belongs
+to the query path: `ensure_text_index_query_ready` and
+`ensure_sparse_index_query_ready` compare against `TagKey`-derived versions and
+return `Validation` ("reopen it writable or run rebuild_index") instead of an
+empty result set.
+
+The internal-key classifiers accept **both** markers: a stale `v4` entry has to be
+recognised (and counted as stale) instead of being read as a posting.
+
+Pinned by `text_index::tests::f829_unkeyed_tag_is_byte_identical_to_the_historical_tag`
+(no rebuild for the plaintext mode),
+`impl_index::tests::f829_keyed_tag_is_not_recovered_by_dictionary` (the measured
+attack: 40/40 \u2192 0/40) and
+`impl_index::tests::f829_two_databases_tag_the_same_token_differently`.
+Design, rotation contract and what the key does *not* cover:
+[`FIND-829`](../tasks/FIND-829.md).
 
 ### Unified Header (`Header`)
 

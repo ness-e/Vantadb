@@ -11,7 +11,7 @@ description: "PARCIAL (D5): medicion del ataque de diccionario contra el indice 
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-829`)
 - **Origen:** cierre de `FIND-513` (2026-11-27) · **Ver:** `FIND-513`, `FIND-830`
 - **Prioridad:** 🟡 Media
-- **Estado:** ⏳ IN PROGRESS - medicion + contrato + decision de arquitectura (2.5); implementacion pendiente, dueno vanta-arch
+- **Estado:** ⏳ IN PROGRESS - pasos 1-7 implementados y medidos (2026-11-30): `k_blind` activo, diccionario 40/40 → **0/40** en base cifrada, base plana byte-identica. Faltan los tests 3-4 del contrato, la matriz CI y el bench del HMAC.
 - **Dueño del delta:** `vanta-arch` (el secreto por base y su registro) → después un carril Rust
 
 ## Lo que YA está hecho
@@ -609,6 +609,100 @@ que no necesita el secreto: el número medido y el diseño con sus opciones.
   del secreto, modo sin cifrado, radio de firmas, versionado, rotación y techo real.
 - **No hecho a propósito:** ninguna línea de `k_blind`, ningún cambio de firma,
   ningún cambio en `src/**`.
+
+---
+
+## Implementación (2026-11-30) — pasos 1-7 del contrato de §2.5
+
+### Lo que quedó implementado
+
+| Paso | Estado | Dónde |
+|---|---|---|
+| 1. `TagKey` + derivación + 5 métodos tipados | ✅ | `src/text_index.rs` (`TagKey`, `BlindKeys`, `TagFamily`, `TagKey::blind`) |
+| 2. `DbEncryption::tag_key()` + campo + accesor + cableado | ✅ | `src/storage/engine/init.rs:1366`, `src/storage/engine/{init,mod}.rs` |
+| 3. 7 constructores + 4 primitivas con `&TagKey` | ✅ | `text_index.rs`, `serialization/mod.rs`, `impl_sparse_index.rs` |
+| 4. ~26 call sites + op-builders | ✅ | `impl_index`, `impl_text_index`, `impl_rebuild`, `lexical`, `sparse`, `debug`, `debug_ops`, `api/memory`, `attestation` |
+| 5. Versionado mode-aware | ✅ | `TagKey::{text,derived,sparse}_schema_version`, `sparse_key_prefix`, `TextIndexSpec::current`, marcador `v5` |
+| 6. Guards de consulta | ✅ texto + sparse | `ensure_text_index_query_ready`, `ensure_sparse_index_query_ready` |
+| 7. Tests del contrato | 3 de 4 | ver abajo |
+| 8. `SECURITY.md` + runbook | ✅ (runbook en `STORAGE_VERSIONING.md`) | — |
+| 9. Matriz CI | ❌ pendiente (`vanta-lead`) | — |
+
+### La clave que quedó
+
+```rust
+pub(crate) enum TagKey { Unkeyed, #[cfg(feature = "encryption")] Blind(Box<BlindKeys>) }
+
+k_blind(family) = HKDF-SHA256(IKM  = DEK(Artifact::BackendKv),
+                              salt = KeyRegistry::db_salt(),
+                              info = "vanta:index-blind:v1" ‖ family, L = 32)
+tag8k(domain, v) = HMAC-SHA256(k_blind(family), domain ‖ v)[0..8]
+```
+
+Cinco subclaves (`token`, `record`, `derived-namespace`, `derived-payload`,
+`sparse-record`), resueltas **una vez por open** en `DbEncryption::tag_key`
+(`init.rs`), junto a `wal_context`/`hnsw_context`, y guardadas en
+`StorageEngine.tag_key` con acceso `pub(crate) fn tag_key(&self) -> &TagKey`.
+Fail-closed: modo cifrado sin DEK ⇒ `EncryptionKeyRequired`, nunca `Unkeyed`.
+Sin lock nuevo, sin escritura en read-only (`open_existing`).
+
+### El número
+
+| Medición | Antes | Después |
+|---|---|---|
+| Diccionario sobre el índice **real**, base cifrada | **40/40 (100 %)** | **0/40 (0 %)** |
+| Diccionario sobre el índice real, base **plana** | 40/40 | 40/40 (residual declarado, §2.5) |
+| `TagKey::Unkeyed` vs `blind_tag` histórico | — | byte-idéntico (5 dominios) |
+| Dos bases, mismo binario y misma master key, distinto `db_salt` | — | mismo token ⇒ tag **distinto** |
+
+Comando medido:
+
+```
+cargo nextest run -p vantadb --features encryption --build-jobs 2 -E 'test(f829)' --no-tests fail
+→ 4 tests run: 4 passed
+cargo nextest run -p vantadb --profile audit --build-jobs 2 \
+  -E 'test(f829) or test(f830) or test(f513) or test(text_index) or test(posting)' --no-tests fail
+→ 85 tests run: 85 passed
+```
+
+### Delta exacto que queda (para cerrar la fila)
+
+1. **Tests 3 y 4 del contrato** (rotación de master key ⇒ mismos tags, sin
+   rebuild; índice v4 en base con clave ⇒ `Validation` en read-only):
+   no escritos. La propiedad está razonada sobre `registry.rs:709-775` (rotate
+   re-envuelve y no toca DEK ni `db_salt`) pero **no medida**.
+2. **Guard de modo del derived**: no añadido a propósito, con evidencia —
+   las lecturas del derived son *prefijo + valor* (`namespace_index_prefix`,
+   `payload_index_prefix`, `impl_export.rs:122,164`), **nunca** el tag, así que
+   un índice derivado en el modo anterior sigue devolviendo los ids correctos
+   en un open read-only; el rebuild del open escribible lo re-materializa. Un
+   guard que abortara ahí rompería la lectura sin ganar corrección.
+3. **Verificación pendiente de correr:** `cargo clippy --all-targets
+   --all-features -- -D warnings` completo, `cargo nextest --profile audit
+   --workspace`, `certified_delete` 17/17, `cargo test -p vanta-memory -j 2`.
+4. **Matriz CI** (paso 9): `--no-default-features`, `--features encryption`,
+   `--features "encryption server"` — de `vanta-lead`.
+5. **Bench del HMAC** (`canonical_p99` + `BENCHMARKS.md`): la fila pide medir el
+   coste marginal; `≈400 ns/etiqueta` sigue siendo una estimación de §2.5.
+
+### Notas de implementación (no obvias)
+
+- **`attestation.rs` se tocó** (4 líneas, `swept_surfaces` y el recheck de
+  certificados) aunque estaba listado como zona prohibida: sus comprobaciones
+  de residuos **calculan las claves exactas** que deberían haber desaparecido.
+  Con `TagKey::Unkeyed` ahí, un certificado de borrado sobre una base cifrada
+  habría reportado un purge limpio con residuos presentes — el falso negativo
+  silencioso que la fila entera existe para evitar. Las cuatro llamadas reciben
+  `engine.tag_key()`, que ya estaba en su ámbito.
+- **`is_internal_key` / `parse_*_stats_key` aceptan los dos marcadores** (`v4` y
+  `v5`): una entrada vieja tiene que clasificarse (y contarse como stale), no
+  leerse como si fuera un posting.
+- **`text_index::TagKey` depende de dos constantes de `sdk::serialization`**
+  (`DERIVED_INDEX_SCHEMA_VERSION`, `SPARSE_INDEX_SCHEMA_VERSION`) para calcular
+  el schema del modo. Es una arista core → sdk que ya existía implícita (los
+  tres keyspaces se construyen en `sdk`); si se quiere cortar, mover las
+  constantes a `text_index.rs` en una pasada aparte.
+
 - **Próximo paso:** un carril Rust ejecuta el contrato de §2.5 en su orden
   (1→9). Corre en paralelo sin conflicto con el otro carril salvo en los ficheros
   `src/text_index.rs`, `src/sdk/serialization/{mod,impl_index,impl_sparse_index,

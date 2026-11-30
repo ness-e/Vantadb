@@ -13,11 +13,10 @@ use super::super::builder::Embedded;
 use super::super::serialization::{
     memory_node_id, memory_record_from_node_include_expired, memory_record_to_node_owned, now_ms,
     record_from_node, validate_confidence_fields, validate_key, validate_metadata,
-    validate_namespace, validate_vector_dimension, DERIVED_INDEX_SCHEMA_VERSION,
-    FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS, FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE,
-    FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS, FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON,
-    FIELD_QUARANTINE_REVIEW_DUE_MS, FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION,
-    SPARSE_INDEX_SCHEMA_VERSION, SPARSE_VECTOR_EXT_KEY,
+    validate_namespace, validate_vector_dimension, FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS,
+    FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE, FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS,
+    FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON, FIELD_QUARANTINE_REVIEW_DUE_MS,
+    FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION, SPARSE_VECTOR_EXT_KEY,
 };
 use super::super::types::*;
 use super::graph::{LABEL_DERIVED_FROM, LABEL_SUPERSEDED_BY, LABEL_SUPERSEDES_EDGE};
@@ -3147,24 +3146,30 @@ impl Embedded {
             // Purge version history of the expired key (VS-CORE-07) — best-effort.
             let _ =
                 super::super::version_history::purge_key(&engine, &record.namespace, &record.key);
-            all_ops.extend(Self::derived_delete_ops(record)?);
+            all_ops.extend(Self::derived_delete_ops(engine.tag_key(), record)?);
             // FIND-251: drop the sparse postings too — the same helper
             // `replace_derived_indexes` uses for the delete side of a sparse
             // replace. Without it the SparseIndex partition kept stale
             // postings for expired records.
-            all_ops
-                .extend(super::super::serialization::impl_sparse_index::sparse_delete_ops(record));
+            all_ops.extend(
+                super::super::serialization::impl_sparse_index::sparse_delete_ops(
+                    engine.tag_key(),
+                    record,
+                ),
+            );
             total_sparse_postings +=
                 super::super::serialization::impl_sparse_index::sparse_posting_count(record);
             total_payload_entries += record.metadata.len() as u64;
 
             let terms = crate::text_index::record_terms(&record.payload);
             all_ops.extend(crate::text_index::posting_delete_ops(
+                engine.tag_key(),
                 &record.namespace,
                 &record.key,
                 &record.payload,
             ));
             all_ops.push(crate::text_index::doc_stats_delete_op(
+                engine.tag_key(),
                 &record.namespace,
                 &record.key,
             ));
@@ -3198,10 +3203,17 @@ impl Embedded {
                 _ => {}
             }
             if next == 0 {
-                all_ops.push(crate::text_index::term_stats_delete_op(&namespace, &token));
+                all_ops.push(crate::text_index::term_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                ));
             } else {
                 all_ops.push(crate::text_index::term_stats_put_op(
-                    &namespace, &token, next,
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                    next,
                 )?);
             }
         }
@@ -3231,9 +3243,13 @@ impl Embedded {
                 _ => {}
             }
             if next_doc_count == 0 {
-                all_ops.push(crate::text_index::namespace_stats_delete_op(&namespace));
+                all_ops.push(crate::text_index::namespace_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                ));
             } else {
                 all_ops.push(crate::text_index::namespace_stats_put_op(
+                    engine.tag_key(),
                     &namespace,
                     &crate::text_index::TextNamespaceStats {
                         doc_count: next_doc_count,
@@ -3250,7 +3266,7 @@ impl Embedded {
         Self::apply_text_stats_cache_updates(&engine, &all_ops);
 
         if let Some(mut state) = Self::load_derived_index_state(&engine)? {
-            if state.schema_version == DERIVED_INDEX_SCHEMA_VERSION {
+            if state.schema_version == engine.tag_key().derived_schema_version() {
                 state.record_count = state.record_count.saturating_sub(count);
                 state.namespace_entries = state.namespace_entries.saturating_sub(count);
                 state.payload_entries = state.payload_entries.saturating_sub(total_payload_entries);
@@ -3259,7 +3275,7 @@ impl Embedded {
         }
 
         if let Some(mut state) = Self::load_text_index_state(&engine)? {
-            if Self::text_index_state_matches_spec(&state) {
+            if Self::text_index_state_matches_spec(engine.tag_key(), &state) {
                 state.record_count = state.record_count.saturating_sub(count);
                 state.posting_entries = state.posting_entries.saturating_sub(total_posting);
                 state.doc_stats_entries =
@@ -3276,7 +3292,7 @@ impl Embedded {
         // removed above — same adjustment `replace_derived_indexes` applies
         // for the (Some, None) delete case, batched.
         if let Some(mut state) = Self::load_sparse_index_state(&engine)? {
-            if state.schema_version == SPARSE_INDEX_SCHEMA_VERSION {
+            if state.schema_version == engine.tag_key().sparse_schema_version() {
                 state.record_count = state.record_count.saturating_sub(count);
                 state.posting_entries = state.posting_entries.saturating_sub(total_sparse_postings);
                 Self::write_sparse_index_state(&engine, &state)?;

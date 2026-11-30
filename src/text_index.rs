@@ -31,6 +31,8 @@ pub(crate) const ADVANCED_TOKENIZER_VERSION: u32 = 1;
 /// Storage key format description (the two tags are fixed-width, so there is
 /// no separator between them — `FIND-513`).
 pub(crate) const KEY_FORMAT: &str = "namespace\\0tag8(token)tag8(record_key)";
+/// Key format of the **keyed** layout (`FIND-829`): the tags are HMACs.
+pub(crate) const KEY_FORMAT_KEYED: &str = "namespace\\0tag8k(token)tag8k(record_key)";
 /// BM25 k1 parameter.
 pub(crate) const BM25_K1: f32 = 1.2;
 /// BM25 b parameter.
@@ -40,6 +42,9 @@ pub(crate) const BM25_B: f32 = 0.75;
 pub(crate) const BLIND_TAG_LEN: usize = 8;
 
 const INTERNAL_PREFIX: &[u8] = b"\xffvanta_text_v4\0";
+/// Marker of the keyed text-index layout (`FIND-829`): the internal keys of a
+/// database whose index tags are HMACs.
+const INTERNAL_PREFIX_KEYED: &[u8] = b"\xffvanta_text_v5\0";
 const TERM_STATS_TAG: &[u8] = b"term\0";
 const DOC_STATS_TAG: &[u8] = b"doc\0";
 const NAMESPACE_STATS_TAG: &[u8] = b"ns\0";
@@ -48,6 +53,236 @@ const NAMESPACE_STATS_TAG: &[u8] = b"ns\0";
 const TOKEN_TAG_DOMAIN: &[u8] = b"vanta:text-index:token:v4\0";
 /// Domain separator of the record tag (`FIND-513`).
 const RECORD_TAG_DOMAIN: &[u8] = b"vanta:text-index:record:v4\0";
+/// Domain separator of the namespace-index record tag (`FIND-830`).
+pub(crate) const NAMESPACE_INDEX_RECORD_DOMAIN: &[u8] = b"vanta:derived-index:namespace:v2\0";
+/// Domain separator of the payload-index record tag (`FIND-830`).
+pub(crate) const PAYLOAD_INDEX_RECORD_DOMAIN: &[u8] = b"vanta:derived-index:payload:v2\0";
+/// Domain separator of the sparse posting record tag (`FIND-830`).
+pub(crate) const SPARSE_RECORD_DOMAIN: &[u8] = b"vanta:sparse-index:record:v2\0";
+
+/// HKDF `info` root of the blind keys (`FIND-829`, `ADR-0057` D2).
+#[cfg(feature = "encryption")]
+const BLIND_INFO_ROOT: &[u8] = b"vanta:index-blind:v1";
+
+/// One of the five tag families (`FIND-829`).
+///
+/// Each family gets its **own** HKDF subkey, preserving the domain separation
+/// `FIND-830` introduced: a tag from one keyspace cannot be replayed into
+/// another even if the `HMAC` message were identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TagFamily {
+    /// Token tag of the text index.
+    Token,
+    /// Record tag of the text index (postings and doc stats).
+    Record,
+    /// Record tag of the derived namespace index.
+    DerivedNamespace,
+    /// Record tag of the derived payload index.
+    DerivedPayload,
+    /// Record tag of the sparse posting index.
+    SparseRecord,
+}
+
+impl TagFamily {
+    /// The `info` suffix that names this family in `HKDF-SHA256`.
+    #[cfg(feature = "encryption")]
+    const fn info(self) -> &'static [u8] {
+        match self {
+            TagFamily::Token => b"token",
+            TagFamily::Record => b"record",
+            TagFamily::DerivedNamespace => b"derived-namespace",
+            TagFamily::DerivedPayload => b"derived-payload",
+            TagFamily::SparseRecord => b"sparse-record",
+        }
+    }
+}
+
+/// The five `HMAC-SHA256` subkeys of a keyed database (`FIND-829`).
+#[cfg(feature = "encryption")]
+pub(crate) struct BlindKeys {
+    token: ring::hmac::Key,
+    record: ring::hmac::Key,
+    derived_namespace: ring::hmac::Key,
+    derived_payload: ring::hmac::Key,
+    sparse_record: ring::hmac::Key,
+}
+
+#[cfg(feature = "encryption")]
+impl BlindKeys {
+    fn for_family(&self, family: TagFamily) -> &ring::hmac::Key {
+        match family {
+            TagFamily::Token => &self.token,
+            TagFamily::Record => &self.record,
+            TagFamily::DerivedNamespace => &self.derived_namespace,
+            TagFamily::DerivedPayload => &self.derived_payload,
+            TagFamily::SparseRecord => &self.sparse_record,
+        }
+    }
+}
+
+/// The key of the index blind tags — **the** mode switch of the index
+/// (`FIND-829`).
+///
+/// `Unkeyed` is the historical layout, byte for byte: `SHA-256(domain ‖ value)`
+/// truncated to 8 bytes. A plaintext database keeps it, so **no existing base
+/// pays a rebuild** (the payload is already readable there, so blinding the
+/// index would protect nothing).
+///
+/// `Blind` is chosen only for a database whose registry says the backend is
+/// encrypted: `k_blind(family) = HKDF-SHA256(DEK(BackendKv), db_salt,
+/// "vanta:index-blind:v1" ‖ family)` and `tag = HMAC-SHA256(k_blind, domain ‖
+/// value)[..8]`. Rotating the **master key** re-wraps the DEK without changing
+/// it, so the tags survive a rotation; rotating the **DEK** would invalidate
+/// every tag and is forbidden by contract without a schema bump.
+///
+/// The value is passed by reference everywhere and never cloned: it is a
+/// correctness **input**, not an optimisation — passing the wrong one writes a
+/// keyless tag into a keyed index, and the only symptom is a query that returns
+/// nothing (`FIND-830` `R1`).
+pub(crate) enum TagKey {
+    /// Base plana: los tags históricos sin clave (`SHA-256(domain‖v)[0..8]`).
+    Unkeyed,
+    /// Base cifrada: HMAC-SHA256 bajo cinco subclaves derivadas del DEK.
+    #[cfg(feature = "encryption")]
+    Blind(Box<BlindKeys>),
+}
+
+impl TagKey {
+    /// Derive the keyed tag set from the backend DEK and the database salt.
+    ///
+    /// One HKDF extract + five expands, once per open — the hot path is a plain
+    /// `HMAC`.
+    #[cfg(feature = "encryption")]
+    pub(crate) fn blind(dek: &[u8], db_salt: &[u8]) -> Result<Self> {
+        let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, db_salt);
+        let prk = salt.extract(dek);
+        let derive = |family: TagFamily| -> Result<ring::hmac::Key> {
+            let info: [&[u8]; 2] = [BLIND_INFO_ROOT, family.info()];
+            let okm = prk.expand(&info, ring::hkdf::HKDF_SHA256).map_err(|_| {
+                Error::EncryptionKeyRequired {
+                    artifact: "index-blind".to_string(),
+                }
+            })?;
+            let mut subkey = [0u8; 32];
+            okm.fill(&mut subkey)
+                .map_err(|_| Error::EncryptionKeyRequired {
+                    artifact: "index-blind".to_string(),
+                })?;
+            Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &subkey))
+        };
+        Ok(TagKey::Blind(Box::new(BlindKeys {
+            token: derive(TagFamily::Token)?,
+            record: derive(TagFamily::Record)?,
+            derived_namespace: derive(TagFamily::DerivedNamespace)?,
+            derived_payload: derive(TagFamily::DerivedPayload)?,
+            sparse_record: derive(TagFamily::SparseRecord)?,
+        })))
+    }
+
+    /// Whether this database's index tags carry a key.
+    pub(crate) fn is_keyed(&self) -> bool {
+        !matches!(self, TagKey::Unkeyed)
+    }
+
+    /// The tag of `value` under `family`, with `domain` mixed into the message.
+    fn tag(&self, family: TagFamily, domain: &[u8], value: &[u8]) -> [u8; BLIND_TAG_LEN] {
+        #[cfg(feature = "encryption")]
+        if let TagKey::Blind(keys) = self {
+            let mut ctx = ring::hmac::Context::with_key(keys.for_family(family));
+            ctx.update(domain);
+            ctx.update(value);
+            let tag = ctx.sign();
+            let mut out = [0u8; BLIND_TAG_LEN];
+            out.copy_from_slice(&tag.as_ref()[..BLIND_TAG_LEN]);
+            return out;
+        }
+        // The unkeyed build never constructs a family: same bytes as `FIND-513`.
+        let _ = family;
+        blind_tag(domain, value)
+    }
+
+    /// Blind tag of a token (what the posting key carries instead of the token).
+    pub(crate) fn token(&self, token: &str) -> [u8; BLIND_TAG_LEN] {
+        self.tag(TagFamily::Token, TOKEN_TAG_DOMAIN, token.as_bytes())
+    }
+
+    /// Blind tag of a record key (postings, doc stats, term identity).
+    pub(crate) fn record(&self, key: &str) -> [u8; BLIND_TAG_LEN] {
+        self.tag(TagFamily::Record, RECORD_TAG_DOMAIN, key.as_bytes())
+    }
+
+    /// Blind tag of a record key in the derived namespace index.
+    pub(crate) fn derived_namespace(&self, key: &str) -> [u8; BLIND_TAG_LEN] {
+        self.tag(
+            TagFamily::DerivedNamespace,
+            NAMESPACE_INDEX_RECORD_DOMAIN,
+            key.as_bytes(),
+        )
+    }
+
+    /// Blind tag of a record key in the derived payload index.
+    pub(crate) fn derived_payload(&self, key: &str) -> [u8; BLIND_TAG_LEN] {
+        self.tag(
+            TagFamily::DerivedPayload,
+            PAYLOAD_INDEX_RECORD_DOMAIN,
+            key.as_bytes(),
+        )
+    }
+
+    /// Blind tag of a record key in the sparse posting index.
+    pub(crate) fn sparse_record(&self, key: &str) -> [u8; BLIND_TAG_LEN] {
+        self.tag(
+            TagFamily::SparseRecord,
+            SPARSE_RECORD_DOMAIN,
+            key.as_bytes(),
+        )
+    }
+
+    /// The internal-key marker of this mode.
+    pub(crate) fn internal_prefix(&self) -> &'static [u8] {
+        if self.is_keyed() {
+            INTERNAL_PREFIX_KEYED
+        } else {
+            INTERNAL_PREFIX
+        }
+    }
+
+    /// The text-index schema version of this mode.
+    pub(crate) fn text_schema_version(&self) -> u32 {
+        if self.is_keyed() {
+            TEXT_INDEX_SCHEMA_VERSION + 1
+        } else {
+            TEXT_INDEX_SCHEMA_VERSION
+        }
+    }
+
+    /// The derived-index schema version of this mode.
+    pub(crate) fn derived_schema_version(&self) -> u32 {
+        if self.is_keyed() {
+            crate::sdk::serialization::DERIVED_INDEX_SCHEMA_VERSION + 1
+        } else {
+            crate::sdk::serialization::DERIVED_INDEX_SCHEMA_VERSION
+        }
+    }
+
+    /// The sparse-index schema version of this mode.
+    pub(crate) fn sparse_schema_version(&self) -> u32 {
+        if self.is_keyed() {
+            crate::sdk::serialization::SPARSE_INDEX_SCHEMA_VERSION + 1
+        } else {
+            crate::sdk::serialization::SPARSE_INDEX_SCHEMA_VERSION
+        }
+    }
+
+    /// The sparse posting key prefix of this mode.
+    pub(crate) fn sparse_key_prefix(&self) -> &'static [u8] {
+        if self.is_keyed() {
+            b"v3"
+        } else {
+            b"v2"
+        }
+    }
+}
 
 /// A blind tag: the first 8 bytes of `SHA-256(domain ‖ value)`.
 ///
@@ -62,10 +297,11 @@ const RECORD_TAG_DOMAIN: &[u8] = b"vanta:text-index:record:v4\0";
 /// families, and each family passes its own domain separator (a shared domain
 /// would let an attacker join keys across partitions).
 ///
-/// `ponytail:` the tag is **unkeyed** — a targeted dictionary attack can still
-/// confirm that a guessed word is indexed. Keying it needs a per-database
-/// secret plumbed from the crypto registry (`ADR-0057` owns that mode record),
-/// which is a separate slice (`FIND-829`); declared in `SECURITY.md`.
+/// `FIND-829`: this is the **unkeyed** tag — the layout of every plaintext
+/// database, byte for byte as before. A targeted dictionary attack can confirm
+/// that a guessed word is indexed (`SECURITY.md` § Text index keys). The keyed
+/// variant is [`TagKey::Blind`]: same tag shape, `HMAC-SHA256` under a subkey
+/// derived from the backend DEK.
 pub(crate) fn blind_tag(domain: &[u8], value: &[u8]) -> [u8; BLIND_TAG_LEN] {
     let mut hasher = Sha256::new();
     hasher.update(domain);
@@ -127,6 +363,23 @@ impl Default for TextIndexSpec {
             tokenizer,
             key_format: KEY_FORMAT,
         }
+    }
+}
+
+impl TextIndexSpec {
+    /// The spec of the mode `tag_key` selects (`FIND-829`).
+    ///
+    /// `TagKey::Unkeyed` yields exactly [`TextIndexSpec::default`] — the layout
+    /// of every existing plaintext database. A keyed database gets a new marker
+    /// (`v5`) and a new `KEY_FORMAT`, so an index written in one mode is
+    /// recognisable as stale in the other and never read as if it matched.
+    pub(crate) fn current(tag_key: &TagKey) -> Self {
+        let mut spec = Self::default();
+        if tag_key.is_keyed() {
+            spec.schema_version = tag_key.text_schema_version();
+            spec.key_format = KEY_FORMAT_KEYED;
+        }
+        spec
     }
 }
 
@@ -569,14 +822,14 @@ fn literal_token_positions(text: &str) -> BTreeMap<String, Vec<u32>> {
 }
 
 /// Blind tag of a token (what the posting key carries instead of the token).
-pub(crate) fn token_tag(token: &str) -> [u8; BLIND_TAG_LEN] {
-    blind_tag(TOKEN_TAG_DOMAIN, token.as_bytes())
+pub(crate) fn token_tag(tag_key: &TagKey, token: &str) -> [u8; BLIND_TAG_LEN] {
+    tag_key.token(token)
 }
 
 /// Blind tag of a record key (what the posting/doc-stats keys carry instead
 /// of the record key).
-pub(crate) fn record_tag(key: &str) -> [u8; BLIND_TAG_LEN] {
-    blind_tag(RECORD_TAG_DOMAIN, key.as_bytes())
+pub(crate) fn record_tag(tag_key: &TagKey, key: &str) -> [u8; BLIND_TAG_LEN] {
+    tag_key.record(key)
 }
 
 /// Lowercase hex of a blind tag — the in-memory cache key of a token.
@@ -594,21 +847,21 @@ pub(crate) fn tag_hex(tag: &[u8]) -> String {
 /// `FIND-513`: `namespace \0 tag8(token) tag8(key)` — the namespace stays in
 /// clear (range scans and namespace purges need it), the token and the record
 /// key travel only as blind tags.
-pub(crate) fn posting_key(namespace: &str, token: &str, key: &str) -> Vec<u8> {
+pub(crate) fn posting_key(tag_key: &TagKey, namespace: &str, token: &str, key: &str) -> Vec<u8> {
     let mut index_key = Vec::with_capacity(namespace.len() + 1 + BLIND_TAG_LEN * 2);
     index_key.extend_from_slice(namespace.as_bytes());
     index_key.push(0);
-    index_key.extend_from_slice(&token_tag(token));
-    index_key.extend_from_slice(&record_tag(key));
+    index_key.extend_from_slice(&token_tag(tag_key, token));
+    index_key.extend_from_slice(&record_tag(tag_key, key));
     index_key
 }
 
 /// Build a posting prefix for scanning all entries of a namespace+token.
-pub(crate) fn posting_prefix(namespace: &str, token: &str) -> Vec<u8> {
+pub(crate) fn posting_prefix(tag_key: &TagKey, namespace: &str, token: &str) -> Vec<u8> {
     let mut prefix = Vec::with_capacity(namespace.len() + 1 + BLIND_TAG_LEN);
     prefix.extend_from_slice(namespace.as_bytes());
     prefix.push(0);
-    prefix.extend_from_slice(&token_tag(token));
+    prefix.extend_from_slice(&token_tag(tag_key, token));
     prefix
 }
 
@@ -628,72 +881,90 @@ pub(crate) fn posting_record_tag<'a>(prefix: &[u8], index_key: &'a [u8]) -> Opti
 }
 
 /// Check whether a key belongs to an internal (stats) prefix.
+///
+/// Both markers are recognised (`FIND-829`): a `v4` entry left behind by an
+/// older layout must still be classified — and counted as an unknown/stale
+/// entry — instead of being read as a posting.
 pub(crate) fn is_internal_key(key: &[u8]) -> bool {
-    key.starts_with(INTERNAL_PREFIX)
+    key.starts_with(INTERNAL_PREFIX) || key.starts_with(INTERNAL_PREFIX_KEYED)
 }
 
 /// Check whether a key is a term stats key.
 pub(crate) fn is_term_stats_key(key: &[u8]) -> bool {
-    key.starts_with(&internal_key_prefix(TERM_STATS_TAG))
+    is_internal_key(key) && internal_key_body(key).starts_with(TERM_STATS_TAG)
 }
 
 /// Check whether a key is a doc stats key.
 pub(crate) fn is_doc_stats_key(key: &[u8]) -> bool {
-    key.starts_with(&internal_key_prefix(DOC_STATS_TAG))
+    is_internal_key(key) && internal_key_body(key).starts_with(DOC_STATS_TAG)
 }
 
 /// Check whether a key is a namespace stats key.
 pub(crate) fn is_namespace_stats_key(key: &[u8]) -> bool {
-    key.starts_with(&internal_key_prefix(NAMESPACE_STATS_TAG))
+    is_internal_key(key) && internal_key_body(key).starts_with(NAMESPACE_STATS_TAG)
 }
 
-fn internal_key_prefix(tag: &[u8]) -> Vec<u8> {
-    let mut prefix = Vec::with_capacity(INTERNAL_PREFIX.len() + tag.len());
-    prefix.extend_from_slice(INTERNAL_PREFIX);
+/// The bytes after whichever internal marker the key carries.
+pub(crate) fn internal_key_body(key: &[u8]) -> &[u8] {
+    if let Some(body) = key.strip_prefix(INTERNAL_PREFIX) {
+        return body;
+    }
+    key.strip_prefix(INTERNAL_PREFIX_KEYED).unwrap_or(&[])
+}
+
+fn internal_key_prefix(tag_key: &TagKey, tag: &[u8]) -> Vec<u8> {
+    let prefix_bytes = tag_key.internal_prefix();
+    let mut prefix = Vec::with_capacity(prefix_bytes.len() + tag.len());
+    prefix.extend_from_slice(prefix_bytes);
     prefix.extend_from_slice(tag);
     prefix
 }
 
 /// Build a prefix for scanning term stats entries in a namespace.
-pub(crate) fn term_stats_prefix(namespace: &str) -> Vec<u8> {
-    let mut prefix = internal_key_prefix(TERM_STATS_TAG);
+pub(crate) fn term_stats_prefix(tag_key: &TagKey, namespace: &str) -> Vec<u8> {
+    let mut prefix = internal_key_prefix(tag_key, TERM_STATS_TAG);
     prefix.extend_from_slice(namespace.as_bytes());
     prefix.push(0);
     prefix
 }
 
 /// Build a prefix for scanning doc stats entries in a namespace.
-pub(crate) fn doc_stats_prefix(namespace: &str) -> Vec<u8> {
-    let mut prefix = internal_key_prefix(DOC_STATS_TAG);
+pub(crate) fn doc_stats_prefix(tag_key: &TagKey, namespace: &str) -> Vec<u8> {
+    let mut prefix = internal_key_prefix(tag_key, DOC_STATS_TAG);
     prefix.extend_from_slice(namespace.as_bytes());
     prefix.push(0);
     prefix
 }
 
 /// Check whether a text index key belongs to the given namespace.
-pub(crate) fn text_index_key_belongs_to_namespace(key: &[u8], namespace: &str) -> bool {
+pub(crate) fn text_index_key_belongs_to_namespace(
+    tag_key: &TagKey,
+    key: &[u8],
+    namespace: &str,
+) -> bool {
     if !is_internal_key(key) {
         return key.starts_with(&posting_namespace_prefix(namespace));
     }
 
-    key.starts_with(&term_stats_prefix(namespace))
-        || key.starts_with(&doc_stats_prefix(namespace))
-        || key == namespace_stats_key(namespace)
+    key.starts_with(&term_stats_prefix(tag_key, namespace))
+        || key.starts_with(&doc_stats_prefix(tag_key, namespace))
+        || key == namespace_stats_key(tag_key, namespace)
 }
 
 /// Build a term stats key for a given namespace and token.
 ///
 /// `FIND-513`: the token is a blind tag — the term-stats partition used to
 /// carry one cleartext word per entry, which is the vocabulary itself.
-pub(crate) fn term_stats_key(namespace: &str, token: &str) -> Vec<u8> {
+pub(crate) fn term_stats_key(tag_key: &TagKey, namespace: &str, token: &str) -> Vec<u8> {
+    let prefix_bytes = tag_key.internal_prefix();
     let mut key = Vec::with_capacity(
-        INTERNAL_PREFIX.len() + TERM_STATS_TAG.len() + namespace.len() + 1 + BLIND_TAG_LEN,
+        prefix_bytes.len() + TERM_STATS_TAG.len() + namespace.len() + 1 + BLIND_TAG_LEN,
     );
-    key.extend_from_slice(INTERNAL_PREFIX);
+    key.extend_from_slice(prefix_bytes);
     key.extend_from_slice(TERM_STATS_TAG);
     key.extend_from_slice(namespace.as_bytes());
     key.push(0);
-    key.extend_from_slice(&token_tag(token));
+    key.extend_from_slice(&token_tag(tag_key, token));
     key
 }
 
@@ -702,16 +973,17 @@ pub(crate) fn term_stats_key(namespace: &str, token: &str) -> Vec<u8> {
 /// `FIND-513`: keyed by the blind tag of the record key, so BM25 resolves
 /// `doc_len` from the tag the posting already carries — the record key never
 /// leaves its own clear form.
-pub(crate) fn doc_stats_key(namespace: &str, key: &str) -> Vec<u8> {
-    doc_stats_key_for_tag(namespace, &record_tag(key))
+pub(crate) fn doc_stats_key(tag_key: &TagKey, namespace: &str, key: &str) -> Vec<u8> {
+    doc_stats_key_for_tag(tag_key, namespace, &record_tag(tag_key, key))
 }
 
 /// Build a doc stats key from an already-computed record tag.
-pub(crate) fn doc_stats_key_for_tag(namespace: &str, tag: &[u8]) -> Vec<u8> {
+pub(crate) fn doc_stats_key_for_tag(tag_key: &TagKey, namespace: &str, tag: &[u8]) -> Vec<u8> {
+    let prefix_bytes = tag_key.internal_prefix();
     let mut index_key = Vec::with_capacity(
-        INTERNAL_PREFIX.len() + DOC_STATS_TAG.len() + namespace.len() + 1 + tag.len(),
+        prefix_bytes.len() + DOC_STATS_TAG.len() + namespace.len() + 1 + tag.len(),
     );
-    index_key.extend_from_slice(INTERNAL_PREFIX);
+    index_key.extend_from_slice(prefix_bytes);
     index_key.extend_from_slice(DOC_STATS_TAG);
     index_key.extend_from_slice(namespace.as_bytes());
     index_key.push(0);
@@ -720,10 +992,11 @@ pub(crate) fn doc_stats_key_for_tag(namespace: &str, tag: &[u8]) -> Vec<u8> {
 }
 
 /// Build a namespace stats key for a given namespace.
-pub(crate) fn namespace_stats_key(namespace: &str) -> Vec<u8> {
+pub(crate) fn namespace_stats_key(tag_key: &TagKey, namespace: &str) -> Vec<u8> {
+    let prefix_bytes = tag_key.internal_prefix();
     let mut key =
-        Vec::with_capacity(INTERNAL_PREFIX.len() + NAMESPACE_STATS_TAG.len() + namespace.len());
-    key.extend_from_slice(INTERNAL_PREFIX);
+        Vec::with_capacity(prefix_bytes.len() + NAMESPACE_STATS_TAG.len() + namespace.len());
+    key.extend_from_slice(prefix_bytes);
     key.extend_from_slice(NAMESPACE_STATS_TAG);
     key.extend_from_slice(namespace.as_bytes());
     key
@@ -797,13 +1070,14 @@ pub(crate) fn decode_namespace_stats(bytes: &[u8]) -> Result<TextNamespaceStats>
 
 /// Build write operations to upsert a posting entry.
 pub(crate) fn posting_put_ops(
+    tag_key: &TagKey,
     namespace: &str,
     key: &str,
     payload: &str,
     node_id: u128,
 ) -> Result<Vec<BackendWriteOp>> {
     let terms = record_terms(payload);
-    posting_ops_from_terms(namespace, key, &terms, node_id)
+    posting_ops_from_terms(tag_key, namespace, key, &terms, node_id)
 }
 
 /// Build posting write operations from precomputed record terms.
@@ -811,6 +1085,7 @@ pub(crate) fn posting_put_ops(
 /// Batch callers that already tokenized via a reused analyzer avoid
 /// re-tokenizing the payload here.
 pub(crate) fn posting_ops_from_terms(
+    tag_key: &TagKey,
     namespace: &str,
     key: &str,
     terms: &TextRecordTerms,
@@ -824,7 +1099,7 @@ pub(crate) fn posting_ops_from_terms(
             let positions = token_positions.get(token).map(Vec::as_slice).unwrap_or(&[]);
             Ok(BackendWriteOp::Put {
                 partition: BackendPartition::TextIndex,
-                key: posting_key(namespace, token, key),
+                key: posting_key(tag_key, namespace, token, key),
                 value: posting_value(node_id, *tf, positions)?,
             })
         })
@@ -832,25 +1107,31 @@ pub(crate) fn posting_ops_from_terms(
 }
 
 /// Build write operations to delete postings for a given record.
-pub(crate) fn posting_delete_ops(namespace: &str, key: &str, payload: &str) -> Vec<BackendWriteOp> {
+pub(crate) fn posting_delete_ops(
+    tag_key: &TagKey,
+    namespace: &str,
+    key: &str,
+    payload: &str,
+) -> Vec<BackendWriteOp> {
     unique_tokens(payload)
         .into_iter()
         .map(|token| BackendWriteOp::Delete {
             partition: BackendPartition::TextIndex,
-            key: posting_key(namespace, &token, key),
+            key: posting_key(tag_key, namespace, &token, key),
         })
         .collect()
 }
 
 /// Build a write operation to upsert doc stats.
 pub(crate) fn doc_stats_put_op(
+    tag_key: &TagKey,
     namespace: &str,
     key: &str,
     payload: &str,
     node_id: u128,
 ) -> Result<BackendWriteOp> {
     let terms = record_terms(payload);
-    doc_stats_op_from_terms(namespace, key, terms.doc_len, node_id)
+    doc_stats_op_from_terms(tag_key, namespace, key, terms.doc_len, node_id)
 }
 
 /// Build a write operation to upsert doc stats from a precomputed doc length.
@@ -858,6 +1139,7 @@ pub(crate) fn doc_stats_put_op(
 /// Batch callers that already tokenized via a reused analyzer avoid
 /// re-tokenizing the payload here.
 pub(crate) fn doc_stats_op_from_terms(
+    tag_key: &TagKey,
     namespace: &str,
     key: &str,
     doc_len: u32,
@@ -865,59 +1147,75 @@ pub(crate) fn doc_stats_op_from_terms(
 ) -> Result<BackendWriteOp> {
     Ok(BackendWriteOp::Put {
         partition: BackendPartition::TextIndex,
-        key: doc_stats_key(namespace, key),
+        key: doc_stats_key(tag_key, namespace, key),
         value: doc_stats_value(node_id, doc_len)?,
     })
 }
 
 /// Build a write operation to delete doc stats.
-pub(crate) fn doc_stats_delete_op(namespace: &str, key: &str) -> BackendWriteOp {
+pub(crate) fn doc_stats_delete_op(tag_key: &TagKey, namespace: &str, key: &str) -> BackendWriteOp {
     BackendWriteOp::Delete {
         partition: BackendPartition::TextIndex,
-        key: doc_stats_key(namespace, key),
+        key: doc_stats_key(tag_key, namespace, key),
     }
 }
 
 /// Build a write operation to upsert term stats.
-pub(crate) fn term_stats_put_op(namespace: &str, token: &str, df: u64) -> Result<BackendWriteOp> {
+pub(crate) fn term_stats_put_op(
+    tag_key: &TagKey,
+    namespace: &str,
+    token: &str,
+    df: u64,
+) -> Result<BackendWriteOp> {
     Ok(BackendWriteOp::Put {
         partition: BackendPartition::TextIndex,
-        key: term_stats_key(namespace, token),
+        key: term_stats_key(tag_key, namespace, token),
         value: term_stats_value(df)?,
     })
 }
 
 /// Build a write operation to delete term stats.
-pub(crate) fn term_stats_delete_op(namespace: &str, token: &str) -> BackendWriteOp {
+pub(crate) fn term_stats_delete_op(
+    tag_key: &TagKey,
+    namespace: &str,
+    token: &str,
+) -> BackendWriteOp {
     BackendWriteOp::Delete {
         partition: BackendPartition::TextIndex,
-        key: term_stats_key(namespace, token),
+        key: term_stats_key(tag_key, namespace, token),
     }
 }
 
 /// Build a write operation to upsert namespace stats.
 pub(crate) fn namespace_stats_put_op(
+    tag_key: &TagKey,
     namespace: &str,
     stats: &TextNamespaceStats,
 ) -> Result<BackendWriteOp> {
     Ok(BackendWriteOp::Put {
         partition: BackendPartition::TextIndex,
-        key: namespace_stats_key(namespace),
+        key: namespace_stats_key(tag_key, namespace),
         value: namespace_stats_value(stats.doc_count, stats.total_doc_len)?,
     })
 }
 
 /// Build a write operation to delete namespace stats.
-pub(crate) fn namespace_stats_delete_op(namespace: &str) -> BackendWriteOp {
+pub(crate) fn namespace_stats_delete_op(tag_key: &TagKey, namespace: &str) -> BackendWriteOp {
     BackendWriteOp::Delete {
         partition: BackendPartition::TextIndex,
-        key: namespace_stats_key(namespace),
+        key: namespace_stats_key(tag_key, namespace),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key handle of a plaintext database — the layout every existing base
+    /// carries (`FIND-829`).
+    fn unkeyed() -> TagKey {
+        TagKey::Unkeyed
+    }
 
     #[test]
     fn tokenization_is_lowercase_alnum() {
@@ -941,16 +1239,17 @@ mod tests {
     fn posting_key_preserves_namespace_token_key_boundaries() {
         // FIND-513: `namespace \0 tag8(token) tag8(key)` — fixed width after
         // the namespace, so the token scans stay contiguous and unambiguous.
-        let key = posting_key("agent/main", "memory", "item-1");
+        let tk = unkeyed();
+        let key = posting_key(&tk, "agent/main", "memory", "item-1");
         assert!(key.starts_with(b"agent/main\0"));
         assert_eq!(key.len(), "agent/main".len() + 1 + BLIND_TAG_LEN * 2);
         assert_eq!(
             &key["agent/main".len() + 1..][..BLIND_TAG_LEN],
-            &token_tag("memory")
+            &token_tag(&tk, "memory")
         );
         assert_eq!(
             &key["agent/main".len() + 1 + BLIND_TAG_LEN..],
-            &record_tag("item-1")
+            &record_tag(&tk, "item-1")
         );
     }
 
@@ -964,7 +1263,8 @@ mod tests {
     /// unkeyed: a dictionary attack can confirm a guessed word).
     #[test]
     fn posting_key_leak_is_declared_in_the_security_guide() {
-        let key = posting_key("agent/main", "memory", "item-1");
+        let tk = unkeyed();
+        let key = posting_key(&tk, "agent/main", "memory", "item-1");
 
         assert!(
             !key.windows(b"memory".len()).any(|w| w == b"memory"),
@@ -975,24 +1275,24 @@ mod tests {
             "the record key must not be readable in the posting key: {key:?}"
         );
         // Deterministic (a reopen must find the same entries) and token-scoped.
-        assert_eq!(key, posting_key("agent/main", "memory", "item-1"));
-        assert_ne!(key, posting_key("agent/main", "memori", "item-1"));
-        assert_ne!(key, posting_key("agent/main", "memory", "item-2"));
+        assert_eq!(key, posting_key(&tk, "agent/main", "memory", "item-1"));
+        assert_ne!(key, posting_key(&tk, "agent/main", "memori", "item-1"));
+        assert_ne!(key, posting_key(&tk, "agent/main", "memory", "item-2"));
 
         // The scan prefix is exactly `key` minus the record tag.
-        let prefix = posting_prefix("agent/main", "memory");
+        let prefix = posting_prefix(&tk, "agent/main", "memory");
         assert!(key.starts_with(&prefix));
         assert_eq!(
             posting_record_tag(&prefix, &key),
-            Some(&record_tag("item-1")[..])
+            Some(&record_tag(&tk, "item-1")[..])
         );
         assert_eq!(posting_record_tag(&prefix, &key[..key.len() - 1]), None);
 
         // The stats keys are blind too: one cleartext word per term-stats
         // entry was the vocabulary itself.
         for stats_key in [
-            term_stats_key("agent/main", "memory"),
-            doc_stats_key("agent/main", "item-1"),
+            term_stats_key(&tk, "agent/main", "memory"),
+            doc_stats_key(&tk, "agent/main", "item-1"),
         ] {
             assert!(
                 !stats_key.windows(b"memory".len()).any(|w| w == b"memory")
@@ -1012,19 +1312,51 @@ mod tests {
         );
     }
 
+    /// `FIND-829` step 1: `TagKey::Unkeyed` must be **byte-identical** to the
+    /// historical `SHA-256` tag for every family — that is what makes the
+    /// change free for every existing plaintext database (no rebuild, no
+    /// format change).
+    #[test]
+    fn f829_unkeyed_tag_is_byte_identical_to_the_historical_tag() {
+        let tk = unkeyed();
+        for (domain, value) in [
+            (TOKEN_TAG_DOMAIN, &b"memory"[..]),
+            (RECORD_TAG_DOMAIN, &b"item-1"[..]),
+            (NAMESPACE_INDEX_RECORD_DOMAIN, &b"item-1"[..]),
+            (PAYLOAD_INDEX_RECORD_DOMAIN, &b"item-1"[..]),
+            (SPARSE_RECORD_DOMAIN, &b"item-1"[..]),
+        ] {
+            let expected = blind_tag(domain, value);
+            let value = std::str::from_utf8(value).expect("utf8");
+            let got = match domain {
+                TOKEN_TAG_DOMAIN => tk.token(value),
+                RECORD_TAG_DOMAIN => tk.record(value),
+                NAMESPACE_INDEX_RECORD_DOMAIN => tk.derived_namespace(value),
+                PAYLOAD_INDEX_RECORD_DOMAIN => tk.derived_payload(value),
+                _ => tk.sparse_record(value),
+            };
+            assert_eq!(got, expected, "unkeyed tag drifted for domain {domain:?}");
+        }
+        assert!(!tk.is_keyed());
+        assert_eq!(tk.text_schema_version(), TEXT_INDEX_SCHEMA_VERSION);
+        assert_eq!(tk.internal_prefix(), b"\xffvanta_text_v4\0");
+        assert_eq!(tk.sparse_key_prefix(), b"v2");
+    }
+
     /// FIND-513: every text-index key carries the v4 marker, so an index
     /// written by the clear-key layout is recognisable as stale.
     #[test]
     fn text_index_keys_carry_the_v4_marker() {
         const V4: &[u8] = b"\xffvanta_text_v4\0";
+        let tk = unkeyed();
         for key in [
-            term_stats_key("ns", "tok"),
-            doc_stats_key("ns", "key"),
-            namespace_stats_key("ns"),
+            term_stats_key(&tk, "ns", "tok"),
+            doc_stats_key(&tk, "ns", "key"),
+            namespace_stats_key(&tk, "ns"),
         ] {
             assert!(key.starts_with(V4), "missing v4 marker: {key:?}");
         }
-        assert!(!posting_key("ns", "tok", "key").starts_with(b"\xff"));
+        assert!(!posting_key(&tk, "ns", "tok", "key").starts_with(b"\xff"));
     }
 
     #[test]

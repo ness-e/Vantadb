@@ -301,11 +301,6 @@ pub(crate) fn validate_metadata(metadata: &MemoryMetadata) -> Result<()> {
     Ok(())
 }
 
-/// Domain separator of the namespace-index record tag (`FIND-830`).
-const NAMESPACE_INDEX_RECORD_DOMAIN: &[u8] = b"vanta:derived-index:namespace:v2\0";
-/// Domain separator of the payload-index record tag (`FIND-830`).
-const PAYLOAD_INDEX_RECORD_DOMAIN: &[u8] = b"vanta:derived-index:payload:v2\0";
-
 /// `FIND-830`: the derived keys carried the record key in clear — an `ls` of
 /// the backend read which record (and, through the payload index, with which
 /// payload) each entry belonged to. The record key now travels as the same
@@ -315,17 +310,21 @@ const PAYLOAD_INDEX_RECORD_DOMAIN: &[u8] = b"vanta:derived-index:payload:v2\0";
 /// The namespace stays in clear (it is the scan prefix and the namespace purge
 /// relies on it, exactly as in `FIND-513`), and so do the payload field and
 /// value: an equality filter must find `(field, value)` without the record, and
-/// blinding them would buy nothing while the tag has no key (`FIND-829`).
-fn derived_record_tag(domain: &[u8], key: &str) -> [u8; crate::text_index::BLIND_TAG_LEN] {
-    crate::text_index::blind_tag(domain, key.as_bytes())
-}
-
+/// blinding them would buy nothing (`FIND-829` — they stay legible even when the
+/// text vocabulary is not; declared in `SECURITY.md`).
+///
+/// `FIND-829`: the tag is `TagKey::derived_namespace`/`derived_payload`, so a
+/// keyed database gets an `HMAC` tag under its own subkey.
 /// Build a namespace-index key: `namespace \0 tag8(record_key)`.
-pub(crate) fn namespace_index_key(namespace: &str, key: &str) -> Vec<u8> {
+pub(crate) fn namespace_index_key(
+    tag_key: &crate::text_index::TagKey,
+    namespace: &str,
+    key: &str,
+) -> Vec<u8> {
     let mut index_key = Vec::with_capacity(namespace.len() + 1 + crate::text_index::BLIND_TAG_LEN);
     index_key.extend_from_slice(namespace.as_bytes());
     index_key.push(0);
-    index_key.extend_from_slice(&derived_record_tag(NAMESPACE_INDEX_RECORD_DOMAIN, key));
+    index_key.extend_from_slice(&tag_key.derived_namespace(key));
     index_key
 }
 
@@ -405,13 +404,14 @@ pub(crate) fn payload_index_prefix(namespace: &str, field: &str, value: &Value) 
 /// record** holds the `(field, value)` it indexes. The prefix already keeps the
 /// `\0`-terminated value in clear, so the tag needs no separator.
 pub(crate) fn payload_index_key(
+    tag_key: &crate::text_index::TagKey,
     namespace: &str,
     field: &str,
     value: &Value,
     key: &str,
 ) -> Result<Vec<u8>> {
     let mut index_key = payload_index_prefix(namespace, field, value)?;
-    index_key.extend_from_slice(&derived_record_tag(PAYLOAD_INDEX_RECORD_DOMAIN, key));
+    index_key.extend_from_slice(&tag_key.derived_payload(key));
     Ok(index_key)
 }
 
@@ -1007,13 +1007,20 @@ mod tests {
     #[test]
     fn test_parse_term_stats_key_valid() {
         // FIND-513: the token is a blind tag (v4), returned as hex.
-        let key = crate::text_index::term_stats_key("myns", "mytoken");
+        let key = crate::text_index::term_stats_key(
+            &crate::text_index::TagKey::Unkeyed,
+            "myns",
+            "mytoken",
+        );
         let result = Embedded::parse_term_stats_key(&key);
         assert_eq!(
             result,
             Some((
                 "myns".into(),
-                crate::text_index::tag_hex(&crate::text_index::token_tag("mytoken"))
+                crate::text_index::tag_hex(&crate::text_index::token_tag(
+                    &crate::text_index::TagKey::Unkeyed,
+                    "mytoken"
+                ))
             ))
         );
         // The pre-v4 clear-token layout is not a v4 key (→ forces a rebuild).
@@ -1205,23 +1212,18 @@ mod tests {
     fn test_namespace_index_key_format() {
         // FIND-830: `namespace \0 tag8(record_key)` — the namespace stays in
         // clear (it is the scan prefix), the record key does not.
-        let key = namespace_index_key("myns", "mykey");
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let key = namespace_index_key(&tk, "myns", "mykey");
         let prefix = namespace_index_prefix("myns");
         assert!(key.starts_with(&prefix));
-        assert_eq!(
-            &key[prefix.len()..],
-            &derived_record_tag(NAMESPACE_INDEX_RECORD_DOMAIN, "mykey")
-        );
+        assert_eq!(&key[prefix.len()..], &tk.derived_namespace("mykey"));
         assert!(!key.windows(5).any(|window| window == b"mykey"));
         // Deterministic: a reopen must compute the same key for the same record.
-        assert_eq!(key, namespace_index_key("myns", "mykey"));
-        assert_ne!(key, namespace_index_key("myns", "mykey2"));
+        assert_eq!(key, namespace_index_key(&tk, "myns", "mykey"));
+        assert_ne!(key, namespace_index_key(&tk, "myns", "mykey2"));
         // Per-family domains: the same record must not share a tag across
         // partitions, or the two keys could be joined.
-        assert_ne!(
-            derived_record_tag(NAMESPACE_INDEX_RECORD_DOMAIN, "mykey"),
-            derived_record_tag(PAYLOAD_INDEX_RECORD_DOMAIN, "mykey")
-        );
+        assert_ne!(tk.derived_namespace("mykey"), tk.derived_payload("mykey"));
     }
 
     #[test]
@@ -1303,14 +1305,13 @@ mod tests {
     fn test_payload_index_key() {
         // FIND-830: the prefix (namespace + field + value) stays scannable; the
         // record key it used to append is now a blind tag.
-        let key = payload_index_key("ns", "status", &Value::String("ok".into()), "mykey").unwrap();
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let key =
+            payload_index_key(&tk, "ns", "status", &Value::String("ok".into()), "mykey").unwrap();
         let prefix = payload_index_prefix("ns", "status", &Value::String("ok".into())).unwrap();
         assert_eq!(prefix, b"ns\0status\0s:ok\0");
         assert!(key.starts_with(&prefix));
-        assert_eq!(
-            &key[prefix.len()..],
-            &derived_record_tag(PAYLOAD_INDEX_RECORD_DOMAIN, "mykey")
-        );
+        assert_eq!(&key[prefix.len()..], &tk.derived_payload("mykey"));
         assert!(
             !key.windows(5).any(|window| window == b"mykey"),
             "the record key must not be readable in the payload index key: {key:?}"

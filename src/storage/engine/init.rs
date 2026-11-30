@@ -238,7 +238,17 @@ impl StorageEngine {
 
         let cardinality_stats = Self::initialize_cardinality_stats(backend.as_ref());
 
+        // FIND-829: the key of the index blind tags, resolved **once** per open
+        // from the same mode record as the other artefacts (see
+        // `DbEncryption::tag_key`). A plaintext database gets `Unkeyed` — the
+        // byte-identical layout of today, so no existing base pays a rebuild.
+        #[cfg(feature = "encryption")]
+        let tag_key = encryption.tag_key(&data_dir)?;
+        #[cfg(not(feature = "encryption"))]
+        let tag_key = crate::text_index::TagKey::Unkeyed;
+
         let engine = Self {
+            tag_key,
             config: config.clone(),
             read_only: config.read_only,
             hnsw: arc_swap::ArcSwap::new(Arc::new(hnsw)),
@@ -1362,6 +1372,58 @@ impl DbEncryption {
             )?
         };
         Ok(Some(std::sync::Arc::new(crypto)))
+    }
+
+    /// The key of the index blind tags (`FIND-829`).
+    ///
+    /// The index follows the **backend**: the text/derived/sparse keyspaces are
+    /// partitions inside the backend KV (ADR-0057 §1.2), they have no artefact
+    /// of their own, and a fifth `Artifact` would break [`Artifact::from_code`]
+    /// for older builds — the registry would fail to parse (`RegistryInvalid`)
+    /// and even the rollback path with `encryption.registry.bak` would refuse
+    /// the open. HKDF with a distinct `info` buys the same independence.
+    ///
+    /// Three properties, on purpose:
+    ///
+    /// 1. the "encrypted" predicate is **read** from the same snapshot the other
+    ///    artefacts use (`self.mode` + `self.encrypted`) — not re-derived from
+    ///    the files on disk, so the two can never disagree;
+    /// 2. the only dangerous branch is **fail-closed**: a database that says
+    ///    "encrypted" without a usable DEK is an error, never a silent
+    ///    [`TagKey::Unkeyed`] (a keyless tag in a keyed index is the `R1`
+    ///    failure of `FIND-830`);
+    /// 3. no lock and no write: `open_existing` never persists, so a read-only
+    ///    open stays read-only (ADR-0001) and the key table of ADR-0057 D5 is
+    ///    untouched.
+    fn tag_key(&self, data_dir: &Path) -> Result<crate::text_index::TagKey> {
+        use crate::crypto::registry::Artifact;
+        use crate::text_index::TagKey;
+        // Nothing at rest: there is no index to protect.
+        if self.in_memory
+            || self.mode != EncryptionMode::Encrypted
+            || !self.encrypted.contains(&Artifact::BackendKv)
+        {
+            return Ok(TagKey::Unkeyed);
+        }
+        let Some(material) = self.material.as_ref() else {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "text-index".to_string(),
+            });
+        };
+        let registry = crate::crypto::registry::KeyRegistry::open_existing(data_dir, &material[..])
+            .map_err(crypto_error)?;
+        let Some(dek) = registry.dek(Artifact::BackendKv) else {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "text-index".to_string(),
+            });
+        };
+        let key = TagKey::blind(&dek[..], &registry.db_salt())?;
+        debug_assert!(
+            key.is_keyed(),
+            "the index must be keyed exactly when the backend is: mode={:?}",
+            self.mode
+        );
+        Ok(key)
     }
 }
 

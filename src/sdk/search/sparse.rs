@@ -2,9 +2,7 @@ use super::super::builder::Embedded;
 use super::super::serialization::impl_sparse_index::{
     decode_sparse_posting, sparse_posting_prefix,
 };
-use super::super::serialization::{
-    matches_memory_filters, record_from_node, SPARSE_INDEX_SCHEMA_VERSION,
-};
+use super::super::serialization::{matches_memory_filters, record_from_node};
 use super::super::types::*;
 use crate::backend::BackendPartition;
 use crate::error::{Error, Result};
@@ -38,11 +36,12 @@ pub(crate) fn ensure_sparse_index_query_ready(engine: &StorageEngine) -> Result<
             id: "sparse".into(),
         });
     };
-    if state.schema_version != SPARSE_INDEX_SCHEMA_VERSION {
+    if state.schema_version != engine.tag_key().sparse_schema_version() {
+        let expected = engine.tag_key().sparse_schema_version();
         return Err(Error::Validation {
             field: "sparse_index_schema".into(),
             reason: format!(
-                "sparse search requires sparse_index schema v{SPARSE_INDEX_SCHEMA_VERSION}; \
+                "sparse search requires sparse_index schema v{expected}; \
                  this base carries v{} (a different key layout) — reopen it writable to rebuild \
                  the index",
                 state.schema_version
@@ -74,7 +73,7 @@ impl Embedded {
 
         let mut scores: BTreeMap<u128, f32> = BTreeMap::new();
         for (dim, query_weight) in query_sparse.0.iter() {
-            let prefix = sparse_posting_prefix(namespace, *dim);
+            let prefix = sparse_posting_prefix(engine.tag_key(), namespace, *dim);
             for entry in
                 engine.scan_partition_prefix_iter(BackendPartition::SparseIndex, &prefix)?
             {
@@ -193,7 +192,7 @@ mod tests {
         let mut state = Embedded::load_sparse_index_state(&engine)
             .unwrap()
             .expect("sparse state");
-        state.schema_version = crate::sdk::serialization::SPARSE_INDEX_SCHEMA_VERSION - 1;
+        state.schema_version = engine.tag_key().sparse_schema_version() - 1;
         Embedded::write_sparse_index_state(&engine, &state).unwrap();
         drop(engine);
         drop(db);

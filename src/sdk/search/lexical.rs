@@ -137,7 +137,10 @@ impl Embedded {
             let cache_key = cache_term_scores.then(|| {
                 (
                     namespace.to_string(),
-                    crate::text_index::tag_hex(&crate::text_index::token_tag(token)),
+                    crate::text_index::tag_hex(&crate::text_index::token_tag(
+                        engine.tag_key(),
+                        token,
+                    )),
                 )
             });
             if let Some(list) = cache_key
@@ -177,7 +180,7 @@ impl Embedded {
 
             let df = term_stats.df as f32;
             let idf = (1.0 + ((doc_count - df + 0.5) / (df + 0.5))).ln();
-            let prefix = crate::text_index::posting_prefix(namespace, token);
+            let prefix = crate::text_index::posting_prefix(engine.tag_key(), namespace, token);
             let scan_started = profile_on.then(Instant::now);
             let postings_iter =
                 engine.scan_partition_prefix_iter(BackendPartition::TextIndex, &prefix)?;
@@ -331,7 +334,7 @@ impl Embedded {
         engine: &crate::storage::StorageEngine,
         namespace: &str,
     ) -> Result<HashMap<Vec<u8>, crate::text_index::TextDocStats>> {
-        let prefix = crate::text_index::doc_stats_prefix(namespace);
+        let prefix = crate::text_index::doc_stats_prefix(engine.tag_key(), namespace);
         let mut stats = HashMap::new();
         for entry in engine.scan_partition_prefix_iter(BackendPartition::TextIndex, &prefix)? {
             let (key, value) = entry?;

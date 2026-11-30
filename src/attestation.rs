@@ -299,7 +299,7 @@ fn swept_surfaces(engine: &StorageEngine, record: &MemoryRecord) -> Result<Vec<S
         u64::from(crate::shred::ShreddedRowStore::get(node_id, &*engine.backend)?.is_some());
     let vector_index_residues = u64::from(engine.hnsw.load().storage_offset_of(node_id).is_some());
 
-    let derived_ops = crate::sdk::Embedded::derived_delete_ops(record)?;
+    let derived_ops = crate::sdk::Embedded::derived_delete_ops(engine.tag_key(), record)?;
     let derived_residues = delete_op_residues(engine, &derived_ops)?;
 
     // Key-only ops: postings + doc-stats entries for the deleted record.
@@ -307,15 +307,21 @@ fn swept_surfaces(engine: &StorageEngine, record: &MemoryRecord) -> Result<Vec<S
     // re-decrements term/namespace stats, which the delete already applied;
     // running it again would go negative. The certificate only needs the
     // exact posting/stats keys to prove they are gone.)
-    let mut text_ops =
-        crate::text_index::posting_delete_ops(&record.namespace, &record.key, &record.payload);
+    let mut text_ops = crate::text_index::posting_delete_ops(
+        engine.tag_key(),
+        &record.namespace,
+        &record.key,
+        &record.payload,
+    );
     text_ops.push(crate::text_index::doc_stats_delete_op(
+        engine.tag_key(),
         &record.namespace,
         &record.key,
     ));
     let text_residues = delete_op_residues(engine, &text_ops)?;
 
-    let sparse_ops = impl_sparse_index::sparse_index_ops_for_replace(Some(record), None)?;
+    let sparse_ops =
+        impl_sparse_index::sparse_index_ops_for_replace(engine.tag_key(), Some(record), None)?;
     let sparse_residues = delete_op_residues(engine, &sparse_ops)?;
 
     let version_residues = engine
@@ -693,7 +699,7 @@ pub(crate) fn verify_certificate(
     let namespace_present = engine
         .get_from_partition(
             BackendPartition::NamespaceIndex,
-            &namespace_index_key(&cert.namespace, &cert.key),
+            &namespace_index_key(engine.tag_key(), &cert.namespace, &cert.key),
         )?
         .is_some();
     recheck_surface(

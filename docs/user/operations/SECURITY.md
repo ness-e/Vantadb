@@ -96,16 +96,74 @@ An operator with disk access can still learn:
   `ciphertext = plaintext + 28` (nonce + tag).
 - **Which namespace** an entry belongs to — kept in clear on purpose, it is the
   scan prefix and the namespace purge relies on it.
-- **The vocabulary, by dictionary.** The tag is a bare 64-bit prefix of
-  `SHA-256` with no key, no salt and no stretching, so an offline wordlist
-  recovers the indexed terms — and, since record ids are short and guessable
-  (`k1`, `item-1`), also the term→document map. The index is no longer readable
-  by `strings`; it is **not** confidential against an attacker who will hash a
-  dictionary. Closing that needs a keyed tag (`k_blind` derived from the
-  database key), tracked as its own finding.
+- **The vocabulary, by dictionary — only while the cipher is off.** With no
+  master key the tag is a bare 64-bit prefix of `SHA-256`, with no key, no salt
+  and no stretching, so an offline wordlist recovers the indexed terms — and,
+  since record ids are short and guessable (`k1`, `item-1`), also the
+  term→document map. **With the cipher on, the tag is keyed** (`FIND-829`): see
+  § Text index keys under a key below. There the same measured dictionary
+  recovers **0/40**.
 
 What is gone **from the text index**: the cleartext token, the cleartext record
 key, and the trivially-readable term→document correlation.
+
+### Text index keys under a key (FIND-829): `k_blind`, and what still leaks
+
+When the database is encrypted, the five key families stop using `SHA-256` and
+use `HMAC-SHA256` under a **per-family subkey** derived from the backend DEK
+(`ADR-0057` D2), so a tag cannot be guessed without the key:
+
+```
+k_blind(family) = HKDF-SHA256(IKM  = DEK(Artifact::BackendKv),
+                              salt = KeyRegistry::db_salt(),
+                              info = "vanta:index-blind:v1" ‖ family,
+                              L    = 32)
+tag8(x)         = HMAC-SHA256(k_blind(family), domain ‖ x)[0..8]
+                     family ∈ { token, record, derived-namespace,
+                                derived-payload, sparse-record }
+```
+
+Layout with a key (**v5**, marker `\xffvanta_text_v5\0`, schema 6/5,
+`KEY_FORMAT = "namespace\0tag8k(token)tag8k(record_key)"`; derived schema 3;
+sparse schema 3 with a `v3` key prefix):
+
+```
+posting    = namespace ‖ 0x00 ‖ tag8k(token) tag8k(record_key)
+doc_stats  = v5 ‖ "doc" ‖ namespace ‖ 0x00 ‖ tag8k(record_key)
+term_stats = v5 ‖ "term"‖ namespace ‖ 0x00 ‖ tag8k(token)
+```
+
+- **Rotating the master key does not invalidate the index.** `rotate()`
+  re-wraps each DEK under the new KEK and leaves the DEK and `db_salt`
+  untouched, so `(DEK, db_salt)` — and therefore every tag — is invariant.
+  **Rotating a DEK would invalidate every tag** and is forbidden by contract
+  without a schema bump (a DEK rotation is a full rebuild of the three
+  keyspaces).
+- **Cost:** an encrypted database that predates this layout pays **one rebuild**
+  (O(records) × 3 keyspaces) on the next writable open, or offline with
+  `vanta-cli rebuild-index --db <path>` before starting the server. The
+  derivation is a pure function of `(DEK, db_salt)`, so an interrupted rebuild
+  converges: the state is written last and the partition is wiped first.
+- **A plaintext database pays nothing.** With the cipher off the mode **is** the
+  old layout, byte for byte (`v4`, schema 5/4, derived 2, sparse `v2`); there is
+  no new marker for that mode and no rebuild. This is deliberate: with the
+  payload readable on disk, blinding the index would protect nothing.
+
+What the key does **not** buy:
+
+- **Frequency analysis still works.** The number of postings under a tag and the
+  `df` stored in `term_stats` are the document frequency. An attacker can rank
+  the tags by `df` and match them against a reference vocabulary (Zipf).
+  `HMAC` stops **testing one guess** (the measured 40/40 → 0/40); it does not
+  stop **ordering** the vocabulary.
+- **Field names and payload filter values stay in clear** (see the `FIND-830`
+  section): the payload index cannot be blinded, so metadata is still legible
+  even in an encrypted database.
+- **The namespace, counts and lengths stay in clear**, exactly as before.
+
+Pinned by `text_index::tests::f829_unkeyed_tag_is_byte_identical_to_the_historical_tag`,
+`impl_index::tests::f829_keyed_tag_is_not_recovered_by_dictionary` and
+`impl_index::tests::f829_two_databases_tag_the_same_token_differently`.
 
 ### Derived index and sparse postings (FIND-830): the record key is blind too
 
@@ -136,15 +194,15 @@ What is **not** covered, and must not be read as covered:
   without knowing the record, so those two components must stay scannable; the
   record they point at is a tag. An operator still learns *which* field/value
   pairs a namespace indexes — never *which record* holds them.
-- **The tags are still unkeyed**, so the dictionary attack applies here too: a
-  guessed record key or payload value can be confirmed, and a short/guessable
-  record id (`k1`, `invoice-2026-0001`) is recovered by hashing candidates.
-  Measured on a real text-index partition (`FIND-829`): **40/40 indexed tokens
-  recovered (100 %) from a 200-word list**, 0 false positives. The same holds
-  for the derived and sparse tags. Closing that needs `k_blind` — a per-database
-  secret derived from the key hierarchy (`ADR-0057`) — which is **not
-  implemented** (`k_blind` appears in **0** source files); the contract and the
-  missing pieces are in [`FIND-829`](../../dev/tasks/FIND-829.md).
+- **The tags are keyed only when the cipher is on**, so the dictionary attack
+  applies here too **for a plaintext database**: a guessed record key or payload
+  value can be confirmed, and a short/guessable record id (`k1`,
+  `invoice-2026-0001`) is recovered by hashing candidates. Measured on a real
+  text-index partition (`FIND-829`): **40/40 indexed tokens recovered (100 %)**
+  from a 200-word list, 0 false positives — that is the plaintext mode, which is
+  the declared residual (the payload is readable there too). With the cipher on
+  the tags are `HMAC` under a per-database key and the same dictionary recovers
+  **0/40** (see § Text index keys under a key).
 
 Version marker: the derived and sparse indexes carry it in their state
 (`DERIVED_INDEX_SCHEMA_VERSION` 1→2, `SPARSE_INDEX_SCHEMA_VERSION` 1→2) plus a

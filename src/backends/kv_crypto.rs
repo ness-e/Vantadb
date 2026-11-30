@@ -871,7 +871,14 @@ mod tests {
     #[test]
     fn backend_text_index_postings_are_ciphertext_at_rest() {
         let f = fjall_fixture(0x55);
-        let ops = crate::text_index::posting_put_ops("ns", "key", "hello world", 42).unwrap();
+        let ops = crate::text_index::posting_put_ops(
+            &crate::text_index::TagKey::Unkeyed,
+            "ns",
+            "key",
+            "hello world",
+            42,
+        )
+        .unwrap();
         assert!(!ops.is_empty(), "the payload produces postings");
         f.backend.write_batch(ops).unwrap();
 

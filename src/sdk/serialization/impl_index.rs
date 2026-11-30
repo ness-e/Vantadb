@@ -2,10 +2,7 @@
 
 use super::super::builder::Embedded;
 use super::super::types::*;
-use super::{
-    namespace_index_key, node_id_bytes, now_ms, payload_index_key, DERIVED_INDEX_SCHEMA_VERSION,
-    SPARSE_INDEX_SCHEMA_VERSION,
-};
+use super::{namespace_index_key, node_id_bytes, now_ms, payload_index_key};
 use crate::backend::{BackendPartition, BackendWriteOp};
 use crate::error::{Error, Result};
 use crate::node::UnifiedNode;
@@ -55,7 +52,7 @@ impl Embedded {
         let has_state = state.is_some();
         let needs_rebuild = match &state {
             Some(state) => {
-                state.schema_version != DERIVED_INDEX_SCHEMA_VERSION
+                state.schema_version != engine.tag_key().derived_schema_version()
                     || state.record_count != canonical_records
                     || state.namespace_entries != namespace_entries
                     || state.payload_entries != payload_entries
@@ -70,7 +67,7 @@ impl Embedded {
             Self::write_derived_index_state(
                 engine,
                 &DerivedIndexState {
-                    schema_version: DERIVED_INDEX_SCHEMA_VERSION,
+                    schema_version: engine.tag_key().derived_schema_version(),
                     rebuilt_at_ms: now_ms(),
                     record_count: canonical_records,
                     namespace_entries,
@@ -117,11 +114,14 @@ impl Embedded {
         Ok((namespace_entries, payload_entries))
     }
 
-    pub(crate) fn derived_put_ops(record: &MemoryRecord) -> Result<Vec<BackendWriteOp>> {
+    pub(crate) fn derived_put_ops(
+        tag_key: &crate::text_index::TagKey,
+        record: &MemoryRecord,
+    ) -> Result<Vec<BackendWriteOp>> {
         let mut ops = Vec::new();
         ops.push(BackendWriteOp::Put {
             partition: BackendPartition::NamespaceIndex,
-            key: namespace_index_key(&record.namespace, &record.key),
+            key: namespace_index_key(tag_key, &record.namespace, &record.key),
             value: node_id_bytes(record.node_id),
         });
 
@@ -129,7 +129,7 @@ impl Embedded {
             for val in value.to_index_values() {
                 ops.push(BackendWriteOp::Put {
                     partition: BackendPartition::PayloadIndex,
-                    key: payload_index_key(&record.namespace, field, &val, &record.key)?,
+                    key: payload_index_key(tag_key, &record.namespace, field, &val, &record.key)?,
                     value: node_id_bytes(record.node_id),
                 });
             }
@@ -138,18 +138,21 @@ impl Embedded {
         Ok(ops)
     }
 
-    pub(crate) fn derived_delete_ops(record: &MemoryRecord) -> Result<Vec<BackendWriteOp>> {
+    pub(crate) fn derived_delete_ops(
+        tag_key: &crate::text_index::TagKey,
+        record: &MemoryRecord,
+    ) -> Result<Vec<BackendWriteOp>> {
         let mut ops = Vec::new();
         ops.push(BackendWriteOp::Delete {
             partition: BackendPartition::NamespaceIndex,
-            key: namespace_index_key(&record.namespace, &record.key),
+            key: namespace_index_key(tag_key, &record.namespace, &record.key),
         });
 
         for (field, value) in &record.metadata {
             for val in value.to_index_values() {
                 ops.push(BackendWriteOp::Delete {
                     partition: BackendPartition::PayloadIndex,
-                    key: payload_index_key(&record.namespace, field, &val, &record.key)?,
+                    key: payload_index_key(tag_key, &record.namespace, field, &val, &record.key)?,
                 });
             }
         }
@@ -165,14 +168,18 @@ impl Embedded {
     ) -> Result<()> {
         let mut ops = Vec::new();
         if let Some(previous) = previous {
-            ops.extend(Self::derived_delete_ops(previous)?);
+            ops.extend(Self::derived_delete_ops(engine.tag_key(), previous)?);
         }
         if let Some(current) = current {
-            ops.extend(Self::derived_put_ops(current)?);
+            ops.extend(Self::derived_put_ops(engine.tag_key(), current)?);
         }
         let (text_ops, text_report) = Self::text_index_ops_for_replace(engine, previous, current)?;
         ops.extend(text_ops);
-        let sparse_ops = super::impl_sparse_index::sparse_index_ops_for_replace(previous, current)?;
+        let sparse_ops = super::impl_sparse_index::sparse_index_ops_for_replace(
+            engine.tag_key(),
+            previous,
+            current,
+        )?;
         ops.extend(sparse_ops);
         if ops.is_empty() {
             return Ok(());
@@ -299,13 +306,15 @@ impl Embedded {
 
         for (prev, record) in previous.iter().zip(records.iter()) {
             if let Some(prev) = prev {
-                ops.extend(Self::derived_delete_ops(prev)?);
+                ops.extend(Self::derived_delete_ops(engine.tag_key(), prev)?);
                 ops.extend(crate::text_index::posting_delete_ops(
+                    engine.tag_key(),
                     &prev.namespace,
                     &prev.key,
                     &prev.payload,
                 ));
                 ops.push(crate::text_index::doc_stats_delete_op(
+                    engine.tag_key(),
                     &prev.namespace,
                     &prev.key,
                 ));
@@ -329,8 +338,9 @@ impl Embedded {
                 fresh_records += 1;
             }
 
-            ops.extend(Self::derived_put_ops(record)?);
+            ops.extend(Self::derived_put_ops(engine.tag_key(), record)?);
             let posting_ops = crate::text_index::posting_put_ops(
+                engine.tag_key(),
                 &record.namespace,
                 &record.key,
                 &record.payload,
@@ -339,6 +349,7 @@ impl Embedded {
             postings_written += posting_ops.len() as u64;
             ops.extend(posting_ops);
             ops.push(crate::text_index::doc_stats_put_op(
+                engine.tag_key(),
                 &record.namespace,
                 &record.key,
                 &record.payload,
@@ -361,6 +372,7 @@ impl Embedded {
             ns_delta.1 += i64::from(terms.doc_len);
 
             ops.extend(super::impl_sparse_index::sparse_index_ops_for_replace(
+                engine.tag_key(),
                 prev.as_ref(),
                 Some(record),
             )?);
@@ -383,10 +395,17 @@ impl Embedded {
                 _ => {}
             }
             if next == 0 {
-                ops.push(crate::text_index::term_stats_delete_op(&namespace, &token));
+                ops.push(crate::text_index::term_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                ));
             } else {
                 ops.push(crate::text_index::term_stats_put_op(
-                    &namespace, &token, next,
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                    next,
                 )?);
             }
         }
@@ -416,9 +435,13 @@ impl Embedded {
                 _ => {}
             }
             if next_doc_count == 0 {
-                ops.push(crate::text_index::namespace_stats_delete_op(&namespace));
+                ops.push(crate::text_index::namespace_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                ));
             } else {
                 ops.push(crate::text_index::namespace_stats_put_op(
+                    engine.tag_key(),
                     &namespace,
                     &crate::text_index::TextNamespaceStats {
                         doc_count: next_doc_count,
@@ -437,7 +460,7 @@ impl Embedded {
         Self::apply_text_stats_cache_updates(engine, &ops);
 
         if let Some(mut state) = Self::load_derived_index_state(engine)? {
-            if state.schema_version == DERIVED_INDEX_SCHEMA_VERSION {
+            if state.schema_version == engine.tag_key().derived_schema_version() {
                 state.record_count = state.record_count.saturating_add(fresh_records);
                 state.namespace_entries = state.namespace_entries.saturating_add(fresh_records);
                 state.payload_entries =
@@ -447,7 +470,7 @@ impl Embedded {
         }
 
         if let Some(mut state) = Self::load_text_index_state(engine)? {
-            if Self::text_index_state_matches_spec(&state) {
+            if Self::text_index_state_matches_spec(engine.tag_key(), &state) {
                 state.record_count = state.record_count.saturating_add(fresh_records);
                 state.posting_entries =
                     Self::apply_u64_delta(state.posting_entries, posting_entries_delta);
@@ -462,7 +485,7 @@ impl Embedded {
         }
 
         if let Some(mut state) = Self::load_sparse_index_state(engine)? {
-            if state.schema_version == SPARSE_INDEX_SCHEMA_VERSION {
+            if state.schema_version == engine.tag_key().sparse_schema_version() {
                 state.record_count = state.record_count.saturating_add(fresh_records);
                 state.posting_entries =
                     Self::apply_u64_delta(state.posting_entries, sparse_postings_delta);
@@ -482,7 +505,7 @@ impl Embedded {
         let Some(mut state) = Self::load_derived_index_state(engine)? else {
             return Ok(());
         };
-        if state.schema_version != DERIVED_INDEX_SCHEMA_VERSION {
+        if state.schema_version != engine.tag_key().derived_schema_version() {
             return Ok(());
         }
 
@@ -686,7 +709,10 @@ mod tests {
         );
 
         let recovered = (0..WORDLIST)
-            .filter(|i| on_disk.contains(&crate::text_index::token_tag(&format!("secret{i:03}"))))
+            .filter(|i| {
+                on_disk
+                    .contains(&crate::text_index::TagKey::Unkeyed.token(&format!("secret{i:03}")))
+            })
             .count();
         assert_eq!(
             recovered,
@@ -697,12 +723,127 @@ mod tests {
         );
     }
 
+    // ─── FIND-829: the keyed measurement ──────────────────────
+    //
+    // The test above measures the **plaintext** mode and asserts 40/40 on
+    // purpose: that is the declared residual of `FIND-829` §2.5 — with the
+    // cipher off the payload is readable anyway, so blinding the index would
+    // protect nothing. The number that the fila closes is the one below: the
+    // same dictionary, against the index of a **keyed** database.
+
+    #[cfg(feature = "encryption")]
+    fn open_keyed(dir: &std::path::Path, key: &str) -> Embedded {
+        Embedded::open_with_config(crate::config::Config {
+            storage_path: dir.to_string_lossy().into_owned(),
+            backend_kind: crate::backend::BackendKind::Fjall,
+            encryption_key: Some(key.to_string()),
+            ..Default::default()
+        })
+        .expect("open keyed database")
+    }
+
+    /// `FIND-829` contract #2: the dictionary that recovered 40/40 tokens from
+    /// the plaintext index recovers **0** from a keyed one. The attacker's view
+    /// is the 8-byte tags on disk; the attacker's computation is the keyless
+    /// one (`TagKey::Unkeyed`), because they do not have the key.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn f829_keyed_tag_is_not_recovered_by_dictionary() {
+        const INDEXED: usize = 40;
+        const WORDLIST: usize = 200;
+        const NS: &str = "ns1";
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The key is hex-encoded 32 bytes (`src/crypto.rs`).
+        const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let db = open_keyed(dir.path(), KEY);
+        for i in 0..INDEXED {
+            db.put(crate::sdk::MemoryInput::new(
+                NS,
+                format!("k{i:03}"),
+                format!("secret{i:03} filler"),
+            ))
+            .expect("put");
+        }
+        let engine = db.engine_handle().unwrap();
+        assert!(
+            engine.tag_key().is_keyed(),
+            "an encrypted database must key its index tags"
+        );
+
+        let prefix = crate::text_index::posting_namespace_prefix(NS);
+        let mut on_disk: std::collections::BTreeSet<[u8; 8]> = std::collections::BTreeSet::new();
+        for (key, _) in engine.scan_partition(BackendPartition::TextIndex).unwrap() {
+            if let Some(rest) = key.strip_prefix(prefix.as_slice()) {
+                if let Ok(tag) = <[u8; 8]>::try_from(&rest[..8.min(rest.len())]) {
+                    on_disk.insert(tag);
+                }
+            }
+        }
+        assert!(
+            on_disk.len() >= INDEXED,
+            "the scan must see the indexed tags, saw {}",
+            on_disk.len()
+        );
+
+        let keyless = crate::text_index::TagKey::Unkeyed;
+        let recovered = (0..WORDLIST)
+            .filter(|i| on_disk.contains(&keyless.token(&format!("secret{i:03}"))))
+            .count();
+        assert_eq!(
+            recovered, 0,
+            "the dictionary recovered {recovered}/{INDEXED} tokens from a KEYED index: \
+             the tags are not keyed"
+        );
+
+        // And the index still answers the query it was built for.
+        let hits = db
+            .search(crate::sdk::MemorySearchRequest {
+                namespace: NS.to_string(),
+                text_query: Some("secret007".into()),
+                top_k: 5,
+                ..Default::default()
+            })
+            .expect("keyed search");
+        assert!(
+            !hits.is_empty(),
+            "the keyed index must still resolve its own tags"
+        );
+    }
+
+    /// `FIND-829` contract #1: same binary, same master key, **different salt**
+    /// ⇒ the same token gets a different tag. This is what makes the tags
+    /// per-database and not a fixed function of the word.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn f829_two_databases_tag_the_same_token_differently() {
+        let (dir_a, dir_b) = (
+            tempfile::tempdir().expect("tempdir a"),
+            tempfile::tempdir().expect("tempdir b"),
+        );
+        // Same master key in both databases — the salt is what differs.
+        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let a = open_keyed(dir_a.path(), key);
+        let b = open_keyed(dir_b.path(), key);
+        let (ea, eb) = (a.engine_handle().unwrap(), b.engine_handle().unwrap());
+
+        assert!(ea.tag_key().is_keyed() && eb.tag_key().is_keyed());
+        assert_ne!(
+            ea.tag_key().token("memory"),
+            eb.tag_key().token("memory"),
+            "two databases with distinct salts must not share a token tag"
+        );
+        // Deterministic within one database: a reopen must find its own entries.
+        assert_eq!(ea.tag_key().token("memory"), ea.tag_key().token("memory"));
+    }
+
     // ─── derived_put_ops ───────────────────────────────────────
 
     #[test]
     fn test_derived_put_ops_no_metadata() {
         let record = sample_record("ns", "k");
-        let ops = Embedded::derived_put_ops(&record).unwrap();
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let ops = Embedded::derived_put_ops(&tk, &record).unwrap();
 
         assert_eq!(ops.len(), 1);
         match &ops[0] {
@@ -712,7 +853,7 @@ mod tests {
                 value,
             } => {
                 assert_eq!(*partition, BackendPartition::NamespaceIndex);
-                assert_eq!(key, &namespace_index_key("ns", "k"));
+                assert_eq!(key, &namespace_index_key(&tk, "ns", "k"));
                 assert_eq!(value, &node_id_bytes(record.node_id));
             }
             _ => panic!("expected Put op"),
@@ -722,7 +863,8 @@ mod tests {
     #[test]
     fn test_derived_put_ops_with_metadata() {
         let record = record_with_metadata("ns", "k");
-        let ops = Embedded::derived_put_ops(&record).unwrap();
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let ops = Embedded::derived_put_ops(&tk, &record).unwrap();
 
         // 1 namespace + 2 payload entries
         assert_eq!(ops.len(), 3);
@@ -757,7 +899,8 @@ mod tests {
             metadata: meta,
             ..sample_record("ns", "k")
         };
-        let ops = Embedded::derived_put_ops(&record).unwrap();
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let ops = Embedded::derived_put_ops(&tk, &record).unwrap();
         // 1 namespace + 2 flattened list entries
         assert_eq!(ops.len(), 3);
     }
@@ -767,13 +910,14 @@ mod tests {
     #[test]
     fn test_derived_delete_ops_no_metadata() {
         let record = sample_record("ns", "k");
-        let ops = Embedded::derived_delete_ops(&record).unwrap();
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let ops = Embedded::derived_delete_ops(&tk, &record).unwrap();
 
         assert_eq!(ops.len(), 1);
         match &ops[0] {
             BackendWriteOp::Delete { partition, key } => {
                 assert_eq!(*partition, BackendPartition::NamespaceIndex);
-                assert_eq!(key, &namespace_index_key("ns", "k"));
+                assert_eq!(key, &namespace_index_key(&tk, "ns", "k"));
             }
             _ => panic!("expected Delete op"),
         }
@@ -782,7 +926,8 @@ mod tests {
     #[test]
     fn test_derived_delete_ops_with_metadata() {
         let record = record_with_metadata("ns", "k");
-        let ops = Embedded::derived_delete_ops(&record).unwrap();
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let ops = Embedded::derived_delete_ops(&tk, &record).unwrap();
 
         assert_eq!(ops.len(), 3);
         match &ops[0] {

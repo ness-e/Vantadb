@@ -29,7 +29,7 @@ impl Embedded {
         let has_state = state.is_some();
         let needs_rebuild = match &state {
             Some(state) => {
-                !Self::text_index_state_matches_spec(state)
+                !Self::text_index_state_matches_spec(engine.tag_key(), state)
                     || state.record_count != expected.record_count
                     || state.posting_entries != current.posting_entries
                     || state.posting_entries != expected.posting_entries
@@ -59,7 +59,10 @@ impl Embedded {
             crate::metrics::record_text_index_repair();
             self.rebuild_text_index_with_report()?;
         } else if !has_state {
-            Self::write_text_index_state(engine, &Self::fresh_text_index_state(expected))?;
+            Self::write_text_index_state(
+                engine,
+                &Self::fresh_text_index_state(engine.tag_key(), expected),
+            )?;
         }
 
         Ok(())
@@ -92,8 +95,11 @@ impl Embedded {
         )
     }
 
-    pub(crate) fn fresh_text_index_state(counts: super::TextIndexCounts) -> super::TextIndexState {
-        let spec = crate::text_index::TextIndexSpec::default();
+    pub(crate) fn fresh_text_index_state(
+        tag_key: &crate::text_index::TagKey,
+        counts: super::TextIndexCounts,
+    ) -> super::TextIndexState {
+        let spec = crate::text_index::TextIndexSpec::current(tag_key);
         super::TextIndexState {
             schema_version: spec.schema_version,
             tokenizer: spec.tokenizer.name.to_string(),
@@ -108,8 +114,11 @@ impl Embedded {
         }
     }
 
-    pub(crate) fn text_index_state_matches_spec(state: &super::TextIndexState) -> bool {
-        let spec = crate::text_index::TextIndexSpec::default();
+    pub(crate) fn text_index_state_matches_spec(
+        tag_key: &crate::text_index::TagKey,
+        state: &super::TextIndexState,
+    ) -> bool {
+        let spec = crate::text_index::TextIndexSpec::current(tag_key);
         state.schema_version == spec.schema_version
             && state.tokenizer == spec.tokenizer.name
             && state.tokenizer_version == spec.tokenizer.version
@@ -166,15 +175,16 @@ impl Embedded {
     ) -> Result<Option<crate::text_index::TextTermStats>> {
         // FIND-513: the key holds a blind tag, so the cache is keyed by it too
         // (the same key `parse_term_stats_key` recovers from a written op).
+        let tag_key = engine.tag_key();
         let cache_key = (
             namespace.to_string(),
-            crate::text_index::tag_hex(&crate::text_index::token_tag(token)),
+            crate::text_index::tag_hex(&crate::text_index::token_tag(tag_key, token)),
         );
         // Cache-aside: check in-memory cache first
         if let Some(stats) = engine.cache.text_stats.read().get(&cache_key) {
             return Ok(Some(stats.clone()));
         }
-        let key = crate::text_index::term_stats_key(namespace, token);
+        let key = crate::text_index::term_stats_key(tag_key, namespace, token);
         let Some(bytes) = engine.get_from_partition(BackendPartition::TextIndex, &key)? else {
             return Ok(None);
         };
@@ -196,7 +206,7 @@ impl Embedded {
         if let Some(stats) = engine.cache.text_ns.read().get(namespace) {
             return Ok(Some(stats.clone()));
         }
-        let key = crate::text_index::namespace_stats_key(namespace);
+        let key = crate::text_index::namespace_stats_key(engine.tag_key(), namespace);
         let Some(bytes) = engine.get_from_partition(BackendPartition::TextIndex, &key)? else {
             return Ok(None);
         };
@@ -216,7 +226,8 @@ impl Embedded {
         namespace: &str,
         record_tag: &[u8],
     ) -> Result<Option<crate::text_index::TextDocStats>> {
-        let dkey = crate::text_index::doc_stats_key_for_tag(namespace, record_tag);
+        let dkey =
+            crate::text_index::doc_stats_key_for_tag(engine.tag_key(), namespace, record_tag);
         let Some(bytes) = engine.get_from_partition(BackendPartition::TextIndex, &dkey)? else {
             return Ok(None);
         };
@@ -259,11 +270,13 @@ impl Embedded {
         if let Some(previous) = previous {
             let terms = crate::text_index::record_terms(&previous.payload);
             ops.extend(crate::text_index::posting_delete_ops(
+                engine.tag_key(),
                 &previous.namespace,
                 &previous.key,
                 &previous.payload,
             ));
             ops.push(crate::text_index::doc_stats_delete_op(
+                engine.tag_key(),
                 &previous.namespace,
                 &previous.key,
             ));
@@ -284,6 +297,7 @@ impl Embedded {
         if let Some(current) = current {
             let terms = crate::text_index::record_terms(&current.payload);
             let posting_ops = crate::text_index::posting_put_ops(
+                engine.tag_key(),
                 &current.namespace,
                 &current.key,
                 &current.payload,
@@ -292,6 +306,7 @@ impl Embedded {
             report.postings_written = posting_ops.len() as u64;
             ops.extend(posting_ops);
             ops.push(crate::text_index::doc_stats_put_op(
+                engine.tag_key(),
                 &current.namespace,
                 &current.key,
                 &current.payload,
@@ -326,10 +341,17 @@ impl Embedded {
                 _ => {}
             }
             if next == 0 {
-                ops.push(crate::text_index::term_stats_delete_op(&namespace, &token));
+                ops.push(crate::text_index::term_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                ));
             } else {
                 ops.push(crate::text_index::term_stats_put_op(
-                    &namespace, &token, next,
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                    next,
                 )?);
             }
         }
@@ -361,9 +383,13 @@ impl Embedded {
             }
 
             if next_doc_count == 0 {
-                ops.push(crate::text_index::namespace_stats_delete_op(&namespace));
+                ops.push(crate::text_index::namespace_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                ));
             } else {
                 ops.push(crate::text_index::namespace_stats_put_op(
+                    engine.tag_key(),
                     &namespace,
                     &crate::text_index::TextNamespaceStats {
                         doc_count: next_doc_count,
@@ -381,11 +407,10 @@ impl Embedded {
     /// FIND-513: the token component is a blind tag, so what comes back is its
     /// hex form — the same shape `load_text_term_stats` uses as its cache key.
     pub(crate) fn parse_term_stats_key(key: &[u8]) -> Option<(String, String)> {
-        const INTERNAL_PREFIX: &[u8] = b"\xffvanta_text_v4\0";
         const TERM_STATS_TAG: &[u8] = b"term\0";
-        let remainder = key
-            .strip_prefix(INTERNAL_PREFIX)?
-            .strip_prefix(TERM_STATS_TAG)?;
+        // Both markers (`v4` unkeyed, `v5` keyed — `FIND-829`) parse: a stale
+        // entry has to be recognisable, not dropped on the floor.
+        let remainder = crate::text_index::internal_key_body(key).strip_prefix(TERM_STATS_TAG)?;
         let pos = remainder.iter().position(|&b| b == 0)?;
         let ns = match String::from_utf8(remainder[..pos].to_vec()) {
             Ok(s) => s,
@@ -403,11 +428,9 @@ impl Embedded {
     }
 
     pub(crate) fn parse_namespace_stats_key(key: &[u8]) -> Option<String> {
-        const INTERNAL_PREFIX: &[u8] = b"\xffvanta_text_v4\0";
         const NAMESPACE_STATS_TAG: &[u8] = b"ns\0";
-        let remainder = key
-            .strip_prefix(INTERNAL_PREFIX)?
-            .strip_prefix(NAMESPACE_STATS_TAG)?;
+        let remainder =
+            crate::text_index::internal_key_body(key).strip_prefix(NAMESPACE_STATS_TAG)?;
         match String::from_utf8(remainder.to_vec()) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -426,7 +449,7 @@ impl Embedded {
         let Some(mut state) = Self::load_text_index_state(engine)? else {
             return Ok(());
         };
-        if !Self::text_index_state_matches_spec(&state) {
+        if !Self::text_index_state_matches_spec(engine.tag_key(), &state) {
             return Ok(());
         }
 
@@ -479,6 +502,9 @@ impl Embedded {
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
+    /// A plaintext database's tag key (`FIND-829`).
+    const UNKEYED: crate::text_index::TagKey = crate::text_index::TagKey::Unkeyed;
+
     use super::super::super::builder::Embedded;
     use crate::node::UnifiedNode;
     use crate::sdk::serialization::{
@@ -546,12 +572,12 @@ mod tests {
     #[test]
     fn test_parse_term_stats_key_valid() {
         // FIND-513: the token component is the blind tag, returned as hex.
-        let key = crate::text_index::term_stats_key("myns", "mytoken");
+        let key = crate::text_index::term_stats_key(&UNKEYED, "myns", "mytoken");
         assert_eq!(
             Embedded::parse_term_stats_key(&key),
             Some((
                 "myns".into(),
-                crate::text_index::tag_hex(&crate::text_index::token_tag("mytoken"))
+                crate::text_index::tag_hex(&crate::text_index::token_tag(&UNKEYED, "mytoken"))
             ))
         );
     }
@@ -661,7 +687,7 @@ mod tests {
             namespace_stats_entries: 2,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(counts);
+        let state = Embedded::fresh_text_index_state(&UNKEYED, counts);
         assert_eq!(state.record_count, 5);
         assert_eq!(state.posting_entries, 20);
         assert_eq!(state.doc_stats_entries, 5);
@@ -675,16 +701,16 @@ mod tests {
     #[test]
     fn test_text_index_state_matches_spec_true() {
         let counts = TextIndexCounts::default();
-        let state = Embedded::fresh_text_index_state(counts);
-        assert!(Embedded::text_index_state_matches_spec(&state));
+        let state = Embedded::fresh_text_index_state(&UNKEYED, counts);
+        assert!(Embedded::text_index_state_matches_spec(&UNKEYED, &state));
     }
 
     #[test]
     fn test_text_index_state_matches_spec_bad_schema() {
         let counts = TextIndexCounts::default();
-        let mut state = Embedded::fresh_text_index_state(counts);
+        let mut state = Embedded::fresh_text_index_state(&UNKEYED, counts);
         state.schema_version = 999;
-        assert!(!Embedded::text_index_state_matches_spec(&state));
+        assert!(!Embedded::text_index_state_matches_spec(&UNKEYED, &state));
     }
 
     /// EGO-04: a v1 (ASCII-only) index state must NOT match the v2 spec, so
@@ -693,9 +719,9 @@ mod tests {
     #[test]
     fn test_text_index_state_v1_ascii_mismatches_v2_spec() {
         let counts = TextIndexCounts::default();
-        let mut state = Embedded::fresh_text_index_state(counts);
+        let mut state = Embedded::fresh_text_index_state(&UNKEYED, counts);
         state.tokenizer = "lowercase-ascii-alnum".to_string();
         state.tokenizer_version = 1;
-        assert!(!Embedded::text_index_state_matches_spec(&state));
+        assert!(!Embedded::text_index_state_matches_spec(&UNKEYED, &state));
     }
 }

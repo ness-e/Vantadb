@@ -2,10 +2,7 @@
 
 use super::super::builder::Embedded;
 use super::super::types::*;
-use super::{
-    memory_record_from_node_include_expired, now_ms, record_from_node, TextIndexCounts,
-    DERIVED_INDEX_SCHEMA_VERSION,
-};
+use super::{memory_record_from_node_include_expired, now_ms, record_from_node, TextIndexCounts};
 use crate::backend::{BackendPartition, BackendWriteOp};
 use crate::error::Result;
 use crate::storage::StorageEngine;
@@ -40,7 +37,7 @@ impl Embedded {
                 record_count += 1;
                 namespace_entries += 1;
                 payload_entries += record.metadata.len() as u64;
-                ops.extend(Self::derived_put_ops(&record)?);
+                ops.extend(Self::derived_put_ops(engine.tag_key(), &record)?);
             }
         }
 
@@ -51,7 +48,7 @@ impl Embedded {
         Self::write_derived_index_state(
             &engine,
             &DerivedIndexState {
-                schema_version: DERIVED_INDEX_SCHEMA_VERSION,
+                schema_version: engine.tag_key().derived_schema_version(),
                 rebuilt_at_ms: now_ms(),
                 record_count,
                 namespace_entries,
@@ -156,6 +153,7 @@ impl Embedded {
                     }
                 };
                 let posting_ops = crate::text_index::posting_ops_from_terms(
+                    engine.tag_key(),
                     &record.namespace,
                     &record.key,
                     &terms,
@@ -164,6 +162,7 @@ impl Embedded {
                 counts.posting_entries += posting_ops.len() as u64;
                 ops.extend(posting_ops);
                 ops.push(crate::text_index::doc_stats_op_from_terms(
+                    engine.tag_key(),
                     &record.namespace,
                     &record.key,
                     terms.doc_len,
@@ -188,10 +187,19 @@ impl Embedded {
         }
 
         for ((namespace, token), df) in &term_stats {
-            ops.push(crate::text_index::term_stats_put_op(namespace, token, *df)?);
+            ops.push(crate::text_index::term_stats_put_op(
+                engine.tag_key(),
+                namespace,
+                token,
+                *df,
+            )?);
         }
         for (namespace, stats) in &namespace_stats {
-            ops.push(crate::text_index::namespace_stats_put_op(namespace, stats)?);
+            ops.push(crate::text_index::namespace_stats_put_op(
+                engine.tag_key(),
+                namespace,
+                stats,
+            )?);
         }
         counts.term_stats_entries = term_stats.len() as u64;
         counts.namespace_stats_entries = namespace_stats.len() as u64;
@@ -200,7 +208,10 @@ impl Embedded {
             engine.write_backend_batch(ops)?;
         }
 
-        Self::write_text_index_state(&engine, &Self::fresh_text_index_state(counts))?;
+        Self::write_text_index_state(
+            &engine,
+            &Self::fresh_text_index_state(engine.tag_key(), counts),
+        )?;
 
         let report = TextIndexRebuildReport {
             record_count: counts.record_count,
@@ -239,7 +250,12 @@ impl Embedded {
                 let terms = crate::text_index::record_terms(&record.payload);
                 for (token, tf) in &terms.token_counts {
                     audit.entries.insert(
-                        crate::text_index::posting_key(&record.namespace, token, &record.key),
+                        crate::text_index::posting_key(
+                            engine.tag_key(),
+                            &record.namespace,
+                            token,
+                            &record.key,
+                        ),
                         crate::text_index::posting_value(
                             record.node_id,
                             *tf,
@@ -256,7 +272,11 @@ impl Embedded {
                         .or_default() += 1;
                 }
                 audit.entries.insert(
-                    crate::text_index::doc_stats_key(&record.namespace, &record.key),
+                    crate::text_index::doc_stats_key(
+                        engine.tag_key(),
+                        &record.namespace,
+                        &record.key,
+                    ),
                     crate::text_index::doc_stats_value(record.node_id, terms.doc_len)?,
                 );
                 audit.counts.doc_stats_entries += 1;
@@ -273,13 +293,13 @@ impl Embedded {
 
         for ((namespace, token), df) in term_stats {
             audit.entries.insert(
-                crate::text_index::term_stats_key(&namespace, &token),
+                crate::text_index::term_stats_key(engine.tag_key(), &namespace, &token),
                 crate::text_index::term_stats_value(df)?,
             );
         }
         for (namespace, stats) in namespace_stats {
             audit.entries.insert(
-                crate::text_index::namespace_stats_key(&namespace),
+                crate::text_index::namespace_stats_key(engine.tag_key(), &namespace),
                 crate::text_index::namespace_stats_value(stats.doc_count, stats.total_doc_len)?,
             );
         }
@@ -325,7 +345,7 @@ impl Embedded {
             Err(err) => return (false, format!("decode_error: {err}")),
         };
 
-        if !Self::text_index_state_matches_spec(&state) {
+        if !Self::text_index_state_matches_spec(engine.tag_key(), &state) {
             return (false, "incompatible".to_string());
         }
 
@@ -347,7 +367,7 @@ impl Embedded {
         namespace_filter: Option<&str>,
     ) -> Result<TextIndexAuditReport> {
         let started = Instant::now();
-        let spec = crate::text_index::TextIndexSpec::default();
+        let spec = crate::text_index::TextIndexSpec::current(engine.tag_key());
         let expected = Self::expected_text_index_entries(engine, namespace_filter)?;
         let actual: BTreeMap<Vec<u8>, Vec<u8>> = engine
             .scan_partition(BackendPartition::TextIndex)?
@@ -355,7 +375,11 @@ impl Embedded {
             .filter(|(key, _value)| {
                 namespace_filter
                     .map(|namespace| {
-                        crate::text_index::text_index_key_belongs_to_namespace(key, namespace)
+                        crate::text_index::text_index_key_belongs_to_namespace(
+                            engine.tag_key(),
+                            key,
+                            namespace,
+                        )
                     })
                     .unwrap_or(true)
             })
@@ -487,7 +511,7 @@ impl Embedded {
         namespace_filter: Option<&str>,
     ) -> Result<TextIndexAuditReport> {
         let started = Instant::now();
-        let spec = crate::text_index::TextIndexSpec::default();
+        let spec = crate::text_index::TextIndexSpec::current(engine.tag_key());
         let expected = Self::expected_text_index_entries(engine, namespace_filter)?;
 
         let (state_valid, state_status) =
@@ -499,7 +523,11 @@ impl Embedded {
             .filter(|(key, _value)| {
                 namespace_filter
                     .map(|namespace| {
-                        crate::text_index::text_index_key_belongs_to_namespace(key, namespace)
+                        crate::text_index::text_index_key_belongs_to_namespace(
+                            engine.tag_key(),
+                            key,
+                            namespace,
+                        )
                     })
                     .unwrap_or(true)
             })
@@ -570,6 +598,9 @@ mod tests {
     use crate::sdk::types::{TextIndexCounts, TextIndexState};
     use crate::sdk::Embedded;
 
+    /// A plaintext database's tag key (`FIND-829`): the byte-identical layout.
+    const TK: crate::text_index::TagKey = crate::text_index::TagKey::Unkeyed;
+
     // ─── text_index_value_readable ─────────────────────────────
 
     #[test]
@@ -591,27 +622,27 @@ mod tests {
 
     #[test]
     fn test_text_index_value_readable_term_stats() {
-        let key = crate::text_index::term_stats_key("myns", "hello");
+        let key = crate::text_index::term_stats_key(&TK, "myns", "hello");
         let value = crate::text_index::term_stats_value(5).unwrap();
         assert!(Embedded::text_index_value_readable(&key, &value));
     }
 
     #[test]
     fn test_text_index_value_readable_term_stats_corrupted() {
-        let key = crate::text_index::term_stats_key("myns", "hello");
+        let key = crate::text_index::term_stats_key(&TK, "myns", "hello");
         assert!(!Embedded::text_index_value_readable(&key, &[]));
     }
 
     #[test]
     fn test_text_index_value_readable_doc_stats() {
-        let key = crate::text_index::doc_stats_key("myns", "mykey");
+        let key = crate::text_index::doc_stats_key(&TK, "myns", "mykey");
         let value = crate::text_index::doc_stats_value(100, 20).unwrap();
         assert!(Embedded::text_index_value_readable(&key, &value));
     }
 
     #[test]
     fn test_text_index_value_readable_namespace_stats() {
-        let key = crate::text_index::namespace_stats_key("myns");
+        let key = crate::text_index::namespace_stats_key(&TK, "myns");
         let value = crate::text_index::namespace_stats_value(10, 500).unwrap();
         assert!(Embedded::text_index_value_readable(&key, &value));
     }
@@ -650,7 +681,7 @@ mod tests {
         let engine = in_memory_engine();
         let counts = TextIndexCounts::default();
         // Write a valid matching state
-        let state = Embedded::fresh_text_index_state(counts);
+        let state = Embedded::fresh_text_index_state(&TK, counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
 
         let (valid, status) = Embedded::text_index_state_audit_status(&engine, counts, None);
@@ -665,7 +696,7 @@ mod tests {
             record_count: 5,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(state_counts);
+        let state = Embedded::fresh_text_index_state(&TK, state_counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
 
         // Pass different expected counts
@@ -730,7 +761,7 @@ mod tests {
             record_count: 5,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(state_counts);
+        let state = Embedded::fresh_text_index_state(&TK, state_counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
         // Expected counts differ (10 vs 5), but namespace_filter is Some(...)
         // so the count_mismatch check is skipped → returns "current"
@@ -751,13 +782,13 @@ mod tests {
 
     #[test]
     fn test_text_index_value_readable_doc_stats_corrupted() {
-        let key = crate::text_index::doc_stats_key("myns", "mykey");
+        let key = crate::text_index::doc_stats_key(&TK, "myns", "mykey");
         assert!(!Embedded::text_index_value_readable(&key, b""));
     }
 
     #[test]
     fn test_text_index_value_readable_namespace_stats_corrupted() {
-        let key = crate::text_index::namespace_stats_key("myns");
+        let key = crate::text_index::namespace_stats_key(&TK, "myns");
         assert!(!Embedded::text_index_value_readable(&key, b""));
     }
 
@@ -770,7 +801,7 @@ mod tests {
             posting_entries: 5,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(state_counts);
+        let state = Embedded::fresh_text_index_state(&TK, state_counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
         let expected_counts = TextIndexCounts {
             posting_entries: 10,
@@ -789,7 +820,7 @@ mod tests {
             doc_stats_entries: 3,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(state_counts);
+        let state = Embedded::fresh_text_index_state(&TK, state_counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
         let expected_counts = TextIndexCounts {
             doc_stats_entries: 7,
@@ -808,7 +839,7 @@ mod tests {
             term_stats_entries: 2,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(state_counts);
+        let state = Embedded::fresh_text_index_state(&TK, state_counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
         let expected_counts = TextIndexCounts {
             term_stats_entries: 5,
@@ -827,7 +858,7 @@ mod tests {
             namespace_stats_entries: 1,
             ..Default::default()
         };
-        let state = Embedded::fresh_text_index_state(state_counts);
+        let state = Embedded::fresh_text_index_state(&TK, state_counts);
         Embedded::write_text_index_state(&engine, &state).unwrap();
         let expected_counts = TextIndexCounts {
             namespace_stats_entries: 3,
@@ -959,7 +990,7 @@ mod tests {
             .unwrap()
             .expect("index state");
         assert!(
-            Embedded::text_index_state_matches_spec(&state),
+            Embedded::text_index_state_matches_spec(&TK, &state),
             "the reopen must leave a current text-index state"
         );
 
@@ -1522,7 +1553,7 @@ mod tests {
     fn test_build_text_index_audit_report_deep_empty() {
         let engine = std::sync::Arc::new(in_memory_engine());
         // Pre-write a valid state so audit passes on an empty index
-        let state = Embedded::fresh_text_index_state(TextIndexCounts::default());
+        let state = Embedded::fresh_text_index_state(&TK, TextIndexCounts::default());
         Embedded::write_text_index_state(&engine, &state).unwrap();
         let report = Embedded::build_text_index_audit_report_deep(&engine, None).unwrap();
         assert!(
@@ -1590,7 +1621,7 @@ mod tests {
     #[test]
     fn test_build_text_index_audit_report_shallow_empty() {
         let engine = std::sync::Arc::new(in_memory_engine());
-        let state = Embedded::fresh_text_index_state(TextIndexCounts::default());
+        let state = Embedded::fresh_text_index_state(&TK, TextIndexCounts::default());
         Embedded::write_text_index_state(&engine, &state).unwrap();
         let report = Embedded::build_text_index_audit_report_shallow(&engine, None).unwrap();
         assert!(
