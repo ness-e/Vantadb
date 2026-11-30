@@ -980,3 +980,9 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 
+
+## Media 2026-11-29 - Dos tests de vantadb-mcp se contaminan por estado global
+
+| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
+|---|---|---|---|---|---|---|---|---|---|
+| `FIND-910` | 🟡 Media | **dos tests de `vantadb-mcp` se contaminan por estado global**: pasan aislados y fallan juntos, así que `cargo test -p vantadb-mcp` está rojo en local y CI no lo ve | `vantadb-mcp/src/observability*` · `vantadb-mcp/src/memory_scheduler.rs` · tests de `vantadb-mcp` | 🟡 2-4h | 🟡 Media | 🟡 Pendiente (2026-11-29) - medido, sin carril | Lo declaró el cierre de `FIND-908` (2026-11-29) y es preexistente y ajeno a ese diff: con el runner clásico, `cargo test -p vantadb-mcp` da **62 passed / 2 failed**, y los dos fallos son `threads::memory_feed_tests::thread_send_captures_l0` y `memory_scheduler::tests::backfill_revives`. **Cada uno pasa aislado; nextest (un proceso por test) da 206/206.** Causa apuntada: **estado global compartido** — `observability::degraded_warnings` y el singleton del scheduler. Consecuencia: CI nunca lo ve (usa nextest) pero **cualquier `cargo test -p vantadb-mcp` local está rojo**, que es una trampa para el próximo y la misma clase que `FIND-491` (tests que fijan variables de entorno del proceso). **Contrato:** aislar el estado por test (inyección o `#[serial]` sólo donde el estado sea genuinamente global, con la razón escrita) y **quitar el `--test-threads` implícito** de la ecuación. **Verificación:** `cargo test -p vantadb-mcp` en un proceso → 64/64, y el mismo comando en orden inverso también. | Origen: cierre de `FIND-908` (2026-11-29) | Dep: `FIND-491` |

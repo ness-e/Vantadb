@@ -720,7 +720,7 @@ def self_check() -> int:
     assert over["dispatch_criterion_met"] is False, over
 
     print("self-check OK")
-    print(f"  88 tools -> {cf['bytes']} B (~{cf['tokens_estimate']} tok)")
+    print(f"  {cf['tools']} tools -> {cf['bytes']} B (~{cf['tokens_estimate']} tok)")
     print(
         f"  16 tools -> {cb['bytes']} B (~{cb['tokens_estimate']} tok)  reduction {reduction_brain:.2%}"
     )
