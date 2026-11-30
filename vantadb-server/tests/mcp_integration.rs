@@ -30,7 +30,7 @@ async fn mcp_protocol_certification() {
     let mut harness = VantaHarness::new("API LAYER (MCP PROTOCOL)");
 
     harness.execute("Protocol: Handshake & Identity (2025-06-18)", || {
-        let init_res = handle_initialize(None).expect("Initialization failed");
+        let init_res = handle_initialize(None, &full_config()).expect("Initialization failed");
         assert_eq!(init_res["protocolVersion"], "2025-06-18");
         assert_eq!(init_res["serverInfo"]["name"], "vantadb");
 
