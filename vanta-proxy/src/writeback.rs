@@ -37,14 +37,25 @@ struct Inner {
     pending: Mutex<Vec<PendingEntry>>,
     /// Best-effort persistence of failed-write labels across restarts.
     persist_path: Option<PathBuf>,
+    /// When false, [`WriteBack::track`] is a no-op. Production constructs the
+    /// coordinator enabled; this exists as the control arm of the FIND-909
+    /// overhead bench (same binary, same run, only this bit changes).
+    enabled: bool,
 }
 
 impl WriteBack {
     pub fn new(persist_path: Option<PathBuf>) -> Self {
+        Self::with_enabled(persist_path, true)
+    }
+
+    /// Explicit form of [`WriteBack::new`] — `enabled: false` turns the
+    /// fire-and-forget path off at the source instead of at the call site.
+    pub fn with_enabled(persist_path: Option<PathBuf>, enabled: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 pending: Mutex::new(Vec::new()),
                 persist_path,
+                enabled,
             }),
         }
     }
@@ -54,6 +65,9 @@ impl WriteBack {
     /// (500ms→1s→2s). On final failure the job is queued for the shutdown
     /// flush and its label persisted to disk.
     pub fn track(&self, label: impl Into<String>, job: L0Job) {
+        if !self.inner.enabled {
+            return;
+        }
         let this = self.clone();
         let label = label.into();
         tokio::spawn(async move {
@@ -355,6 +369,38 @@ mod tests {
         let remaining = wb.flush(Duration::from_secs(5)).await;
         assert_eq!(remaining, 1);
         assert_eq!(wb.pending_count(), 1, "still-failing write stays queued");
+    }
+
+    /// FIND-909 RED: the disabled coordinator is the control arm of the
+    /// overhead bench — it must not spawn, run, or queue anything.
+    #[tokio::test]
+    async fn disabled_writeback_never_runs_the_job() {
+        let wb = WriteBack::with_enabled(None, false);
+        let counter = Arc::new(AtomicU32::new(0));
+        wb.track("turn-off", job_from_counter(Arc::clone(&counter), 0));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "disabled → job never runs"
+        );
+        assert_eq!(wb.pending_count(), 0, "disabled → nothing queued");
+    }
+
+    /// The default constructor keeps the production behaviour: the job runs.
+    #[tokio::test]
+    async fn enabled_writeback_runs_the_job() {
+        let wb = WriteBack::with_enabled(None, true);
+        let counter = Arc::new(AtomicU32::new(0));
+        wb.track("turn-on", job_from_counter(Arc::clone(&counter), 0));
+        for _ in 0..100 {
+            if counter.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "enabled → job ran once");
+        assert_eq!(wb.pending_count(), 0);
     }
 
     #[test]

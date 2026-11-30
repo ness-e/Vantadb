@@ -1247,3 +1247,37 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Tests:** `cargo nextest run -p vantadb-mcp --build-jobs 2` **206/206**.
 - **Task file:** [FIND-908](../../tasks/FIND-908.md)
 
+## FIND-909 — el overhead de `WriteBack::track`, medido: el encolado es 1,26 µs, el job detached ~0,29 ms (2026-11-30)
+
+- **Lo que `FIND-674` dejó sin número:** el proxy de LLM (`vanta-proxy`) no es el proxy del
+  servidor MCP. Su write-back (`AppState::capture_turn` → `WriteBack::track`, `server.rs:651`)
+  corre **antes** de que la respuesta salga, así que su coste es por petición, no por byte.
+- **Criterio fijado antes de medir:** `(p50 con − p50 sin) / p50 sin > 5 %` ⇒ defecto. Escrito en
+  el task file y en el instrumento (`CRITERION_MAX_OVERHEAD_PCT`) antes de la primera corrida, sin
+  cláusula de ritmo: se evalúa sobre el régimen más duro y los demás se publican al lado.
+- **Medido** (`vanta-proxy/tests/find909_writeback_overhead.rs`, 3 brazos en el mismo binario,
+  A/B/C intercalado con el orden alternado, 2 repeticiones por régimen, `errors = 0` en las 1 590
+  peticiones): sin ritmo **+173,9 %** y **+181,2 %** (p50 2,10→5,74 y 2,09→5,89 ms); con ritmo de
+  30 ms **+40,3 %** y **+53,7 %**. Una corrida anterior con más carga ajena dio 156,3/155,2 % y
+  47,7/29,5 %: **4 de 4 repeticiones sin ritmo violan el criterio**. **Criterio: VIOLATED.**
+- **La descomposición es el hallazgo:** el `track` en sí cuesta **1,34 µs** de encolado (0,06 % del
+  p50); lo que pesa es el **job detached** que dispara — dos `memory.put` por turno, **0,146 ms por
+  put** medidos aislados ⇒ **≈0,29 ms/petición (≈14 %)**. Los +3,6 ms observados son ~12× eso y por
+  tanto **planificación bajo carga ajena**, no trabajo: la corrida publicada se hizo con
+  `LoadPercentage = 48 %` y la anterior con 79 % (otros carriles compilando). Se declara como **cota
+  superior**, no como atribución.
+- **Control positivo, para que el número no sea vacío:** el brazo con write-back dejó **220**
+  registros en `proxy-turns`; el brazo sin write-back, **0**. Un 0 % sin capturas no cuenta como
+  resultado y el instrumento falla si eso pasa.
+- **Lo que el criterio no fijó:** «5 % del p50» sin decir con qué upstream. Contra el piso que da un
+  mock (≈2,1 ms) 0,29 ms es ~14 % ⇒ VIOLATED; contra el p50 de un LLM real serían <0,1 % ⇒ MET. Se
+  publican los dos y **no** se elige el que conviene: decidir (aceptar el coste / bajarlo a un put
+  por turno / calificar el criterio con un p50 de referencia) es del owner.
+- **De paso, declarado y no arreglado (fuera de zona):** compilar `vantadb` con el feature set de
+  `vanta-proxy` deja `src/crypto.rs:1215,1239` como dead code (su llamador está gated por `cli`),
+  así que `cargo clippy -p vanta-proxy -- -D warnings` rompe en `HEAD` — sin relación con este
+  cambio.
+- **Artefacto:** `evals/results/find909_writeback_overhead.json` (lo escribe el propio instrumento).
+- **Task file:** [FIND-909](../../tasks/FIND-909.md)
+
+
