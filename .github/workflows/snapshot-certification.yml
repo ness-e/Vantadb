@@ -269,6 +269,71 @@ jobs:
           run_phase 07-mcp-snapshots scoped 'test(snapshot)' \
             -p vantadb-mcp --test mcp_tests
 
+      # FIND-919 - the text index in encrypted mode, which no selector reached.
+      # Phase 02 is the only invocation of this lane that builds `-p vantadb --lib`
+      # with `encryption`, and its selector is `test(snapshot) or
+      # test(pending_restore)`: `f829_*` (the blind tag, and the dictionary that
+      # must not invert it - 40/40 preimages to 0/40), `f830_*` (a clear record key
+      # in the derived and sparse keys) and `f513_*` (the v3 -> v4 rebuild) carry
+      # neither word, so the CERT run of `8960cb2db` did not show them as skipped -
+      # they were never listed, and a test that is not selected cannot be skipped.
+      # Local `--features encryption` sweeps all 9 green, so the code was never the
+      # gap: the gate was.
+      #
+      # FIND-919 - why this is a step and not a wider phase 02 selector. Turning
+      # phase 02 into `scoped 'test(snapshot) or test(pending_restore) or
+      # test(f829) or test(f830) or test(f513)'` (and dropping `pending_restore` to
+      # buy bytes, which cannot be done: it selects
+      # `pending_restore_lock_does_not_disable_encryption_for_a_new_database`) grew
+      # that `run:` block past the FIND-785 cliff: actionlint lints it in 0.33 s at
+      # HEAD and never returns after +50 B, with the selector on one line and with
+      # it on its own continuation. The block is therefore byte-identical and the
+      # family is certified here, with its own `listed == executed` count, so the
+      # closure reads `08-text-index-encrypted listed=9 executed=9` instead of
+      # having to subtract one population from another.
+      #
+      # CEILING (ponytail): `check-cert-lane-paths.mjs` derives crates from
+      # `run_phase` calls only, so this invocation is invisible to it (its headline
+      # ceiling says so). It needs no new `paths:` entry today - same crate, same
+      # `src/**` the other phases already watch - but a future `-p` change here
+      # would not be caught, which is why the crate is restated in the name.
+      - name: Certify the encrypted text index (FIND-919)
+        run: |
+          out=artifacts/snapshot-certification
+          report=target/nextest/audit/junit.xml
+          selector='test(f513) or test(f829) or test(f830)'
+
+          command -v jq > /dev/null || { echo "jq not found: cannot measure the population." >&2; exit 1; }
+          if [[ -f "$report" ]]; then
+            mv "$report" "$out/08-text-index-encrypted.prior-report.txt"
+          fi
+
+          cargo nextest list --profile audit --cargo-profile ci --locked --build-jobs 2 \
+            --ignore-default-filter --message-format json \
+            -p vantadb --lib --features failpoints,encryption -E "$selector" \
+            > "$out/08-text-index-encrypted.listed.json"
+          listed=$(jq -r '[ ."rust-suites"[] | .testcases[] | select(."filter-match".status == "matches") ] | length' "$out/08-text-index-encrypted.listed.json")
+          jq -r '."rust-suites" | to_entries[] as $s | $s.value.testcases | to_entries[] | select(.value."filter-match".status == "matches") | "\($s.key) \(.key)"' "$out/08-text-index-encrypted.listed.json" > "$out/08-text-index-encrypted.listed.txt"
+
+          set +e
+          cargo nextest run --profile audit --cargo-profile ci --locked --build-jobs 2 --test-threads 1 \
+            --ignore-default-filter --no-tests fail \
+            -p vantadb --lib --features failpoints,encryption -E "$selector" \
+            2>&1 | tee "$out/08-text-index-encrypted.txt"
+          status="${PIPESTATUS[0]}"
+          set -e
+
+          if [[ -f "$report" ]]; then
+            cp "$report" "$out/08-text-index-encrypted.junit.xml"
+          fi
+          executed=$(grep -o '<testcase' "$out/08-text-index-encrypted.junit.xml" | wc -l || true)
+          printf '08-text-index-encrypted listed=%s executed=%s coverage=scoped measurement=counted\n' "$listed" "$executed" | tee -a "$out/listed-vs-executed.txt"
+          if [[ "$listed" -ne "$executed" ]]; then
+            echo "08-text-index-encrypted: population is $listed test(s) but $executed executed." >&2
+            exit 1
+          fi
+          exit "$status"
+
       - name: Upload execution logs, exit codes and JUnit reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
