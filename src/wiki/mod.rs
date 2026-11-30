@@ -17,6 +17,7 @@
 //! `vanta-memory` (MEM-30) and drives these transitions via the SDK.
 
 pub mod chunker;
+pub(crate) mod gitignore;
 pub mod ingestors;
 pub mod sources;
 pub mod state;

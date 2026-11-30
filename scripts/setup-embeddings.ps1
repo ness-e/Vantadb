@@ -618,6 +618,76 @@ if ($mcpOn) {
   Write-Host '[setup] MCP OFF: sin bloques MCP ni regla agente (artefactos existentes intactos).'
 }
 
+# --- S1c (FIND-120 fase e): "indexar este repo" ---
+# La oferta del onboarding que faltaba. No inventa un pipeline: llama a lo que
+# ya existe — el tool MCP `wiki_ingest` via `vanta-cli mcp-call` (scan -> chunk
+# -> merge sobre la DB de esta corrida). El scan respeta el `.gitignore` del
+# repo (FIND-120a) ademas de la denylist (node_modules/target/dist/locks). La
+# primera indexacion puede tardar, y sin LLM el build completa en modo
+# degradado (paginas nuevas verbatim, sin merge): por eso el default es No.
+function Get-VantaCli {
+  # Mismo orden que la prueba viva: target/debug primero, despues PATH.
+  $cli = Join-Path (Get-RepoRoot) 'target/debug/vanta-cli.exe'
+  if (-not (Test-Path $cli)) {
+    $cmd = Get-Command 'vanta-cli' -ErrorAction SilentlyContinue
+    if ($cmd) { $cli = $cmd.Source }
+  }
+  (Test-Path $cli) ? $cli : $null
+}
+
+function Get-RepoWikiSlug($Path) {
+  # Slug seguro e idempotente: minusculas [a-z0-9-] (raiz de disco -> 'repo').
+  $leaf = Split-Path $Path -Leaf
+  if ([string]::IsNullOrEmpty($leaf)) { return 'repo' }
+  $slug = ($leaf.ToLowerInvariant() -replace '[^a-z0-9-]+', '-').Trim('-')
+  $slug ? $slug : 'repo'
+}
+
+$repoRoot = (Get-Location).Path
+$indexArgs = @{
+  namespace = 'repo'
+  slug      = (Get-RepoWikiSlug $repoRoot)
+  root      = $repoRoot
+} | ConvertTo-Json -Compress
+if ($NonInteractive) {
+  Write-Host "[setup] indexar repo: omitido (-NonInteractive). A mano: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_ingest --args '$indexArgs'"
+} elseif (Confirm-YesNo "Indexar este repo al wiki (scan gitignore-aware; la primera vez puede tardar)?" $false) {
+  $cli = Get-VantaCli
+  if (-not $cli) {
+    Write-Host '[setup] AVISO: vanta-cli no encontrado (cargo build --bin vanta-cli); indexado omitido.' -ForegroundColor Yellow
+  } else {
+    # Prerrequisito medido (FIND-120): `wiki_ingest` exige un wiki YA creado y
+    # hoy no hay superficie de producto que lo cree (ni tool MCP, ni subcomando
+    # CLI, ni SDK: solo `WikiStore::create` desde Rust). Sin este probe la
+    # oferta fallaria con 'wiki not found' y pareceria un bug del wizard.
+    $scopeArgs = @{ namespace = 'repo'; slug = (Get-RepoWikiSlug $repoRoot) } | ConvertTo-Json -Compress
+    $probe = (& $cli --db $DbPath mcp-call --tool wiki_list --args $scopeArgs 2>&1) -join "`n"
+    $probeCode = $LASTEXITCODE
+    if ($probeCode -ne 0) {
+      if ($probe -match 'wiki not found') {
+        Write-Host "[setup] AVISO: el wiki repo/$(Get-RepoWikiSlug $repoRoot) no existe; el indexado necesita uno creado." -ForegroundColor Yellow
+        Write-Host '[setup] Falta la superficie de creacion (delta FIND-120); cuando exista, el comando es el de abajo.'
+      } else {
+        Write-Host "[setup] AVISO: no pude consultar el wiki (exit $probeCode); indexado omitido." -ForegroundColor Yellow
+      }
+      Write-Host "[setup] Indexar a mano: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_ingest --args '$indexArgs'"
+    } else {
+      Write-Host "[setup] wiki_ingest $indexArgs"
+      $out = (& $cli --db $DbPath mcp-call --tool wiki_ingest --args $indexArgs 2>&1) -join "`n"
+      $code = $LASTEXITCODE
+      if ($code -eq 0 -and $out -match '"run_id"\s*:\s*"([^"]+)"') {
+        $runId = $Matches[1]
+        Write-Host "[setup] wiki_ingest lanzado (run_id=$runId, estado pending)."
+        Write-Host "[setup] Sigue: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_ingest_status --args '{`"run_id`":`"$runId`"}'"
+        Write-Host '[setup] Sin LLM configurado el build completa en modo degradado (paginas nuevas verbatim, sin merge).'
+      } else {
+        Write-Host "[setup] AVISO: wiki_ingest no devolvio run_id (exit $code)." -ForegroundColor Yellow
+        if ($out) { Write-Host $out }
+      }
+    }
+  }
+} else { Write-Host '[setup] indexado omitido (re-ejecuta interactivo para agregarlo).' }
+
 # --- S2: proxy (modulo) + TOML minima + guia + resumen (FIND-104, SPEC Q4; DX-12) ---
 if ($proxyOn) {
   Write-Host '[setup] Proxy vanta-proxy: proceso extra :8096 que captura turnos a proxy-turns (curaduria a hilos via inbox, nunca auto-promote). Apagado facil: no arranques el proxy o Ctrl+C.'
@@ -667,12 +737,8 @@ Write-Host '============================='
 
 # --- S4: prueba viva final put->get->search (FIND-104) ---
 function Invoke-LiveTest($Db) {
-  $cli = Join-Path (Get-RepoRoot) 'target/debug/vanta-cli.exe'
-  if (-not (Test-Path $cli)) {
-    $cmd = Get-Command 'vanta-cli' -ErrorAction SilentlyContinue
-    if ($cmd) { $cli = $cmd.Source }
-  }
-  if (-not (Test-Path $cli)) { throw 'prueba viva: vanta-cli no encontrado (cargo build --bin vanta-cli).' }
+  $cli = Get-VantaCli
+  if (-not $cli) { throw 'prueba viva: vanta-cli no encontrado (cargo build --bin vanta-cli).' }
   $ns = 'wizard/selftest'
   $key = 'hello'
   $payload = 'wizard live test memory'

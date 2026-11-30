@@ -9,6 +9,10 @@
 //!   `target`, …) and lock files are never walked (`SKIP_DIRS`,
 //!   `SKIP_FILES`). Without it, widening acceptance to the registry would
 //!   index `package-lock.json`, which is json.
+//! - **`.gitignore`-aware**: the `.gitignore` of the scanned root *and* of every
+//!   nested directory decide what is walked, so a repo's own `generated/` or
+//!   `*.min.json` is honored (`FIND-120`). The supported subset and the measured
+//!   losses live in the private `wiki::gitignore` module.
 //! - **SOURCE_CHAR_BUDGET**: at most [`SOURCE_CHAR_BUDGET`] characters of
 //!   source content are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
 //!   file that crosses the budget is truncated to fit.
@@ -23,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
+use super::gitignore;
 use super::ingestors::default_ingestors;
 
 /// Total character budget for scanned sources (Vanta memory engine ingest-v2/index.ts:78).
@@ -31,9 +36,10 @@ pub const SOURCE_CHAR_BUDGET: usize = 28_000;
 /// Directories the traversal never enters: dependency trees, build output and
 /// VCS metadata. Matched on the directory **name** at any depth.
 ///
-/// `ponytail:` hardcoded denylist, not a `.gitignore` reader — it covers the
-/// noise every JS/Rust/Python repo produces without a parser. A gitignore-aware
-/// walk is the remaining half of `FIND-120` item (a).
+/// This is the floor, not the policy: a repo's own `.gitignore` is honored on
+/// top of it ([`super::gitignore`]). The hardcoded list exists because
+/// `node_modules`/`target`/`dist` are noise in every repo *and* because a
+/// container directory scanned without a `.gitignore` still has to behave.
 const SKIP_DIRS: &[&str] = &[
     ".git",
     ".hg",
@@ -138,15 +144,21 @@ pub(crate) fn collect_text_files(
             root.display()
         )));
     }
-    walk_files(&canon_root, &canon_root, accept, visit);
+    let mut rules = Vec::new();
+    walk_files(&canon_root, &canon_root, &mut rules, accept, visit);
     Ok(())
 }
 
 /// Walk body of [`collect_text_files`]. Returns `false` when the walk must stop
 /// (a `visit` callback signalled it); recursion propagates the stop.
+///
+/// `rules` is the `.gitignore` stack: each directory appends its own rules
+/// before being walked and truncates back to its mark on exit, so a rule only
+/// applies to the subtree below the file that declared it.
 fn walk_files(
     root: &Path,
     dir: &Path,
+    rules: &mut Vec<gitignore::Rule>,
     accept: &dyn Fn(&str) -> bool,
     visit: &mut dyn FnMut(String, String) -> bool,
 ) -> bool {
@@ -155,6 +167,8 @@ fn walk_files(
         // Unreadable subtree: skip, do not fail the whole scan.
         Err(_) => return true,
     };
+    let mark = rules.len();
+    rules.extend(gitignore::read_rules(dir));
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     paths.sort(); // deterministic discovery order
     for path in paths {
@@ -173,12 +187,21 @@ fn walk_files(
                 tracing::debug!(path = %path.display(), "wiki scan: denylisted directory");
                 continue;
             }
-            if !walk_files(root, &path, accept, visit) {
+            if gitignore::is_ignored(rules, &path, true) {
+                tracing::debug!(path = %path.display(), "wiki scan: directory ignored by .gitignore");
+                continue;
+            }
+            if !walk_files(root, &path, rules, accept, visit) {
+                rules.truncate(mark);
                 return false;
             }
             continue;
         }
         if !meta.is_file() {
+            continue;
+        }
+        if gitignore::is_ignored(rules, &path, false) {
+            tracing::debug!(path = %path.display(), "wiki scan: file ignored by .gitignore");
             continue;
         }
         if SKIP_FILES.contains(&name.as_str()) {
@@ -212,9 +235,11 @@ fn walk_files(
             continue;
         }
         if !visit(rel_path(root, &canon), content) {
+            rules.truncate(mark);
             return false;
         }
     }
+    rules.truncate(mark);
     true
 }
 
@@ -315,6 +340,116 @@ mod tests {
             rels,
             vec!["keep.md"],
             "node_modules/dist/.git and lock files must not be indexed"
+        );
+    }
+
+    /// FIND-120 (a) — the population that decides whether a hand-rolled reader
+    /// is enough: a real `.gitignore` with a negated rule, an ignored directory,
+    /// a `**` globstar, and an anchored pattern — plus the two files that must
+    /// survive **next to** a matching pattern (`keep.draft.md` re-included by
+    /// `!keep.draft.md`, `docs/today.md` untouched by `docs/*.tmp.md`).
+    ///
+    /// The negations sit at the same level as their rule on purpose: git cannot
+    /// re-include a file whose parent directory is excluded, so a negation
+    /// *inside* `generated/` would be wrong to assert (see
+    /// `negation_inside_an_ignored_directory_does_not_resurrect`).
+    #[test]
+    fn scanner_respects_gitignore_patterns() {
+        let root = temp_root();
+        write(
+            root.path(),
+            ".gitignore",
+            concat!(
+                "# build output\n",
+                "\n",
+                "generated/\n",
+                "*.draft.md\n",
+                "!keep.draft.md\n",
+                "**/logs/**\n",
+                "docs/*.tmp.md\n",
+            ),
+        );
+        write(root.path(), "keep.md", "real");
+        write(root.path(), "keep.draft.md", "re-included by the negation");
+        write(root.path(), "other.draft.md", "ignored by *.draft.md");
+        write(root.path(), "generated/out.md", "ignored directory");
+        write(root.path(), "sub/logs/today.md", "ignored by **/logs/**");
+        write(root.path(), "docs/today.tmp.md", "ignored by docs/*.tmp.md");
+        write(root.path(), "docs/today.md", "near a pattern, must survive");
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec!["docs/today.md", "keep.draft.md", "keep.md"],
+            "the .gitignore decides: ignored dir/globstar/anchored skip, negation and near-miss kept"
+        );
+    }
+
+    /// A `.gitignore` in a subdirectory applies to that subtree only, and a
+    /// later (deeper) rule overrides an earlier (parent) one — git's "last
+    /// matching pattern decides", extended across the file stack.
+    #[test]
+    fn nested_gitignore_overrides_parent() {
+        let root = temp_root();
+        write(root.path(), ".gitignore", "*.log.md\n");
+        write(root.path(), "sub/.gitignore", "!special.log.md\n");
+        write(root.path(), "root.log.md", "ignored by the parent rule");
+        write(
+            root.path(),
+            "sub/other.log.md",
+            "ignored by the parent rule",
+        );
+        write(
+            root.path(),
+            "sub/special.log.md",
+            "re-included by the deeper rule",
+        );
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(rels, vec!["sub/special.log.md"]);
+    }
+
+    /// Paridad con git, documentada: "It is not possible to re-include a file if
+    /// a parent directory of that file is excluded". The walker prunes the
+    /// ignored directory, so a negation inside it can never resurrect a file —
+    /// which is exactly what git does. Not a bug; asserted so nobody "fixes" it.
+    #[test]
+    fn negation_inside_an_ignored_directory_does_not_resurrect() {
+        let root = temp_root();
+        write(root.path(), ".gitignore", "generated/\n");
+        write(root.path(), "generated/.gitignore", "!keep.md\n");
+        write(root.path(), "generated/keep.md", "cannot be re-included");
+        write(root.path(), "outside.md", "real");
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(rels, vec!["outside.md"]);
+    }
+
+    /// The gap this reader accepts, measured rather than assumed: character
+    /// classes (`[abc]`, `[!abc]`) are matched **literally**, so a class pattern
+    /// matches nothing. Pinned here so the day it is implemented the test says
+    /// so, and so the limitation is visible in the suite instead of in a doc
+    /// nobody reads. Upgrade path: `ignore`/`globset` if a repo needs classes.
+    #[test]
+    fn character_classes_are_a_documented_gap() {
+        let root = temp_root();
+        write(root.path(), ".gitignore", "docs/[ab].md\n");
+        write(root.path(), "docs/a.md", "git would ignore this");
+        write(root.path(), "docs/c.md", "neither matches the class");
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec!["docs/a.md", "docs/c.md"],
+            "unsupported class syntax matches nothing (documented loss, not a crash)"
         );
     }
 
