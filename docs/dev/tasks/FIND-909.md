@@ -162,9 +162,11 @@ alcance, no de medición.
   su único llamador es `encryption.rs:329`, gated por `cli`. Con `-D warnings` eso rompe clippy en
   **cualquier** comando `-p vanta-proxy`, en `HEAD` (`97bfe7421`) y sin tocar nada. Fuera de zona
   (`src/**`): se declara, no se arregla acá.
-- `cargo nextest run -p vantadb --profile audit --build-jobs 2` → ver §Cierre (gate de no-regresión
-  de la suite core; este cambio no toca `vantadb`).
-- `node scripts/docs/check-docs.mjs` · `check-links.mjs` · `gen-index.mjs` → 0.
+- `cargo nextest run -p vantadb --profile audit --build-jobs 2` → **3077 tests run: 3077 passed, 4
+  skipped** (gate de no-regresión de la suite core; este cambio no toca `vantadb`).
+- `node scripts/docs/check-docs.mjs` → `GATING: all clear` · `check-links.mjs` → 0 enlaces markdown
+  roto (1 wikilink, dentro del presupuesto) · `gen-index.mjs` (sin `--write`) → sin drift reportado.
+- `node dev-tools/check-harness-contract.mjs --root .` → todos los gates `ok`.
 
 ## Review (P2-01)
 
