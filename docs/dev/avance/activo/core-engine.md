@@ -2322,3 +2322,24 @@ el propio SDK ya usa— los arregla a los tres.
   las features por defecto).
 - **Ids:** `FIND-598` (parcial), `FIND-670` (el bench que la mide), `FIND-586`
   (AAD y VantaFile v4), `FIND-610` (Paso 0 del descifrado).
+
+## FIND-121 - la cache de postings ya tiene su numero (parcial, 2026-11-29)
+
+- **El defecto:** la cache de listas ya puntuadas de `FIND-668` declaro su techo
+  con una frase - «un write invalida todas las listas; en un workload
+  escritura+lectura intercalada la cache casi no acierta» - y **ningun**
+  instrumento lo media. `FIND-121` (cache con metricas) pide justo ese ratio.
+- **El instrumento:** `text_postings_cache_hits` / `_misses` /
+  `_invalidations` en `OperationalMetricsSnapshot` (`src/metrics/core/mod.rs`
+  + `snapshot.rs`), contados **en la cache** (`cached_scored_postings` y
+  `bump_text_index_generation`, `src/storage/engine/cache.rs`). Un probe
+  rancio cuenta como miss: para la query es lo mismo que un fallo.
+- **Lo medido** (`postings_cache_hit_rate_under_write_read_interleaving`, 3
+  terminos, 9 probes): **3 hits / 6 misses = 0,333** con **1 invalidacion**.
+  Acierta 2 de cada 3 lecturas mientras no se escribe y vuelve a cero con cada
+  write: el techo declarado es ahora una cifra citable.
+- **Tests:** `cargo test -p vantadb --lib -- storage::engine::cache metrics`
+  **81/81**.
+- **Queda abierto (D4):** slices 2-3 de la fila (recall-cache `query+top_k+filters`
+  y proxy-context) y el hit-rate con trafico real de hooks. La fila no se cierra.
+- **Task file:** [FIND-121](../../tasks/FIND-121.md)

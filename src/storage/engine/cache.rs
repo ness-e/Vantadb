@@ -135,18 +135,30 @@ impl CacheLayer {
     /// Declare every cached posting list stale. Callers bump **after** the
     /// `TextIndex` write committed, so a list can only be built from a corpus
     /// state that includes that write.
+    ///
+    /// Counted (`FIND-121`): this bump is the write that costs the read path
+    /// every list, which is the ceiling the cache declared and nobody measured.
     pub(crate) fn bump_text_index_generation(&self) {
         self.text_generation.fetch_add(1, Ordering::SeqCst);
+        crate::metrics::record_text_postings_cache_invalidation();
     }
 
     /// The scored list for one term, or `None` when absent or stale.
+    ///
+    /// Every probe is counted (`FIND-121`): a stale list and an absent one are
+    /// both misses, because both cost the query a rebuild.
     pub(crate) fn cached_scored_postings(
         &self,
         key: &(String, String),
     ) -> Option<Arc<Vec<(u128, f32)>>> {
         let guard = self.text_postings.read();
-        let (stamp, list) = guard.lists.get(key)?;
-        (*stamp == self.text_index_generation()).then(|| Arc::clone(list))
+        let fresh = guard
+            .lists
+            .get(key)
+            .filter(|(stamp, _)| *stamp == self.text_index_generation())
+            .map(|(_, list)| Arc::clone(list));
+        crate::metrics::record_text_postings_cache_probe(fresh.is_some());
+        fresh
     }
 
     /// Whether a term with this many matching documents is worth caching.
@@ -291,5 +303,59 @@ mod tests {
         node.flags.set(crate::node::NodeFlags::TOMBSTONE);
         layer.volatile.write().insert(9, node);
         assert!(matches!(layer.lookup_volatile(9), Some(None)));
+    }
+
+    /// `FIND-121`: the scored-postings cache declares a ceiling — "a write
+    /// invalidates every list, so an interleaved write+read workload barely
+    /// hits" — that nobody measured. This workload measures it: read-write-read
+    /// over three terms, then one namespace write, then read again.
+    ///
+    /// Expected arithmetic on 9 probes: 3 misses (cold) + 3 hits (warm) + 3
+    /// misses (stale after the bump) → hit-rate 3/9 = 0.333, 1 invalidation.
+    #[test]
+    fn postings_cache_hit_rate_under_write_read_interleaving() {
+        let layer = CacheLayer::new(HashMap::new());
+        let keys: Vec<(String, String)> = ["alpha", "beta", "gamma"]
+            .iter()
+            .map(|t| ("ns".to_string(), (*t).to_string()))
+            .collect();
+
+        let read = |layer: &CacheLayer, key: &(String, String)| {
+            if let Some(list) = layer.cached_scored_postings(key) {
+                assert_eq!(list.len(), 1);
+            }
+        };
+
+        let cold = crate::metrics::operational_metrics_snapshot();
+        // Cold: every probe is a miss.
+        for key in &keys {
+            read(&layer, key);
+        }
+        // Warm: the search path caches what it built, then re-probes.
+        let generation = layer.text_index_generation();
+        for key in &keys {
+            layer.store_scored_postings(key.clone(), generation, Arc::new(vec![(1u128, 0.5f32)]));
+            read(&layer, key);
+        }
+        // One namespace write: the stamp moves, every list goes stale.
+        layer.bump_text_index_generation();
+        for key in &keys {
+            read(&layer, key);
+        }
+
+        let after = crate::metrics::operational_metrics_snapshot();
+        let hits = after.text_postings_cache_hits - cold.text_postings_cache_hits;
+        let misses = after.text_postings_cache_misses - cold.text_postings_cache_misses;
+        let invalidations =
+            after.text_postings_cache_invalidations - cold.text_postings_cache_invalidations;
+
+        assert_eq!(hits, 3, "three warm probes hit");
+        assert_eq!(misses, 6, "three cold probes + three stale probes miss");
+        assert_eq!(invalidations, 1, "one write, one generation bump");
+        let hit_rate = hits as f64 / (hits + misses) as f64;
+        assert!(
+            (hit_rate - 1.0 / 3.0).abs() < 1e-9,
+            "interleaved write+read hit-rate is 1/3, got {hit_rate}"
+        );
     }
 }

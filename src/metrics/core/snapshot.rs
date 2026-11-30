@@ -70,6 +70,17 @@ pub struct OperationalMetricsSnapshot {
     pub text_consistency_audits: u64,
     /// Total text index consistency audits that detected drift.
     pub text_consistency_audit_failures: u64,
+    /// Scored-postings cache probes that found a usable list (`FIND-121`/`FIND-668`).
+    ///
+    /// Hit-rate is `hits / (hits + misses)`: the only number that says whether
+    /// the cache pays for itself under the active workload.
+    pub text_postings_cache_hits: u64,
+    /// Scored-postings cache probes that found nothing usable — either absent or
+    /// stamped with a superseded generation (a write invalidates every list).
+    pub text_postings_cache_misses: u64,
+    /// Times a committed text-index write bumped the generation, invalidating
+    /// every cached posting list (`FIND-121`).
+    pub text_postings_cache_invalidations: u64,
     /// Cumulative time spent on hybrid queries in milliseconds.
     pub hybrid_query_ms: u64,
     /// Total unique candidates fused across all hybrid queries.

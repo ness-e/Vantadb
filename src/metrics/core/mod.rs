@@ -81,6 +81,12 @@ static TEXT_LEXICAL_QUERIES_TOTAL: AtomicU64 = AtomicU64::new(0);
 static TEXT_CANDIDATES_SCORED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static TEXT_CONSISTENCY_AUDITS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static TEXT_CONSISTENCY_AUDIT_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
+// FIND-121: scored-postings cache effectiveness (FIND-668's cache). The cache
+// declared a ceiling ("an interleaved write+read workload barely hits") that
+// nobody could read off any surface; these three counters are that instrument.
+static TEXT_POSTINGS_CACHE_HITS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static TEXT_POSTINGS_CACHE_MISSES_TOTAL: AtomicU64 = AtomicU64::new(0);
+static TEXT_POSTINGS_CACHE_INVALIDATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static LAST_HYBRID_QUERY_MS: AtomicU64 = AtomicU64::new(0);
 static HYBRID_CANDIDATES_FUSED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static PLANNER_HYBRID_QUERIES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -184,6 +190,26 @@ pub fn record_text_lexical_query(duration_ms: u64, candidates_scored: u64) {
     observe_histogram!(TEXT_LEXICAL_QUERY_LATENCY_MS, duration_ms);
     inc_counter!(TEXT_LEXICAL_QUERIES);
     inc_counter_by!(TEXT_CANDIDATES_SCORED, candidates_scored);
+}
+
+/// Record one scored-postings cache probe (`FIND-121`).
+///
+/// `hit == false` covers both "absent" and "present but stamped with a
+/// superseded generation": from the query's point of view both mean it must
+/// rebuild the list. A probe for a term above
+/// `MAX_CACHEABLE_POSTING_LIST` is always a miss — it is never stored.
+pub fn record_text_postings_cache_probe(hit: bool) {
+    if hit {
+        TEXT_POSTINGS_CACHE_HITS_TOTAL.fetch_add(1, Ordering::Relaxed);
+    } else {
+        TEXT_POSTINGS_CACHE_MISSES_TOTAL.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Record a text-index generation bump — the write that invalidates every
+/// cached posting list (`FIND-121`).
+pub fn record_text_postings_cache_invalidation() {
+    TEXT_POSTINGS_CACHE_INVALIDATIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Record a text index consistency audit result.
@@ -711,6 +737,10 @@ pub fn operational_metrics_snapshot() -> OperationalMetricsSnapshot {
         text_consistency_audits: TEXT_CONSISTENCY_AUDITS_TOTAL.load(Ordering::Relaxed),
         text_consistency_audit_failures: TEXT_CONSISTENCY_AUDIT_FAILURES_TOTAL
             .load(Ordering::Relaxed),
+        text_postings_cache_hits: TEXT_POSTINGS_CACHE_HITS_TOTAL.load(Ordering::Relaxed),
+        text_postings_cache_misses: TEXT_POSTINGS_CACHE_MISSES_TOTAL.load(Ordering::Relaxed),
+        text_postings_cache_invalidations: TEXT_POSTINGS_CACHE_INVALIDATIONS_TOTAL
+            .load(Ordering::Relaxed),
         hybrid_query_ms: LAST_HYBRID_QUERY_MS.load(Ordering::Relaxed),
         hybrid_candidates_fused: HYBRID_CANDIDATES_FUSED_TOTAL.load(Ordering::Relaxed),
         planner_hybrid_queries: PLANNER_HYBRID_QUERIES_TOTAL.load(Ordering::Relaxed),
@@ -868,6 +898,35 @@ mod tests {
         let after = operational_metrics_snapshot().text_postings_written;
         let delta = after.saturating_sub(before);
         assert!(delta >= 300, "expected delta >= 300, got {delta}");
+    }
+
+    /// `FIND-121`: the postings-cache counters land in the public snapshot, so
+    /// the hit-rate is readable without the engine handle.
+    #[test]
+    fn test_record_text_postings_cache_probes_and_invalidations() {
+        let before = operational_metrics_snapshot();
+        record_text_postings_cache_probe(true);
+        record_text_postings_cache_probe(true);
+        record_text_postings_cache_probe(false);
+        record_text_postings_cache_invalidation();
+        let after = operational_metrics_snapshot();
+
+        assert_eq!(
+            after.text_postings_cache_hits - before.text_postings_cache_hits,
+            2
+        );
+        assert_eq!(
+            after.text_postings_cache_misses - before.text_postings_cache_misses,
+            1
+        );
+        assert_eq!(
+            after.text_postings_cache_invalidations - before.text_postings_cache_invalidations,
+            1
+        );
+        let hits = after.text_postings_cache_hits - before.text_postings_cache_hits;
+        let misses = after.text_postings_cache_misses - before.text_postings_cache_misses;
+        let hit_rate = hits as f64 / (hits + misses) as f64;
+        assert!((hit_rate - 2.0 / 3.0).abs() < 1e-9, "got {hit_rate}");
     }
 
     #[test]
