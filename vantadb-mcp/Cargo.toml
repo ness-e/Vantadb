@@ -43,6 +43,11 @@ remote-inference = ["vantadb/remote-inference"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# FIND-910: `cargo test` runs the lib tests in ONE process, so the tests that
+# touch `vanta-memory`'s process-global ingest state (queue, degraded latch,
+# scheduler singleton) must not overlap. `nextest` forks per test and hid this.
+# Same version the root package's dev-deps pin; already in `Cargo.lock`.
+serial_test = "4.0"
 
 # ICP-01: the AI-IDE demo drives the env-selected embedding provider path
 # (`remote-inference`) through a fake Ollama; without the feature it cannot

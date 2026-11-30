@@ -229,6 +229,7 @@ mod tests {
     use crate::handlers::tools::handle_tools_call;
     use crate::{McpConfig, McpProfile};
     use serde_json::{json, Value};
+    use serial_test::serial;
     use std::sync::Arc;
     use vanta_memory::core::abstractions::{LlmError, LlmRunParams};
     use vanta_memory::services::scheduler::DEFAULT_INTERVAL_MS as CANONICAL_DEFAULT_INTERVAL_MS;
@@ -368,7 +369,13 @@ mod tests {
     /// the driver — not just the pass — is under test. `TimerScanner`'s own
     /// expiry logic is covered by `vanta-memory`; what this proves is that an
     /// L1 task enqueued by `thread_send` is drained without any other host.
+    ///
+    /// FIND-910: serialized because the scheduler **singleton** (`slot()`), the
+    /// capture **queue** (`threads::memory_queue`, a `OnceLock`) and the ingest
+    /// status are process-wide. `cargo test` shares one process across the
+    /// whole lib binary; `nextest` forks per test and never saw the overlap.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
     async fn scheduler_tick_consolidates_a_captured_turn_and_stop_clears_the_flag() {
         let dir = tempfile::tempdir().expect("tempdir");
         let storage = Arc::new(
@@ -401,6 +408,9 @@ mod tests {
             .as_str()
             .expect("thread id")
             .to_string();
+        // FIND-910: the queue is process-wide, so its depth is measured as a
+        // delta from this test's own starting point, never as an absolute.
+        let queued_before = crate::threads::memory_queue().list_queued_tasks().len();
         let sent = call(
             "thread_send",
             json!({
@@ -418,7 +428,7 @@ mod tests {
         // Queue alone is not memory: nothing has drained it yet.
         assert_eq!(
             crate::threads::memory_queue().list_queued_tasks().len(),
-            1,
+            queued_before + 1,
             "thread_send enqueued exactly one L1 task"
         );
         let before = call(
@@ -529,7 +539,12 @@ mod tests {
     /// The heart of the ticket is phase 3: a consolidated turn is **not**
     /// re-enqueued after the restart, so the extraction count does not move
     /// for it — a blanket re-queue (no marker) would make it move.
+    ///
+    /// FIND-910: serialized for the same reason as the tick test — the
+    /// scheduler singleton, the capture queue and `ingest.backfill` are
+    /// process-wide, and `cargo test` shares one process across the lib binary.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
     async fn backfill_revives_a_turn_captured_before_a_kill_and_never_re_enqueues_consolidated_ones(
     ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -592,10 +607,13 @@ mod tests {
             &thread,
             "I prefer the fjall storage backend for this project",
         );
-        assert!(
-            observability::status().backfill.is_none(),
-            "no sweep has run in this process yet"
-        );
+        // FIND-910: this used to assert `status().backfill.is_none()` ("no
+        // sweep has run in this process yet"). That is a claim about process
+        // history, not about this test — a sibling test in the same binary has
+        // already swept, so it cannot hold. The property that matters is local
+        // and asserted right below: the capture is durable but not memory. The
+        // sweep phase 2 waits for is identified by `requeued == 1`, which no
+        // other test produces, so a stale snapshot cannot satisfy it.
         assert_eq!(recall_hits("fjall"), 0, "capture alone is not memory");
 
         // ── Phase 2 — a new `--mcp` boots: the sweep re-queues THAT turn and

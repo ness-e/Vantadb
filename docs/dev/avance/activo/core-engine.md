@@ -2461,3 +2461,32 @@ el propio SDK ya usa— los arregla a los tres.
   `--features tui` el filtro `tui` corre **0** tests y da un verde vacio.
 - **Task file:** [FIND-806](../../tasks/FIND-806.md)
 - **Ids:** `FIND-806`, `FIND-121`, `FIND-603`
+
+## FIND-910 - `cargo test -p vantadb-mcp` estaba rojo en un proceso (cerrada, 2026-11-30)
+
+- **Defecto medido:** **62 passed / 2 failed** - `threads::memory_feed_tests::thread_send_captures_l0`
+  y `memory_scheduler::tests::backfill_revives`. Aislados pasaban; nextest (un proceso por test)
+  nunca lo vio, asi que CI estaba verde y **cualquier `cargo test` local estaba rojo**. Es la misma
+  clase que `FIND-491` (tests que fijan estado del proceso).
+- **Causa:** tres piezas de estado **de proceso**, fuera del alcance de un test: el latch y contador
+  `degraded_warnings` (`vanta-memory/src/ingest/observability.rs:393-406`), la queue de captura
+  (`threads.rs:255`, `OnceLock`) y el singleton del scheduler (`memory_scheduler.rs:49`). Encima,
+  dos aserciones afirmaban historia del proceso (`degraded_warnings() == 1`, `backfill.is_none()`).
+- **Fix:** `#[serial]` **solo** en los tres tests que tocan ese estado, con la razon escrita en cada
+  uno; `ingest_config_resolves_...` no lo toca y **no** se serializa (serializar de mas esconde el
+  proximo defecto). Las aserciones pasan a delta (`warnings_before + 1`, `queued_before + n`,
+  `processed = queued_before + 2`) y se elimina `backfill.is_none()`, que no es verificable en un
+  proceso compartido; la propiedad local que importaba (`capture alone is not memory`) se sigue
+  asertando y la fase 2 sigue esperando un sweep con `requeued == 1`.
+- **Dependencia (declarada):** `serial_test = "4.0"` en `vantadb-mcp` `[dev-dependencies]` como
+  **pin literal**, no `{ workspace = true }` - el paquete raiz declara la misma version igual
+  (`Cargo.toml:254`, en su `[dev-dependencies]`). Efecto en `Cargo.lock`: **una** linea. Ningun
+  cambio de `[workspace.dependencies]`.
+- **Verificado:** `cargo test -p vantadb-mcp --lib` -> **64/64** (paralelo, un proceso) y **64/64**
+  con `--test-threads=1`; `cargo test -p vantadb-mcp` (crate completo, incluido el binario de 126
+  tests de integracion) -> **todo verde**.
+- **Limite declarado:** libtest estable no tiene orden inverso: `--shuffle` responde `only accepted
+  on the nightly compiler with -Z unstable-options`. Se cubre con la ejecucion paralela del binario
+  completo y con `--test-threads=1`; con `#[serial]` el orden deja de ser una variable.
+- **Task file:** [FIND-910](../../tasks/FIND-910.md)
+- **Ids:** `FIND-910`, `FIND-491`, `FIND-908`

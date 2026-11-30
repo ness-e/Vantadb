@@ -429,12 +429,15 @@ fn thread_purge_tool(storage: &Arc<StorageEngine>) -> Result<Value, Value> {
 /// has queued work reads as broken (MEM-72), never as idle.
 ///
 /// One `#[test]` on purpose: the queue and the ingest status are process-wide,
-/// so phases must run in order (same rule MEM-72 followed).
+/// so phases must run in order (same rule MEM-72 followed). FIND-910: it is
+/// also `#[serial]` against the *other* tests in this binary, which share the
+/// same process-wide queue and degraded latch under `cargo test`.
 #[cfg(test)]
 mod memory_feed_tests {
     use super::*;
     use crate::handlers::tools::handle_tools_call;
     use crate::{McpConfig, McpProfile};
+    use serial_test::serial;
     use vanta_memory::core::abstractions::{LlmError, LlmRunParams, LlmRunner};
     use vanta_memory::core::record::read_session_records;
     use vanta_memory::ingest::runner_config::IngestRunnerCfg;
@@ -477,6 +480,7 @@ mod memory_feed_tests {
     }
 
     #[test]
+    #[serial]
     fn thread_send_captures_l0_enqueues_one_l1_task_and_recall_returns_the_turn() {
         // Phase 1 — the process already knows there is no ingest runner: the
         // default `local` provider maps to `ConcreteRunner::None` (MEM-72).
@@ -487,6 +491,16 @@ mod memory_feed_tests {
             observability::status().degraded,
             "local provider is runner=none"
         );
+
+        // FIND-910: the degraded-warning latch and the capture queue are both
+        // process-wide (`vanta-memory`'s ingest observability + a `OnceLock`
+        // queue), so every count below is a delta from this test's own start.
+        // An absolute `== 1` only holds in a process where no other test has
+        // run an episode — which is exactly what `nextest` (one process per
+        // test) guaranteed and `cargo test` does not.
+        let warnings_before = observability::degraded_warnings();
+        let queue = memory_queue();
+        let queued_before = queue.list_queued_tasks().len();
 
         let dir = tempfile::tempdir().expect("tempdir");
         let storage =
@@ -529,9 +543,12 @@ mod memory_feed_tests {
             "the turn must feed the pipeline: {sent}"
         );
 
-        let queue = memory_queue();
         let tasks = queue.list_queued_tasks();
-        assert_eq!(tasks.len(), 1, "one turn = one L1 task (no double enqueue)");
+        assert_eq!(
+            tasks.len(),
+            queued_before + 1,
+            "one turn = one L1 task (no double enqueue)"
+        );
         assert_eq!(
             tasks[0].session_id, thread_id,
             "L1 runs on the thread's session"
@@ -542,12 +559,16 @@ mod memory_feed_tests {
         let caps = call("capabilities", json!({}));
         assert_eq!(caps["ingest"]["runner"], json!("none"), "caps: {caps}");
         assert_eq!(caps["ingest"]["degraded"], json!(true));
-        assert_eq!(caps["ingest"]["queue"]["depth"], json!(1), "caps: {caps}");
+        assert_eq!(
+            caps["ingest"]["queue"]["depth"],
+            json!(queued_before + 1),
+            "caps: {caps}"
+        );
         assert!(
             caps["ingest"]["notice"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("1 queued task(s)"),
+                .contains(&format!("{} queued task(s)", queued_before + 1)),
             "the backlog must be legible: {caps}"
         );
 
@@ -560,10 +581,14 @@ mod memory_feed_tests {
                 "content": "Understood - fjall keeps the storage local and fast",
             }),
         );
-        assert_eq!(queue.list_queued_tasks().len(), 2, "one task per turn");
+        assert_eq!(
+            queue.list_queued_tasks().len(),
+            queued_before + 2,
+            "one task per turn"
+        );
         assert_eq!(
             observability::degraded_warnings(),
-            1,
+            warnings_before + 1,
             "the backlog warns once per degraded episode, not per turn"
         );
 
@@ -583,7 +608,7 @@ mod memory_feed_tests {
         );
         assert_eq!(
             queue.list_queued_tasks().len(),
-            2,
+            queued_before + 2,
             "non-conversation roles are not extracted"
         );
         let got = call("thread_get", json!({ "thread_id": thread_id }));
@@ -596,7 +621,11 @@ mod memory_feed_tests {
         // Phase 2 — one pass (MCP-43's job in production) extracts L1 records.
         let db = vantadb::Embedded::from_engine(storage.clone());
         let stats = run_pass(&**queue, db.clone(), &ScriptedRunner);
-        assert_eq!(stats.worker.processed, 2, "both turns consolidated");
+        assert_eq!(
+            stats.worker.processed,
+            queued_before + 2,
+            "both turns consolidated"
+        );
         assert_eq!(stats.worker.failed, 0);
         assert_eq!(
             queue.list_queued_tasks().len(),
