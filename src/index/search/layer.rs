@@ -79,9 +79,8 @@ impl CPIndex {
                             // ADR-0057 W3: the store answers with the FULL
                             // vector of the node — a borrowed view of the
                             // mapping in a plaintext segment, the decrypted
-                            // payload in an encrypted one (the ciphertext is
-                            // not a `&[f32]`).
-                            match vs.read_full_vector(node.storage_offset, &header) {
+                            // payload (shared, not copied) in an encrypted one.
+                            match vs.read_full_vector_shared(node.storage_offset, &header) {
                                 Some(f32_vec) if f32_vec.len() == header.vector_len as usize => {
                                     metric_score(&f32_vec, node.inv_cached_norm)
                                 }
@@ -253,8 +252,11 @@ impl CPIndex {
                                         // the FULL vector of the node — a
                                         // borrowed view of the mapping in a
                                         // plaintext segment, the decrypted
-                                        // payload in an encrypted one.
-                                        match vs.read_full_vector(neighbor.storage_offset, &h) {
+                                        // payload (shared, not copied) in an
+                                        // encrypted one.
+                                        match vs
+                                            .read_full_vector_shared(neighbor.storage_offset, &h)
+                                        {
                                             Some(f32_v) if f32_v.len() == h.vector_len as usize => {
                                                 metric_score(&f32_v, neighbor.inv_cached_norm)
                                             }

@@ -3739,6 +3739,19 @@ impl core::marker::Unpin for vantadb::index_port::FreshHnswReport
 impl core::marker::UnsafeUnpin for vantadb::index_port::FreshHnswReport
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::index_port::FreshHnswReport
 impl core::panic::unwind_safe::UnwindSafe for vantadb::index_port::FreshHnswReport
+pub struct vantadb::index_port::NodeVector<'a>
+impl<'a> vantadb::index_port::NodeVector<'a>
+pub fn vantadb::index_port::NodeVector<'a>::as_slice(&self) -> &[f32]
+impl core::ops::deref::Deref for vantadb::index_port::NodeVector<'_>
+pub type vantadb::index_port::NodeVector<'_>::Target = [f32]
+pub fn vantadb::index_port::NodeVector<'_>::deref(&self) -> &[f32]
+impl<'a> core::marker::Freeze for vantadb::index_port::NodeVector<'a>
+impl<'a> core::marker::Send for vantadb::index_port::NodeVector<'a>
+impl<'a> core::marker::Sync for vantadb::index_port::NodeVector<'a>
+impl<'a> core::marker::Unpin for vantadb::index_port::NodeVector<'a>
+impl<'a> core::marker::UnsafeUnpin for vantadb::index_port::NodeVector<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for vantadb::index_port::NodeVector<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for vantadb::index_port::NodeVector<'a>
 pub trait vantadb::index_port::IndexPort: vantadb::index_port::MmapBackend + sealed::Sealed + core::marker::Send + core::marker::Sync
 pub fn vantadb::index_port::IndexPort::add_node(&self, u128, vantadb::index::FilterBitset, vantadb::VectorRepresentations, u64) -> core::result::Result<(), vantadb::error::Error>
 pub fn vantadb::index_port::IndexPort::add_node_with_level(&self, u128, vantadb::index::FilterBitset, vantadb::VectorRepresentations, u64, usize) -> core::result::Result<(), vantadb::error::Error>
@@ -3839,10 +3852,12 @@ pub fn vantadb::index::IndexBackend::sync_to_mmap(&mut self) -> core::io::error:
 pub trait vantadb::index_port::VectorStoreRef: core::marker::Send + core::marker::Sync
 pub fn vantadb::index_port::VectorStoreRef::mmap_bytes(&self) -> &[u8]
 pub fn vantadb::index_port::VectorStoreRef::read_full_vector(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'_, [f32]>>
+pub fn vantadb::index_port::VectorStoreRef::read_full_vector_shared(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<vantadb::index_port::NodeVector<'_>>
 pub fn vantadb::index_port::VectorStoreRef::read_header(&self, u64) -> core::option::Option<vantadb::node::DiskNodeHeader>
 impl vantadb::index_port::VectorStoreRef for vantadb::storage::vfile::File
 pub fn vantadb::storage::vfile::File::mmap_bytes(&self) -> &[u8]
 pub fn vantadb::storage::vfile::File::read_full_vector(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'_, [f32]>>
+pub fn vantadb::storage::vfile::File::read_full_vector_shared(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<vantadb::index_port::NodeVector<'_>>
 pub fn vantadb::storage::vfile::File::read_header(&self, u64) -> core::option::Option<vantadb::node::DiskNodeHeader>
 pub fn vantadb::index_port::full_vector_from_bytes<'a>(&'a [u8], &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'a, [f32]>>
 pub mod vantadb::integrations
@@ -4013,6 +4028,9 @@ pub vantadb::metrics::OperationalMetricsSnapshot::text_index_rebuild_ms: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_index_repairs: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_lexical_queries: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_lexical_query_ms: u64
+pub vantadb::metrics::OperationalMetricsSnapshot::text_postings_cache_hits: u64
+pub vantadb::metrics::OperationalMetricsSnapshot::text_postings_cache_invalidations: u64
+pub vantadb::metrics::OperationalMetricsSnapshot::text_postings_cache_misses: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_postings_written: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::total_filtered_vector_queries: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::wal_records_replayed: u64
@@ -4076,6 +4094,8 @@ pub fn vantadb::metrics::record_text_consistency_audit(bool)
 pub fn vantadb::metrics::record_text_index_rebuild(u64, u64)
 pub fn vantadb::metrics::record_text_index_repair()
 pub fn vantadb::metrics::record_text_lexical_query(u64, u64)
+pub fn vantadb::metrics::record_text_postings_cache_invalidation()
+pub fn vantadb::metrics::record_text_postings_cache_probe(bool)
 pub fn vantadb::metrics::record_text_postings_written(u64)
 pub fn vantadb::metrics::record_vanta_error(&str)
 pub fn vantadb::metrics::record_vector_index_routing(vantadb::index_port::IndexType)
@@ -7778,6 +7798,7 @@ impl core::marker::Sync for vantadb::storage::vfile::File
 impl vantadb::index_port::VectorStoreRef for vantadb::storage::vfile::File
 pub fn vantadb::storage::vfile::File::mmap_bytes(&self) -> &[u8]
 pub fn vantadb::storage::vfile::File::read_full_vector(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'_, [f32]>>
+pub fn vantadb::storage::vfile::File::read_full_vector_shared(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<vantadb::index_port::NodeVector<'_>>
 pub fn vantadb::storage::vfile::File::read_header(&self, u64) -> core::option::Option<vantadb::node::DiskNodeHeader>
 impl core::marker::Freeze for vantadb::storage::vfile::File
 impl core::marker::Unpin for vantadb::storage::vfile::File

@@ -18,7 +18,9 @@ description: "La fila pedia el sobre por pagina; el reparto medido dice que el A
 - **Esfuerzo:** 1-2 dias (restan) · **Prioridad:** Alta · **Tipo:** performance + storage (Rust)
 - **Creado:** 2026-10-29
 - **Estado:** ⏳ IN PROGRESS — PARCIAL: paso 0 medido y el sobre por página descartado con el
-  número; quedan el retorno con dueño (Step 3) y la indirección por lectura (Step 4)
+  número; **Step 3 (retorno con dueño) HECHO** — la materialización bajó de 9,35 % a **0,00 %** y
+  la pasada es ~6 % más corta, pero **el gate del 15 % sigue violado**. Queda Step 4 (la
+  indirección por lectura del residual, 90 %).
 
 ## Blast Radius
 
@@ -133,13 +135,103 @@ permanente del trait público para una configuración no-default). Se revierte y
 aquí como observación abierta: **si alguien enciende `PrefetchMode::Enabled` sobre una base
 cifrada, cada vecino no visitado paga un descifrado para calentar una dirección equivocada.**
 
-### ⬜ Step 3 — (pendiente, decisión del owner) el retorno con dueño
+### ✅ Step 3 — el retorno con dueño (hecho 2026-11-30)
 
-Quitar el 9 % de materialización sin romper el trait: método **nuevo** en `VectorStoreRef`
-(`read_full_vector_shared`) con default que delega en el viejo, y un `NodeVector<'_>`
-(`Borrowed` / `Shared(Arc)` / `Owned`) que **posee** el blob cacheado. El llamador migra al
-método nuevo; el viejo queda en su sitio (deprecado). Es el mismo patrón que el contrato pide
-para el trait, aplicado sólo a lo que el número justifica.
+**El `to_vec()` no era un descuido: era la única salida legal del contrato anterior.** El
+lifetime de `read_full_vector` está atado a `&self`, y el blob descifrado vive en una LRU que
+puede desalojarlo. La salida es un método **nuevo** que devuelve el dato **con su dueño**.
+
+#### El contrato (aditivo, sin romper el viejo)
+
+```rust
+// src/index_port.rs — el trait tiene 18 callers, así que el método nuevo nace con default
+fn read_full_vector(&self, offset, header) -> Option<Cow<'_, [f32]>>          // intacto
+fn read_full_vector_shared(&self, offset, header) -> Option<NodeVector<'_>>  // default: delega
+    = self.read_full_vector(offset, header).map(NodeVector::from_cow)
+```
+
+#### Por qué `NodeVector` es un struct con la variante privada (y no el enum del contrato)
+
+El contrato proponía `NodeVector<'a> { Borrowed, Shared(Arc<[f32]>), Owned }`. Se implementó
+ese shape **con una diferencia**: `Shared` **no** es `Arc<[f32]>`, es
+`Leased { blob: Arc<AlignedBlob>, start, words }`, y la variante es **privada** (`Deref` en vez
+de `match` en el llamador). Las tres razones, todas medidas o comprobables:
+
+1. **`Arc<[f32]>` no se puede construir sin copiar.** La caché guarda un `Vec<u64>` (8 bytes de
+   alineación: la base tiene que ser 4-alineable para `align_to::<f32>` y 8 para los payloads
+   `u64`). `Arc<[f32]>` tiene su propia cabecera delante de los datos: no se puede *reencolar*
+   sobre un `Vec<u64>`. La única forma de tener `Arc<[f32]>` es copiar el payload **una vez por
+   miss** y guardar la vista ⇒ **+400 B por nodo cacheado** (400 B de payload GloVe-100d sobre
+   un blob de 464 B: **+86 %** de la caché) y una contabilidad de bytes que hoy no los cuenta.
+   Compartir el `Arc<AlignedBlob>` que la caché **ya** tiene cuesta **0 bytes**.
+2. **La variante privada evita meter un tipo de storage en la API pública.** `AlignedBlob` es
+   `pub(crate)`; una variante pública `Shared(Arc<AlignedBlob>)` sería `E0446` (tipo privado en
+   interfaz pública) y forzaría `pub` en un buffer de plaintext. Con el struct opaco, el
+   snapshot sólo gana `NodeVector` + `as_slice` + `Deref` (**16 líneas, 0 removidas**).
+3. **`Deref<Target = [f32]>` deja los call sites casi sin tocar** (`&f32_vec` sigue compilando
+   donde se esperaba `&[f32]`), así que la migración son dos líneas.
+
+`AlignedBlob` se **movió** a `src/index_port.rs` (con re-export `pub(crate)` desde
+`storage::vfile`): `NodeVector` lo nombra y el leaf es el único módulo del que storage e index
+pueden depender. `Zeroize`/`Drop` (el wipe de FIND-618) se quedaron en `vfile.rs`: son un
+asunto de cifrado, no de layout.
+
+#### Dónde desaparece el `memcpy`
+
+`src/storage/vfile.rs::read_full_vector_shared`, rama cifrada: `decrypt_blob(offset)` devuelve
+`Arc<AlignedBlob>` (un `Arc::clone` = un incremento atómico), y `NodeVector::Leased` se queda
+con ese `Arc` + el rango. El `memcpy` de 400 B por lectura pasa a ser **un contador de
+referencias**; `as_slice()` recalcula la vista `f32` desde `blob.words(start, words)`
+(dos instrucciones, sin copia). El consumidor posee el buffer, así que el desalojo de la LRU
+**no** puede invalidarlo — que era exactamente la razón por la que el `Cow` atado a `&self`
+obligaba a copiar.
+
+#### Evidencia determinista (no depende del reloj)
+
+| Medición | Antes | Después |
+|---|---|---|
+| `mat_ms` de la pasada (sonda, 1000 queries) | **342,2004 ms (9,35 %)** | **0,0000 ms (0,00 %)** |
+| `mat_ms` de la query p99 | 0,6079 ms (9,41 %) | **0,0000 ms** |
+| copias del payload por lectura, caché **caliente** | 1 | **0** |
+| copias del payload por lectura, caché **fría** | 3 | 2 (AEAD + blob), **0** de `f32` |
+
+Las copias las fija `encrypted_read_path_copies_are_pinned` (extendido: `copies == 0` en
+caliente **y** en frío para el método compartido). Coste en memoria de compartir: **0 B** —
+la caché no cambia de contenido ni de contabilidad (`DecryptCache.bytes` sigue midiendo el blob).
+
+#### El Δ de reloj (y su honestidad)
+
+`p99_before` y `p99_after` son **el mismo bench construido dos veces**, cambiando sólo las dos
+llamadas de `layer.rs`; 2 pares intercalados, `WARMUP=1`, `SCALE=25000`, una invocación = una
+corrida, con la carga de la máquina anotada por corrida:
+
+| par | carga (antes→después, lado "after") | p99 antes → después | Δ p99 | criterion (media de la pasada) antes → después | Δ |
+|---|---|---|---|---|---|
+| 1 | 21→36 % / 43→7 % | 8,4300 → 6,7478 ms | **−19,95 %** | 4,2453 → 3,9933 s | **−5,94 %** |
+| 2 | 25→34 % / 29→46 % | 7,8043 → 5,6377 ms | **−27,76 %** | 4,0784 → 3,8107 s | **−6,56 %** |
+| **mediana** | — | — | **−23,86 %** | — | **−6,25 %** |
+
+p50/p95 del mismo set: −5,98 %/−7,75 % (par 1) y −3,01 %/−10,69 % (par 2).
+
+**Lo que estos números NO son.** El efecto esperado por el reparto era **≈9 %** sobre la pasada;
+el instrumento de menor ruido (criterion, media sobre muchas pasadas) da **−6,25 %**, y los
+intervalos de confianza de los dos lados **se solapan** en ambos pares ⇒ la mejora es
+**consistente en signo y en orden de magnitud**, no concluyente al 95 %. El −23,86 % del p99 es
+**mayor** que el 9 % predicho y no se debe vender como tal: el `to_vec` de 400 B era también una
+**asignación** por lectura (4,6 M por pasada), y su coste se concentra en la cola (presión de
+asignador), así que el p99 se beneficia más que la media. Con la caja entre 15 % y 82 % de carga
+durante toda la ventana, **ninguna cifra de p99 de esta sesión es certificable** en el sentido de
+§22.4 (máquina en silencio); se publican como *antes/después intercalado* y así quedan
+etiquetadas.
+
+**Un set de 3 pares se descartó** (p99 −25,2 % / +49,4 % / **+176,9 %**, carga 15→82 % durante
+el set): los signos se dan vuelta, así que mide la máquina, no el cambio. Igual que §22.4.5, se
+declara descartado en vez de elegir el par que gusta.
+
+**El gate sigue violado, y esto no lo cierra.** Con −6,25 % medido en el lado cifrado y el claro
+sin cambios, el Δ de §22.6 (+58,45 % de mediana) se mueve a **≈+48,5 %** por aritmética
+(`1,5845 × 0,9375 ≈ 1,485`) — **estimación, no medición**: el protocolo del gate (3+3 claro vs
+cifrado) no se re-corrió. El presupuesto es **≤ +15 %**. Queda **Step 4**.
 
 ### ⬜ Step 4 — (pendiente) cerrar la indirección por lectura
 
@@ -156,8 +248,12 @@ formato, porque no mueve un byte del disco.
 |---|---|---|
 | RED (la vara) | `encrypted_p99` pares intercalados, caliente | **+45,44 % y +71,45 % en p99** (mediana **+58,45 %**), 2026-11-29 — el umbral del 15 % sigue violado |
 | GREEN | la misma vara | **no alcanzado**: el reparto prueba que el sobre por página no lo alcanza (techo 0,47 %) |
-| CERT 02 | `cargo nextest run -p vantadb --lib --features failpoints,encryption --build-jobs 2 --ignore-default-filter` | **2860/2860** ✅ |
+| Step 3 — materialización | sonda `ENCRYPTED_P99_PROBE=1`, 1000 queries | **9,35 % → 0,00 %** (342,2004 ms → 0,0000 ms); copias por lectura **1 → 0** (caliente) y **3 → 2** (frío, ninguna de `f32`) |
+| Step 3 — reloj A/B | `p99_before` vs `p99_after`, 2 pares intercalados, `WARMUP=1`, `SCALE=25000` | p99 **−19,95 % / −27,76 %** (mediana **−23,86 %**); criterion **−5,94 % / −6,56 %** (mediana **−6,25 %**), CI solapados ⇒ consistente, no concluyente |
+| Step 3 — gate | `encrypted_p99` 3+3 claro vs cifrado | **no re-corrido**: el Δ estimado por aritmética es **≈+48,5 %** ⇒ **el umbral del 15 % sigue violado** |
+| CERT 02 | `cargo nextest run -p vantadb --lib --features failpoints,encryption --build-jobs 2 --ignore-default-filter` | **2862/2862** ✅ (3 corridas consecutivas) |
 | CERT 04 | `cargo nextest run -p vantadb --test snapshot_certification --features failpoints,encryption --build-jobs 2 --ignore-default-filter` | **59/59** ✅ |
 | delete | `cargo test -p vantadb --test certified_delete -- --test-threads=12` | **17/17** ✅ |
-| audit | `cargo nextest run -p vantadb --profile audit --build-jobs 2` | ver §Cierre |
-| API | `tests/api/public-api.txt` | **0 líneas**: la sonda vive bajo `#[cfg(feature = "encryption")]` y el snapshot se genera con las features por defecto (`VANTADB_PUBLIC_API_UPDATE` regenerado y revertido: sólo traía `Config::embed_on_put`, del otro carril) |
+| audit | `cargo nextest run -p vantadb --profile audit --build-jobs 2` | **3061/3061** ✅ |
+| API | `tests/api/public-api.txt` | **+16 / −0**: `NodeVector` (+ `as_slice`, `Deref`, `Target`, `deref`, 8 auto-traits) y `read_full_vector_shared` en el trait y en `File` (×2). **Ninguna línea removida** ⇒ aditivo |
+| rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib` | **2 errores PRE-EXISTENTES en `src/wal.rs:2215,2217`** (`WalReader::open_with_key`, `Error::EncryptionKeyRequired`; fichero sin tocar por esta fila y declarado inmutable en el Blast Radius). El enlace roto que introdujo esta fila (`AlignedBlob` privado en un doc de item público) **está corregido**: backticks |

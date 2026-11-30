@@ -2876,6 +2876,85 @@ needs a byte of the file to change. See `docs/dev/tasks/FIND-598.md` §Step 3/4.
 
 ---
 
+### 22.7 The owning return, 2026-11-30 — the materialisation goes to **zero** (`FIND-598` step 3)
+
+> **Source of truth:** `benches/encrypted_p99.rs` (`ENCRYPTED_P99_PROBE=1`), the A/B binaries
+> described below, and the artifact
+> [`evals/results/encrypted_p99_2026-11-29_find598_step3.json`](../../../evals/results/encrypted_p99_2026-11-29_find598_step3.json).
+
+§22.6 put a number on where the encrypted p99 is paid and concluded that the **materialisation**
+(9.0–9.4 % of the pass) is removed by an *owning* return type, not by a page. This section ships
+that return type and measures it.
+
+**What changed.** `VectorStoreRef` gained a second reader, next to the old one and with a default
+that delegates to it (`src/index_port.rs`):
+
+```rust
+fn read_full_vector(&self, offset, header) -> Option<Cow<'_, [f32]>>          // unchanged
+fn read_full_vector_shared(&self, offset, header) -> Option<NodeVector<'_>>  // new, defaulted
+```
+
+`NodeVector` is an opaque struct over a private three-way source: a borrow of a plaintext
+mapping, materialised words, or a **lease** — `Arc<AlignedBlob>` + `(start, words)` — of the
+decrypted buffer the LRU already holds. `Deref<Target = [f32]>` keeps every `&node_vector` usable
+where a `&[f32]` was, so the two call sites in `src/index/search/layer.rs` changed by one method
+name each. The old method stays: 18 callers, zero of them with a test of their own.
+
+**Why a lease and not `Arc<[f32]>`.** The cache stores the plaintext in a `Vec<u64>` (8-byte
+aligned — the base must be 4-aligned for `align_to::<f32>` and 8 for `u64` payloads). An
+`Arc<[f32]>` carries its own header in front of the data and cannot be reshaped over that buffer,
+so producing one means copying the payload **once per miss** and keeping the copy: **+400 B per
+cached node** for GloVe-100d over a 464 B blob (**+86 %** of the cache) plus byte accounting the
+LRU does not do today. Sharing the `Arc<AlignedBlob>` the cache already owns costs **0 bytes**.
+`AlignedBlob` moved to `src/index_port.rs` (re-exported `pub(crate)` from `storage::vfile`)
+because the return type names it and the leaf is the only module both storage and index may
+depend on; the `Zeroize`/`Drop` wipe stayed in `vfile.rs`.
+
+**Deterministic evidence** (probe counters, independent of the clock; 25 000 × GloVe-100d, 1 000
+queries, `top_k=10`, warm):
+
+| | before | after |
+|---|---:|---:|
+| `mat_ms` of the whole pass | **342.2004 ms (9.35 %)** | **0.0000 ms (0.00 %)** |
+| `mat_ms` of the p99 query | 0.6079 ms | **0.0000 ms** |
+| payload copies per read, cache hit | 1 | **0** |
+| payload copies per read, cache miss | 3 | 2 (AEAD + blob); **0** for the `f32` words |
+
+The copy counts are pinned by `encrypted_read_path_copies_are_pinned` (`src/storage/vfile.rs`),
+which now asserts **zero** copies on the shared path for both a hit and a miss.
+
+**Wall clock.** `p99_before` and `p99_after` are the same bench built twice, differing only in the
+two call sites; two interleaved pairs, `ENCRYPTED_P99_WARMUP=1`, `ENCRYPTED_P99_SCALE=25000`, one
+invocation = one run, ambient CPU load recorded per run:
+
+| pair | ambient load (before → after) | p99 before → after (ms) | Δ p99 | criterion mean of the pass, before → after | Δ |
+| :--- | :---: | :---: | ---: | :---: | ---: |
+| 1 | 21→36 % / 43→7 % | 8.4300 → 6.7478 | **−19.95 %** | 4.2453 → 3.9933 s | **−5.94 %** |
+| 2 | 25→34 % / 29→46 % | 7.8043 → 5.6377 | **−27.76 %** | 4.0784 → 3.8107 s | **−6.56 %** |
+| **median** | — | — | **−23.86 %** | — | **−6.25 %** |
+
+p50/p95 of the same set: −5.98 % / −7.75 % (pair 1), −3.01 % / −10.69 % (pair 2).
+
+**What these numbers are not.** The split predicted **≈9 %** off the pass; the lowest-noise
+instrument (criterion, a mean over many passes) says **−6.25 %**, and the two sides' 95 %
+intervals **overlap in both pairs** — the improvement is consistent in sign and order of
+magnitude, **not** conclusive at 95 %. The −23.86 % on p99 is *larger* than the 9 % predicted and
+must not be sold as such: the `to_vec` was also an **allocation** per read (4.6 M per pass) and
+its cost concentrates in the tail (allocator pressure), so the tail gains more than the mean.
+With the box between 15 % and 82 % ambient load for the whole window, **no p99 figure in this
+section is certifiable in the §22.4 sense** (silent machine); they are before/after interleaved
+pairs and are labelled as that. A third 3-pair set was **discarded** (p99 −25.2 % / +49.4 % /
+**+176.9 %**, load 15→82 %): the signs flip, so it measures the machine.
+
+**The gate is still violated, and this does not close it.** With −6.25 % on the encrypted side and
+the plaintext unchanged, §22.6's median gate delta (+58.45 %) moves to **≈+48.5 %** by arithmetic
+(`1.5845 × 0.9375 ≈ 1.485`) — an **estimate, not a measurement**: the gate protocol (3+3
+plaintext vs encrypted) was not re-run. The budget is **≤ +15 %**. What is left is the **read
+indirection** inside §22.6's 90 % residual — a mutex, a hash lookup and an `Arc` clone per read
+(**4 608 reads per query**), which the plaintext path does not pay. That is `FIND-598` step 4.
+
+---
+
 ## Planificado 2026-09-24 - sin números aún (Regla 11)
 
 > Estas mediciones están **programadas** (filas P52 del Backlog). Mientras no existan resultados, no citar como comparativa.

@@ -2343,3 +2343,30 @@ el propio SDK ya usa— los arregla a los tres.
 - **Queda abierto (D4):** slices 2-3 de la fila (recall-cache `query+top_k+filters`
   y proxy-context) y el hit-rate con trafico real de hooks. La fila no se cierra.
 - **Task file:** [FIND-121](../../tasks/FIND-121.md)
+
+## FIND-598 Step 3 - el retorno con dueno quita la materializacion (2026-11-30)
+
+- **Fecha:** 2026-11-30
+- **Objetivo:** quitar el 9,35 % del p99 cifrado que el reparto de la sonda atribuyo a la
+  materializacion (`to_vec` del payload en `read_full_vector`), **sin** cambio de formato en
+  disco y **sin** breaking change del trait publico.
+- **Resultado:** nuevo `VectorStoreRef::read_full_vector_shared` con **default** que delega en
+  el viejo (18 callers intactos) y `NodeVector`, un struct opaco con la variante privada
+  `Leased { Arc<AlignedBlob>, start, words }`: el consumidor se queda con el `Arc` que la cache
+  de descifrado ya tiene y `as_slice()` recalcula la vista `f32` sin copiar. `AlignedBlob` se
+  movio al leaf `src/index_port.rs` (re-export `pub(crate)`), el `Zeroize`/`Drop` se quedo en
+  `storage::vfile`.
+- **Lo medido (determinista):** `mat_ms` de la pasada **342,2004 ms (9,35 %) -> 0,0000 ms
+  (0,00 %)**; copias del payload por lectura **1 -> 0** en caliente y **3 -> 2** en frio (ninguna
+  de `f32`), fijadas por `encrypted_read_path_copies_are_pinned`. Coste en memoria de compartir:
+  **0 B** (cachear la vista `f32` habria costado +400 B/nodo = +86 % de la cache).
+- **Lo medido (reloj):** A/B con el mismo bench construido dos veces, 2 pares intercalados,
+  WARMUP=1, SCALE=25000: p99 **-19,95 % / -27,76 %** (mediana -23,86 %) y criterion **-5,94 % /
+  -6,56 %** (mediana -6,25 %, CI solapados). Caja entre 15 % y 82 % de carga ajena: no
+  certificable; un set de 3 pares se descarto porque los signos se daban vuelta.
+- **El gate NO se cierra:** el delta cifrado-vs-claro queda en **~+48,5 %** por aritmetica
+  (estimacion) contra el presupuesto de +15 %. La fila sigue abierta con el Step 4 escrito: la
+  **indireccion por lectura** del residual (mutex + hash + `Arc` por lectura, 4608/query).
+- **Tests:** CERT 02 **2862/2862** (3 corridas), CERT 04 **59/59**, `certified_delete` **17/17**,
+  audit **3061/3061**; snapshot de API **+16/-0** (aditivo).
+- **Task file:** [FIND-598](../../tasks/FIND-598.md)

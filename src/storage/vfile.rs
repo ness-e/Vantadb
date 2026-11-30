@@ -459,65 +459,14 @@ pub(crate) fn payload_len_for_header(header: &DiskNodeHeader) -> u64 {
     }
 }
 
-/// A byte buffer whose base pointer is guaranteed to be **8-byte aligned**.
+/// The 8-byte-aligned plaintext buffer of a decrypted node.
 ///
-/// The engine reads `f32`/`u64` payloads out of the node bytes with
-/// `align_to`, which needs an aligned base: 8 bytes for the `u64` (BINARY)
-/// payloads, 4 for the `f32` (FULL) ones. A `Vec<u8>` is only 1-byte
-/// aligned, so the blob lives in a `Vec<u64>` (whose alignment is 8) and is
-/// viewed as bytes.
+/// Moved to the `index_port` leaf (FIND-598, step 3): `NodeVector::Shared`
+/// names it, and storage and index may both depend on the leaf — but not on
+/// each other. The `Zeroize`/`Drop` wipe below stays here: it is an
+/// encryption concern.
 #[cfg(feature = "encryption")]
-pub(crate) struct AlignedBlob {
-    words: Vec<u64>,
-    len: usize,
-}
-
-#[cfg(feature = "encryption")]
-impl std::fmt::Debug for AlignedBlob {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AlignedBlob")
-            .field("len", &self.len)
-            .finish()
-    }
-}
-
-#[cfg(feature = "encryption")]
-impl AlignedBlob {
-    /// Copy `bytes` into an 8-byte aligned buffer.
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        let words = vec![0u64; bytes.len().div_ceil(8)];
-        let mut blob = Self {
-            words,
-            len: bytes.len(),
-        };
-        blob.as_mut_slice().copy_from_slice(bytes);
-        count_copy(bytes.len());
-        blob
-    }
-
-    /// The bytes of the blob.
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        // SAFETY: `align_to` is a transmute of the middle slice's elements.
-        // `u8` has no invalid bit patterns and its alignment (1) is weaker
-        // than the source's (8), so the prefix and the suffix are empty and
-        // the byte view covers the whole buffer.
-        let (_, bytes, _) = unsafe { self.words.align_to::<u8>() };
-        &bytes[..self.len]
-    }
-
-    /// The length of the blob in bytes.
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    /// The bytes of the blob, mutably.
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: same as `as_slice`, on the mutable variant: `u8` has no
-        // invalid bit patterns and the prefix/suffix are empty.
-        let (_, bytes, _) = unsafe { self.words.align_to_mut::<u8>() };
-        &mut bytes[..self.len]
-    }
-}
+pub(crate) use crate::index_port::AlignedBlob;
 
 #[cfg(feature = "encryption")]
 impl Zeroize for AlignedBlob {
@@ -1481,6 +1430,7 @@ impl File {
         // The plaintext is copied into the 8-byte aligned buffer: 1 copy.
         let copy_start = probe.then(std::time::Instant::now);
         let blob = Arc::new(AlignedBlob::from_bytes(&plaintext));
+        count_copy(plaintext.len());
         if let Some(t) = copy_start {
             decrypt_probe::add_copy(t.elapsed().as_nanos() as u64);
         }
@@ -1632,6 +1582,54 @@ impl crate::index_port::VectorStoreRef for File {
             None
         }
     }
+
+    /// The FULL vector of the node at `offset`, **without the `memcpy`**.
+    ///
+    /// A plaintext segment delegates to the borrowing path (the mapping is the
+    /// owner). An encrypted one hands over the refcount of the decrypted blob
+    /// the cache already holds: the words are **shared**, not copied. That copy
+    /// was 9 % of the encrypted p99 and is paid on every read, hit or miss
+    /// (FIND-598, step 3).
+    fn read_full_vector_shared(
+        &self,
+        offset: u64,
+        header: &DiskNodeHeader,
+    ) -> Option<crate::index_port::NodeVector<'_>> {
+        if !self.is_encrypted() {
+            // Same answer as the trait default: the zero-copy borrow.
+            return self
+                .read_full_vector(offset, header)
+                .map(crate::index_port::NodeVector::from_cow);
+        }
+        #[cfg(feature = "encryption")]
+        {
+            let blob = self.decrypt_blob(offset).ok().flatten()?;
+            let words = full_vector_words(header)?;
+            crate::index_port::NodeVector::from_lease(
+                blob,
+                ENCRYPTED_PAYLOAD_OFFSET as usize,
+                words,
+            )
+        }
+        #[cfg(not(feature = "encryption"))]
+        {
+            let _ = (offset, header);
+            None
+        }
+    }
+}
+
+/// The `f32` word count of a header that addresses a FULL vector.
+///
+/// `None` for the quantized kinds: they are not scored from `f32` bytes (same
+/// predicate the plaintext path applies in `full_vector_from_bytes`).
+#[cfg(feature = "encryption")]
+fn full_vector_words(header: &DiskNodeHeader) -> Option<usize> {
+    let kind = header.flags & crate::node::NodeFlags::VECTOR_KIND_MASK;
+    let is_full = kind
+        == (crate::node::NodeFlags::VECTOR_KIND_FULL << crate::node::NodeFlags::VECTOR_KIND_SHIFT)
+        || (kind == 0 && header.vector_len > 0);
+    is_full.then_some(header.vector_len as usize)
 }
 
 /// Advise the OS that a vector range is no longer needed (moved from
@@ -2275,6 +2273,7 @@ mod encryption_tests {
         count_copy(plaintext.len());
         // 3) the plaintext is copied into the aligned buffer.
         let blob = AlignedBlob::from_bytes(&plaintext);
+        count_copy(plaintext.len());
         let header = header_from_blob(&blob, offset)?;
         // 4) the payload is copied to reach the 64 bytes of header.
         let header_size = std::mem::size_of::<DiskNodeHeader>();
@@ -2390,13 +2389,15 @@ mod encryption_tests {
         );
     }
 
-    /// FIND-598 (Paso 0): the number of copies of the node payload in the
-    /// encrypted read path is **pinned**, before and after.
+    /// FIND-598 (Paso 0 + step 3): the number of copies of the node payload in
+    /// the encrypted read path is **pinned**, before and after.
     ///
     /// It was **5** before the fix (the ciphertext out of the mapping, the
     /// AEAD output, the aligned blob, the payload of `read_header` and the
-    /// `f32` words). It is **3** now: the ciphertext is read in place, the
-    /// header is parsed in place, and the `f32` words are a `memcpy`.
+    /// `f32` words). It is **3** for the legacy `read_full_vector` (the
+    /// ciphertext is read in place, the header is parsed in place, and the
+    /// `f32` words are a `memcpy`) and **0** for `read_full_vector_shared`,
+    /// which hands over the buffer instead of copying it.
     ///
     /// Both numbers are **measured with the same probe**: the "before" is
     /// the original code, replicated verbatim in `legacy_read`.
@@ -2447,6 +2448,35 @@ mod encryption_tests {
         let (copies, bytes) = copy_probe::snapshot();
         assert_eq!(copies, 1, "a cache hit copies only the `f32` words");
         assert_eq!(bytes, WORDS);
+
+        // ── After, step 3 (`read_full_vector_shared`): zero copies ──
+        // The words come out of the buffer the cache already holds: the caller
+        // owns the refcount, so there is nothing to copy — warm **or** cold.
+        copy_probe::reset();
+        let header = file.read_header(offset).expect("header");
+        let shared = file
+            .read_full_vector_shared(offset, &header)
+            .expect("the vector is readable");
+        assert_eq!(shared.as_slice(), [1.0, 0.0, 0.0]);
+        let (copies, bytes) = copy_probe::snapshot();
+        assert_eq!(
+            copies, 0,
+            "a cache hit through `read_full_vector_shared` copies nothing"
+        );
+        assert_eq!(bytes, 0);
+
+        // Cold: the two copies of the decrypt (AEAD output + aligned blob) and
+        // **no third one** for the words — that third copy is the 9 %.
+        file.decrypted.lock().clear();
+        let header = file.read_header(offset).expect("header");
+        copy_probe::reset();
+        let shared_cold = file
+            .read_full_vector_shared(offset, &header)
+            .expect("the vector is readable");
+        assert_eq!(shared_cold.as_slice(), [1.0, 0.0, 0.0]);
+        let (copies, bytes) = copy_probe::snapshot();
+        assert_eq!(copies, 0, "no `f32` copy on the shared cold path either");
+        assert_eq!(bytes, 0);
     }
 
     /// FIND-618: `AlignedBlob` implements `Zeroize` and its `Drop` implementation
@@ -2456,10 +2486,12 @@ mod encryption_tests {
         let payload = b"super_secret_decrypted_vector_data_12345678";
         let mut blob = AlignedBlob::from_bytes(payload);
         assert_eq!(blob.as_slice(), payload);
-        assert!(blob.words.iter().any(|&w| w != 0));
+        assert!(blob.as_slice().iter().any(|&b| b != 0));
 
         blob.zeroize();
         assert!(blob.as_slice().iter().all(|&b| b == 0));
-        assert!(blob.words.iter().all(|&w| w == 0));
+        // The whole backing buffer is wiped, not just the `len` prefix: the
+        // tail of the last `u64` word must not leak two bytes of plaintext.
+        assert!(blob.words_raw().iter().all(|&w| w == 0));
     }
 }

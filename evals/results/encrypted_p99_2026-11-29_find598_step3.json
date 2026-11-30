@@ -1,0 +1,87 @@
+{
+  "benchmark": "encrypted_p99",
+  "finding": "FIND-598",
+  "step": 3,
+  "timestamp": "2026-11-30T01:10:00-0400",
+  "question": "Cuanto del 9 % de materializacion del p99 cifrado se recupera devolviendo el dato CON SU DUENO en vez de copiarlo, sin cambiar el formato en disco ni romper el trait publico?",
+  "answer": "Todo: la materializacion baja de 9,35 % a 0,00 % de la pasada (342,2004 ms -> 0,0000 ms) y las copias del payload por lectura pasan de 1 a 0 con la cache caliente (de 3 a 2 en frio, ninguna de f32). El reloj acompania en signo pero por debajo de lo predicho: criterion da -6,25 % de mediana sobre la pasada (CI solapados) y el p99 -23,86 % (mayor que el 9 % predicho, porque el to_vec tambien era una asignacion por lectura y su coste se concentra en la cola). El gate del +15 % SIGUE violado: estimado por aritmetica en ~+48,5 %.",
+  "decision": "Se envia el metodo NUEVO `read_full_vector_shared` con default que delega en el viejo, y un `NodeVector` opaco que se queda con el `Arc<AlignedBlob>` que la cache YA tiene (lease, no `Arc<[f32]>`: producir uno obliga a copiar el payload por miss y a mantener la copia, +400 B por nodo sobre un blob de 464 B). Sin cambio de formato (VantaFile v4, WAL v5), sin breaking change, sin bytes extra de cache.",
+  "command": {
+    "probe_after": "ENCRYPTED_P99_SCALE=25000 ENCRYPTED_P99_RUNS=1 ENCRYPTED_P99_WARMUP=1 ENCRYPTED_P99_PROBE=1 cargo bench -p vantadb --bench encrypted_p99 --features encryption -j 2",
+    "probe_before": "the same command, recorded in evals/results/encrypted_p99_2026-11-29_find598.json (9,35 % warm / 9,03 % cold)",
+    "ab": "two binaries built from the same tree, differing only in the two call sites of src/index/search/layer.rs; run as `p99_before.exe --bench` and `p99_after.exe --bench`, 2 interleaved pairs, ENCRYPTED_P99_WARMUP=1, ENCRYPTED_P99_SCALE=25000, one invocation = one run",
+    "env": {
+      "ENCRYPTED_P99_SCALE": "25000",
+      "ENCRYPTED_P99_RUNS": "1",
+      "protocol": "one invocation = one run; before/after pairs interleaved"
+    }
+  },
+  "bench_source": "benches/encrypted_p99.rs",
+  "probe_source": "src/storage/vfile.rs (decrypt_probe)",
+  "api_surface": "src/index_port.rs (NodeVector + read_full_vector_shared, defaulted)",
+  "dataset": "GloVe-100 (data/benchmark/glove-100), 25000 x 100d, 1000 queries, top_k=10",
+  "mechanism": {
+    "shape": "NodeVector<'a> over a private NodeVectorInner: Borrowed(&'a [f32]) | Owned(Vec<f32>) | Leased { blob: Arc<AlignedBlob>, start: usize, words: usize }",
+    "why_not_arc_f32": "the cache stores the plaintext in a Vec<u64> (8-byte aligned). An Arc<[f32]> cannot be reshaped over that buffer, so producing one means one copy per miss PLUS keeping the copy: +400 B per cached node (GloVe-100d) over a 464 B blob = +86 % of the cache, and byte accounting the LRU does not do. Sharing the Arc<AlignedBlob> the cache already owns costs 0 bytes.",
+    "where_the_memcpy_dies": "src/storage/vfile.rs::read_full_vector_shared, encrypted branch: decrypt_blob(offset) returns Arc<AlignedBlob> (one Arc::clone = one atomic increment) and the lease keeps it; the 400 B memcpy per read becomes a refcount. AlignedBlob moved to src/index_port.rs (re-exported pub(crate) from storage::vfile) because the return type names it; Zeroize/Drop stayed in vfile.rs.",
+    "mutation_safety": "the consumer owns the Arc, so an LRU eviction or a write never invalidates the words it is scoring -- the exact reason the Cow<'_, [f32]> tied to &self had to copy."
+  },
+  "deterministic_evidence": {
+    "source": "decrypt_probe counters, independent of the clock",
+    "mat_ms_before": 342.2004,
+    "mat_ms_after": 0.0,
+    "mat_pct_before": 9.35,
+    "mat_pct_after": 0.0,
+    "q_p99_mat_ms_before": 0.6079,
+    "q_p99_mat_ms_after": 0.0,
+    "copies_per_read_cache_hit_before": 1,
+    "copies_per_read_cache_hit_after": 0,
+    "copies_per_read_cache_miss_before": 3,
+    "copies_per_read_cache_miss_after": 2,
+    "copies_note": "the two remaining cold copies are the AEAD plaintext and the aligned blob -- neither is the f32 payload. Pinned by `encrypted_read_path_copies_are_pinned` (src/storage/vfile.rs), extended to assert 0 on the shared path for both a hit and a miss.",
+    "memory_cost_of_sharing": "0 bytes: the cache entry is unchanged (same AlignedBlob, same DecryptCache.bytes accounting). A cached f32 view would have cost +400 B/node and was rejected."
+  },
+  "wall_clock": {
+    "instrument_1": "single-pass percentiles of the 1000 measured queries",
+    "instrument_2": "criterion's mean time of the 1000-query loop on the reopened engine (lower variance, reported with its CI)",
+    "pairs": [
+      {
+        "tag": "pair-1",
+        "ambient_load_pct": { "before_build_run": [21, 36], "after_build_run": [43, 7] },
+        "before": { "p50": 4.3796, "p95": 6.3036, "p99": 8.43, "criterion_s": [4.02, 4.4428] },
+        "after": { "p50": 4.1175, "p95": 5.8153, "p99": 6.7478, "criterion_s": [3.8162, 4.2124] },
+        "delta_pct": { "p50": -5.98, "p95": -7.75, "p99": -19.95, "criterion_mean": -5.94 }
+      },
+      {
+        "tag": "pair-2",
+        "ambient_load_pct": { "before_build_run": [25, 34], "after_build_run": [29, 46] },
+        "before": { "p50": 3.4893, "p95": 5.6687, "p99": 7.8043, "criterion_s": [3.8713, 4.2851] },
+        "after": { "p50": 3.3842, "p95": 5.0626, "p99": 5.6377, "criterion_s": [3.7074, 3.9189] },
+        "delta_pct": { "p50": -3.01, "p95": -10.69, "p99": -27.76, "criterion_mean": -6.56 }
+      }
+    ],
+    "median_delta_pct": { "p99": -23.86, "criterion_mean": -6.25 },
+    "verdict": "consistent in sign and order of magnitude, NOT conclusive at 95 %: the two sides' criterion intervals overlap in both pairs. The split predicted ~9 % off the pass and criterion says -6,25 %; the -23,86 % on p99 is larger than predicted because the to_vec was also an allocation per read (4.6 M per pass) whose cost concentrates in the tail.",
+    "discarded": {
+      "set": "3 interleaved pairs of the same binaries",
+      "deltas_pct_p99": [-25.2, 49.4, 176.9],
+      "ambient_load_pct_range": [15, 82],
+      "why": "the signs flip and the spread is ±200 %: the set measured the machine, not the change. Reported as discarded instead of picking the pair that pleases."
+    }
+  },
+  "gate": {
+    "id": "ADR-0057 §6",
+    "budget_pct": 15,
+    "measured_2026_11_29": 58.45,
+    "after_this_step_estimate_pct": 48.5,
+    "is_estimate": true,
+    "why_estimate": "1.5845 x 0.9375 = 1.485, with the encrypted side 6,25 % faster and the plaintext side unchanged. The gate protocol (3+3 plaintext vs encrypted) was NOT re-run, so this is arithmetic, not a measurement.",
+    "verdict": "VIOLATED — this step improves the encrypted side, it does not close the gate",
+    "next_lever": "FIND-598 step 4: the read indirection inside the 90 % residual (mutex + hash + Arc clone per read, 4608 reads/query) which the plaintext path does not pay — a decrypted mirror of the segment would make the read an address sum, no format change"
+  },
+  "environment": {
+    "os": "Windows 11 AMD64, 12 logical cores",
+    "noise": "the box carried 15-82 % ambient CPU from other agent lanes (Devin/codebase-memory-mcp, plus another lane's cargo/clippy) for the whole window. The probe split is a within-query ratio and is robust to it; the paired wall-clock timings are labelled as such and no p99 of this session is certifiable in the §22.4 sense (silent machine).",
+    "compiles_before_measuring": "both A/B binaries were built BEFORE any run; no compilation overlapped a measured pass"
+  }
+}
