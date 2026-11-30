@@ -1247,7 +1247,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Tests:** `cargo nextest run -p vantadb-mcp --build-jobs 2` **206/206**.
 - **Task file:** [FIND-908](../../tasks/FIND-908.md)
 
-## FIND-909 — el overhead de `WriteBack::track`, medido: el encolado es 1,26 µs, el job detached ~0,29 ms (2026-11-30)
+## FIND-909 — el overhead de `WriteBack::track`, medido: el encolado es 1,34 µs, el job detached ~0,29 ms (2026-11-30)
 
 - **Lo que `FIND-674` dejó sin número:** el proxy de LLM (`vanta-proxy`) no es el proxy del
   servidor MCP. Su write-back (`AppState::capture_turn` → `WriteBack::track`, `server.rs:651`)
