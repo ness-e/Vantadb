@@ -3987,6 +3987,7 @@ pub vantadb::metrics::OperationalMetricsSnapshot::ann_rebuild_scanned_nodes: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::brute_fallback_queries: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::current_quantized_nodes: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::derived_full_scan_fallbacks: u64
+pub vantadb::metrics::OperationalMetricsSnapshot::derived_index_rebuilds: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::derived_prefix_scans: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::derived_rebuild_ms: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::eviction_bytes_total: u64
@@ -4020,11 +4021,13 @@ pub vantadb::metrics::OperationalMetricsSnapshot::recall_strategy: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::recall_top_score: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::records_exported: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::records_imported: u64
+pub vantadb::metrics::OperationalMetricsSnapshot::sparse_index_rebuilds: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::startup_ms: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_candidates_scored: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_consistency_audit_failures: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_consistency_audits: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_index_rebuild_ms: u64
+pub vantadb::metrics::OperationalMetricsSnapshot::text_index_rebuilds: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_index_repairs: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_lexical_queries: u64
 pub vantadb::metrics::OperationalMetricsSnapshot::text_lexical_query_ms: u64
@@ -4064,6 +4067,7 @@ pub fn vantadb::metrics::record_ann_rebuild(u64, u64)
 pub fn vantadb::metrics::record_auto_tune_ef(usize)
 pub fn vantadb::metrics::record_brute_fallback_query()
 pub fn vantadb::metrics::record_derived_full_scan_fallback()
+pub fn vantadb::metrics::record_derived_index_rebuilt()
 pub fn vantadb::metrics::record_derived_prefix_scan()
 pub fn vantadb::metrics::record_derived_rebuild(u64)
 pub fn vantadb::metrics::record_eviction(u64, u64, u64)
@@ -4089,9 +4093,11 @@ pub fn vantadb::metrics::record_promotion()
 pub fn vantadb::metrics::record_quantization()
 pub fn vantadb::metrics::record_query_latency(u64)
 pub fn vantadb::metrics::record_recall(bool, u64, u64, vantadb::metrics::RecallStrategy)
+pub fn vantadb::metrics::record_sparse_index_rebuilt()
 pub fn vantadb::metrics::record_startup(u64, u64, u64)
 pub fn vantadb::metrics::record_text_consistency_audit(bool)
 pub fn vantadb::metrics::record_text_index_rebuild(u64, u64)
+pub fn vantadb::metrics::record_text_index_rebuilt()
 pub fn vantadb::metrics::record_text_index_repair()
 pub fn vantadb::metrics::record_text_lexical_query(u64, u64)
 pub fn vantadb::metrics::record_text_postings_cache_invalidation()

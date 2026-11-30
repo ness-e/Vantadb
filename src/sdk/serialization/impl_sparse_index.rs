@@ -313,6 +313,9 @@ impl Embedded {
         if !ops.is_empty() {
             engine.write_backend_batch(ops)?;
         }
+        // FIND-920: the materialization edge — same contract as the text and
+        // derived rebuilds. A state-only rewrite never reaches this line.
+        crate::metrics::record_sparse_index_rebuilt();
 
         Self::write_sparse_index_state(
             &engine,

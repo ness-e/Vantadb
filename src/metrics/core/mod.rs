@@ -54,6 +54,14 @@ static LAST_ANN_REBUILD_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_ANN_REBUILD_SCANNED_NODES: AtomicU64 = AtomicU64::new(0);
 static LAST_DERIVED_REBUILD_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_TEXT_INDEX_REBUILD_MS: AtomicU64 = AtomicU64::new(0);
+// FIND-920: `LAST_*_REBUILD_MS` is a wall-clock timestamp, not an observable.
+// A rewrite of the state record alone (`ensure_*_current_with`'s `else if
+// !has_state` branch) stamps it exactly like a rebuild does, so a test written
+// against it passes either way. These three counters are incremented at the
+// write that materializes the partition, which only a real rebuild reaches.
+static TEXT_INDEX_REBUILDS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DERIVED_INDEX_REBUILDS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static SPARSE_INDEX_REBUILDS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static LAST_TEXT_LEXICAL_QUERY_MS: AtomicU64 = AtomicU64::new(0);
 static RECORDS_EXPORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static RECORDS_IMPORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -165,6 +173,27 @@ pub fn record_text_index_rebuild(duration_ms: u64, postings_written: u64) {
     LAST_TEXT_INDEX_REBUILD_MS.fetch_max(duration_ms, Ordering::Relaxed);
     observe_histogram!(TEXT_INDEX_REBUILD_LATENCY_MS, duration_ms);
     record_text_postings_written(postings_written);
+}
+
+/// Record that the text partition's postings were re-materialized (`FIND-920`).
+///
+/// Called at the rebuild's batch write, never where `rebuilt_at_ms` is stamped:
+/// that timestamp also moves when only the state record is rewritten, which is
+/// precisely the case this counter must not count.
+pub fn record_text_index_rebuilt() {
+    TEXT_INDEX_REBUILDS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Record that the derived (namespace/payload) partition was re-materialized
+/// (`FIND-920`). Same contract as [`record_text_index_rebuilt`].
+pub fn record_derived_index_rebuilt() {
+    DERIVED_INDEX_REBUILDS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Record that the sparse partition was re-materialized (`FIND-920`). Same
+/// contract as [`record_text_index_rebuilt`].
+pub fn record_sparse_index_rebuilt() {
+    SPARSE_INDEX_REBUILDS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Record text index postings written to storage.
@@ -728,7 +757,10 @@ pub fn operational_metrics_snapshot() -> OperationalMetricsSnapshot {
         ann_rebuild_ms: LAST_ANN_REBUILD_MS.load(Ordering::Relaxed),
         ann_rebuild_scanned_nodes: LAST_ANN_REBUILD_SCANNED_NODES.load(Ordering::Relaxed),
         derived_rebuild_ms: LAST_DERIVED_REBUILD_MS.load(Ordering::Relaxed),
+        derived_index_rebuilds: DERIVED_INDEX_REBUILDS_TOTAL.load(Ordering::Relaxed),
         text_index_rebuild_ms: LAST_TEXT_INDEX_REBUILD_MS.load(Ordering::Relaxed),
+        text_index_rebuilds: TEXT_INDEX_REBUILDS_TOTAL.load(Ordering::Relaxed),
+        sparse_index_rebuilds: SPARSE_INDEX_REBUILDS_TOTAL.load(Ordering::Relaxed),
         text_postings_written: TEXT_POSTINGS_WRITTEN_TOTAL.load(Ordering::Relaxed),
         text_index_repairs: TEXT_INDEX_REPAIRS_TOTAL.load(Ordering::Relaxed),
         text_lexical_queries: TEXT_LEXICAL_QUERIES_TOTAL.load(Ordering::Relaxed),
@@ -875,6 +907,22 @@ mod tests {
         assert!(snap.text_index_rebuild_ms >= 300);
         // text_postings_written uses fetch_add
         assert!(snap.text_postings_written >= 1500);
+    }
+
+    /// `FIND-920`: the per-partition rebuild counters are monotonic, and the
+    /// latency recorders above deliberately do NOT touch them — a latency
+    /// sample is not evidence that anything was materialized.
+    #[test]
+    fn test_record_rebuild_materialized_per_partition() {
+        let before = operational_metrics_snapshot();
+        record_text_index_rebuilt();
+        record_derived_index_rebuilt();
+        record_sparse_index_rebuilt();
+        record_sparse_index_rebuilt();
+        let after = operational_metrics_snapshot();
+        assert!(after.text_index_rebuilds > before.text_index_rebuilds);
+        assert!(after.derived_index_rebuilds > before.derived_index_rebuilds);
+        assert!(after.sparse_index_rebuilds > before.sparse_index_rebuilds);
     }
 
     #[test]

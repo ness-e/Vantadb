@@ -54,8 +54,20 @@ pub struct OperationalMetricsSnapshot {
     pub ann_rebuild_scanned_nodes: u64,
     /// Derived (namespace/payload) index rebuild duration in milliseconds.
     pub derived_rebuild_ms: u64,
+    /// Times the derived (namespace/payload) partition was re-materialized from
+    /// the row set (`FIND-920`). A counter, not a timestamp: rewriting the state
+    /// record alone does not bump it.
+    pub derived_index_rebuilds: u64,
     /// Text index rebuild duration in milliseconds.
     pub text_index_rebuild_ms: u64,
+    /// Times the text partition's postings were re-materialized from the row set
+    /// (`FIND-920`). A counter, not a timestamp: rewriting the state record
+    /// alone does not bump it.
+    pub text_index_rebuilds: u64,
+    /// Times the sparse partition was re-materialized from the row set
+    /// (`FIND-920`). A counter, not a timestamp: rewriting the state record
+    /// alone does not bump it.
+    pub sparse_index_rebuilds: u64,
     /// Total text index postings written.
     pub text_postings_written: u64,
     /// Total text index repairs triggered.

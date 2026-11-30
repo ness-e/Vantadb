@@ -992,6 +992,12 @@ mod tests {
     /// is what an older build leaves in the state record, while the partition
     /// keys here stay keyed. So the assertion pins "a spec mismatch is
     /// **refused**, never answered" — not "the answer would be `[]`".
+    ///
+    /// `FIND-920`: the rebuild is asserted against
+    /// `OperationalMetricsSnapshot::text_index_rebuilds`, never against
+    /// `rebuilt_at_ms`. The timestamp moved under both paths (rebuild and
+    /// state-only rewrite), which is how the original assertion became vacuous;
+    /// the counter only moves where the postings are materialized.
     #[cfg(feature = "encryption")]
     #[test]
     fn f829_unkeyed_index_in_a_keyed_database_is_rejected_on_read_only() {
@@ -999,7 +1005,6 @@ mod tests {
         const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let stale_rebuilt_at_ms;
         {
             let db = open_keyed(dir.path(), KEY);
             db.put(crate::sdk::MemoryInput::new(NS, "k1", "hello world"))
@@ -1022,7 +1027,6 @@ mod tests {
             state.schema_version = crate::text_index::TEXT_INDEX_SCHEMA_VERSION;
             state.key_format = crate::text_index::KEY_FORMAT.to_string();
             Embedded::write_text_index_state(&engine, &state).expect("write stale state");
-            stale_rebuilt_at_ms = state.rebuilt_at_ms;
             drop(engine);
             db.close().expect("close");
         }
@@ -1045,9 +1049,14 @@ mod tests {
         ro.close().expect("close read-only");
 
         // Writable: `ensure_indexes_current` rebuilds from the canonical
-        // records and the same query answers again. The rebuild marker is what
-        // separates "re-materialised" from "the state record was rewritten":
-        // both leave a matching spec, only one rewrites the postings.
+        // records and the same query answers again.
+        //
+        // `FIND-920`: the rebuild counter — not `rebuilt_at_ms` — is the
+        // observable. A rewrite of the state record alone also leaves a
+        // matching spec AND a fresh timestamp, so the old marker assertion was
+        // satisfied by both paths. Only a rebuild that re-materializes the
+        // postings reaches the increment.
+        let rebuilds_before = crate::metrics::operational_metrics_snapshot().text_index_rebuilds;
         let rw = open_keyed(dir.path(), KEY);
         let engine = rw.engine_handle().unwrap();
         let state = Embedded::load_text_index_state(&engine)
@@ -1057,12 +1066,12 @@ mod tests {
             Embedded::text_index_state_matches_spec(engine.tag_key(), &state),
             "the writable reopen must leave a current text-index state"
         );
+        let rebuilds_after = crate::metrics::operational_metrics_snapshot().text_index_rebuilds;
         assert!(
-            state.rebuilt_at_ms > stale_rebuilt_at_ms,
-            "the writable reopen must REBUILD (marker {} vs stale {}), not merely \
-             rewrite the state record",
-            state.rebuilt_at_ms,
-            stale_rebuilt_at_ms
+            rebuilds_after > rebuilds_before,
+            "the writable reopen must REBUILD the postings (text_index_rebuilds \
+             {rebuilds_before} -> {rebuilds_after}), not merely rewrite the state \
+             record"
         );
         assert_eq!(
             text_hits(&rw, "world"),

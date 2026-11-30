@@ -44,6 +44,11 @@ impl Embedded {
         if !ops.is_empty() {
             engine.write_backend_batch(ops)?;
         }
+        // FIND-920: the materialization edge. Everything above produced the
+        // entries from the row set; everything below only stamps the state
+        // record. Counting here is what makes "was it rebuilt?" observable —
+        // `rebuilt_at_ms` moves on both paths.
+        crate::metrics::record_derived_index_rebuilt();
 
         Self::write_derived_index_state(
             &engine,
@@ -207,6 +212,10 @@ impl Embedded {
         if !ops.is_empty() {
             engine.write_backend_batch(ops)?;
         }
+        // FIND-920: same materialization edge as the derived rebuild — the
+        // postings were produced from the row set above; what follows only
+        // stamps the state record (and `rebuilt_at_ms` moves either way).
+        crate::metrics::record_text_index_rebuilt();
 
         Self::write_text_index_state(
             &engine,
