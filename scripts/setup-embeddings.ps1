@@ -644,10 +644,16 @@ function Get-RepoWikiSlug($Path) {
 }
 
 $repoRoot = (Get-Location).Path
+# FIND-918: `create = $true` es la superficie de creación. Antes ninguna existía
+# (ni tool, ni subcomando, ni SDK) y esta oferta sólo podía funcionar si el wiki
+# estaba creado de antemano; el probe con `wiki_list` era la muleta. Sin el flag,
+# `wiki_ingest` sigue diciendo 'wiki not found' — que es la señal correcta para un
+# namespace equivocado (por eso crear es opt-in y no automático).
 $indexArgs = @{
   namespace = 'repo'
   slug      = (Get-RepoWikiSlug $repoRoot)
   root      = $repoRoot
+  create    = $true
 } | ConvertTo-Json -Compress
 if ($NonInteractive) {
   Write-Host "[setup] indexar repo: omitido (-NonInteractive). A mano: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_ingest --args '$indexArgs'"
@@ -656,34 +662,20 @@ if ($NonInteractive) {
   if (-not $cli) {
     Write-Host '[setup] AVISO: vanta-cli no encontrado (cargo build --bin vanta-cli); indexado omitido.' -ForegroundColor Yellow
   } else {
-    # Prerrequisito medido (FIND-120): `wiki_ingest` exige un wiki YA creado y
-    # hoy no hay superficie de producto que lo cree (ni tool MCP, ni subcomando
-    # CLI, ni SDK: solo `WikiStore::create` desde Rust). Sin este probe la
-    # oferta fallaria con 'wiki not found' y pareceria un bug del wizard.
-    $scopeArgs = @{ namespace = 'repo'; slug = (Get-RepoWikiSlug $repoRoot) } | ConvertTo-Json -Compress
-    $probe = (& $cli --db $DbPath mcp-call --tool wiki_list --args $scopeArgs 2>&1) -join "`n"
-    $probeCode = $LASTEXITCODE
-    if ($probeCode -ne 0) {
-      if ($probe -match 'wiki not found') {
-        Write-Host "[setup] AVISO: el wiki repo/$(Get-RepoWikiSlug $repoRoot) no existe; el indexado necesita uno creado." -ForegroundColor Yellow
-        Write-Host '[setup] Falta la superficie de creacion (delta FIND-120); cuando exista, el comando es el de abajo.'
-      } else {
-        Write-Host "[setup] AVISO: no pude consultar el wiki (exit $probeCode); indexado omitido." -ForegroundColor Yellow
-      }
-      Write-Host "[setup] Indexar a mano: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_ingest --args '$indexArgs'"
+    Write-Host "[setup] wiki_ingest $indexArgs"
+    $out = (& $cli --db $DbPath mcp-call --tool wiki_ingest --args $indexArgs 2>&1) -join "`n"
+    $code = $LASTEXITCODE
+    # run_id = `wikirun-<base36>`; el JSON llega escapado dentro del sobre MCP
+    # (\"), así que se busca el token, no la clave citada.
+    if ($code -eq 0 -and $out -match '(wikirun-[a-z0-9]+)') {
+      $runId = $Matches[1]
+      $scopeArgs = @{ namespace = 'repo'; slug = (Get-RepoWikiSlug $repoRoot) } | ConvertTo-Json -Compress
+      Write-Host "[setup] wiki_ingest lanzado (run_id=$runId)."
+      Write-Host "[setup] Estado y conteo de paginas: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_list --args '$scopeArgs'"
+      Write-Host '[setup] Sin LLM configurado el build completa en modo degradado (paginas nuevas verbatim, sin merge).'
     } else {
-      Write-Host "[setup] wiki_ingest $indexArgs"
-      $out = (& $cli --db $DbPath mcp-call --tool wiki_ingest --args $indexArgs 2>&1) -join "`n"
-      $code = $LASTEXITCODE
-      if ($code -eq 0 -and $out -match '"run_id"\s*:\s*"([^"]+)"') {
-        $runId = $Matches[1]
-        Write-Host "[setup] wiki_ingest lanzado (run_id=$runId, estado pending)."
-        Write-Host "[setup] Sigue: vanta-cli --db `"$DbPath`" mcp-call --tool wiki_ingest_status --args '{`"run_id`":`"$runId`"}'"
-        Write-Host '[setup] Sin LLM configurado el build completa en modo degradado (paginas nuevas verbatim, sin merge).'
-      } else {
-        Write-Host "[setup] AVISO: wiki_ingest no devolvio run_id (exit $code)." -ForegroundColor Yellow
-        if ($out) { Write-Host $out }
-      }
+      Write-Host "[setup] AVISO: wiki_ingest no devolvio run_id (exit $code)." -ForegroundColor Yellow
+      if ($out) { Write-Host $out }
     }
   }
 } else { Write-Host '[setup] indexado omitido (re-ejecuta interactivo para agregarlo).' }

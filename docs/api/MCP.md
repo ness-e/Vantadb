@@ -631,7 +631,7 @@ Dispatched via `tools/call`, defined outside `handlers/tools.rs` (9+9+6+5+6+1+5 
 
 | Tool | Description |
 |------|-------------|
-| `wiki_ingest` | Ingests documents into the wiki knowledge base. |
+| `wiki_ingest` | Starts an async wiki build from local markdown under `root` (gitignore-aware scan). The wiki must already exist: pass `"create": true` to boot a missing one — the response then carries `created: true` (omit the flag and a missing wiki still answers `wiki not found`, which is the signal that the namespace/slug is wrong). |
 | `wiki_ingest_status` | Reports status of a wiki ingest run. |
 | `wiki_read` | Reads a wiki page/node. |
 | `wiki_search` | Searches the wiki corpus. |

@@ -201,14 +201,25 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-/// Locate `vantadb-server[.exe]`: PATH first, then next to this executable.
-/// Mirrors `cmd_server_mcp` resolution without touching its spawn path.
+/// Locate `vantadb-server[.exe]`: next to this executable first, then PATH.
+///
+/// Sibling first — same order `cmd_server_mcp` uses (its candidate list starts
+/// at `current_exe`). FIND-918: PATH-first meant a stale installed server
+/// answered for a `target/debug` CLI, so a source build silently ran the old
+/// code (measured: `wiki_ingest create:true` answered `wiki not found` because
+/// the 0.9.0 server from `~/.cargo/bin` took the call).
 fn resolve_server_binary() -> Result<std::path::PathBuf> {
     let exe_name = if cfg!(windows) {
         "vantadb-server.exe"
     } else {
         "vantadb-server"
     };
+    if let Ok(mut current_exe) = std::env::current_exe() {
+        current_exe.set_file_name(exe_name);
+        if current_exe.is_file() {
+            return Ok(current_exe);
+        }
+    }
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path_var) {
         let cand = dir.join(exe_name);
@@ -216,15 +227,9 @@ fn resolve_server_binary() -> Result<std::path::PathBuf> {
             return Ok(cand);
         }
     }
-    if let Ok(mut current_exe) = std::env::current_exe() {
-        current_exe.set_file_name(exe_name);
-        if current_exe.is_file() {
-            return Ok(current_exe);
-        }
-    }
     Err(crate::error::Error::Cli(ChainedError::msg(format!(
-        "mcp-call: vantadb-server binary not found. Searched PATH for '{exe_name}' \
-         and the CLI directory. Build it with 'cargo build --bin vantadb-server' \
+        "mcp-call: vantadb-server binary not found. Looked next to this executable \
+         and on PATH for '{exe_name}'. Build it with 'cargo build --bin vantadb-server' \
          or place it alongside vanta-cli."
     ))))
 }
