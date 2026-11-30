@@ -2,7 +2,7 @@
 title: "FIND-598: el reparto del p99 cifrado dice que el sobre por pagina no es la palanca"
 kind: task
 status: in-progress
-description: "La fila pedia el sobre por pagina para cerrar el +30,7 %..+92 % del p99 cifrado. El reparto medido con una sonda en el camino de lectura dice que el AEAD por nodo es el 0,47 % del tiempo de una pasada de 1000 queries (la cache LRU ya lo amortiza: 0 misses en caliente, 25 misses por query en frio) y que el coste que queda es la materializacion (9,0 %) mas la indireccion por lectura. Se descarta el cambio de formato y se ataca el prefetch de vecinos, que en un segmento cifrado calienta la direccion equivocada y paga un descifrado por vecino."
+description: "La fila pedia el sobre por pagina; el reparto medido dice que el AEAD por nodo es solo el 0,47 % de una pasada de 1000 queries (la cache LRU ya lo amortiza: 0 misses en caliente) y que el coste que queda es la materializacion (9,0 %) mas la indireccion por lectura. Se descarta el cambio de formato: el gate sigue violado (+58 % p99) y la palanca es el retorno con dueno."
 ---
 
 # FIND-598: donde se paga el p99 del cifrado en reposo
