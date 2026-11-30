@@ -108,6 +108,18 @@ report-name = "vantadb-audit"
 store-success-output = false
 store-failure-output = true
 
+# `public_api_snapshot_matches_committed_file` compara un golden de **11 199
+# lineas** y tarda **43 s en maquina ociosa** (medido 2026-11-30 con
+# `--run-ignored ignored-only`). Con otros carriles compilando supera los 180 s
+# que da `terminate-after = 3` y el pre-push lo mata: medido ese mismo dia, el
+# push se bloqueo con `TIMEOUT [180.034s]` mientras 7 procesos `cargo` peleaban
+# por el `target/`. El fallo era de CARGA, no de contenido — y un gate que
+# confunde las dos cosas ensena a saltarselo. Techo explicito: 120 s por periodo
+# x 5 = 600 s.
+[[profile.audit.overrides]]
+filter = 'test(public_api_snapshot_matches_committed_file)'
+slow-timeout = { period = "120s", terminate-after = 5 }
+
 [profile.experimental]
 default-filter = "test(integration) or test(parser) or test(executor) or test(governor) or test(columnar) or test(mcp_integration) or test(structured_api_v2) or test(graph)"
 fail-fast = false
