@@ -1,0 +1,18 @@
+encrypted_p99 PROBE CALIBRATION timer_read_ns=14
+encrypted_p99 PROBE q_p50 latency_ms=3.5096 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=3.5096
+encrypted_p99 PROBE q_p95 latency_ms=5.1922 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=5.1922
+encrypted_p99 PROBE q_p99 latency_ms=6.9747 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=6.9747
+encrypted_p99 PROBE TOTAL queries=1000 latency_ms=3531.0357 hits=0 misses=0 miss_rate_pct=0.00 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 residual_ms=3531.0357 aead_pct=0.00 copy_pct=0.00 mat_pct=0.00 residual_pct=100.00
+encrypted_p99 PROBE INDIRECTION timer_read_ns=14 reads=0 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 lock_ns_per_read=0.0 lookup_ns_per_read=0.0 lease_ns_per_read=0.0 indirection_raw_ms=0.0000 timer_inflation_ms=0.0000 indirection_net_ms=0.0000 lock_pct=0.00 lookup_pct=0.00 lease_pct=0.00 indirection_net_pct=0.00 residual_net_ms=3531.0357 residual_net_pct=100.00
+encrypted_p99 PROBE MIRROR plaintext_bytes=0 nodes=0 build_ms=0.0000 refused_bytes=0 refused_budget=0 rss_note=plaintext_bytes_plus_vec_slack
+encrypted_p99 run=1/1 n=25000 insert_s=95.850 search_p50_ms=3.5096 search_p95_ms=5.1922 search_p99_ms=6.9747 flush_s=0.232 cold_s=0.987 hits=10
+encrypted_p99 MEDIAN mode=encrypted wal_version=Some(5) n=25000 runs=1 insert_s=95.850 search_p50_ms=3.5096 search_p95_ms=5.1922 search_p99_ms=6.9747 flush_s=0.232 cold_s=0.987 hits=10 ram_bound=ok p50_limit_ms=8.0 canonical_p50_ms=0.8036
+encrypted_p99 PROBE CALIBRATION timer_read_ns=12
+encrypted_p99 PROBE q_p50 latency_ms=2.2803 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=2.2803
+encrypted_p99 PROBE q_p95 latency_ms=3.2779 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=3.2779
+encrypted_p99 PROBE q_p99 latency_ms=4.1615 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=4.1615
+encrypted_p99 PROBE TOTAL queries=1000 latency_ms=2344.1085 hits=0 misses=0 miss_rate_pct=0.00 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 residual_ms=2344.1085 aead_pct=0.00 copy_pct=0.00 mat_pct=0.00 residual_pct=100.00
+encrypted_p99 PROBE INDIRECTION timer_read_ns=12 reads=0 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 lock_ns_per_read=0.0 lookup_ns_per_read=0.0 lease_ns_per_read=0.0 indirection_raw_ms=0.0000 timer_inflation_ms=0.0000 indirection_net_ms=0.0000 lock_pct=0.00 lookup_pct=0.00 lease_pct=0.00 indirection_net_pct=0.00 residual_net_ms=2344.1085 residual_net_pct=100.00
+encrypted_p99 PROBE MIRROR plaintext_bytes=12800016 nodes=25000 build_ms=20.5386 refused_bytes=0 refused_budget=0 rss_note=plaintext_bytes_plus_vec_slack
+encrypted_p99 run=1/1 n=25000 insert_s=87.960 search_p50_ms=2.2803 search_p95_ms=3.2779 search_p99_ms=4.1615 flush_s=0.194 cold_s=0.762 hits=10
+encrypted_p99 MEDIAN mode=encrypted wal_version=Some(5) n=25000 runs=1 insert_s=87.960 search_p50_ms=2.2803 search_p95_ms=3.2779 search_p99_ms=4.1615 flush_s=0.194 cold_s=0.762 hits=10 ram_bound=ok p50_limit_ms=8.0 canonical_p50_ms=0.8036

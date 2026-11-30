@@ -239,11 +239,13 @@ fn bench_config() -> Config {
         .with_flush_threshold(WAL_FLUSH_THRESHOLD)
 }
 
-/// One query as the decryption probe saw it (FIND-598, step 0).
+/// One query as the decryption probe saw it (FIND-598, step 0 and 4).
 ///
-/// `residual = latency − (aead + copy + materialize)`: everything the query
-/// spent outside the three encrypted-path stages (traversal, distance
-/// arithmetic, mmap page faults, scheduler).
+/// `residual = latency − (aead + copy + materialize + lock + lookup + lease)`:
+/// everything the query spent outside the encrypted path's own stages
+/// (traversal, distance arithmetic, page faults, scheduler). Step 4 split the
+/// old single residual of §22.6 into the three read-indirection stages plus
+/// the walk.
 #[derive(Debug, Clone, Copy, Default)]
 struct QueryRecord {
     latency: Duration,
@@ -252,12 +254,24 @@ struct QueryRecord {
     aead: Duration,
     copy: Duration,
     materialize: Duration,
+    /// Waiting for the decrypted-node cache's mutex.
+    lock: Duration,
+    /// The cache's hash lookup (and LRU recency touch).
+    lookup: Duration,
+    /// `Arc::clone` of the decrypted blob.
+    lease: Duration,
 }
 
 impl QueryRecord {
+    /// Mutex + hash + lease: the per-read indirection the **plaintext path does
+    /// not pay**. This is the ceiling of a decrypted mirror.
+    fn indirection(&self) -> Duration {
+        self.lock + self.lookup + self.lease
+    }
+
     fn residual(&self) -> Duration {
         self.latency
-            .saturating_sub(self.aead + self.copy + self.materialize)
+            .saturating_sub(self.aead + self.copy + self.materialize + self.indirection())
     }
 }
 
@@ -302,11 +316,14 @@ fn measure_search(engine: &StorageEngine, queries: &[Vec<f32>]) -> SearchMeasure
         let after = probe_snapshot();
         records.push(QueryRecord {
             latency,
-            hits: after.0 - before.0,
-            misses: after.1 - before.1,
-            aead: Duration::from_nanos(after.2 - before.2),
-            copy: Duration::from_nanos(after.3 - before.3),
-            materialize: Duration::from_nanos(after.4 - before.4),
+            hits: after.hits - before.hits,
+            misses: after.misses - before.misses,
+            aead: Duration::from_nanos(after.aead_ns - before.aead_ns),
+            copy: Duration::from_nanos(after.copy_ns - before.copy_ns),
+            materialize: Duration::from_nanos(after.materialize_ns - before.materialize_ns),
+            lock: Duration::from_nanos(after.lock_ns - before.lock_ns),
+            lookup: Duration::from_nanos(after.lookup_ns - before.lookup_ns),
+            lease: Duration::from_nanos(after.lease_ns - before.lease_ns),
         });
         if i == 0 {
             hits = result.len();
@@ -329,17 +346,101 @@ fn measure_search(engine: &StorageEngine, queries: &[Vec<f32>]) -> SearchMeasure
     }
 }
 
-/// `(hits, misses, aead_ns, copy_ns, materialize_ns)` from the decrypt probe.
+/// One reading of the decrypt probe's counters.
+///
+/// A named struct rather than a tuple: step 4 added three more stages to the
+/// split, and positional fields stop being readable at seven.
+#[derive(Debug, Clone, Copy, Default)]
+struct ProbeReading {
+    hits: u64,
+    misses: u64,
+    aead_ns: u64,
+    copy_ns: u64,
+    materialize_ns: u64,
+    lock_ns: u64,
+    lookup_ns: u64,
+    lease_ns: u64,
+    timer_ns: u64,
+    mirror_bytes: u64,
+    mirror_nodes: u64,
+    mirror_build_ns: u64,
+    mirror_refused_bytes: u64,
+    mirror_refused_budget: u64,
+}
+
+#[cfg(not(feature = "encryption"))]
+const NO_PROBE: ProbeReading = ProbeReading {
+    hits: 0,
+    misses: 0,
+    aead_ns: 0,
+    copy_ns: 0,
+    materialize_ns: 0,
+    lock_ns: 0,
+    lookup_ns: 0,
+    lease_ns: 0,
+    timer_ns: 0,
+    mirror_bytes: 0,
+    mirror_nodes: 0,
+    mirror_build_ns: 0,
+    mirror_refused_bytes: 0,
+    mirror_refused_budget: 0,
+};
+
 #[cfg(feature = "encryption")]
-fn probe_snapshot() -> (u64, u64, u64, u64, u64) {
+fn probe_snapshot() -> ProbeReading {
     let s = vantadb::storage::vfile::decrypt_probe::snapshot();
-    (s.hits, s.misses, s.aead_ns, s.copy_ns, s.materialize_ns)
+    ProbeReading {
+        hits: s.hits,
+        misses: s.misses,
+        aead_ns: s.aead_ns,
+        copy_ns: s.copy_ns,
+        materialize_ns: s.materialize_ns,
+        lock_ns: s.lock_ns,
+        lookup_ns: s.lookup_ns,
+        lease_ns: s.lease_ns,
+        timer_ns: s.timer_ns,
+        mirror_bytes: s.mirror_bytes,
+        mirror_nodes: s.mirror_nodes,
+        mirror_build_ns: s.mirror_build_ns,
+        mirror_refused_bytes: s.mirror_refused_bytes,
+        mirror_refused_budget: s.mirror_refused_budget,
+    }
 }
 
 /// Without the `encryption` feature there is no decrypted path to probe.
 #[cfg(not(feature = "encryption"))]
-fn probe_snapshot() -> (u64, u64, u64, u64, u64) {
-    (0, 0, 0, 0, 0)
+fn probe_snapshot() -> ProbeReading {
+    NO_PROBE
+}
+/// Price **one** clock read on this box, and publish it to the probe.
+///
+/// The split of step 4 takes four `Instant::now()` calls per cache hit, so the
+/// buckets it reports are inflated by ~4 clock reads per read. Publishing the
+/// calibration lets the report net them out instead of pretending the timer is
+/// free. Median of a few batches; returns nanoseconds per clock read.
+#[cfg(feature = "encryption")]
+fn calibrate_clock() -> u64 {
+    let mut samples: Vec<u64> = Vec::with_capacity(9);
+    for _ in 0..9 {
+        let iterations = 100_000u64;
+        let t0 = Instant::now();
+        for _ in 0..iterations {
+            std::hint::black_box(Instant::now());
+        }
+        let elapsed = t0.elapsed().as_nanos() as u64;
+        // One interval = two clock reads ⇒ one read is half of it, minus the
+        // loop's own arithmetic (second order, declared).
+        samples.push(elapsed / iterations / 2);
+    }
+    samples.sort_unstable();
+    let ns = samples[samples.len() / 2];
+    vantadb::storage::vfile::decrypt_probe::set_timer_ns(ns);
+    ns
+}
+
+#[cfg(not(feature = "encryption"))]
+fn calibrate_clock() -> u64 {
+    0
 }
 
 /// Turn the probe on when `ENCRYPTED_P99_PROBE=1`.
@@ -380,18 +481,28 @@ fn report_probe(measure: &SearchMeasure) {
     if records.is_empty() {
         return;
     }
+    let timer_ns = probe_snapshot().timer_ns;
+    let overhead = |hits: u64| Duration::from_nanos(hits * 3 * timer_ns);
     for (label, q) in [("q_p50", 0.50_f64), ("q_p95", 0.95), ("q_p99", 0.99)] {
         let idx = ((records.len() as f64 - 1.0) * q).round() as usize;
         let r = records[idx];
+        let ind_raw = r.indirection();
+        let ind_net = ind_raw.saturating_sub(overhead(r.hits));
         report(&format!(
             "encrypted_p99 PROBE {label} latency_ms={:.4} hits={} misses={} aead_ms={:.4} \
-             copy_ms={:.4} mat_ms={:.4} residual_ms={:.4}",
+             copy_ms={:.4} mat_ms={:.4} lock_ms={:.4} lookup_ms={:.4} lease_ms={:.4} \
+             indirection_ms={:.4} indirection_net_ms={:.4} residual_ms={:.4}",
             r.latency.as_secs_f64() * 1000.0,
             r.hits,
             r.misses,
             r.aead.as_secs_f64() * 1000.0,
             r.copy.as_secs_f64() * 1000.0,
             r.materialize.as_secs_f64() * 1000.0,
+            r.lock.as_secs_f64() * 1000.0,
+            r.lookup.as_secs_f64() * 1000.0,
+            r.lease.as_secs_f64() * 1000.0,
+            ind_raw.as_secs_f64() * 1000.0,
+            ind_net.as_secs_f64() * 1000.0,
             r.residual().as_secs_f64() * 1000.0,
         ));
     }
@@ -399,9 +510,14 @@ fn report_probe(measure: &SearchMeasure) {
     let aead: Duration = records.iter().map(|r| r.aead).sum();
     let copy: Duration = records.iter().map(|r| r.copy).sum();
     let mat: Duration = records.iter().map(|r| r.materialize).sum();
+    let lock: Duration = records.iter().map(|r| r.lock).sum();
+    let lookup: Duration = records.iter().map(|r| r.lookup).sum();
+    let lease: Duration = records.iter().map(|r| r.lease).sum();
     let residual: Duration = records.iter().map(|r| r.residual()).sum();
     let hits: u64 = records.iter().map(|r| r.hits).sum();
     let misses: u64 = records.iter().map(|r| r.misses).sum();
+    let ind_raw = lock + lookup + lease;
+    let ind_net = ind_raw.saturating_sub(overhead(hits));
     let total_s = total.as_secs_f64();
     let pct = |d: Duration| {
         if total_s > 0.0 {
@@ -431,6 +547,48 @@ fn report_probe(measure: &SearchMeasure) {
         pct(copy),
         pct(mat),
         pct(residual),
+    ));
+    // ─── FIND-598 step 4: the residual is not one bucket ─────────────────
+    let per_read_ns = |d: Duration| {
+        if hits > 0 {
+            d.as_nanos() as f64 / hits as f64
+        } else {
+            0.0
+        }
+    };
+    let s = probe_snapshot();
+    report(&format!(
+        "encrypted_p99 PROBE INDIRECTION timer_read_ns={timer_ns} reads={hits} \
+         lock_ms={:.4} lookup_ms={:.4} lease_ms={:.4} \
+         lock_ns_per_read={:.1} lookup_ns_per_read={:.1} lease_ns_per_read={:.1} \
+         indirection_raw_ms={:.4} timer_inflation_ms={:.4} indirection_net_ms={:.4} \
+         lock_pct={:.2} lookup_pct={:.2} lease_pct={:.2} indirection_net_pct={:.2} \
+         residual_net_ms={:.4} residual_net_pct={:.2}",
+        lock.as_secs_f64() * 1000.0,
+        lookup.as_secs_f64() * 1000.0,
+        lease.as_secs_f64() * 1000.0,
+        per_read_ns(lock),
+        per_read_ns(lookup),
+        per_read_ns(lease),
+        ind_raw.as_secs_f64() * 1000.0,
+        overhead(hits).as_secs_f64() * 1000.0,
+        ind_net.as_secs_f64() * 1000.0,
+        pct(lock),
+        pct(lookup),
+        pct(lease),
+        pct(ind_net),
+        residual.saturating_sub(ind_net).as_secs_f64() * 1000.0,
+        pct(residual.saturating_sub(ind_net)),
+    ));
+    // ─── FIND-598 step 4: what the overlay cost ──────────────────────────
+    report(&format!(
+        "encrypted_p99 PROBE MIRROR plaintext_bytes={} nodes={} build_ms={:.4} \
+         refused_bytes={} refused_budget={} rss_note=plaintext_bytes_plus_vec_slack",
+        s.mirror_bytes,
+        s.mirror_nodes,
+        s.mirror_build_ns as f64 / 1_000_000.0,
+        s.mirror_refused_bytes,
+        s.mirror_refused_budget,
     ));
 }
 
@@ -488,6 +646,14 @@ fn run_once(dir: &TempDir, corpus: &Corpus, n: usize) -> (RunMetrics, StorageEng
     // The probe only prices the measured pass: the warm-up is discarded.
     set_probe(probe_requested());
     reset_probe();
+    if probe_requested() {
+        // The split takes four clock reads per cache hit; publish their price
+        // so the buckets can be netted (FIND-598 step 4).
+        let ns = calibrate_clock();
+        report(&format!(
+            "encrypted_p99 PROBE CALIBRATION timer_read_ns={ns}"
+        ));
+    }
     let measured = measure_search(&engine, queries);
     if probe_requested() {
         report_probe(&measured);

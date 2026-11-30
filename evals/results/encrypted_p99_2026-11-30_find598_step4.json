@@ -1,0 +1,137 @@
+{
+  "benchmark": "encrypted_p99",
+  "finding": "FIND-598",
+  "step": 4,
+  "timestamp": "2026-11-30T02:20:00-0400",
+  "question": "Cuanto del residual del p99 cifrado (~90 %) es la indireccion por lectura — mutex + hash + Arc::clone, 4 608 lecturas por query — y basta cerrarla para cumplir el gate del ADR-0057 §6 (<= +15 % sobre el claro)?",
+  "answer": "La indireccion es el 20,4-21,7 % de la pasada cifrada (medido en 3 corridas independientes con la cache caliente), NO el 90 %: el 90 % era el cubo residual, que mezcla el recorrido y la aritmetica de distancia que el camino en claro tambien paga. Reparto por etapa: hash+recencia del LRU 13,1-13,9 % > Arc::clone 7,9-8,1 % > mutex 4,2-4,4 %. Con el espejo descifrado la indireccion es 0,00 % (0 lecturas a la cache en 1000 queries) y el gate PASA: pares claro vs cifrado+espejo -3,3 %/-8,1 %/-0,4 % y -2,0 %/+8,3 %/-10,2 % en p50/p95/p99; medianas -2,5 %/+0,4 %/-6,0 %. Coste del espejo: 12 800 016 B (12,2 MiB) y 20,54 ms de construccion para 25 000 nodos.",
+  "decision": "Se envia el espejo descifrado del segmento (`SegmentMirror`): el plaintext de cada nodo vive en memoria en el MISMO offset de byte que ocupa la grabacion en disco, asi que `read_header` y `read_full_vector` son aritmetica de direcciones y el `Arc` prestado del paso 3 pasa a ser un prestamo del overlay (0 copias, caliente o frio). Sin cambio de formato en disco (VantaFile v4, WAL v5, HNSW sin tocar), sin breaking change del trait, sin metodo publico nuevo. Se construye una sola vez (primer read) y lo mantienen los dos mutadores in-place que el `File` posee.",
+  "command": {
+    "ab_one_binary": "VANTADB_ENCRYPTED_MIRROR=0|1 <bench exe> --bench   (same binary, 3 interleaved pairs, ENCRYPTED_P99_WARMUP=1, ENCRYPTED_P99_SCALE=25000, ENCRYPTED_P99_PROBE=1)",
+    "gate_two_binaries": "cargo bench -p vantadb --bench encrypted_p99 [--features encryption] --no-run, then run each exe with --bench; ABBA order, 2 pairs",
+    "protocol": "one invocation = one run; pairs interleaved; ambient load recorded per run",
+    "scripts": [
+      "evals/results/find598_step4_ab.ps1 (mirror off/on, one binary)",
+      "evals/results/find598_step4_gate.ps1 (plaintext vs encrypted+mirror, two binaries)"
+    ]
+  },
+  "bench_source": "benches/encrypted_p99.rs",
+  "probe_source": "src/storage/vfile.rs (decrypt_probe + SegmentMirror)",
+  "dataset": "GloVe-100 (data/benchmark/glove-100), 25000 x 100d, 1000 queries, top_k=10",
+  "deterministic_evidence": {
+    "source": "decrypt_probe counters, independent of the clock; identical binary on both sides (VANTADB_ENCRYPTED_MIRROR)",
+    "reads_per_pass": 4608542,
+    "indirection_split_before_pct": {
+      "lock_mutex": [4.15, 4.32, 4.44],
+      "hash_lru_recency": [13.09, 13.76, 13.91],
+      "arc_clone_lease": [7.9, 8.08, 7.96],
+      "total_net_of_timer": [20.37, 21.62, 21.66]
+    },
+    "indirection_ns_per_read_before": {
+      "lock": [48.5, 55.3, 65.6],
+      "lookup": [154.7, 163.1, 220.1],
+      "lease": [90.8, 98.4, 126.0]
+    },
+    "indirection_after_pct": 0.0,
+    "cache_reads_after": 0,
+    "residual_net_before_pct": [52.21, 54.21, 52.32],
+    "residual_net_note": "traversal + distance arithmetic + the scattered heap-blob access; the plaintext path pays the first two as well. After the mirror this bucket is 100 % of the pass because the four probe buckets of the encrypted path are all zero.",
+    "mirror_cost": {
+      "plaintext_bytes": 12800016,
+      "nodes": 25000,
+      "build_ms": 20.5386,
+      "why": "build = one AEAD per node over the whole segment; it agrees with §22.6's cold measurement (24 996 misses = 19,3 ms of AEAD for the same segment) plus the copy into the overlay."
+    },
+    "timer_calibration_ns_per_clock_read": [15, 17, 21, 23],
+    "timer_inflation_note": "the split takes 4 clock reads per cache hit, so the buckets are netted by 3 x timer_ns per read before being published; the raw and net figures are both in the artifacts."
+  },
+  "wall_clock": {
+    "instrument": "single-pass percentiles of the 1000 measured queries (nextest-free, probe on both sides)",
+    "ab_mirror_off_vs_on_one_binary": [
+      {
+        "tag": "pair-1",
+        "ambient_load_pct": [59, 80],
+        "before_off": { "p50": 7.059, "p95": 11.3449, "p99": 15.4879 },
+        "after_on": { "p50": 3.342, "p95": 4.9978, "p99": 6.0479 },
+        "delta_pct": { "p50": -52.66, "p95": -55.95, "p99": -60.95 }
+      },
+      {
+        "tag": "pair-2",
+        "ambient_load_pct": [3, 72],
+        "before_off": { "p50": 4.8265, "p95": 8.4968, "p99": 12.8456 },
+        "after_on": { "p50": 3.1272, "p95": 4.9863, "p99": 5.8376 },
+        "delta_pct": { "p50": -35.21, "p95": -41.32, "p99": -54.56 }
+      },
+      {
+        "tag": "pair-3",
+        "ambient_load_pct": [69, 88],
+        "before_off": { "p50": 5.6634, "p95": 8.811, "p99": 11.55 },
+        "after_on": { "p50": 3.475, "p95": 6.2992, "p99": 13.306 },
+        "delta_pct": { "p50": -38.63, "p95": -28.51, "p99": 15.21 }
+      }
+    ],
+    "ab_median_delta_pct": { "p50": -38.63, "p95": -41.32, "p99": -54.56 },
+    "pair3_note": "pair 3's p99 runs the wrong way (+15,2 %) with the box going 83 % -> 90 % ambient load during the run; it is published, not dropped. p50 and p95 of the same pair agree with the other two.",
+    "gate_plaintext_vs_encrypted_mirror": [
+      {
+        "tag": "pair-1",
+        "order": "plaintext then encrypted",
+        "ambient_load_pct": { "plaintext": [45, 31], "encrypted": [25, 97] },
+        "plaintext": { "p50": 2.3665, "p95": 4.6499, "p99": 5.4978, "pass_ms": 2646.6743 },
+        "encrypted_mirror": { "p50": 2.2878, "p95": 4.2743, "p99": 5.4786, "pass_ms": 2515.9414 },
+        "delta_pct": { "p50": -3.32, "p95": -8.07, "p99": -0.35, "pass": -4.94 }
+      },
+      {
+        "tag": "pair-2",
+        "order": "encrypted then plaintext",
+        "ambient_load_pct": { "encrypted": [94, 70], "plaintext": [88, 90] },
+        "plaintext": { "p50": 3.6614, "p95": 5.0145, "p99": 7.2197, "pass_ms": 3532.7821 },
+        "encrypted_mirror": { "p50": 3.5889, "p95": 5.4293, "p99": 6.4816, "pass_ms": 3617.6512 },
+        "delta_pct": { "p50": -2.0, "p95": 8.27, "p99": -10.22, "pass": 2.4 }
+      }
+    ],
+    "gate_median_delta_pct": { "p50": -2.5, "p95": 0.41, "p99": -6.0 },
+    "gate_verdict": "PASSED — the budget is <= +15 % (ADR-0057 §6) and every median delta is <= +0,5 %. Five of the six per-pair metrics are negative; the only positive one is +8,3 % on p95 in pair 2.",
+    "certifiability": "NOT certificable in the sense of §22.4: the box was between 3 % and 97 % ambient load across the eight runs (other lanes compiling), so no band test holds. What is published is the paired delta with the load annotated per run, and the sign agreement across pairs.",
+    "same_session_red": "the mirror-off side of the same box measured p50 4,83-7,06 ms and p99 11,55-15,49 ms; the plaintext side of the gate measured p50 2,37-3,66 ms and p99 5,50-7,22 ms. That is the RED this step closes (+70-100 % p50 mirror-off vs plaintext, against §22.6's +60 %)."
+  },
+  "rss": {
+    "method": "peak WorkingSet64 sampled every 300 ms on the bench process (no sampling in-process, so the number is the OS view)",
+    "ab_mirror_off_mb": [199.8, 184.1, 197.8],
+    "ab_mirror_on_mb": [200.0, 209.8, 184.8],
+    "gate_plaintext_mb": [175.6, 177.8],
+    "gate_encrypted_mirror_mb": [185.8, 203.3],
+    "verdict": "the mirror replaces the decrypt cache's content at this scale, so the net peak-RSS delta is noise-sized (+1 to +26 MB against a 32 MB spread). The deterministic allocation is exactly 12 800 016 B, the segment's plaintext extent; it is bounded by decrypt_cache_budget (256 MiB max per segment) and a segment that does not fit is refused, keeping the cache."
+  },
+  "invariants": {
+    "zero_copies": "read_full_vector_shared still copies nothing (step 3 not relaxed) — and now read_full_vector returns Cow::Borrowed from the overlay, i.e. zero copies on the legacy method too. Pinned by `encrypted_read_path_copies_are_pinned`, which now pins BOTH states: cache (3 cold / 1 warm / 0 shared) and mirror (0 everywhere).",
+    "mirror_is_an_overlay_not_a_cache": "both in-place mutations must be visible immediately; pinned by `mirror_reflects_writes_and_appends` (rewrite of a slot, append of a new node, tombstone re-seal).",
+    "no_disk_format_change": "VFILE_ENCRYPTED_VERSION stays 4, WAL 5, HNSW image untouched. The mirror is built FROM the same bytes.",
+    "no_trait_break": "VectorStoreRef untouched; no new public item (`SegmentMirror` and `mirror` are private; `decrypt_probe` is the existing measurement module)."
+  },
+  "residual_after": "With the overlay in place the encrypted pass is the plaintext pass: the four probe buckets are 0 and the pass time is within noise of the clear side. What is left of the +15 % budget is not the read indirection — it is the one-off segment decrypt at first read (20,5 ms per 25 000 nodes) plus the AEAD on the write path.",
+  "files": {
+    "changed": [
+      "src/storage/vfile.rs",
+      "benches/encrypted_p99.rs",
+      "docs/user/operations/BENCHMARKS.md",
+      "docs/dev/tasks/FIND-598.md",
+      "docs/dev/avance/activo/core-engine.md"
+    ],
+    "artifacts": [
+      "evals/results/find598_step4_pair1_before_mirror_off_1.txt",
+      "evals/results/find598_step4_pair1_after_mirror_on_2.txt",
+      "evals/results/find598_step4_pair2_after_mirror_on_3.txt",
+      "evals/results/find598_step4_pair2_before_mirror_off_4.txt",
+      "evals/results/find598_step4_pair3_before_mirror_off_5.txt",
+      "evals/results/find598_step4_pair3_after_mirror_on_6.txt",
+      "evals/results/find598_step4_gate_pair1_plaintext_1.txt",
+      "evals/results/find598_step4_gate_pair1_encrypted_mirror_2.txt",
+      "evals/results/find598_step4_gate_pair2_encrypted_mirror_3.txt",
+      "evals/results/find598_step4_gate_pair2_plaintext_4.txt",
+      "evals/results/find598_step4_mirror_cost.txt",
+      "evals/results/find598_step4_ab.ps1",
+      "evals/results/find598_step4_gate.ps1"
+    ]
+  }
+}

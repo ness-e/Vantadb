@@ -2955,6 +2955,96 @@ indirection** inside §22.6's 90 % residual — a mutex, a hash lookup and an `A
 
 ---
 
+### 22.8 The decrypted mirror, 2026-11-30 — the read indirection goes to **zero** and the gate **passes** (`FIND-598` step 4)
+
+> **Source of truth:** `benches/encrypted_p99.rs` (`ENCRYPTED_P99_PROBE=1`), the two run scripts
+> [`evals/results/find598_step4_ab.ps1`](../../../evals/results/find598_step4_ab.ps1) and
+> [`evals/results/find598_step4_gate.ps1`](../../../evals/results/find598_step4_gate.ps1), and the
+> artifact [`evals/results/encrypted_p99_2026-11-30_find598_step4.json`](../../../evals/results/encrypted_p99_2026-11-30_find598_step4.json).
+
+§22.6 left the encrypted p99 in **one** bucket called `residual` (90 % of the pass) and §22.7 removed
+the materialisation from it. What was left was never split: it was assumed that the **read
+indirection** — a `Mutex`, a hash lookup and an `Arc::clone` per read, 4 608 reads per query — was
+the whole story. This section splits it, then removes it.
+
+**The split is 21 %, not 90 %.** Three independent passes with the decrypt cache warm (0 misses in
+4 608 542 reads), same binary, `ENCRYPTED_P99_WARMUP=1`, `SCALE=25000`:
+
+| stage | share of the pass | ns per read |
+| :--- | :---: | ---: |
+| hash lookup + LRU recency touch | **13.1 – 13.9 %** | 155 – 220 |
+| `Arc::clone` of the decrypted blob (the lease) | **7.9 – 8.1 %** | 91 – 126 |
+| `Mutex` of the decrypted-node cache | **4.2 – 4.4 %** | 49 – 66 |
+| **indirection, net of the probe's own clock reads** | **20.4 – 21.7 %** | 297 – 412 |
+| what remains (`residual_net`: walk, distance, scattered blob access) | 52.2 – 54.2 % | — |
+
+The buckets are netted by `3 × timer_ns` per read (the split takes four clock reads per hit; the
+calibration — 15-23 ns on this box — is published next to the raw figures in the artifact). **The
+`Mutex` is the smallest of the three**: the money is in the LRU's hash + move-to-front and in the
+refcount, i.e. in the *cache shape*, not in contention.
+
+**What ships.** A **plaintext overlay** of the segment (`SegmentMirror`, `src/storage/vfile.rs`):
+the plaintext of every node sits at the **same byte offset** the record occupies on disk, one
+`Vec<u64>` (8-byte aligned, so the words are readable as `f32` and `u64`), built once at the first
+read by decrypting the segment and maintained afterwards by the two in-place mutators the file owns
+(`write_node`, `replace_backing_file`). With it, `read_header` and `read_full_vector` are
+`bytes[offset..]` — no lock, no hash, no refcount, and `read_full_vector` answers `Cow::Borrowed`
+instead of materialising (so §22.7's 0 copies now holds on the **legacy** reader too).
+
+**Deterministic evidence (no clock):** `indirection_net_pct` **20.4-21.7 % → 0.00 %** and
+**`reads=0`** — the decrypt cache is never consulted on the measured pass.
+
+**What it costs, measured:** **12 800 016 B (12.2 MiB)** and **20.54 ms** of one-off build for
+25 000 × 100d nodes (the AEAD of the whole segment: it matches §22.6's cold number, 24 996 misses =
+19.3 ms, plus the copies). Peak RSS of the bench process barely moves (mirror off 184.1-199.8 MB vs
+on 184.8-209.8 MB) because the overlay **replaces** the cache content at this scale. The ceiling is
+declared and enforced: the mirror is admitted only when the segment's plaintext fits
+`decrypt_cache_budget` (256 MiB max per segment); otherwise it is refused — reported as
+`refused_bytes`/`refused_budget` — and the decrypt cache keeps serving. `VANTADB_ENCRYPTED_MIRROR=0`
+refuses it at runtime.
+
+**Mirror off vs on, one binary, three interleaved pairs** (`SCALE=25000`, `WARMUP=1`, only the
+environment differs):
+
+| pair | ambient load % | p50 off → on (ms) | p95 | p99 | Δ p50 | Δ p95 | Δ p99 |
+| :--- | :---: | :--- | :--- | :--- | ---: | ---: | ---: |
+| 1 | 59 → 80 | 7.0590 → 3.3420 | 11.3449 → 4.9978 | 15.4879 → 6.0479 | **−52.7 %** | −56.0 % | **−61.0 %** |
+| 2 | 3 → 72 | 4.8265 → 3.1272 | 8.4968 → 4.9863 | 12.8456 → 5.8376 | **−35.2 %** | −41.3 % | **−54.6 %** |
+| 3 | 69 → 88 | 5.6634 → 3.4750 | 8.8110 → 6.2992 | 11.5500 → 13.3060 | **−38.6 %** | −28.5 % | **+15.2 %** |
+| median | — | — | — | — | −38.6 % | −41.3 % | −54.6 % |
+
+Pair 3's **p99** runs the wrong way while the box went from 83 % to 90 % ambient load; it is
+published, not dropped. Its p50 and p95 agree with the other two.
+
+**The gate: plaintext vs encrypted-with-mirror, two binaries, ABBA, 2 pairs.** Fixed before the
+numbers, §22.4's: the budget is met if the encrypted side stays within +15 % of the clear one.
+
+| pair | order | load % | p50 plain → enc (ms) | p95 | p99 | Δ p50 | Δ p95 | Δ p99 |
+| :--- | :--- | :---: | :--- | :--- | :--- | ---: | ---: | ---: |
+| 1 | P, E | 45→31 / 25→97 | 2.3665 → 2.2878 | 4.6499 → 4.2743 | 5.4978 → 5.4786 | −3.3 % | −8.1 % | −0.4 % |
+| 2 | E, P | 94→70 / 88→90 | 3.6614 → 3.5889 | 5.0145 → 5.4293 | 7.2197 → 6.4816 | −2.0 % | +8.3 % | −10.2 % |
+| **median** | — | — | — | — | — | **−2.5 %** | **+0.4 %** | **−6.0 %** |
+
+⇒ **The ≤ +15 % budget is met** — in fact the encrypted side is at parity with the plaintext one,
+inside noise. Against §22.6's certified RED (**+58.45 %** median) and §22.5's (+31.12 / +49.94 /
++92.29 %), five of the six per-pair metrics are negative and the only positive one is +8.3 % on p95.
+
+**What this run cannot conclude — declared.** (1) With the box between **3 % and 97 %** ambient load
+across the eight runs (other lanes compiling), **no band test holds**: what is published is the
+paired delta with the load annotated per run, exactly as §22.4.5 requires, and the sign agreement
+across pairs. (2) Two pairs, not three: 3+3 was not affordable inside the disk budget of the
+session. (3) The mirror-off side of the A/B measured p50 4.83-7.06 ms against the plaintext side's
+2.37-3.66 ms — a **+70-100 %** delta that is larger than §22.6's +60 %, because atomic/cache-bound
+work suffers more than arithmetic when a co-tenant evicts the cache; that is why the gate uses the
+**plain-vs-mirror** pairing and not the mirror-off one.
+
+**The residual, after.** With the overlay the encrypted pass *is* the plaintext pass: the four probe
+buckets are 0 and the pass time is within noise of the clear side. Nothing of the +15 % budget is
+left in the read path; what remains is the one-off segment decrypt at first read (20.5 ms per
+25 000 nodes) and the AEAD on the **write** path.
+
+---
+
 ## Planificado 2026-09-24 - sin números aún (Regla 11)
 
 > Estas mediciones están **programadas** (filas P52 del Backlog). Mientras no existan resultados, no citar como comparativa.

@@ -237,6 +237,15 @@ impl DecryptCache {
         self.entries.get(&offset).cloned()
     }
 
+    /// Same lookup as [`Self::get`], **without** the `Arc::clone`.
+    ///
+    /// It exists so the probe can price the hash and the lease separately:
+    /// with `get` the clone is inside the same call and the two costs cannot
+    /// be told apart (FIND-598 step 4).
+    fn peek(&mut self, offset: u64) -> Option<&Arc<AlignedBlob>> {
+        self.entries.get(&offset)
+    }
+
     /// Cache the decrypted blob of `offset`.
     ///
     /// The budget is enforced by evicting the least recently used entries;
@@ -268,6 +277,141 @@ impl DecryptCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
+    }
+
+    /// Whether the cache holds nothing (the mirror must keep it empty: the
+    /// read path does not consult it when the overlay exists).
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// A **plaintext overlay** of one encrypted segment (FIND-598 step 4).
+///
+/// The read path of a plaintext segment is a borrow from the mapping: the
+/// address of the words is `offset + vector_offset`, arithmetic and nothing
+/// else. The encrypted segment could not do that — the ciphertext is not an
+/// `f32` — so every read walked a `Mutex` + a hash + an `Arc::clone`
+/// (**297 ns per read, 4 608 reads per query**: 21 % of the pass, measured by
+/// `decrypt_probe`). This struct gives encrypted segments the same address
+/// arithmetic:
+///
+/// * The plaintext of every node sits at the **same byte offset** the record
+///   occupies on disk, so `read_header` and `read_full_vector` are
+///   `bytes[offset..]` and **no lock, hash or refcount is on the path**.
+/// * It is filled **once** — at first read, by decrypting the whole segment —
+///   and maintained by the two in-place mutators (`write_node_encrypted`,
+///   `replace_backing_file`). It is not a cache: a cache is the thing being
+///   removed.
+///
+/// ## What it costs, declared
+///
+/// **RSS = the plaintext extent of the segment** (`File::size`), one
+/// allocation, bounded by the *same* budget the decrypt cache uses
+/// (`decrypt_cache_budget`, 256 MiB max per segment): a segment that does not
+/// fit is **refused** and keeps the cache. At the bench's 25 000 × GloVe-100d
+/// that is **12.8 MB**, comparable to the cached subset it replaces; at
+/// 1 M nodes it is ~512 MB and the mirror is refused (the cache stays). The
+/// refusal is a documented ceiling, not a fallback nobody measured.
+///
+/// ## Security
+///
+/// This is the same plaintext the decrypt cache holds, made permanent: it
+/// zeroizes on drop like `AlignedBlob` does (`FIND-618`), it never leaves RAM,
+/// and it is only built when a key is present.
+#[cfg(feature = "encryption")]
+struct SegmentMirror {
+    /// The plaintext, in `u64` words so the base is 8-byte aligned.
+    ///
+    /// 8, not 4: `AlignedBlob` needs 8 for the `u64` payloads some vector kinds
+    /// store, and the words here are read as `f32` (4) or `u64` (8).
+    data: Vec<u64>,
+    /// Meaningful plaintext bytes (`<= data.len() * 8`).
+    len: usize,
+    /// Byte ceiling of this mirror (the segment size it was admitted for).
+    budget: u64,
+    /// Nanoseconds spent building it (the probe reports it; 0 when off).
+    build_ns: u64,
+    /// Nodes copied in by the build (the probe reports it).
+    nodes: u64,
+}
+
+#[cfg(feature = "encryption")]
+impl SegmentMirror {
+    fn new(budget: u64) -> Self {
+        Self {
+            data: Vec::new(),
+            len: 0,
+            budget,
+            build_ns: 0,
+            nodes: 0,
+        }
+    }
+
+    /// Whether this file carries no usable mirror (plaintext segment, over
+    /// budget, or a build that refused the file).
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The plaintext bytes, addressed exactly like the file.
+    fn bytes(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `data` holds at least `len.div_ceil(8)` words, so
+        // `len <= data.len() * 8` and the range is inside the allocation;
+        // every bit pattern is a valid `u8`; the slice borrows `&self` for as
+        // long as the words are not mutated (mutations take `&mut self`).
+        unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast::<u8>(), self.len) }
+    }
+
+    /// Copy `bytes` to the mirror address `offset`.
+    ///
+    /// Returns `false` — and writes nothing — when the segment grew past the
+    /// budget the mirror was admitted for: the caller then drops the mirror
+    /// instead of growing an unbounded second copy of the file.
+    fn write_at(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return false;
+        };
+        if end as u64 > self.budget {
+            return false;
+        }
+        let words = end.div_ceil(8);
+        if self.data.len() < words {
+            self.data.resize(words, 0);
+        }
+        // Byte-granular on purpose: records are 64-byte aligned, so a word
+        // write would clobber the neighbouring node's tail. Safe, no `unsafe`:
+        // every word goes through `to_le_bytes`/`from_le_bytes` (the crate
+        // already pins a little-endian target in `VectorStoreRef`).
+        let mut i = 0;
+        while i < bytes.len() {
+            let at = offset + i;
+            let word = at / 8;
+            let byte = at % 8;
+            let take = (8 - byte).min(bytes.len() - i);
+            let mut raw = self.data[word].to_le_bytes();
+            raw[byte..byte + take].copy_from_slice(&bytes[i..i + take]);
+            self.data[word] = u64::from_le_bytes(raw);
+            i += take;
+        }
+        self.len = self.len.max(end);
+        true
+    }
+}
+
+/// `FIND-618` parity: the mirror holds plaintext for the whole segment, so it
+/// is wiped on drop with the same intent as `AlignedBlob`.
+#[cfg(feature = "encryption")]
+impl Drop for SegmentMirror {
+    fn drop(&mut self) {
+        for word in &mut self.data {
+            *word = 0;
+        }
+        self.len = 0;
     }
 }
 
@@ -348,6 +492,26 @@ pub mod decrypt_probe {
     static COPY_NS: AtomicU64 = AtomicU64::new(0);
     static MATERIALIZE_NS: AtomicU64 = AtomicU64::new(0);
     static PLAINTEXT_BYTES: AtomicU64 = AtomicU64::new(0);
+    // ─── FIND-598 step 4: the read indirection ───────────────────────────
+    // The residual of §22.6 is 90 % of the pass and it is not one thing. The
+    // mirror is only worth its memory if the *lookup* is what costs: these
+    // three counters split the one part the plaintext path does not pay.
+    static LOCK_NS: AtomicU64 = AtomicU64::new(0);
+    static LOOKUP_NS: AtomicU64 = AtomicU64::new(0);
+    static LEASE_NS: AtomicU64 = AtomicU64::new(0);
+    /// Cost of the clock reads themselves (calibrated by the bench), so the
+    /// three buckets above can be netted of `4 × overhead` per read.
+    static TIMER_NS: AtomicU64 = AtomicU64::new(0);
+    /// Plaintext bytes held by the segment mirror built during the measured
+    /// pass (0 = no mirror was built).
+    static MIRROR_BYTES: AtomicU64 = AtomicU64::new(0);
+    /// Nodes the mirror absorbed.
+    static MIRROR_NODES: AtomicU64 = AtomicU64::new(0);
+    /// Nanoseconds the mirror build took.
+    static MIRROR_BUILD_NS: AtomicU64 = AtomicU64::new(0);
+    /// Segment size of a **refused** mirror, and the budget it missed.
+    static MIRROR_REFUSED_BYTES: AtomicU64 = AtomicU64::new(0);
+    static MIRROR_REFUSED_BUDGET: AtomicU64 = AtomicU64::new(0);
 
     /// Turn the probe on (the bench drives this; production never does).
     pub fn enable() {
@@ -365,7 +529,12 @@ pub mod decrypt_probe {
         ENABLED.load(Ordering::Relaxed)
     }
 
-    /// Zero every counter (the warm-up passes are discarded this way).
+    /// Zero the per-query counters (the warm-up passes are discarded this way).
+    ///
+    /// The **mirror** counters are deliberately *not* reset: the overlay is
+    /// built by the first read of the warm-up, and its size and build cost are
+    /// a property of the run, not of the query being timed. Resetting them
+    /// would hide exactly the cost the decision needs.
     pub fn reset() {
         HITS.store(0, Ordering::Relaxed);
         MISSES.store(0, Ordering::Relaxed);
@@ -373,6 +542,9 @@ pub mod decrypt_probe {
         COPY_NS.store(0, Ordering::Relaxed);
         MATERIALIZE_NS.store(0, Ordering::Relaxed);
         PLAINTEXT_BYTES.store(0, Ordering::Relaxed);
+        LOCK_NS.store(0, Ordering::Relaxed);
+        LOOKUP_NS.store(0, Ordering::Relaxed);
+        LEASE_NS.store(0, Ordering::Relaxed);
     }
 
     /// One reading of the counters.
@@ -390,6 +562,24 @@ pub mod decrypt_probe {
         pub materialize_ns: u64,
         /// Plaintext bytes produced by the decrypts.
         pub plaintext_bytes: u64,
+        /// Nanoseconds waiting for the decrypted-node cache's mutex.
+        pub lock_ns: u64,
+        /// Nanoseconds inside the cache's hash lookup (hit path).
+        pub lookup_ns: u64,
+        /// Nanoseconds cloning the `Arc` of the decrypted blob (hit path).
+        pub lease_ns: u64,
+        /// Cost of one clock read on this machine, as measured by the bench.
+        pub timer_ns: u64,
+        /// Plaintext bytes of the mirror the measured pass built.
+        pub mirror_bytes: u64,
+        /// Nodes the mirror absorbed.
+        pub mirror_nodes: u64,
+        /// Nanoseconds the mirror build took.
+        pub mirror_build_ns: u64,
+        /// Segment size of a mirror that was refused for size.
+        pub mirror_refused_bytes: u64,
+        /// The budget it missed.
+        pub mirror_refused_budget: u64,
     }
 
     /// Read every counter.
@@ -401,7 +591,52 @@ pub mod decrypt_probe {
             copy_ns: COPY_NS.load(Ordering::Relaxed),
             materialize_ns: MATERIALIZE_NS.load(Ordering::Relaxed),
             plaintext_bytes: PLAINTEXT_BYTES.load(Ordering::Relaxed),
+            lock_ns: LOCK_NS.load(Ordering::Relaxed),
+            lookup_ns: LOOKUP_NS.load(Ordering::Relaxed),
+            lease_ns: LEASE_NS.load(Ordering::Relaxed),
+            timer_ns: TIMER_NS.load(Ordering::Relaxed),
+            mirror_bytes: MIRROR_BYTES.load(Ordering::Relaxed),
+            mirror_nodes: MIRROR_NODES.load(Ordering::Relaxed),
+            mirror_build_ns: MIRROR_BUILD_NS.load(Ordering::Relaxed),
+            mirror_refused_bytes: MIRROR_REFUSED_BYTES.load(Ordering::Relaxed),
+            mirror_refused_budget: MIRROR_REFUSED_BUDGET.load(Ordering::Relaxed),
         }
+    }
+
+    /// Publish the cost of one clock read (the bench calibrates it).
+    pub fn set_timer_ns(ns: u64) {
+        TIMER_NS.store(ns, Ordering::Relaxed);
+    }
+
+    /// Note that a segment's plaintext mirror was built.
+    #[inline]
+    pub(super) fn record_mirror_built(bytes: u64, nodes: u64, ns: u64) {
+        MIRROR_BYTES.store(bytes, Ordering::Relaxed);
+        MIRROR_NODES.store(nodes, Ordering::Relaxed);
+        MIRROR_BUILD_NS.store(ns, Ordering::Relaxed);
+    }
+
+    /// Note that a segment was **refused** a mirror (it does not fit the
+    /// cache budget): the ceiling has to be visible, not inferred.
+    #[inline]
+    pub(super) fn record_mirror_refused(size: u64, budget: u64) {
+        MIRROR_REFUSED_BYTES.store(size, Ordering::Relaxed);
+        MIRROR_REFUSED_BUDGET.store(budget, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn add_lock(ns: u64) {
+        LOCK_NS.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn add_lookup(ns: u64) {
+        LOOKUP_NS.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn add_lease(ns: u64) {
+        LEASE_NS.fetch_add(ns, Ordering::Relaxed);
     }
 
     #[inline]
@@ -626,6 +861,14 @@ pub struct File {
     /// cache never hit and **every** candidate paid a full AEAD.
     #[cfg(feature = "encryption")]
     decrypted: parking_lot::Mutex<DecryptCache>,
+    /// The plaintext overlay of an encrypted segment (FIND-598 step 4).
+    ///
+    /// Built on the first read and empty when the segment does not admit one
+    /// (plaintext, no key, or over the byte budget). `OnceLock`, not a
+    /// `Mutex`: after it exists, the read path must not take a lock — that
+    /// lock was 4 % of the pass on its own.
+    #[cfg(feature = "encryption")]
+    mirror: std::sync::OnceLock<SegmentMirror>,
     /// AES-256-GCM cipher for at-rest encryption when the `encryption` feature
     /// is enabled and `VANTADB_ENCRYPTION_KEY` is set.
     #[cfg(feature = "encryption")]
@@ -721,6 +964,8 @@ impl File {
             crypto: None,
             #[cfg(feature = "encryption")]
             decrypted: parking_lot::Mutex::new(DecryptCache::new(decrypt_cache_budget())),
+            #[cfg(feature = "encryption")]
+            mirror: std::sync::OnceLock::new(),
             #[cfg(feature = "encryption")]
             cipher: None,
         }
@@ -900,6 +1145,8 @@ impl File {
             #[cfg(feature = "encryption")]
             decrypted: parking_lot::Mutex::new(DecryptCache::new(decrypt_cache_budget())),
             #[cfg(feature = "encryption")]
+            mirror: std::sync::OnceLock::new(),
+            #[cfg(feature = "encryption")]
             cipher: None,
         })
     }
@@ -960,9 +1207,16 @@ impl File {
             .map_err(Error::Io)?;
         self.file = Some(new_file);
         self.size = new_size;
-        // The whole mapping changed: the decrypted cache is stale.
+        // The whole mapping changed: the decrypted cache and the plaintext
+        // mirror are stale.
         #[cfg(feature = "encryption")]
-        self.decrypted.lock().clear();
+        {
+            self.decrypted.lock().clear();
+            // A new file behind the same `File`: the mirror's bytes describe
+            // the **old** segment. Dropping it makes the next read either
+            // rebuild from the new bytes or fall back to the cache.
+            self.invalidate_mirror();
+        }
         self.remap_mut()
     }
 
@@ -984,6 +1238,11 @@ impl File {
         if self.is_encrypted() {
             #[cfg(feature = "encryption")]
             {
+                // FIND-598 step 4: with the mirror, an encrypted header is
+                // read exactly like a plaintext one — no lock, no hash.
+                if let Some(bytes) = self.mirror_plaintext() {
+                    return header_from_plaintext(bytes, offset);
+                }
                 return self.read_header_encrypted(offset).ok().flatten();
             }
             #[cfg(not(feature = "encryption"))]
@@ -1300,6 +1559,16 @@ pub(crate) struct NodeRecord {
 /// cannot open a v3 segment at all.
 #[cfg(feature = "encryption")]
 impl File {
+    /// Whether the plaintext overlay is switched off for this process.
+    ///
+    /// `VANTADB_ENCRYPTED_MIRROR=0` disables it. Read once per build — never
+    /// on a read, so it costs nothing on the hot path.
+    fn mirror_disabled_by_env() -> bool {
+        std::env::var("VANTADB_ENCRYPTED_MIRROR")
+            .map(|v| v.trim() == "0")
+            .unwrap_or(false)
+    }
+
     /// Read the node record at `offset`: its header and its vector payload.
     ///
     /// The record is decrypted (one AEAD envelope per node) and the payload
@@ -1321,7 +1590,8 @@ impl File {
         header: &DiskNodeHeader,
         payload: &[u8],
     ) -> Result<u64> {
-        let record = self.seal_node(offset, header, payload)?;
+        let (_, plaintext) = Self::node_plaintext(header, payload);
+        let record = self.seal_plaintext(offset, &plaintext)?;
         let end = offset + record.len() as u64;
         if end > self.size {
             // FIND-597: `ensure_capacity` clamps the doubling hint to
@@ -1331,10 +1601,127 @@ impl File {
         }
         let start = offset as usize;
         self.mmap_bytes_mut()?[start..start + record.len()].copy_from_slice(&record);
+        // FIND-598 step 4: the slot's plaintext is exactly what was just
+        // sealed, so the mirror is maintained by the write instead of being
+        // rebuilt (which would decrypt the whole segment per insert).
+        let keep = match self.mirror.get_mut() {
+            Some(mirror) => mirror.write_at(offset as usize, &plaintext),
+            None => true,
+        };
+        if !keep {
+            // The segment grew past the budget the mirror was admitted for.
+            self.invalidate_mirror();
+        }
         // The node at `offset` changed: its decrypted blob must not be served
         // from the cache any more.
         self.decrypted.lock().invalidate(offset);
         Ok(record.len() as u64)
+    }
+
+    /// The plaintext overlay of this segment, built on first use (FIND-598
+    /// step 4).
+    ///
+    /// **Empty** means "serve from the decrypt cache": a plaintext segment, a
+    /// segment without a key, or one whose plaintext does not fit
+    /// [`decrypt_cache_budget`]. The refusal is deliberate — the mirror costs
+    /// the segment's plaintext in RSS, and an unbounded second copy of an
+    /// index that does not fit in RAM would be worse than the indirection it
+    /// removes.
+    ///
+    /// The build is a **whole-segment decrypt** (the AEAD of every record,
+    /// ~20 ms per 25 000 nodes): it is paid once, at the first read, and the
+    /// probe reports it.
+    fn mirror(&self) -> &SegmentMirror {
+        self.mirror.get_or_init(|| self.build_mirror())
+    }
+
+    /// The mirror's bytes, or `None` when there is no usable mirror.
+    #[inline]
+    fn mirror_plaintext(&self) -> Option<&[u8]> {
+        let mirror = self.mirror();
+        if mirror.is_empty() {
+            return None;
+        }
+        Some(mirror.bytes())
+    }
+
+    /// Decrypt the whole segment into a [`SegmentMirror`], or an empty one.
+    ///
+    /// The walk is structural: every record starts at a 64-byte-aligned
+    /// offset, and its **cleartext** `[u32 blob_len]` prefix gives the length
+    /// (`read_record_bytes`, the same reader the miss path uses). Any record
+    /// that does not open **refuses the mirror** — a partial overlay would
+    /// serve garbage where the cache path would report a corrupt segment.
+    fn build_mirror(&self) -> SegmentMirror {
+        let empty = SegmentMirror::new(0);
+        if !self.is_encrypted() || self.size == 0 {
+            return empty;
+        }
+        let Some(crypto) = self.crypto.as_ref() else {
+            return empty;
+        };
+        let budget = decrypt_cache_budget();
+        // Measurement switch, declared: `VANTADB_ENCRYPTED_MIRROR=0` refuses
+        // the overlay, which lets the A/B run **in one binary** (only the
+        // environment changes between the two sides) instead of rebuilding the
+        // bench twice. It doubles as the operational escape hatch for a box
+        // where the extra RSS is not affordable.
+        if Self::mirror_disabled_by_env() || self.size > budget {
+            decrypt_probe::record_mirror_refused(self.size, budget);
+            return empty;
+        }
+        // One-off event, not a hot path: the cost is recorded whether or not
+        // the stage probe is on, because it is the price of the decision.
+        let started = std::time::Instant::now();
+        let segment = crate::storage::vfile_crypto::segment_identifier(&self.path);
+        let mut mirror = SegmentMirror::new(self.size);
+        let bytes = self.mmap_bytes();
+        let mut offset = STORAGE_ALIGNMENT;
+        let mut nodes = 0u64;
+        while offset < self.size {
+            // The record's **cleartext** length prefix. A zero here is not a
+            // corrupt record: the segment is preallocated (`ensure_capacity`
+            // extends it with zeros) and the writer seals records from
+            // `STORAGE_ALIGNMENT` upwards, so `blob_len == 0` is the boundary
+            // where the written region ends.
+            let Some(prefix) = bytes.get(offset as usize..offset as usize + 4) else {
+                break;
+            };
+            let blob_len = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+            if blob_len == 0 {
+                break;
+            }
+            let Ok(record) = self.read_record_bytes(offset) else {
+                // Truncated tail (a crash between the write and the seal):
+                // the cache path reports it per node; a mirror must not.
+                decrypt_probe::record_mirror_refused(self.size, budget);
+                return SegmentMirror::new(0);
+            };
+            let Ok(plaintext) = crypto.open_node(segment, offset, record) else {
+                decrypt_probe::record_mirror_refused(self.size, budget);
+                return SegmentMirror::new(0);
+            };
+            if !mirror.write_at(offset as usize, &plaintext) {
+                return SegmentMirror::new(0);
+            }
+            nodes += 1;
+            // The record is padded to 64 bytes: the next node starts there.
+            offset += (record.len() as u64 + 63) & !63;
+        }
+        mirror.nodes = nodes;
+        mirror.build_ns = started.elapsed().as_nanos() as u64;
+        decrypt_probe::record_mirror_built(mirror.len as u64, nodes, mirror.build_ns);
+        mirror
+    }
+
+    /// Drop the mirror (the bytes of the file changed under it).
+    ///
+    /// Called by the two in-place mutators this `File` owns that do not go
+    /// through `write_node_encrypted`, and by `replace_backing_file` (the
+    /// whole segment was swapped). Cheap and rare; correctness over cleverness.
+    #[cfg(feature = "encryption")]
+    fn invalidate_mirror(&mut self) {
+        let _ = self.mirror.take();
     }
 
     /// Read the header of the node record of an **encrypted** segment.
@@ -1378,11 +1765,18 @@ impl File {
         header: &DiskNodeHeader,
         payload: &[u8],
     ) -> Result<Vec<u8>> {
-        let Some(crypto) = self.crypto.as_ref() else {
-            return Err(Error::EncryptionKeyRequired {
-                artifact: crate::storage::vfile_crypto::ARTIFACT.to_string(),
-            });
-        };
+        let (_, plaintext) = Self::node_plaintext(header, payload);
+        self.seal_plaintext(offset, &plaintext)
+    }
+
+    /// The plaintext of the record as it is sealed: the header — with its
+    /// **in-blob** `vector_offset` — followed by the payload.
+    ///
+    /// The header handed to the caller keeps its own `vector_offset`; this
+    /// returns the one that actually goes on disk, plus the bytes, so
+    /// [`crate::storage::vfile`]'s mirror can be fed the exact same bytes
+    /// without a second copy of the logic (FIND-598 step 4).
+    fn node_plaintext(header: &DiskNodeHeader, payload: &[u8]) -> (DiskNodeHeader, Vec<u8>) {
         let mut header = *header;
         // The payload lives inside the blob: `vector_offset` is the in-blob
         // offset, not a file address.
@@ -1390,8 +1784,18 @@ impl File {
         let mut plaintext = Vec::with_capacity(ENCRYPTED_PAYLOAD_OFFSET as usize + payload.len());
         plaintext.extend_from_slice(header.as_bytes());
         plaintext.extend_from_slice(payload);
+        (header, plaintext)
+    }
+
+    /// Seal an already-built plaintext record into its envelope.
+    fn seal_plaintext(&self, offset: u64, plaintext: &[u8]) -> Result<Vec<u8>> {
+        let Some(crypto) = self.crypto.as_ref() else {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: crate::storage::vfile_crypto::ARTIFACT.to_string(),
+            });
+        };
         let segment = crate::storage::vfile_crypto::segment_identifier(&self.path);
-        crypto.seal_node(segment, offset, &plaintext)
+        crypto.seal_node(segment, offset, plaintext)
     }
 
     /// Decrypt the node record at `offset`.
@@ -1406,10 +1810,33 @@ impl File {
     fn decrypt_blob(&self, offset: u64) -> Result<Option<Arc<AlignedBlob>>> {
         let probe = decrypt_probe::enabled();
         // Fast path: the node is already decrypted.
-        if let Some(blob) = self.decrypted.lock().get(offset) {
-            if probe {
+        //
+        // FIND-598 step 4: with the probe on, the lookup is split in its three
+        // stages (mutex, hash, `Arc::clone`) so the residual of §22.6 stops
+        // being one bucket. Off, it is the same single `get` as before.
+        if probe {
+            let t0 = std::time::Instant::now();
+            let mut cache = self.decrypted.lock();
+            let t1 = std::time::Instant::now();
+            let found = cache.peek(offset);
+            let t2 = std::time::Instant::now();
+            if let Some(hit) = found {
+                let blob = hit.clone();
+                let t3 = std::time::Instant::now();
+                let ns = |a: std::time::Instant, b: std::time::Instant| {
+                    b.duration_since(a).as_nanos() as u64
+                };
+                decrypt_probe::add_lock(ns(t0, t1));
+                decrypt_probe::add_lookup(ns(t1, t2));
+                decrypt_probe::add_lease(ns(t2, t3));
                 decrypt_probe::record_hit();
+                return Ok(Some(blob));
             }
+            let _ = found;
+            drop(cache);
+            decrypt_probe::add_lock(t1.duration_since(t0).as_nanos() as u64);
+            decrypt_probe::add_lookup(t2.duration_since(t1).as_nanos() as u64);
+        } else if let Some(blob) = self.decrypted.lock().get(offset) {
             return Ok(Some(blob));
         }
         let Some(crypto) = self.crypto.as_ref() else {
@@ -1505,6 +1932,45 @@ fn header_from_blob(blob: &AlignedBlob, offset: u64) -> Result<DiskNodeHeader> {
     })
 }
 
+/// The `f32` words of the node at `offset`, out of the **plaintext mirror**
+/// (FIND-598 step 4).
+///
+/// `None` when the header does not address a FULL vector or the overlay does
+/// not hold the range — the same two answers the plaintext path gives.
+#[cfg(feature = "encryption")]
+fn mirror_words<'m>(mirror: &'m [u8], offset: u64, header: &DiskNodeHeader) -> Option<&'m [f32]> {
+    let words = full_vector_words(header)?;
+    let start = (offset as usize).checked_add(ENCRYPTED_PAYLOAD_OFFSET as usize)?;
+    let end = start.checked_add(words.checked_mul(4)?)?;
+    let payload = mirror.get(start..end)?;
+    // SAFETY: `align_to` is a transmute of the middle slice's elements and
+    // every bit pattern is a valid `f32`. The mirror's base is 8-byte aligned
+    // (it is a `Vec<u64>`) and `ENCRYPTED_PAYLOAD_OFFSET` (64) is a multiple of
+    // 4 => the slice is 4-byte aligned => the prefix and the suffix are empty.
+    // Same proof as `full_vector_from_bytes`.
+    let (_, words, _) = unsafe { payload.align_to::<f32>() };
+    (words.len() == full_vector_words(header)?).then_some(words)
+}
+
+/// The header of the node at `offset` out of a **plaintext mirror**.
+///
+/// It is the plaintext path's guard (`INV-024 M-1`): reject a misaligned slot
+/// or a `vector_offset` that is not 4-aligned, so no caller can build a
+/// misaligned `&[f32]` from a corrupt file.
+#[cfg(feature = "encryption")]
+fn header_from_plaintext(bytes: &[u8], offset: u64) -> Option<DiskNodeHeader> {
+    let header_size = std::mem::size_of::<DiskNodeHeader>();
+    let end = offset.checked_add(header_size as u64)?;
+    if !offset.is_multiple_of(STORAGE_ALIGNMENT) || end > bytes.len() as u64 {
+        return None;
+    }
+    let header = DiskNodeHeader::read_from_bytes(&bytes[offset as usize..end as usize]).ok()?;
+    if !header.vector_offset.is_multiple_of(4) {
+        return None;
+    }
+    Some(header)
+}
+
 impl crate::index_port::sealed::Sealed for File {}
 
 /// `VectorStoreRef` bridge (F3X): the index consumes the store through the leaf
@@ -1548,6 +2014,11 @@ impl crate::index_port::VectorStoreRef for File {
         }
         #[cfg(feature = "encryption")]
         {
+            // FIND-598 step 4: the mirror answers with a **borrow**, the same
+            // tier the plaintext path has — zero copies, zero indirection.
+            if let Some(bytes) = self.mirror_plaintext() {
+                return mirror_words(bytes, offset, header).map(std::borrow::Cow::Borrowed);
+            }
             let blob = self.decrypt_blob(offset).ok().flatten()?;
             let payload = blob.as_slice();
             let payload = payload.get(ENCRYPTED_PAYLOAD_OFFSET as usize..)?;
@@ -1603,6 +2074,14 @@ impl crate::index_port::VectorStoreRef for File {
         }
         #[cfg(feature = "encryption")]
         {
+            // FIND-598 step 4: the mirror makes this the plaintext path: the
+            // words are borrowed from the overlay, so the `Arc` lease (and its
+            // two atomics per read) is not needed at all.
+            if let Some(bytes) = self.mirror_plaintext() {
+                return mirror_words(bytes, offset, header).map(|words| {
+                    crate::index_port::NodeVector::from_cow(std::borrow::Cow::Borrowed(words))
+                });
+            }
             let blob = self.decrypt_blob(offset).ok().flatten()?;
             let words = full_vector_words(header)?;
             crate::index_port::NodeVector::from_lease(
@@ -2389,22 +2868,30 @@ mod encryption_tests {
         );
     }
 
-    /// FIND-598 (Paso 0 + step 3): the number of copies of the node payload in
-    /// the encrypted read path is **pinned**, before and after.
+    /// FIND-598 (Paso 0 + step 3 + step 4): the number of copies of the node
+    /// payload in the encrypted read path is **pinned**, before and after.
     ///
     /// It was **5** before the fix (the ciphertext out of the mapping, the
     /// AEAD output, the aligned blob, the payload of `read_header` and the
-    /// `f32` words). It is **3** for the legacy `read_full_vector` (the
-    /// ciphertext is read in place, the header is parsed in place, and the
-    /// `f32` words are a `memcpy`) and **0** for `read_full_vector_shared`,
-    /// which hands over the buffer instead of copying it.
+    /// `f32` words). It is **3** for the legacy `read_full_vector` behind the
+    /// decrypt cache (the ciphertext is read in place, the header is parsed in
+    /// place, and the `f32` words are a `memcpy`) and **0** for
+    /// `read_full_vector_shared`, which hands over the buffer instead of
+    /// copying it.
     ///
-    /// Both numbers are **measured with the same probe**: the "before" is
-    /// the original code, replicated verbatim in `legacy_read`.
+    /// Step 4 adds the third state and the strictest number: with the
+    /// **plaintext mirror** in place both readers are borrows out of an
+    /// overlay — **0 copies, cold and warm**, and `read_full_vector` returns
+    /// `Cow::Borrowed` instead of a materialised `Vec`. The cache-path pins
+    /// are kept honest by pinning an *empty* mirror (`without_mirror`), which
+    /// is exactly the state a segment over the byte budget ends up in.
+    ///
+    /// Every number is **measured with the same probe**: the "before" is the
+    /// original code, replicated verbatim in `legacy_read`.
     #[test]
     fn encrypted_read_path_copies_are_pinned() {
         let dir = tempfile::tempdir().unwrap();
-        let (file, _index, offsets) = segment(dir.path(), "enc.vanta", &vectors(), true);
+        let (mut file, _index, offsets) = segment(dir.path(), "enc.vanta", &vectors(), true);
         let offset = offsets[0];
         // 64 bytes of header + 12 bytes of payload.
         const PLAINTEXT: u64 = 76;
@@ -2423,7 +2910,10 @@ mod encryption_tests {
         );
         assert_eq!(bytes, (PLAINTEXT + 32) + PLAINTEXT * 2 + WORDS * 2);
 
-        // ── After: cold (the node is not cached) ──
+        // ═══ State A: the decrypt cache (no mirror — a segment over budget) ═══
+        without_mirror(&mut file);
+
+        // ── Cold (the node is not cached) ──
         file.decrypted.lock().clear();
         copy_probe::reset();
         let header = file.read_header(offset).expect("header");
@@ -2434,12 +2924,12 @@ mod encryption_tests {
         let (copies, bytes) = copy_probe::snapshot();
         assert_eq!(
             copies, 3,
-            "the encrypted read path copies the payload 3 times (AEAD output, \
-             aligned blob, f32 words)"
+            "the cache path copies the payload 3 times (AEAD output, aligned blob, \
+             f32 words)"
         );
         assert_eq!(bytes, PLAINTEXT * 2 + WORDS);
 
-        // ── After: warm (the node comes from the cache) ──
+        // ── Warm (the node comes from the cache) ──
         copy_probe::reset();
         let header = file.read_header(offset).expect("header");
         let _ = file
@@ -2449,7 +2939,7 @@ mod encryption_tests {
         assert_eq!(copies, 1, "a cache hit copies only the `f32` words");
         assert_eq!(bytes, WORDS);
 
-        // ── After, step 3 (`read_full_vector_shared`): zero copies ──
+        // ── Step 3 (`read_full_vector_shared`): zero copies ──
         // The words come out of the buffer the cache already holds: the caller
         // owns the refcount, so there is nothing to copy — warm **or** cold.
         copy_probe::reset();
@@ -2477,6 +2967,111 @@ mod encryption_tests {
         let (copies, bytes) = copy_probe::snapshot();
         assert_eq!(copies, 0, "no `f32` copy on the shared cold path either");
         assert_eq!(bytes, 0);
+
+        // ═══ State B: the plaintext mirror (step 4) ═══
+        // The overlay is what a segment **within** the byte budget gets. Both
+        // readers become borrows of it: zero copies even on the legacy method,
+        // and the cache is not consulted at all.
+        file.invalidate_mirror();
+        file.decrypted.lock().clear();
+        assert!(
+            file.mirror_plaintext().is_some(),
+            "the segment fits the budget: the mirror must be built"
+        );
+        copy_probe::reset();
+        let header = file.read_header(offset).expect("header from the mirror");
+        let vector = file
+            .read_full_vector(offset, &header)
+            .expect("the vector is readable");
+        assert_eq!(vector.len(), 3);
+        assert!(
+            matches!(vector, std::borrow::Cow::Borrowed(_)),
+            "the mirror lends the words: no materialisation, not even on the legacy method"
+        );
+        let (copies, bytes) = copy_probe::snapshot();
+        assert_eq!(copies, 0, "the mirror path copies nothing");
+        assert_eq!(bytes, 0);
+
+        let shared = file
+            .read_full_vector_shared(offset, &header)
+            .expect("the vector is readable");
+        assert_eq!(shared.as_slice(), [1.0, 0.0, 0.0]);
+        assert!(
+            file.decrypted.lock().is_empty(),
+            "the mirror must not consult the decrypt cache"
+        );
+    }
+
+    /// Pin an **empty** mirror: the state of a segment that does not admit one
+    /// (over the byte budget). It makes the cache-path pins deterministic
+    /// without depending on the machine's RAM.
+    fn without_mirror(file: &mut File) {
+        file.invalidate_mirror();
+        let _ = file.mirror.get_or_init(|| SegmentMirror::new(0));
+        assert!(file.mirror_plaintext().is_none(), "the mirror is refused");
+    }
+
+    /// FIND-598 step 4: the mirror is an **overlay**, not a cache, so it must
+    /// never serve a stale byte. Both in-place mutations the segment knows —
+    /// a rewrite of an existing slot and the append of a new one — have to be
+    /// visible through `read_header`/`read_full_vector` immediately after.
+    #[test]
+    fn mirror_reflects_writes_and_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut file, _index, offsets) = segment(dir.path(), "enc.vanta", &vectors(), true);
+        let offset = offsets[0];
+
+        // Build the overlay by reading once (the lazy build).
+        let header = file.read_header(offset).expect("header from the mirror");
+        assert_eq!(
+            file.read_full_vector(offset, &header)
+                .expect("vector")
+                .as_ref(),
+            [1.0, 0.0, 0.0]
+        );
+
+        // ── A rewrite of the same slot ──
+        let payload: Vec<u8> = [-1.0f32, 0.0, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        file.write_node(offset, &header, &payload)
+            .expect("the node is rewritten");
+        let header = file
+            .read_header(offset)
+            .expect("header of the rewritten node");
+        assert_eq!(
+            file.read_full_vector(offset, &header)
+                .expect("vector")
+                .as_ref(),
+            [-1.0, 0.0, 0.0],
+            "the mirror must show the new plaintext, not the one it was built with"
+        );
+
+        // ── An append after the overlay existed ──
+        let appended = vectors().len() as u128 + 7;
+        let new_offset =
+            write_node_to_vstore(&mut file, &node(appended, vec![0.0, 1.0, 0.0])).expect("append");
+        let header = file
+            .read_header(new_offset)
+            .expect("header of the new node");
+        assert_eq!(header.id, appended);
+        assert_eq!(
+            file.read_full_vector(new_offset, &header)
+                .expect("vector")
+                .as_ref(),
+            [0.0, 1.0, 0.0],
+            "an appended node must be visible through the mirror"
+        );
+
+        // ── And the tombstone flag, which is re-sealed in the same path ──
+        assert!(file.set_tombstone(offset, true).expect("tombstone"));
+        let header = file.read_header(offset).expect("header");
+        assert_ne!(
+            header.flags & crate::storage::engine::FLAG_TOMBSTONE,
+            0,
+            "the re-sealed tombstone must be visible through the mirror"
+        );
     }
 
     /// FIND-618: `AlignedBlob` implements `Zeroize` and its `Drop` implementation

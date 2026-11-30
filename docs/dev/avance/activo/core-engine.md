@@ -2370,3 +2370,66 @@ el propio SDK ya usa— los arregla a los tres.
 - **Tests:** CERT 02 **2862/2862** (3 corridas), CERT 04 **59/59**, `certified_delete` **17/17**,
   audit **3061/3061**; snapshot de API **+16/-0** (aditivo).
 - **Task file:** [FIND-598](../../tasks/FIND-598.md)
+
+### FIND-598 (CERRADA): el p99 cifrado queda a la par del claro - el espejo descifrado cierra el gate del ADR-0057 §6
+
+- **Fecha:** 2026-11-30
+- **Objetivo:** el Step 4 de la fila pedia cerrar la **indireccion por lectura** del residual
+  (mutex + hash + `Arc::clone` por lectura, 4 608 lecturas por query) y cumplir el presupuesto de
+  **<= +15 %** que §22.6 dejo violado (**+58,45 %** de mediana en el p99).
+- **El reparto, primero.** Tres pasadas con la cache caliente (0 misses en 4 608 542 lecturas):
+  hash + recencia del LRU **13,1-13,9 %** de la pasada, `Arc::clone` **7,9-8,1 %**, `Mutex`
+  **4,2-4,4 %** => **indireccion 20,4-21,7 %**, no el 90 % que se suponia (el 90 % era el cubo
+  residual, que incluye el recorrido y la distancia que el camino en claro tambien paga). **El
+  mutex es el mas pequeno de los tres**: el coste esta en la forma de la cache, no en la contencion.
+- **Fix:** `SegmentMirror` en `src/storage/vfile.rs` - el plaintext de cada nodo en el **mismo offset
+  de byte** que su grabacion en disco, en un `Vec<u64>` (8 B alineado), construido una vez en la
+  primera lectura y mantenido por los dos unicos mutadores in-place (`write_node`,
+  `replace_backing_file`). `read_header` y `read_full_vector` pasan a ser `bytes[offset..]`: cero
+  lock, cero hash, cero refcount, y `read_full_vector` responde `Cow::Borrowed` (las 0 copias del
+  paso 3 valen ahora tambien para el lector viejo). Sin cambio de formato en disco, sin trait nuevo,
+  sin API publica nueva.
+- **Determinista:** `indirection_net_pct` **20,4-21,7 % -> 0,00 %** y **`reads=0`** (la cache no se
+  consulta ni una vez en 1000 queries).
+- **Coste medido:** **12 800 016 B (12,2 MiB)** y **20,54 ms** de construccion para 25 000 nodos;
+  RSS pico 184,8-209,8 MB con espejo vs 184,1-199,8 MB sin el (el espejo **sustituye** el contenido
+  de la cache a esa escala). Techo aplicado: solo se admite si el plaintext del segmento cabe en
+  `decrypt_cache_budget` (256 MiB/segmento); si no, se rechaza y sigue sirviendo la cache.
+- **El gate (2 pares ABBA, claro vs cifrado+espejo, carga anotada):** -3,3 %/-8,1 %/-0,4 % y
+  -2,0 %/+8,3 %/-10,2 % => **mediana -2,5 % / +0,4 % / -6,0 %** en p50/p95/p99 => **CUMPLE**.
+  Cinco de los seis numeros por par son negativos. **No certificable** en el sentido de §22.4: la
+  caja oscilo entre 3 % y 97 % de carga ajena (otros carriles compilando).
+- **Tests:** CERT 02 **2863/2863**; pin de copias `encrypted_read_path_copies_are_pinned` extendido
+  a los **dos** estados (cache 3/1/0 - espejo 0/0/0); pin nuevo
+  `mirror_reflects_writes_and_appends` (reescritura de slot, append, tombstone); rustdoc **0** y
+  clippy `-D warnings` **0** en los dos feature sets.
+- **Task file:** [FIND-598](../../tasks/FIND-598.md) · **Benchmarks:** [§22.8](../../../user/operations/BENCHMARKS.md)
+- **Ids:** `FIND-598`, `FIND-670`, `FIND-610`, `FIND-618`, `ADR-0057`
+
+## FIND-804 - el docstring publicaba la composicion racy (cerrada, 2026-11-30)
+
+- **Defecto:** `DuplicatePreventionFilter` ensenaba `is_duplicate` + `mark_processed` como el uso
+  normal. Son **dos adquisiciones del mismo lock** (`check_bits` read, `set_bits` write), asi que
+  dos hilos pueden leer "fresco" y ambos insertar. El primitivo atomico ya existia desde
+  `0488c7dc8` (2026-11-03, 24 dias antes de la fila): `check_and_mark` hace test+set bajo **una**
+  adquisicion de `bit_array.write()`.
+- **Fix:** el ejemplo publicado usa `check_and_mark` y **se ejecuta** (era `no_run`, solo se
+  compilaba). El tipo declara los **dos dominios de hash** que comparten el array de bits sin verse
+  entre si - bytes (`calculate_dual_hashes_bytes`) vs key (`calculate_hashes`) - y cada metodo lleva
+  su dominio en su propio docstring, no solo el tipo.
+- **Sin API nueva, con la razon escrita:** no existe `check_and_mark(u128)` y el par de `u128` no
+  tiene forma atomica. Medido con `rg`: `is_duplicate`, `mark_processed`, `block_role` e
+  `is_role_blocked` **no tienen un solo llamador fuera del modulo**; produccion usa
+  `check_and_mark` (`src/sdk/api/memory.rs:1047`). El minimo queda documentado (hashear los bytes
+  del id) en vez de inventar un metodo sin consumidor.
+- **RED (no flaky):** `the_racy_composition_the_doc_used_to_publish_admits_both_threads` ejecuta la
+  composicion vieja con una `Barrier` entre las dos llamadas -> **2 admitidos** de 2 hilos;
+  `check_and_mark_admits_exactly_one_of_n_racing_threads` -> **1** de 8 hilos x 100 rondas. El
+  primero queda como guardian: si alguien vuelve a partir `check_and_mark` en dos adquisiciones,
+  el segundo falla y el primero explica por que.
+- **Verificado:** `cargo test -p vantadb --lib --features tui -- tui utils` -> **28 passed**;
+  `cargo test -p vantadb --lib -- utils::duplicate_prevention` -> **10 passed**;
+  `cargo test -p vantadb --doc duplicate_prevention` -> **1 passed**;
+  `RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib` -> **0**.
+- **Task file:** [FIND-804](../../tasks/FIND-804.md)
+- **Ids:** `FIND-804`, `FIND-805`, `FIND-607`

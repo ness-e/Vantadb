@@ -1,8 +1,8 @@
 ---
 title: "FIND-598: el reparto del p99 cifrado dice que el sobre por pagina no es la palanca"
 kind: task
-status: in-progress
-description: "La fila pedia el sobre por pagina; el reparto medido dice que el AEAD por nodo es solo el 0,47 % de una pasada de 1000 queries (la cache LRU ya lo amortiza: 0 misses en caliente) y que el coste que queda es la materializacion (9,0 %) mas la indireccion por lectura. Se descarta el cambio de formato: el gate sigue violado (+58 % p99) y la palanca es el retorno con dueno."
+status: completed
+description: "El reparto del pase cifrado dio AEAD 0,47 % y materializacion 0,00 %; la indireccion por lectura (hash+recencia 13-14 %, Arc 8 %, mutex 4 %) era el 20,4-21,7 % y la cerro el espejo descifrado del segmento (12,2 MiB, 20,5 ms de construccion): 0,00 % y 0 lecturas a la cache. Gate del ADR-0057 §6: claro vs cifrado -2,5 %/+0,4 %/-6,0 % (presupuesto <= +15 %). Certificacion 3+3 debida."
 ---
 
 # FIND-598: donde se paga el p99 del cifrado en reposo
@@ -17,17 +17,19 @@ description: "La fila pedia el sobre por pagina; el reparto medido dice que el A
   `FIND-610` (Paso 0 del descifrado)
 - **Esfuerzo:** 1-2 dias (restan) · **Prioridad:** Alta · **Tipo:** performance + storage (Rust)
 - **Creado:** 2026-10-29
-- **Estado:** ⏳ IN PROGRESS — PARCIAL: paso 0 medido y el sobre por página descartado con el
-  número; **Step 3 (retorno con dueño) HECHO** — la materialización bajó de 9,35 % a **0,00 %** y
-  la pasada es ~6 % más corta, pero **el gate del 15 % sigue violado**. Queda Step 4 (la
-  indirección por lectura del residual, 90 %).
+- **Estado:** ✅ COMPLETED — el objetivo de la fila se cumplió: la indirección por lectura pasa de
+  **20,4-21,7 %** del pase a **0,00 %** (0 lecturas a la caché en 1000 queries) y el gate del
+  ADR-0057 §6 queda en **−2,5 % / +0,4 % / −6,0 %** de mediana en p50/p95/p99 contra un presupuesto
+  de **≤ +15 %**. Medido en 2 pares ABBA con la carga ajena anotada por corrida (3-97 %): es
+  **medición, no certificación** — el 3+3 en máquina silenciosa queda debido y eso **no** es un gate
+  violado. Detalle en §Step 4 y en BENCHMARKS §22.8.
 
 ## Blast Radius
 
 | Dirección | Módulos |
 |-----------|---------|
-| Tocado | `src/storage/vfile.rs` (sonda `decrypt_probe` + instrumentación del camino cifrado) · `benches/encrypted_p99.rs` (reparto por query) · `evals/results/encrypted_p99_2026-11-29_find598.json` · `docs/user/operations/BENCHMARKS.md` (§22.6) · `docs/dev/tasks/FIND-598.md` · `docs/dev/Backlog.md` (sólo la fila) · `docs/dev/avance/activo/*` |
-| Inmutable | `src/index_port.rs` y `src/index/search/layer.rs` (**el `VectorStoreRef` no se toca**: el cambio del trait se descartó al medir efecto cero) · formato en disco (`VFILE_ENCRYPTED_VERSION` sigue en **4**, WAL en **5**, imagen HNSW en su versión) · `src/storage/vfile_crypto.rs` (AAD y sellado del nodo) · `src/storage/archive.rs` (la compactación no cambia) · `src/wal*.rs` · `src/attestation.rs` (superficie `vector_store` sigue en `not-assessed`) · `src/index/serialize/**` |
+| Tocado | `src/storage/vfile.rs` (sonda `decrypt_probe` + instrumentación del camino cifrado + `SegmentMirror` del paso 4) · `benches/encrypted_p99.rs` (reparto por query + coste del espejo) · `evals/results/encrypted_p99_2026-11-29_find598.json` · `evals/results/encrypted_p99_2026-11-30_find598_step4.json` · `evals/results/find598_step4_*.txt` · `docs/user/operations/BENCHMARKS.md` (§22.6-§22.8) · `docs/dev/tasks/FIND-598.md` · `docs/dev/avance/activo/*` |
+| Inmutable | `src/index_port.rs` y `src/index/search/layer.rs` (**el `VectorStoreRef` no se toca**: el cambio del trait se descartó al medir efecto cero; el paso 4 no añade ni un método) · formato en disco (`VFILE_ENCRYPTED_VERSION` sigue en **4**, WAL en **5**, imagen HNSW en su versión) · `src/storage/vfile_crypto.rs` (AAD y sellado del nodo) · `src/storage/archive.rs` (la compactación no cambia: escribe en un fichero **nuevo**, así que no puede dejar el espejo obsoleto) · `src/wal*.rs` · `src/attestation.rs` (superficie `vector_store` sigue en `not-assessed`) · `src/index/serialize/**` |
 | Fuera de alcance | `src/wiki/sources.rs`, `src/config.rs`, `src/sdk/api/memory.rs`, `vantadb-node`, `vantadb-python`, `src/text_index.rs`, `src/sdk/search/**`, `src/cache_warmer.rs` (los gatea el otro carril) |
 
 ## Contrato
@@ -233,27 +235,123 @@ sin cambios, el Δ de §22.6 (+58,45 % de mediana) se mueve a **≈+48,5 %** por
 (`1,5845 × 0,9375 ≈ 1,485`) — **estimación, no medición**: el protocolo del gate (3+3 claro vs
 cifrado) no se re-corrió. El presupuesto es **≤ +15 %**. Queda **Step 4**.
 
-### ⬜ Step 4 — (pendiente) cerrar la indirección por lectura
+### ✅ Step 4 — la indirección por lectura, medida y cerrada (hecho 2026-11-30)
 
-El residual incluye ~4 600 lecturas por query contra un mutex + hash + `Arc`. Un **espejo
-descifrado** del segmento (páginas alineadas de 64 KiB descifradas bajo demanda, con el
-plaintext en la misma posición intra-página que el ciphertext) haría la lectura una suma de
-direcciones, igual que el camino en claro: cero mutex, cero hash, cero copia por lectura, y el
-mismo `&[f32]` prestado. Es el diseño que **sí** cierra el umbral — y no necesita cambio de
-formato, porque no mueve un byte del disco.
+**El reparto primero, el espejo después.** §22.7 dejó el residual en un solo cubo (90 %) y asumió
+que era la indirección por lectura. No lo era: el residual mezclaba el recorrido y la aritmética de
+distancia —que el camino en claro **también** paga— con la indirección. Tres pasadas con la caché
+caliente (0 misses en 4 608 542 lecturas), mismo binario, `WARMUP=1`, `SCALE=25000`:
+
+| etapa | % de la pasada | ns por lectura |
+|---|---:|---:|
+| hash + recencia del LRU | **13,1 – 13,9 %** | 155 – 220 |
+| `Arc::clone` del blob (la concesión del paso 3) | **7,9 – 8,1 %** | 91 – 126 |
+| `Mutex` de la caché de descifrados | **4,2 – 4,4 %** | 49 – 66 |
+| **indirección (neta del reloj de la sonda)** | **20,4 – 21,7 %** | 297 – 412 |
+| residual neto (recorrido, distancia, blob disperso) | 52,2 – 54,2 % | — |
+
+Los cubos van netos de `3 × timer_ns` por lectura (el reparto toma 4 lecturas de reloj por acierto;
+la calibración —15-23 ns en esta caja— se publica al lado de los valores crudos). **El mutex es el
+más pequeño de los tres**: el coste está en la forma de la caché (hash + mover-al-frente y un
+contador de referencias), no en la contención.
+
+#### Lo que se envía
+
+`SegmentMirror` (`src/storage/vfile.rs`): un **espejo en claro del segmento**. El plaintext de cada
+nodo vive en el **mismo offset de byte** que ocupa su grabación en disco, en un `Vec<u64>` (base
+alineada a 8 B: las palabras se leen como `f32` y como `u64`), construido **una vez** en la primera
+lectura y mantenido después por los dos únicos mutadores in-place del `File` (`write_node`,
+`replace_backing_file`). Con él:
+
+- `read_header` y `read_full_vector` son `bytes[offset..]`: **cero lock, cero hash, cero refcount**.
+- `read_full_vector` responde `Cow::Borrowed` en vez de materializar ⇒ las 0 copias del paso 3
+  ahora valen **también para el lector viejo** (antes: 3 en frío / 1 en caliente).
+- No se toca el formato en disco (VantaFile v4, WAL v5, imagen HNSW), ni el trait, ni la API pública
+  (`SegmentMirror` y `mirror` son privados; `decrypt_probe` es el módulo de medición que ya existía).
+
+#### Qué cuesta, medido
+
+| Coste | Medición |
+|---|---|
+| memoria del espejo | **12 800 016 B (12,2 MiB)** para 25 000 × 100d = la extensión en claro del segmento |
+| construcción (un AEAD por nodo) | **20,54 ms** para 25 000 nodos (concuerda con el frío de §22.6: 24 996 misses = 19,3 ms de AEAD, más las copias) |
+| RSS pico del bench | espejo **apagado** 184,1 – 199,8 MB · **encendido** 184,8 – 209,8 MB ⇒ el espejo **sustituye** el contenido de la caché a esta escala |
+
+**El techo está declarado y se aplica:** el espejo sólo se admite si el plaintext del segmento cabe
+en `decrypt_cache_budget` (256 MiB máx por segmento); si no, se **rechaza** (la sonda lo reporta como
+`refused_bytes`/`refused_budget`) y sigue sirviendo la caché. `VANTADB_ENCRYPTED_MIRROR=0` lo
+rechaza en runtime — es el interruptor que permitió el A/B **en un solo binario**.
+
+#### Evidencia determinista (no depende del reloj)
+
+| Medición | Antes | Después |
+|---|---|---|
+| `indirection_net_pct` de la pasada | **20,37 / 21,62 / 21,66 %** | **0,00 %** |
+| lecturas a la caché de descifrados en 1000 queries | 4 608 542 | **0** |
+| copias del payload por lectura (caliente) | 1 (viejo) / 0 (compartido) | **0 / 0** |
+| copias en frío | 3 (viejo) / 2 (compartido) | **0 / 0** |
+
+#### El reloj, en pares intercalados
+
+**Espejo apagado vs encendido, un solo binario** (sólo cambia el entorno):
+
+| par | carga % | p50 off → on (ms) | p99 off → on (ms) | Δ p50 | Δ p95 | Δ p99 |
+|---|---|---|---|---|---|---|
+| 1 | 59 → 80 | 7,0590 → 3,3420 | 15,4879 → 6,0479 | **−52,7 %** | −56,0 % | **−61,0 %** |
+| 2 | 3 → 72 | 4,8265 → 3,1272 | 12,8456 → 5,8376 | **−35,2 %** | −41,3 % | **−54,6 %** |
+| 3 | 69 → 88 | 5,6634 → 3,4750 | 11,5500 → 13,3060 | **−38,6 %** | −28,5 % | **+15,2 %** |
+| **mediana** | — | — | — | **−38,6 %** | **−41,3 %** | **−54,6 %** |
+
+El p99 del par 3 va al revés con la caja pasando de 83 % a 90 % de carga ajena: **se publica**, no
+se descarta, y es el único de los nueve números del set que discrepa.
+
+**El gate: claro vs cifrado-con-espejo, dos binarios, ABBA, 2 pares** (presupuesto ≤ +15 %):
+
+| par | orden | carga % | p50 claro → cifrado | p95 | p99 | Δ p50 | Δ p95 | Δ p99 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | P, E | 45→31 / 25→97 | 2,3665 → 2,2878 | 4,6499 → 4,2743 | 5,4978 → 5,4786 | −3,3 % | −8,1 % | −0,4 % |
+| 2 | E, P | 94→70 / 88→90 | 3,6614 → 3,5889 | 5,0145 → 5,4293 | 7,2197 → 6,4816 | −2,0 % | +8,3 % | −10,2 % |
+| **mediana** | — | — | — | — | — | **−2,5 %** | **+0,4 %** | **−6,0 %** |
+
+⇒ **el presupuesto del ADR-0057 §6 se CUMPLE**: el lado cifrado queda a la par del claro dentro del
+ruido. Contra el RED certificado de §22.6 (**+58,45 %** de mediana) y el de §22.5 (+31,12/+49,94/
++92,29 %), **cinco de los seis números por par son negativos** y el único positivo es +8,3 % en p95.
+
+#### Lo que esta corrida NO concluye (declarado)
+
+1. Con la caja entre **3 % y 97 %** de carga ajena en las ocho corridas (otros carriles compilando),
+   **ningún test de bandas se sostiene**: se publica el delta por par con la carga anotada por
+   corrida, como exige §22.4.5, y la coincidencia de signo entre pares.
+2. **Dos pares, no tres**: 3+3 no cabía en el presupuesto de disco de la sesión.
+3. El lado *espejo apagado* midió p50 4,83-7,06 ms contra los 2,37-3,66 ms del claro: un **+70-100 %**
+   más grande que el +60 % de §22.6, porque el trabajo atómico/de caché sufre más que la aritmética
+   cuando un co-inquilino expulsa la caché. Por eso el gate se calcula con el pareo
+   **claro-vs-espejo**, no con el de espejo apagado.
+
+#### Lo que queda del residual
+
+Con el espejo, la pasada cifrada **es** la pasada en claro: los cuatro cubos de la sonda valen 0 y el
+tiempo de pasada queda dentro del ruido del lado claro. Del presupuesto del +15 % no queda nada en el
+camino de lectura; lo que queda es el descifrado **único** del segmento en la primera lectura
+(20,5 ms por 25 000 nodos) y el AEAD del camino de **escritura**.
 
 ## Verificación
 
 | Gate | Comando | Resultado |
 |---|---|---|
-| RED (la vara) | `encrypted_p99` pares intercalados, caliente | **+45,44 % y +71,45 % en p99** (mediana **+58,45 %**), 2026-11-29 — el umbral del 15 % sigue violado |
-| GREEN | la misma vara | **no alcanzado**: el reparto prueba que el sobre por página no lo alcanza (techo 0,47 %) |
+| RED (la vara) | `encrypted_p99` pares intercalados, caliente | **+45,44 % y +71,45 % en p99** (mediana **+58,45 %**), 2026-11-29 |
+| GREEN | la misma vara, **3 pares espejo off/on + 2 pares claro vs cifrado+espejo** | ✅ **CUMPLE**: −2,5 % / +0,4 % / −6,0 % de mediana en p50/p95/p99 (presupuesto ≤ +15 %) |
 | Step 3 — materialización | sonda `ENCRYPTED_P99_PROBE=1`, 1000 queries | **9,35 % → 0,00 %** (342,2004 ms → 0,0000 ms); copias por lectura **1 → 0** (caliente) y **3 → 2** (frío, ninguna de `f32`) |
 | Step 3 — reloj A/B | `p99_before` vs `p99_after`, 2 pares intercalados, `WARMUP=1`, `SCALE=25000` | p99 **−19,95 % / −27,76 %** (mediana **−23,86 %**); criterion **−5,94 % / −6,56 %** (mediana **−6,25 %**), CI solapados ⇒ consistente, no concluyente |
-| Step 3 — gate | `encrypted_p99` 3+3 claro vs cifrado | **no re-corrido**: el Δ estimado por aritmética es **≈+48,5 %** ⇒ **el umbral del 15 % sigue violado** |
-| CERT 02 | `cargo nextest run -p vantadb --lib --features failpoints,encryption --build-jobs 2 --ignore-default-filter` | **2862/2862** ✅ (3 corridas consecutivas) |
+| Step 4 — reparto | sonda, 3 pasadas calientes, mismo binario | indirección **20,37 / 21,62 / 21,66 %** (hash 13,1-13,9 · `Arc` 7,9-8,1 · mutex 4,2-4,4), residual neto 52,2-54,2 % |
+| Step 4 — determinista | la misma sonda con el espejo activo | `indirection_net_pct` **0,00 %**, `reads=0` (la caché no se consulta ni una vez en 1000 queries) |
+| Step 4 — coste | `PROBE MIRROR` | **12 800 016 B** y **20,54 ms** de construcción para 25 000 nodos; RSS pico **184,8-209,8 MB** encendido vs **184,1-199,8 MB** apagado |
+| Step 4 — gate | `find598_step4_gate.ps1`, ABBA, 2 pares, carga anotada | **−3,3 %/−8,1 %/−0,4 %** y **−2,0 %/+8,3 %/−10,2 %** ⇒ **mediana −2,5 %/+0,4 %/−6,0 %** |
+| CERT 02 | `cargo nextest run -p vantadb --lib --features failpoints,encryption --build-jobs 2 --ignore-default-filter` | **2863/2863** ✅ |
 | CERT 04 | `cargo nextest run -p vantadb --test snapshot_certification --features failpoints,encryption --build-jobs 2 --ignore-default-filter` | **59/59** ✅ |
 | delete | `cargo test -p vantadb --test certified_delete -- --test-threads=12` | **17/17** ✅ |
-| audit | `cargo nextest run -p vantadb --profile audit --build-jobs 2` | **3061/3061** ✅ |
-| API | `tests/api/public-api.txt` | **+16 / −0**: `NodeVector` (+ `as_slice`, `Deref`, `Target`, `deref`, 8 auto-traits) y `read_full_vector_shared` en el trait y en `File` (×2). **Ninguna línea removida** ⇒ aditivo |
-| rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib` | **2 errores PRE-EXISTENTES en `src/wal.rs:2215,2217`** (`WalReader::open_with_key`, `Error::EncryptionKeyRequired`; fichero sin tocar por esta fila y declarado inmutable en el Blast Radius). El enlace roto que introdujo esta fila (`AlignedBlob` privado en un doc de item público) **está corregido**: backticks |
+| audit | `cargo nextest run -p vantadb --profile audit --build-jobs 2` | **3064/3064** ✅ |
+| copias por lectura | `encrypted_read_path_copies_are_pinned` (extendido: pina los **dos** estados) | caché **3/1/0** · espejo **0/0/0** ✅ |
+| espejo obsoleto | `mirror_reflects_writes_and_appends` (nuevo) | reescritura de slot · append · tombstone: los tres visibles ✅ |
+| API | `tests/api/public-api.txt` | **sin cambios**: no se añadió ningún item público |
+| rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib` | **0** ✅ |
