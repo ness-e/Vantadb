@@ -2505,3 +2505,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Techo declarado:** el sondeo sigue pagandose en `InFilter` (0.005 <= est < 0.1), en multi-namespace, en campos sin `cardinality_stats` y en valores lista; ahi la selectividad medida si alimenta `adaptive_ef_search`, asi que saltarlo es cambio de contrato de recall y necesita su propia medicion.
 - **Task file:** [FIND-906](../../tasks/FIND-906.md)
 - **Ids:** `FIND-906`, `FIND-669`, `FIND-668`
+
+### FIND-911: el cambio de firma de FIND-908 rompio un test del server
+- **Fecha:** 2026-11-30
+- **Objetivo:** `handle_initialize` paso a recibir `&McpConfig` (FIND-908) y `vantadb-server/tests/mcp_integration.rs:33` seguia pasando un solo argumento (`E0061`). Latente: `vantadb-server` no esta en la suite del camino rapido, asi que ningun gate local lo veia.
+- **Resultado:** el call site pasa `&full_config()`; verificado con `cargo check -p vantadb-server --tests` (exit 0) y comprobado con `rg` que los otros 11 call sites ya tenian dos argumentos. Es el mismo patron de FIND-903: la fila se verifica en el crate que la implementa y el dano vive en otro.
+- **Commit:** `15173ac78`

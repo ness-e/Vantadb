@@ -748,7 +748,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-911` | 🟡 Media | **`vantadb-server/tests/mcp_integration.rs` no compila: `handle_initialize` pide 2 argumentos y el test pasa 1** | `vantadb-server/tests/mcp_integration.rs:33` · `vantadb-mcp/src/handlers/initialize.rs:53` | 🟢 5 min | 🟡 P2 | 🆕 Pendiente (2026-11-29) | Medido el 2026-11-29: `cargo clippy -p vantadb-server --all-targets -- -D warnings` → `error[E0061]: this function takes 2 arguments but 1 argument was supplied` en `mcp_integration.rs:33` (`handle_initialize(None)`), y la firma real es `handle_initialize(params: Option<&Value>, config: &McpConfig)` (`vantadb-mcp/src/handlers/initialize.rs:53`). El fichero **no está modificado** en el árbol y su último toque es `db6ad7f79` (restauración de los 2365 paths), así que la firma se movió al extraer `handlers/` y el test quedó stale: el gate `--all-targets` de `vantadb-server` está **rojo en HEAD** y no lo ve ningún gate del camino rápido (ni `nextest -p vantadb` ni `-p vanta-memory`). Fix: `handle_initialize(None, &full_config())` — el helper `full_config()` ya existe en el mismo fichero (`:22-27`). Detectado al verificar `WIRE-19`; no se toca ahí porque es `vantadb-mcp` + test de área ajena. | Origen: verificación de `WIRE-19` (2026-11-29) | — |
 
 ## Baja 2026-11-30 - Residual del tooling de benches (ex FIND-203)
 
