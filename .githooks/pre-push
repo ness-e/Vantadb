@@ -151,6 +151,16 @@ if [ -n "$CHANGED" ]; then printf '%s\n' "$CHANGED" > "$RANGE_LIST"; fi
 
 if grep -q '\.rs$' "$RANGE_LIST" 2>/dev/null; then RS_CHANGED=1; fi
 if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock)$' "$RANGE_LIST" 2>/dev/null; then RS_CHANGED=1; fi
+# SRC_CHANGED (2026-11-30): el gate `downstream` de verify.ps1 juzga los crates
+# que DEPENDEN de lo cambiado. Su disparador es ESTE rango, nunca el worktree
+# (RULES §10): `src/` en lo que viaja -> consumidores; si no, `-NoDownstream`
+# para que el WIP de `src/` de otro carril no haga pagar un build de 6 crates a
+# un push de docs. FIND-903: el motor roto por un cambio de `src/**` no lo vio
+# el filtro local (`-p vantadb`) y CI lo cazó 44 min después en los 3 OSes.
+SRC_CHANGED=0
+if grep -qE '^src/' "$RANGE_LIST" 2>/dev/null; then SRC_CHANGED=1; fi
+DOWNSTREAM_FLAG="-NoDownstream"
+if [ "$SRC_CHANGED" -eq 1 ]; then DOWNSTREAM_FLAG="-IncludeDownstream"; fi
 
 echo "pre-push: $(wc -l < "$RANGE_LIST" | tr -d ' ') archivos en el rango (lo que viaja)."
 if [ "$RS_CHANGED" -eq 1 ]; then
@@ -299,9 +309,9 @@ for pair in \
     fi
 done
 
-echo "pre-push: running Rust gate (dev-tools/verify.ps1 -Skip $PS_SKIP)..."
+echo "pre-push: running Rust gate (dev-tools/verify.ps1 -Skip $PS_SKIP $DOWNSTREAM_FLAG)..."
 STATUS=0
-"$PS_EXE" -NoProfile -ExecutionPolicy Bypass -File "$VERIFY_PS1_WIN" -Skip "$PS_SKIP" || STATUS=$?
+"$PS_EXE" -NoProfile -ExecutionPolicy Bypass -File "$VERIFY_PS1_WIN" -Skip "$PS_SKIP" "$DOWNSTREAM_FLAG" || STATUS=$?
 if [ $STATUS -ne 0 ]; then
     echo ""
     echo "pre-push: Rust gate FAILED (exit code: $STATUS). Push BLOCKED."

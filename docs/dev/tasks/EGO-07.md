@@ -54,6 +54,29 @@ dato que el llamador cree buscable por significado y no lo es.
 - `cargo check --manifest-path vantadb-node/Cargo.toml --features embed-local` → **Finished**
   (la feature del binding compila de verdad, no sólo está declarada).
 
+### Cobertura declarada (pérdida aceptada por el owner, 2026-11-30)
+
+Los dos tests del path "sin proveedor" —`embed_on_put_without_provider_fails_loudly`
+(`src/sdk/api/memory.rs:3548-3549`) y
+`embed_on_put_batch_rejects_the_whole_batch_without_provider` (`:3586-3587`)— **no corren
+en CI, y no van a correr**. El motivo es estructural, no un olvido:
+
+- El comportamiento que prueban —«un put sin proveedor falla y **nombra** la feature»— sólo
+  existe en un build **sin** proveedores, y CI nunca produce uno: `ci-rust.yml` corre
+  `-p vantadb … -p vanta-memory …` en **una** invocación y `vanta-memory/Cargo.toml`
+  enciende `remote-inference` sobre `vantadb`, así que la **unificación de features**
+  vuelve la rama del `#[cfg(not(any(…)))]` inalcanzable. El test habría asertado contra
+  el path de Ollama (`localhost:11434`) y habría fallado por red, no por comportamiento.
+  Ese es el `#[cfg]` que lo deja honesto en ambos mundos: no se ejecuta donde mediría
+  otra cosa.
+- Verde medido donde sí es alcanzable: `cargo test -p vantadb --lib embed_on_put` sin
+  features de inferencia (3/3, ver Medición arriba).
+
+**Deuda declarada, si algún día se quiere esa cobertura:** una lane que compile
+`--no-default-features` **sin** `remote-inference`/`embed-local` y corra sólo ese filtro.
+Hoy no está en ningún gate (`profile.audit` hereda la unificación de CI); el `#[cfg]` es
+la decisión del owner (2026-11-30), no un pendiente abierto.
+
 ## Delta que queda (la fila NO se cierra)
 
 1. **El default del binding.** Compilar `embed-local` por defecto en `vantadb-node` exige

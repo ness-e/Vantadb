@@ -266,6 +266,37 @@ sift_validation, competitive_bench, etc.) via package-qualified `not (package(X)
 clauses (BND-06 scope-safe form). That list implements the two-tier split documented in this file
 (Fast Gate vs Heavy Certification) and changes only together with `certification.yml`.
 
+**`(package(vantadb-mcp) and binary(mcp_tests))` left that list on 2026-11-30, and the reason is a
+defect class, not a preference.** While it was excluded, the two `FIND-908` tests — the ones that
+stop `initialize` from lying about the number of tools — ran in **no** gate on `develop`:
+`profile.audit` inherits the `default-filter`, so the local pre-push `verify.ps1` and the
+audit-profile CI jobs skipped the whole binary, and CERT phase 07 counted it as `skipped`. It only
+ran in `HEAVY: Certification` (`push[main]` + PR + schedule). **A guard that never runs is not a
+guard.** `ci-rust.yml` already runs `-p vantadb-mcp` in the audit profile, so the guard now
+executes on every push to `develop`.
+
+- **Population, measured 2026-11-30** (`cargo nextest list -p vantadb-mcp --test mcp_tests
+  --profile audit`): **126 tests in the `mcp_tests` binary**, both `FIND-908` guards among them
+  (`test_initialize_tool_count_matches_tools_list`, `test_tool_catalog_total_matches_its_families`).
+  The **268** figure is the whole `vantadb-mcp` package (25 binaries); `FIND-908`'s
+  "206 passed / 1 skipped" was the package at that commit, not this binary — do not use 206 as the
+  binary's population.
+- **Cost, measured 2026-11-30** (`cargo nextest run -p vantadb-mcp --test mcp_tests --profile
+  audit --build-jobs 1`, Windows, `test-threads = 2`): **184.6 s of test execution**, 126/126
+  passed, 0 skipped — plus **461 s of compilation** when the test targets are stale (646.3 s wall
+  from a cold-ish target; `cargo nextest list` of the *package* alone, which builds all 25 test
+  targets, was 312.9 s).
+- **Verdict against the ~3 min budget: it does not fit.** 184.6 s of execution with no compilation
+  is already at the ceiling, and every lane pays it on every `src/**`-and-mcp push. The guard stays
+  (an excluded guard is the defect this entry exists for), so the alternative is a **dedicated
+  profile** selected explicitly by the mcp-aware CI job and by `verify.ps1`'s `downstream` step,
+  instead of `-p vantadb-mcp` inheriting it everywhere. Not adopted yet: adopting it needs the
+  wall-time proof above in one hot green run, and the tree was red with foreign WIP the whole
+  session that removed the exclusion.
+- **CERT side effect:** with the binary no longer excluded, the `05-mcp` phase of `certification.yml`
+  changes what it counts; its `listed == executed` guard is what says so, and the number in that run
+  is authoritative (not a cell in this file).
+
 **Rules for any new exclusion:**
 
 1. Every fast-gate test exclusion must be listed in this table with its category and rationale.
@@ -298,6 +329,25 @@ instrumented `coverage` re-run). It now lives in `nightly.yml` job
 `-IncludeCoverage` for on-demand use. Measured result: **509.4s → 209.5s warm**
 (<5 min target met; ADR-0031 §9 / STABLE-00 honored). FIND-163 is resolved by this
 change; residual note: run #3 was taken under the same host load as #2.
+
+**2026-11-30 — the `downstream` step stopped being opt-in, and 209.5 s is no longer the warm
+ceiling for a push that carries `src/**`.** `dev-tools/verify.ps1` already resolved the six crates
+that depend on `vantadb` (`cargo tree -i vantadb --workspace --depth 1`) and then measured
+`-p vantadb` alone — the resolution was wired and its output discarded. `FIND-903` is that shape:
+the engine changed, `vanta-memory` started deleting records with `vector: None`, and CI found it
+**44 minutes later on all three OSes**. The step now runs whenever the range carries `src/**`, and
+the trigger is the range, never the worktree (RULES §10): the pre-push hook passes
+`-IncludeDownstream`, or `-NoDownstream` when the range has no `src/`, so another lane's
+uncommitted `src/` cannot make a docs-only push pay for a consumer build.
+
+| Range | Delta | Note |
+|-------|-------|------|
+| no `src/**` | **+0 s** (0.9 s warm / 2.6 s cold of `cargo tree`) | the step names itself as not-run and prints the exact command |
+| `src/**` | **≥ 294 s measured, lower bound** | dependency compilation of the 6-consumer feature set, incomplete: the tree's foreign WIP killed the run twice that day. Inside it, measured separately: `-p vantadb-mcp` builds 25 test targets in 312.9 s and `mcp_tests` executes in 184.6 s. A green wall time is **declared debt** — measure it on the first hot run and replace this cell |
+| `src/**`, consumer that does not compile | same build cost | reported as **SKIP** with the crate and the compiler's first error line, never as a red: that is another lane's file, not this push's verdict. A consumer that **compiles and fails** is a red |
+
+Owner accepted the trade on 2026-11-30: the local gate pays minutes so CI does not pay three OSes
+× 44 minutes.
 
 ### Experimental Crate Circuit Breaker
 

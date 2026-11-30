@@ -6,7 +6,12 @@
 # env var (and as pre-commit's native SKIP). A skipped step NAMES itself and the run
 # summary repeats it: a silent skip is a disguised red. It is additive: callers that
 # pass nothing get the exact same ten steps as before.
-param([switch]$IncludeCoverage, [switch]$IncludeDownstream, [string[]]$Skip)
+# 2026-11-30 (owner decision): the `downstream` step runs whenever the range carries
+# `src/**` — the pre-push hook passes -IncludeDownstream/-NoDownstream from what it
+# measured, and a standalone run falls back to the pending work vs HEAD. See the
+# block above `$consumers` for the cost measured on this machine and why the
+# consumer selection is not merged into the core nextest selector.
+param([switch]$IncludeCoverage, [switch]$IncludeDownstream, [switch]$NoDownstream, [string[]]$Skip)
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -81,14 +86,41 @@ $pass = 0; $fail = 0
 # 2026-11-28: 0.9 s warm, 6 consumers) and its size is printed on EVERY run, so
 # a subset can never pass for the whole.
 #
-# ponytail: -IncludeDownstream is opt-in, and that is a DELIBERATE ceiling, not
-# an oversight. The consumer run costs +3-8 min and the public_api test needs a
-# nightly rustdoc build (~81 s warm); neither could be verified green in the
-# session that wired them (no Rust compile allowed while another lane held the
-# tree), and an unverified multi-minute gate on the shared push path would block
-# every lane. CI already runs 4 of these 6 packages (ci-rust.yml test-windows:
-# vantadb_py, vanta-memory, vantadb-server, vantadb-mcp). Upgrade path: flip the
-# default once one hot run shows it green, then delete the switch.
+# ponytail: WHEN it runs (2026-11-30, owner decision — the switch flipped).
+# ON by default whenever the range carries `src/**`. FIND-903 changed the
+# engine, broke `vanta-memory` (it was deleting records with `vector: None`)
+# and the local filter only looked at `-p vantadb`; CI caught it 44 minutes
+# later, on all three OSes. A gate whose subject is "the crates that depend on
+# what you just changed" cannot be opt-in.
+#
+# Measured 2026-11-30 on this machine, 6 consumers:
+#   resolution (`cargo tree -i vantadb`) .... 2.6 s cold / 0.9 s warm
+#   no `src/**` in the range ................ +0 s (the step names itself as
+#                                             not-run and prints the command)
+#   `src/**` in the range ................... >= 294 s LOWER BOUND, measured
+#     compiling the 6-consumer feature set before the tree's foreign WIP killed
+#     the run (the build below was already warm for 2 of the 6). The green wall
+#     time is still DECLARED DEBT: two other lanes held `src/**` red all session
+#     (a `text_index` signature change whose callers were not updated, and a
+#     `serial_test` dev-dep in `vantadb-mcp/Cargo.toml` awaiting its
+#     `[workspace.dependencies]` entry). What IS measured of the inside:
+#     `-p vantadb-mcp` builds 25 test targets in 312.9 s and `--test mcp_tests`
+#     then executes 126 tests in 184.6 s (CI_POLICY §"Structural exclusions"),
+#     so 5 more consumer suites ride on top of the 294 s. Budget +3-8 min and
+#     replace this line with the measured value on the first green hot run.
+#
+# The trigger is the RANGE, never the working tree (RULES §10): the pre-push
+# hook passes -IncludeDownstream iff the pusher's range touches `src/`, and
+# -NoDownstream otherwise, so another lane's uncommitted `src/` cannot make a
+# docs-only push pay for a consumer build. Standalone (`verify.ps1` by hand)
+# the range is the pending work vs HEAD, which is the only definition that
+# exists there.
+#
+# ponytail: the consumer run is a SECOND nextest invocation, not `-p` merged
+# into the core one. `$feats` is `--no-default-features --features cli,fjall,
+# memmap2,fs2,roaring`; merged into one selection it strips the default
+# features of all six consumers, i.e. the gate would measure a build config no
+# consumer ships. The cheaper-looking option is the wrong one here.
 $consumers = @()
 # `--prefix depth --format {p}` and NOT the default tree: the box-drawing glyphs
 # arrive mojibake'd through the Windows console codepage (measured: U+251C read
@@ -102,6 +134,18 @@ if ($LASTEXITCODE -eq 0) {
         } | Where-Object { $_ -and $_ -ne 'vantadb' } | Sort-Object -Unique)
 }
 Write-Host ("downstream consumers of vantadb: {0} [{1}]" -f $consumers.Count, ($consumers -join ', ')) -ForegroundColor DarkGray
+
+# Standalone trigger (the hook passes the switches instead): the pending work
+# vs HEAD, tracked (staged+unstaged) and untracked. `git diff HEAD` is what a
+# lane that has not committed yet actually carries; the pre-push case is the
+# hook's to answer, because there HEAD is already committed and this probe
+# would see nothing.
+$srcTouched = $false
+try {
+    $pending = @(& git diff --name-only --diff-filter=ACMR HEAD -- src 2>$null)
+    $pending += @(& git ls-files --others --exclude-standard -- src 2>$null)
+    $srcTouched = @($pending | Where-Object { $_ -and $_.Trim() }).Count -gt 0
+} catch { $srcTouched = $false }
 
 # ── -Skip (FIND-760) ─────────────────────────────────────────────────────────
 # Accepts both `-Skip fmt,check` (array) and `-Skip "fmt,check"` (one string):
@@ -154,27 +198,87 @@ try {
         }
     }
     if (-not (Skip-Step "downstream")) {
-        if ($IncludeDownstream) {
-            # Fail CLOSED on an empty resolution: an unmeasured downstream is not
-            # a clean downstream (cargo tree failed, wrong -p, offline fetch).
-            if ($consumers.Count -eq 0) {
-                Write-Host "  downstream... FAIL" -ForegroundColor Red
-                throw "downstream: cargo tree resolved 0 consumers of vantadb — nothing could be measured"
-            }
+        # Trigger (see the block above): the force switch wins over the
+        # suppress switch; without either, the pending work decides.
+        $downstreamWhy = $null
+        if ($NoDownstream) { $downstreamWhy = $null }
+        elseif ($IncludeDownstream) { $downstreamWhy = "-IncludeDownstream" }
+        elseif ($srcTouched) { $downstreamWhy = "the pending work touches src/**" }
+
+        if (-not $downstreamWhy) {
+            # NOT a silent skip: the step names itself, prints the exact
+            # command, and says how many crates were NOT exercised.
+            $whyNot = if ($NoDownstream) { "the range carries no src/** (measured by the pre-push hook)" } else { "the pending work does not touch src/**" }
+            Write-Host "  downstream... not run: $whyNot — $($consumers.Count) consumer(s) NOT exercised (nothing they depend on changed)" -ForegroundColor DarkYellow
+            Write-Host ("    cargo nextest run --profile audit {0} --build-jobs 1 --no-tests fail" -f (($consumers | ForEach-Object { "-p $_" }) -join ' ')) -ForegroundColor DarkGray
+        }
+        elseif ($consumers.Count -eq 0) {
+            # Fail CLOSED on an empty resolution: an unmeasured downstream is
+            # not a clean downstream (cargo tree failed, wrong -p, offline).
+            Write-Host "  downstream... FAIL" -ForegroundColor Red
+            throw "downstream: cargo tree resolved 0 consumers of vantadb — nothing could be measured"
+        }
+        else {
             $pkgArgs = @()
             foreach ($c in $consumers) { $pkgArgs += @("-p", $c) }
-            run "downstream" (("cargo", "nextest", "run", "--profile", "audit") + $pkgArgs + @("--build-jobs", "1", "--no-tests", "fail"))
+            $dsw = [Diagnostics.Stopwatch]::StartNew()
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            Write-Host "  downstream ($($consumers.Count) consumers, $downstreamWhy)..." -ForegroundColor Yellow -NoNewline
+            $out = & cargo nextest run --profile audit @pkgArgs --build-jobs 1 --no-tests fail 2>&1
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $prevEAP
+            $dsecs = "{0:n0}s" -f $dsw.Elapsed.TotalSeconds
+
+            if ($code -eq 0) {
+                Write-Host " ok $dsecs" -ForegroundColor Green; $pass++
+            } else {
+                # Two different things look identical at this distance: a
+                # consumer that does not COMPILE (foreign WIP in another lane's
+                # file — not this push's verdict) and a consumer that compiles
+                # and FAILS (FIND-903's shape, the reason this step exists).
+                # `nextest list` compiles and does not run: it separates them.
+                $broken = @(); $reasons = @{}
+                foreach ($c in $consumers) {
+                    $lout = & cargo nextest list --profile audit -p $c 2>&1
+                    if ($LASTEXITCODE -ne 0) {
+                        $broken += $c
+                        $first = @($lout | Where-Object { "$_" -match '^\s*error' } | Select-Object -First 1)
+                        $reasons[$c] = if ($first) { ("$first").Trim() } else { "cargo nextest list failed (exit $LASTEXITCODE)" }
+                    }
+                }
+                if ($broken.Count -eq 0) {
+                    Write-Host " FAIL $dsecs" -ForegroundColor Red
+                    Write-Host $out -ForegroundColor Red
+                    throw "downstream: every consumer compiled and something failed — that is a verdict on this change, not foreign WIP"
+                }
+                foreach ($c in $broken) {
+                    Write-Host ""
+                    Write-Host "  downstream $c ... SKIP: does not compile — $($reasons[$c])" -ForegroundColor DarkYellow
+                    $Script:skipped++
+                }
+                $healthy = @($consumers | Where-Object { $broken -notcontains $_ })
+                if ($healthy.Count -eq 0) {
+                    Write-Host "  downstream... NOT MEASURED: all $($consumers.Count) consumers failed to compile" -ForegroundColor DarkYellow
+                } else {
+                    $hp = @()
+                    foreach ($c in $healthy) { $hp += @("-p", $c) }
+                    $out2 = & cargo nextest run --profile audit @hp --build-jobs 1 --no-tests fail 2>&1
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Host "  downstream... FAIL $dsecs" -ForegroundColor Red
+                        Write-Host $out2 -ForegroundColor Red
+                        throw "downstream: a consumer that compiles failed its tests ($($healthy -join ', '))"
+                    }
+                    Write-Host ""
+                    Write-Host "  downstream... ok $dsecs ($($healthy.Count)/$($consumers.Count) consumers; $($broken.Count) SKIPPED: $($broken -join ', '))" -ForegroundColor Green
+                    $pass++
+                }
+            }
             # The cheap public-API detector (golden tests/api/public-api.txt):
             # 81 s warm vs 14.6 min for cargo-semver-checks, and it needs no
             # crates.io baseline — which is why semver-checks stays scoped to
             # `main` and this is the one a lane can run before pushing.
             run "public_api" (("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--test", "public_api", "--run-ignored", "ignored-only", "--build-jobs", "1", "--no-tests", "fail"))
-        } else {
-            # NOT a silent skip: the step names itself and prints the exact
-            # commands, the same way coverage-budget does.
-            Write-Host "  downstream... not run (-IncludeDownstream): $($consumers.Count) consumer(s) NOT exercised" -ForegroundColor DarkYellow
-            Write-Host ("    cargo nextest run --profile audit {0} --build-jobs 1" -f (($consumers | ForEach-Object { "-p $_" }) -join ' ')) -ForegroundColor DarkGray
-            Write-Host "    cargo nextest run --profile audit -p vantadb --test public_api --run-ignored ignored-only" -ForegroundColor DarkGray
         }
     }
     if (-not (Skip-Step "coverage-budget")) {

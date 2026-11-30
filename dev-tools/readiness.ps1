@@ -12,6 +12,7 @@
     check-links .................. 2.2 s   999 files, ~3745 internal links
     check-closure -Diff .......... 2.0 s   (1.5 s when it stops on a violation)
     actionlint (21 workflows) .... 8.4 s
+    disk guard (target/) ......... 6.8 s   idle; up to 45 s under I/O load
                                         ~26 s total
 
   Twenty-odd seconds cover the three gates that cost 60-minute cycles last week.
@@ -39,8 +40,8 @@
 
 .PARAMETER Skip
   Gate ids to skip: gen-index, check-docs, harness-contract, check-links,
-  check-closure, actionlint. Same idiom as verify.ps1 -Skip / SKIP=<id>.
-  A skipped gate NAMES itself; it is never silently absent.
+  check-closure, actionlint, disk-guard. Same idiom as verify.ps1 -Skip /
+  SKIP=<id>. A skipped gate NAMES itself; it is never silently absent.
 
 .PARAMETER TimeoutSeconds
   Per-gate wall-clock ceiling. Default 120.
@@ -81,6 +82,96 @@ foreach ($entry in $Skip) {
 $tmp = Join-Path $env:TEMP ("readiness-" + $PID)
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $sw = [Diagnostics.Stopwatch]::StartNew()
+
+# ── Disk guard (2026-11-30) ─────────────────────────────────────────────────
+# `target/debug/incremental` reached 17.28 GB and the disk filled twice (6.9 GB
+# free at the second one), which is why `[profile.dev] incremental = false`
+# exists (Cargo.toml:766 — verified: 0 files under target/debug/incremental).
+# The root fix is there; what was missing is the AVISO: a number, before the
+# Rust half of the gate spends 40 minutes writing into a full volume.
+#
+#   measure target/ once (86 188 files / 53.38 GB -> 6.8 s measured on this
+#   machine, 2026-11-30), name the biggest subdirectories, WARN at 40 GB,
+#   BLOCK at 55 GB (the volume is 475.8 GB with 7.9 GB free right now — the
+#   warning zone is where this tree already lives).
+#
+# Cost is I/O bound, so declare the range and not the best case: **6.8-7.7 s**
+# with the box idle, **45.1 s** measured while two other lanes were compiling
+# and the volume sat at 3.2 GB free (87 934 files walked). 45 s is the worst
+# case this battery absorbs; `-Skip disk-guard` exists for the day it is not
+# worth it, and the skip NAMES itself.
+#
+# It NEVER deletes anything. Removing target/ while another lane's build is
+# running is worse than a full disk: that build dies mid-link and takes every
+# other lane's artifacts with it. The operator deletes, on purpose, with
+# `pwsh dev-tools/target-cleanup.ps1` or by hand — the guard only makes the
+# number impossible to ignore.
+# THRESHOLD ON FREE SPACE, NOT ON target/ SIZE (re-derived 2026-11-30).
+#
+# The first cut warned at target/ >= 40 GB and blocked at 55 GB, derived from a
+# "~63 GB usable volume" assumption that does not hold on this machine: the
+# volume is 475.8 GB and `target/` legitimately reaches 57.8 GB (a single
+# `liblibrocksdb_sys*.rlib` is 1.3 GB). That made the gate PERMANENTLY RED, and
+# a gate that is always red is a gate everyone learns to skip — which is the
+# exact failure mode this battery exists to prevent.
+#
+# What actually killed us twice was FREE SPACE, not the size of `target/`: a full
+# build needs several GB and dies mid-link, taking every other lane's artifacts
+# with it. So the verdict is on free space; `target/` stays as the breakdown that
+# tells the operator WHERE to reclaim.
+$DiskFreeWarnGB = 15
+$DiskFreeBlockGB = 8
+$DiskWarnGB = 40
+$DiskBlockGB = 55
+if ($SkipSet.ContainsKey("disk-guard")) {
+    Write-Host "disk-guard — SKIPPED (-Skip disk-guard): target/ NOT measured" -ForegroundColor DarkYellow
+} else {
+    $targetDir = Join-Path $ProjectRoot "target"
+    if (-not (Test-Path -LiteralPath $targetDir)) {
+        Write-Host "disk-guard: target/ does not exist — nothing to measure" -ForegroundColor DarkGray
+    } else {
+        $dsw = [Diagnostics.Stopwatch]::StartNew()
+        $prefixLen = $targetDir.TrimEnd('\', '/').Length + 1
+        $total = 0L
+        $byDir = @{}
+        $fileCount = 0
+        foreach ($f in @(Get-ChildItem -LiteralPath $targetDir -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $total += $f.Length
+            $fileCount++
+            $relName = $f.FullName.Substring($prefixLen)
+            $sep = $relName.IndexOfAny([char[]]@('\', '/'))
+            $key = if ($sep -gt 0) { $relName.Substring(0, $sep) } else { '(loose files in target/)' }
+            $byDir[$key] = [long]$byDir[$key] + $f.Length
+        }
+        $dsw.Stop()
+        $totalGB = [math]::Round($total / 1GB, 2)
+        $vol = Get-PSDrive C -ErrorAction SilentlyContinue
+        $freeGB = if ($vol) { [math]::Round($vol.Free / 1GB, 2) } else { $null }
+        # The verdict is on free space when it is measurable; target/ size is the
+        # fallback for volumes we cannot query.
+        $label = if ($null -ne $freeGB) {
+            if ($freeGB -lt $DiskFreeBlockGB) { "BLOCK" } elseif ($freeGB -lt $DiskFreeWarnGB) { "WARN" } else { "ok" }
+        } else {
+            if ($totalGB -ge $DiskBlockGB) { "BLOCK" } elseif ($totalGB -ge $DiskWarnGB) { "WARN" } else { "ok" }
+        }
+        $color = if ($label -eq "BLOCK") { "Red" } elseif ($label -eq "WARN") { "DarkYellow" } else { "Green" }
+        Write-Host ("disk-guard {0}: {1:n2} GB free (warn <{2} / block <{3}) · target/ {4:n2} GB in {5} files, {6:n1}s at {7}" -f `
+                $label, $freeGB, $DiskFreeWarnGB, $DiskFreeBlockGB, $totalGB, $fileCount, $dsw.Elapsed.TotalSeconds,
+            (Get-Date -Format 'yyyy-MM-dd HH:mm')) -ForegroundColor $color
+        $byDir.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object {
+            Write-Host ("    {0,-28} {1,8:n2} GB" -f $_.Key, ($_.Value / 1GB)) -ForegroundColor $color
+        }
+        if ($label -eq "BLOCK") {
+            Write-Host "disk-guard: free space is below the floor — the Rust gate refuses to start a build that would die mid-link." -ForegroundColor Red
+            Write-Host "disk-guard: nothing was deleted. Free it deliberately: pwsh dev-tools/target-cleanup.ps1 (or -Skip disk-guard if this is a false alarm)." -ForegroundColor Red
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            exit 1
+        }
+        if ($label -eq "WARN") {
+            Write-Host "disk-guard: advisory only — this run continues. Fix the number before the next one (target-cleanup.ps1)." -ForegroundColor DarkYellow
+        }
+    }
+}
 
 # One uniform runner: the child is a real process so a hang can be killed.
 # Output goes to FILES, not to a pipe: a gate that dies mid-line must not take

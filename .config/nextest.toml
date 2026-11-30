@@ -9,6 +9,19 @@
 # parse this filter when a name only existed in another package. Qualified
 # exclusions are no-ops outside their package and keep workspace-wide runs
 # excluding exactly the same binaries.
+# `vantadb-mcp/tests/mcp_tests` used to be excluded from the filter below, and
+# that made the FIND-908 guard INERT on develop: `profile.audit` inherits this
+# filter, so the test asserting `initialize` agrees with `tools/list` never ran
+# on a push to develop (measured 2026-11-30: 0 executions across the 30 jobs of
+# ci-rust, and CERT phase 07 counts them as skipped). It only ran in
+# HEAVY: Certification, which is `push[main]` + PR + schedule. A guard that
+# never runs is not a guard: it was removed from the list on 2026-11-30.
+# Cost of the removal, measured 2026-11-30 (`-p vantadb-mcp --test mcp_tests`,
+# profile audit, test-threads 2): 126 tests, 184.6 s of execution — at the ~3 min
+# ceiling, and it does not include the build. It stays in the filter list removal
+# because an excluded guard is the defect; if the budget has to be honoured, the
+# alternative is a dedicated profile selected explicitly, not re-excluding it
+# (see docs/dev/operations/CI_POLICY.md §"Structural exclusions").
 default-filter = """\
 not (package(vantadb) and binary(benchmark_internal)) \
 and not (package(vantadb) and binary(benchmark_datasets)) \
@@ -61,7 +74,6 @@ and not (package(vantadb) and binary(multi_process_lock)) \
 and not (package(vantadb) and binary(mutations)) \
 and not (package(vantadb) and binary(storage)) \
 and not (package(vantadb) and binary(tombstone_ann_vstore)) \
-and not (package(vantadb-mcp) and binary(mcp_tests)) \
 and not (package(vantadb) and binary(multilingual_tokenizer_integration)) \
 and not (package(vantadb) and binary(memory_telemetry)) \
 and not (package(vantadb) and binary(regression_certification)) \
