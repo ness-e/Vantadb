@@ -145,3 +145,34 @@ declara con el número.
   esta tarea tiene prohibido). Sin cambio de código no hay diff que verificar; el gate de
   harness sí corrió: `node dev-tools/check-harness-contract.mjs --root .` → 11/11 ok.
 - Recall: sin cambio de código, `(key, score)` no puede moverse.
+
+## Aporte del carril FIND-915/916 (2026-11-30, mismo fichero)
+
+El arreglo vive en `src/sdk/search/vector.rs`, que este carril tenía vedado; lo
+implementó el carril de `FIND-915/916` sobre el reparto de arriba:
+
+- **Qué se hizo:** el `get_many` del `PostFilter` ya **no** hidrata `min(ventana, N)`.
+  Itera los candidatos **en orden de rango** en trozos de `top_k` y **corta en cuanto la
+  página está llena** ⇒ hidrata lo que la página necesita, no la ventana entera. El
+  resultado no puede moverse: los candidatos se visitan en el mismo orden y sólo dejan de
+  leerse los que caen después del punto de llenado.
+- **Medido (soak 300 turnos, dos corridas por variante, mismo `.pyd` por lado):**
+
+  | | antes | después |
+  |---|---|---|
+  | factor p50 (gate <= 3,0x) | **15,707x / 18,749x** | **8,657x / 8,726x** |
+  | µs/clave 105 -> 315 | 5,235 / 6,25 | **2,886 / 2,909** |
+  | p50 último checkpoint | 6,534 / 10,237 ms | **4,822 / 4,171 ms** |
+
+- **Vara de la fila (<= 2x): NO alcanzada.** El residuo, con su número: a 315 claves el
+  recuento por sesión es **~39** (315/8 sesiones) y no limpia el margen 4x de la puerta
+  (**128**), así que el sondeo se paga **por diseño** y el coste dominante es el
+  `records_for_namespace` O(namespace) — 315 registros hidratados por consulta, otro dueño
+  (`src/sdk/serialization/impl_export.rs`). El corte en rango sólo puede tocar la parte ANN;
+  por eso baja a la mitad y se detiene ahí. Bajar el margen a 1 abriría la puerta a 315 claves,
+  pero es relajar la vara de recall de `FIND-906`: **no se hizo**.
+- **Contrato de `FIND-596` intacto:** `test_post_filter_partial_ann_window_triggers_exact_fallback`
+  verde (el fallback de página corta sigue disparando con `fallbacks == 1`).
+- **Verificado:** `cargo nextest run -p vantadb --profile audit --build-jobs 2` **3083/3083**
+  (4 skipped); `cargo test -p vantadb --lib -- sdk::search::vector::tests` **9/9**.
+
