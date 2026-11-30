@@ -491,23 +491,33 @@ try {
         } else {
             # ── FIND-921 (2nd incident): gen-index reads the WORKTREE ────────────
             # `gen-index --write` indexes every frontmattered doc it can SEE, not
-            # what is in the history. An untracked task file from another lane is
+            # what is in the history. An untracked task file from another lane was
             # therefore baked into docs/index.md and the required gate
-            # `Generated indexes are current` goes red on a tree whose committed
-            # doc count does not match the index (measured 2026-11-30: 967 vs 965,
+            # `Generated indexes are current` went red on a tree whose committed
+            # doc count did not match the index (measured 2026-11-30: 967 vs 965,
             # and the index pointed at two files that `git ls-tree HEAD` did not
-            # have). The guard is loud on purpose: the operator either commits
-            # those documents or names the owner.
+            # have).
+            #
+            # The fix is not "refuse" (that would deadlock every lane behind any
+            # other lane's new task file): VANTA_INDEX_ONLY_TRACKED makes the
+            # generator build the corpus from the index in use — HEAD plus the
+            # paths this commit stages — which is exactly what CI regenerates from.
+            # The skipped documents are named so nobody wonders why they are absent.
             $untrackedDocs = @(& git ls-files --others --exclude-standard -- 'docs' 2>$null |
-                    Where-Object { $_ -match '\.md$' })
-            if ($untrackedDocs.Count -gt 0 -and $env:ALLOW_UNTRACKED_DOCS -ne '1') {
-                Write-Host "REFUSED: gen-index reads the worktree, so these UNTRACKED documents would be" -ForegroundColor Red
-                Write-Host "baked into docs/index.md while the history does not have them:" -ForegroundColor Red
-                foreach ($u in $untrackedDocs) { Write-Host "  $u" -ForegroundColor Red }
-                Write-Host "Fix: commit them (or add them to -Paths), or delete them. Escape hatch when they are" -ForegroundColor Yellow
-                Write-Host "deliberately not part of this commit: ALLOW_UNTRACKED_DOCS=1 (the index gate may then be red)." -ForegroundColor Yellow
-                throw "refusing to regenerate the doc index with $($untrackedDocs.Count) untracked document(s)"
+                    Where-Object { $_ -match '\.md$' } |
+                    Where-Object {
+                        # Only docs the generator would actually index: it keys on
+                        # frontmatter, so a scratch note without it cannot pollute
+                        # docs/index.md.
+                        $head = Get-Content -LiteralPath $_ -TotalCount 1 -ErrorAction SilentlyContinue
+                        $head -eq '---'
+                    })
+            if ($untrackedDocs.Count -gt 0) {
+                Write-Host "NOTE: $($untrackedDocs.Count) untracked document(s) will NOT enter the index (not part of this commit):" -ForegroundColor Yellow
+                foreach ($u in $untrackedDocs) { Write-Host "  $u" -ForegroundColor Yellow }
             }
+            $prevIndexScope = $env:VANTA_INDEX_ONLY_TRACKED
+            $env:VANTA_INDEX_ONLY_TRACKED = '1'
             Write-Host "closure doc in the commit ($($closureDocPath.Count) path(s)) — regenerating the doc index..."
             $genOut = @(& node scripts/docs/gen-index.mjs --write 2>&1)
             $genExit = $LASTEXITCODE
@@ -549,7 +559,10 @@ try {
             # corpus mid-run, or a frontmatter the generator cannot index). Fail
             # with the EXACT command instead of committing a red index.
             & node scripts/docs/gen-index.mjs --check *> $null
-            if ($LASTEXITCODE -ne 0) {
+            $indexCheckExit = $LASTEXITCODE
+            if ($null -eq $prevIndexScope) { Remove-Item Env:VANTA_INDEX_ONLY_TRACKED -ErrorAction SilentlyContinue }
+            else { $env:VANTA_INDEX_ONLY_TRACKED = $prevIndexScope }
+            if ($indexCheckExit -ne 0) {
                 throw "the generated doc index is STILL stale after --write. Run: node scripts/docs/gen-index.mjs --write  (then retry this commit)"
             }
         }
