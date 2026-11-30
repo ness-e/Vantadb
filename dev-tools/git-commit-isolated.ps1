@@ -489,6 +489,25 @@ try {
         if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
             Write-Host "WARNING: node not found — the doc index was NOT regenerated; gen-index --check will be stale." -ForegroundColor Yellow
         } else {
+            # ── FIND-921 (2nd incident): gen-index reads the WORKTREE ────────────
+            # `gen-index --write` indexes every frontmattered doc it can SEE, not
+            # what is in the history. An untracked task file from another lane is
+            # therefore baked into docs/index.md and the required gate
+            # `Generated indexes are current` goes red on a tree whose committed
+            # doc count does not match the index (measured 2026-11-30: 967 vs 965,
+            # and the index pointed at two files that `git ls-tree HEAD` did not
+            # have). The guard is loud on purpose: the operator either commits
+            # those documents or names the owner.
+            $untrackedDocs = @(& git ls-files --others --exclude-standard -- 'docs' 2>$null |
+                    Where-Object { $_ -match '\.md$' })
+            if ($untrackedDocs.Count -gt 0 -and $env:ALLOW_UNTRACKED_DOCS -ne '1') {
+                Write-Host "REFUSED: gen-index reads the worktree, so these UNTRACKED documents would be" -ForegroundColor Red
+                Write-Host "baked into docs/index.md while the history does not have them:" -ForegroundColor Red
+                foreach ($u in $untrackedDocs) { Write-Host "  $u" -ForegroundColor Red }
+                Write-Host "Fix: commit them (or add them to -Paths), or delete them. Escape hatch when they are" -ForegroundColor Yellow
+                Write-Host "deliberately not part of this commit: ALLOW_UNTRACKED_DOCS=1 (the index gate may then be red)." -ForegroundColor Yellow
+                throw "refusing to regenerate the doc index with $($untrackedDocs.Count) untracked document(s)"
+            }
             Write-Host "closure doc in the commit ($($closureDocPath.Count) path(s)) — regenerating the doc index..."
             $genOut = @(& node scripts/docs/gen-index.mjs --write 2>&1)
             $genExit = $LASTEXITCODE
