@@ -2212,9 +2212,14 @@ pub struct WalReader {
 impl WalReader {
     /// Open a WAL file and validate its header.
     ///
-    /// An **encrypted** (v4) WAL needs its key: use [`WalReader::open_with_key`].
-    /// Opening one without a key fails with
-    /// [`Error::EncryptionKeyRequired`] — never with a corruption error.
+    /// An **encrypted** (v4) WAL needs its key: use `WalReader::open_with_key`.
+    /// Opening one without a key fails with `Error::EncryptionKeyRequired` -
+    /// never with a corruption error.
+    ///
+    /// Plain backticks, not intra-doc links: both items are
+    /// `#[cfg(feature = "encryption")]`, so the workspace rustdoc (which builds
+    /// without that feature) cannot resolve them and `-D warnings` turns the
+    /// links into hard errors (measured 2026-11-30).
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_impl(path, None)
     }
