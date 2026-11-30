@@ -2,16 +2,16 @@
 title: "FIND-829: el tag ciego es recuperable por diccionario - falta la clave del indice"
 kind: task
 status: active
-description: "PARCIAL (D5): medicion del ataque de diccionario contra el indice real (40/40 tokens, 100 por ciento), contrato de la version con clave y DECISION DE ARQUITECTURA cerrada (vanta-arch, 2026-11-28): k_blind por familia desde el DEK del backend, TagKey explicito, modo sin clave = formato de hoy (rebuild cero para bases planas), master rotation no invalida tags. NO implementado."
+description: "PARCIAL (8/9): k_blind implementado y medido (40/40 sin clave → 0/40 con clave), modo sin clave byte-identico (rebuild cero para bases planas). Cerrados los tests 3 y 4: rotar la master key no cambia un tag ni dispara rebuild; un indice sin clave en base con clave da Validation en read-only, nunca lista vacia. Falta la lane CI que ejecute --features encryption (vanta-lead)."
 ---
 
-# FIND-829: el `tag8` del índice es reversible por diccionario (PARCIAL: medición + contrato)
+# FIND-829: el `tag8` del índice es reversible por diccionario (PARCIAL 8/9: implementado y medido; falta la lane CI)
 
 ## Metadata
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-829`)
 - **Origen:** cierre de `FIND-513` (2026-11-27) · **Ver:** `FIND-513`, `FIND-830`
 - **Prioridad:** 🟡 Media
-- **Estado:** ⏳ IN PROGRESS - pasos 1-7 implementados y medidos (2026-11-30): `k_blind` activo, diccionario 40/40 → **0/40** en base cifrada, base plana byte-identica. Faltan los tests 3-4 del contrato, la matriz CI y el bench del HMAC.
+- **Estado:** ⏳ IN PROGRESS - 8/9 pasos (2026-11-30): `k_blind` activo y medido (diccionario 40/40 → **0/40** en base cifrada, base plana byte-identica), y cerrados los tests 3-4 del contrato (rotación sin rebuild; `Validation` en read-only). Falta sólo la lane CI con `--features encryption` (`vanta-lead`).
 - **Dueño del delta:** `vanta-arch` (el secreto por base y su registro) → después un carril Rust
 
 ## Lo que YA está hecho
@@ -624,9 +624,9 @@ que no necesita el secreto: el número medido y el diseño con sus opciones.
 | 4. ~26 call sites + op-builders | ✅ | `impl_index`, `impl_text_index`, `impl_rebuild`, `lexical`, `sparse`, `debug`, `debug_ops`, `api/memory`, `attestation` |
 | 5. Versionado mode-aware | ✅ | `TagKey::{text,derived,sparse}_schema_version`, `sparse_key_prefix`, `TextIndexSpec::current`, marcador `v5` |
 | 6. Guards de consulta | ✅ texto + sparse | `ensure_text_index_query_ready`, `ensure_sparse_index_query_ready` |
-| 7. Tests del contrato | 3 de 4 | ver abajo |
+| 7. Tests del contrato | ✅ 4 de 4 + el invertido | ver abajo |
 | 8. `SECURITY.md` + runbook | ✅ (runbook en `STORAGE_VERSIONING.md`) | — |
-| 9. Matriz CI | ❌ pendiente (`vanta-lead`) | — |
+| 9. Matriz CI | ❌ pendiente (`vanta-lead`) — ver §Matriz CI | — |
 
 ### La clave que quedó
 
@@ -667,10 +667,7 @@ cargo nextest run -p vantadb --profile audit --build-jobs 2 \
 
 ### Delta exacto que queda (para cerrar la fila)
 
-1. **Tests 3 y 4 del contrato** (rotación de master key ⇒ mismos tags, sin
-   rebuild; índice v4 en base con clave ⇒ `Validation` en read-only):
-   no escritos. La propiedad está razonada sobre `registry.rs:709-775` (rotate
-   re-envuelve y no toca DEK ni `db_salt`) pero **no medida**.
+1. **Tests 3 y 4 del contrato** — ✅ **cerrados el 2026-11-30** (§Contrato cerrado).
 2. **Guard de modo del derived**: no añadido a propósito, con evidencia —
    las lecturas del derived son *prefijo + valor* (`namespace_index_prefix`,
    `payload_index_prefix`, `impl_export.rs:122,164`), **nunca** el tag, así que
@@ -681,9 +678,106 @@ cargo nextest run -p vantadb --profile audit --build-jobs 2 \
    --all-features -- -D warnings` completo, `cargo nextest --profile audit
    --workspace`, `certified_delete` 17/17, `cargo test -p vanta-memory -j 2`.
 4. **Matriz CI** (paso 9): `--no-default-features`, `--features encryption`,
-   `--features "encryption server"` — de `vanta-lead`.
+   `--features "encryption server"` — de `vanta-lead`. Ver §Matriz CI.
 5. **Bench del HMAC** (`canonical_p99` + `BENCHMARKS.md`): la fila pide medir el
    coste marginal; `≈400 ns/etiqueta` sigue siendo una estimación de §2.5.
+
+---
+
+## Contrato cerrado (2026-11-30) — los dos steps que faltaban
+
+### Test 3 — la rotación de la master key no invalida el índice
+
+`f829_master_key_rotation_keeps_the_index_tags_and_needs_no_rebuild`
+(`src/sdk/serialization/impl_index.rs`).
+
+| Assert | Qué pincha |
+|---|---|
+| `tag_key().is_keyed()` + `tag ≠ Unkeyed.token(..)` | la premisa no es vacua: la base está cifrada y los tags son HMAC |
+| `rotate()` devuelve `key_version + 1` | la rotación **ocurrió**; sin esto el test probaría que nada cambió en un no-op |
+| `tag_after == tag_before` | `k_blind` es invariante ⇒ **el DEK no cambió** |
+| `state_after.rebuilt_at_ms == state_before.rebuilt_at_ms` | **no hubo rebuild** (el marcador sólo lo escribe el rebuild, `impl_rebuild.rs:211`) |
+| `keys_after == keys_before` (byte a byte, ordenados) | el índice quedó idéntico, no re-materializado con otro resultado |
+| `text_hits("secret1")` igual antes y después | la consulta sigue contestando |
+
+Si alguien implementa **rotación de DEK** sin bump de schema, los tres últimos
+asserts fallan: es la protección que §2.5 (ROTACIÓN) prometió "con un test, no
+con un comentario".
+
+### Test 4 — índice sin clave dentro de una base con clave: `Validation`, nunca vacío
+
+`f829_unkeyed_index_in_a_keyed_database_is_rejected_on_read_only`.
+
+1. Base **cifrada** (Fjall), dos registros, índice construido con clave; se
+   verifica que el `key_format` keyed ya difiere del histórico.
+2. Se **degrada el estado** a la layout sin clave (`TEXT_INDEX_SCHEMA_VERSION` +
+   `KEY_FORMAT`) — es exactamente lo que deja un build anterior sobre una base
+   que después se cifra.
+3. **Open read-only** con la clave: `search` devuelve
+   `Validation { field: "text_index_schema" }`. Sin el guard el resultado sería
+   `Ok(vec![])` — indistinguible de "no hay coincidencias", el fallo `R1` de
+   `FIND-830`.
+4. **Open escribible**: `ensure_indexes_current` reconstruye, el estado vuelve a
+   coincidir con el spec y la misma consulta devuelve los dos registros.
+
+El paso 3 es el que el contrato de §2.5 pedía: un open read-only **no**
+reconstruye (`builder.rs:244`), así que el rechazo sólo puede venir del camino
+de consulta.
+
+### Matriz CI — qué cubre el cambio y qué falta
+
+Medido sobre `.github/workflows/ci-rust.yml` (2026-11-30):
+
+| Combinación | Dónde | ¿Cubre el modo con clave? |
+|---|---|---|
+| `--all-features` (clippy, `:294`) | ci-rust | **compila** `TagKey::Blind` y los 6 tests `f829`; no los **ejecuta** |
+| `--features "cli,arrow,tls,opentelemetry"` (nextest, `:518,562,613`) | ci-rust | ❌ sin `encryption` ⇒ los `#[cfg(feature = "encryption")]` no existen |
+| `--features "cli,fjall,memmap2,fs2,encryption"` (`:1254,1296`) | Miri | corre bajo Miri con filtro `-- miri`: los `f829` no matchean |
+| `--features "cli,arrow,tls,opentelemetry,<embed>"` (`:802`) | ci-rust | ❌ sin `encryption` |
+
+**Conclusión:** hoy **ninguna lane ejecuta** los tests del modo con clave
+(`f829_keyed_tag_is_not_recovered_by_dictionary`,
+`f829_two_databases_tag_the_same_token_differently`, y los dos nuevos). El
+código compila (`--all-features`) pero su comportamiento medido no corre en CI.
+
+**Lane que falta (para `vanta-lead`, `.github/**` fuera de mi zona):**
+
+```yaml
+cargo nextest run -p vantadb --profile audit --features encryption --build-jobs 2 \
+  -E 'test(f829) or test(f830) or test(f513)' --no-tests fail
+```
+
+Barato: 6 tests, 4 s de ejecución; el coste es el `cargo build` con
+`encryption` (ya cacheado por el job de clippy `--all-features` si comparte
+`shared-key`). Las otras dos combinaciones del contrato
+(`--no-default-features` y `--features "encryption server"`) ya están cubiertas
+por `cargo clippy --all-features` para **compilación**; lo que no existe es una
+lane de **ejecución** con `encryption`, que es la de arriba.
+
+### Verificación corrida (2026-11-30)
+
+```
+cargo nextest run -p vantadb --features encryption --build-jobs 2 -E 'test(f829)' --no-tests fail
+→ 6 tests run: 6 passed   (4 previos + los 2 nuevos)
+cargo nextest run -p vantadb --profile audit --build-jobs 2 \
+  -E 'test(f829) or test(f830) or test(f513) or test(text_index) or test(posting)' --no-tests fail
+→ 85 tests run: 85 passed
+cargo test -p vantadb --test certified_delete -- --test-threads=12
+→ 17 passed
+cargo test -p vanta-memory -j 2
+→ 2 passed, 1 ignored
+RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib
+→ 0 warnings
+cargo clippy -p vantadb --all-targets --features encryption -- -D warnings
+→ limpio
+cargo fmt --check
+→ limpio
+```
+
+Población: 6 tests con `--features encryption` (los 2 nuevos corren 2.9 s y
+3.1 s, y fallan si se invierte cualquiera de sus asserts), 85 en el filtro
+`audit` (los keyed no existen sin la feature — de ahí la lane que falta).
+
 
 ### Notas de implementación (no obvias)
 

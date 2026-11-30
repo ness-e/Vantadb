@@ -837,6 +837,225 @@ mod tests {
         assert_eq!(ea.tag_key().token("memory"), ea.tag_key().token("memory"));
     }
 
+    // ─── FIND-829: rotation keeps the tags; a stale layout is not silent ──
+
+    /// Sorted record keys of a text query — the observable both the rotation
+    /// and the rebuild must preserve.
+    #[cfg(feature = "encryption")]
+    fn text_hits(db: &Embedded, query: &str) -> Vec<String> {
+        let mut keys: Vec<String> = db
+            .search(crate::sdk::MemorySearchRequest {
+                namespace: "ns1".into(),
+                text_query: Some(query.into()),
+                top_k: 10,
+                ..Default::default()
+            })
+            .expect("text search")
+            .into_iter()
+            .map(|hit| hit.record.key)
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[cfg(feature = "encryption")]
+    fn open_keyed_read_only(dir: &std::path::Path, key: &str) -> Embedded {
+        Embedded::open_with_config(crate::config::Config {
+            storage_path: dir.to_string_lossy().into_owned(),
+            backend_kind: crate::backend::BackendKind::Fjall,
+            encryption_key: Some(key.to_string()),
+            read_only: true,
+            ..Default::default()
+        })
+        .expect("open keyed database read-only")
+    }
+
+    /// `FIND-829` contract #3: rotating the **master key** re-wraps the DEKs
+    /// and leaves `db_salt` alone (`crypto/registry.rs:756,763-775`), so
+    /// `k_blind` — and with it every tag — is invariant. The index therefore
+    /// survives the rotation **with no rebuild**, which is the whole reason
+    /// the key is derived from the DEK and not from the KEK.
+    ///
+    /// Pinned mechanically, not argued: the tag bytes, the text-index state
+    /// (`rebuilt_at_ms`, the rebuild marker) and the on-disk key set must all
+    /// be identical after the reopen. A future DEK rotation implemented
+    /// without a schema bump fails here.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn f829_master_key_rotation_keeps_the_index_tags_and_needs_no_rebuild() {
+        use crate::crypto::registry::KeyRegistry;
+
+        const NS: &str = "ns1";
+        const OLD_KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        const NEW_KEY: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (tag_before, state_before, keys_before, hits_before) = {
+            let db = open_keyed(dir.path(), OLD_KEY);
+            for i in 0..3 {
+                db.put(crate::sdk::MemoryInput::new(
+                    NS,
+                    format!("k{i}"),
+                    format!("secret{i} filler"),
+                ))
+                .expect("put");
+            }
+            let engine = db.engine_handle().unwrap();
+            assert!(
+                engine.tag_key().is_keyed(),
+                "the rotation test is vacuous on an unkeyed database"
+            );
+            let tag = engine.tag_key().token("secret1");
+            assert_ne!(
+                tag,
+                crate::text_index::TagKey::Unkeyed.token("secret1"),
+                "the keyed tag must not be the keyless one"
+            );
+            let state = Embedded::load_text_index_state(&engine)
+                .unwrap()
+                .expect("text index state");
+            let mut keys: Vec<Vec<u8>> = engine
+                .scan_partition(BackendPartition::TextIndex)
+                .unwrap()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+            keys.sort();
+            assert!(!keys.is_empty(), "the index must be populated");
+            let hits = text_hits(&db, "secret1");
+            assert_eq!(hits, vec!["k1".to_string()], "the query works before");
+            db.close().expect("close before the rotation");
+            (tag, state, keys, hits)
+        };
+
+        // The rotation, with the database closed (the operator's `encryption
+        // rotate`, `cli_handlers/encryption.rs:183`).
+        let data_dir = dir.path().join("data");
+        let material = crate::crypto::resolve_master_key_material_strict(Some(OLD_KEY), None, None)
+            .expect("material");
+        let new_material =
+            crate::crypto::resolve_master_key_material_strict(Some(NEW_KEY), None, None)
+                .expect("new material");
+        let mut registry = KeyRegistry::open_or_create(&data_dir, &material[..]).expect("registry");
+        let version_before = registry.key_version();
+        let version_after = registry.rotate(&new_material[..]).expect("rotation");
+        assert_eq!(
+            version_after,
+            version_before + 1,
+            "the rotation must bump the key version — otherwise this test proves nothing"
+        );
+        drop(registry);
+
+        // Reopen with the **new** key: same tags, same index, same results.
+        let db = open_keyed(dir.path(), NEW_KEY);
+        let engine = db.engine_handle().unwrap();
+        assert!(engine.tag_key().is_keyed());
+        assert_eq!(
+            engine.tag_key().token("secret1"),
+            tag_before,
+            "rotating the master key must not change a tag: k_blind is derived \
+             from the DEK, which the rotation re-wraps but does not replace"
+        );
+        let state_after = Embedded::load_text_index_state(&engine)
+            .unwrap()
+            .expect("text index state");
+        assert_eq!(
+            state_after.rebuilt_at_ms, state_before.rebuilt_at_ms,
+            "the reopen rebuilt the text index: the rotation invalidated the tags"
+        );
+        assert_eq!(state_after.schema_version, state_before.schema_version);
+        let mut keys_after: Vec<Vec<u8>> = engine
+            .scan_partition(BackendPartition::TextIndex)
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        keys_after.sort();
+        assert_eq!(
+            keys_after, keys_before,
+            "the index keys must be byte-identical across the rotation"
+        );
+        assert_eq!(
+            text_hits(&db, "secret1"),
+            hits_before,
+            "the rotated database must answer the same query"
+        );
+    }
+
+    /// `FIND-829` contract #4, the `FIND-830` `R1` lesson: an index left in
+    /// the **unkeyed** layout inside a database that is now keyed cannot be
+    /// read with keyed tags. A writable open rebuilds it; a **read-only** open
+    /// cannot, and must say so with `Validation` — never an empty list, which
+    /// is indistinguishable from "no matches".
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn f829_unkeyed_index_in_a_keyed_database_is_rejected_on_read_only() {
+        const NS: &str = "ns1";
+        const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let db = open_keyed(dir.path(), KEY);
+            db.put(crate::sdk::MemoryInput::new(NS, "k1", "hello world"))
+                .expect("put");
+            db.put(crate::sdk::MemoryInput::new(NS, "k2", "goodbye world"))
+                .expect("put");
+            assert_eq!(text_hits(&db, "world").len(), 2, "both mention 'world'");
+
+            // Simulate the index an **unkeyed** build left behind: the state
+            // record still carries the historical schema and key format while
+            // the database is keyed. This is exactly the upgrade path.
+            let engine = db.engine_handle().unwrap();
+            let mut state = Embedded::load_text_index_state(&engine)
+                .unwrap()
+                .expect("text index state");
+            assert_ne!(
+                state.key_format,
+                crate::text_index::KEY_FORMAT,
+                "the keyed state must already differ from the unkeyed format"
+            );
+            state.schema_version = crate::text_index::TEXT_INDEX_SCHEMA_VERSION;
+            state.key_format = crate::text_index::KEY_FORMAT.to_string();
+            Embedded::write_text_index_state(&engine, &state).expect("write stale state");
+            drop(engine);
+            db.close().expect("close");
+        }
+
+        // Read-only: no rebuild runs (`builder.rs:244`), so the query path has
+        // to be the one that refuses — `FIND-830` `R1`.
+        let ro = open_keyed_read_only(dir.path(), KEY);
+        let err = ro
+            .search(crate::sdk::MemorySearchRequest {
+                namespace: NS.into(),
+                text_query: Some("world".into()),
+                top_k: 10,
+                ..Default::default()
+            })
+            .expect_err("a stale index must not answer, and must never answer with an empty list");
+        assert!(
+            matches!(&err, crate::error::Error::Validation { field, .. } if field == "text_index_schema"),
+            "read-only on a stale index must be a Validation on the schema, got: {err}"
+        );
+        ro.close().expect("close read-only");
+
+        // Writable: `ensure_indexes_current` rebuilds from the canonical
+        // records and the same query answers again.
+        let rw = open_keyed(dir.path(), KEY);
+        let engine = rw.engine_handle().unwrap();
+        let state = Embedded::load_text_index_state(&engine)
+            .unwrap()
+            .expect("text index state");
+        assert!(
+            Embedded::text_index_state_matches_spec(engine.tag_key(), &state),
+            "the writable reopen must leave a current text-index state"
+        );
+        assert_eq!(
+            text_hits(&rw, "world"),
+            vec!["k1".to_string(), "k2".to_string()],
+            "the rebuilt index must answer the query it was rebuilt for"
+        );
+    }
+
     // ─── derived_put_ops ───────────────────────────────────────
 
     #[test]
