@@ -13,8 +13,7 @@ id: EGO-07
 - **Fuente:** `docs/dev/Backlog.md` (fila `EGO-07`)
 - **Origen:** Ego `VDB-INC-01` (2026-10-07) · **Ver:** `FIND-325` (misma puerta, Python), `FIND-326` (TS)
 - **Esfuerzo:** 🔴 1-2 sem la fila completa; este slice 🟡 2 h · **Creado:** 2026-11-29
-- **Estado:** ⏳ IN PROGRESS — el flag y la puerta de inferencia están; el default del binding
-  y el prebuilt con ONNX siguen abiertos (D4: no se cierra a medias).
+- **Estado:** ✅ COMPLETED (2026-11-30) — el owner decidió el default **apagado**, aceptar la cobertura sin proveedor real y **declararla**. Lo que queda abajo son límites del producto, no trabajo abierto.
 
 ## Premisa (medida en HEAD antes de tocar)
 
@@ -77,7 +76,7 @@ en CI, y no van a correr**. El motivo es estructural, no un olvido:
 Hoy no está en ningún gate (`profile.audit` hereda la unificación de CI); el `#[cfg]` es
 la decisión del owner (2026-11-30), no un pendiente abierto.
 
-## Delta que queda (la fila NO se cierra)
+## Delta declarado (la fila cierra con estos límites — decisión del owner, 2026-11-30)
 
 1. **El default del binding.** Compilar `embed-local` por defecto en `vantadb-node` exige
    decidir el coste: runtime nativo por plataforma + tamaño del prebuilt. Dueño: release

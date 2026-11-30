@@ -177,6 +177,39 @@ VANTADB_LOCAL_MODEL=embeddings/models/multilingual-e5-small/onnx
 | **MCP** `vantadb-mcp` | `embed_texts { texts: string[], model?: string } -> { embeddings: float[][] }` reuses `embed_batch` |
 | **Python/TS SDK** | BYO-vector remains; `embed-local` is Rust-side (Python can call via `maturin` + bench `benchmarks/embed_bench.py`) |
 
+## `embed_on_put` — inferir el vector al escribir (opt-in, apagado por defecto)
+
+`MemoryService::put` guarda el nodo **tal cual**: si no trae vector, el nodo queda sin vector semántico y sólo lo encuentra la pata de texto de la búsqueda híbrida. Para que el `put` infiera el vector a partir del `text`, hay que encenderlo explícitamente:
+
+```rust
+let db = VantaDB::open_with_config(path, Config::default().with_embed_on_put(true))?;
+// o VANTADB_EMBED_ON_PUT=1
+```
+
+**Está apagado por defecto a propósito**, y esto es lo que hay que saber antes de
+encenderlo:
+
+- **Falta la feature.** Compilar sin `embed-local` ni `remote-inference` hace que el
+  `put` **falle con un error que nombra la feature**, en vez de guardar un nodo sin
+  vector en silencio (`embed_on_put_without_provider_fails_loudly`).
+- **Falta el modelo.** `model.onnx` + `tokenizer.json` son ~470 MB y no viajan en el
+  paquete; `vantadb core embeddings` (o el wizard `scripts/setup-embeddings.ps1`)
+  explica cómo provisionarlo. Sin pesos, la escritura falla con el error del
+  proveedor.
+- **Un namespace, una dimensión.** Es la regla de oro de arriba: mismo modelo para
+  writes y query, o el HNSW revienta por dim mismatch.
+
+El camino degradado **está marcado, no silenciado** (`__vanta_embed_status`,
+`degraded: bool`, FIND-485/FIND-712) — pero esa marca es del camino IQL, que sí
+auto-embebe. `embed_on_put` es la versión del SDK, y por eso el error es duro: un
+`put` que dice "guardado" y no se puede recuperar por vector es peor que un `put`
+que falla.
+
+**Lo que NO está cubierto hoy** (declarado, no prometido): no hay test en CI contra
+un proveedor real — el modelo pesa ~470 MB y la lane no lo descarga — y el binding
+de Node expone `options.embed_on_put` pero **no provisiona el modelo**; un
+`npm install` no trae pesos.
+
 ## Verification (contract §7)
 
 ```bash
