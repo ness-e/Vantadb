@@ -2490,3 +2490,16 @@ el propio SDK ya usa— los arregla a los tres.
   completo y con `--test-threads=1`; con `#[serial]` el orden deja de ser una variable.
 - **Task file:** [FIND-910](../../tasks/FIND-910.md)
 - **Ids:** `FIND-910`, `FIND-491`, `FIND-908`
+
+### FIND-906: la busqueda era lineal en el corpus - la pagaba el sondeo de filtros, no `flat_threshold`
+- **Fecha:** 2026-11-30
+- **Objetivo:** bajar el coste absoluto de la busqueda filtrada sin tocar el recall (ultima Alta del motor).
+- **Reparto medido (antes de tocar nada):** a 2 000 claves, de los 104 ms de una consulta hibrida, **88.6 ms (85 %)** los pagaba `records_for_namespace` -el sondeo de selectividad que hidrata y ordena el namespace ENTERO en cada consulta filtrada-, **13.9 ms (13 %)** la pata lexica y **1.19 ms (1.1 %)** el escaneo plano de `flat_threshold` + distancia + presupuesto. El diagnostico de la fila ("escaneo plano") no era la causa medible.
+- **Decision:** saltar el sondeo solo cuando las cuatro condiciones lo hacen inutil **y demostrablemente inocuo** (`PostFilter`, todos los campos del filtro en `cardinality_stats`, `est_sel >= 0.005`, `est_sel * population > top_k.max(32)`). Fuera de ese cuadro el sondeo se paga igual: el recall no se toca.
+- **Resultado:** ✅ sonda oficial 500/2000/10 000, A/B sobre el MISMO linaje (dos `.pyd` verificados distintos): p50 22.9/89.0/**2 027.6** ms -> 10.4/9.7/**12.0** ms; exponente **1.508 -> 0.050**; p95/p99 a 10 000: 2 831/5 584 -> 36.4/38.7 ms; RSS pico **2 876.5 -> 167.9 MiB**.
+- **Recall:** 80 casos por tamano (4 variantes x 20 consultas) volcando `(key, score)`: sha256 **identico** a 500 y 2 000. `hnsw_recall_certification` verde.
+- **Verificado:** `cargo test -p vantadb --lib -- index` 397/397; `cargo nextest run -p vantadb --profile audit --build-jobs 2` **3077/3077**; `certified_delete` **17/17** (12 hilos); rustdoc `-D warnings` exit 0; `rustfmt --check` de los dos ficheros tocados OK (`cargo fmt --all` sigue rojo por ficheros de OTROS carriles: `src/wiki/*`, `vanta-proxy/*`).
+- **Lo que NO cierra:** `evals/soak_test.py --turns 300` sigue rojo (16.6x con el cambio vs 25.3x sin el - ruido de una corrida). El residuo no es el sondeo apagado sino el **fallback exacto de pagina corta** (`FIND-596`) que materializa el espacio candidato cuando `exclude_superseded=True` vacia la ventana ANN; vive en `records_for_namespace` (`src/sdk/serialization/impl_export.rs`, carril de `FIND-829`). Shape del soak aislado: empate a 315 claves, **-36 %** a 2 000.
+- **Techo declarado:** el sondeo sigue pagandose en `InFilter` (0.005 <= est < 0.1) y en campos sin `cardinality_stats`; ahi la selectividad medida si alimenta `adaptive_ef_search`, asi que saltarlo es cambio de contrato de recall y necesita su propia medicion.
+- **Task file:** [FIND-906](../../tasks/FIND-906.md)
+- **Ids:** `FIND-906`, `FIND-669`, `FIND-668`

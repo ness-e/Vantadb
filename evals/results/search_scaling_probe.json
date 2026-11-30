@@ -1,7 +1,7 @@
 {
   "benchmark": "search_scaling_probe",
   "finding": "FIND-669",
-  "timestamp": "2026-11-28T23:32:21-0400",
+  "timestamp": "2026-11-30T05:55:51-0400",
   "environment": {
     "os": "Windows",
     "arch": "AMD64",
@@ -10,54 +10,36 @@
   },
   "points": [
     {
-      "n_keys": 100,
-      "n_queries": 100,
-      "p50_ms": 4.3337,
-      "p95_ms": 8.7528,
-      "p99_ms": 10.3285,
-      "us_per_key": 43.337,
-      "runs_p50": [4.2259, 4.3337, 4.7094]
-    },
-    {
-      "n_keys": 250,
-      "n_queries": 100,
-      "p50_ms": 15.6751,
-      "p95_ms": 18.1885,
-      "p99_ms": 21.3343,
-      "us_per_key": 62.7,
-      "runs_p50": [15.6751, 14.8174, 20.24]
-    },
-    {
       "n_keys": 500,
-      "n_queries": 100,
-      "p50_ms": 43.1664,
-      "p95_ms": 60.7256,
-      "p99_ms": 72.9941,
-      "us_per_key": 86.333,
-      "runs_p50": [82.8936, 40.5258, 43.1664]
-    },
-    {
-      "n_keys": 1000,
-      "n_queries": 100,
-      "p50_ms": 119.5373,
-      "p95_ms": 270.0364,
-      "p99_ms": 1047.4922,
-      "us_per_key": 119.537,
-      "runs_p50": [106.7539, 119.5373, 168.5323]
+      "n_queries": 40,
+      "p50_ms": 10.3988,
+      "p95_ms": 13.5966,
+      "p99_ms": 14.3969,
+      "us_per_key": 20.798,
+      "runs_p50": [10.5949, 10.2028]
     },
     {
       "n_keys": 2000,
-      "n_queries": 100,
-      "p50_ms": 266.9985,
-      "p95_ms": 533.2159,
-      "p99_ms": 1413.2484,
-      "us_per_key": 133.499,
-      "runs_p50": [266.9985, 285.3529, 125.8783]
+      "n_queries": 40,
+      "p50_ms": 9.7205,
+      "p95_ms": 17.3858,
+      "p99_ms": 18.3561,
+      "us_per_key": 4.86,
+      "runs_p50": [9.5272, 9.9138]
+    },
+    {
+      "n_keys": 10000,
+      "n_queries": 40,
+      "p50_ms": 12.0036,
+      "p95_ms": 36.4167,
+      "p99_ms": 38.7032,
+      "us_per_key": 1.2,
+      "runs_p50": [11.7703, 12.2368]
     }
   ],
-  "growth_exponent": 1.393,
-  "us_per_key_first": 43.337,
-  "us_per_key_last": 133.499,
-  "per_key_factor": 3.08,
-  "verdict": "ENTRE LINEAL Y CUADRATICO: n*log n o mezcla; revisar el camino por clave."
+  "growth_exponent": 0.05,
+  "us_per_key_first": 20.798,
+  "us_per_key_last": 1.2,
+  "per_key_factor": 0.058,
+  "verdict": "LINEAL EN EL CORPUS: el coste sigue al corpus y el coste por clave es plano. El 'drift' del soak es el espacio de busqueda creciendo, no una fuga."
 }

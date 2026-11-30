@@ -208,6 +208,20 @@ impl<'a> CostEstimator<'a> {
         eq_sel.clamp(0.0, 1.0)
     }
 
+    /// Whether the cardinality stats carry a distribution for `field`.
+    ///
+    /// [`Self::selectivity`] answers UNKNOWN (0.5) both for an untracked field
+    /// and for a tracked field that really matches half the rows, so a caller
+    /// that needs to know whether an estimate is a **measurement** — not a
+    /// placeholder — has to ask here (FIND-906). One read lock, no scan.
+    pub(crate) fn has_field_stats(&self, field: &str) -> bool {
+        self.storage
+            .cache
+            .cardinality_stats
+            .read()
+            .contains_key(field)
+    }
+
     /// Calculate estimated joint selectivity across all filters in `filters`.
     pub(crate) fn joint_selectivity(&self, filters: &MemoryMetadata) -> f32 {
         if filters.is_empty() {

@@ -58,6 +58,42 @@ fn check_fallback_warning() {
     }
 }
 
+/// Is the O(namespace) selectivity probe of `vector_memory_search` provably
+/// unable to change the outcome? (FIND-906)
+///
+/// The probe (`records_for_namespace`) hydrates and sorts EVERY record of the
+/// namespace on every filtered query. It exists only to decide two things:
+/// commute to `exact_scan` when the filtered set is tiny, and feed the
+/// *measured* selectivity to `adaptive_ef_search`. Both are impossible — so the
+/// hydration is pure loss — when all four of these hold:
+///
+/// * `strategy == PostFilter`: that budget is `(top_k * 10).min(500)` and never
+///   reads the measured selectivity, so the second use does not exist.
+/// * every filter field is tracked by the cardinality stats: the estimate is a
+///   measurement (a count over the population the probe would count), not the
+///   UNKNOWN 0.5 placeholder.
+/// * `est_sel >= EXACT_SCAN_SELECTIVITY_THRESHOLD`: the commutation needs the
+///   measured ratio below that, and the estimate is at or above it.
+/// * `est_sel * population > top_k.max(32)`: the estimated match count is above
+///   the commutation's cardinality bound.
+///
+/// Under those four the probe would have found `real_sel >= 0.005` **and**
+/// `records.len() > top_k.max(32)` — exactly the case in which the code does NOT
+/// commute. Skipping it returns the same `top_k`, in the same order, with the
+/// same scores. Any other combination keeps the probe: recall is untouched.
+fn filter_probe_is_wasteful(
+    strategy: FilterStrategy,
+    est_sel: f32,
+    every_field_tracked: bool,
+    population: usize,
+    top_k: usize,
+) -> bool {
+    strategy == FilterStrategy::PostFilter
+        && every_field_tracked
+        && est_sel >= crate::cost_estimator::EXACT_SCAN_SELECTIVITY_THRESHOLD
+        && est_sel * population as f32 > top_k.max(32) as f32
+}
+
 impl Embedded {
     /// Exact distance scan over a pre-filtered set of records (TEC-11 / Q11).
     ///
@@ -172,7 +208,23 @@ impl Embedded {
         // Active filters: inspect precalculated matching candidates and real selectivity.
         // If matching_ids.len() / total_population < 0.005 (0.5%) or matching_ids.len() <= top_k.max(32),
         // commute automatically to exact_scan without walking the HNSW graph (TEC-11 / Q11 Opción B+C).
-        let (matching_records, real_selectivity) = if !filters.is_empty() {
+        //
+        // FIND-906: that inspection is O(namespace) — `records_for_namespace`
+        // hydrates and sorts every record — and it ran on EVERY filtered query,
+        // which is what made search linear in the corpus (85 % of a hybrid query
+        // at 2 000 keys; the flat scan it was blamed on is 1 %). When the
+        // planner's cardinality stats already settle the decision, skip it.
+        let probe_is_wasteful = !filters.is_empty()
+            && filter_probe_is_wasteful(
+                strategy,
+                estimator.joint_selectivity(filters),
+                filters
+                    .iter()
+                    .all(|(field, _)| estimator.has_field_stats(field)),
+                engine.hnsw.load().node_count(),
+                top_k,
+            );
+        let (matching_records, real_selectivity) = if !filters.is_empty() && !probe_is_wasteful {
             let records = self.records_for_namespace(namespace, filters)?;
             if records.is_empty() {
                 return Ok(Vec::new());
@@ -633,5 +685,68 @@ mod tests {
         assert_eq!(total_after, 0);
         assert_eq!(fallbacks_after, 0);
         assert_eq!(ratio_after, 0.0);
+    }
+
+    /// FIND-906: the skip is an equivalence, not a heuristic. Every condition
+    /// that would make the probe matter must keep it running.
+    #[test]
+    fn test_filter_probe_is_wasteful_is_an_equivalence() {
+        // The measured shape: 1.0 selectivity (every row matches), tracked
+        // field, 2 000 rows, top_k 10 → the probe cannot commute (2000 > 40)
+        // and PostFilter never reads the measured ratio.
+        assert!(filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            1.0,
+            true,
+            2_000,
+            10
+        ));
+
+        // Untracked field: the estimate is the UNKNOWN 0.5 placeholder, so a
+        // genuinely tiny filtered set could hide behind it → keep the probe.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            0.5,
+            false,
+            2_000,
+            10
+        ));
+
+        // InFilter reads the measured selectivity for `adaptive_ef_search`.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::InFilter,
+            0.05,
+            true,
+            2_000,
+            10
+        ));
+
+        // Below the exact-scan threshold the commutation must stay reachable.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            0.004,
+            true,
+            100_000,
+            10
+        ));
+
+        // Small corpus: the estimated count is still under the cardinality
+        // bound, so `records.len() <= top_k.max(32)` may fire → keep the probe.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            1.0,
+            true,
+            30,
+            10
+        ));
+        // ... and one row above that bound flips it: 33 > 32 → the commutation
+        // can no longer trigger, the probe is loss again.
+        assert!(filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            1.0,
+            true,
+            33,
+            10
+        ));
     }
 }
