@@ -3536,7 +3536,16 @@ mod tests {
     /// a put that needs an embedding must fail loudly, naming the missing
     /// feature — not store a vectorless record the caller believes is
     /// searchable by meaning.
+    ///
+    /// CI note (2026-11-29): this test only means anything when NEITHER
+    /// `remote-inference` NOR `embed-local` is compiled in. CI runs
+    /// `-p vantadb … -p vanta-memory …` in ONE invocation, and
+    /// `vanta-memory/Cargo.toml` enables `remote-inference` on `vantadb`, so
+    /// feature unification made this branch unreachable there and the test
+    /// asserted against the Ollama path (`localhost:11434`) instead. The cfg
+    /// keeps it honest in both worlds.
     #[test]
+    #[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]
     fn embed_on_put_without_provider_fails_loudly() {
         let db = Embedded::open_with_config(Config::in_memory().with_embed_on_put(true))
             .expect("open db");
@@ -3570,7 +3579,11 @@ mod tests {
     }
 
     /// EGO-07: the batch path is all-or-nothing on the embedding step too.
+    ///
+    /// Same cfg as the single-record case: without it, feature unification in
+    /// CI turns `remote-inference` on and the test measures the Ollama path.
     #[test]
+    #[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]
     fn embed_on_put_batch_rejects_the_whole_batch_without_provider() {
         let db = Embedded::open_with_config(Config::in_memory().with_embed_on_put(true))
             .expect("open db");

@@ -6,8 +6,8 @@
 //!   inside the canonicalized root (`starts_with`) — symlink escapes and
 //!   `..`-crafted paths are rejected/skipped.
 //! - **Traversal denylist**: dependency/build trees (`node_modules`, `dist`,
-//!   `target`, …) and lock files are never walked ([`SKIP_DIRS`],
-//!   [`SKIP_FILES`]). Without it, widening acceptance to the registry would
+//!   `target`, …) and lock files are never walked (`SKIP_DIRS`,
+//!   `SKIP_FILES`). Without it, widening acceptance to the registry would
 //!   index `package-lock.json`, which is json.
 //! - **SOURCE_CHAR_BUDGET**: at most [`SOURCE_CHAR_BUDGET`] characters of
 //!   source content are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
