@@ -2433,3 +2433,31 @@ el propio SDK ya usa— los arregla a los tres.
   `RUSTDOCFLAGS="-D warnings" cargo doc -p vantadb --no-deps --lib` -> **0**.
 - **Task file:** [FIND-804](../../tasks/FIND-804.md)
 - **Ids:** `FIND-804`, `FIND-805`, `FIND-607`
+
+## FIND-806 - el modo Monitor del TUI no mostraba nada (cerrada, 2026-11-30)
+
+- **Defecto:** `MonitorData::refresh()` era un no-op ("placeholder for now") y el panel prometia una
+  lista de consultas que **nadie llenaba**: `queries` no recibia un solo `push` en todo el repo, y
+  el mensaje del panel afirmaba que el REPL y la API escribian ahi. Las dos mitades eran falsas: un
+  panel que promete visibilidad y no la tiene es peor que no tenerlo, porque el operador cree que
+  esta mirando.
+- **Decision (a), con la razon:** el Dashboard ya cubre almacenamiento (nodos, vectores, cache del
+  engine, memoria, namespaces) y **no** cubre consultas; retirar el modo habria dejado al operador
+  sin BM25/hibrido/planner/routing en toda la TUI. Se alimenta con `OperationalMetricsSnapshot`,
+  que el motor ya publica y que `dashboard.rs:48` ya lee en cada tick.
+- **Que se borro:** `QueryEntry`, `queries`, `auto_scroll` y el parametro `_engine` muerto de
+  `refresh()`. Nada podia llenarlos; conservarlos habria sido la misma mentira con otro render
+  encima.
+- **Que muestra:** los contadores bajo su **nombre exacto** - texto/BM25, hibrido, cache de postings
+  de `FIND-121` con la tasa de acierto derivada, planner y routing `OLD-21`.
+  `text_lexical_query_ms` se muestra crudo a proposito: su doc dice "acumulado" y su implementacion
+  guarda el ultimo valor; etiquetarlo "media" o "ultima" seria inventar.
+- **Tests:** `panel_renders_the_counters_it_was_given` (renderiza en `TestBackend` 100x30 y exige
+  etiquetas, valores y la tasa derivada en el buffer -> falla si el panel vuelve a estar vacio) y
+  `refresh_reads_the_live_process_counters` (el `refresh` que no leia nada).
+- **Verificado:** `cargo test -p vantadb --lib --features tui -- tui::monitor` -> **2 passed**;
+  `-- tui utils` -> **28 passed**; rustdoc `-D warnings` -> **0**.
+- **Nota de comando:** el modulo esta tras `#[cfg(feature = "tui")]` (`src/lib.rs:166`); sin
+  `--features tui` el filtro `tui` corre **0** tests y da un verde vacio.
+- **Task file:** [FIND-806](../../tasks/FIND-806.md)
+- **Ids:** `FIND-806`, `FIND-121`, `FIND-603`

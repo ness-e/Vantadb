@@ -1,6 +1,6 @@
 //! VantaDB TUI — ratatui + crossterm interactive terminal.
 //!
-//! Three modes: Dashboard (engine stats), Monitor (live query watch), REPL (interactive queries).
+//! Three modes: Dashboard (engine stats), Monitor (live operational counters), REPL (interactive queries).
 //! Switch with 1/2/3, quit with q/Ctrl+C.
 
 mod dashboard;
@@ -119,7 +119,7 @@ fn tui_event_loop(term: &mut ratatui::DefaultTerminal, engine: &Arc<StorageEngin
         // Refresh data each tick
         match mode {
             TuiMode::Dashboard => dash_data.refresh(engine),
-            TuiMode::Monitor => mon_data.refresh(engine),
+            TuiMode::Monitor => mon_data.refresh(),
             TuiMode::Repl => {}
         }
     }
