@@ -131,3 +131,17 @@ declara con el número.
 - Recall: sin cambio de código no hay movimiento posible de `(key, score)`; la sonda de
   equivalencia de `FIND-906` (`evals/find906_equivalence_probe.py`) queda como el gate a
   correr por quien implemente (c) en el carril dueño de `vector.rs`.
+
+## Medición al cierre (2026-11-30)
+
+- `evals/soak_test.py --turns 300` con el `.pyd` de `target/bench-venv`
+  (`evals/results/soak_test_300t_find917_before.json`): p50 **0,756 → 10,055 ms**,
+  **factor 13,3×** (gate ≤ 3,0× → FAILED), claves 105 → 315, µs/clave 7,2 → 31,9 (×4,4).
+  Carga de CPU medida antes del run: **100 %** (otros tres carriles vivos). El 13,3× frente
+  al 16,6× de `FIND-906` cae dentro de la dispersión de una máquina al 100 %: **paridad, no
+  certificado**.
+- Gates de código **no corridos**: `cargo test -p vantadb --lib` no compila en este momento
+  por `src/sdk/search/vector.rs:962` (edición en vuelo del carril `FIND-915/916`, cuyo archivo
+  esta tarea tiene prohibido). Sin cambio de código no hay diff que verificar; el gate de
+  harness sí corrió: `node dev-tools/check-harness-contract.mjs --root .` → 11/11 ok.
+- Recall: sin cambio de código, `(key, score)` no puede moverse.
