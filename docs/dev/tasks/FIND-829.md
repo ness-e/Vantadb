@@ -2,7 +2,7 @@
 title: "FIND-829: el tag ciego es recuperable por diccionario - falta la clave del indice"
 kind: task
 status: active
-description: "PARCIAL (8/9): k_blind implementado y medido (40/40 sin clave → 0/40 con clave), modo sin clave byte-identico (rebuild cero para bases planas). Cerrados los tests 3 y 4: rotar la master key no cambia un tag ni dispara rebuild; un indice sin clave en base con clave da Validation en read-only, nunca lista vacia. Falta la lane CI que ejecute --features encryption (vanta-lead)."
+description: "PARCIAL (8/9, no se retira): k_blind implementado y medido (40/40 sin clave → 0/40 con clave). Tests 3 y 4 cerrados: rotar la master key no cambia un tag ni dispara rebuild; un indice sin clave en base con clave da Validation en read-only. Deltas con dueño: lane CI con --features encryption (lead/FIND-919), simulacion fiel v4->v6 en la particion (Rust), bench del HMAC (tuner)."
 ---
 
 # FIND-829: el `tag8` del índice es reversible por diccionario (PARCIAL 8/9: implementado y medido; falta la lane CI)
@@ -11,7 +11,7 @@ description: "PARCIAL (8/9): k_blind implementado y medido (40/40 sin clave → 
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-829`)
 - **Origen:** cierre de `FIND-513` (2026-11-27) · **Ver:** `FIND-513`, `FIND-830`
 - **Prioridad:** 🟡 Media
-- **Estado:** ⏳ IN PROGRESS - 8/9 pasos (2026-11-30): `k_blind` activo y medido (diccionario 40/40 → **0/40** en base cifrada, base plana byte-identica), y cerrados los tests 3-4 del contrato (rotación sin rebuild; `Validation` en read-only). Falta sólo la lane CI con `--features encryption` (`vanta-lead`).
+- **Estado:** ⏳ IN PROGRESS - 8/9 pasos (2026-11-30): `k_blind` activo y medido (diccionario 40/40 → **0/40** en base cifrada, base plana byte-identica), y cerrados los tests 3-4 del contrato (rotación sin rebuild; `Validation` en read-only). **La fila NO se retira**: quedan tres deltas con dueño (lane CI `--features encryption` → `vanta-lead`/`FIND-919`; simulación fiel del upgrade v4→v6 con las claves viejas en la partición → carril Rust; bench del HMAC → `vanta-tuner`). Ver §"Estado del carril".
 - **Dueño del delta:** `vanta-arch` (el secreto por base y su registro) → después un carril Rust
 
 ## Lo que YA está hecho
@@ -867,9 +867,55 @@ feature — de ahí la lane que falta).
   tres keyspaces se construyen en `sdk`); si se quiere cortar, mover las
   constantes a `text_index.rs` en una pasada aparte.
 
-- **Próximo paso:** un carril Rust ejecuta el contrato de §2.5 en su orden
-  (1→9). Corre en paralelo sin conflicto con el otro carril salvo en los ficheros
-  `src/text_index.rs`, `src/sdk/serialization/{mod,impl_index,impl_sparse_index,
-  impl_rebuild,impl_text_index}.rs`, `src/sdk/search/{lexical,debug,debug_ops,
-  text_index,sparse}.rs`, `src/storage/engine/init.rs`, `src/attestation.rs`,
-  `src/sdk/api/memory.rs` — que hay que coordinar antes de empezar.
+- **Próximo paso:** el contrato de §2.5 quedó ejecutado en su orden (1→8) por el
+  carril del 2026-11-30; ver §"Estado del carril" al final para lo que queda y
+  quién lo debe.
+
+---
+
+## Estado del carril (2026-11-30) — la fila **NO** se retira
+
+**Estado:** ⏳ IN PROGRESS — 8/9 pasos de §2.5, con tres deltas de dueño ajeno.
+
+### Cerrado
+
+| Qué | Dónde |
+|---|---|
+| `TagKey { Unkeyed, Blind }` + `k_blind` por familia (HKDF-SHA256 del DEK) | `src/text_index.rs` |
+| `DbEncryption::tag_key` + campo y accesor en `StorageEngine` | `src/storage/engine/init.rs`, `mod.rs` |
+| 7 constructores + 4 primitivas con `&TagKey`, ~34 call sites | `text_index.rs`, `serialization/**`, `search/**` |
+| Versionado mode-aware (marcador `v5`, schemas 6/5, derived 3, sparse 3) | `text_index.rs`, `serialization/**` |
+| Guards de consulta texto + sparse | `search/text_index.rs`, `search/sparse.rs` |
+| Tests del contrato **4/4** + el invertido | `impl_index.rs`, `text_index.rs` |
+| `SECURITY.md` + runbook | `docs/user/operations/SECURITY.md`, `STORAGE_VERSIONING.md` |
+
+Medición que sostiene la fila: diccionario sobre el índice **real** →
+**40/40 (100 %)** sin clave, **0/40** con clave; `Unkeyed` byte-idéntico al
+`blind_tag` histórico en los 5 dominios.
+
+### Pendiente, con dueño
+
+| # | Qué falta | Dueño | Por qué no lo cierra este carril |
+|---|---|---|---|
+| 1 | lane CI que **ejecute** `--features encryption` (§Matriz CI) — hoy sólo `cargo clippy --all-features` la **compila**, Miri la filtra con `-- miri`, y la fase 02 de CERT (`snapshot-certification.yml:258`) filtra por `test(snapshot) or test(pending_restore)`, que `f829` no matchea | `vanta-lead` → `FIND-919` | `.github/**` fuera de zona |
+| 2 | simulación **fiel** del upgrade v4→v6: claves viejas **en la partición** de una base con clave (molde `f513_v3_index_rebuilds_to_the_same_search_result`), no sólo el registro de estado | carril Rust | el test actual degrada sólo el estado; declarado en §Test 4 tras el review (M-2). El rebuild del open escribible **sí** está pinchado (marcador `rebuilt_at_ms` estricto) |
+| 3 | bench del HMAC en `canonical_p99` + `BENCHMARKS.md` | `vanta-tuner` | `≈400 ns/etiqueta` es estimación de §2.5; Regla 9 |
+
+### Hallazgo de observabilidad (para quien abra la fila del contador)
+
+El assert del rebuild no puede mirar el hecho —**¿se re-materializaron los
+postings?**— porque **ninguna API lo expone**: el único observable es
+`rebuilt_at_ms`, un timestamp que hay que interpretar. El review P2-01 cazó que
+la primera versión del test se conformaba con "el spec coincide", que una
+reescritura **sólo del estado** también satisface. Un índice que no expone
+**cuántas veces** se reconstruyó no se puede testear sin interpretar un reloj,
+y así se escriben las aserciones vacuas. Mismo argumento que `FIND-908` (tres
+números para lo mismo) y el `hit-rate` de `FIND-121`: si no es consultable, no
+es verificable.
+
+### Backlog
+
+La fila `FIND-829` **no se retira**: queda como **PARCIAL 8/9** con estos tres
+deltas. La actualización de su texto vive en el working tree y la aplica el
+orquestador junto con las retiradas de otros carriles (el guard FIND-792 impide
+commitearla sola: `docs/dev/Backlog.md` lleva retiradas ajenas).
