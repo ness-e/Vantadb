@@ -733,12 +733,15 @@ Medido sobre `.github/workflows/ci-rust.yml` (2026-11-30):
 | `--all-features` (clippy, `:294`) | ci-rust | **compila** `TagKey::Blind` y los 6 tests `f829`; no los **ejecuta** |
 | `--features "cli,arrow,tls,opentelemetry"` (nextest, `:518,562,613`) | ci-rust | ❌ sin `encryption` ⇒ los `#[cfg(feature = "encryption")]` no existen |
 | `--features "cli,fjall,memmap2,fs2,encryption"` (`:1254,1296`) | Miri | corre bajo Miri con filtro `-- miri`: los `f829` no matchean |
+| `--features failpoints,encryption` (`snapshot-certification.yml:258`) | CERT snapshot | es la **única** lane que ejecuta el `--lib` con `encryption`, pero su selector es `test(snapshot) or test(pending_restore)`: `f829` no matchea |
 | `--features "cli,arrow,tls,opentelemetry,<embed>"` (`:802`) | ci-rust | ❌ sin `encryption` |
 
 **Conclusión:** hoy **ninguna lane ejecuta** los tests del modo con clave
 (`f829_keyed_tag_is_not_recovered_by_dictionary`,
 `f829_two_databases_tag_the_same_token_differently`, y los dos nuevos). El
-código compila (`--all-features`) pero su comportamiento medido no corre en CI.
+código compila (`--all-features`) y el `--lib` con `encryption` corre en la lane
+de snapshots, pero su selector no incluye estos tests: el comportamiento medido
+no corre en CI.
 
 **Lane que falta (para `vanta-lead`, `.github/**` fuera de mi zona):**
 
@@ -759,6 +762,9 @@ lane de **ejecución** con `encryption`, que es la de arriba.
 ```
 cargo nextest run -p vantadb --features encryption --build-jobs 2 -E 'test(f829)' --no-tests fail
 → 6 tests run: 6 passed   (4 previos + los 2 nuevos)
+cargo nextest run -p vantadb --features encryption --build-jobs 2 \
+  -E 'test(text_index) or test(posting) or test(sparse) or test(serialization) or test(rebuild) or test(index)' --no-tests fail
+→ 645 tests run: 645 passed   (barrido del área CON la feature: la lane que falta, corrida a mano)
 cargo nextest run -p vantadb --profile audit --build-jobs 2 \
   -E 'test(f829) or test(f830) or test(f513) or test(text_index) or test(posting)' --no-tests fail
 → 85 tests run: 85 passed
@@ -775,8 +781,9 @@ cargo fmt --check
 ```
 
 Población: 6 tests con `--features encryption` (los 2 nuevos corren 2.9 s y
-3.1 s, y fallan si se invierte cualquiera de sus asserts), 85 en el filtro
-`audit` (los keyed no existen sin la feature — de ahí la lane que falta).
+3.1 s, y fallan si se invierte cualquiera de sus asserts), 645 en el barrido del
+área con la feature, 85 en el filtro `audit` (los keyed no existen sin la
+feature — de ahí la lane que falta).
 
 
 ### Notas de implementación (no obvias)
