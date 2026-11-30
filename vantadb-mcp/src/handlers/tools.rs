@@ -1194,7 +1194,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "vanta_dispatch",
-            "description": "Universal meta-tool for VantaDB: executes any tool across the 90-tool catalog with full privileges. Rejects recursive dispatch.",
+            "description": "Universal meta-tool for VantaDB: executes any tool across the VantaDB catalog with full privileges. Rejects recursive dispatch.",
             "annotations": {
                 "title": "Vanta Dispatch",
                 "readOnlyHint": false,
@@ -1257,6 +1257,26 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
     }
 
     Ok(result)
+}
+
+/// How many tools `tools/list` returns for this config (FIND-908).
+///
+/// This is the **single source of truth** for the tool count advertised to
+/// clients: `initialize` interpolates it into its instructions, so the number
+/// a client plans with is the number it then counts in `tools/list`. Derived
+/// from the registry (with the same `allow_tools` filter `handle_tools_list`
+/// applies) — never a literal, because a literal is exactly what drifted to
+/// 88 vs 84.
+pub fn listed_tool_count(config: &McpConfig) -> usize {
+    let allowed = profile_allowed_tools(config.profile);
+    if config.allow_tools.is_empty() {
+        allowed.len()
+    } else {
+        allowed
+            .iter()
+            .filter(|name| config.allow_tools.contains(**name))
+            .count()
+    }
 }
 
 /// Returns the set of tool names allowed for the given profile.
@@ -1542,7 +1562,7 @@ fn profile_allows_call(profile: McpProfile, name: &str) -> bool {
 }
 
 /// FIND-684 (VB-3/VB-22): full dispatch gate combining the profile check with
-/// optional `strict_profile` (disables `Brain`'s ~90-tool bypass) and explicit
+/// optional `strict_profile` (disables `Brain`'s bypass of the listed surface) and explicit
 /// `allow_tools` (`VANTADB_MCP_ALLOW_TOOLS` CSV). Rejects before side effects.
 fn config_allows_call(config: &McpConfig, name: &str) -> Result<(), String> {
     if !config.allow_tools.is_empty() && !config.allow_tools.contains(name) {

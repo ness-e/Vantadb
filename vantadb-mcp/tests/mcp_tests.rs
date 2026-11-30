@@ -35,7 +35,7 @@ fn setup_storage() -> (tempfile::TempDir, Arc<StorageEngine>) {
 #[test]
 fn test_mcp_initialize() {
     // Default (no params) → LATEST 2025-06-18
-    let res = handle_initialize(None);
+    let res = handle_initialize(None, &default_config());
     assert!(res.is_ok(), "handle_initialize should succeed");
     let val = res.unwrap();
     assert_eq!(val["protocolVersion"], "2025-06-18");
@@ -72,23 +72,36 @@ fn test_mcp_initialize() {
 #[test]
 fn test_mcp_initialize_negotiation() {
     // Client asks 2024-11-05 → echo 2024-11-05 (backward compat)
-    let res_old = handle_initialize(Some(&json!({"protocolVersion": "2024-11-05"}))).unwrap();
+    let res_old = handle_initialize(
+        Some(&json!({"protocolVersion": "2024-11-05"})),
+        &default_config(),
+    )
+    .unwrap();
     assert_eq!(res_old["protocolVersion"], "2024-11-05");
 
     // Client asks 2025-06-18 → echo 2025-06-18
-    let res_new = handle_initialize(Some(&json!({"protocolVersion": "2025-06-18"}))).unwrap();
+    let res_new = handle_initialize(
+        Some(&json!({"protocolVersion": "2025-06-18"})),
+        &default_config(),
+    )
+    .unwrap();
     assert_eq!(res_new["protocolVersion"], "2025-06-18");
 
     // Unknown version → fall forward to latest
-    let res_unknown = handle_initialize(Some(&json!({"protocolVersion": "2099-01-01"}))).unwrap();
+    let res_unknown = handle_initialize(
+        Some(&json!({"protocolVersion": "2099-01-01"})),
+        &default_config(),
+    )
+    .unwrap();
     assert_eq!(res_unknown["protocolVersion"], "2025-06-18");
 
     // Missing field → latest
-    let res_missing = handle_initialize(Some(&json!({}))).unwrap();
+    let res_missing = handle_initialize(Some(&json!({})), &default_config()).unwrap();
     assert_eq!(res_missing["protocolVersion"], "2025-06-18");
 
     // Non-string protocolVersion → latest (no panic)
-    let res_bad = handle_initialize(Some(&json!({"protocolVersion": 123}))).unwrap();
+    let res_bad =
+        handle_initialize(Some(&json!({"protocolVersion": 123})), &default_config()).unwrap();
     assert_eq!(res_bad["protocolVersion"], "2025-06-18");
 }
 
@@ -5405,6 +5418,79 @@ fn test_mcp_tool_annotations_coverage() {
     assert!(
         ro_true >= 40,
         "expected ≥40 readOnlyHint true tools, got {ro_true}"
+    );
+}
+
+/// FIND-908: the tool count `initialize` states must be the one `tools/list`
+/// returns. A client plans from `initialize` and then counts `tools/list`; when
+/// the two disagree it has no way to resolve which is true (88 vs 84 was the
+/// measured divergence). Both sides read the same registry, so the number is
+/// derived — never a literal — and this test is what keeps them tied.
+#[test]
+fn test_initialize_tool_count_matches_tools_list() {
+    use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
+
+    for profile in [
+        McpProfile::Full,
+        McpProfile::Brain,
+        McpProfile::Agent,
+        McpProfile::Dev,
+        McpProfile::Memory,
+    ] {
+        let config = McpConfig {
+            profile,
+            ..McpConfig::default()
+        };
+        let init = handle_initialize(None, &config).unwrap();
+        let instructions = init["instructions"]
+            .as_str()
+            .expect("initialize must carry instructions")
+            .to_string();
+        let listed = handle_tools_list(&config).unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+
+        let claimed: usize = instructions
+            .split_whitespace()
+            .zip(instructions.split_whitespace().skip(1))
+            .find(|(_, next)| next.starts_with("tool"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or_else(|| {
+                panic!("initialize instructions must state a tool count: {instructions}")
+            });
+        assert_eq!(
+            claimed,
+            listed,
+            "profile {}: initialize claims {claimed} tools while tools/list returns {listed}",
+            profile.as_str()
+        );
+    }
+}
+
+/// FIND-908: the catalog resource must not lie about its own size either —
+/// `total_tools` has to be the number of names the catalog lists.
+#[test]
+fn test_tool_catalog_total_matches_its_families() {
+    let (_dir, storage) = setup_storage();
+    let res = handle_resources_read(
+        &Some(json!({"uri": "vanta://tools/catalog"})),
+        &storage,
+        &default_config(),
+    )
+    .unwrap();
+    let text = res["contents"][0]["text"].as_str().unwrap();
+    let catalog: Value = serde_json::from_str(text).unwrap();
+    let counted: usize = catalog["families"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|f| f.as_array().unwrap().len())
+        .sum();
+    assert_eq!(
+        catalog["total_tools"], counted,
+        "catalog declares total_tools={} but lists {counted} names",
+        catalog["total_tools"]
     );
 }
 

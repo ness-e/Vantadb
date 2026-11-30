@@ -7,7 +7,7 @@ use vantadb::storage::StorageEngine;
 /// which names `tools/call` may dispatch (WIRE-02 enforces both symmetrically).
 ///
 /// Profiles are selected via the `VANTADB_MCP_PROFILE` environment variable:
-/// - `brain` (16 tools, default): Compact cognitive lifecycle surface (L0-L3) + `query_iql` + meta-tools + bugfix; dispatches all 90 tools.
+/// - `brain` (16 tools, default): Compact cognitive lifecycle surface (L0-L3) + `query_iql` + meta-tools + bugfix; dispatches every known tool.
 /// - `agent` (39 tools): Memory CRUD + search + IQL + threads + scenes + context engine + wiki read.
 /// - `full` (84 listed tools): everything listed, including code intelligence, skills, wiki write, dreams. Opt-in for compat.
 /// - `dev` (38 tools): Memory + graph + collections + maintenance + introspection. Recommended for Cursor (cap ~40).
@@ -25,7 +25,7 @@ pub enum McpProfile {
     /// surface with `VANTADB_MCP_PROFILE=full`.
     Agent,
     /// Brain profile (16 listed tools) — compact cognitive surface (L0-L3 + `query_iql` + meta-tools + bugfix).
-    /// Lists 16 tools while allowing execution of all 90 tools.
+    /// Lists 16 tools while allowing execution of every known tool.
     #[default]
     Brain,
     /// Full profile (84 listed tools) — all listed base + extended families.
@@ -136,7 +136,7 @@ pub struct McpConfig {
     /// (default) disables audit. Set via `VANTADB_MCP_AUDIT_LOG`.
     pub audit: Option<std::sync::Arc<vantadb::audit::AuditLogger>>,
     /// FIND-684 (VB-3/VB-22): opt-in strict enforcement for `Brain` so
-    /// `tools/call` only dispatches the 16 listed tools instead of all ~90.
+    /// `tools/call` only dispatches the 16 listed tools instead of every known tool.
     /// Set via `VANTADB_MCP_STRICT_PROFILE` (`1`/`true`/`yes`). Default `false`.
     pub strict_profile: bool,
     /// FIND-684 (VB-3/VB-22): optional explicit tool allowlist (comma-separated

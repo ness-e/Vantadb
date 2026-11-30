@@ -675,7 +675,7 @@ pub(crate) async fn dispatch_request(
     let start = Instant::now();
 
     let result = match req.method.as_str() {
-        "initialize" => handle_initialize(req.params.as_ref()),
+        "initialize" => handle_initialize(req.params.as_ref(), config),
         "tools/list" => handle_tools_list(config),
         "tools/call" => {
             if let Some(ref id) = req.id {
@@ -801,7 +801,7 @@ pub(crate) async fn dispatch_request_proxy(
     let _active = ActiveRequestGuard::new(&metrics.active_requests);
     let start = Instant::now();
     let result: Result<Value, Value> = match req.method.as_str() {
-        "initialize" => handle_initialize(req.params.as_ref()),
+        "initialize" => handle_initialize(req.params.as_ref(), config),
         "tools/list" => handle_tools_list(config),
         "tools/call" => {
             if let Some(ref id) = req.id {

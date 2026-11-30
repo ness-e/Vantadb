@@ -1226,3 +1226,24 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   Cero cambios en `src/**` desde este carril.
 - **Artefacto:** `evals/results/encrypted_p99_2026-11-28.json`.
 - **Task file:** [FIND-670](../../tasks/FIND-670.md)
+
+## FIND-908 - un solo numero de tools, derivado del registro (2026-11-29)
+
+- **El defecto:** cuatro cifras para el mismo catalogo y ninguna coincidia -
+  `initialize` decia **88** (el texto que todo cliente lee al conectar),
+  `tools/list` devolvia **84**, el comentario de `brain` decia **90** y el
+  recurso `vanta://tools/catalog` declaraba `total_tools: 88` mientras sus
+  familias sumaban **93**.
+- **Una fuente de verdad:** `handlers::tools::listed_tool_count(config)` cuenta
+  el registro con el mismo filtro `allow_tools` que aplica `handle_tools_list`,
+  e `initialize` interpola ese numero (ahora recibe `&McpConfig`: sin perfil
+  no podia saber que estaba anunciando). El catalogo cuenta sus propias familias.
+- **Guardas:** `test_initialize_tool_count_matches_tools_list` (5 perfiles) y
+  `test_tool_catalog_total_matches_its_families` - fallan si la cifra se separa
+  de lo que el cliente ve.
+- **Medido al cerrar:** `full` **84** · `brain` **16** · `agent` **39** ·
+  `dev` **38** · `memory` **22** · catalogo **93** · alcanzable por
+  `vanta_dispatch` **98** (90 listables + 8 absorbidos).
+- **Tests:** `cargo nextest run -p vantadb-mcp --build-jobs 2` **206/206**.
+- **Task file:** [FIND-908](../../tasks/FIND-908.md)
+
