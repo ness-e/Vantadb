@@ -729,8 +729,9 @@ aparte, `rotate()` no la ejercita: ese carril tiene que traer su propio test.
 1. Base **cifrada** (Fjall), dos registros, índice construido con clave; se
    verifica que el `key_format` keyed ya difiere del histórico.
 2. Se **degrada el estado** a la layout sin clave (`TEXT_INDEX_SCHEMA_VERSION` +
-   `KEY_FORMAT`) — es exactamente lo que deja un build anterior sobre una base
-   que después se cifra.
+   `KEY_FORMAT`). Es **sólo el registro de estado**: un build anterior deja
+   además las claves de la partición sin clave, y eso este test no lo simula
+   (ver el delta del paso 3).
 3. **Open read-only** con la clave: `search` devuelve
    `Validation { field: "text_index_schema" }` en vez de contestar. Lo que el
    assert pincha es **"un spec que no coincide se rechaza, nunca se responde"**;
@@ -750,7 +751,55 @@ El paso 3 es el que el contrato de §2.5 pedía: un open read-only **no**
 reconstruye (`builder.rs:244`), así que el rechazo sólo puede venir del camino
 de consulta.
 
-### Review P2-01 (tier adversarial, 2026-11-30)
+### Review P2-01 — segundo pase (2026-11-30): **`approve`**
+
+Sobre `0f820d989` + los dos commits anteriores, con el árbol re-leído. El
+reviewer re-midió en vez de aceptar el resumen:
+
+- **`stale_rebuilt_at_ms` es fail-closed por construcción:** declarado sin
+  inicializar (`impl_index.rs:1002`) y asignado en `:1025`; todas las salidas
+  anteriores divergen por `panic`, así que la asignación definida es
+  **verificada por el compilador** — no hay `let mut x = 0` que haría
+  `x > 0` vacuamente cierto.
+- **`>` es correcto y `>=` sería el agujero:** el marcador degradado es el de la
+  **primera** apertura (`fresh_text_index_state`), y entre él y el rebuild hay
+  dos `close()`, una apertura read-only con consulta fallida y una apertura
+  escribible con re-materialización completa: un falso verde exigiría todo el
+  test en <1 ms y tarda 2.7 s. `>=` aceptaría "no se escribió nada".
+  Residual no bloqueante y preexistente: `now_ms` es reloj de pared (un salto
+  NTP hacia atrás podría hacer flaky), la misma suposición que el assert de
+  **igualdad** del test 3.
+- **Re-corrió los 6 tests con la feature que nadie había medido tras el cambio:**
+  `--no-default-features --features "fjall,encryption,advanced-tokenizer"` →
+  **6 passed, 2.98 s**, incluido el assert nuevo.
+- **M-1 no es vacuo contra el fallo que nombra:** un rewrite sólo-de-estado que
+  conserve el marcador falla `:1060-1066`; saltarse el ensure deja
+  `needs_rebuild` en falso y también falla. Único residual: un rewrite que
+  **fabrique** un marcador fresco pasaría — no hay assert que lo separe dentro
+  de esta simulación, porque los postings son idénticos por construcción (es el
+  delta 2 de §"Estado del carril").
+- **N-2 mejor que el review:** la fila de `snapshot-certification.yml:256-259`
+  se confirmó real — es la única lane que ejecuta `--lib` con `encryption` y su
+  selector excluye estos tests.
+
+Dos nits de redacción, aplicados: la línea que decía que el estado degradado es
+*"exactamente lo que deja un build anterior"* (un build anterior deja también
+las **claves** sin clave) y el alcance del mensaje del assert.
+
+**Hallazgo ajeno que estos commits arrastraron (no es de `FIND-829`, no se
+arregla aquí):** `docs/index.md` en HEAD está desincronizado — `gen-index.mjs
+--check` sobre un checkout limpio espera **965** documentos y HEAD tiene
+**967**, y el índice referencia `./dev/tasks/FIND-915.md` y `FIND-916.md`, que
+**no están en HEAD** (`git ls-tree -r HEAD -- docs/dev/tasks` no los lista), así
+que `docs-gates.yml:439` está rojo en HEAD. Lo introdujo `29a453845` (las filas)
+y lo horneó el paso "regenerar y auto-añadir el índice" del helper
+(`git-commit-isolated.ps1:472-534`), que **no** tiene guard de hunk ajeno: el de
+`FIND-792` está acotado a `$BACKLOG_PATH` (`:625`). Dueño: el carril de
+`FIND-915/916` + el helper. Consecuencia nombrada: el índice afirma cierres
+cuyos task files no están en la historia, que es justo lo que `29a453845` (H-08)
+se escribió para cazar.
+
+### Review P2-01 — primer pase (2026-11-30): `changes-required`
 
 Veredicto del primer pase: **`changes-required`** (`vanta-review`, contexto
 distinto al autor). Aplicado en este mismo carril:
