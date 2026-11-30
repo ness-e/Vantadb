@@ -208,50 +208,6 @@ impl<'a> CostEstimator<'a> {
         eq_sel.clamp(0.0, 1.0)
     }
 
-    /// Population of the cardinality stats when those stats count **exactly the
-    /// set a per-namespace probe would count**, else `None` (FIND-906).
-    ///
-    /// [`Self::selectivity`] is namespace-blind: `cardinality_stats` is
-    /// `field → value → count` over the WHOLE store (`CacheLayer`), while
-    /// `records_for_namespace` filters by namespace. Multiplying one by the
-    /// other would be arithmetic on two different populations — the same
-    /// mistake `FIND-554` documents for the index population as a denominator.
-    /// The estimate is usable as a count only when:
-    ///
-    /// * the store holds exactly ONE namespace (then the global population IS
-    ///   the namespace's), and
-    /// * the filter is a single field (`joint_selectivity` multiplies
-    ///   per-field estimates assuming independence, which over-counts
-    ///   correlated filters), and
-    /// * the tracked value is scalar (`selectivity` keys on
-    ///   `to_cardinality_keys().first()` while `matches_memory_filters` compares
-    ///   the whole list, so a list value would over-count).
-    ///
-    /// `None` on every other shape: the caller keeps paying for the real count.
-    pub(crate) fn single_namespace_stats_population(
-        &self,
-        filters: &MemoryMetadata,
-    ) -> Option<usize> {
-        if filters.len() != 1 {
-            return None;
-        }
-        let (field, value) = filters.iter().next()?;
-        if FieldValue::from(value.clone()).to_cardinality_keys().len() != 1 {
-            return None;
-        }
-        let stats = self.storage.cache.cardinality_stats.read();
-        if !stats.contains_key(field.as_str()) {
-            return None;
-        }
-        let namespaces = stats
-            .get(crate::sdk::serialization::FIELD_NAMESPACE)
-            .map_or(0, |values| values.len());
-        if namespaces != 1 {
-            return None;
-        }
-        Some(stats_population(&stats))
-    }
-
     /// Calculate estimated joint selectivity across all filters in `filters`.
     pub(crate) fn joint_selectivity(&self, filters: &MemoryMetadata) -> f32 {
         if filters.is_empty() {
@@ -707,6 +663,53 @@ mod tests {
         assert_eq!(
             neq, 0.5,
             "an untracked field is unknown, not 0.0 and not 1.0"
+        );
+    }
+
+    /// FIND-915 (premise, mechanical): once `cardinality_stats` holds more than
+    /// `MAX_CARDINALITY_PAIRS` pairs, `cap_cardinality` evicts the field with the
+    /// fewest distinct values — `FIELD_NAMESPACE` has exactly one, so it goes
+    /// first, and the store also loses `session_id` (the filter field) right
+    /// after.
+    ///
+    /// This is WHY the probe-skip gate no longer reads the stats: it is not a
+    /// namespace-scoped population, it is a capped global map. If this assertion
+    /// ever fails, the cap changed and the numbers in FIND-915 must be re-measured.
+    ///
+    /// The cap counts PAIRS, not keys, and a field stops growing at 100 distinct
+    /// values — so crossing it needs a WIDE record shape (>100 distinct fields),
+    /// not a large store: 110 fields × 100 values ≈ 11 000 pairs.
+    #[test]
+    fn f915_the_cap_evicts_the_namespace_and_the_filter_field() {
+        let engine = in_memory_engine();
+        const WIDE_FIELDS: usize = 110;
+        for i in 0..2_000u128 {
+            let mut node = node_with_color(i, "red");
+            node.relational
+                .insert("session_id".into(), FieldValue::String("s1".into()));
+            for f in 0..WIDE_FIELDS {
+                node.relational.insert(
+                    format!("f{f:03}"),
+                    FieldValue::String(format!("v{:02}", i % 100)),
+                );
+            }
+            engine.insert(&node).expect("insert");
+        }
+
+        let stats = engine.cache.cardinality_stats.read();
+        let total_pairs: usize = stats.values().map(|m| m.len()).sum();
+        assert!(
+            total_pairs > crate::config::MAX_CARDINALITY_PAIRS,
+            "the fixture must exceed the cap, got {total_pairs} pairs"
+        );
+        assert!(
+            !stats.contains_key(crate::sdk::serialization::FIELD_NAMESPACE),
+            "cap_cardinality must have evicted FIELD_NAMESPACE (1 distinct value)"
+        );
+        assert!(
+            !stats.contains_key("session_id"),
+            "the filter field falls in the same eviction round, so the stats \
+             cannot even answer `selectivity(session_id)`"
         );
     }
 
