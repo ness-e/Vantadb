@@ -1,0 +1,133 @@
+---
+title: "FIND-917: el soak no lo paga el fallback (0/293 entradas); lo paga la hidratacion de candidatos del PostFilter"
+kind: task
+status: in-progress
+description: "El fallback de pagina corta (FIND-596) no entra ni una vez en 300 turnos (0/293): la ventana ANN no sale corta y quitar exclude_superseded no mueve el tiempo (6,24 vs 6,73 ms). El coste es la hidratacion de candidatos del PostFilter: min((top_k*4)*10, N) hidrata el namespace entero para quedarse con el 20 %. Reparto a 315 claves: 7,4 de 10,6 ms (70 %)."
+---
+
+# FIND-917: el soak no lo paga el fallback de página corta
+
+## Metadata
+- **Fuente:** `docs/dev/Backlog.md` (fila `FIND-917`)
+- **Origen:** cierre de `FIND-906` (2026-11-30) — **Ver:** `FIND-906`, `FIND-596`
+- **Esfuerzo:** 4-8 h declaradas en la fila · **Prioridad:** 🟠 Alta
+- **Estado:** ⏳ IN PROGRESS
+
+## Premisa
+
+La fila dice: el residuo del soak a 300 turnos **no** es el sondeo apagado por `FIND-906`,
+es el **fallback exacto de página corta** (`FIND-596`): la consulta del soak filtra por un
+`session_id` rotativo con `exclude_superseded=True`, **la ventana ANN sale corta** y entra el
+fallback, que materializa el namespace entero desde `records_for_namespace`
+(`src/sdk/serialization/impl_export.rs`).
+
+Medición que arrastra: **16,6×** con el fix de `FIND-906` y **25,3×** sin él (diferencia =
+ruido); shape aislado: empate a 315 claves, **−36 %** a 2 000.
+
+## Reparto / evidencia (medido ANTES de tocar código)
+
+Instrumento: sonda temporal en `src/sdk/search/tests.rs` (build `--release`, borrada antes
+del commit) que **replica la forma del soak** —namespace único, 5 sesiones rotativas, `put`
+por turno, `supersede` cada 20 turnos, mismos campos `session_id`/`turn`/`topic`/`layer`/
+`lead`, mismos vectores 384d— y lee los contadores **del propio motor**
+(`vector_search_fallback_stats()`). Complemento in-situ: `evals/soak_test.py` con el `.pyd`
+de `target/bench-venv`.
+
+### 1. El fallback no entra: 0 de 293 búsquedas
+
+Barrido de 300 turnos con la consulta exacta del soak (`top_k=10`,
+`exclude_superseded=True`, filtro `session_id` rotativo), contador del motor:
+
+```
+SOAK300 keys=315 searches=293 fallbacks=0 ratio=0.000 short_pages=0 p50=11.019ms p95=17.593ms
+```
+
+**Cero.** Ni una entrada del fallback de `FIND-596` (`BRUTE_FALLBACK_SEARCHES` sin mover), y
+**cero páginas cortas** (`hits.len() < 10` en 0 de 293 turnos). La premisa de la fila —"la
+ventana ANN sale corta y entra el fallback"— **no se sostiene**.
+
+Por qué no puede salir corta en esta forma: la pata vectorial recibe el presupuesto de
+fusión (`hybrid_candidate_budget(10) = 40`), y con `PostFilter` su ventana es
+`(40 * 10).min(500) = 400` candidatos. Sobre 315 nodos el índice plano (por debajo de
+`flat_threshold`) devuelve **todo** el namespace y el PostFilter se queda con los ~60 de la
+sesión: `60 > 40 = top_k` ⇒ página llena ⇒ la guarda de cardinalidad del fallback
+(`vector_candidates > hits.len()`) no se cumple y el escaneo exacto **no** se paga. A 105
+turnos (21 registros de sesión) la página sí es corta, pero la misma guarda la declara
+"agotada, no aproximada" y tampoco hay fallback.
+
+### 2. Quitar la supersesión no cambia el tiempo
+
+Sonda Python, misma carga, 20 consultas por variante (`evals/` temp, no versionada):
+
+| turnos | claves | hybrid (`exclude_superseded=True`) | hybrid sin supersesión | vector-only | text-only | vector sin filtro |
+|---|---|---|---|---|---|---|
+| 100 | 105 | 0,354 ms | 0,346 ms | 0,186 ms | 0,143 ms | 0,544 ms |
+| 300 | 315 | **6,244 ms** | **6,727 ms** | **7,572 ms** | 0,365 ms | 0,601 ms |
+
+`exclude_superseded` **no es el eje** (6,24 vs 6,73 ms es ruido). El eje es
+**filtro de sesión + vectorial**: 0,19 → 7,57 ms (40×) mientras el vectorial sin filtro se
+queda plano (0,54 → 0,60 ms) y el léxico casi plano (0,14 → 0,37 ms).
+
+### 3. Reparto del coste a 315 claves (release, contadores del motor)
+
+| variante | p50 | qué aísla |
+|---|---|---|
+| `probe` = `records_for_namespace` (60 registros de sesión) | 0,52 ms | el sondeo de `FIND-906`, ya saltado por su puerta |
+| `vec_filt` top_k=10 (ventana 100) | 1,57 ms | hidratar 100 de 315 candidatos |
+| `vec_filt` top_k=20 (ventana 200) | 3,24 ms | hidratar 200 de 315 |
+| `vec_filt` top_k=40 (ventana 400 = la del soak) | **7,40 ms** | hidratar **315 de 315** |
+| `hybrid` (lo que mide el soak) | **10,61 ms** | total |
+
+El coste escala **con el tamaño de la ventana**, no con la página: hidratar 100 → 315
+candidatos para entregar 40 (+probe +léxico +fusión) pasa de 1,6 a 10,6 ms, **más de la mitad
+del total** en la hidratación de candidatos del `PostFilter`
+(`engine.get_many(&candidate_ids)` en `vector_memory_search`), de los cuales ~80 % se
+descartan luego por el filtro de sesión (selectividad 20 %). El coste por nodo **también**
+empeora con el corpus (10,5 → 21,8 µs/nodo entre 100 y 315 candidatos), coherente con el
+salto que la sonda in-situ muestra al pasar de 110 a 220 nodos (0,22 → 2,12 ms con ventana
+100): el `get_many` masivo cae en el camino de backend/segmentos, no en el caché volátil.
+
+Dos multiplicadores se componen: `hybrid_candidate_budget` ×4 sobre `top_k`, y el
+`PostFilter` ×10 sobre ese presupuesto ⇒ la ventana es **40× la página** (400 para `top_k=10`).
+Como `400 > N` hasta ~400 claves, el soak hidrata el namespace entero en cada consulta.
+
+**Techo declarado (no atribuido):** el coste *por nodo* de esa hidratación masiva
+(10,5 → 21,8 µs/nodo) es **más alto** que el del mismo `get_many` medido por separado sobre
+los ids de la sesión (5,5 → 8,5 µs/nodo a 220/441 claves). El hueco no está atribuido en esta
+medición; el salto de la sonda in-situ entre 110 y 220 nodos (0,22 → 2,12 ms con la misma
+ventana de 100) apunta a un umbral de flush/segmentos del backend, no al número de candidatos.
+
+### 4. Consecuencia
+
+- El fallback `FIND-596` **no entra**: coste por evento = **n/a** (0 eventos). La fila nombra
+  mal la causa, igual que `FIND-906` nombró `flat_threshold` (1,1 %) en vez del sondeo (85 %).
+- Lo que se materializa "entero" sí existe, pero **no es el fallback**: es la hidratación de
+  candidatos del `PostFilter` dentro de `vector_memory_search`
+  (`src/sdk/search/vector.rs`) — **archivo prohibido en esta tarea** (carril de
+  `FIND-915/916`).
+- `records_for_namespace` (`impl_export.rs`) aporta 0,52 ms de 10,6 ms (**5 %**): optimizarlo
+  —o romper su contrato de recall— no mueve la vara de 16,6× → ≤2×.
+
+## Contrato
+
+| camino de la fila | medición | veredicto |
+|---|---|---|
+| (a) que la ventana ANN no salga corta cuando el filtro es de sesión y hay supersesión | la ventana **no** sale corta: 0 páginas cortas y 0 fallbacks en 293 búsquedas; sin supersesión el tiempo es el mismo | **no aplica** |
+| (b) que el fallback no materialice el namespace entero | el fallback materializa el conjunto **filtrado** (60 registros), no el namespace; y no entra nunca | **no aplica** |
+| (c) hidratar candidatos **en orden de rango y cortar al llenar `top_k`** en `vector_memory_search` (en vez de `get_many` de `min(ventana, N)` completo antes del bucle) | 7,40 → ~0,5-0,8 ms esperados a 315 claves (hidratar ~50 en vez de 315, misma selectividad); recall idéntico por construcción (mismos candidatos, mismo orden, el bucle ya corta en `top_k`) | **es el arreglo, pero vive en `src/sdk/search/vector.rs`, PROHIBIDO aquí** |
+
+La vara (soak 300 ≤ 2× con `sha256 (key, score)` idéntico) **no es alcanzable desde esta
+zona**: el 70 % del coste está en un archivo asignado a otro carril. No se toca código; se
+declara con el número.
+
+## Verificación
+
+- `SOAK300 ... fallbacks=0 ratio=0.000 short_pages=0` (contador del motor, sonda release).
+- Sonda in-situ `soak_test.py --turns 300`: registro del ratio en esta sesión (carga de CPU
+  anotada) — ver § Medición al cierre.
+- Gates sin cambio de código: `cargo test -p vantadb --lib -- sdk::serialization`,
+  `cargo nextest run -p vantadb --profile audit --build-jobs 2`,
+  `cargo test -p vantadb --test certified_delete -- --test-threads=12`.
+- Recall: sin cambio de código no hay movimiento posible de `(key, score)`; la sonda de
+  equivalencia de `FIND-906` (`evals/find906_equivalence_probe.py`) queda como el gate a
+  correr por quien implemente (c) en el carril dueño de `vector.rs`.
