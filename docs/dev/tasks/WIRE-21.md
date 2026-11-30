@@ -1,7 +1,7 @@
 ---
 title: "WIRE-21: el call site del MCP delega la degradacion P4 en el dueno"
 kind: task
-status: blocked
+status: complete
 description: "El dueno unico ya existe (IngestRunnerCfg::runner_factory, runner_config.rs:317-323) y el server ya delega. Falta el call site del MCP: memory_scheduler.rs:94-100 mantiene la segunda copia. BLOQUEADA: vantadb-mcp/** lo tiene el carril FIND-804/806/910. Delta exacto escrito abajo."
 id: WIRE-21
 ---
@@ -13,7 +13,7 @@ id: WIRE-21
 - **Fuente:** `docs/dev/Backlog.md` (fila `WIRE-21`)
 - **Origen:** `WIRE-19` (partida 2026-11-27) · **Ver:** `WIRE-19`, `WIRE-20`, `WIRE-22`, `WIRE-23`, `ADR-0063`
 - **Esfuerzo:** 🟢 0.5 h · **Creado:** 2026-12-01
-- **Estado:** ⏳ IN PROGRESS — **bloqueada por zona** (`vantadb-mcp/**` es del carril `FIND-804/806/910`; prohibido editar salvo lectura)
+- **Estado:** ✅ COMPLETED - el call site del MCP delega en IngestRunnerCfg::runner_factory
 
 ## Premisa (re-medida en HEAD)
 
@@ -51,13 +51,27 @@ Test RED→GREEN:
 `ingest_runner_cfg_runner_factory_degrades_to_none_and_builds_when_configured`
 (`:496`) — `defaults()` ⇒ `None`, provider configurado ⇒ `Some`.
 
-## BLOQUEO: por qué no se aplicó acá
+## Bloqueo (histórico) y aplicación
 
-`vantadb-mcp/src/memory_scheduler.rs` está **modificado y en vuelo** por el
-carril `FIND-804/806/910` (`git status`: ` M vantadb-mcp/src/memory_scheduler.rs`).
-Editarlo desde otro carril es la colisión que la ola declaró prohibida. El delta
-queda escrito y **sin dueño propio**: lo aplica ese carril al cerrar, o el
-orquestador después.
+El delta quedó escrito el 2026-12-01 porque `vantadb-mcp/src/memory_scheduler.rs`
+estaba **modificado y en vuelo** por el carril `FIND-804/806/910` (`git status`:
+` M vantadb-mcp/src/memory_scheduler.rs`). Editarlo desde otro carril era la
+colisión que la ola declaró prohibida.
+
+**Aplicado:** ese carril cerró y la zona quedó libre (`git status --short` sobre
+`vantadb-mcp/**`: limpio). El delta se aplicó tal cual, sin desviaciones.
+
+## Aplicado — verificación
+
+| Check | Comando | Resultado |
+|---|---|---|
+| Dueño único, cero copias | `rg -n 'Some\(ConcreteRunner::None\) => None' --glob '!target' -g '*.rs'` | **1** (`runner_config.rs:320`, el dueño) — la copia del MCP desapareció |
+| Import sin nombres muertos | `cargo clippy -p vantadb-mcp --all-targets -- -D warnings` | ✅ (sin `unused_imports`) |
+| Módulo MCP | `cargo nextest run -p vantadb-mcp --profile audit --build-jobs 2` | ✅ 332 passed, 1 skipped |
+| Dueño de la config | `cargo test -p vanta-memory --lib ingest::runner_config` | ✅ 8 passed |
+| Shim del server (mitad ya cerrada) | `cargo test -p vantadb-server --lib scheduler` | ✅ 4 passed |
+| Doctrina WIRE-23 intacta | `interval_ms_from_env` (`:77-79`) y su doc (`:66-76`) | sin tocar |
+
 
 ## Delta exacto (2 sitios, un fichero)
 

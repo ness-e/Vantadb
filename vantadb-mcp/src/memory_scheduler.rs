@@ -31,7 +31,7 @@ use std::time::Duration;
 use vanta_memory::core::abstractions::LlmRunner;
 use vanta_memory::core::conversation::backfill_unconsolidated;
 use vanta_memory::ingest::observability;
-use vanta_memory::ingest::runner_config::{build_ingest_runner, ConcreteRunner, IngestRunnerCfg};
+use vanta_memory::ingest::runner_config::IngestRunnerCfg;
 use vanta_memory::services::scheduler::{
     scheduler_interval_ms_from_env_opt, spawn_memory_scheduler, MemoryScheduler,
 };
@@ -91,13 +91,10 @@ pub(crate) fn start(storage: &std::sync::Arc<StorageEngine>) -> bool {
     // `vanta-memory` — `--mcp` resolves from the declared storage root, never
     // from the CWD (`InMemory` has no `data_dir`).
     let cfg = IngestRunnerCfg::from_storage(storage);
-    start_with(storage, interval_ms, move || {
-        match build_ingest_runner(&cfg) {
-            // `None` == no engine: skip the pass, leave the queue untouched.
-            None | Some(ConcreteRunner::None) => None,
-            other => other,
-        }
-    })
+    // WIRE-21: the P4 degradation (`Some(ConcreteRunner::None) → None`) is the
+    // config's own — `runner_factory` is its single owner, shared with the HTTP
+    // host. Re-mapping it here would be a second copy of the invariant.
+    start_with(storage, interval_ms, cfg.runner_factory())
 }
 
 /// [`start`] with an explicit interval and runner factory (the injection point

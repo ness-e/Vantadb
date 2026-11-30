@@ -20,6 +20,7 @@ id: WIRE-19
 - **Creado:** 2026-11-25.
 - **SDP v3** (`campaign_discover_skills_v2`, phase=PLAN, taskType=`MCP server`): base `campaign-executor`, `progreso`, `source-driven-development`; pin `security-and-hardening` (trust boundary); lifecycle `planning-and-task-breakdown`; keyword `documentation-and-adrs`; índice `code-review-and-quality`, `vantadb-mcp`.
   **Cargadas:** `documentation-skill` (obligatoria para `.md` bajo `docs/`), `api-and-interface-design` (core del rol), `documentation-and-adrs`, `codebase-memory` (tools de grafo), `progreso`.
+- **Estado:** ✅ COMPLETED - el call site del MCP delega en IngestRunnerCfg::runner_factory
 
 ## Blast Radius
 
