@@ -37,6 +37,25 @@ function ignoredDocs() {
   }
 }
 
+/**
+ * Repo-relative paths of the documents that are in the index in use.
+ *
+ * Under `dev-tools/git-commit-isolated.ps1` that is the lane's PRIVATE index
+ * (`GIT_INDEX_FILE`), i.e. HEAD plus the paths that commit stages — exactly the
+ * corpus CI will see after the push.
+ */
+function indexDocs() {
+  try {
+    const raw = execFileSync("git", ["ls-files", "--cached", "-z", "--", "docs"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    return new Set(raw.split("\0").filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
 export function listDocs({ includeArchive = true } = {}) {
   const out = [];
   (function walk(dir) {
@@ -55,7 +74,18 @@ export function listDocs({ includeArchive = true } = {}) {
   // checkout) — e.g. `docs/user/discord/todo.md` (.gitignore `todo.md`). Untracked
   // but NOT ignored files stay: a new doc must enter the index before it is committed.
   const ignored = ignoredDocs();
-  return out.filter((p) => !ignored.has(p)).sort();
+  let out2 = out.filter((p) => !ignored.has(p));
+  // FIND-921: `git-commit-isolated.ps1` regenerates the index while OTHER lanes
+  // have untracked documents in the same worktree. Those are not in this commit,
+  // so baking them makes docs/index.md disagree with the history (measured
+  // 2026-11-30: 967 vs 965) and the required `Generated indexes are current` goes
+  // red. With this flag the corpus is HEAD + the staged paths, which is exactly
+  // what CI regenerates from.
+  if (process.env.VANTA_INDEX_ONLY_TRACKED === "1") {
+    const inIndex = indexDocs();
+    out2 = out2.filter((p) => inIndex.has(p));
+  }
+  return out2.sort();
 }
 
 export const toPosix = (p) => p.split(sep).join("/");
@@ -179,7 +209,14 @@ export function parseFrontmatter(text) {
     return { raw: null, data: {}, body: src, hadFrontmatter: false, end: 0 };
   }
   const raw = src.slice(src.indexOf(nl) + nl.length, close);
-  return { raw, data: parseYaml(raw), body: src.slice(end), hadFrontmatter: true, end: end + bom, nl };
+  return {
+    raw,
+    data: parseYaml(raw),
+    body: src.slice(end),
+    hadFrontmatter: true,
+    end: end + bom,
+    nl,
+  };
 }
 
 /** Minimal YAML subset parser: `key: value`, `key: [a, b]`, `- item` blocks. */
