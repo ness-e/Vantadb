@@ -14,6 +14,8 @@ id: FIND-918
 - **Origen:** cierre de `FIND-120` (2026-11-30) al cablear la oferta "indexar este repo".
 - **Zona:** `vantadb-mcp/src/wiki.rs`, `vantadb-mcp/tests/wiki_tests.rs`,
   `src/cli_handlers/mcp_call.rs`, `scripts/setup-embeddings.ps1`, `docs/api/MCP.md`.
+- **SDP:** `incremental-implementation`, `test-driven-development`,
+  `documentation-skill` (base fija: `ponytail` lite).
 - **Estado:** ✅ COMPLETED
 
 ## Premisa (medida antes de tocar código)
