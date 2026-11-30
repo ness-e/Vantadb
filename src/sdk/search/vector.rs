@@ -1,6 +1,7 @@
 use super::super::builder::Embedded;
 use super::super::serialization::{
-    matches_memory_filters, record_from_node, validate_vector_dimension,
+    is_scalar_indexable, matches_memory_filters, record_from_node, validate_vector_dimension,
+    FIELD_EXPIRES_AT_MS,
 };
 use super::super::types::*;
 use crate::cost_estimator::{CostEstimator, FilterStrategy};
@@ -59,19 +60,50 @@ fn check_fallback_warning() {
 }
 
 /// Safety factor on the commutation bound: the skip only happens when the
-/// estimated match count exceeds `top_k.max(32)` by this margin (FIND-906).
+/// measured match count exceeds `top_k.max(32)` by this margin (FIND-906).
 ///
-/// The estimate is a measurement of the same population (see
-/// [`CostEstimator::single_namespace_stats_population`]) but not a proof about
-/// `records.len()`: `records_for_namespace` also drops nodes it cannot rebuild
-/// into a record, and a `forget` that lands between the stats update and the
-/// query moves the real count down. A 4x margin keeps the claim "the probe
-/// could not have commuted" true against those residuals while still opening
-/// for any corpus where the filter matches a meaningful slice.
+/// The count is a measurement of the same namespace (see
+/// [`Embedded::probe_candidates`]) but not a proof about `records.len()`:
+/// `records_for_namespace` also drops nodes it cannot rebuild into a record. A
+/// 4x margin keeps the claim "the probe could not have commuted" true against
+/// that residual while still opening for any corpus where the filter matches a
+/// meaningful slice.
 const PROBE_SKIP_MARGIN: usize = 4;
 
+/// What the derived payload index says about one namespace's filtered set —
+/// the facts the probe would establish, read without hydrating a record
+/// (FIND-915, FIND-916).
+struct ProbeCandidates {
+    /// Lower bound of records in THIS namespace carrying `(field, value)`.
+    /// `>= window` when the scan stopped early, exact when it ran out.
+    count: usize,
+    /// The derived payload index exists, so `count` is a measurement rather
+    /// than the zero that an absent index reports.
+    index_ready: bool,
+    /// Some record in the store carries a deadline. `record_from_node` drops a
+    /// lazily-expired record (`is_alive`), while the index still holds its
+    /// entry, so a count taken under a TTL overstates the live set.
+    store_has_ttl: bool,
+}
+
+/// How many index entries the gate may read to settle the decision.
+///
+/// Enough to clear BOTH commutation bounds — the cardinality one
+/// (`top_k.max(32) * PROBE_SKIP_MARGIN`) and the selectivity one
+/// (`EXACT_SCAN_SELECTIVITY_THRESHOLD * node_count`) — plus one, because both
+/// are strict. Bounded by `max(128, 0.5 % of the corpus)`: at 10 000 nodes the
+/// gate reads at most 129 entries, at 1 M at most 5 001. It never reads the
+/// whole namespace, and an exhausted prefix reports an exact (small) count.
+fn probe_scan_window(top_k: usize, node_count: usize) -> usize {
+    let cardinality_bound = top_k.max(32) * PROBE_SKIP_MARGIN;
+    let selectivity_bound = (crate::cost_estimator::EXACT_SCAN_SELECTIVITY_THRESHOLD
+        * node_count as f32)
+        .ceil() as usize;
+    cardinality_bound.max(selectivity_bound) + 1
+}
+
 /// Is the O(namespace) selectivity probe of `vector_memory_search` provably
-/// unable to change the outcome? (FIND-906)
+/// unable to change the outcome? (FIND-906, FIND-915, FIND-916)
 ///
 /// The probe (`records_for_namespace`) hydrates and sorts EVERY record of the
 /// namespace on every filtered query. It exists only to decide two things:
@@ -81,43 +113,40 @@ const PROBE_SKIP_MARGIN: usize = 4;
 ///
 /// * `strategy == PostFilter`: that budget is `(top_k * 10).min(500)` and never
 ///   reads the measured selectivity, so the second use does not exist.
-/// * `stats_population` is `Some`: the cardinality stats describe EXACTLY the
-///   population the probe would count (one namespace, one tracked scalar
-///   field), so `est_sel * population` is a count of that same set.
-/// * `est_sel >= EXACT_SCAN_SELECTIVITY_THRESHOLD`: the commutation needs the
-///   ratio below that, and the estimate is at or above it.
-/// * `est_sel * population > top_k.max(32) * PROBE_SKIP_MARGIN`: the estimated
-///   match count clears the commutation's cardinality bound with margin.
+/// * the derived payload index is present and MEASURES this namespace: its
+///   prefix is `namespace ‖ field ‖ value`, so the count is scoped to one
+///   namespace by construction.
+/// * no record carries a deadline: a lazily-expired record is still indexed but
+///   is no longer rebuilt by `record_from_node`.
+/// * `count > top_k.max(32) * PROBE_SKIP_MARGIN` and
+///   `count >= EXACT_SCAN_SELECTIVITY_THRESHOLD * node_count`: the probe would
+///   have found a set that clears both commutation bounds, so it would NOT have
+///   commuted, and the namespace is not empty.
 ///
-/// Under those the probe would have found `real_sel >= 0.005` **and**
-/// `records.len() > top_k.max(32)` — exactly the case in which the code does NOT
-/// commute — and a non-empty namespace. Skipping it returns the same `top_k`,
-/// in the same order, with the same scores. Any other combination keeps the
-/// probe.
+/// Skipping it then returns the same `top_k`, in the same order, with the same
+/// scores.
 ///
-/// Ceiling (declared, not silent): the empty-result early return is not
-/// re-checked. A stale stat (a `forget` that did not decrement, a TTL-expired
-/// record that nobody purged, a graph node whose field happens to share the
-/// filter's name — `bump_cardinality` counts those, `record_from_node` does
-/// not) can make `est_sel` OVERSTATE the namespace's matching count, so a
-/// query that the old code answered with `exact_scan` may take the ANN path.
-/// Below `flat_threshold` the scan is exact and the `FIND-596` short-page
-/// fallback still rescues the page, so recall is unchanged; above it, on a real
-/// HNSW, the window is narrow (all four conditions plus a stale stat) but not
-/// empty: cost and telemetry are always the worst case, recall below
-/// `flat_threshold` only.
+/// Ceiling (declared, not silent): `count` is a count of INDEX ENTRIES, and an
+/// entry can outlive the record it points at. Two sources, both narrow: a node
+/// that carries `FIELD_NAMESPACE` but cannot be rebuilt into a record (the
+/// entity case is excluded by the namespace prefix, this one is not), and — only
+/// if `cardinality_stats` itself lost `FIELD_EXPIRES_AT_MS` to the cap of
+/// `FIND-915`, which needs >100 distinct fields — a lazily-expired record. The
+/// 4x margin absorbs the first; the second needs a store that is both very wide
+/// and TTL-driven. Both cost recall only below `flat_threshold`, where the scan
+/// is exact and the `FIND-596` short-page fallback still rescues the page.
 fn filter_probe_is_wasteful(
     strategy: FilterStrategy,
-    est_sel: f32,
-    stats_population: Option<usize>,
+    candidates: &ProbeCandidates,
+    node_count: usize,
     top_k: usize,
 ) -> bool {
-    let Some(population) = stats_population else {
-        return false;
-    };
     strategy == FilterStrategy::PostFilter
-        && est_sel >= crate::cost_estimator::EXACT_SCAN_SELECTIVITY_THRESHOLD
-        && est_sel * population as f32 > (top_k.max(32) * PROBE_SKIP_MARGIN) as f32
+        && candidates.index_ready
+        && !candidates.store_has_ttl
+        && candidates.count > top_k.max(32) * PROBE_SKIP_MARGIN
+        && candidates.count as f32
+            >= crate::cost_estimator::EXACT_SCAN_SELECTIVITY_THRESHOLD * node_count as f32
 }
 
 impl Embedded {
@@ -188,6 +217,53 @@ impl Embedded {
         let records = self.records_for_namespace(namespace, filters)?;
         self.exact_scan(records, query_vector, top_k, distance_metric)
     }
+
+    /// Measure one namespace's filtered set in the derived payload index — the
+    /// same source `records_for_namespace` starts from — without hydrating or
+    /// sorting a single record (FIND-915, FIND-916).
+    ///
+    /// The index key is `namespace ‖ field ‖ value ‖ tag(key)`, so a count taken
+    /// here is scoped to ONE namespace by construction: a graph/entity node
+    /// carries no namespace and can never sit under a namespace prefix
+    /// (`PayloadIndex` is written only from `MemoryRecord`s), which is the
+    /// condition `stats[FIELD_NAMESPACE].len() == 1` could only infer.
+    ///
+    /// An empty `ProbeCandidates` (count 0, `index_ready` false) means "this
+    /// filter shape cannot be settled from the index" — multi-field filters
+    /// multiply non-independent estimates, and a list value has no scalar
+    /// prefix. The caller then keeps paying the probe.
+    fn probe_candidates(
+        &self,
+        engine: &crate::storage::StorageEngine,
+        namespace: &str,
+        filters: &MemoryMetadata,
+        window: usize,
+    ) -> Result<ProbeCandidates> {
+        let mut candidates = ProbeCandidates {
+            count: 0,
+            index_ready: false,
+            store_has_ttl: false,
+        };
+        if filters.len() != 1 {
+            return Ok(candidates);
+        }
+        let Some((field, value)) = filters.iter().next() else {
+            return Ok(candidates);
+        };
+        if !is_scalar_indexable(value) {
+            return Ok(candidates);
+        }
+        candidates.store_has_ttl = engine
+            .cache
+            .cardinality_stats
+            .read()
+            .contains_key(FIELD_EXPIRES_AT_MS);
+        let (ids, index_ready) =
+            self.indexed_ids_by_filter(engine, namespace, field, value, 0, Some(window))?;
+        candidates.count = ids.len();
+        candidates.index_ready = index_ready;
+        Ok(candidates)
+    }
     pub(super) fn vector_memory_search(
         &self,
         namespace: &str,
@@ -238,14 +314,28 @@ impl Embedded {
         // FIND-906: that inspection is O(namespace) — `records_for_namespace`
         // hydrates and sorts every record — and it ran on EVERY filtered query,
         // which is what made search linear in the corpus (85 % of a hybrid query
-        // at 2 000 keys; the flat scan it was blamed on is 1 %). When the
-        // planner's cardinality stats are a measurement of THIS namespace they
-        // settle the decision for free; otherwise the probe is paid as always.
+        // at 2 000 keys; the flat scan it was blamed on is 1 %). When the derived
+        // payload index can settle the same decision it does so for free.
+        //
+        // FIND-915 / FIND-916: the decision used to be read from
+        // `cardinality_stats`, which is (a) capped — `cap_cardinality` evicts the
+        // field with the fewest distinct values, and `FIELD_NAMESPACE` has one,
+        // so a store wide enough to cross 10 000 pairs lost the gate forever
+        // (measured: 2 590 ms vs 18.8 ms at 10 000 keys) — and (b) namespace
+        // blind, so "one namespace" had to be inferred from a field's presence,
+        // an inference that entity nodes and lazily-expired records break. The
+        // index answers both with a measurement instead.
+        let node_count = engine.hnsw.load().node_count();
         let probe_is_wasteful = !filters.is_empty()
             && filter_probe_is_wasteful(
                 strategy,
-                estimator.joint_selectivity(filters),
-                estimator.single_namespace_stats_population(filters),
+                &self.probe_candidates(
+                    &engine,
+                    namespace,
+                    filters,
+                    probe_scan_window(top_k, node_count),
+                )?,
+                node_count,
                 top_k,
             );
         let (matching_records, real_selectivity) = if !filters.is_empty() && !probe_is_wasteful {
@@ -254,7 +344,7 @@ impl Embedded {
                 return Ok(Vec::new());
             }
 
-            let total_population = engine.hnsw.load().node_count();
+            let total_population = node_count;
             let real_sel = if total_population > 0 {
                 records.len() as f32 / total_population as f32
             } else {
@@ -327,33 +417,50 @@ impl Embedded {
 
         let mut hits = Vec::with_capacity(top_k);
         {
-            let candidate_ids: Vec<u128> = candidates.iter().map(|(id, _)| *id).collect();
-            let mut node_map: std::collections::HashMap<u128, UnifiedNode> =
-                std::collections::HashMap::with_capacity(candidate_ids.len());
-            for n in engine.get_many(&candidate_ids)? {
-                node_map.insert(n.id, n);
-            }
-            for (node_id, raw_score) in candidates {
-                if hits.len() >= top_k {
-                    break;
-                }
-                if let Some(node) = node_map.get(&node_id) {
-                    if let Some(record) = record_from_node(node) {
-                        // For both InFilter and PostFilter, check namespace and exact filters.
-                        // InFilter's Bloom bitset prunes non-matching nodes during graph search,
-                        // while matches_memory_filters eliminates Bloom false positives.
-                        let passes = record.namespace == *namespace
-                            && matches_memory_filters(&record, filters);
-                        if passes {
-                            let score = raw_score;
-                            hits.push(MemorySearchHit {
-                                score,
-                                record,
-                                explanation: None,
-                            });
+            // FIND-917: `candidates` is already ranked by score, but the old
+            // loop hydrated ALL of them (`get_many` over the whole budget
+            // window — 40x the page once the x4 fusion and the x10 PostFilter
+            // multiply) and then kept `top_k`. Measured on the soak shape:
+            // 7.40 ms of 10.61 ms (70 %) went to `get_many` at window 400 to
+            // return 10 rows. Hydrating in rank order and stopping as soon as
+            // the page is full cannot change the result — the candidates are
+            // visited in the same order, only the ones after the fill point are
+            // no longer read — and it caps the hydration at what the page
+            // actually needs.
+            const HYDRATE_CHUNK_MIN: usize = 8;
+            let chunk = top_k.max(HYDRATE_CHUNK_MIN);
+            let mut cursor = 0;
+            while hits.len() < top_k && cursor < candidates.len() {
+                let end = (cursor + chunk).min(candidates.len());
+                let chunk_ids: Vec<u128> =
+                    candidates[cursor..end].iter().map(|(id, _)| *id).collect();
+                let node_map: std::collections::HashMap<u128, UnifiedNode> = engine
+                    .get_many(&chunk_ids)?
+                    .into_iter()
+                    .map(|n| (n.id, n))
+                    .collect();
+                for (node_id, raw_score) in &candidates[cursor..end] {
+                    if hits.len() >= top_k {
+                        break;
+                    }
+                    if let Some(node) = node_map.get(node_id) {
+                        if let Some(record) = record_from_node(node) {
+                            // For both InFilter and PostFilter, check namespace and exact filters.
+                            // InFilter's Bloom bitset prunes non-matching nodes during graph search,
+                            // while matches_memory_filters eliminates Bloom false positives.
+                            let passes = record.namespace == *namespace
+                                && matches_memory_filters(&record, filters);
+                            if passes {
+                                hits.push(MemorySearchHit {
+                                    score: *raw_score,
+                                    record,
+                                    explanation: None,
+                                });
+                            }
                         }
                     }
                 }
+                cursor = end;
             }
         }
 
@@ -432,7 +539,7 @@ impl Embedded {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::node::DistanceMetric;
+    use crate::node::{DistanceMetric, FieldValue};
     use crate::sdk::connect::connect;
 
     #[test]
@@ -711,43 +818,73 @@ mod tests {
         assert_eq!(ratio_after, 0.0);
     }
 
-    /// FIND-906: the skip is conservative, not "equivalent". Every shape where
-    /// the estimate is not a count of THIS namespace must keep the probe.
+    /// FIND-906/915/916: the skip is conservative, not "equivalent". Every
+    /// shape where the count is not a measurement of THIS namespace must keep
+    /// the probe.
     #[test]
     fn test_filter_probe_is_wasteful_is_conservative() {
+        let ready = |count: usize| ProbeCandidates {
+            count,
+            index_ready: true,
+            store_has_ttl: false,
+        };
+
         // The measured shape: one namespace, 10 000 rows, filter matches all,
         // top_k 10 → the probe cannot commute and PostFilter never reads the
         // measured ratio. 10 000 > 32 * 4 margin.
         assert!(filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            Some(10_000),
+            &ready(10_000),
+            10_000,
             10
         ));
 
-        // Multi-namespace store (or untracked/list-valued/single-field-mismatch
-        // filter): the estimate is namespace-blind, so it is NOT a count of the
-        // namespace → the probe is never skipped (H1 of the P2-01 review).
+        // No derived index (or an unmaintained one): nothing was measured, so
+        // the probe is never skipped (H1 of the P2-01 review still holds).
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            None,
+            &ProbeCandidates {
+                count: 10_000,
+                index_ready: false,
+                store_has_ttl: false,
+            },
+            10_000,
+            10
+        ));
+
+        // Any record with a deadline: a lazily-expired record is still indexed
+        // but no longer rebuilt, so the count overstates the live set.
+        assert!(!filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            &ProbeCandidates {
+                count: 10_000,
+                index_ready: true,
+                store_has_ttl: true,
+            },
+            10_000,
             10
         ));
 
         // InFilter reads the measured selectivity for `adaptive_ef_search`.
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::InFilter,
-            0.05,
-            Some(10_000),
+            &ready(10_000),
+            10_000,
             10
         ));
 
-        // Below the exact-scan threshold the commutation must stay reachable.
+        // Below the exact-scan threshold the commutation must stay reachable:
+        // 0.4 % of 100 000 is 400 rows, so 399 keep the probe and 500 clear it.
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            0.004,
-            Some(100_000),
+            &ready(399),
+            100_000,
+            10
+        ));
+        assert!(filter_probe_is_wasteful(
+            FilterStrategy::PostFilter,
+            &ready(500),
+            100_000,
             10
         ));
 
@@ -755,22 +892,22 @@ mod tests {
         // so 128 rows are NOT enough and 129 are (4x margin over 32).
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            Some(128),
+            &ready(128),
+            300,
             10
         ));
         assert!(filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            Some(129),
+            &ready(129),
+            300,
             10
         ));
 
         // A tiny corpus never qualifies, whatever the selectivity.
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            Some(30),
+            &ready(30),
+            30,
             10
         ));
 
@@ -778,16 +915,39 @@ mod tests {
         // margin puts the bound at 200, so 128 rows no longer clear it.
         assert!(!filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            Some(128),
+            &ready(128),
+            300,
             50
         ));
         assert!(filter_probe_is_wasteful(
             FilterStrategy::PostFilter,
-            1.0,
-            Some(201),
+            &ready(201),
+            300,
             50
         ));
+    }
+
+    /// FIND-915/916: the window the gate pays for is bounded and tracks what it
+    /// must prove — enough entries to clear both commutation bounds, never the
+    /// whole namespace.
+    #[test]
+    fn test_probe_scan_window_is_bounded() {
+        // Small store: the cardinality bound dominates (32 * 4 + 1).
+        assert_eq!(probe_scan_window(10, 300), 129);
+        // 10 000 rows: 0.5 % is 50, still under the cardinality bound.
+        assert_eq!(probe_scan_window(10, 10_000), 129);
+        // 1 M rows: the selectivity bound dominates (0.5 % = 5 000).
+        assert_eq!(probe_scan_window(10, 1_000_000), 5_001);
+        // The window is always strictly above the cardinality bound, or the
+        // gate could never see `count > bound`.
+        for top_k in [1usize, 10, 32, 50, 500] {
+            for nodes in [0usize, 1, 1_000, 100_000] {
+                assert!(
+                    probe_scan_window(top_k, nodes) > top_k.max(32) * PROBE_SKIP_MARGIN,
+                    "window must clear the cardinality bound (top_k={top_k}, nodes={nodes})"
+                );
+            }
+        }
     }
 
     /// FIND-906: with the probe skipped, the returned page must still be the
@@ -835,15 +995,12 @@ mod tests {
         let mut filters = MemoryMetadata::new();
         filters.insert("tag".into(), Value::String("wide".into()));
 
-        // The test only covers the skip if the stats really describe this
-        // namespace (otherwise the probe is kept and the search is the old
-        // path, which would pass this assertion vacuously).
-        let engine = db.engine_handle().expect("engine handle");
-        let estimator = CostEstimator::new(&engine);
-        assert_eq!(
-            estimator.single_namespace_stats_population(&filters),
-            Some(300),
-            "cardinality stats must describe the single namespace of this store"
+        // The test only covers the skip if the gate really opens for this
+        // shape (otherwise the probe is kept and the search is the old path,
+        // which would pass this assertion vacuously).
+        assert!(
+            gate_is_open(&db, namespace, &filters, 5),
+            "the gate must open for 250 matching records of one namespace"
         );
 
         let hits = db
@@ -865,5 +1022,191 @@ mod tests {
         assert!(hits
             .iter()
             .all(|h| h.record.metadata.get("tag") == Some(&Value::String("wide".into()))));
+    }
+
+    // ── FIND-915 / FIND-916: the gate reads the index, not the capped stats ──
+
+    /// Is the probe-skip gate open for this namespace+filter? Mirrors the call
+    /// `vector_memory_search` makes, so a test can assert the decision instead
+    /// of inferring it from latency.
+    fn gate_is_open(
+        db: &Embedded,
+        namespace: &str,
+        filters: &MemoryMetadata,
+        top_k: usize,
+    ) -> bool {
+        let engine = db.engine_handle().expect("engine handle");
+        let node_count = engine.hnsw.load().node_count();
+        let candidates = db
+            .probe_candidates(
+                &engine,
+                namespace,
+                filters,
+                probe_scan_window(top_k, node_count),
+            )
+            .expect("index count");
+        filter_probe_is_wasteful(FilterStrategy::PostFilter, &candidates, node_count, top_k)
+    }
+
+    /// Insert `n` records in one namespace; `matching` of them carry the filter.
+    fn fill_tagged(db: &Embedded, namespace: &str, n: usize, matching: usize) {
+        for i in 0..n {
+            let mut meta = MemoryMetadata::new();
+            meta.insert(
+                "tag".into(),
+                Value::String(if i < matching { "wide" } else { "narrow" }.into()),
+            );
+            let v: Vec<f32> = (0..8)
+                .map(|d| {
+                    let x = (i as f32) * 0.017 + (d as f32) * 0.271;
+                    x.sin() + 0.5 * x.cos()
+                })
+                .collect();
+            db.put(MemoryInput {
+                namespace: namespace.into(),
+                key: format!("k{i:04}"),
+                payload: format!("doc {i}"),
+                metadata: meta,
+                vector: Some(v),
+                ..Default::default()
+            })
+            .expect("put record");
+        }
+    }
+
+    fn wide_filter() -> MemoryMetadata {
+        let mut filters = MemoryMetadata::new();
+        filters.insert("tag".into(), Value::String("wide".into()));
+        filters
+    }
+
+    /// FIND-915: `cap_cardinality` evicts `FIELD_NAMESPACE` once the store
+    /// crosses 10 000 pairs, which closed the gate forever. The gate must not
+    /// read that map, so poisoning it must not move the decision OR the page.
+    #[test]
+    fn f915_evicting_field_namespace_does_not_close_the_gate() {
+        let db = connect(":memory:").expect("in-memory db open");
+        let namespace = "f915_cap";
+        fill_tagged(&db, namespace, 300, 250);
+
+        let engine = db.engine_handle().expect("engine handle");
+        assert!(
+            gate_is_open(&db, namespace, &wide_filter(), 10),
+            "sanity: the gate opens for 250 matching records"
+        );
+
+        // The cap's exact effect, applied by hand (deterministic, no 11 000
+        // pairs needed): the namespace field leaves the map.
+        engine
+            .cache
+            .cardinality_stats
+            .write()
+            .remove(crate::sdk::serialization::FIELD_NAMESPACE);
+        assert!(!engine
+            .cache
+            .cardinality_stats
+            .read()
+            .contains_key(crate::sdk::serialization::FIELD_NAMESPACE));
+
+        assert!(
+            gate_is_open(&db, namespace, &wide_filter(), 10),
+            "FIND-915: the eviction must not close the gate — it no longer reads it"
+        );
+
+        // And the page is still the exact top-10 of the filtered set.
+        let query: Vec<f32> = (0..8).map(|d| 0.1 * (d as f32 + 1.0)).collect();
+        let hits = db
+            .vector_memory_search(
+                namespace,
+                &query,
+                &wide_filter(),
+                10,
+                DistanceMetric::Cosine,
+                None,
+            )
+            .expect("filtered search");
+        assert_eq!(hits.len(), 10);
+        assert!(hits
+            .iter()
+            .all(|h| h.record.metadata.get("tag") == Some(&Value::String("wide".into()))));
+    }
+
+    /// FIND-916 (hole 1): an entity node shares the filter's field name but has
+    /// no namespace, so `bump_cardinality` counted it while `record_from_node`
+    /// discarded it — the old gate saw 150 matches where 100 records exist and
+    /// opened, skipping a probe that would have commuted to `exact_scan`.
+    #[test]
+    fn f916_entity_nodes_sharing_the_filter_field_do_not_open_the_gate() {
+        let db = connect(":memory:").expect("in-memory db open");
+        let namespace = "f916_entity";
+        // 100 matching records: below the 128 bound, so the probe would have
+        // commuted to exact_scan.
+        fill_tagged(&db, namespace, 100, 100);
+
+        let engine = db.engine_handle().expect("engine handle");
+        // 50 entity nodes (no FIELD_NAMESPACE, no vector) carrying tag=wide.
+        for i in 0..50u128 {
+            let mut node = UnifiedNode::new(900_000 + i);
+            node.relational
+                .insert("tag".into(), FieldValue::String("wide".into()));
+            engine.insert(&node).expect("entity insert");
+        }
+
+        // The OLD input: the capped stats sum the entities in.
+        let stats = engine.cache.cardinality_stats.read();
+        let freq = *stats
+            .get("tag")
+            .and_then(|m| m.get("wide"))
+            .expect("tag=wide is tracked");
+        assert!(
+            freq > 32 * PROBE_SKIP_MARGIN,
+            "the fixture must reproduce the defect: stats see {freq} matches"
+        );
+        drop(stats);
+
+        assert!(
+            !gate_is_open(&db, namespace, &wide_filter(), 10),
+            "FIND-916: entity nodes must not open the gate — the index prefix is \
+             namespace-scoped and they are not in it"
+        );
+    }
+
+    /// FIND-916 (hole 2): `record_from_node` applies lazy TTL, so the probe
+    /// never counts an expired record; the stats never decrement, so `freq`
+    /// did. A store where most matches are expired must keep the gate closed.
+    #[test]
+    fn f916_expired_records_do_not_open_the_gate() {
+        let db = connect(":memory:").expect("in-memory db open");
+        let namespace = "f916_ttl";
+        // 150 matches, all with a 1 ms deadline: expired by the time we search.
+        for i in 0..150 {
+            let mut meta = MemoryMetadata::new();
+            meta.insert("tag".into(), Value::String("wide".into()));
+            db.put(MemoryInput {
+                namespace: namespace.into(),
+                key: format!("k{i:04}"),
+                payload: format!("doc {i}"),
+                metadata: meta,
+                vector: Some(vec![0.1 * (i as f32 + 1.0), 0.2, 0.3]),
+                ttl_ms: Some(1),
+                ..Default::default()
+            })
+            .expect("put record");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        let engine = db.engine_handle().expect("engine handle");
+        assert!(
+            engine
+                .cache
+                .cardinality_stats
+                .read()
+                .contains_key(FIELD_EXPIRES_AT_MS),
+            "the fixture must carry a deadline, or the TTL condition is moot"
+        );
+        assert!(
+            !gate_is_open(&db, namespace, &wide_filter(), 10),
+            "FIND-916: expired records overstate the count, so the gate stays closed"
+        );
     }
 }
