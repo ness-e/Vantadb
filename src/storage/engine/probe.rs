@@ -46,6 +46,9 @@ pub(crate) struct Counters {
     pub filter_ns: AtomicU64,
     // ── counts: what the work was paid on ──
     pub ids: AtomicU64,
+    /// Of `hydrated`, how many a **previous** call already materialized
+    /// (`FIND-936`) — the ceiling of a read-through fill, not of a lookup.
+    pub repeat_ids: AtomicU64,
     pub cache_hits: AtomicU64,
     pub backend_ids: AtomicU64,
     pub hydrated: AtomicU64,
@@ -68,6 +71,7 @@ pub(crate) static PROBE: Counters = Counters {
     record_ns: AtomicU64::new(0),
     filter_ns: AtomicU64::new(0),
     ids: AtomicU64::new(0),
+    repeat_ids: AtomicU64::new(0),
     cache_hits: AtomicU64::new(0),
     backend_ids: AtomicU64::new(0),
     hydrated: AtomicU64::new(0),
@@ -92,6 +96,7 @@ pub(crate) struct Snapshot {
     pub record_us: u64,
     pub filter_us: u64,
     pub ids: u64,
+    pub repeat_ids: u64,
     pub cache_hits: u64,
     pub backend_ids: u64,
     pub hydrated: u64,
@@ -104,8 +109,12 @@ fn swap_us(slot: &AtomicU64) -> u64 {
 }
 
 /// Read every counter and reset it, so the next report is this leg alone.
+///
+/// `FIND-936`: the reuse line goes to stderr from here, because the ratio is a
+/// property of the **probe**, not of the leg that consumes the snapshot — the
+/// seen-set that produces it is global and must survive the reset.
 pub(crate) fn take() -> Snapshot {
-    Snapshot {
+    let snap = Snapshot {
         cache_us: swap_us(&PROBE.cache_ns),
         backend_us: swap_us(&PROBE.backend_ns),
         payload_us: swap_us(&PROBE.payload_ns),
@@ -120,12 +129,25 @@ pub(crate) fn take() -> Snapshot {
         record_us: swap_us(&PROBE.record_ns),
         filter_us: swap_us(&PROBE.filter_ns),
         ids: PROBE.ids.swap(0, Ordering::Relaxed),
+        repeat_ids: PROBE.repeat_ids.swap(0, Ordering::Relaxed),
         cache_hits: PROBE.cache_hits.swap(0, Ordering::Relaxed),
         backend_ids: PROBE.backend_ids.swap(0, Ordering::Relaxed),
         hydrated: PROBE.hydrated.swap(0, Ordering::Relaxed),
         records: PROBE.records.swap(0, Ordering::Relaxed),
         kept: PROBE.kept.swap(0, Ordering::Relaxed),
+    };
+    if enabled() && (snap.ids > 0 || snap.hydrated > 0) {
+        let pct = if snap.hydrated == 0 {
+            0.0
+        } else {
+            snap.repeat_ids as f64 / snap.hydrated as f64 * 100.0
+        };
+        eprintln!(
+            "REUSEPROF ids={} hydrated={} reuse={} reuse_pct={pct:.1} cache_hits={}",
+            snap.ids, snap.hydrated, snap.repeat_ids, snap.cache_hits
+        );
     }
+    snap
 }
 
 /// Start a piece timer, or nothing when the probe is off.
@@ -145,4 +167,37 @@ pub(crate) fn add(slot: &AtomicU64, started: Option<Instant>) {
 #[inline]
 pub(crate) fn bump(slot: &AtomicU64, by: u64) {
     slot.fetch_add(by, Ordering::Relaxed);
+}
+
+/// Ceiling on the ids tracked for [`note_requested`]. Past it the trace stops
+/// growing and every later id counts as unseen — the ratio under-reports reuse
+/// rather than the probe paying unbounded memory for a diagnostic.
+///
+/// ponytail: 1 M `u128` = 16 MB, which is already more than any corpus this
+/// probe was built for (the canonical one is 315 keys). Raise it only if a
+/// profile run says the cap was reached.
+const MAX_TRACKED_IDS: usize = 1_000_000;
+
+/// Whether a **previous** `get_many` call already hydrated `id`, recording it
+/// either way (`FIND-936`).
+///
+/// This is the ceiling of any read-through fill: a node can only be served from
+/// the volatile cache if an earlier query already materialized it, so
+/// `repeat_ids / hydrated` is the best hit rate a read-through cache could reach
+/// on the traffic that was actually run — measured, not assumed (Regla 9).
+///
+/// Counted on the **hydrated** id, never the requested one: the gate discards 60
+/// of every 75 lexical candidates before materialization, and a node that was
+/// never materialized was never cached.
+pub(crate) fn note_hydrated(id: u128) -> bool {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static SEEN: OnceLock<Mutex<HashSet<u128>>> = OnceLock::new();
+    let Ok(mut guard) = SEEN.get_or_init(|| Mutex::new(HashSet::new())).lock() else {
+        return false;
+    };
+    if guard.len() >= MAX_TRACKED_IDS && !guard.contains(&id) {
+        return false;
+    }
+    !guard.insert(id)
 }

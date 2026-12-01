@@ -149,6 +149,65 @@ impl CacheLayer {
         guard.remove(&id);
     }
 
+    /// Read-through fill (`FIND-936`): stash the nodes the read path just
+    /// materialized, so the next query that asks for them skips the backend
+    /// batch, the payload decode and the vector decode.
+    ///
+    /// **Why the read path and not the write path.** The write path already
+    /// fills this map — but only for `NodeTier::Hot` nodes (`cache_batch_hot_nodes`),
+    /// and a Cold write *removes* its entry. A freshly inserted record is Cold,
+    /// so in a read-mostly workload nothing is ever in the map: the lexical leg
+    /// measured `cache_hits=0` on every query (`FIND-932`'s probe). Filling from
+    /// the write path would mean caching every Cold node too, which turns the
+    /// volatile map into a second copy of the store.
+    ///
+    /// **Invalidation.** The key stays the bare `u128` id; the namespace
+    /// generation is *not* part of it. Every writer already ends by either
+    /// overwriting the entry (Hot) or `invalidate`-ing it — bump + `remove` in
+    /// one critical section — so a stale entry cannot outlive a write. What this
+    /// fill adds is the race the prefetch already had to solve (`FIND-222`):
+    /// `generation` is sampled **before** the caller materializes, and a bump
+    /// observed here means a writer landed in between, so the whole fill is
+    /// dropped. Combined with `or_insert` (never overwrite an entry that may be
+    /// newer than what was read), the fill can only ever add a node that is
+    /// still exactly what the caller just read.
+    ///
+    /// **Cost.** One `try_write` — never blocking (ERR-036): a contended lock
+    /// drops the fill, which costs the *next* query a miss and never
+    /// correctness. A node already present costs a hash probe, not a clone.
+    pub(crate) fn fill_materialized(&self, generation: u64, nodes: &[UnifiedNode]) {
+        if nodes.is_empty() {
+            return;
+        }
+        let Some(mut guard) = self.volatile.try_write() else {
+            return;
+        };
+        if self.invalidation_generation() != generation {
+            return;
+        }
+        // Same ceiling `cache_batch_hot_nodes` enforces (~RAM/4 at 1536 B a
+        // node). Checked here too so a large scan cannot grow the map past it
+        // from the read side; past the ceiling the fill stops rather than
+        // triggering eviction, which belongs to the write path (it holds
+        // `insert_lock`).
+        let max_nodes =
+            (crate::hardware::HardwareCapabilities::global().total_memory / 4 / 1536) as usize;
+        for node in nodes {
+            if guard.len() >= max_nodes {
+                return;
+            }
+            // A tombstoned node is already answered from the map as "gone"; it
+            // is never materialized by the caller, but the guard is cheap.
+            if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE) {
+                continue;
+            }
+            let vacant = !guard.contains_key(&node.id);
+            if vacant {
+                guard.insert(node.id, node.clone());
+            }
+        }
+    }
+
     // ── Scored posting lists (FIND-668) ───────────────────────────────────
 
     /// Generation a cached posting list must match to be usable.
@@ -318,6 +377,89 @@ mod tests {
         assert!(layer.lookup_volatile(7).is_none());
         layer.volatile.write().insert(7, sample_node(7));
         assert!(matches!(layer.lookup_volatile(7), Some(Some(ref n)) if n.id == 7));
+    }
+
+    /// `FIND-936`: the read path fills the map, so the entry a reader just
+    /// built is what the next reader gets.
+    #[test]
+    fn fill_materialized_serves_the_next_reader() {
+        let layer = CacheLayer::new(HashMap::new());
+        let generation = layer.invalidation_generation();
+        assert!(layer.lookup_volatile(11).is_none(), "cold");
+
+        layer.fill_materialized(generation, &[sample_node(11)]);
+        match layer.lookup_volatile(11) {
+            Some(Some(node)) => assert_eq!(node.id, 11),
+            _ => panic!("the fill must make the node readable without a backend trip"),
+        }
+    }
+
+    /// `FIND-936`: a writer that invalidated between the caller sampling the
+    /// generation and the fill landing means the node the caller built may
+    /// already be stale, so the whole fill is dropped. This is the `FIND-222`
+    /// fence, and dropping a fill only costs the next reader a miss.
+    #[test]
+    fn fill_materialized_is_dropped_when_a_writer_invalidated() {
+        let layer = CacheLayer::new(HashMap::new());
+        let sampled = layer.invalidation_generation();
+        layer.note_invalidation(); // a writer landed after the sample
+        layer.fill_materialized(sampled, &[sample_node(12)]);
+        assert!(
+            layer.lookup_volatile(12).is_none(),
+            "a fill carrying a generation the writer has already moved past must not land"
+        );
+    }
+
+    /// `FIND-936`: the fill never overwrites an entry — the one in the map may
+    /// be newer than what the caller materialized.
+    #[test]
+    fn fill_materialized_never_overwrites_an_existing_entry() {
+        let layer = CacheLayer::new(HashMap::new());
+        let mut fresh = sample_node(13);
+        fresh.vector = crate::node::VectorRepresentations::Full(vec![9.0, 9.0, 9.0]);
+        layer.volatile.write().insert(13, fresh);
+
+        let generation = layer.invalidation_generation();
+        layer.fill_materialized(generation, &[sample_node(13)]); // older payload
+
+        match layer.lookup_volatile(13) {
+            Some(Some(node)) => assert_eq!(
+                node.vector,
+                crate::node::VectorRepresentations::Full(vec![9.0, 9.0, 9.0]),
+                "the entry already in the map must survive the fill"
+            ),
+            _ => panic!("the existing entry must still be there"),
+        }
+    }
+
+    /// `FIND-936`: `FIND-222`'s invariant, now that the **read** path also
+    /// inserts. A write ends by removing the entry, and a removal does not care
+    /// who filled it — so a filled entry cannot survive the write that makes it
+    /// stale. This is why the key does not need the namespace generation in it.
+    #[test]
+    fn a_write_invalidates_what_the_read_path_filled() {
+        let layer = CacheLayer::new(HashMap::new());
+        let generation = layer.invalidation_generation();
+        layer.fill_materialized(generation, &[sample_node(14)]);
+        assert!(layer.lookup_volatile(14).is_some(), "filled and readable");
+
+        layer.invalidate(14); // the write path's last step
+        assert!(
+            layer.lookup_volatile(14).is_none(),
+            "the write must take the reader-filled entry with it"
+        );
+    }
+
+    /// A tombstoned node is never materialized, and the fill must not smuggle
+    /// one in that the read path would then answer as "gone but present".
+    #[test]
+    fn fill_materialized_skips_tombstones() {
+        let layer = CacheLayer::new(HashMap::new());
+        let generation = layer.invalidation_generation();
+        let mut node = sample_node(15);
+        node.flags.set(crate::node::NodeFlags::TOMBSTONE);
+        layer.fill_materialized(generation, &[node]);
+        assert!(layer.volatile.read().get(&15).is_none());
     }
 
     #[test]

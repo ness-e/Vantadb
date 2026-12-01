@@ -752,9 +752,72 @@ fn selftest() -> Result<(), String> {
     Ok(())
 }
 
+// ── FIND-936: distinct-query traffic ───────────────────────────────────
+
+/// `FIND-936`: the reuse a read-through volatile cache could actually serve.
+///
+/// `block()` repeats the same 4 query texts ~120 times (windows 10/40/80 × three
+/// blocks), so **any** repetition measured on it is the harness's own loop, not
+/// traffic. This mode asks 80 **distinct** `(session, component, pattern)`
+/// queries once each — the production shape (one lexical leg per query, the same
+/// `budget` the hybrid arm hands it) — and reports the leg's p50 plus the
+/// `REUSEPROF` counters, whose `reuse / hydrated` is the ceiling a read-through
+/// fill could hit.
+fn distinct_traffic(turns: usize, store: &str) -> Result<(), String> {
+    let path = PathBuf::from(store);
+    let on_disk = path.to_string_lossy() != ":memory:";
+    if on_disk {
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    let db = Embedded::open_with_config(Config {
+        storage_path: path.to_string_lossy().to_string(),
+        ..Default::default()
+    })
+    .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let live_keys = fill(&db, turns)?;
+    let budget = budget_for(TOP_K);
+
+    let mut latencies = Vec::new();
+    let mut returned = 0usize;
+    // 5 sessions x 4 components x 4 patterns, each exactly once.
+    for session in SESSIONS {
+        for component in COMPONENTS {
+            for pattern in PATTERNS {
+                let text = format!("{component} {pattern}");
+                let (hits, ms) = time(|| db.search(lexical_request(&text, session, budget)));
+                returned += hits.map_err(|e| e.to_string())?.len();
+                latencies.push(ms);
+            }
+        }
+    }
+    let asked = latencies.len();
+    let total: f64 = latencies.iter().sum();
+    println!("== FIND-936 distinct-query traffic ==");
+    println!("store     {}", path.display());
+    println!("corpus    {turns} turns -> {live_keys} keys");
+    println!(
+        "queries   {asked} distinct (session, component, pattern) · one lexical leg each at budget={budget} · {returned} hits total"
+    );
+    println!(
+        "lexical   p50 {:.3} ms · p95 {:.3} ms · mean {:.3} ms",
+        p50(latencies.clone()),
+        p95(latencies.clone()),
+        total / asked as f64
+    );
+    println!(
+        "note: VANTA_TEXT_PROFILE=1 prints REUSEPROF (reuse / hydrated = the read-through ceiling) per leg"
+    );
+
+    if on_disk {
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
+
     let value = |name: &str, default: &str| -> String {
         args.iter()
             .position(|a| a == name)
@@ -783,6 +846,14 @@ fn main() {
     } else {
         store
     };
+
+    if flag("--distinct") {
+        if let Err(e) = distinct_traffic(turns, &store) {
+            eprintln!("distinct probe FAILED: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if let Err(e) = run(turns, queries, repeats, &store) {
         eprintln!("probe FAILED: {e}");

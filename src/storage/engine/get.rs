@@ -707,7 +707,14 @@ impl StorageEngine {
         let probe_on = probe::enabled();
         let cache_started = probe::start(probe_on);
 
-        let mut results: Vec<UnifiedNode> = Vec::with_capacity(ids.len());
+        // Results land at the caller's index, not in the order the two halves
+        // came back (`FIND-936`). Before the read path filled the cache the two
+        // halves almost never mixed, so `get_many(&[1, 2])` returning `[2, 1]`
+        // when 1 happened to be cached stayed latent; with the fill it is the
+        // normal case. The contract the callers and the test already state is
+        // "same order as `ids`", with the nodes that were not found left out.
+        let mut slots: Vec<Option<UnifiedNode>> = vec![None; ids.len()];
+        let mut hits = 0usize;
 
         let ids_with_keys: Vec<(u128, Vec<u8>)> = ids
             .iter()
@@ -715,6 +722,11 @@ impl StorageEngine {
             .collect();
 
         let mut remaining_indices: Vec<usize> = Vec::new();
+        // FIND-936: sampled before anything is materialized — a bump between
+        // here and the fill means a writer invalidated the cache, so the fill is
+        // dropped (the same fence `prefetch_related` uses, FIND-222).
+        let fill_generation = self.cache.invalidation_generation();
+        let mut materialized = 0usize;
         // ERR-036 (FND-02): never take a blocking write lock on the read path.
         // try_write bumps hits/last_accessed when uncontended; when a writer is
         // active we degrade to a read-only lookup (stats not bumped) so batch
@@ -734,7 +746,8 @@ impl StorageEngine {
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis() as u64;
-                        results.push(node.clone());
+                        slots[i] = Some(node.clone());
+                        hits += 1;
                     } else {
                         remaining_indices.push(i);
                     }
@@ -750,7 +763,8 @@ impl StorageEngine {
                         {
                             continue;
                         }
-                        results.push(node.clone());
+                        slots[i] = Some(node.clone());
+                        hits += 1;
                     } else {
                         remaining_indices.push(i);
                     }
@@ -761,13 +775,13 @@ impl StorageEngine {
         if remaining_indices.is_empty() {
             probe::add(&probe::PROBE.cache_ns, cache_started);
             probe::bump(&probe::PROBE.ids, ids.len() as u64);
-            probe::bump(&probe::PROBE.cache_hits, results.len() as u64);
-            return Ok(results);
+            probe::bump(&probe::PROBE.cache_hits, hits as u64);
+            return Ok(slots.into_iter().flatten().collect());
         }
 
         probe::add(&probe::PROBE.cache_ns, cache_started);
         probe::bump(&probe::PROBE.ids, ids.len() as u64);
-        probe::bump(&probe::PROBE.cache_hits, results.len() as u64);
+        probe::bump(&probe::PROBE.cache_hits, hits as u64);
 
         let remaining_keys: Vec<&[u8]> = remaining_indices
             .iter()
@@ -891,10 +905,20 @@ impl StorageEngine {
             node.flags =
                 crate::node::NodeFlags(header.flags & !crate::node::NodeFlags::VECTOR_KIND_MASK);
 
-            results.push(node);
+            slots[i] = Some(node);
+            materialized += 1;
             probe::add(&probe::PROBE.assemble_ns, assemble_started);
             probe::bump(&probe::PROBE.hydrated, 1);
+            // FIND-936: only a node that is actually **materialized** can ever be
+            // cached by a read-through fill, so reuse is counted here and not on
+            // the requested id — the gate throws 60 of every 75 candidates away
+            // before this line, and counting those would overstate the ceiling.
+            if probe_on && probe::note_hydrated(id) {
+                probe::bump(&probe::PROBE.repeat_ids, 1);
+            }
         }
+
+        let results: Vec<UnifiedNode> = slots.into_iter().flatten().collect();
 
         // OLD-20: Record co-access patterns for all IDs fetched together.
         let coaccess_started = probe::start(probe_on);
@@ -903,6 +927,12 @@ impl StorageEngine {
             self.cache.warmer.record_co_access(&ids);
         }
         probe::add(&probe::PROBE.coaccess_ns, coaccess_started);
+
+        // FIND-936: read-through fill. Only nodes this call actually built are
+        // new to the map — a leg served entirely from cache has nothing to add.
+        if materialized > 0 {
+            self.cache.fill_materialized(fill_generation, &results);
+        }
 
         Ok(results)
     }
