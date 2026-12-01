@@ -10,7 +10,7 @@ id: FIND-290
 
 ## Metadata
 
-- **Estado:** ⏳ IN PROGRESS — PARCIAL, con delta y dueño (D4)
+- **Estado:** ✅ COMPLETED (2026-12-01) - decisión tomada con la medición delante: el scoring **ya tenía** consumidor de producción (`vantadb-node/src/lib.rs:1227`) y la reflexión **no se cablea**; se documenta como API para hosts con su contrato y el invariante "the caller owns retention" en el código.
 - **Creado:** 2026-11-29
 
 **Fila:** [Backlog](../Backlog.md) · 🟡 Media · 🟡 Parcial · 🟢 2-4 h (estimación original).
