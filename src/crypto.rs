@@ -1474,6 +1474,7 @@ mod tests {
         assert!(output.is_empty());
     }
 
+    #[serial_test::serial]
     #[test]
     fn test_from_env_not_set() {
         std::env::remove_var("VANTADB_ENCRYPTION_KEY");

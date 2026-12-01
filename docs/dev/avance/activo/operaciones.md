@@ -1331,3 +1331,11 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Medicion:** el intento sin expectativa sale con **exit 2** y el mensaje del incidente, sin crear commit. Y el commit del propio arreglo, con una expectativa **mal copiada** (minuscula contra mayuscula al principio de la frase), **fallo diciendo que fragmento no estaba** — que es exactamente la conversion que se buscaba: de perdida silenciosa a rojo explicado.
 - **Lo que no se hizo, y por que:** partir el `Backlog.md` por dominio elimina la clase, pero toca `check-closure`, `check-harness-contract`, `gen-index` y H-08 a la vez. Queda declarado con su disparador: si dos carriles vuelven a colisionar por ese fichero, o si una expectativa mal copiada bloquea un cierre legitimo mas de una vez.
 - **Task file:** [FIND-921](../../tasks/FIND-921.md)
+
+### La clase de los flaky de entorno, cerrada en los tres sitios que quedaban (`FIND-930`)
+
+- **De donde salio:** `FIND-924` encontro que los flaky de imagen compartian **`VANTADB_ENCRYPTION_KEY`**, no un fichero. Su zona era `src/index/**`, asi que quedaron fuera tres sitios — y el carril de `FIND-927` destapo un cuarto: los dos `interval_env_*` de `memory_scheduler` se peleaban **entre ellos** por `VANTADB_SCHEDULER_INTERVAL_MS`, sin que nadie mas tuviera la culpa.
+- **Por que `#[serial]` y no otra cosa:** el recurso **es unico de proceso** por definicion — la tabla de entorno, no un objeto instanciable. El lock por defecto de `#[serial]` es global, asi que coordina **entre modulos**, que es justo lo que un `ENV_LOCK` privado no hace. **Ninguna asercion cambio.**
+- **Verificacion, con el escenario donde se peleaban:** la suite **completa en paralelo** → `vantadb --lib --features encryption` **2878 passed, 0 failed** (74,73 s) y `vantadb-mcp --lib` **64 passed, 0 failed** (7,42 s). El primer numero re-verifica ademas `FIND-924`: antes de esa fila, la misma invocacion daba **2871 / 7 failed**.
+- **Lo que NO se cierra, y se dice:** la clase vuelve si alguien escribe un `set_var` sobre una variable que el motor lea en tiempo de uso. El grep que la cerraria del todo — *ningun `set_var` sin serializar sobre `VANTADB_*` en tests* — **no esta en ningun gate**. Disciplina, no barrera.
+- **Task file:** [FIND-930](../../tasks/FIND-930.md)

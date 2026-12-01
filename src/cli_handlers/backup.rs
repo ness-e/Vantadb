@@ -673,6 +673,7 @@ mod tests {
     /// **before** touching the target, naming the key sources — not with a bare
     /// `EncryptionKeyRequired` in whatever command runs next.
     #[cfg(feature = "encryption")]
+    #[serial_test::serial]
     #[test]
     fn restore_of_an_encrypted_backup_without_a_key_explains_the_requirement() {
         const VARS: [&str; 3] = [

@@ -300,6 +300,7 @@ mod tests {
         );
     }
 
+    #[serial]
     #[test]
     fn interval_env_is_one_knob_with_zero_as_off_and_a_safe_default() {
         // Pure config read: no scheduler, no queue (the other test owns those).
@@ -334,6 +335,7 @@ mod tests {
     /// `vanta_memory::services::scheduler::scheduler_interval_ms_from_env_opt`
     /// is the only read site of the knob, and this host only supplies its own
     /// fallback for "unset".
+    #[serial]
     #[test]
     fn interval_env_takes_its_value_from_the_canonical_resolver() {
         use vanta_memory::services::scheduler::scheduler_interval_ms_from_env_opt;
