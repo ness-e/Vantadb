@@ -28,7 +28,20 @@
 # sin formatear de OTRO carril (vanta-memory, vantadb-mcp) estaba sucio en el
 # working tree. `check`/`clippy`/`nextest` NO se pueden acotar a un fichero (una
 # crate compila como unidad; un test no tiene fichero dueño), así que siguen
-# siendo de árbol cuando el rango toca Rust — para el WIP ajeno está SKIP.
+# compilando el ARBOL cuando el rango toca Rust.
+#
+# FIND-938 — ese "juzgan el árbol" ya no es una trampa silenciosa. El hook MIDE la
+# diferencia entre el working tree y el tip que viaja, la NOMBRA, y le pasa el tip
+# a verify.ps1 (-ScopeTip), que clasifica cada rojo de nextest contra él:
+#   - un fallo en un fichero que NO viaja (sin commitear / modificado) NO bloquea:
+#     se nombra con su fichero y su razón, y el paso se reporta PARTIAL, no verde;
+#   - un fallo en un fichero que SÍ viaja bloquea igual que siempre.
+# Medido 2026-12-01: dos tests sin commitear de otro carril
+# (`find935_co_access.rs`) bloquearon un push de 7 commits cuyo rango no los
+# contenía, y la única salida era `SKIP=nextest` — apagar el gate de tests entero.
+# check/clippy/audit/deny siguen siendo de árbol (no hay atribución por fichero
+# que no mienta sobre una crate): para su WIP ajeno la salida granular sigue
+# siendo `SKIP=<gate>`, y el hook dice cuántos ficheros difieren del tip.
 #
 # Skips (mismo idioma que .githooks/pre-commit → pre-commit's native SKIP):
 #   SKIP=<id>[,<id>...] git push
@@ -108,6 +121,12 @@ fi
 CHANGED=""
 RS_CHANGED=0
 RANGE_BASE=""
+# FIND-938: the tip whose tree the Rust gate compiles (the classification in
+# verify.ps1 compares the WORKING TREE against it). HEAD when HEAD is one of the
+# pushed commits — the normal case, the worktree is checked out on it — else the
+# first ref that travels.
+RANGE_TIP=""
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
 
 while read -r local_ref local_sha remote_ref remote_sha; do
     # Strip CR: a '\r' left in a sha makes `git diff` fail silently and the hook
@@ -116,6 +135,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     remote_sha=$(printf '%s' "$remote_sha" | tr -d '\r')
     [ -z "$local_sha" ] && continue
     [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue
+    if [ -z "$RANGE_TIP" ]; then RANGE_TIP="$local_sha"; fi
+    if [ -n "$HEAD_SHA" ] && [ "$local_sha" = "$HEAD_SHA" ]; then RANGE_TIP="$HEAD_SHA"; fi
     if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
         # NEW BRANCH (FIND-923, 2026-12-01): the base used to be
         # `merge-base local_sha origin/HEAD`, and origin/HEAD points at the remote
@@ -186,6 +207,22 @@ echo "pre-push: $(wc -l < "$RANGE_LIST" | tr -d ' ') archivos en el rango (lo qu
 if [ "$RS_CHANGED" -eq 1 ]; then
     echo "pre-push: archivos Rust/Cargo en el rango:"
     grep -E '\.rs$|Cargo\.(toml|lock)$' "$RANGE_LIST" | sed 's/^/  /' | head -20
+fi
+
+# ── FIND-938: ¿el árbol es lo que viaja? ────────────────────────────────────
+# El gate Rust compila el WORKING TREE. Antes eso era silencioso: un rojo por WIP
+# ajeno se leía igual que un rojo del rango. Acá se MIDE la diferencia y se dice;
+# verify.ps1 recibe el tip y clasifica cada fallo de nextest contra él.
+DRIFT_RS=""
+if [ -n "${RANGE_TIP:-}" ]; then
+    DRIFT_RS=$( { git diff --name-only "$RANGE_TIP" -- '*.rs' 'Cargo.toml' 'Cargo.lock' '*/Cargo.toml' '*/Cargo.lock'
+                  git ls-files --others --exclude-standard -- '*.rs' 'Cargo.toml' 'Cargo.lock' '*/Cargo.toml' '*/Cargo.lock'; } 2>/dev/null \
+                | sort -u | grep -v '^$' || true )
+fi
+if [ -n "$DRIFT_RS" ]; then
+    echo "pre-push: el gate Rust compila el ARBOL, no el rango: $(printf '%s\n' "$DRIFT_RS" | wc -l | tr -d ' ') fichero(s) difieren del tip ${RANGE_TIP}:"
+    printf '%s\n' "$DRIFT_RS" | sed 's/^/  /' | head -12
+    echo "pre-push: un rojo en esos ficheros NO es veredicto sobre lo que viaja — nextest lo clasifica y lo nombra (FIND-938)."
 fi
 
 # ── READINESS: los gates no-Rust, PRIMERO (2026-11-28) ──────────────────────
@@ -329,14 +366,22 @@ for pair in \
     fi
 done
 
-echo "pre-push: running Rust gate (dev-tools/verify.ps1 -Skip $PS_SKIP $DOWNSTREAM_FLAG)..."
+# FIND-938: el tip que viaja, para que verify.ps1 pueda clasificar un rojo de
+# nextest contra él. Sin RANGE_TIP (no debería pasar: el rango no se puede medir
+# y el hook ya habría bloqueado) no se pasa nada, y entonces todo rojo bloquea.
+SCOPE_ARGS=""
+if [ -n "${RANGE_TIP:-}" ]; then SCOPE_ARGS="-ScopeTip $RANGE_TIP"; fi
+echo "pre-push: running Rust gate (dev-tools/verify.ps1 -Skip $PS_SKIP $DOWNSTREAM_FLAG $SCOPE_ARGS)..."
 STATUS=0
-"$PS_EXE" -NoProfile -ExecutionPolicy Bypass -File "$VERIFY_PS1_WIN" -Skip "$PS_SKIP" "$DOWNSTREAM_FLAG" || STATUS=$?
+# shellcheck disable=SC2086  # SCOPE_ARGS es una lista de flags deliberada
+"$PS_EXE" -NoProfile -ExecutionPolicy Bypass -File "$VERIFY_PS1_WIN" -Skip "$PS_SKIP" "$DOWNSTREAM_FLAG" $SCOPE_ARGS || STATUS=$?
 if [ $STATUS -ne 0 ]; then
     echo ""
     echo "pre-push: Rust gate FAILED (exit code: $STATUS). Push BLOCKED."
-    echo "pre-push: if the failure is foreign WIP (a file NOT in this range), the granular escape is"
-    echo "pre-push:   SKIP=<gate> git push      (e.g. SKIP=cargo-clippy, SKIP=nextest)"
+    echo "pre-push: a nextest failure whose file does NOT travel is classified and does NOT block (FIND-938);"
+    echo "pre-push: so a red named above is in code this push CARRIES. If the red is foreign WIP in"
+    echo "pre-push: check/clippy (a step with no per-file attribution), the granular escape is"
+    echo "pre-push:   SKIP=<gate> git push      (e.g. SKIP=cargo-clippy, SKIP=cargo-check)"
     exit $STATUS
 fi
 
