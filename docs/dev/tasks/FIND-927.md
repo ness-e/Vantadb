@@ -64,3 +64,12 @@ Y la primera recall con pool sin vectores: **1242,4 ms → 0,7 ms**.
 
 1. **El binario instalado está viejo.** Mientras el servidor vivo corra `v0.9.0`, **cualquier medición suya de recall mide el release, no `develop`**. Es acción de release (`vanta-lead`), no de código.
 2. `memory_scheduler::tests::interval_env…` falla **en paralelo** por una carrera de entorno pre-existente — clase `FIND-930`. Declarado, no tapado.
+
+## Seguimiento: el test que solo pasaba en la configuracion donde se corrio
+
+El gate de este arreglo (`vantadb-mcp/tests/find927_lazy_embed_hook.rs`) paso en el carril con `--features embed-local` y **fallo en el `downstream` del pre-push** (`left: 0, right: 1`) — y el test tenia razon: **sin** `embed-local` / `remote-inference` no hay proveedor que construir, asi que la fila "con vector usable" construye **cero** veces. Un test que pasa solo en la configuracion donde se corrio es la clase que este repo lleva dos dias encontrando; el arreglo es **declarar la configuracion**, no debilitar la asercion:
+
+- el fichero lleva `#![cfg(any(feature = "embed-local", feature = "remote-inference"))]`;
+- y CI lo ejecuta en `Tests (embeddings features)`, leg `embed-local`, con `--no-tests=fail` para que un `cfg` apagado no pase como verde vacio.
+
+Sin el segundo, el `cfg` lo dejaria **sin correr en ninguna parte** — que es el defecto de `FIND-914`/`FIND-919` otra vez. Medido: sin features, nextest lista **0 tests** (y falla con `--no-tests=fail`); con la feature, **2/2**.

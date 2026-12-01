@@ -922,6 +922,22 @@ jobs:
           cargo nextest run -p vantadb --lib --profile audit --features
           "cli,arrow,tls,opentelemetry,${{ matrix.features }}" --locked
 
+      # FIND-927 (seguimiento, 2026-12-01): el gate de FIND-927 (`query_embed_hook`
+      # perezoso, contador de construcciones) vive en `vantadb-mcp`, no en el
+      # lib, y su contrato **exige un proveedor compilado**: sin `embed-local`
+      # el hook es `None` y "con vector usable" construye **cero** veces, que es
+      # lo correcto pero no lo que el test afirma. Por eso el fichero lleva
+      # `#![cfg(any(feature = "embed-local", feature = "remote-inference"))]` y
+      # esta lane lo ejecuta con la feature: si se quita el step, el `cfg` lo
+      # deja sin correr en ninguna parte — la clase que `FIND-914`/`FIND-919`
+      # vienen peleando. `--no-tests=fail`: un `cfg` que se apaga no puede
+      # pasar como verde vacío.
+      - name: Run the lazy-hook gate (mcp, embed-local only)
+        if: matrix.features == 'embed-local'
+        run: >-
+          cargo nextest run -p vantadb-mcp --test find927_lazy_embed_hook
+          --features embed-local --profile audit --locked --no-tests=fail
+
   test-no-embedding-provider:
     name: Tests (no embedding provider)
     # FIND-914 (declarado por el cierre de EGO-07). El comportamiento que estos

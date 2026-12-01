@@ -19,9 +19,21 @@
 //! one. The two tests are `#[serial]` because the counters are process-global
 //! and this test binary runs its tests in one process (FIND-910).
 //!
-//! ponytail: no model needed — with the real ONNX model absent the provider
+//! ponytail: no model needed - with the real ONNX model absent the provider
 //! resolves to a synthetic one, which still counts as a resolve; the counter is
 //! what this test is about, not the vector's provenance.
+//!
+//! FIND-927 (seguimiento, 2026-12-01): this file is gated on a provider feature because
+//! the contract it pins **requires one**. Without `embed-local` /
+//! `remote-inference` there is no provider to build, so `query_embed_hook()`
+//! returns `None` and the "with a usable vector" case legitimately builds
+//! **zero** times - the test failed in the `downstream` gate (`left: 0,
+//! right: 1`) for exactly that reason, after passing only in the lane that ran
+//! it with the feature. A test that passes only in the configuration it was
+//! run in is the class this repo keeps finding; the fix is to declare the
+//! configuration, not to weaken the assert. CI runs it in
+//! `Tests (embeddings features)` on the `embed-local` leg.
+#![cfg(any(feature = "embed-local", feature = "remote-inference"))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use serde_json::{json, Value};
