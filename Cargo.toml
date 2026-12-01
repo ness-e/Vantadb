@@ -737,6 +737,12 @@ path = "benchmarks/graphrag_bench.rs"
 name = "concurrent"
 path = "examples/rust/concurrent.rs"
 
+# FIND-929: the split of the hybrid query's lexico+RRF assembly. Public API only,
+# so it links against the crate exactly as a caller would.
+[[example]]
+name = "find929_fusion_breakdown"
+path = "benchmarks/find929_fusion_breakdown.rs"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
