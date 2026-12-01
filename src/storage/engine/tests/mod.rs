@@ -13,6 +13,7 @@ mod batch_atomicity;
 mod engine;
 mod find222_prefetch_race;
 mod find935_co_access;
+mod find937_bitset_coverage;
 mod incremental;
 mod init;
 mod maintenance;

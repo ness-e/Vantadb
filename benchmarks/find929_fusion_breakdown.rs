@@ -763,10 +763,18 @@ fn selftest() -> Result<(), String> {
 /// `budget` the hybrid arm hands it) — and reports the leg's p50 plus the
 /// `REUSEPROF` counters, whose `reuse / hydrated` is the ceiling a read-through
 /// fill could hit.
-fn distinct_traffic(turns: usize, store: &str) -> Result<(), String> {
+///
+/// `--no-fill` (`FIND-937`): query a store that **already exists** instead of
+/// building one. The fill runs `put`, and the write path (plus the text-index
+/// warm) leaves the volatile cache holding the corpus, so every leg of a
+/// build-and-query run is a **cache hit** — `payload_us` is identically 0 and
+/// the decode path the probe is meant to describe is never reached. Measuring
+/// the cold read means querying in a **separate process** on a store built by
+/// an earlier one; that is what this mode does.
+fn distinct_traffic(turns: usize, store: &str, refill: bool, keep: bool) -> Result<(), String> {
     let path = PathBuf::from(store);
     let on_disk = path.to_string_lossy() != ":memory:";
-    if on_disk {
+    if on_disk && refill {
         let _ = std::fs::remove_dir_all(&path);
     }
     let db = Embedded::open_with_config(Config {
@@ -774,7 +782,15 @@ fn distinct_traffic(turns: usize, store: &str) -> Result<(), String> {
         ..Default::default()
     })
     .map_err(|e| format!("open {}: {e}", path.display()))?;
-    let live_keys = fill(&db, turns)?;
+    let live_keys = if refill {
+        fill(&db, turns)?
+    } else {
+        // `FIND-937`: **do not count here.** `count` hydrates every record it
+        // walks, and FIND-936's read-through fill then caches them, so the
+        // "cold" process would arrive at its first query with a warm cache —
+        // measuring nothing. The corpus size belongs to the fill run.
+        0
+    };
     let budget = budget_for(TOP_K);
 
     let mut latencies = Vec::new();
@@ -808,7 +824,7 @@ fn distinct_traffic(turns: usize, store: &str) -> Result<(), String> {
         "note: VANTA_TEXT_PROFILE=1 prints REUSEPROF (reuse / hydrated = the read-through ceiling) per leg"
     );
 
-    if on_disk {
+    if on_disk && refill && !keep {
         let _ = std::fs::remove_dir_all(&path);
     }
     Ok(())
@@ -848,7 +864,7 @@ fn main() {
     };
 
     if flag("--distinct") {
-        if let Err(e) = distinct_traffic(turns, &store) {
+        if let Err(e) = distinct_traffic(turns, &store, !flag("--no-fill"), flag("--keep")) {
             eprintln!("distinct probe FAILED: {e}");
             std::process::exit(1);
         }
