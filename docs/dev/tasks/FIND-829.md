@@ -11,7 +11,7 @@ description: "COMPLETO (2026-12-01; la retirada de la fila la aplica el orquesta
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-829`)
 - **Origen:** cierre de `FIND-513` (2026-11-27) · **Ver:** `FIND-513`, `FIND-830`
 - **Prioridad:** 🟡 Media
-- **Estado:** ⏳ IN PROGRESS - 8/9 pasos (2026-11-30): `k_blind` activo y medido (diccionario 40/40 → **0/40** en base cifrada, base plana byte-identica), y cerrados los tests 3-4 del contrato (rotación sin rebuild; `Validation` en read-only). **La fila NO se retira**: quedan tres deltas con dueño (lane CI `--features encryption` → `vanta-lead`/`FIND-919`; simulación fiel del upgrade v4→v6 con las claves viejas en la partición → carril Rust; bench del HMAC → `vanta-tuner`). Ver §"Estado del carril".
+- **Estado:** ✅ COMPLETED (2026-12-01) - 9/9. Los tres deltas cerrados: (1) la lane de CI que **ejecuta** `--features encryption` la cerraron `FIND-919` (paso `08-text-index-encrypted`, 9 listed / 9 executed) y `FIND-914`; (2) la simulacion **fiel** v4->v6 esta dentro, con el contador de reconstrucciones de `FIND-920` como observable sin reloj y verificada contra su propia vacuidad (sin rebuild fallan 3 de 6 asserts); (3) el coste del HMAC esta **medido**: 162 ns/etiqueta absoluto y 88 ns marginal, contra los "≈400 ns" que era estimacion. Publicado en `BENCHMARKS.md` §22.9.
 - **Dueño del delta:** `vanta-arch` (el secreto por base y su registro) → después un carril Rust
 
 ## Lo que YA está hecho
@@ -924,7 +924,7 @@ feature — de ahí la lane que falta).
 
 ## Estado del carril (2026-11-30) — la fila **NO** se retira
 
-**Estado:** ⏳ IN PROGRESS — 8/9 pasos de §2.5, con tres deltas de dueño ajeno.
+- **Estado:** ✅ COMPLETED (2026-12-01) - 9/9. Los tres deltas cerrados: (1) la lane de CI que **ejecuta** `--features encryption` la cerraron `FIND-919` (paso `08-text-index-encrypted`, 9 listed / 9 executed) y `FIND-914`; (2) la simulacion **fiel** v4->v6 esta dentro, con el contador de reconstrucciones de `FIND-920` como observable sin reloj y verificada contra su propia vacuidad (sin rebuild fallan 3 de 6 asserts); (3) el coste del HMAC esta **medido**: 162 ns/etiqueta absoluto y 88 ns marginal, contra los "≈400 ns" que era estimacion. Publicado en `BENCHMARKS.md` §22.9.
 
 ### Cerrado
 

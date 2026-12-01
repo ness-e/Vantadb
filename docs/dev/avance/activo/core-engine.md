@@ -2626,3 +2626,13 @@ el propio SDK ya usa— los arregla a los tres.
 - **Bonus no buscado:** la pata vectorial hidrata por el mismo `get_many`, asi que la hibrida cae **1,266 → 0,599 ms**.
 - **Un bug real destapado al rellenar:** `test_get_many_with_partial_cache_miss` fallaba porque `get_many` devolvia **los aciertos de cache antes que lo materializado** — `get_many(&[1,2])` daba `[2,1]`. Existia ya con nodos Hot y no se alcanzaba **porque la cache estaba siempre vacia**. Arreglado en la raiz, no adaptando el test.
 - **Task file:** [FIND-936](../../tasks/FIND-936.md)
+
+### Los tres deltas de `FIND-829` caen, y el HMAC medido era **2,5x** la estimacion
+
+- **Delta 2, la simulacion fiel.** El test anterior solo degradaba el **registro de estado** y dejaba las claves de la particion **con clave**: no probaba el upgrade. El nuevo **produce** el indice viejo con el camino sin clave (base plana, mismos registros), **sustituye** con esos pares la particion de una base cifrada, cambia el estado a `TagKey::Unkeyed` y abre escribible. Asserts: contador de reconstrucciones **estrictamente mayor** (el observable sin reloj de `FIND-920`), **ninguna clave vieja sobrevive**, las postings con clave existen, y `text_hits("world")` identico.
+- **Anti-vacuidad comprobada:** sin rebuild fallan **3 de 6** asserts (contador, claves viejas, consulta). No es una puerta que no puede fallar.
+- **Delta 3, el numero real.** Medido con el perfil `release` y **4 corridas del mismo binario**, 2 000 muestras x 64 claves = **128 000 `posting_key` por variante y corrida**: **150 ns** unkeyed vs **323 ns** keyed por dos etiquetas ⇒ **≈162 ns/etiqueta absoluto** y **≈88 ns/etiqueta marginal**.
+- **Frente a la estimacion de §2.5 (`≈400 ns/etiqueta`):** el absoluto era **~2,5x** y el marginal **~4,5x**. Se publica el numero real en `BENCHMARKS.md` §22.9 y **se dice que el anterior era una estimacion** — no se ajusto el texto para que cuadrara.
+- **Dos desviaciones declaradas, no escondidas:** (a) el instrumento **no vive en `benches/`** porque `TagKey` es `pub(crate)` y `benches/` es crate externo: alojarlo ahi exigia **abrir API publica de produccion para un instrumento**, asi que es un `#[test]` con comando reproducible y techo flojo; (b) **el p99 no se publica** como cifra (dos colas no correlacionadas: una corrida da p99 < p50). Lo publicable es el absoluto p50/p95 y el marginal en p50.
+- **Medicion del gate:** `test(f829) or test(f830) or test(f513) or test(text_index) or test(posting)` → **93 passed, 4,8 s**.
+- **Task file:** [FIND-829](../../tasks/FIND-829.md)
