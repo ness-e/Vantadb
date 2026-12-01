@@ -1,11 +1,12 @@
 use super::super::builder::Embedded;
-use super::super::serialization::{matches_memory_filters, record_from_node};
+use super::super::serialization::{record_from_node, relational_passes_memory_gate};
 use super::super::types::*;
 use super::phrase;
 use super::text_index;
 use crate::backend::BackendPartition;
 use crate::error::{ChainedError, Error, Result};
 use crate::node::{FilterBitset, UnifiedNode};
+use crate::storage::engine::probe as hydration_probe;
 use ahash::AHashMap;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -48,6 +49,9 @@ impl TextProfile {
     }
 
     fn report(&self, total: Instant) {
+        // FIND-932: the hydration split, per leg call, snapped and reset so the
+        // line always describes the query that just ran.
+        let p = crate::storage::engine::probe::take();
         eprintln!(
             "LEXPROF ns_us={} docstats_us={} scan_us={} loop_us={} hydrate_us={} total_us={} postings={}",
             self.ns_stats / 1_000,
@@ -57,6 +61,51 @@ impl TextProfile {
             self.hydrate / 1_000,
             total.elapsed().as_nanos() as u64 / 1_000,
             self.postings,
+        );
+        eprintln!(
+            "HYDRPROF ids={} cache_hits={} backend_ids={} hydrated={} records={} kept={} gated={} \
+             fetch_us={} record_us={} gate_us={} | get_many: cache_us={} backend_us={} \
+             payload_us={} vector_us={} assemble_us={} bookkeeping_us={} coaccess_us={} \
+             | record: fields_us={} reserved_us={}",
+            p.ids,
+            p.cache_hits,
+            p.backend_ids,
+            p.hydrated,
+            p.records,
+            p.kept,
+            p.gated,
+            p.fetch_us,
+            p.record_us,
+            p.filter_us,
+            p.cache_us,
+            p.backend_us,
+            p.payload_us,
+            p.vector_us,
+            p.assemble_us,
+            p.bookkeeping_us,
+            p.coaccess_us,
+            p.fields_us,
+            p.reserved_us,
+        );
+        // The split must add up: pieces are printed against the call they live in
+        // and the residual is named, never absorbed (FIND-932).
+        let get_many_pieces = p.cache_us
+            + p.backend_us
+            + p.payload_us
+            + p.vector_us
+            + p.assemble_us
+            + p.bookkeeping_us
+            + p.coaccess_us;
+        let record_pieces = p.fields_us + p.reserved_us;
+        eprintln!(
+            "HYDRSUM get_many: fetch_us={} pieces_us={} residual_us={} · record: call_us={} \
+             pieces_us={} residual_us={}",
+            p.fetch_us,
+            get_many_pieces,
+            p.fetch_us.saturating_sub(get_many_pieces),
+            p.record_us,
+            record_pieces,
+            p.record_us.saturating_sub(record_pieces),
         );
     }
 }
@@ -72,6 +121,11 @@ impl Embedded {
         let started = Instant::now();
         let profile_on = text_profile_enabled();
         let mut profile = TextProfile::default();
+        // FIND-932: drop whatever a previous caller accumulated, so the hydration
+        // split reported at the end is this leg's own work.
+        if profile_on {
+            let _ = hydration_probe::take();
+        }
         let engine = self.engine_handle()?;
         text_index::ensure_text_index_query_ready(&engine)?;
 
@@ -279,11 +333,28 @@ impl Embedded {
         let selected = select_ranked_candidates(
             ranked,
             top_k,
-            |ids| engine.get_many(ids),
+            |ids| {
+                let started = hydration_probe::start(profile_on);
+                // FIND-932: the window's filter is decided on the raw fields, so a
+                // candidate that cannot enter the page is never materialized. Same
+                // decision as the record filter (shared core, pinned by
+                // `test_relational_gate_matches_record_filters`).
+                let out = engine.get_many_where(ids, |relational| {
+                    let gate_started = hydration_probe::start(profile_on);
+                    let passes = relational_passes_memory_gate(relational, namespace, filters);
+                    hydration_probe::add(&hydration_probe::PROBE.filter_ns, gate_started);
+                    passes
+                });
+                hydration_probe::add(&hydration_probe::PROBE.fetch_ns, started);
+                out
+            },
             |node| {
-                record_from_node(&node).filter(|record| {
-                    record.namespace == namespace && matches_memory_filters(record, filters)
-                })
+                let started = hydration_probe::start(profile_on);
+                let kept = record_from_node(&node);
+                hydration_probe::add(&hydration_probe::PROBE.record_ns, started);
+                hydration_probe::bump(&hydration_probe::PROBE.records, kept.is_some() as u64);
+                hydration_probe::bump(&hydration_probe::PROBE.kept, kept.is_some() as u64);
+                kept
             },
         )?;
         TextProfile::add(&mut profile.hydrate, hydrate_started);

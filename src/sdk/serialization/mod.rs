@@ -541,42 +541,56 @@ pub(crate) fn memory_record_from_node_include_expired(node: &UnifiedNode) -> Opt
     memory_record_from_node_inner(node, false)
 }
 
+/// Fields the memory API owns: they are consumed into the [`MemoryRecord`]'s
+/// named members and stripped from `metadata` (`FIND-932`: the raw gate strips
+/// with this same list, so the two views cannot disagree).
+pub(crate) const RESERVED_FIELDS: &[&str] = &[
+    FIELD_NAMESPACE,
+    FIELD_KEY,
+    FIELD_PAYLOAD,
+    FIELD_CREATED_AT_MS,
+    FIELD_UPDATED_AT_MS,
+    FIELD_VERSION,
+    FIELD_EXPIRES_AT_MS,
+    FIELD_SUPERSEDED_BY,
+    FIELD_SUPERSEDED_AT_MS,
+    FIELD_VALID_AT_MS,
+    FIELD_INVALID_AT_MS,
+    FIELD_CONFIDENCE_CLASS,
+    FIELD_LAST_VALIDATED_AT_MS,
+    FIELD_DERIVED_FROM,
+    FIELD_QUARANTINED_AT_MS,
+    FIELD_QUARANTINE_REASON,
+    FIELD_QUARANTINED_BY,
+    FIELD_QUARANTINE_REVIEW_DUE_MS,
+    SPARSE_VECTOR_EXT_KEY,
+    FIELD_EMBED_STATUS,
+];
+
 fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Option<MemoryRecord> {
     if !node.is_alive() {
         return None;
     }
+
+    // FIND-932: piece timers, off unless VANTA_TEXT_PROFILE is set.
+    let probe_on = crate::storage::engine::probe::enabled();
+    let fields_started = crate::storage::engine::probe::start(probe_on);
 
     let mut fields: Fields = node
         .relational
         .iter()
         .map(|(key, value)| (key.clone(), value.clone().into()))
         .collect();
+    crate::storage::engine::probe::add(
+        &crate::storage::engine::probe::PROBE.fields_ns,
+        fields_started,
+    );
 
     // ponytail: the set of reserved field names is declared once and used both
     // to strip them from `metadata` below and to document which keys the
     // helpers consume above. Adding a new reserved field is a single edit.
-    const RESERVED_FIELDS: &[&str] = &[
-        FIELD_NAMESPACE,
-        FIELD_KEY,
-        FIELD_PAYLOAD,
-        FIELD_CREATED_AT_MS,
-        FIELD_UPDATED_AT_MS,
-        FIELD_VERSION,
-        FIELD_EXPIRES_AT_MS,
-        FIELD_SUPERSEDED_BY,
-        FIELD_SUPERSEDED_AT_MS,
-        FIELD_VALID_AT_MS,
-        FIELD_INVALID_AT_MS,
-        FIELD_CONFIDENCE_CLASS,
-        FIELD_LAST_VALIDATED_AT_MS,
-        FIELD_DERIVED_FROM,
-        FIELD_QUARANTINED_AT_MS,
-        FIELD_QUARANTINE_REASON,
-        FIELD_QUARANTINED_BY,
-        FIELD_QUARANTINE_REVIEW_DUE_MS,
-        SPARSE_VECTOR_EXT_KEY,
-        FIELD_EMBED_STATUS,
-    ];
+    // FIND-932: it is also the strip the raw gate applies, so the two cannot
+    // drift — hoisted to module scope for exactly that reason.
 
     let namespace = get_string_field(&fields, FIELD_NAMESPACE)?;
     let key = get_string_field(&fields, FIELD_KEY)?;
@@ -621,9 +635,14 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
     let quarantined_by = get_string_field(&fields, FIELD_QUARANTINED_BY);
     let quarantine_review_due_ms = get_u64_field(&fields, FIELD_QUARANTINE_REVIEW_DUE_MS);
 
+    let reserved_started = crate::storage::engine::probe::start(probe_on);
     for reserved in RESERVED_FIELDS {
         fields.remove(*reserved);
     }
+    crate::storage::engine::probe::add(
+        &crate::storage::engine::probe::PROBE.reserved_ns,
+        reserved_started,
+    );
 
     // Lazy TTL eviction: if expires_at_ms is set and the deadline
     // has passed, the record is treated as if it no longer exists.
@@ -973,10 +992,55 @@ pub fn record_from_export_line(line: MemoryExportLine) -> Result<MemoryRecord> {
     })
 }
 
-pub(crate) fn matches_memory_filters(record: &MemoryRecord, filters: &MemoryMetadata) -> bool {
+/// One equality decision, shared by both representations (`FIND-932`).
+///
+/// `matches_memory_filters` reads the value off the decoded [`MemoryRecord`];
+/// the raw gate reads it off the node's relational map. Same test, same code —
+/// only the source of the value differs, which is what the equivalence test
+/// pins (`test_relational_gate_matches_record_filters`).
+pub(crate) fn memory_filters_match_with(
+    filters: &MemoryMetadata,
+    mut value_of: impl FnMut(&str) -> Option<Value>,
+) -> bool {
     filters
         .iter()
-        .all(|(key, expected)| record.metadata.get(key) == Some(expected))
+        .all(|(key, expected)| value_of(key).as_ref() == Some(expected))
+}
+
+pub(crate) fn matches_memory_filters(record: &MemoryRecord, filters: &MemoryMetadata) -> bool {
+    memory_filters_match_with(filters, |key| record.metadata.get(key).cloned())
+}
+
+/// Does a **raw** relational map satisfy `namespace` + `filters`, without
+/// building a [`MemoryRecord`]?
+///
+/// This is the search window's gate (`FIND-932`): a candidate that fails here
+/// can be dropped before its vector is decoded and its node materialized. It is
+/// deliberately the *same* decision as `record_from_node(..)` followed by
+/// `record.namespace == namespace && matches_memory_filters(..)` — the
+/// reserved-field strip below is the same [`RESERVED_FIELDS`] the record
+/// decoder applies, and the comparison goes through the same
+/// `FieldValue → Value` conversion.
+///
+/// The one asymmetry is intentional: a node the record decoder would reject
+/// *after* this point (Tombstone, expired TTL) is **not** filtered here, so the
+/// gate is a superset of what the caller keeps and can never lose a hit.
+pub(crate) fn relational_passes_memory_gate(
+    relational: &crate::node::RelFields,
+    namespace: &str,
+    filters: &MemoryMetadata,
+) -> bool {
+    let in_namespace = matches!(
+        relational.get(FIELD_NAMESPACE),
+        Some(FieldValue::String(found)) if found == namespace
+    );
+    in_namespace
+        && memory_filters_match_with(filters, |key| {
+            if RESERVED_FIELDS.contains(&key) {
+                return None;
+            }
+            relational.get(key).cloned().map(Value::from)
+        })
 }
 
 pub(crate) fn matches_advanced_filters(
@@ -1442,6 +1506,71 @@ mod tests {
     fn test_record_from_node_missing_required_fields() {
         let node = UnifiedNode::new(1);
         assert!(record_from_node(&node).is_none());
+    }
+
+    /// FIND-932: the search window's raw gate must decide **exactly** what the
+    /// record filter decides — same reserved strip, same `FieldValue → Value`
+    /// conversion. Without this test the gate is a second source of truth and
+    /// can start dropping hits silently.
+    #[test]
+    fn test_relational_gate_matches_record_filters() {
+        use crate::node::FieldValue;
+
+        let mut node = make_memory_node(42, "myns", "mykey");
+        node.set_field("session_id", FieldValue::String("s1".into()));
+        node.set_field("turn", FieldValue::Int(7));
+        node.set_field("layer", FieldValue::String("L1".into()));
+
+        let md = |pairs: &[(&str, Value)]| -> MemoryMetadata {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect()
+        };
+        let cases: Vec<MemoryMetadata> = vec![
+            md(&[("session_id", Value::String("s1".into()))]),
+            md(&[("session_id", Value::String("s2".into()))]),
+            md(&[("absent_key", Value::String("x".into()))]),
+            md(&[("turn", Value::Int(7))]),
+            md(&[("turn", Value::String("7".into()))]),
+            md(&[
+                ("layer", Value::String("L1".into())),
+                ("turn", Value::Int(7)),
+            ]),
+            md(&[("layer", Value::String("L2".into()))]),
+            // Reserved keys are stripped from `metadata`, so a filter on one can
+            // never match — on either side of the gate.
+            md(&[(FIELD_PAYLOAD, Value::String("test payload".into()))]),
+            md(&[(FIELD_NAMESPACE, Value::String("myns".into()))]),
+            MemoryMetadata::new(),
+        ];
+
+        let record = record_from_node(&node).expect("alive, non-expired node");
+        for (i, filters) in cases.iter().enumerate() {
+            let from_record =
+                record.namespace == "myns" && matches_memory_filters(&record, filters);
+            let from_raw = relational_passes_memory_gate(&node.relational, "myns", filters);
+            assert_eq!(from_raw, from_record, "gate/record disagree on case {i}");
+        }
+
+        // Namespace is part of the gate's decision, not just the filters.
+        assert!(!relational_passes_memory_gate(
+            &node.relational,
+            "other",
+            &MemoryMetadata::new()
+        ));
+
+        // The one deliberate asymmetry: TTL and Tombstone stay where they are, so
+        // the gate is a **superset** — it may pass a node the record decoder then
+        // drops, and can never drop a node the caller would have kept.
+        let expired = make_memory_node(7, "myns", "k");
+        let mut expired = expired;
+        expired.set_field(FIELD_EXPIRES_AT_MS, FieldValue::Int(1));
+        assert!(record_from_node(&expired).is_none());
+        assert!(
+            relational_passes_memory_gate(&expired.relational, "myns", &MemoryMetadata::new()),
+            "the gate must not re-encode the TTL rule"
+        );
     }
 
     #[test]

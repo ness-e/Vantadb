@@ -26,6 +26,7 @@ use crate::backend::BackendPartition;
 use crate::error::Result;
 use crate::lsm::unpack_offset;
 use crate::node::{FilterBitset, NodeTier, UnifiedNode, VectorRepresentations};
+use crate::storage::engine::probe;
 use crate::storage::engine::StorageEngine;
 use crate::storage::engine::{BufferProbe, FLAG_TOMBSTONE};
 use crate::storage::ops::NodeMetadata;
@@ -678,11 +679,33 @@ impl StorageEngine {
     /// Retrieve multiple nodes by ID in a single batch operation.
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get_many(&self, ids: &[u128]) -> Result<Vec<UnifiedNode>> {
+        self.get_many_where(ids, |_| true)
+    }
+
+    /// `get_many` with a **gate over the relational map** (`FIND-932`).
+    ///
+    /// A node the gate rejects is never materialized: its vector is not decoded
+    /// and no [`UnifiedNode`] is built, so a search window can be pre-filtered
+    /// without paying the decode of candidates it would only discard.
+    ///
+    /// The gate must be a **conservative superset** of what the caller keeps —
+    /// rejecting a node the caller would have kept silently loses a hit. The
+    /// one caller (`lexical_search`) passes `relational_passes_memory_gate`,
+    /// which is the record filter's own decision applied to the raw fields.
+    pub(crate) fn get_many_where(
+        &self,
+        ids: &[u128],
+        mut gate: impl FnMut(&crate::node::RelFields) -> bool,
+    ) -> Result<Vec<UnifiedNode>> {
         self.touch_activity();
 
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+
+        // FIND-932: piece timers, off unless VANTA_TEXT_PROFILE is set.
+        let probe_on = probe::enabled();
+        let cache_started = probe::start(probe_on);
 
         let mut results: Vec<UnifiedNode> = Vec::with_capacity(ids.len());
 
@@ -701,7 +724,9 @@ impl StorageEngine {
                 for (i, &id) in ids.iter().enumerate() {
                     self.quantization_governor.record_access(id);
                     if let Some(node) = guard.get_mut(&id) {
-                        if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE) {
+                        if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE)
+                            || !gate(&node.relational)
+                        {
                             continue;
                         }
                         node.hits += 1;
@@ -720,7 +745,9 @@ impl StorageEngine {
                 for (i, &id) in ids.iter().enumerate() {
                     self.quantization_governor.record_access(id);
                     if let Some(node) = guard.get(&id) {
-                        if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE) {
+                        if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE)
+                            || !gate(&node.relational)
+                        {
                             continue;
                         }
                         results.push(node.clone());
@@ -732,18 +759,29 @@ impl StorageEngine {
         }
 
         if remaining_indices.is_empty() {
+            probe::add(&probe::PROBE.cache_ns, cache_started);
+            probe::bump(&probe::PROBE.ids, ids.len() as u64);
+            probe::bump(&probe::PROBE.cache_hits, results.len() as u64);
             return Ok(results);
         }
+
+        probe::add(&probe::PROBE.cache_ns, cache_started);
+        probe::bump(&probe::PROBE.ids, ids.len() as u64);
+        probe::bump(&probe::PROBE.cache_hits, results.len() as u64);
 
         let remaining_keys: Vec<&[u8]> = remaining_indices
             .iter()
             .map(|&i| ids_with_keys[i].1.as_slice())
             .collect();
 
+        let backend_started = probe::start(probe_on);
         let backend_results = self
             .backend
             .get_many(BackendPartition::Default, &remaining_keys)?;
+        probe::add(&probe::PROBE.backend_ns, backend_started);
+        probe::bump(&probe::PROBE.backend_ids, backend_results.len() as u64);
 
+        let book_started = probe::start(probe_on);
         let mut backend_map: std::collections::HashMap<u128, Vec<u8>> =
             std::collections::HashMap::with_capacity(backend_results.len());
         for (k, v) in backend_results {
@@ -757,6 +795,7 @@ impl StorageEngine {
         }
 
         let hnsw = self.hnsw.load();
+        probe::add(&probe::PROBE.bookkeeping_ns, book_started);
 
         for &i in &remaining_indices {
             let id = ids[i];
@@ -764,6 +803,7 @@ impl StorageEngine {
                 continue;
             };
 
+            let payload_started = probe::start(probe_on);
             let metadata: NodeMetadata = match crate::storage::ops::deserialize_node_payload(
                 metadata_bytes,
                 "node metadata",
@@ -771,7 +811,15 @@ impl StorageEngine {
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            probe::add(&probe::PROBE.payload_ns, payload_started);
 
+            // FIND-932: reject before the vector decode and the node build.
+            if !gate(&metadata.relational) {
+                probe::bump(&probe::PROBE.gated, 1);
+                continue;
+            }
+
+            let vector_started = probe::start(probe_on);
             let Some((storage_offset, index_vec)) = hnsw.node_view(id) else {
                 continue;
             };
@@ -825,7 +873,9 @@ impl StorageEngine {
                 };
                 decoded
             };
+            probe::add(&probe::PROBE.vector_ns, vector_started);
 
+            let assemble_started = probe::start(probe_on);
             let mut node = UnifiedNode::new(id);
             node.bitset = FilterBitset::from_u128(header.bitset);
             node.vector = vector;
@@ -842,13 +892,17 @@ impl StorageEngine {
                 crate::node::NodeFlags(header.flags & !crate::node::NodeFlags::VECTOR_KIND_MASK);
 
             results.push(node);
+            probe::add(&probe::PROBE.assemble_ns, assemble_started);
+            probe::bump(&probe::PROBE.hydrated, 1);
         }
 
         // OLD-20: Record co-access patterns for all IDs fetched together.
+        let coaccess_started = probe::start(probe_on);
         if results.len() >= 2 {
             let ids: Vec<u128> = results.iter().map(|n| n.id).collect();
             self.cache.warmer.record_co_access(&ids);
         }
+        probe::add(&probe::PROBE.coaccess_ns, coaccess_started);
 
         Ok(results)
     }

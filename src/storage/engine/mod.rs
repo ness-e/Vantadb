@@ -15,6 +15,7 @@ pub(crate) mod insert;
 mod maintenance;
 mod ops;
 mod partition;
+pub(crate) mod probe;
 mod stats;
 mod txn;
 
