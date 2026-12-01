@@ -2584,3 +2584,14 @@ el propio SDK ya usa— los arregla a los tres.
 - **Medicion del contador propio del servidor:** pool **sin** vector → **1,00 → 0,00** construcciones por recall y **1242,4 ms → 0,7 ms**; pool **con** vector → **2,00 → 1,00**. Y el test nuevo **falla sobre el codigo viejo** (`left: 2 right: 1`, `left: 3 right: 0`): no es una puerta que no pueda fallar.
 - **Dos filas cerradas con un solo arreglo**, porque eran el mismo defecto con dos nombres: la guarda de `FIND-928` evita **llamar** al hook, y el hook perezoso evita **construirlo**.
 - **Task files:** [FIND-927](../../tasks/FIND-927.md) · [FIND-928](../../tasks/FIND-928.md)
+
+### La fusion no era el 46 %: el RRF es el 2 %, y el residuo lo pagan las dos patas (`FIND-929` → `FIND-932`)
+
+- **La fila acerto el tamaño del hueco y se equivoco de dueño.** Reparto medido a 315 claves: hibrida **1,354-1,402 ms** · pata **lexica** **0,526-0,548 (39 %)** · pata **vectorial** **0,765-0,796 (57 %)** · **residuo (RRF + ensamblado) 0,029-0,063 (2-5 %)**. Suma al 96-98 %.
+- **El RRF, medido directo con un instrumento temporal** (94 consultas de 43 candidatos): **p50 33 µs → 0,77 µs por candidato → 2,0 %** de la consulta. **No es el coste: es redondeo** frente a las dos hidrataciones.
+- **De donde venia el 0,80 de `FIND-917`:** de `hibrida − pata vectorial`, y el **92 %** de eso es la pata lexica.
+- **Donde esta de verdad:** el lexico **no** recorre el namespace por prefijo (`docstats_us=0`, `scan_us=0`, `loop_us=0`), pero **hidrata el conjunto entero**: `ids=75 kept=15` → **280 µs de `get_many` + 220 µs de `record_from_node`**, un decode completo de 75 registros para evaluar **una igualdad de metadato** y tirar 60.
+- **La hipotesis del filtro, descartada con su control:** a misma ventana y ruta, `layer=L1` acepta 315 (0,539 ms, 40 de 40) y `session_id` (0,533 ms, 15 de 40) dan **x0,99**. El filtro no es el eje.
+- **Por que el carril NO arreglo nada, y hace bien:** cortar la hidratacion al llenar la pagina perderia hits (los 75 son el conjunto completo, y el sha256 lo delataria), y evitar el decode de los 60 rechazados exige un predicado sobre `UnifiedNode` que hoy no existe — implementarlo ahi seria **una segunda fuente de verdad** de `matches_memory_filters` por un 16 %. **Ganancia real en su zona: 0.**
+- **El contrato nuevo, con el numero:** la hidratacion la pagan **las dos patas** y vive en `src/storage/engine/get.rs` + `src/sdk/serialization/` → `FIND-932` (1-2 d). Recall `09029e78e3467e6d` intacto y `nextest audit` **3088/3088**.
+- **Y una nota de operacion:** el disco llego a **0 bytes** en ese carril y un `cargo build` murio con `os error 112`. Se recuperaron **23,1 GB** borrando binarios de test y `.pdb` de `target/debug/deps`. El guard de disco no lo freno porque el carril no lo consulta — el guard protege el push y `readiness`, no a los agentes.
