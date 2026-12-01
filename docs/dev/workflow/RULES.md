@@ -324,6 +324,15 @@ concurrency:
 - **Verify:** `git reflog -n 20 --format='%h %gs'` on `develop` → the string `commit (amend)` appears **0** times; and after your commit, `git rev-parse <sha>^` equals the `HEAD` you read **before** committing (a rewrite of a commit you did not create breaks this from someone else's side, which is the case it exists for). Cheap detector for a lane's own work: `git log --format='%h' <base>..HEAD | sort` before and after — a rewrite changes the set while leaving the count.
 - **Rollout:** decisión owner 2026-11-30, tras dos reescrituras en el mismo día (un `amend`, un `commit-tree`+`update-ref`). El prompt de cierre (`pipeline-full.md`, paso de commit) nombra esta regla para que llegue a los carriles, no solo a quien lea el runbook.
 
+### 14 — `develop` se actualiza por PR: el bypass del ruleset está acotado a `pull_request`
+
+- **Must:** land work on `develop` through a **pull request**. The ruleset (`23692587`, `enforcement: active`, `strict_required_status_checks_policy: true`) has **15 required checks**, and its `bypass_actors` entry for the Admin role is `bypass_mode: pull_request` — an Admin may merge a PR with red checks, but **cannot** push a commit straight to `develop`.
+- **Must not:** assume a direct `git push origin develop` will land. A new commit has no check runs yet, so the 15 required contexts are "expected" and GitHub rejects the push (`GH013`), unless someone re-widens the bypass.
+- **Por qué (medido 2026-11-30):** con `bypass_mode: always`, el push de 37 commits entró **sin gate** y el CI corrió después: **~59 min de ventana** (21:28Z → 22:27Z). El resultado fue limpio, pero la propiedad era que un rojo de motor habría aterrizado igual. El mensaje del remoto lo decía y era fácil leerlo como rutina: `Bypassed rule violations … 15 of 15 required status checks are expected`.
+- **Verify:** `gh api repos/<owner>/<repo>/rulesets/23692587 --jq '.bypass_actors'` → `bypass_mode` debe ser `"pull_request"`. Y un `git push --dry-run origin develop` con commits nuevos debe **fallar**; si pasa, el ruleset volvió atrás.
+- **Rollback:** `.opencode/ops/ruleset-23692587.before.json` (estado previo completo) + el mismo `PUT` con `.bypass_mode = "always"`. Sin ese fichero no hay rollback: el `GET` **omite** `bypass_actors` si el token no tiene permiso de escritura sobre el ruleset, así que el paso 0 es comprobar que el backup los trae.
+- **Rollout:** decisión del owner (D3, 2026-11-30), variante A. Lo que **no** cierra: el Admin sigue pudiendo mergear un PR con checks rojos — el control de eso es la política, no el ruleset.
+
 ## See also
 
 - [README.md](./README.md) — inventory (27 active)
