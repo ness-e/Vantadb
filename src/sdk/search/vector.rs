@@ -73,6 +73,7 @@ const PROBE_SKIP_MARGIN: usize = 4;
 /// What the derived payload index says about one namespace's filtered set —
 /// the facts the probe would establish, read without hydrating a record
 /// (FIND-915, FIND-916).
+#[derive(Default)]
 struct ProbeCandidates {
     /// Lower bound of records in THIS namespace carrying `(field, value)`.
     /// `>= window` when the scan stopped early, exact when it ran out.
@@ -84,6 +85,13 @@ struct ProbeCandidates {
     /// lazily-expired record (`is_alive`), while the index still holds its
     /// entry, so a count taken under a TTL overstates the live set.
     store_has_ttl: bool,
+    /// The node ids behind `count`, present ONLY when the prefix scan ran out
+    /// (so the set is complete, not truncated). For a single scalar `Eq` field
+    /// the prefix is `namespace ‖ field ‖ value ‖ tag(key)` and its entries are
+    /// written from the record's own metadata, so membership in this set IS
+    /// `matches_memory_filters` — that is what lets the hydration loop skip a
+    /// discarded candidate instead of materializing it (FIND-917).
+    exact_ids: Option<Vec<u128>>,
 }
 
 /// How many index entries the gate may read to settle the decision.
@@ -147,6 +155,58 @@ fn filter_probe_is_wasteful(
         && candidates.count > top_k.max(32) * PROBE_SKIP_MARGIN
         && candidates.count as f32
             >= crate::cost_estimator::EXACT_SCAN_SELECTIVITY_THRESHOLD * node_count as f32
+}
+
+/// Reorder a ranked candidate window so the candidates the filter can keep come
+/// first — or `None` when the probe could not settle which ones those are
+/// (FIND-917).
+///
+/// The ANN window is ranked by score; a `PostFilter` then discards most of it,
+/// but only after `get_many` has materialized it, so filling a page costs
+/// `~1/selectivity` times the page in hydration. When the probe measured this
+/// filter's exact id set, membership in that set IS `matches_memory_filters`
+/// (one scalar `Eq` field, and the index prefix is namespace-scoped and written
+/// from the record's own metadata), so the partition is a pure reordering of
+/// WORK, not of the answer: every member keeps its rank order, and the
+/// non-members follow in theirs, so the loop stops inside the head instead of
+/// walking the window.
+///
+/// The tail is not decoration. The index is a measurement, not a proof — an
+/// entry can outlive its record (the residual the `4x` margin covers). That
+/// direction only yields false POSITIVES, which are hydrated and then dropped by
+/// `matches_memory_filters` exactly as before. A false NEGATIVE would starve the
+/// head, so the non-members are kept behind it and the result is `None`
+/// whenever the set cannot fill the page on its own (`ids.len() < top_k`), which
+/// leaves the caller on the un-partitioned rank order.
+fn rank_by_filter_membership(
+    candidates: &[(u128, f32)],
+    probe: &ProbeCandidates,
+    strategy: FilterStrategy,
+    filter_count: usize,
+    top_k: usize,
+) -> Option<Vec<(u128, f32)>> {
+    if strategy != FilterStrategy::PostFilter || filter_count != 1 {
+        return None;
+    }
+    let ids = probe.exact_ids.as_ref()?;
+    if ids.len() < top_k || candidates.len() <= top_k {
+        return None;
+    }
+    let members: std::collections::HashSet<u128> = ids.iter().copied().collect();
+    let mut ordered: Vec<(u128, f32)> = Vec::with_capacity(candidates.len());
+    ordered.extend(
+        candidates
+            .iter()
+            .copied()
+            .filter(|(id, _)| members.contains(id)),
+    );
+    ordered.extend(
+        candidates
+            .iter()
+            .copied()
+            .filter(|(id, _)| !members.contains(id)),
+    );
+    Some(ordered)
 }
 
 impl Embedded {
@@ -239,11 +299,7 @@ impl Embedded {
         filters: &MemoryMetadata,
         window: usize,
     ) -> Result<ProbeCandidates> {
-        let mut candidates = ProbeCandidates {
-            count: 0,
-            index_ready: false,
-            store_has_ttl: false,
-        };
+        let mut candidates = ProbeCandidates::default();
         if filters.len() != 1 {
             return Ok(candidates);
         }
@@ -262,6 +318,13 @@ impl Embedded {
             self.indexed_ids_by_filter(engine, namespace, field, value, 0, Some(window))?;
         candidates.count = ids.len();
         candidates.index_ready = index_ready;
+        // FIND-917: a scan that stopped at `window` is truncated (the caller
+        // only knows `count >= window`); a scan that ran out is the whole set,
+        // and reusing it costs nothing — it is the same measurement the gate
+        // already made.
+        if index_ready && ids.len() < window {
+            candidates.exact_ids = Some(ids);
+        }
         Ok(candidates)
     }
     pub(super) fn vector_memory_search(
@@ -326,18 +389,21 @@ impl Embedded {
         // an inference that entity nodes and lazily-expired records break. The
         // index answers both with a measurement instead.
         let node_count = engine.hnsw.load().node_count();
-        let probe_is_wasteful = !filters.is_empty()
-            && filter_probe_is_wasteful(
-                strategy,
-                &self.probe_candidates(
-                    &engine,
-                    namespace,
-                    filters,
-                    probe_scan_window(top_k, node_count),
-                )?,
-                node_count,
-                top_k,
-            );
+        // FIND-917: one probe, two readers. The gate below reads `count`; the
+        // hydration loop further down reads `exact_ids` when the scan ran out.
+        // Evaluating it twice would be a second prefix scan for the same answer.
+        let probe = if filters.is_empty() {
+            ProbeCandidates::default()
+        } else {
+            self.probe_candidates(
+                &engine,
+                namespace,
+                filters,
+                probe_scan_window(top_k, node_count),
+            )?
+        };
+        let probe_is_wasteful =
+            !filters.is_empty() && filter_probe_is_wasteful(strategy, &probe, node_count, top_k);
         let (matching_records, real_selectivity) = if !filters.is_empty() && !probe_is_wasteful {
             let records = self.records_for_namespace(namespace, filters)?;
             if records.is_empty() {
@@ -427,19 +493,29 @@ impl Embedded {
             // visited in the same order, only the ones after the fill point are
             // no longer read — and it caps the hydration at what the page
             // actually needs.
+            //
+            // FIND-917 (residue): rank order alone still hydrates ~1/selectivity
+            // times the page, because a PostFilter discards most of the window
+            // AFTER paying to materialize it. When the probe measured this
+            // filter's exact id set, membership in it IS the predicate, so the
+            // discarded candidates can be skipped instead of hydrated: the same
+            // candidates pass, in the same order, and only the ones the page
+            // never reaches are left unread.
             const HYDRATE_CHUNK_MIN: usize = 8;
             let chunk = top_k.max(HYDRATE_CHUNK_MIN);
+            let ordered =
+                rank_by_filter_membership(&candidates, &probe, strategy, filters.len(), top_k);
+            let ranked: &[(u128, f32)] = ordered.as_deref().unwrap_or(candidates.as_slice());
             let mut cursor = 0;
-            while hits.len() < top_k && cursor < candidates.len() {
-                let end = (cursor + chunk).min(candidates.len());
-                let chunk_ids: Vec<u128> =
-                    candidates[cursor..end].iter().map(|(id, _)| *id).collect();
+            while hits.len() < top_k && cursor < ranked.len() {
+                let end = (cursor + chunk).min(ranked.len());
+                let chunk_ids: Vec<u128> = ranked[cursor..end].iter().map(|(id, _)| *id).collect();
                 let node_map: std::collections::HashMap<u128, UnifiedNode> = engine
                     .get_many(&chunk_ids)?
                     .into_iter()
                     .map(|n| (n.id, n))
                     .collect();
-                for (node_id, raw_score) in &candidates[cursor..end] {
+                for (node_id, raw_score) in &ranked[cursor..end] {
                     if hits.len() >= top_k {
                         break;
                     }
@@ -827,6 +903,7 @@ mod tests {
             count,
             index_ready: true,
             store_has_ttl: false,
+            ..Default::default()
         };
 
         // The measured shape: one namespace, 10 000 rows, filter matches all,
@@ -847,6 +924,7 @@ mod tests {
                 count: 10_000,
                 index_ready: false,
                 store_has_ttl: false,
+                ..Default::default()
             },
             10_000,
             10
@@ -860,6 +938,7 @@ mod tests {
                 count: 10_000,
                 index_ready: true,
                 store_has_ttl: true,
+                ..Default::default()
             },
             10_000,
             10
@@ -1207,6 +1286,154 @@ mod tests {
         assert!(
             !gate_is_open(&db, namespace, &wide_filter(), 10),
             "FIND-916: expired records overstate the count, so the gate stays closed"
+        );
+    }
+
+    /// FIND-917: with a single scalar `Eq` filter the probe has already measured
+    /// the exact id set, and membership in it IS the predicate — so the hydration
+    /// loop partitions the window instead of materializing all of it. The page
+    /// must NOT move: this asserts it against the exact top-k of the filtered set,
+    /// key by key, score by score, in rank order.
+    #[test]
+    fn f917_membership_partition_keeps_the_page_identical() {
+        let db = connect(":memory:").expect("in-memory db open");
+        let namespace = "f917_partition";
+        let tags = ["s1", "s2", "s3", "s4", "s5"];
+        let query = vec![1.0, 0.0, 0.0, 0.0];
+        let mut expected: Vec<(String, f32)> = Vec::new();
+
+        // 100 records over 5 tags: `s1` matches 20 (selectivity 0.2, the
+        // PostFilter band) and 20 < probe_scan_window, so the probe's prefix
+        // scan exhausts and its id set is complete.
+        for i in 0..100usize {
+            let tag = tags[i % tags.len()];
+            let vector = vec![
+                1.0 - (i as f32) * 0.001,
+                (i as f32) * 0.01,
+                ((i % 7) as f32) * 0.05,
+                0.25,
+            ];
+            let mut meta = MemoryMetadata::new();
+            meta.insert("tag".into(), Value::String(tag.into()));
+            db.put(MemoryInput {
+                namespace: namespace.into(),
+                key: format!("k{i:03}"),
+                payload: format!("doc {i}"),
+                metadata: meta,
+                vector: Some(vector.clone()),
+                ..Default::default()
+            })
+            .expect("put record");
+            if tag == "s1" {
+                expected.push((format!("k{i:03}"), cosine_sim_f32(&query, &vector)));
+            }
+        }
+        expected.sort_by(|a, b| b.1.partial_cmp(&a.1).expect("finite scores"));
+
+        let mut filters = MemoryMetadata::new();
+        filters.insert("tag".into(), Value::String("s1".into()));
+
+        let top_k = 10;
+        let engine = db.engine_handle().expect("engine handle");
+        let node_count = engine.hnsw.load().node_count();
+        let probe = db
+            .probe_candidates(
+                &engine,
+                namespace,
+                &filters,
+                probe_scan_window(top_k, node_count),
+            )
+            .expect("probe");
+        let members: std::collections::HashSet<u128> = probe
+            .exact_ids
+            .as_ref()
+            .expect("the prefix scan must exhaust: 20 < window")
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(members.len(), 20, "the filter matches 20 records");
+
+        // The partition must put the whole member set in front, in the SAME
+        // relative order, with the non-members behind it — the tail is what
+        // keeps a starved head from losing hits.
+        let ranked_window: Vec<(u128, f32)> = members.iter().copied().map(|id| (id, 0.0)).collect();
+        assert!(ranked_window.len() >= top_k);
+        let ordered =
+            rank_by_filter_membership(&ranked_window, &probe, FilterStrategy::PostFilter, 1, top_k)
+                .expect("the partition must engage for a scalar PostFilter");
+        assert_eq!(
+            ordered.len(),
+            ranked_window.len(),
+            "the tail is kept, never dropped"
+        );
+
+        // The page itself, against ground truth.
+        let hits = db
+            .vector_memory_search(
+                namespace,
+                &query,
+                &filters,
+                top_k,
+                DistanceMetric::Cosine,
+                None,
+            )
+            .expect("search");
+        assert_eq!(hits.len(), top_k, "a full page");
+        for (rank, hit) in hits.iter().enumerate() {
+            assert_eq!(
+                hit.record.key, expected[rank].0,
+                "rank {rank}: same key (the partition must not reorder the page)"
+            );
+            assert!(
+                (hit.score - expected[rank].1).abs() < 1e-5,
+                "rank {rank}: score {} vs exact {}",
+                hit.score,
+                expected[rank].1
+            );
+        }
+    }
+
+    /// FIND-917: the partition only reorders work, so it must decline whenever it
+    /// could starve the head — an index that cannot fill the page on its own, a
+    /// window no bigger than the page, a multi-field filter with no single prefix,
+    /// or a truncated scan that knows a lower bound rather than the set.
+    #[test]
+    fn f917_membership_partition_declines_when_it_cannot_help() {
+        let probe = ProbeCandidates {
+            count: 5,
+            index_ready: true,
+            store_has_ttl: false,
+            exact_ids: Some(vec![1, 2, 3, 4, 5]),
+        };
+        let window: Vec<(u128, f32)> = (0..100u128).map(|id| (id, 0.0)).collect();
+
+        assert!(
+            rank_by_filter_membership(&window, &probe, FilterStrategy::PostFilter, 1, 10).is_none(),
+            "5 ids cannot fill a page of 10: the head would be starved"
+        );
+        assert!(
+            rank_by_filter_membership(&window, &probe, FilterStrategy::InFilter, 1, 5).is_none(),
+            "InFilter already prunes during the walk"
+        );
+        assert!(
+            rank_by_filter_membership(&window, &probe, FilterStrategy::PostFilter, 2, 5).is_none(),
+            "a multi-field filter has no single prefix to test membership against"
+        );
+        assert!(
+            rank_by_filter_membership(&window[..5], &probe, FilterStrategy::PostFilter, 1, 5)
+                .is_none(),
+            "a window no bigger than the page gains nothing"
+        );
+
+        let no_ids = ProbeCandidates {
+            count: 60,
+            index_ready: true,
+            store_has_ttl: false,
+            exact_ids: None,
+        };
+        assert!(
+            rank_by_filter_membership(&window, &no_ids, FilterStrategy::PostFilter, 1, 5).is_none(),
+            "a truncated prefix scan knows a lower bound, not the set"
         );
     }
 }
