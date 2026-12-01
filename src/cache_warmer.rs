@@ -207,6 +207,22 @@ impl CacheWarmer {
         self.prefetch_hits.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Co-access pairs currently tracked — the table's size, not its events.
+    ///
+    /// `FIND-935`: read by the probe that decides whether the write on the read
+    /// path has a consumer, so the answer is a number and not an opinion.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pair_count(&self) -> usize {
+        self.pair_count.load(Ordering::Relaxed)
+    }
+
+    /// Prefetch hits so far (`FIND-935`): the only evidence that anything ever
+    /// reads the co-access table on a real workload.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn prefetch_hits_snapshot(&self) -> u64 {
+        self.prefetch_hits.load(Ordering::Relaxed)
+    }
+
     /// Decay old co-access patterns by halving all counts.
     /// Entries that fall to 0 are removed.
     /// Called by `record_co_access()` every 1000 events.

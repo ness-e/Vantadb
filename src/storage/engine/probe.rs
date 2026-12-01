@@ -33,7 +33,14 @@ pub(crate) struct Counters {
     pub assemble_ns: AtomicU64,
     /// Batch bookkeeping after the backend read (key→value map, index handle).
     pub bookkeeping_ns: AtomicU64,
-    /// OLD-20 co-access recording — quadratic in the batch length.
+    /// `OLD-20` co-access recording on the batch read path — quadratic in the
+    /// batch length.
+    ///
+    /// `FIND-935`: always **0** now. `get_many_where` stopped writing co-access
+    /// (the search legs already record the ids they actually serve, after
+    /// `truncate(top_k)`), so this counter has no writer left. It is kept as a
+    /// zero so the printed report says "nothing spent here" instead of silently
+    /// dropping the column and letting a reader assume it was never measured.
     pub coaccess_ns: AtomicU64,
     /// How many candidates the raw gate rejected before materialization.
     pub gated: AtomicU64,

@@ -920,13 +920,22 @@ impl StorageEngine {
 
         let results: Vec<UnifiedNode> = slots.into_iter().flatten().collect();
 
-        // OLD-20: Record co-access patterns for all IDs fetched together.
-        let coaccess_started = probe::start(probe_on);
-        if results.len() >= 2 {
-            let ids: Vec<u128> = results.iter().map(|n| n.id).collect();
-            self.cache.warmer.record_co_access(&ids);
-        }
-        probe::add(&probe::PROBE.coaccess_ns, coaccess_started);
+        // `FIND-935`: the co-access write is **not** here any more.
+        //
+        // It cost O(batch²) — 200 ids = 19,900 pairs, ~330 µs in release — on
+        // a call that never reads it back: the table's only reader is
+        // `prefetch_related`, reached from a single-id `get()` miss, never from
+        // this batch. And the signal it produced was the wrong one: these are
+        // the ids this call *materialized* (gate-rejected and truncated ones
+        // included), whereas the ids actually *served* are already recorded by
+        // the search legs, after `truncate(top_k)`, at ≤ top_k² pairs
+        // (`sdk/search/lexical.rs`, `sdk/search/vector.rs`).
+        //
+        // Measured cost of the removal: in the one scenario where these pairs
+        // could ever be read — the batch's cache is lost and its ids are then
+        // fetched one by one — the warmer served 58 of 75 from cache and made
+        // the pass **66.8 % slower** (114 µs vs 68 µs), because it materializes
+        // those same nodes up front. See `find935_co_access`.
 
         // FIND-936: read-through fill. Only nodes this call actually built are
         // new to the map — a leg served entirely from cache has nothing to add.
