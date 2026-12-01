@@ -2648,3 +2648,13 @@ el propio SDK ya usa— los arregla a los tres.
 - **Los dos fixtures que ensenaron lo mismo:** norma cero, y —el caro— las llamadas 2..4 volvian por la rama *all-hits* **antes** de `record_co_access`, asi que la tabla nunca pasaba de `min_accesses` y el test habria "demostrado" que el calentador esta muerto **sin haberlo alimentado nunca**. Es la trampa de `FIND-915`/`FIELD_NAMESPACE` otra vez.
 - **Hueco declarado con fila:** no hay telemetria de produccion de `prefetch_hits` → `FIND-939`.
 - **Task file:** [FIND-935](../../tasks/FIND-935.md)
+
+### El calentador ya tiene denominador: `attempts` vs `hits`, contado en el evento (`FIND-939`)
+
+- **El hueco era observabilidad pura:** `CacheWarmer::metrics()` alimentaba el gauge y su **unico** llamador era `#[cfg(test)]`. Y un acierto sin intentos no dice si paga: **`prefetch_hits` solo contaba colocaciones**.
+- **El par minimo, y por que ese:** lo que el mecanismo distingue en su frontera es cuantos warm-ids **entrega** al camino de lectura (cada uno es una materializacion que alguien paga) y cuantos logran insertarse. Y `attempts` se cuenta en el **retorno no vacio** de `suggest_warm_ids`, **no en la consulta**: una consulta que no entrega nada no cuesta materializacion, y los tests lo fijan.
+- **Medicion:** con calentador **57-60 intentos y 57-60 aciertos**; sin el, **0/0**. `attempts == hits` en **4/4** corridas ⇒ **el calentador no pierde materializaciones: las mueve** — es `served == hits` de `FIND-935`, ahora **desde el snapshot** y sin instrumentar a mano. Coste acompanante medido: **+85,8 % / +93,6 % / +113,8 %** de p50 (una corrida invertida: −36,6 %).
+- **Chequeo de mutacion 3/3:** quitar el `record_*` del hit, quitar el bump de `attempts`, o sobrecontar en la entrada — las tres se detectan. Un contador que no puede fallar no mide nada.
+- **Techo declarado:** el par mide **rendimiento de colocacion, no beneficio**. El beneficio solo se ve comparando servido/tiempo, que es lo que `FIND-935` midio a mano.
+- **Y una verificacion que queda para CI, no para aqui:** el golden `public-api.txt` crece **4 lineas** (2 campos y 2 funciones, porque `pub use core::*` hace publicas las `record_*`). **No se pudo correr en local** porque el pin de nightly vive en el workflow, y un canal flotante reproduce el ruido de `FIND-931`. El veredicto es el job `public-api-golden` — que es exactamente para lo que `FIND-925` lo puso y `FIND-931` le puso el pin.
+- **Task file:** [FIND-939](../../tasks/FIND-939.md)
