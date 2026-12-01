@@ -429,7 +429,11 @@ mod tests {
 
     // ── Persist / load round-trip ──
 
+    // FIND-924: persists plaintext and loads it back; a concurrent test that
+    // holds `VANTADB_ENCRYPTION_KEY` turns the image into v9 mid-pair and the
+    // load then fails. Serialised with the HNSW image tests.
     #[test]
+    #[serial_test::serial]
     fn persist_and_load_roundtrip() {
         // FIND-735: a PID-derived name is not unique per run (the OS recycles
         // PIDs after a crashed run), and it outlives the test on panic.
@@ -455,8 +459,10 @@ mod tests {
         }
     }
 
+    // FIND-924: see `persist_and_load_roundtrip`.
     #[cfg(feature = "failpoints")]
     #[test]
+    #[serial_test::serial]
     fn test_mmap_sync_failure_preserves_image() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.bin");
@@ -493,6 +499,15 @@ mod tests {
 
 // ── ADR-0057 W5: the encrypted image ─────────────────────────────
 
+// FIND-924: every test below mutates `VANTADB_ENCRYPTION_KEY` through
+// `std::env`, and `key_material_from_env()` reads it back at persist/load
+// time — the key is *not* captured when the test starts. The environment is
+// process-global, so the twelve tests share one mutable resource: in parallel,
+// one test's `remove_var` / `set_var` flips another test's branch between
+// encrypted (v9) and plaintext (v8) — the observed `left: 9, right: 8`.
+// They are `#[serial]` because the resource is genuinely process-unique (there
+// is no per-image key injection point on `persist_to_file`), not to hide a
+// defect: each still passes in isolation with the same assertions.
 #[cfg(all(test, feature = "encryption"))]
 #[allow(missing_docs)]
 mod encryption_tests {
@@ -559,6 +574,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: an encrypted image round-trips — the file says v9, the
     /// payload is not in cleartext, and the index reads back identically.
+    #[serial_test::serial]
     #[test]
     fn hnsw_index_roundtrip_encrypt_decrypt() {
         std::env::set_var("VANTADB_ENCRYPTION_KEY", key_hex(0x11));
@@ -594,6 +610,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: a wrong key is a hard error, and a missing key asks for
     /// one — never "corrupt".
+    #[serial_test::serial]
     #[test]
     fn hnsw_wrong_key_is_a_hard_error() {
         std::env::set_var("VANTADB_ENCRYPTION_KEY", key_hex(0x11));
@@ -626,6 +643,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: the AAD binds the image to its place — an image copied
     /// into another database does not authenticate (its DEK is another one).
+    #[serial_test::serial]
     #[test]
     fn hnsw_image_cannot_be_copied_from_another_database() {
         std::env::set_var("VANTADB_ENCRYPTION_KEY", key_hex(0x11));
@@ -665,6 +683,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: a plaintext (v8) image is read exactly as before, even
     /// by a build that has the `encryption` feature and a key.
+    #[serial_test::serial]
     #[test]
     fn hnsw_plaintext_index_still_loads_on_an_encrypted_build() {
         std::env::remove_var("VANTADB_ENCRYPTION_KEY");
@@ -686,6 +705,7 @@ mod encryption_tests {
     /// ADR-0057 W5 / D1 rule 1: without a key the image is **byte-identical**
     /// to the layout before this change — the same 16-byte cleartext header
     /// (v8) followed by the same payload.
+    #[serial_test::serial]
     #[test]
     fn hnsw_plaintext_path_is_byte_identical_without_key() {
         std::env::remove_var("VANTADB_ENCRYPTION_KEY");
@@ -713,6 +733,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: the atomic tmp+rename is kept — and the tmp file holds
     /// the **ciphertext**.
+    #[serial_test::serial]
     #[test]
     fn hnsw_sync_to_mmap_keeps_atomic_rename() {
         std::env::set_var("VANTADB_ENCRYPTION_KEY", key_hex(0x33));
@@ -739,6 +760,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: a corrupted ciphertext is detected as a hard error, and
     /// the index is rebuilt (never a silently empty index).
+    #[serial_test::serial]
     #[test]
     fn hnsw_corrupt_image_is_detected_and_rebuilt() {
         std::env::set_var("VANTADB_ENCRYPTION_KEY", key_hex(0x44));
@@ -769,6 +791,7 @@ mod encryption_tests {
     /// ADR-0057 W5: the cold start of an encrypted image returns the **same
     /// neighbours** as the plaintext one — the decryption does not change the
     /// recall.
+    #[serial_test::serial]
     #[test]
     fn hnsw_search_finds_the_same_neighbours_with_an_encrypted_image() {
         std::env::remove_var("VANTADB_ENCRYPTION_KEY");
@@ -796,6 +819,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: the recovery path (rebuild the index from the VantaFile)
     /// still works — and the rebuilt image is encrypted.
+    #[serial_test::serial]
     #[test]
     fn hnsw_rebuild_from_vstore_still_works() {
         use crate::node::{NodeFlags, UnifiedNode};
@@ -833,6 +857,7 @@ mod encryption_tests {
 
     /// ADR-0057 W5: a v9 image without a key is an **explicit** error — the
     /// operator has to supply one; it is never reported as "corrupt".
+    #[serial_test::serial]
     #[test]
     fn hnsw_v9_without_key_is_an_explicit_error() {
         std::env::set_var("VANTADB_ENCRYPTION_KEY", key_hex(0x11));
@@ -857,6 +882,7 @@ mod encryption_tests {
     /// ADR-0057 W5: the atomic `persist_mmap` (the engine's mmap path)
     /// writes the **ciphertext** into the tmp file — and renames it into
     /// place.
+    #[serial_test::serial]
     #[test]
     fn hnsw_persist_mmap_writes_the_ciphertext() {
         use crate::index_port::IndexPort;
@@ -891,6 +917,7 @@ mod encryption_tests {
     /// ADR-0057 W5: an engine opened with a key writes an **encrypted**
     /// image — the same key the WAL, the VantaFile and the backend KV use.
     #[cfg(feature = "fjall")]
+    #[serial_test::serial]
     #[test]
     fn hnsw_engine_writes_an_encrypted_image() {
         use crate::config::Config;
