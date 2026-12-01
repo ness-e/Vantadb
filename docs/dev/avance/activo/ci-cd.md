@@ -1630,3 +1630,12 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Lo que eso cambia en el trabajo diario:** un push directo a `develop` con commits nuevos **se rechaza** — un SHA nuevo no tiene runs de los 15 contexts, y "expected" ya es violacion. El camino pasa a ser rama + PR. Queda escrito como **regla 14** en `docs/dev/workflow/RULES.md` para que el proximo carril no descubra el `GH013` a las 2 de la manana.
 - **Lo que NO cierra, y hay que decirlo:** el Admin sigue pudiendo **mergear** un PR con checks rojos. El ruleset quita el atajo del push directo, no la autoridad. El control de eso es politico, no tecnico.
 - **Rollback:** `.opencode/ops/ruleset-23692587.before.json` (1598 B) + el mismo `PUT` con `bypass_mode = "always"`.
+
+### El pre-push no sabia medir una rama nueva, y con la regla 14 eso bloqueaba todo (`FIND-923`)
+
+- **El sintoma:** la primera push de `wave/2026-11-30` (12 commits) salio con **134 violaciones de cierre**. La misma comprobacion contra la base correcta daba **CLOSURE OK**.
+- **La causa, en una linea:** `.githooks/pre-push:120` resolvia la base de una rama nueva con `merge-base local_sha origin/HEAD`, y `origin/HEAD` apunta a `refs/remotes/origin/main` — la rama **por defecto del remoto**, no la de la que se corto el trabajo. Una rama cortada de `develop` medía **todo lo divergido desde el fork con main**.
+- **Por que pesa mas de lo que parece:** con la regla 14 el push directo dejo de existir, asi que **el camino de rama nueva es el unico**. Un hook que no puede medir una rama nueva bloquea **el 100 % de los cambios**. El defecto estaba latente desde siempre y se volvio total el dia que cambio el flujo.
+- **El cambio:** la base es lo que **viaja** — los commits que no estan en **ninguna** rama de `origin` (`rev-list local --not --remotes=origin --reverse | head -1`, y su padre). No depende de donde apunte `origin/HEAD`. Los dos fallbacks anteriores quedan **detras**, no delante.
+- **Medicion:** base `8960cb2db` (tip de `origin/develop`) y **12 commits**, exactos; `check-closure -Diff` sobre esa base → **CLOSURE OK**. El camino de rama existente (base = `remote_sha`) queda intacto.
+- **Task file:** [FIND-923](../../tasks/FIND-923.md)

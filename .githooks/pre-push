@@ -117,9 +117,29 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     [ -z "$local_sha" ] && continue
     [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue
     if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-        base=$(git merge-base "$local_sha" origin/HEAD 2>/dev/null || true)
+        # NEW BRANCH (FIND-923, 2026-12-01): the base used to be
+        # `merge-base local_sha origin/HEAD`, and origin/HEAD points at the remote
+        # DEFAULT branch (main) — not at the branch the commits are cut from. A
+        # branch cut from develop therefore judged every commit since it forked
+        # with main: measured **134 closure violations on a 12-commit branch**
+        # whose real range is 12, so the first push of a new branch could never
+        # pass. With rule 14 (develop goes by PR) that would block every PR.
+        # The range that travels is: the commits that are on NO origin branch.
+        base=""
+        oldest=$(git rev-list "$local_sha" --not --remotes=origin --reverse 2>/dev/null | head -1)
+        if [ -n "$oldest" ]; then
+            base=$(git rev-parse --verify --quiet "$oldest^" 2>/dev/null || true)
+            # Root commit of the branch itself: `oldest^` does not exist.
+            [ -z "$base" ] && base=$oldest
+        fi
+        if [ -z "$base" ]; then
+            base=$(git merge-base "$local_sha" origin/HEAD 2>/dev/null || true)
+        fi
         if [ -z "$base" ]; then
             base=$(git rev-list --max-parents=0 "$local_sha" | tail -1)
+        fi
+        if [ -n "$VERBOSE_PUSH" ]; then
+            echo "pre-push: new branch $remote_ref → base $base ($(git rev-list --count "$base..$local_sha") commit(s))" >&2
         fi
     else
         base=$remote_sha
