@@ -1,0 +1,105 @@
+{
+  "benchmark": "soak_test_1000t",
+  "prd": "PRD-04",
+  "decision": "Q26 Opci\u00f3n B",
+  "status": "PASSED",
+  "variant": "full",
+  "drift": {
+    "p50_first_checkpoint_ms": 0.434,
+    "p50_last_checkpoint_ms": 1.875,
+    "slope_factor": 4.32,
+    "max_slope_factor": 2.0,
+    "gate": "FAILED",
+    "live_keys_first": 105,
+    "live_keys_last": 315,
+    "us_per_key_first": 0.004133,
+    "us_per_key_last": 0.005952,
+    "per_key_factor": 1.44,
+    "interpretation": "per_key_factor ~1 => the latency follows the corpus (expected, flat scan or bigger graph); per_key_factor >> 1 => the engine costs more per key as the run advances (tombstones/chains)."
+  },
+  "environment": {
+    "os": "Windows",
+    "arch": "AMD64",
+    "python": "3.14.7",
+    "vantadb_version": "0.9.0",
+    "seed": 42,
+    "dimensions": 384,
+    "sessions_count": 5
+  },
+  "totals": {
+    "total_turns": 300,
+    "total_episodic_writes": 300,
+    "total_searches": 300,
+    "total_superseded": 13,
+    "total_certified_purges": 3,
+    "certified_forgets_verified": 3,
+    "context_leakage_incidents": 0,
+    "context_leakage_rate": 0.0
+  },
+  "latencies_ms": {
+    "write_p50_ms": 6.282,
+    "write_p95_ms": 10.183,
+    "write_p99_ms": 38.51,
+    "search_p50_ms": 0.997,
+    "search_p95_ms": 2.609,
+    "search_p99_ms": 3.672
+  },
+  "memory_and_storage": {
+    "rss_available": false,
+    "initial_rss_mib": null,
+    "final_rss_mib": null,
+    "rss_delta_mib": null,
+    "final_disk_kib": 6852.58,
+    "final_disk_mib": 6.69
+  },
+  "checkpoints": [
+    {
+      "turn": 100,
+      "rss_mib": null,
+      "disk_kib": 4336.99,
+      "disk_mib": 4.24,
+      "live_keys": 105,
+      "write_p50_ms": 2.357,
+      "write_p95_ms": 4.243,
+      "write_p99_ms": 16.085,
+      "search_p50_ms": 0.434,
+      "search_p95_ms": 0.946,
+      "search_p99_ms": 1.145,
+      "context_leakage_incidents": 0,
+      "certified_forgets_verified": 1,
+      "superseded_records_count": 3
+    },
+    {
+      "turn": 200,
+      "rss_mib": null,
+      "disk_kib": 5594.44,
+      "disk_mib": 5.46,
+      "live_keys": 210,
+      "write_p50_ms": 6.719,
+      "write_p95_ms": 11.779,
+      "write_p99_ms": 38.51,
+      "search_p50_ms": 0.972,
+      "search_p95_ms": 2.169,
+      "search_p99_ms": 3.122,
+      "context_leakage_incidents": 0,
+      "certified_forgets_verified": 2,
+      "superseded_records_count": 8
+    },
+    {
+      "turn": 300,
+      "rss_mib": null,
+      "disk_kib": 6852.58,
+      "disk_mib": 6.69,
+      "live_keys": 315,
+      "write_p50_ms": 6.503,
+      "write_p95_ms": 10.243,
+      "write_p99_ms": 36.453,
+      "search_p50_ms": 1.875,
+      "search_p95_ms": 3.353,
+      "search_p99_ms": 4.112,
+      "context_leakage_incidents": 0,
+      "certified_forgets_verified": 3,
+      "superseded_records_count": 13
+    }
+  ]
+}

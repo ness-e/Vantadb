@@ -241,3 +241,129 @@ motor y no serialización.
 y **`910a83e19f35d36b`** idéntico en `--keys 100`, el tamaño donde la partición **sí**
 entra. Es un reordenamiento de trabajo, no del resultado.
 
+## Aporte del carril FIND-917 (3.ª vuelta, 2026-12-01) — la no monotonía es la puerta de conmutación, no el presupuesto ×10
+
+### 0. Corrección previa, medida
+
+El cierre anterior dijo "a 315 claves el recuento por sesión es **~39** (315/**8** sesiones)".
+El soak reparte sobre **5** sesiones, no 8 (`evals/soak_test.py:45-50`, `(turn-1) % len(SESSIONS)`),
+así que a 315 claves el recuento por sesión es **63**, no 39. Ese número decide todo
+lo que sigue, porque es el que se compara contra `top_k.max(32)`.
+
+### 1. El barrido se reproduce — y no lo manda el presupuesto
+
+Sonda temporal en `src/sdk/search/vector.rs` (`#[cfg(test)]`, **borrada antes del commit**)
+que lanza `vector_memory_search` con `filters={session_id}`, 30 consultas por ventana,
+**ventanas intercaladas** round-robin (la máquina estaba al 79-88 % con otros carriles
+vivos) y mediana por ventana. Backend disco, 315 claves, 5 sesiones:
+
+| ventana (`top_k` de la pata) | 10 | 40 | 80 |
+|---|---|---|---|
+| presupuesto `(top_k*10).min(500)` | 100 | 400 | 500 |
+| candidatos devueltos | 100 | **315** | 315 |
+| `records.len()` del filtro | 63 | 63 | 63 |
+| **conmutó a `exact_scan`** | no | no | **sí** |
+| candidatos hidratados | 10 | 40 | 0 |
+| **ms (p50, disco)** | **0,860** | **1,266** | **0,804** |
+
+La forma no monótona del carril `FIND-929` (`0,95 / 1,33 / 0,87`) se reproduce:
+`0,860 / 1,266 / 0,804`. **La causa no es `budget = (top_k*10).min(500)`.** A ventana 80
+la pata **no llega a leer el presupuesto**: `records.len() (63) <= top_k.max(32) (80)`
+⇒ `vector_memory_search` conmuta a `exact_scan` antes de tocar el índice, y los
+contadores lo dicen sin ambigüedad: `ann=0`, `candidatos=0`, `hidratados=0`.
+
+### 2. El reparto de la pata, con las piezas sumando
+
+Misma sonda, instrumentando cada tramo **in situ** (no por fuera) y con el total por
+consulta como mediana de las sumas por consulta, no suma de medianas. 5 sesiones, disco:
+
+| tramo | v40 ms | % de 2,117 | v80 ms | % de 1,451 |
+|---|---|---|---|---|
+| `records_for_namespace` (sonda del `PostFilter`) | 1,010 | **47,7 %** | 1,050 | **72,4 %** |
+| `record_from_node` × página | 0,292 | 13,8 % | — | — |
+| `engine.get_many` (trozos de `top_k`) | 0,221 | 10,4 % | — | — |
+| `index.search` (ANN/plano) | 0,188 | 8,9 % | — | — |
+| `probe_candidates` (escaneo de prefijo) | 0,096 | 4,5 % | 0,087 | 6,0 % |
+| `rank_by_filter_membership` | 0,036 | 1,7 % | — | — |
+| `exact_scan` de la conmutación | — | — | 0,296 | 20,4 % |
+| `HashMap` + estimador + routing | 0,021 | 1,0 % | 0,010 | 0,7 % |
+| **suma instrumentada** | **1,869** | **88,3 %** | **1,444** | **99,5 %** |
+| resto sin instrumentar | 0,248 | 11,7 % | 0,008 | 0,6 % |
+
+(Esta corrida fue con la máquina al 79 %: los absolutos están ~1,7× por encima de la
+tabla del §1; lo que se lee son las **proporciones**, que es lo que la fila pedía.)
+
+### 3. Por qué 40 es peor que 10 y que 80, con el número
+
+- **80 < 40 (−0,46 ms en la corrida limpia del §1; −0,67 en la del §2):** la pata se salta
+  ANN + hidratación y paga un solo `exact_scan` sobre los 63 registros que **ya** estaban
+  hidratados. En la corrida del §2, medida en el mismo run y bajo la misma carga, lo que
+  desaparece es exactamente `index.search` 0,188 + `get_many` 0,221 +
+  `record_from_node` 0,292 + partición 0,036 = **0,74 ms**, y lo que aparece es
+  `exact_scan` **0,30 ms**: neto −0,44, y el resto hasta −0,67 es el residuo sin
+  instrumentar, que en la ventana 40 es 0,248 y en la 80 es 0,008. La conmutación es
+  rentable porque el conjunto filtrado cabe en la página.
+- **40 > 10 (+0,41 ms):** mismo camino, pero hidrata y reconstruye una página de **40**
+  registros en vez de **10** (`record_from_node` 0,29 vs ~0,07; `get_many` 0,22 vs ~0,05)
+  y ordena una ventana de **315** candidatos en vez de 100. El `ann` **no** crece
+  (0,188): a 315 nodos el backend es un escaneo plano, y el presupuesto sólo **trunca la
+  salida**, no el trabajo. De ahí que el presupuesto ×10 explique el tamaño de la ventana
+  (100 / 315 / 315) y **no** el tiempo.
+- **Conclusión:** el eje es `top_k.max(32)` en `src/sdk/search/vector.rs:421` — una puerta
+  **indexada por `top_k`**, que es la firma que la fila atribuyó al presupuesto ×10. La
+  ventana vale 8,9 % de la pata; no puede producir un factor 2,2×.
+
+### 4. La premisa del `PostFilter` que "descarta el 80 % después de hidratar": **refutada**
+
+A ventana 40: `hidratados = reconstruidos = hits = 40`. La partición por pertenencia
+(`rank_by_filter_membership`, el arreglo de la 2.ª vuelta) hidrata **exactamente la
+página**; no se paga ni un candidato que luego se descarte. Ese coste ya no existe.
+
+### 5. Residuo declarado, con dueño, y el lever que NO se tocó
+
+A 315 claves la consulta del soak son **1,875 ms** (p50, medido abajo) y la pata
+vectorial **1,266 ms = 67 %** — coherente con el 71-75 % del carril `FIND-929`. De esos
+1,266 ms:
+
+- **47,7 % `records_for_namespace`** → `src/sdk/serialization/impl_export.rs`, **fuera
+  de la zona de esta fila** (mismo dueño que `get.rs`). Es el precio de decidir la
+  conmutación y de medir la selectividad, y la puerta que lo saltaría exige un margen 4×
+  sobre `top_k.max(32)` (**160** a ventana 40) contra un recuento de **63**.
+- **13,8 % `record_from_node` × 40** + **8,9 % `index.search`** → `vector.rs`, míos, pero
+  **irreducibles**: cada registro reconstruido entra en la página y el índice plano escanea
+  los 315 nodos por definición.
+- **10,4 % `engine.get_many`** → `src/storage/engine/get.rs` (`FIND-937`).
+
+**El único lever dentro de `vector.rs`** es la cota de conmutación `records.len() <=
+top_k.max(32)`: subirla haría barata también la ventana 40 (medido: 1,27 → 0,80 ms). **No
+se tocó** porque conmutar convierte una página *aproximada* en la página *exacta* del
+conjunto filtrado, y eso **mueve el hash de recall**, que esta fila tiene clavado en
+`09029e78e3467e6d`. Queda como propuesta para un carril que pueda re-basar el recall.
+
+**El margen 4× no se tocó** y no habría ayudado: con 63 coincidencias y cota 40, bajarlo
+a 1 sí abriría la puerta — y es justo lo que no se puede hacer, porque `count` es una cota
+**superior** de `records.len()` y 63 puede esconder ≤40 registros reales, que es
+exactamente el caso en que la conmutación es correcta y saltarla pierde recall.
+
+### 6. Medición al cierre (3.ª vuelta)
+
+- **Soak 300 turnos** (`evals/soak_test.py --turns 300 --max-slope-factor 2.0`,
+  `evals/results/soak_300t_find917_third.json`), carga de CPU 79-80 % (otros carriles):
+  p50 **0,434 → 1,875 ms**, **factor 4,32×** (vara ≤ 2,0× → **FAILED**), claves 105 → 315,
+  µs/clave 0,004133 → 0,005952 (**factor 1,44×**). Paridad con los 4,29/4,77/4,72 del
+  cierre anterior: **sin cambio de código, no podía moverse**.
+- **Recall:** `sha256` de `(key, score)` = **`09029e78e3467e6d`** en `--keys 500`
+  (`evals/results/find917_recall_500.json`), idéntico al baseline de `FIND-906`. **Intacto.**
+- **Sin cambio de código:** `git diff src/sdk/search/vector.rs` vacío; la sonda temporal
+  se borró antes del commit. Gates: `cargo nextest run -p vantadb --profile audit`.
+
+### 7. Veredicto
+
+**PARCIAL.** La fila pedía el reparto y la explicación de la no monotonía: están, con las
+piezas sumando (88 % / 99,5 %) y con el mecanismo localizado en una línea
+(`src/sdk/search/vector.rs:421`, `records.len() <= top_k.max(32)`). La vara ≤ 2× **no es
+alcanzable desde esta zona**: el 58 % de la pata vive en `impl_export.rs` + `get.rs`, y el
+lever que queda dentro de `vector.rs` mueve el hash de recall que la fila prohíbe mover.
+No se forzó.
+
+
