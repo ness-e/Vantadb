@@ -2,7 +2,7 @@
 title: "FIND-929: el ensamblado lexico+RRF es el 46 por ciento de la consulta hibrida"
 kind: task
 status: active
-description: "Aislado por el carril de FIND-917 al comprobar que su vara <=2x no se alcanzaba desde vector.rs: a 315 claves la consulta son 1,74 ms y 0,80 de ellos son ensamblado lexico+RRF. Con la ruta del sondeo ya inocua (+0,040 ms), el residuo deja de estar en la recuperacion y pasa a estar en la fusion."
+description: "Aislado por FIND-917 cuando su vara <=2x no se alcanzaba: a 315 claves la consulta son 1,74 ms. Re-medido tras FIND-932, el residuo (RRF + ensamblado) es 3,7-7,8 por ciento: la pata lexica baja a 21-22, la vectorial sube a 71-75, y la fila se cierra con el numero nuevo."
 ---
 
 # FIND-929: la fusión es casi la mitad de la consulta
@@ -10,7 +10,7 @@ description: "Aislado por el carril de FIND-917 al comprobar que su vara <=2x no
 ## Metadata
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-929`)
 - **Origen:** carril de `FIND-917` (2026-12-01) · **Ver:** `FIND-917`, `FIND-906`
-- **Estado:** ⬜ PENDING - medido, sin carril
+- **Estado:** ✅ COMPLETED (2026-12-01) — re-medido tras `FIND-932`; el residuo no justifica la fila
 
 ## El reparto que la destapó
 
@@ -160,4 +160,111 @@ sirve a los dos lados porque es el mismo hash).
 los ≈1 380 µs de la consulta. De la pata léxica está medido aquí (280 µs `get_many` +
 220 µs `record_from_node`); de la vectorial, `FIND-917` midió que el 66 % es `get_many`.
 Fila sugerida para quien lleve `src/storage/engine/get.rs` o `src/sdk/serialization/`.
+
+## 7. Re-medición (2026-12-01, tras `FIND-932`) — la fila se cierra con el número nuevo
+
+`FIND-932` (commit `c28a6c6b4`) metió la puerta sobre el campo crudo en `get_many_where`:
+la pata léxica pasó de **0,661 a 0,380 ms** (−42,5 %) y la híbrida de **1,572 a 1,266 ms**
+(−19,5 %). El reparto de §1 se midió **antes** de eso, así que estaba obsoleto: el suelo se
+movió un 20 % en la consulta completa y un 42 % en la pata léxica. Lo de abajo es el mismo
+instrumento, la misma config y el mismo corpus, sobre el árbol **commiteado**.
+
+### Cómo se midió (y por qué no en el árbol de trabajo)
+
+El árbol tenía —y sigue teniendo— trabajo **en curso de `FIND-936`** sin commitear
+(`src/storage/engine/{get,cache,probe}.rs`): un *read-through* que llena la caché desde el
+camino de lectura y devuelve `cache_hits > 0`. Exactamente el eje que esta fila mide
+(`FIND-932` midió `cache_hits=0` con el árbol limpio). Medir ahí habría sido atribuir a
+`FIND-932` el efecto de un cambio ajeno y sin verificar.
+
+Medición en un **worktree limpio sobre `857c33cd6`** (= `c28a6c6b4` + tres commits de
+docs/CI; `git log c28a6c6b4..HEAD -- src/sdk/search src/storage/engine` sale vacío), build
+`--release`, `CARGO_TARGET_DIR` aparte. Nada de `stash`: el árbol del otro carril no se tocó.
+
+```
+cargo run --release --example find929_fusion_breakdown -- --turns 300 --queries 40 --repeats 3
+cargo run --release --example find929_fusion_breakdown -- --turns 300 --queries 80 --repeats 5
+```
+
+**Aviso de entorno:** la máquina está compartida con otros agentes (carga media 52 %). Los
+**absolutos** derivaron 20-40 % entre grupos de corridas, por eso el reparto va en **%** y la
+comparación con §1 se hace configuración a configuración, no entre configuraciones.
+
+### El reparto nuevo (3 corridas, p50 ms)
+
+Misma config que §1 (`--queries 40 --repeats 3`):
+
+| pieza | run 1 | run 2 | run 3 | mediana | % | §1 (antes de `FIND-932`) |
+|---|---|---|---|---|---|---|
+| **híbrida** (top_k=10) | 1,982 | 1,766 | 2,122 | **1,982** | 100 | 1,354-1,402 |
+| pata léxica (`budget=40`) | 0,441 | 0,364 | 0,453 | **0,441** | **22 %** | 0,526-0,548 (**39 %**) |
+| pata vectorial (`budget=40`) | 1,406 | 1,248 | 1,507 | **1,406** | **71 %** | 0,765-0,796 (57 %) |
+| **residuo** (RRF + página) | 0,136 | 0,154 | 0,162 | **0,154** | **7,8 %** | 0,029-0,063 (2-5 %) |
+
+Config más ancha (`--queries 80 --repeats 5`), que es la que da el residuo más apretado
+(dispersión ±7 % entre corridas):
+
+| pieza | run 1 | run 2 | run 3 | mediana | % |
+|---|---|---|---|---|---|
+| **híbrida** | 2,990 | 2,340 | 2,514 | **2,514** | 100 |
+| pata léxica | 0,649 | 0,510 | 0,531 | **0,531** | **21 %** |
+| pata vectorial | 2,247 | 1,722 | 1,889 | **1,889** | **75 %** |
+| **residuo** | 0,094 | 0,108 | 0,094 | **0,094** | **3,7 %** |
+
+La corrida en frío (la primera tras el build) dio el otro extremo: híbrida 2,432 / léxica
+0,540 / vectorial 1,870 / **residuo 0,022 (0,9 %)**. O sea: **el residuo se mueve entre 0,022
+y 0,162 ms según la corrida**, y su valor lo fija la deriva de la pata vectorial, que es la
+que se le resta.
+
+### Por qué el residuo no creció: no lo tocó nadie
+
+`git show --stat c28a6c6b4` toca `lexical.rs`, `get.rs`, `probe.rs`, `serialization/mod.rs`,
+`engine/mod.rs` — **ni `fusion.rs` ni `page.rs`**. El código que produce el residuo es
+**byte a byte** el que se cronometró directo en §2: **33 µs p50, 0,77 µs por candidato
+fusionado, 2,0 %**. Los 43 candidatos fusionados siguen siendo 43 (`fusion: 15 lexical + 40
+vector -> 43 fused, rrf_k 60`, idéntico en las 7 corridas). El crecimiento aparente del
+residuo (2-5 % → 3,7-7,8 %) es **el ancho de la resta**, no del RRF.
+
+Dos sesgos declarados de esa resta, ambos en la misma dirección (el residuo sale **corto**,
+nunca largo): la variante `vec` devuelve una página de **40** hits y la híbrida de **10**, así
+que la pieza vectorial paga un `truncate` y un `retain` de página que la híbrida no paga; y
+las tres piezas pasan cada una por `run_search_page`, cuyo coste fijo se cuenta **dos veces**
+en las patas y una en la híbrida.
+
+### La puerta de `FIND-932` sigue en pie (confirmación, no repetición)
+
+`VANTA_TEXT_PROFILE=1`, 7 consultas en caliente:
+
+```
+HYDRPROF ids=75 cache_hits=0 backend_ids=75 hydrated=15 records=15 kept=15 gated=60 fetch_us=249-480
+         get_many: cache_us=6-20 backend_us=47-106 payload_us=110-202 vector_us=5-24 assemble_us=12-19 coaccess_us=5-14
+LEXPROF  ns_us=0 docstats_us=0 scan_us=0 loop_us=0 hydrate_us=313-588 total_us=347-673 postings=225
+```
+
+La puerta tira **60 de 75** antes del decode (`gated=60`, `hydrated=15`) y `coaccess_us` se
+queda en 5-14 µs (era 93). Lo que queda de la pata léxica es **~90 % hidratación**
+(`hydrate_us` sobre `total_us`) y su pieza mayor es **decode de payload** (110-202 µs de
+`fetch_us`): eso ya tiene dueño en las filas `FIND-936` (caché) y `FIND-937` (`header.bitset`),
+abiertas por el carril de `FIND-932`. **No hay aquí nada nuevo que abrir.**
+
+### Decisión
+
+**Se cierra.** El sujeto de la fila —el ensamblado léxico+RRF— es **3,7-7,8 %**, del que el
+RRF son **33 µs (2 %) medidos directo** sobre código que `FIND-932` no tocó, y el resto es
+ensamblado de página que las tres rutas comparten. No queda residuo en
+`src/sdk/search/{mod,hybrid,lexical}.rs` que justifique un carril: la pata léxica ya bajó a
+21-22 % y lo que le queda está asignado a `FIND-936`/`FIND-937`.
+
+**Lo que el reparto dice ahora** (dato para el siguiente, no fila de este carril): el coste se
+movió de sitio otra vez. La **pata vectorial** es **71-75 %** de la consulta (1,4-1,9 ms en
+esta máquina) y su barrido de ventana es **no monótono** (0,95 / 1,33 / 0,87 ms para ventana
+10 / 40 / 80), que es la firma de `PostFilter` con `budget = (top_k*10).min(500)`
+(`vector.rs:122`) y no la de un coste proporcional al trabajo: es material de `FIND-917`, no
+de esta fila.
+
+**Recall:** no se tocó código, así que `sha256` de `(key, score)` sigue siendo
+**`09029e78e3467e6d`**. El observable propio del sondeo se mantuvo idéntico en cada
+configuración: `32c2312f2ee4cb33` (40 consultas, 4 corridas) y `f44f44ccaa9b302f` (80
+consultas, 3 corridas).
+
 
