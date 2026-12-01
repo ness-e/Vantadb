@@ -477,11 +477,17 @@ try {
     # expectation on it, and the check says exactly which one failed.
     $touchesShared = @($Paths | Where-Object { $_ -match '(^|[\\/])docs[\\/]dev[\\/]Backlog\.md$' })
     if ($touchesShared.Count -gt 0 -and $env:ALLOW_NO_BACKLOG_EXPECTATION -ne '1') {
-        $sharedExpectations = @($ExpectPresent | Where-Object { $_ -match '^docs/dev/Backlog\.md::' })
+        # A PRESENT or an ABSENT expectation both count: what matters is that the
+        # commit declares something checkable about that file's content. A pure
+        # removal has nothing to assert as present (measured 2026-12-01: the guard
+        # rejected a legitimate row removal until this was relaxed).
+        $sharedExpectations = @(@($ExpectPresent) + @($ExpectAbsent) |
+                Where-Object { $_ -match '^docs/dev/Backlog\.md::' })
         if ($sharedExpectations.Count -eq 0) {
-            throw "docs/dev/Backlog.md is in -Paths but no -ExpectPresent declares its content. " +
+            throw "docs/dev/Backlog.md is in -Paths but no -ExpectPresent/-ExpectAbsent declares its content. " +
             "That file lost an uncommitted edit three times in one day (FIND-921); a content " +
             "expectation is the only thing that reported it. Add -ExpectPresent 'docs/dev/Backlog.md::<fragment you wrote>' " +
+            "or -ExpectAbsent 'docs/dev/Backlog.md::<row you removed>' " +
             "(or ALLOW_NO_BACKLOG_EXPECTATION=1 to accept the blindness, in writing)."
         }
     }
