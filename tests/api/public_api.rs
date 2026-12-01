@@ -130,8 +130,17 @@ fn generate_public_api() -> Result<String, String> {
     let target_dir = std::env::var("CARGO_TARGET_DIR")
         .ok()
         .filter(|v| !v.is_empty());
+    // FIND-931 (2026-12-01): el rustdoc JSON de un canal FLOTANTE no es un
+    // artefacto estable. El job `public-api-golden` instalo `nightly` (1.102.0)
+    // y el golden se habia generado con 1.101.0 (2026-10-01): rustc anadio los
+    // auto-traits `marker::Move` / `marker::Forget` a 404 entradas `Freeze`, y el
+    // diff salio de **+808 lineas (2 x 404) sin un solo cambio de superficie**.
+    // Un gate cuyo artefacto depende del dia en que se instala el canal no mide
+    // la API: mide el calendario. El pin vive en el workflow; aqui solo se lee.
+    let toolchain =
+        std::env::var("VANTADB_PUBLIC_API_TOOLCHAIN").unwrap_or_else(|_| "nightly".to_string());
     let mut builder = rustdoc_json::Builder::default()
-        .toolchain("nightly")
+        .toolchain(&toolchain)
         .manifest_path("Cargo.toml")
         .package("vantadb")
         .quiet(true)

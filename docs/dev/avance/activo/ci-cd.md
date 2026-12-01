@@ -1659,3 +1659,12 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **No es required todavia, y no por prudencia generica:** faltan tres historias y no tres verdes cualesquiera — (i) push con Rust, verde y con el test **ejecutado**; (ii) superficie cambiada sin actualizar el golden → **ROJO**, y verde tras actualizarlo (prueba de que falla por la razon correcta); (iii) push solo-docs → `skipped`. Anadirlo al ruleset es acto del owner.
 - **Verificacion:** local `PASS [75.949s]`, 1 ejecutado y 8 saltados. **El cierre real es el primer run de `develop`**, y eso queda escrito en el task file en vez de darse por hecho.
 - **Task file:** [FIND-925](../../tasks/FIND-925.md)
+
+### El golden de la API se puso rojo en su primer run, y el rojo no era nuestro (`FIND-931`)
+
+- **El dato, con su aritmetica:** `snapshot=11197 current=12005` → **+808 lineas**, y `808 = 2 x 404`: `marker::Move for` y `marker::Forget for`, uno por cada 404 entradas `Freeze`. **Cero cambios de superficie.**
+- **La causa:** el golden se genero con nightly **1.101.0 (2026-10-01)** y el job instalaba `nightly` **flotante**, que ese dia era **1.102.0**. rustc anadio dos auto-traits y el diff los reflejo con fidelidad. **Un gate cuyo artefacto depende del dia en que se instala el canal mide el calendario, no la API** — y si hubiera sido required, habria bloqueado el repo un dia al azar.
+- **El arreglo son DOS sitios, y el segundo es el que importa:** el workflow pasa a `nightly-2026-10-01`, y el hijo del test (`public_api.rs`, que pedia `.toolchain("nightly")` a pelo) lee `VANTADB_PUBLIC_API_TOOLCHAIN`. Sin el segundo, pinear el harness no sirve: el hijo seguiria pidiendo el flotante — el mismo error que arreglar el reloj y seguir mirando el de al lado.
+- **Verificacion:** `actionlint` **exit 0 en 0,42 s**; y local con la variable puesta, el test da **ok** (8,61 s con cache), asi que el mecanismo funciona y el default no cambia para `main`.
+- **Y el hallazgo colateral del monitor, que no es nuestro:** `Tests (macOS)` salio `cancelled` porque GitHub no le asigno runner (`The job was not acquired by Runner of type hosted`), y `Tests Executed (guard)` —correctamente fail-closed— lo convirtio en required rojo. Un fallo de infraestructura enciende un required: se arregla re-ejecutando, no con codigo.
+- **Task file:** [FIND-931](../../tasks/FIND-931.md)

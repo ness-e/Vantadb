@@ -501,7 +501,15 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-931 (2026-12-01): PIN, no `nightly` flotante. El primer run del
+          # job (`f7adc6166`) lo demostro: instaló nightly 1.102.0, el golden se
+          # habia generado con 1.101.0, y rustc anadio los auto-traits
+          # `marker::Move`/`marker::Forget` a 404 entradas `Freeze` -> **+808
+          # lineas (2 x 404) de diff sin un solo cambio de superficie**. Un gate
+          # cuyo artefacto depende del dia en que se instala el canal mide el
+          # calendario, no la API. Para subir el pin: regenerar el golden con la
+          # MISMA fecha y cambiar los dos sitios (aqui y el env de abajo).
+          toolchain: nightly-2026-10-01
           install-nextest: true
           install-llvm-cov: false
           install-system-deps: true
@@ -514,6 +522,12 @@ jobs:
         # `develop`, y eso no puede depender de que el test tarde mas de 60 s.
         # `--no-tests=fail`: si alguien des-ignora el test, `--run-ignored
         # ignored-only` seleccionaria 0 y un verde vacio taparia el cambio.
+        env:
+          # FIND-931: el hijo del test (`rustdoc_json`) usa este canal. Fijarlo
+          # al mismo pin que el harness es lo que hace que el artefacto sea
+          # reproducible; sin esto, el hijo pediria `nightly` a secas y volveria
+          # a medir el calendario.
+          VANTADB_PUBLIC_API_TOOLCHAIN: nightly-2026-10-01
         run: >-
           cargo nextest run -p vantadb --test public_api --run-ignored
           ignored-only --locked --status-level pass --no-tests=fail
