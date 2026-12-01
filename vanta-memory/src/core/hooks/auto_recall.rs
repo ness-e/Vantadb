@@ -713,6 +713,47 @@ struct RecallHit {
     memory: RecalledMemory,
 }
 
+/// Whether the vector arm can contribute to this pool at all (FIND-928).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VectorArm {
+    /// At least one record carries a vector this recall could rank by cosine.
+    Available,
+    /// The pool has no records: nothing to rank, by either arm.
+    EmptyPool,
+    /// The pool has records, none of them carries a usable vector.
+    NoUsableVectors,
+}
+
+/// The recall's single "usable vector" predicate (D38), borrowed so the guard
+/// costs no allocation. Same rule as [`usable_vector_filter`] — the owning
+/// wrapper the read path uses — and `usable_vector_predicate_matches_filter`
+/// pins the two together so they cannot drift into two sources of truth.
+fn rankable_vector(record: &MemoryRecord) -> Option<&[f32]> {
+    let vector = record.vector.as_deref()?;
+    if vector.is_empty() || !vector.iter().any(|&x| x != 0.0) {
+        return None;
+    }
+    Some(vector)
+}
+
+/// One allocation-free pass over the pool (FIND-928).
+///
+/// `Available` is a **necessary** condition for `semantic_ran`: the vector pool
+/// is filled only from records that pass [`rankable_vector`], so an empty or
+/// vector-less pool can never produce a semantic hit. Skipping the embedding
+/// when it is not `Available` therefore cannot change the result — it only
+/// avoids building a provider whose vector would be discarded.
+fn vector_arm_state(records: &[MemoryRecord]) -> VectorArm {
+    if records.is_empty() {
+        return VectorArm::EmptyPool;
+    }
+    if records.iter().any(|r| rankable_vector(r).is_some()) {
+        VectorArm::Available
+    } else {
+        VectorArm::NoUsableVectors
+    }
+}
+
 /// D38 dual-pool search over L1 records (MEM-47): records WITH a usable
 /// vector rank by cosine similarity against the embedded query; records
 /// WITHOUT one keep the keyword-overlap gate — a legacy record is never
@@ -739,8 +780,27 @@ fn search_records(
     composite: Option<(&CompositeScoring, u64)>,
 ) -> (Vec<RecallHit>, bool) {
     let terms = significant_terms(query);
-    let query_vector = match (config.mode != RecallMode::Keyword, embed) {
-        (true, Some(hook)) => hook(query),
+    // FIND-928: do not construct the embedding provider when the pool cannot
+    // rank by cosine. On this path building the provider is the whole cost
+    // (measured: 1.9 s cold, 98.9 % of a cold recall) and the vector it
+    // produces would be discarded — `semantic_ran` needs a non-empty vector
+    // pool, which a pool without usable vectors can never fill.
+    let arm = vector_arm_state(records);
+    match arm {
+        VectorArm::Available => {}
+        // The two reasons are kept apart on purpose: an empty pool means
+        // "nothing to rank", not "this store has no vectors". A caller whose
+        // pool failed to load must not be able to hide behind the other line.
+        VectorArm::EmptyPool => {
+            tracing::debug!("recall: L1 pool is empty; embedding skipped (no records to rank)")
+        }
+        VectorArm::NoUsableVectors => tracing::debug!(
+            records = records.len(),
+            "recall: no record carries a usable vector; embedding skipped"
+        ),
+    }
+    let query_vector = match (config.mode != RecallMode::Keyword, embed, arm) {
+        (true, Some(hook), VectorArm::Available) => hook(query),
         _ => None,
     }
     .filter(|v| !v.is_empty() && v.iter().any(|&x| x != 0.0));
@@ -775,7 +835,7 @@ fn search_records(
             }
         }
 
-        let semantic_score = match (&record.vector, &query_vector) {
+        let semantic_score = match (rankable_vector(record), &query_vector) {
             (Some(record_vector), Some(query_vec)) => cosine_similarity(record_vector, query_vec),
             _ => None,
         };
@@ -984,6 +1044,12 @@ fn search_records_core(
 ) -> Result<(Vec<RecallHit>, bool), RecallError> {
     use vantadb::sdk::{MemorySearchRequest, SearchProfileConfig, SearchProfileMode};
 
+    // FIND-928: the guard `search_records` applies has no counterpart here on
+    // purpose. The core path's pool is the engine's index, not a slice the
+    // recall already holds, so "does any record carry a usable vector?" would
+    // cost a search per namespace — the very work this call is about to do.
+    // It stays unguarded (the MCP handler runs `core_search: false`, so the
+    // live recall takes the guarded path).
     let query_vector = match (config.mode != RecallMode::Keyword, embed) {
         (true, Some(hook)) => hook(user_text),
         _ => None,
@@ -1233,6 +1299,7 @@ fn truncate_line(line: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::core::abstractions::{MemoryRecord, MemoryType};
+    use std::sync::Arc;
 
     fn record(id: &str, content: &str, updated: &str) -> MemoryRecord {
         MemoryRecord {
@@ -1492,5 +1559,190 @@ mod tests {
             Some((&scoring, NOW_MS)),
         );
         assert_eq!(hit_ids(&scored), vec!["r2", "r1", "r3", "r4"]);
+    }
+
+    // ── FIND-928: the guard that keeps the provider off the recall path ──
+
+    /// A record that carries `vector` (the payload vector is attached at read
+    /// time, so the field is the whole contract the recall sees).
+    fn with_vector(id: &str, content: &str, vector: Vec<f32>) -> MemoryRecord {
+        MemoryRecord {
+            vector: Some(vector),
+            ..record(id, content, "2026-01-01T00:00:00.000Z")
+        }
+    }
+
+    /// A hook that counts its own invocations: on this path every call is a
+    /// provider construction, so the count IS the thing the guard prevents.
+    fn counting_hook(calls: &Arc<std::sync::atomic::AtomicUsize>) -> EmbedFn {
+        let calls = Arc::clone(calls);
+        Arc::new(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(vec![0.25f32; 4])
+        })
+    }
+
+    /// The guard and the pool partition must share one notion of "usable
+    /// vector"; this pins the borrowed predicate to the owning filter the read
+    /// path applies, so the two cannot drift.
+    #[test]
+    fn usable_vector_predicate_matches_the_read_path_filter() {
+        let cases = [
+            None,
+            Some(Vec::new()),
+            Some(vec![0.0; 4]),
+            Some(vec![0.0, 1.0, 0.0, 0.0]),
+            Some(vec![0.25, -0.5, 0.75, 0.0]),
+        ];
+        for vector in cases {
+            let rec = MemoryRecord {
+                vector: vector.clone(),
+                ..record("x", "y", "2026-01-01T00:00:00.000Z")
+            };
+            assert_eq!(
+                rankable_vector(&rec).is_some(),
+                usable_vector_filter(vector.as_deref()).is_some(),
+                "predicate drifted from the read-path filter for {vector:?}"
+            );
+        }
+    }
+
+    /// The guard: no usable vector in the pool → the hook is never called, and
+    /// the answer is byte-identical to the hook-less run.
+    #[test]
+    fn guard_never_builds_the_provider_without_usable_vectors() {
+        let records = vec![
+            record("k1", "deploy pipeline postgres", "2026-01-01T00:00:00.000Z"),
+            // Present but unusable: an all-zero vector can never rank.
+            with_vector("k2", "deploy pipeline mysql", vec![0.0; 4]),
+        ];
+        let config = RecallConfig::default();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+        let (guarded, guarded_semantic) =
+            search_records(&records, "deploy pipeline", &config, Some(&hook), None);
+
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the provider must not be constructed when no record can rank by cosine"
+        );
+        assert!(!guarded_semantic, "semantic_ran must stay false");
+
+        // Equivalence: the same pool and query without a hook. Same ids, same
+        // lines, same order, same semantic flag — the guard cannot be observed.
+        let (baseline, baseline_semantic) =
+            search_records(&records, "deploy pipeline", &config, None, None);
+        assert_eq!(guarded_semantic, baseline_semantic);
+        assert_eq!(hit_ids(&guarded), hit_ids(&baseline));
+        let lines = |hits: &[RecallHit]| hits.iter().map(|h| h.line.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(&guarded), lines(&baseline));
+        let memories =
+            |hits: &[RecallHit]| hits.iter().map(|h| h.memory.clone()).collect::<Vec<_>>();
+        assert_eq!(memories(&guarded), memories(&baseline));
+    }
+
+    /// An empty pool is not "a store without vectors": both skip the provider,
+    /// but the reason stays distinguishable (and the guard reports it).
+    #[test]
+    fn guard_distinguishes_an_empty_pool_from_a_vectorless_one() {
+        let vectorless = vec![record("k1", "deploy pipeline", "2026-01-01T00:00:00.000Z")];
+        let with = vec![with_vector("k2", "deploy pipeline", vec![0.25; 4])];
+
+        assert_eq!(vector_arm_state(&[]), VectorArm::EmptyPool);
+        assert_eq!(vector_arm_state(&vectorless), VectorArm::NoUsableVectors);
+        assert_eq!(vector_arm_state(&with), VectorArm::Available);
+
+        // An empty pool skips the provider too (nothing to rank, by any arm).
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+        let (hits, semantic_ran) = search_records(
+            &[],
+            "deploy pipeline",
+            &RecallConfig::default(),
+            Some(&hook),
+            None,
+        );
+        assert!(hits.is_empty());
+        assert!(!semantic_ran);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// The other half of the contract: with a usable vector the arm engages
+    /// exactly as before (one construction, `semantic_ran` true).
+    #[test]
+    fn guard_still_builds_the_provider_when_a_vector_is_usable() {
+        let records = vec![with_vector("k1", "deploy pipeline", vec![0.25; 4])];
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+
+        let (hits, semantic_ran) = search_records(
+            &records,
+            "deploy pipeline",
+            &RecallConfig::default(),
+            Some(&hook),
+            None,
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a rankable vector must still reach the provider"
+        );
+        assert!(semantic_ran, "the vector arm must report that it ran");
+        assert_eq!(hit_ids(&hits), vec!["k1"]);
+    }
+
+    /// End-to-end equivalence (FIND-928): with a vector-less pool the whole
+    /// recall returns the **same** `RecallResult` whether or not a hook is
+    /// supplied, and the hook is never called. This is the observable the
+    /// guard's "does not change the result" claim rests on.
+    #[test]
+    fn guard_keeps_the_recall_result_identical_end_to_end() {
+        let db = vantadb::sdk::Embedded::in_memory().expect("in-memory store");
+        let ns = l1_namespace("guard-e2e");
+        for (id, content) in [
+            ("k1", "deploy pipeline postgres"),
+            ("k2", "deploy pipeline mysql"),
+        ] {
+            let payload =
+                serde_json::to_string(&record(id, content, "2026-01-01T00:00:00.000Z")).unwrap();
+            db.put(vantadb::sdk::MemoryInput::new(&ns, id, &payload))
+                .expect("put l1 record");
+        }
+        let params = || AutoRecallParams {
+            user_text: "deploy pipeline",
+            session_key: "guard-e2e",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig {
+                scope: RecallScope::Session,
+                ..RecallConfig::default()
+            },
+        };
+        let policy = InjectionPolicy::allow_all();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+        let with_hook = perform_auto_recall_governed(&db, params(), Some(&hook), &policy)
+            .expect("recall with a hook")
+            .expect("a result");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no usable vector in the pool: the provider must not be constructed"
+        );
+        assert_eq!(
+            with_hook.effective_mode,
+            RecallMode::Keyword,
+            "the mode the guard leaves in place"
+        );
+
+        let without_hook = perform_auto_recall_governed(&db, params(), None, &policy)
+            .expect("recall without a hook")
+            .expect("a result");
+        assert_eq!(
+            with_hook, without_hook,
+            "the guard must not change the answer, field by field"
+        );
     }
 }

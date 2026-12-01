@@ -42,6 +42,7 @@
 //! vector arm (otherwise "embedding costs X" would be a claim about a path that
 //! never ran).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -256,6 +257,26 @@ fn run_full(
 ) -> Result<Option<RecallResult>, String> {
     perform_auto_recall_governed(db, params(query, handler_config()), hook, policy)
         .map_err(|e| e.to_string())
+}
+
+/// Wrap a hook so every invocation is counted. On the recall path one call is
+/// one provider construction, so the count is exactly what the FIND-928 guard
+/// has to keep at zero.
+fn counting_hook(inner: EmbedFn, calls: Arc<AtomicUsize>) -> EmbedFn {
+    Arc::new(move |q: &str| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        inner(q)
+    })
+}
+
+/// A hook that costs what a cold provider construction costs (measured: 1.9 s).
+/// Used as the instrument for the guard: if the guard regresses, the recall
+/// jumps by this much and the run cannot hide it.
+fn expensive_hook() -> EmbedFn {
+    Arc::new(|_| {
+        std::thread::sleep(Duration::from_millis(1900));
+        Some(vec![0.1f32; 384])
+    })
 }
 
 fn measure(store: &str, query: &str, runs: usize) -> Result<(), String> {
@@ -490,10 +511,88 @@ fn measure(store: &str, query: &str, runs: usize) -> Result<(), String> {
         variant_rows[1].1 - total,
         acct.parts[4].1,
     );
+
+    // ── FIND-928 guard: the provider must stay unconstructed without vectors ──
+    println!("\n== guard (FIND-928) ==");
+    println!("pool       {records} records · {with_vector} with a usable vector");
+    println!("note       the rows below time the recall body only: the handler's own");
+    println!("           gate (`query_embed_hook` in tools.rs) is the caller's and is");
+    println!("           reported above as `cold total`");
+    // The instrument is the hook itself: it sleeps 1.9 s per call, so a guard
+    // that leaks shows up as seconds, not as a rounding difference.
+    let expensive_calls = Arc::new(AtomicUsize::new(0));
+    let expensive = counting_hook(expensive_hook(), Arc::clone(&expensive_calls));
+    let mut expensive_runs = Vec::new();
+    for _ in 0..runs {
+        let (r, t) = time(|| run_full(&db, query, Some(&expensive), &policy));
+        r?;
+        expensive_runs.push(t);
+    }
+    println!(
+        "recall + hook that sleeps 1900 ms  p50 {:.1} ms · p95 {:.1} ms · hook calls {}",
+        p50(expensive_runs.clone()),
+        p95(expensive_runs.clone()),
+        expensive_calls.load(Ordering::SeqCst)
+    );
+
+    let real_calls = Arc::new(AtomicUsize::new(0));
+    let real = counting_hook(
+        hook.clone()
+            .ok_or_else(|| "no real provider hook available".to_string())?,
+        Arc::clone(&real_calls),
+    );
+    let (real_res, real_ms) = time(|| run_full(&db, query, Some(&real), &policy));
+    let real_res = real_res?;
+    println!(
+        "recall + real provider hook        {real_ms:.1} ms · hook calls {} · effective_mode={}",
+        real_calls.load(Ordering::SeqCst),
+        mode_label(&real_res)
+    );
+
     Ok(())
 }
 
+/// Mode label for a recall outcome (the same names the MCP envelope uses).
+fn mode_label(result: &Option<RecallResult>) -> &'static str {
+    match result {
+        Some(r) => match r.effective_mode {
+            RecallMode::Keyword => "keyword",
+            RecallMode::Embedding => "embedding",
+            RecallMode::Hybrid => "hybrid",
+        },
+        None => "none (Ok(None))",
+    }
+}
+
 // ── selftest ───────────────────────────────────────────────────────────
+
+/// A complete L1 record with no vector: the payload shape the recall decodes.
+/// The dense vector (when there is one) rides on the node, not in the payload,
+/// which is how `sdk_to_memory_record` attaches it at read time.
+fn bare_record(id: &str, content: &str, session: &str) -> MemoryRecord {
+    MemoryRecord {
+        id: id.into(),
+        content: content.into(),
+        memory_type: MemoryType::Episodic,
+        priority: 50,
+        scene_name: String::new(),
+        source_message_ids: Vec::new(),
+        metadata: serde_json::Value::Null,
+        timestamps: Vec::new(),
+        created_at: "2026-12-01T00:00:00Z".into(),
+        updated_at: "2026-12-01T00:00:00Z".into(),
+        version: 1,
+        session_key: session.into(),
+        session_id: String::new(),
+        task_id: None,
+        team_id: None,
+        user_id: None,
+        agent_id: Some("default".into()),
+        vector: None,
+        heat: 0,
+        superseded_by: None,
+    }
+}
 
 fn selftest() -> Result<(), String> {
     // 1. The accounting must be able to report a residual, and must not hide one.
@@ -518,33 +617,17 @@ fn selftest() -> Result<(), String> {
     //    "embedding costs X" would describe a path that never ran.
     let db = Embedded::in_memory().map_err(|e| e.to_string())?;
     let ns = l1_namespace("selftest");
-    let record = MemoryRecord {
-        id: "selftest-1".into(),
-        content: "the embedding arm must rank this record".into(),
-        memory_type: MemoryType::Episodic,
-        priority: 50,
-        scene_name: String::new(),
-        source_message_ids: Vec::new(),
-        metadata: serde_json::Value::Null,
-        timestamps: Vec::new(),
-        created_at: "2026-12-01T00:00:00Z".into(),
-        updated_at: "2026-12-01T00:00:00Z".into(),
-        version: 1,
-        session_key: "selftest".into(),
-        session_id: String::new(),
-        task_id: None,
-        team_id: None,
-        user_id: None,
-        agent_id: Some("default".into()),
-        vector: None,
-        heat: 0,
-        superseded_by: None,
-    };
+    let record = bare_record(
+        "selftest-1",
+        "the embedding arm must rank this record",
+        "selftest",
+    );
     let payload = serde_json::to_string(&record).map_err(|e| e.to_string())?;
     db.put(vantadb::sdk::MemoryInput::new(&ns, &record.id, &payload).with_vector(vec![0.25f32; 8]))
         .map_err(|e| e.to_string())?;
 
-    let hook: EmbedFn = Arc::new(|_| Some(vec![0.25f32; 8]));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook = counting_hook(Arc::new(|_| Some(vec![0.25f32; 8])), Arc::clone(&calls));
     let res = perform_auto_recall_governed(
         &db,
         params("embedding arm", handler_config()),
@@ -560,6 +643,11 @@ fn selftest() -> Result<(), String> {
         RecallMode::Hybrid,
         "a supplied hook must engage the vector arm (got {:?})",
         res.effective_mode
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a record with a usable vector must still reach the provider exactly once"
     );
     assert_eq!(res.recalled_memories.len(), 1);
     // Same store, no hook → the arm cannot engage: the mode degrades to
@@ -591,6 +679,63 @@ fn selftest() -> Result<(), String> {
 }
 
 // ── cold primitives (separate process; the only way to measure them cold) ──
+
+/// `--only vectors`: the other side of the guard. A pool WITH a usable vector
+/// must still reach the provider — one call, the same arm as before — so the
+/// guard cannot be "fixed" by never embedding anything.
+fn vector_arm_check() -> Result<(), String> {
+    let db = Embedded::in_memory().map_err(|e| e.to_string())?;
+    let session = "selftest-vectors";
+    let ns = l1_namespace(session);
+    let rec = bare_record("v1", "deploy pipeline postgres", session);
+    let payload = serde_json::to_string(&rec).map_err(|e| e.to_string())?;
+    db.put(vantadb::sdk::MemoryInput::new(&ns, &rec.id, &payload).with_vector(vec![0.25f32; 8]))
+        .map_err(|e| e.to_string())?;
+
+    let policy = InjectionPolicy::allow_all();
+    let run = |hook: &EmbedFn| {
+        perform_auto_recall_governed(
+            &db,
+            AutoRecallParams {
+                user_text: "deploy pipeline",
+                session_key: session,
+                isolation: Some(ProfileIsolation::default()),
+                config: RecallConfig {
+                    scope: RecallScope::Session,
+                    ..handler_config()
+                },
+            },
+            Some(hook),
+            &policy,
+        )
+        .map_err(|e| e.to_string())
+    };
+
+    let expensive_calls = Arc::new(AtomicUsize::new(0));
+    let expensive = counting_hook(expensive_hook(), Arc::clone(&expensive_calls));
+    let (res, ms) = time(|| run(&expensive));
+    let res = res?;
+    println!(
+        "recall + hook that sleeps 1900 ms  {ms:.1} ms · hook calls {} · effective_mode={}",
+        expensive_calls.load(Ordering::SeqCst),
+        mode_label(&res)
+    );
+
+    let real_calls = Arc::new(AtomicUsize::new(0));
+    let real = counting_hook(
+        Arc::new(|_| Some(vec![0.25f32; 8])),
+        Arc::clone(&real_calls),
+    );
+    let (res, ms) = time(|| run(&real));
+    let res = res?;
+    println!(
+        "recall + vector hook               {ms:.1} ms · hook calls {} · effective_mode={} · recalled={}",
+        real_calls.load(Ordering::SeqCst),
+        mode_label(&res),
+        res.as_ref().map_or(0, |r| r.recalled_memories.len())
+    );
+    Ok(())
+}
 
 /// `--only gate`: the cold provider gate + the cold embed, in a fresh process.
 /// This is the only place the cold cost of each primitive can be measured: in
@@ -647,6 +792,7 @@ fn main() {
     let outcome = match only.as_str() {
         "gate" => cold_primitives(&store, &query),
         "full" => cold_total(&store, &query),
+        "vectors" => vector_arm_check(),
         _ => measure(&store, &query, runs),
     };
     if let Err(e) = outcome {
