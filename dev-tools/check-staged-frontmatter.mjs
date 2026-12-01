@@ -75,6 +75,30 @@ function checkFile(path) {
         `${rel}: '**Estado:** ${estado}' is outside the canonical set (PENDING|IN PROGRESS|COMPLETED|FAILED)`,
       );
   }
+
+  // El Backlog es una tabla de 11 celdas, y escribir una fila a mano falló
+  // CUATRO veces el 2026-12-01 (dos `description` fuera de límite y dos `|`
+  // dentro de una celda). `check-harness-contract` lo detecta, pero corre en el
+  // push: aquí cuesta cero y dice qué fila está rota.
+  if (rel === "docs/dev/Backlog.md") problems.push(...checkBacklogRows(text, rel));
+  return problems;
+}
+
+/**
+ * Toda fila de ID del Backlog tiene que tener 11 pipes sin escapar (= 10 celdas).
+ * Un `|` dentro de una descripción desalinea la tabla en silencio: los lectores
+ * ven celdas corridas y los parsers cuentan mal.
+ */
+function checkBacklogRows(text, rel) {
+  const problems = [];
+  for (const line of text.split("\n")) {
+    if (!/^\| `[A-Z][A-Z0-9]*-[A-Z0-9]+` \|/.test(line)) continue;
+    const pipes = (line.match(/(?<!\\)\|/g) || []).length;
+    if (pipes !== 11) {
+      const id = (line.match(/`([A-Z][A-Z0-9]*-[A-Z0-9]+)`/) || [])[1];
+      problems.push(`${rel}: row ${id} has ${pipes} cells (11 expected) — a raw '|' inside a cell`);
+    }
+  }
   return problems;
 }
 
@@ -99,6 +123,32 @@ function selfTest() {
     if (!ok) failed++;
     console.log(`${ok ? "ok  " : "FAIL"}  ${name} (esperado ${expected}, obtenido ${got})`);
   }
+
+  // Filas del Backlog: 11 celdas, ni 10 ni 12.
+  const filaOK =
+    "| `FIND-900` | 🟡 Media | hallazgo | a.rs | 🟡 1h | 🟡 Media | Pendiente | desc | rel | dep |";
+  const filaMala =
+    "| `FIND-901` | 🟡 Media | hallazgo | a.rs | 🟡 1h | 🟡 Media | Pendiente | desc con | pipe | rel | dep |";
+  const backlogCases = [
+    ["Backlog: 11 celdas OK", filaOK, 0],
+    ["Backlog: un '|' dentro de una celda", filaMala, 1],
+  ];
+  const bdir = `${tmp}/docs/dev`;
+  fs.mkdirSync(bdir, { recursive: true });
+  const bfile = `${bdir}/Backlog.md`;
+  for (const [name, body, expected] of backlogCases) {
+    fs.writeFileSync(
+      bfile,
+      '---\ntitle: "Backlog"\ndescription: "x"\n---\n\n# Backlog\n\n| ID | Sev | H | A | E | P | Est | D | R | D |\n|---|---|---|---|---|---|---|---|---|---|\n' +
+        body +
+        "\n",
+    );
+    const got = checkFile(bfile).length > 0 ? 1 : 0;
+    const ok = got === expected;
+    if (!ok) failed++;
+    console.log(`${ok ? "ok  " : "FAIL"}  ${name} (esperado ${expected}, obtenido ${got})`);
+  }
+  cases.push(...backlogCases);
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${cases.length - failed}/${cases.length} fixtures`);
   process.exit(failed ? 1 : 0);
