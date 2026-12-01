@@ -148,6 +148,7 @@ declara con el número.
 
 ## Aporte del carril FIND-915/916 (2026-11-30, mismo fichero)
 
+
 El arreglo vive en `src/sdk/search/vector.rs`, que este carril tenía vedado; lo
 implementó el carril de `FIND-915/916` sobre el reparto de arriba:
 
@@ -175,4 +176,68 @@ implementó el carril de `FIND-915/916` sobre el reparto de arriba:
   verde (el fallback de página corta sigue disparando con `fallbacks == 1`).
 - **Verificado:** `cargo nextest run -p vantadb --profile audit --build-jobs 2` **3083/3083**
   (4 skipped); `cargo test -p vantadb --lib -- sdk::search::vector::tests` **9/9**.
+
+## Aporte del carril FIND-917 (2.ª vuelta, 2026-12-01) — la membresía en el índice ES el predicado
+
+### 1. La premisa del residuo, medida antes de tocar código: **refutada en el mecanismo**
+
+El cierre anterior nombró el residuo como *"`records_for_namespace` O(namespace) —
+315 registros hidratados por consulta"*. La sonda `evals/find917_residue_probe.py`
+(alta en el commit) y una sonda temporal en `src/sdk/search/tests.rs` (borrada antes
+del commit) dicen que **no** es eso:
+
+| a 315 claves | ms | qué es |
+|---|---|---|
+| `indexed_ids_by_filter` (el prefijo del valor) | **0,036** | el escaneo del índice de un filtro escalar |
+| `get_many` de las 63 coincidencias | 1,077 | hidratación de las coincidencias (66 % del total de abajo) |
+| `records_for_namespace(session)` entero | 1,299 | **O(coincidencias) = O(namespace/nº sesiones)**, no O(namespace) |
+| `records_for_namespace(whole, sin filtro)` | 9,452 → 25,358 | **esta sí es O(namespace)** — y no corre en la búsqueda: la llama `current_namespace_bytes` del **path de escritura** |
+
+Lo que sí costaba: la ventana ANN se hidrataba **entera** y el `PostFilter` tiraba
+~80 % después de pagarla, así que llenar la página costaba `~1/selectividad` veces
+la página. Aislado a corpus **fijo** (315 claves) comparando la forma del soak con
+la misma carga en una sola sesión —que abre la puerta del sondeo—:
+
+| corpus fijo, 315 claves | `spread` | `single` | **ruta del sondeo** |
+|---|---|---|---|
+| `hybrid` antes | 8,262 | 2,409 | **+5,853 ms (71 %)** |
+| `hybrid` después | 1,744 | 1,704 | **+0,040 ms (2,3 %)** |
+
+### 2. El arreglo
+
+No toca la puerta ni su margen 4×. El sondeo **ya** mide el conjunto de ids exacto
+cuando su prefijo se agota (`count < window`), y para **un único campo escalar `Eq`**
+la pertenencia a ese conjunto **es** `matches_memory_filters` (el prefijo es
+namespace-scoped y se escribe desde el propio metadato del registro). Así que la
+ventana se **particiona** en vez de materializarse: miembros primero en su orden de
+rango, resto detrás. Pasan los mismos candidatos en el mismo orden; sólo dejan de
+leerse los que la página nunca alcanza. Si el conjunto no puede llenar la página
+(`ids.len() < top_k`) la partición **se declina** y queda el orden de rango intacto,
+así que un índice que se quede corto no mata hits.
+
+### 3. Medición (soak 300 turnos, 3 pares intercalados, mismo `.pyd` por lado)
+
+| | antes | después |
+|---|---|---|
+| factor p50 (vara ≤ 2×) | 10,34 / 9,06 / 9,46 | **4,29 / 4,77 / 4,72** |
+| p50 último checkpoint | 3,61 / 3,26 / 3,78 ms | **1,65 / 1,71 / 1,76 ms** |
+| µs/clave (105 → 315) | 0,0115 / 0,0104 / 0,0120 | **0,0052 / 0,0054 / 0,0056** |
+| per_key_factor | 3,45 / 3,02 / 3,15 | **1,43 / 1,59 / 1,57** |
+
+**Vara ≤2×: NO alcanzada.** El coste por clave pasa de ~3,2× a ~1,5×: casi lineal
+en el corpus, que es lo que la vara no admite con un corpus 3× mayor.
+
+### 4. Residuo declarado, con su dueño
+
+A 315 claves la consulta son **1,74 ms**: 0,95 la pierna vectorial filtrada, 0,80 el
+ensamblado léxico+RRF, 0,04 la ruta del sondeo (ya inocua). El ensamblado vive en
+`src/sdk/search/mod.rs` / `hybrid.rs` / `lexical.rs`, **fuera de la zona de esta
+fila**. De la pierna vectorial, el 66 % es `engine.get_many` (`src/storage/engine/get.rs`),
+motor y no serialización.
+
+### 5. Recall
+
+`sha256` de `(key, score)` = **`09029e78e3467e6d`** antes y después (baseline vigente),
+y **`910a83e19f35d36b`** idéntico en `--keys 100`, el tamaño donde la partición **sí**
+entra. Es un reordenamiento de trabajo, no del resultado.
 
