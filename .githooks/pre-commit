@@ -221,7 +221,16 @@ if [ "$FAILED" -eq 0 ]; then
 fi
 
 # actionlint (GitHub Actions YAML, solo si está instalado — condicional heredado)
-if command -v actionlint >/dev/null 2>&1; then
+# 2026-12-01: el mensaje de HANG recomendaba `SKIP=actionlint`, y **no existía rama
+# que lo leyera** — el escape anunciado no hacía nada. Un instrumento que sugiere un
+# escape inerte es peor que uno que no sugiere nada: manda a la persona a repetir el
+# mismo comando. Medido por el carril de FIND-914 al chocar con el HANG.
+AL_SKIPPED=0
+case ",${SKIP:-}," in *",actionlint,"*) AL_SKIPPED=1 ;; esac
+if [ "$AL_SKIPPED" -eq 1 ]; then
+    echo "pre-commit: actionlint SKIPPED (SKIP=actionlint) — no lint verdict was produced; CI still lints (timeout-minutes: 5)."
+fi
+if command -v actionlint >/dev/null 2>&1 && [ "$AL_SKIPPED" -eq 0 ]; then
     echo "pre-commit: running actionlint..."
     # FIND-784: `actionlint` SIN argumentos lee stdin, no los workflows (y `2>/dev/null`
     # ocultaba el motivo del fallo). Lintar el directorio es determinista.

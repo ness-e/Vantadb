@@ -762,7 +762,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-914` | 🟡 Media | **`EGO-07` quedo sin cobertura en CI**: el comportamiento "falla sin proveedor" no se ejecuta en ninguna lane que CI produzca | `src/sdk/api/memory.rs`:3540,3574 (los dos tests con `#[cfg(not(any(remote-inference, embed-local)))]`) | 🟡 2-3h | 🟡 Media | 🟡 Pendiente (2026-11-30) - aceptado y documentado, no arreglado | Lo declaro el cierre de `EGO-07`: los dos tests que verifican que un `put` con `embed_on_put` falla **nombrando la feature ausente** llevan `#[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]`, porque CI compila `-p vantadb … -p vanta-memory …` en **una invocacion** y `vanta-memory/Cargo.toml:59` enciende `remote-inference` por unificacion de features; sin el `cfg`, el test medía el camino de Ollama (`localhost:11434`) y fallaba con un error de red. **Medición:** (2026-11-30) con el `cfg`, `Tests (Linux)` paso de 4244 a 4245 tests y 0 fallos; los 2 tests de `EGO-07` **dejaron de compilarse** en CI. **Contrato:** la unica forma de cubrirlo es una lane `cargo test -p vantadb --no-default-features` (o un job con la feature apagada). **Verificacion:** esa lane corre y los 2 tests aparecen ejecutados, no `skipped`. | Origen: cierre de `EGO-07` (2026-11-30) | Dep: `EGO-07` |
 
 ## Alta 2026-11-30 - El cap de cardinalidad apaga la puerta de FIND-906
 

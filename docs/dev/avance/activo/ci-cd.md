@@ -1639,3 +1639,13 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **El cambio:** la base es lo que **viaja** — los commits que no estan en **ninguna** rama de `origin` (`rev-list local --not --remotes=origin --reverse | head -1`, y su padre). No depende de donde apunte `origin/HEAD`. Los dos fallbacks anteriores quedan **detras**, no delante.
 - **Medicion:** base `8960cb2db` (tip de `origin/develop`) y **12 commits**, exactos; `check-closure -Diff` sobre esa base → **CLOSURE OK**. El camino de rama existente (base = `remote_sha`) queda intacto.
 - **Task file:** [FIND-923](../../tasks/FIND-923.md)
+
+### El build sin proveedores tiene lane propia, y su prueba negativa vacia el filtro (`FIND-914`)
+
+- **El defecto era de matriz, no de codigo:** `ci-rust.yml` pasa `-p vantadb . -p vanta-memory .` en **una** invocacion, y `vanta-memory/Cargo.toml:59` activa `remote-inference` sobre `vantadb`. La unificacion de features volvia el `#[cfg(not(any(remote-inference, embed-local)))]` **inalcanzable**, asi que los dos tests del path "sin proveedor" de `EGO-07` no los ejecutaba nadie.
+- **Lo que se midio antes de escribir el YAML:** el feature set de `Tests (Linux)` **si** los selecciona (3 tests); el mismo set **+ `remote-inference`** da `Starting 0 tests … (2861 skipped)` y `error: no tests to run`. Es decir: el `cfg` es lo unico que los apaga, y eso convierte la prueba negativa en algo verificable en vez de en una hipotesis.
+- **El numero que hacia falta:** el set minimo que compila **el test binary** sin encender proveedores es **1 feature, `fjall`**. Con **0** features falla con un error (`E0425` en `src/migration.rs:918`, exit 101).
+- **Verde, con nombre y apellido:** `2 tests run: 2 passed, 2675 skipped` — los dos `embed_on_put_*_without_provider` ejecutados. Y la negativa: anadir `remote-inference` a mano deja el filtro vacio y `--no-tests=fail` lo pone en rojo.
+- **Tercer test muerto, encontrado de paso:** `src/executor.rs:1851` `auto_embed_insert_marks_unavailable_without_provider` (de `FIND-485`) tampoco corre en ninguna lane. No se sumo al filtro a proposito: su `cfg` no depende de `embed-local`, asi que incluirlo debilitaria la prueba negativa.
+- **Un escape que no existia:** el hook mato `actionlint` por `HUNG (>60 s)` (contencion de CPU contra el techo) y sugirio `SKIP=actionlint` — **rama que no estaba implementada**. Corregido: el escape existe y se anuncia como *"no lint verdict was produced"*.
+- **Task file:** [FIND-914](../../tasks/FIND-914.md)
