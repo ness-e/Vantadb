@@ -85,10 +85,107 @@ cargo test -p vantadb --test certified_delete -- --test-threads=12
   → 17/17 (el motor no se toca)
 ```
 
+## La medición de slice 2 (2026-12-01): ¿alguien repite la consulta?
+
+Slice 2 prescribe cachear recall por `(query, top_k, filters, namespace)`. Antes
+de escribirla hay que responder si el tráfico repite la misma clave: una caché
+de recall devuelve resultados **posiblemente obsoletos**, así que es una
+decisión de corrección antes que de rendimiento.
+
+Instrumento: `benchmarks/find121_recall_repeat_probe.py` (`--selftest` verifica
+el conteo; sin corpus no inventa workload, sale con código 2).
+
+### 1. Tasa de repetición — 1/50 = 0,02
+
+Corpus: `~/.local/state/opencode/prompt-history.jsonl`, **50 prompts reales**
+tipeados en sesiones reales de esta máquina. Cada prompt es exactamente una
+llamada `memory_recall({query, scope:"agent", top_k:5})`, que es lo que hace el
+plugin en el hook de model-request (`vanta-memory-capture.ts:555-584`).
+`top_k` y `scope` son constantes del plugin, así que la clave varía sólo con el
+texto — la tasa de repetición de claves es la tasa de repetición de textos.
+
+```
+queries 50 · distinct keys 49 · repeats 1 · repeat rate 0,020
+```
+
+La única repetición es `"Procede "`, y aparece **7 turnos** después de la
+primera.
+
+### 2. Ventana de validez — 100 % de las repeticiones caen tras una escritura
+
+El plugin postea el intercambio cerrado en `session.idle`
+(`vanta-memory-capture.ts:723-733`), que dispara una vez por intercambio,
+*después* del recall de ese intercambio. Entre dos recalls consecutivos hay
+siempre **al menos una escritura**. La repetición medida tiene **7** en medio.
+
+Con invalidación por generación, la única repetición del corpus queda
+invalidada antes de poder acertar:
+
+```
+hit-rate efectivo bajo invalidación por generación = 0/50 = 0,000
+```
+
+### 3. Coste de la consulta que se ahorraría
+
+| Ruta | p50 | p95 | max | n | Fuente |
+|---|---|---|---|---|---|
+| `memory_recall` in-process (lo que ahorraría un acierto) | 6,69 s | 22,79 s | 23,61 s | 23 | Live (MCP warm, store `~/.vantadb`) |
+| `memory_recall` cold-spawn (lo que paga el hook hoy) | 7,81 s | — | 9,13 s | 5 | Live (`vanta-cli mcp-call`, release) |
+
+**Contaminación declarada:** medido con la máquina al **79 % de carga** (12
+cores lógicos; otros carriles con Devin/codex/node activos). Son **cotas
+superiores**, no un baseline limpio. El número de repetición no está afectado:
+es una propiedad del corpus, no un tiempo.
+
+Desglose medido en el mismo proceso: `capabilities` 60 ms · `memory_search`
+11 ms · `memory_list` 31 ms · `embed_texts` 3,7 s · `memory_recall` 23,6 s.
+La búsqueda que `memory_recall` envuelve cuesta **11 ms**; el sobre que la
+envuelve cuesta **~2000×** eso. Cuánto de ese sobre es embedding de query
+(~3,7 s, medido aparte) y cuánto persona/scenes/profile **no está aislado** en
+esta medición. Y la misma query repetida cuesta lo mismo (10,8 s y 13,4 s;
+23,6 s y 22,8 s).
+
+### Veredicto: **no se implementa**
+
+La tasa de repetición es **0,02**, y bajo la invalidación que la fila pide el
+hit-rate efectivo es **0**. Un acierto valdría ~6,7 s p50, pero a 0 aciertos
+ahorra 0 y añade un camino donde una respuesta obsoleta es posible. La fila se
+cierra con este número, no con código.
+
+Tres hechos estructurales que refuerzan la decisión, y que la fila no tenía
+medidos:
+
+1. **La invalidación por namespace que la fila pide no existe.**
+   `bump_text_index_generation` no es un idioma por namespace: es **un**
+   `AtomicU64` de motor (`cache.rs:96`, `:155-168`), bumpeado por **cualquier**
+   escritura a `TextIndex` en **cualquier** namespace
+   (`partition.rs:25-27`, `:42-51`). Una generación por namespace sería
+   infraestructura nueva, no reutilización de `FIND-668`.
+2. **El hook ya deduplica en proceso.** El plugin cachea
+   `sessionID+userText` (`vanta-memory-capture.ts:461`, `:565-577`), así que
+   varios model-requests del mismo turno nunca llegan dos veces al motor.
+3. **Cada llamada del hook es un proceso nuevo** (`spawn` por `mcp-call`,
+   `vanta-memory-capture.ts:321-367`, `:394-422`): una caché in-process nace
+   vacía en cada llamada. Sólo acierta cuando el CLI cae al proxy de un server
+   vivo (observado: `proxy mode → http://127.0.0.1:51841`), y aun así el techo
+   es la tasa de repetición de arriba.
+
+### Dos hallazgos adyacentes, de otra fila (no se tocan aquí)
+
+1. **El sobre de recall domina el coste, no la búsqueda.** `memory_search`
+   11 ms contra `memory_recall` 23,6 s sobre el mismo store: el coste está en
+   el sobre (embedding de query + persona / scenes / profile), no en
+   BM25+HNSW+RRF. Es un defecto de rendimiento propio, con su propia medición
+   pendiente (el reparto interno no está aislado aquí).
+2. **La caché de embeddings de `FIND-706` no acierta en esta ruta.** El mismo
+   texto embebido tres veces seguidas: 3781 ms, 7566 ms, 3670 ms. Si esa caché
+   funcionara, el coste que una caché de recall intentaría ahorrar ya estaría
+   pagado una sola vez — y la pregunta de esta fila sería distinta.
+
 ## Lo que queda abierto (la fila NO se cierra)
 
-- Slices 2-3 de la fila: cache de recall (`query+top_k+filters`, con
-  invalidación por namespace) y proxy-context.
+- **Slice 3 de la fila (proxy-context):** clave distinta, no cubierto por esta
+  medición. Slice 2 queda cerrado por la medición de arriba.
 - **Snapshot de API pública:** los 3 campos nuevos son API pública
   (`OperationalMetricsSnapshot`), así que `tests/api/public-api.txt` necesita
   regenerarse con nightly:
@@ -98,8 +195,9 @@ cargo test -p vantadb --test certified_delete -- --test-threads=12
   regeneración global habría horneado su API sin commitear en este HEAD. El job
   `public-api-snapshot` de CI es quien lo cierra; el test local está `ignored`.
 - Series Prometheus para los 3 contadores (cuando haya consumidor).
-- El ratio medido es de laboratorio (workload sintético sobre `CacheLayer`);
-  medirlo con tráfico real de hooks sigue pendiente, como la fila pedía.
+- El ratio de la caché de postings sigue siendo de laboratorio (workload
+  sintético sobre `CacheLayer`); su medición con tráfico real de hooks no la
+  cubre este instrumento, que mide la clave de recall.
 
 ## Review
 
