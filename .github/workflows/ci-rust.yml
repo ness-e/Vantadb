@@ -802,6 +802,86 @@ jobs:
           cargo nextest run -p vantadb --lib --profile audit --features
           "cli,arrow,tls,opentelemetry,${{ matrix.features }}" --locked
 
+  test-no-embedding-provider:
+    name: Tests (no embedding provider)
+    # FIND-914 (declarado por el cierre de EGO-07). El comportamiento que estos
+    # dos tests prueban -"un put con `embed_on_put` y SIN proveedor falla y
+    # NOMBRA la feature que lo haría funcionar"- no lo medía ninguna lane de CI,
+    # y el motivo era estructural, no un olvido: los tests llevan
+    # `#[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]`
+    # (`src/sdk/api/memory.rs:3564` y `:3602`) y toda lane que compila el lib
+    # enciende uno de los dos:
+    #   - `Tests (Linux/Windows/macOS)` pasan `-p vantadb … -p vanta-memory` en
+    #     la MISMA invocación, y `vanta-memory/Cargo.toml:59` enciende
+    #     `remote-inference` sobre `vantadb`: la unificación de features vuelve
+    #     la rama inalcanzable;
+    #   - `Tests (embeddings features)` agrega uno por leg;
+    #   - `clippy --all-features` agrega los dos.
+    # El `cfg` protege los tests de medir el path de Ollama (`localhost:11434`)
+    # a cambio de no ejecutarse nunca. Esta lane produce el build que faltaba.
+    #
+    # Trampa 1 - aislamiento de features: `-p vantadb` SOLO. Sin
+    # `-p vanta-memory` y sin `--workspace`, que es por donde vuelve el
+    # proveedor. Nada más lo enciende: `vanta-memory` no es dependencia de
+    # `vantadb` y el `[dev-dependencies]` del root no activa ninguna de las dos.
+    # Ninguno de `cli`/`arrow`/`tls`/`opentelemetry`/`server` las enciende
+    # (`Cargo.toml:156-194`).
+    #
+    # Trampa 2 - el feature set (`FIND-829`): `--no-default-features` PELADO no
+    # compila el binario de test. Medido 2026-12-01: `cargo check -p vantadb
+    # --lib --no-default-features` pasa (3m27s) pero el test no -
+    # `error[E0425]: cannot find function \`disk_backend\` … src/migration.rs:918`,
+    # exit 101, porque el arm de `disk_backend()` existe sólo con `fjall` o
+    # `rocksdb`. **Mínimo medido que compila el test binary y NO enciende
+    # proveedores: 1 feature, `fjall`** (`--no-default-features --features
+    # "fjall"`, 5m07s, los 2677 tests del lib compilan). No se usa el set de
+    # `Tests (Linux)` (`cli,arrow,tls,opentelemetry`): `fjall` pelado ya
+    # compila y cuesta una fracción. `--no-default-features` es deliberado, no
+    # cosmético: con los defaults puestos, un futuro `default = [..,
+    # remote-inference]` reintroduciría el proveedor sin tocar esta línea.
+    #
+    # El filtro es su propia prueba negativa: es el regex de esos DOS tests, así
+    # que si alguien enciende uno de los dos proveedores a mano los tests dejan
+    # de existir, el filtro selecciona 0 y `--no-tests=fail` lo vuelve ROJO en
+    # vez de un verde que no midió nada. Medido 2026-12-01, mismo comando:
+    #   sin proveedores    -> "2 tests run: 2 passed, 2675 skipped" (0.9 s)
+    #   +remote-inference  -> "Starting 0 tests across 1 binary (2861 tests
+    #                         skipped)" + "error: no tests to run"
+    # `--status-level pass` es lo que hace legible la evidencia en el log: sin
+    # él (perfil `audit`, status-level slow) los PASS no se imprimen y la
+    # verificación del contrato -"los dos aparecen EJECUTADOS, con su nombre"-
+    # dependería de creerle al summary. No es `all`: imprime 2600 líneas SKIP.
+    #
+    # Trampa 3, medida en `FIND-907`: actionlint se cuelga si se editan líneas
+    # de un bloque `run:` certificado. Este bloque vive en `ci-rust.yml` y no
+    # toca `snapshot-certification.yml`.
+    #
+    # No entra al ruleset en el mismo commit: un job nuevo gana su historial en
+    # rojo-y-mirar antes de bloquear un merge (mismo criterio que
+    # `feature-combos`, FIND-219). Tampoco entra en `tests-guard`, que juzga las
+    # tres suites required. `timeout-minutes: 30` es presupuesto, no medición:
+    # el compile de `fjall` pelado medido caliente en Windows tarda 5m07s; el
+    # primer run de CI es la medición del frío.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [fmt, clippy, secret-scan]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          install-nextest: true
+          install-system-deps: true
+          swap-mb: 8192
+          shared-key: no-embedding-provider
+
+      - name: Run the no-provider tests (EGO-07)
+        run:
+          cargo nextest run -p vantadb --lib --profile audit --no-default-features
+          --features "fjall" -E "test(/embed_on_put.*without_provider/)"
+          --no-tests=fail --locked --status-level pass
+
   msrv:
     name: MSRV Check (1.95.0)
     if: github.actor != 'dependabot[bot]'
