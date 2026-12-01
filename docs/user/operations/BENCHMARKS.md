@@ -3043,6 +3043,90 @@ buckets are 0 and the pass time is within noise of the clear side. Nothing of th
 left in the read path; what remains is the one-off segment decrypt at first read (20.5 ms per
 25 000 nodes) and the AEAD on the **write** path.
 
+### 22.9 La etiqueta HMAC del índice: coste por etiqueta, **medido** (`FIND-829`)
+
+> **Source of truth:** el instrumento es
+> `src/sdk/serialization/impl_index.rs::tests::f829_hmac_tag_cost_p99_measured`; el contrato y la
+> estimación que esta sección sustituye están en
+> [`docs/dev/tasks/FIND-829.md`](../../dev/tasks/FIND-829.md) §2.5.
+>
+> **Lo que se corrige.** §2.5 fijó el coste del `tag8k` en *"≈400 ns por etiqueta con SHA-NI"*
+> **sin medirlo**. Medido, el coste absoluto es **≈162 ns/etiqueta** y el **marginal del `HMAC`
+> sobre el `SHA-256` histórico ≈88 ns/etiqueta**: la estimación era ~2,5× el absoluto y ~4,5× el
+> marginal. Se publica el número real; el anterior era una estimación y no se reescribe para que
+> cuadre.
+
+**Qué mide.** La operación que ejecuta el camino de escritura: `posting_key` = **una etiqueta de
+token + una de registro** (2 etiquetas), con la misma base, el mismo binario y la misma caja en las
+dos variantes:
+
+| variante | derivación |
+| :--- | :--- |
+| `TagKey::Unkeyed` | `SHA-256(domain ‖ v)[0..8]` — el layout histórico, byte a byte |
+| `TagKey::Blind` | `HMAC-SHA256(k_blind(family), domain ‖ v)[0..8]` — subclaves HKDF del DEK |
+
+**Método (el de `canonical_p99`).** Percentiles por rango más cercano sobre **2 000 muestras × 64
+claves = 128 000 posting keys por variante y por corrida**; el lote amortiza la lectura de reloj y
+`black_box` impide que el compilador pliegue las llamadas. **4 corridas del mismo binario** (una
+bajo `nextest` y tres invocaciones directas del ejecutable de test).
+
+**Máquina y toolchain (Regla 11).**
+
+| Campo | Valor |
+| :--- | :--- |
+| Fecha | **2026-12-01**, 12:15–12:21 (medición; el build `--release` corrió antes) |
+| OS | Windows 11 Pro 10.0.26200 (`x86_64-pc-windows-msvc`) |
+| CPU | 12th Gen Intel Core i5-1235U (10c/12t, 1.3 GHz base) |
+| RAM | 31.78 GB |
+| Toolchain | rustc 1.95.0 / cargo 1.95.0 |
+| Perfil | `release` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`) |
+| Commit | `cf152bea4` + el cambio que introduce el instrumento |
+| Ruido | **sin control de carga ambiente** (otras lanes compilando): por eso el p50 se publica como estable y el p99 como rango |
+
+**Resultados** (ns por `posting_key` = 2 etiquetas; el delta es `keyed − unkeyed` en la misma corrida):
+
+| corrida | unkeyed p50 / p95 / p99 | keyed p50 / p95 / p99 | Δ p50 / p95 / p99 | Δ/2 p99 |
+| :--- | :--- | :--- | :--- | ---: |
+| nextest | 145 / 179 / 242 | 326 / 375 / 498 | 181 / 196 / 256 | 128,0 |
+| directa 1 | 159 / 214 / 317 | 321 / 385 / 470 | 162 / 171 / 153 | 76,5 |
+| directa 2 | 153 / 178 / 243 | 323 / 385 / 498 | 170 / 207 / 255 | 127,5 |
+| directa 3 | 140 / 165 / 217 | 325 / 453 / 729 | 185 / 288 / 512 | 256,0 |
+| **mediana** | **150 / 178 / 243** | **323 / 385 / 498** | **176 / 207 / 256** | — |
+
+**Lectura, en las dos monedas que importan.**
+
+- **Absoluto (lo que cuesta una etiqueta con clave):** p50 **323 ns por `posting_key` ⇒ ≈162
+  ns/etiqueta** (rango p50 321–326, es decir ±1 %). El p99 por `posting_key` va de 470 a 729 ns
+  (147–365 ns/etiqueta) porque el p99 de esta caja no es estable sin control de carga; el número
+  publicable es el p50 y el p95 (385–453 ns por `posting_key`).
+- **Marginal (lo que añade el `HMAC` sobre el `SHA-256` histórico):** **176 ns por `posting_key` ⇒
+  ≈88 ns/etiqueta** en p50. **El p99 del delta no se publica como cifra**: es la diferencia de dos
+  colas independientes y oscila entre 153 y 512 ns por `posting_key` (la corrida 1 incluso da un
+  p99 *menor* que su p50, que es la firma de una cola no correlacionada — se enseña, no se
+  esconde).
+- **Contra la escritura que la etiqueta acompaña:** un `posting` escribe una clave+valor en el
+  backend (y, con cifrado, un AEAD por valor). **≈88 ns de `HMAC` por etiqueta es ruido** frente a
+  esa escritura, que es exactamente lo que §2.5 afirmaba con un número estimado; ahora está medido.
+
+**Reproduce (Regla 11).** Tiene que correr **optimizado** — un número de perfil `dev` mide el
+build, no la etiqueta:
+
+```powershell
+cargo nextest run -p vantadb --lib --release --features encryption `
+  -E 'test(f829_hmac_tag_cost_p99_measured)' --no-capture --no-tests fail
+
+# corridas extra sobre el MISMO binario (sin recompilar), intercaladas:
+$exe = Get-ChildItem target\release\deps -Filter 'vantadb-*.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+& $exe.FullName --exact 'sdk::serialization::impl_index::tests::f829_hmac_tag_cost_p99_measured' --nocapture --test-threads=1
+```
+
+**Por qué es un `#[test]` y no un bench en `benches/`.** `TagKey` es `pub(crate)` a propósito
+(`lib.rs:163`: `mod text_index` es privado) y `benches/` es un crate externo; poner el instrumento
+ahí exigía **abrir superficie pública** de la crate para alojar una medición. No compensa: el test
+se ejecuta con un comando, imprime sus propios contadores (`samples`, `batch`, `ops`) y falla si el
+p99 se va a 50 µs (techo flojo: sólo caza un cambio de primitiva, no jitter). El techo no es la
+medición; la medición es la tabla de arriba.
+
 ---
 
 ## Planificado 2026-09-24 - sin números aún (Regla 11)

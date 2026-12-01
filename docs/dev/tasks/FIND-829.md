@@ -2,7 +2,7 @@
 title: "FIND-829: el tag ciego es recuperable por diccionario - falta la clave del indice"
 kind: task
 status: active
-description: "PARCIAL (8/9, no se retira): k_blind implementado y medido (40/40 sin clave → 0/40 con clave). Tests 3 y 4 cerrados: rotar la master key no cambia un tag ni dispara rebuild; un indice sin clave en base con clave da Validation en read-only. Deltas con dueño: lane CI con --features encryption (lead/FIND-919), simulacion fiel v4->v6 en la particion (Rust), bench del HMAC (tuner)."
+description: "COMPLETO (2026-12-01; la retirada de la fila la aplica el orquestador): k_blind implementado y medido (40/40 sin clave a 0/40 con clave). Deltas cerrados: lane CI con --features encryption (FIND-919/914), simulacion fiel v4->v6 con las claves viejas en la particion, y coste del HMAC medido (162 ns/etiqueta; el 400 era estimacion) en BENCHMARKS 22.9."
 ---
 
 # FIND-829: el `tag8` del índice es reversible por diccionario (PARCIAL 8/9: implementado y medido; falta la lane CI)
@@ -944,6 +944,10 @@ Medición que sostiene la fila: diccionario sobre el índice **real** →
 
 ### Pendiente, con dueño
 
+> **SUPERADO el 2026-12-01:** los tres deltas están cerrados — el 1 por
+> `FIND-919`/`FIND-914`, el 2 y el 3 en §"Deltas 2 y 3 cerrados" (al final de
+> este file). La tabla se conserva como registro de quién debía cada uno.
+
 | # | Qué falta | Dueño | Por qué no lo cierra este carril |
 |---|---|---|---|
 | 1 | lane CI que **ejecute** `--features encryption` (§Matriz CI) — hoy sólo `cargo clippy --all-features` la **compila**, Miri la filtra con `-- miri`, y la fase 02 de CERT (`snapshot-certification.yml:258`) filtra por `test(snapshot) or test(pending_restore)`, que `f829` no matchea | `vanta-lead` → `FIND-919` | `.github/**` fuera de zona |
@@ -968,3 +972,63 @@ La fila `FIND-829` **no se retira**: queda como **PARCIAL 8/9** con estos tres
 deltas. La actualización de su texto vive en el working tree y la aplica el
 orquestador junto con las retiradas de otros carriles (el guard FIND-792 impide
 commitearla sola: `docs/dev/Backlog.md` lleva retiradas ajenas).
+
+---
+
+## Deltas 2 y 3 cerrados (2026-12-01)
+
+> **Estado tras esta pasada:** los tres deltas de §"Estado del carril" quedan
+> cerrados. El delta 1 (lane CI) lo cerraron `FIND-919` + `FIND-914` —
+> `08-text-index-encrypted` ejecuta con `--features encryption` (verificado en el
+> run de `develop`) y `Tests (no embedding provider)` corre la variante sin
+> proveedor. **La retirada de la fila del `Backlog.md` la aplica el orquestador**;
+> este carril sólo cierra la evidencia.
+
+### Delta 2 — la simulación **fiel** del upgrade v4→v6
+
+`f829_unkeyed_partition_in_a_keyed_database_rebuilds_to_the_same_search_result`
+(`src/sdk/serialization/impl_index.rs`), molde `f513_v3_...`:
+
+1. Un índice **escrito por el camino sin clave**, en una base plana (mismos dos
+   registros): la partición es función pura de los registros y del `TagKey`, así
+   que esos bytes son los que dejó un build 0.9.x. Se verifican poblados antes de
+   usarlos (una lista vacía haría el test vacuamente verde).
+2. Esos pares clave/valor **sustituyen** la partición de una base **cifrada**
+   (se borran las claves con clave y se escriben las viejas) y el registro de
+   estado pasa al spec sin clave (`TextIndexSpec::current(&TagKey::Unkeyed)`).
+   Esto es lo que el test 4 no hacía: allí sólo se degradaba el **estado**.
+3. Open escribible → `ensure_indexes_current` reconstruye.
+
+| Assert | Qué pincha |
+|---|---|
+| `text_index_rebuilds` (FIND-920) **estrictamente mayor** | las postings se re-materializaron; **no se lee el reloj** |
+| ninguna clave vieja sobrevive (`keys_after ∩ old_keys = ∅`) | el rebuild borra la partición, no mezcla layouts |
+| la posting con clave (`posting_key(engine.tag_key(), ns, "world", k)`) **existe** para `k1` y `k2` | el layout nuevo es el que queda escrito |
+| `state_matches_spec(tag_key(), &state)` | el estado quedó en el spec del modo |
+| `rebuilt_at_ms >= stale_rebuilt_at_ms` | coherencia del marcador (observable **débil**, declarado: el contador es la prueba) |
+| `text_hits("world")` **idéntico** al de antes del degrade | contesta lo mismo que contestaba el índice viejo |
+
+Anti-vacuidad medida: sin rebuild el contador no sube, las claves viejas siguen y
+la consulta o revienta con `Validation` (guard) o devuelve vacío ⇒ **tres de los
+seis asserts fallan**. Corrido:
+`cargo nextest run -p vantadb --features encryption -E 'test(f829_unkeyed_partition)'`
+→ **1 passed, 1.5 s**.
+
+### Delta 3 — el coste del `HMAC`, medido (ya no estimado)
+
+Instrumento: `f829_hmac_tag_cost_p99_measured` (`impl_index.rs`); cifras,
+método, máquina y n en `docs/user/operations/BENCHMARKS.md` **§22.9**.
+
+- `posting_key` (2 etiquetas), perfil `release`, 2 000 muestras × 64 claves =
+  **128 000 ops por variante y corrida**, 4 corridas del mismo binario.
+- **Absoluto con clave:** p50 **323 ns por `posting_key` ⇒ ≈162 ns/etiqueta**.
+- **Marginal del `HMAC` sobre el `SHA-256` histórico:** p50 **≈88 ns/etiqueta**.
+- **La estimación de §2.5 (`≈400 ns/etiqueta`) queda sustituida por la medición**:
+  era ~2,5× el absoluto y ~4,5× el marginal. No se ajusta el texto para que cuadre.
+- Límite declarado: el **p99 del delta no se publica** como cifra (diferencia de
+  dos colas independientes; oscila 153–512 ns por `posting_key`).
+
+Por qué es un `#[test]` y no un bench en `benches/`: `TagKey` es `pub(crate)`
+(`lib.rs:163`) y `benches/` es un crate externo; alojarlo ahí exigía abrir
+superficie pública para una medición. El comando de reproducción y la decisión
+están en §22.9.

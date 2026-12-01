@@ -1080,6 +1080,258 @@ mod tests {
         );
     }
 
+    /// `FIND-829` delta 2 — the **faithful** v4→v6 upgrade: the old keys are in
+    /// the partition, not only in the state record.
+    ///
+    /// The test above degrades only the state record and leaves the keyed
+    /// postings in place, so it can prove "a spec mismatch is refused" but not
+    /// the full upgrade. An older build also wrote the **keys** without
+    /// `k_blind` — which is what makes a skipped rebuild answer with zero hits
+    /// in silence (`FIND-830` `R1`). This test puts the complete unkeyed layout
+    /// in a database that **is keyed**: the partition comes from the unkeyed
+    /// code path (`TagKey::Unkeyed`, the byte-for-byte historical tag) and the
+    /// state record carries the unkeyed spec.
+    ///
+    /// Observables: `rebuilt_at_ms` (monotonic sanity only), `keys_after` (no
+    /// old key survives, the keyed postings are there) and `text_hits` (the
+    /// same answer), plus the `FIND-920` counter — the one that lets the "was
+    /// it rebuilt?" assertion be written without reading a timestamp.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn f829_unkeyed_partition_in_a_keyed_database_rebuilds_to_the_same_search_result() {
+        const NS: &str = "ns1";
+        const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+        // Step 1 — the old build's index, produced by the **unkeyed** code
+        // path in a plain database. The partition is a pure function of the
+        // records and the tag key, so these bytes are what a 0.9.x build left
+        // in a database that is opened keyed today.
+        let old_dir = tempfile::tempdir().expect("tempdir old layout");
+        let stale_partition: Vec<(Vec<u8>, Vec<u8>)> = {
+            let old = Embedded::open_with_config(crate::config::Config {
+                storage_path: old_dir.path().to_string_lossy().into_owned(),
+                backend_kind: crate::backend::BackendKind::Fjall,
+                ..Default::default()
+            })
+            .expect("open plain database");
+            assert!(
+                !old.engine_handle().unwrap().tag_key().is_keyed(),
+                "the fixture must be the unkeyed layout"
+            );
+            old.put(crate::sdk::MemoryInput::new(NS, "k1", "hello world"))
+                .expect("put k1");
+            old.put(crate::sdk::MemoryInput::new(NS, "k2", "goodbye world"))
+                .expect("put k2");
+            let entries = old
+                .engine_handle()
+                .unwrap()
+                .scan_partition(BackendPartition::TextIndex)
+                .expect("scan old partition");
+            old.close().expect("close old");
+            entries
+        };
+        assert!(
+            stale_partition.len() > 2,
+            "the old partition must be populated (postings + stats), saw {}",
+            stale_partition.len()
+        );
+
+        // Step 2 — the same records in a **keyed** database, then its index
+        // replaced by the old layout (partition + state record).
+        let dir = tempfile::tempdir().expect("tempdir keyed");
+        let (hits_before, stale_rebuilt_at_ms, old_keys) = {
+            let db = open_keyed(dir.path(), KEY);
+            db.put(crate::sdk::MemoryInput::new(NS, "k1", "hello world"))
+                .expect("put k1");
+            db.put(crate::sdk::MemoryInput::new(NS, "k2", "goodbye world"))
+                .expect("put k2");
+            let hits = text_hits(&db, "world");
+            assert_eq!(hits, vec!["k1".to_string(), "k2".to_string()]);
+
+            let engine = db.engine_handle().unwrap();
+            assert!(engine.tag_key().is_keyed(), "the target must be keyed");
+
+            let deletes: Vec<BackendWriteOp> = engine
+                .scan_partition(BackendPartition::TextIndex)
+                .expect("scan keyed partition")
+                .into_iter()
+                .map(|(key, _)| BackendWriteOp::Delete {
+                    partition: BackendPartition::TextIndex,
+                    key,
+                })
+                .collect();
+            engine
+                .write_backend_batch(deletes)
+                .expect("drop the keyed keys");
+            for (key, value) in &stale_partition {
+                engine
+                    .put_to_partition(BackendPartition::TextIndex, key, value)
+                    .expect("write an old-layout key");
+            }
+
+            let stale_spec =
+                crate::text_index::TextIndexSpec::current(&crate::text_index::TagKey::Unkeyed);
+            let mut state = Embedded::load_text_index_state(&engine)
+                .expect("load state")
+                .expect("text index state");
+            state.schema_version = stale_spec.schema_version;
+            state.tokenizer = stale_spec.tokenizer.name.to_string();
+            state.tokenizer_version = stale_spec.tokenizer.version;
+            state.key_format = stale_spec.key_format.to_string();
+            Embedded::write_text_index_state(&engine, &state).expect("write stale state");
+
+            let mut old_keys: Vec<Vec<u8>> =
+                stale_partition.iter().map(|(key, _)| key.clone()).collect();
+            old_keys.sort();
+            drop(engine);
+            db.close().expect("close keyed");
+            (hits, state.rebuilt_at_ms, old_keys)
+        };
+
+        // Step 3 — the writable reopen. `ensure_indexes_current` sees the
+        // version mismatch and re-materializes the partition with the key.
+        let rebuilds_before = crate::metrics::operational_metrics_snapshot().text_index_rebuilds;
+        let rw = open_keyed(dir.path(), KEY);
+        let rebuilds_after = crate::metrics::operational_metrics_snapshot().text_index_rebuilds;
+        assert!(
+            rebuilds_after > rebuilds_before,
+            "the reopen must REBUILD the postings (text_index_rebuilds \
+             {rebuilds_before} -> {rebuilds_after}), not merely rewrite the state record"
+        );
+
+        let engine = rw.engine_handle().unwrap();
+        let state = Embedded::load_text_index_state(&engine)
+            .expect("load state")
+            .expect("text index state");
+        assert!(
+            Embedded::text_index_state_matches_spec(engine.tag_key(), &state),
+            "the rebuild must leave the keyed spec"
+        );
+        // The timestamp is the weak observable here (a clock, and the counter
+        // already proves the materialization): it only has to move forward.
+        assert!(
+            state.rebuilt_at_ms >= stale_rebuilt_at_ms,
+            "the rebuild must not stamp an older marker"
+        );
+
+        let mut keys_after: Vec<Vec<u8>> = engine
+            .scan_partition(BackendPartition::TextIndex)
+            .expect("scan after the rebuild")
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        keys_after.sort();
+        for key in &old_keys {
+            assert!(
+                !keys_after.contains(key),
+                "an old-format key survived the rebuild: {key:?}"
+            );
+        }
+        for record in ["k1", "k2"] {
+            let keyed = crate::text_index::posting_key(engine.tag_key(), NS, "world", record);
+            assert!(
+                keys_after.contains(&keyed),
+                "the rebuild must materialize the keyed posting for {record}"
+            );
+        }
+
+        assert_eq!(
+            text_hits(&rw, "world"),
+            hits_before,
+            "the rebuilt index must answer the query the old index answered"
+        );
+    }
+
+    /// `FIND-829` delta 3 — the HMAC tag cost, **measured** (the `≈400 ns` of
+    /// §2.5 was an estimate).
+    ///
+    /// Measures the same operation the write path performs — `posting_key`,
+    /// i.e. one token tag + one record tag — with the keyed and the historical
+    /// unkeyed `TagKey`, on the same binary and box. The delta between the two
+    /// is the HMAC over the `SHA-256`.
+    ///
+    /// Method (the percentile function of `benches/canonical_p99.rs`):
+    /// nearest-rank p50/p95/p99 over `SAMPLES` timed batches of `BATCH` keys;
+    /// the batch amortizes the clock read and `black_box` keeps the calls from
+    /// being folded away. The published number is in
+    /// `docs/user/operations/BENCHMARKS.md` §22.9, with the machine and the
+    /// sample count there.
+    ///
+    /// Why a `#[test]` and not a criterion bench under `benches/`: `TagKey` is
+    /// `pub(crate)` on purpose (`lib.rs:163` — `mod text_index` is private), so
+    /// an external bench cannot call it. Widening the public API of the crate
+    /// to host an instrument would be the tail wagging the dog.
+    ///
+    /// Run it **optimized** (`--release`): a debug-profile number prices the
+    /// build, not the tag.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn f829_hmac_tag_cost_p99_measured() {
+        const SAMPLES: usize = 2_000;
+        const BATCH: usize = 64;
+
+        let keyed = crate::text_index::TagKey::blind(&[0x5au8; 32], &[0x3cu8; 16])
+            .expect("derive the blind keys");
+        let unkeyed = crate::text_index::TagKey::Unkeyed;
+        assert!(keyed.is_keyed() && !unkeyed.is_keyed());
+
+        let tokens: Vec<String> = (0..SAMPLES * BATCH)
+            .map(|i| format!("token{i:07}"))
+            .collect();
+
+        let measure = |tag_key: &crate::text_index::TagKey| -> (u64, u64, u64) {
+            let mut ns: Vec<u64> = Vec::with_capacity(SAMPLES);
+            for sample in 0..SAMPLES {
+                let base = sample * BATCH;
+                let start = std::time::Instant::now();
+                for token in &tokens[base..base + BATCH] {
+                    std::hint::black_box(crate::text_index::posting_key(
+                        tag_key,
+                        "ns1",
+                        token,
+                        "record-key",
+                    ));
+                }
+                ns.push(start.elapsed().as_nanos() as u64 / BATCH as u64);
+            }
+            ns.sort_unstable();
+            let p = |q: f64| ns[((ns.len() as f64 - 1.0) * q).round() as usize];
+            (p(0.50), p(0.95), p(0.99))
+        };
+
+        // Interleaved pair: unkeyed first, then keyed (its allocation warm-up
+        // is paid by the first run of the same code shape).
+        let (u50, u95, u99) = measure(&unkeyed);
+        let (k50, k95, k99) = measure(&keyed);
+
+        let profile = if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "release"
+        };
+        println!(
+            "f829_hmac_tag_cost: profile={profile} os={} arch={} samples={SAMPLES} batch={BATCH} \
+             ops={} unkeyed_ns_per_posting_key p50={u50} p95={u95} p99={u99} | \
+             keyed_ns_per_posting_key p50={k50} p95={k95} p99={k99} | \
+             delta_ns_per_posting_key p50={} p95={} p99={} delta_ns_per_tag_p99={:.1}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            SAMPLES * BATCH,
+            k50.saturating_sub(u50),
+            k95.saturating_sub(u95),
+            k99.saturating_sub(u99),
+            k99.saturating_sub(u99) as f64 / 2.0,
+        );
+
+        // A loose ceiling, not a gate: it only catches an absurd swap (a KDF
+        // per tag is ~3 orders of magnitude slower). The published number is
+        // the measurement above, not this bound.
+        assert!(
+            k99 < 50_000,
+            "the keyed posting key costs {k99} ns at p99: an HMAC was expected, not a KDF"
+        );
+    }
+
     // ─── derived_put_ops ───────────────────────────────────────
 
     #[test]
