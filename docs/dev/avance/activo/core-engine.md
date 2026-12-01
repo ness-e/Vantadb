@@ -2540,3 +2540,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Contrato publico declarado:** 3 campos y 3 funciones aditivas en `vantadb::metrics`; el golden `tests/api/public-api.txt` se actualizo por insercion ordenada (6 lineas, 0 borrados) porque el generador exige rustdoc nightly, y **el job es main-only**: si el golden esta mal, el rojo aparece en la primera promocion a `main`. Queda escrito aqui, no descubierto alla.
 - **Flaky ajeno, medido y no tocado:** la corrida completa da **2867 passed, 9 failed**; los nueve pasan en aislamiento y con `--test-threads=1`. Son colisiones de estado compartido en tests de imagen HNSW (bytes de cabecera `left: 9, right: 8`), no de este cambio.
 - **Task file:** [FIND-920](../../tasks/FIND-920.md)
+
+### El golden de la API publica estaba bien, y ahora se sabe (`FIND-920`)
+
+- **El riesgo, tal como se declaro:** el cambio de `FIND-920` anadio 3 campos y 3 funciones publicas, y `tests/api/public-api.txt` se actualizo **a mano** por insercion ordenada porque el generador exige rustdoc nightly. El job que lo verifica (`public-api-snapshot`) es **main-only** y el test esta `#[ignore]` en `develop`: **nadie lo habia ejecutado**.
+- **Lo que se hizo en vez de declararlo y seguir:** existe nightly en la maquina, asi que se corrio el verificador real: `cargo test -p vantadb --test public_api -- --ignored` → `public_api_snapshot_matches_committed_file ... ok` en **63,21 s**.
+- **Resultado:** la insercion a mano era correcta y el delta desaparece del cierre. Lo que queda como hallazgo no es el golden, es que **el unico test que puede detectar una ruptura de API publica no corre en la rama donde se trabaja** — verificarlo es un comando, y hasta hoy nadie lo habia dicho con el comando delante.

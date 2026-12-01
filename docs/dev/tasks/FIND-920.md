@@ -40,9 +40,19 @@ GREEN: el mismo test pasa, sin leer un timestamp en ningún punto
 - `cargo test -p vantadb --features encryption --lib metrics::` → **71 passed**.
 - `cargo clippy -p vantadb --features encryption --lib --tests` → 0.
 
-## Contrato público (declarado, no negociado en el carril)
+## Contrato público (declarado, y **verificado el 2026-12-01**)
 
-**3 campos y 3 funciones nuevas** en `vantadb::metrics` — aditivas, mismo idioma que `FIND-121`. Son **superficie pública**, así que `tests/api/public-api.txt` se actualizó por **inserción ordenada** (6 líneas, 0 borrados), verificada contra los vecinos alfabéticos del golden. **No se pudo correr el generador** (exige rustdoc nightly + build completo) y el job `public-api-snapshot` es **main-only**, así que hoy nadie lo verifica: si el golden está mal, el rojo aparecerá en la primera promoción a `main`. Queda declarado aquí en vez de descubrirse allá.
+**3 campos y 3 funciones nuevas** en `vantadb::metrics` — aditivas, mismo idioma que `FIND-121`. Son **superficie pública**, así que `tests/api/public-api.txt` se actualizó por **inserción ordenada** (6 líneas, 0 borrados).
+
+> **El riesgo quedó cerrado, no declarado.** Con `nightly` en la máquina se corrió el verificador real:
+>
+> ```
+> cargo test -p vantadb --test public_api -- --ignored
+> test public_api_snapshot_matches_committed_file ... ok   (63,21 s)
+> ```
+>
+> Es el mismo test que el job `public-api-snapshot` corre en `main`, y estaba `#[ignore]` desde `develop`: **nadie lo había ejecutado**. La edición a mano era correcta — ahora está medido, no supuesto.
+
 
 ## Un flaky ajeno, medido y no tocado
 
