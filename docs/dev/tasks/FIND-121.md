@@ -145,6 +145,18 @@ envuelve cuesta **~2000×** eso. Cuánto de ese sobre es embedding de query
 esta medición. Y la misma query repetida cuesta lo mismo (10,8 s y 13,4 s;
 23,6 s y 22,8 s).
 
+### Steps de este carril
+
+1. ✅ Corpus real identificado: `~/.local/state/opencode/prompt-history.jsonl`
+   (50 prompts de sesiones reales), con la razón por la que cada prompt es una
+   llamada `memory_recall`.
+2. ✅ `benchmarks/find121_recall_repeat_probe.py` con `--selftest` (el selftest
+   cazó que la truncación vivía en el loader y no en la clave: dos prompts que
+   difieren sólo pasado `MAX_TURN_CHARS` son la misma clave para el motor).
+3. ✅ Tasa de repetición y ventana tras escritura medidas.
+4. ✅ Coste p50/p95/max de la ruta de recall medido, con la contaminación
+   declarada. Veredicto escrito con el número.
+
 ### Veredicto: **no se implementa**
 
 La tasa de repetición es **0,02**, y bajo la invalidación que la fila pide el
