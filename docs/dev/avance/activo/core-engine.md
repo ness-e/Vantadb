@@ -2636,3 +2636,15 @@ el propio SDK ya usa— los arregla a los tres.
 - **Dos desviaciones declaradas, no escondidas:** (a) el instrumento **no vive en `benches/`** porque `TagKey` es `pub(crate)` y `benches/` es crate externo: alojarlo ahi exigia **abrir API publica de produccion para un instrumento**, asi que es un `#[test]` con comando reproducible y techo flojo; (b) **el p99 no se publica** como cifra (dos colas no correlacionadas: una corrida da p99 < p50). Lo publicable es el absoluto p50/p95 y el marginal en p50.
 - **Medicion del gate:** `test(f829) or test(f830) or test(f513) or test(text_index) or test(posting)` → **93 passed, 4,8 s**.
 - **Task file:** [FIND-829](../../tasks/FIND-829.md)
+
+### El co-access sale del camino de lectura: escribia sin cota y su lector no lo alcanzaba (`FIND-935`)
+
+- **La premisa era mas fina que "nadie lo lee":** `suggest_warm_ids` tiene **un** llamador de produccion (`get.rs:641`, dentro de `prefetch_related`, dentro de `get()` de **un** id). **`get_many` nunca lo alcanza.** Y su eficacia **no tenia telemetria**: el contador que la mediria solo lo llaman los tests.
+- **El productor sin cota:** `get.rs:927` escribia **todo el lote materializado** — rechazados por la puerta y truncados incluidos — con **n(n-1)/2** pares: 200 ids = **19 900 pares = 2 832,8 us**. Las dos patas de busqueda escriben la misma senal **acotada por `top_k` cuadrado**, y semantica-mente correcta: lo que se **sirvio**.
+- **Medicion de punta a punta:** `get_many(200 ids)` **4 272,7 → 356,6 us (−91,7 %)** en debug; en release ≈ **330 us** escalando la sonda de `FIND-932` (16,5 ns/par).
+- **Y el consumidor, medido antes y despues:** prefetch ON **114 us** vs OFF **68 us** = **+66,8 %**, con `served == hits` en todas las muestras. **El calentador mueve el trabajo, no lo quita**: materializa por adelantado los mismos 58 nodos que luego sirve. Solo gana si se lee un id y se abandonan sus socios — y el unico escenario alcanzable es el que mejora.
+- **La decision, con el numero:** **sacarlo del camino de lectura** (no capar ni muestrear). Capar a `top_k` seguiria costando ~100 us **para una senal que esta llamada no lee**, y esa senal exacta ya la escribe otro productor mejor informado. Muestrear seria inventar una tasa sin consumidor.
+- **Dos erratas de la fila, corregidas:** decia 75 ids → 5 625 pares (son **2 775**: 5 625 era 75²) y estimaba ~660 us para 200 ids (medido **330 us en release**: 2x por encima).
+- **Los dos fixtures que ensenaron lo mismo:** norma cero, y —el caro— las llamadas 2..4 volvian por la rama *all-hits* **antes** de `record_co_access`, asi que la tabla nunca pasaba de `min_accesses` y el test habria "demostrado" que el calentador esta muerto **sin haberlo alimentado nunca**. Es la trampa de `FIND-915`/`FIELD_NAMESPACE` otra vez.
+- **Hueco declarado con fila:** no hay telemetria de produccion de `prefetch_hits` → `FIND-939`.
+- **Task file:** [FIND-935](../../tasks/FIND-935.md)
