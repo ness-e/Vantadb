@@ -864,7 +864,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-936` | 🟡 Media | **la cache volatil nunca acierta en el camino de lectura**: `cache_hits=0`; un write-through convertiria 126 us por pata en ~5 us | `src/storage/engine/get.rs` · `src/storage/engine/cache.rs` | 🟡 4-8h | 🟡 Media | 🟡 Pendiente (2026-12-01) - medido por el carril de FIND-932, sin carril | Lo aislo la sonda de `FIND-932`: en la pata lexica, **`cache_hits=0`** de forma consistente. La cache **no la llena la escritura**: solo la llena la lectura o el prefetch, asi que en un workload de lectura pura **nunca hay nada dentro**. **Medición:** el viaje que se pagaria de mas son **126 us por pata** (payload 90 + backend batch 30 + cache lookup 5) frente a **~5 us** de clonar una entrada. **Contrato:** medir primero **quien deberia llenarla** (write-through en `insert`/`update`, o pre-calentado por consulta) y con que clave; y solo despues cablearlo. **Verificación:** la tasa de acierto deja de ser 0 en un workload de lectura pura, y el coste por pata baja sin mover el recall. | Origen: sonda de `FIND-932` (2026-12-01) | Dep: `FIND-932`, `FIND-668` |
 
 ## Media 2026-12-01 - FIND-937
 

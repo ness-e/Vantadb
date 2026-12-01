@@ -2615,3 +2615,14 @@ el propio SDK ya usa— los arregla a los tres.
 - **Lo que el reparto deja para `FIND-917`:** la pata vectorial es el **71-75 %**, y su barrido de ventana es **no monotono** (0,95 / 1,33 / 0,87 ms para ventana 10 / 40 / 80) — firma de `budget = (top_k*10).min(500)` en `vector.rs:122`, no de coste proporcional al trabajo. Anotado en esa fila.
 - **Recall** `09029e78e3467e6d` sin tocar (no se movio una linea de codigo), y el margen 4× intacto.
 - **Task file:** [FIND-929](../../tasks/FIND-929.md)
+
+### La cache no estaba vacia por no llenarse: el unico llenador **borraba lo que escribia** (`FIND-936`)
+
+- **El diagnostico de la fila acerto el hecho y fallo la causa.** `cache_hits=0` era cierto; el mecanismo no. **La escritura si llena** la cache — pero solo con `NodeTier::Hot`, y `UnifiedNode::new` nace **Cold**, asi que el `insert` que sigue hace `invalidate` y **la vacia en la misma llamada**.
+- **Antes de escribir un llenador midio el techo, y era la totalidad:** a 315 claves, **2 100 de 2 100** hidrataciones ya las habia hecho una pata anterior (**100 %**); a 3 150 claves, 3 440 aciertos (52 %). Y lo conto **sobre el nodo hidratado, no sobre el id pedido** — la puerta de `FIND-932` tira 60 de 75 antes de materializar, y contarlos habria inflado el techo a un **100 % falso**.
+- **El llenador es la lectura**, y no por gusto: el conjunto a cachear **solo se conoce tras leerlo**. Write-through obligaria a cachear tambien los Cold — una segunda copia del almacen. **Coste en escritura: cero lineas.**
+- **La clave NO lleva la generacion, y eso es correccion:** los cuatro caminos de escritura ya terminan en `invalidate` (bump + `remove` en seccion critica), y el `remove` no distingue quien lleno. Se hereda la valla de `FIND-222` (generacion muestreada antes de materializar + `or_insert`). Meter el namespace en la clave habria sido **un segundo mecanismo para una garantia que ya tiene test**; cinco tests nuevos lo fijan, incluido *"una escritura se lleva lo que relleno un lector"*.
+- **Medicion emparejada** (maquina cargada: dos binarios alternando, mismo corpus y almacen): acierto **0 → 2 100/2 100**; hidrataciones por 80 consultas **2 415 → 315 (−87 %)**; coste por pata **0,760 → 0,417 ms (−45,1 %)**; los cinco pares entre **−43,6 % y −71,0 %**, ninguno empata. Recall `09029e78e3467e6d` identico; lib **2732/2732**; `readiness` **6/6**.
+- **Bonus no buscado:** la pata vectorial hidrata por el mismo `get_many`, asi que la hibrida cae **1,266 → 0,599 ms**.
+- **Un bug real destapado al rellenar:** `test_get_many_with_partial_cache_miss` fallaba porque `get_many` devolvia **los aciertos de cache antes que lo materializado** — `get_many(&[1,2])` daba `[2,1]`. Existia ya con nodos Hot y no se alcanzaba **porque la cache estaba siempre vacia**. Arreglado en la raiz, no adaptando el test.
+- **Task file:** [FIND-936](../../tasks/FIND-936.md)
