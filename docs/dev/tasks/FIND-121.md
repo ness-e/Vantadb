@@ -10,7 +10,7 @@ id: FIND-121
 
 ## Metadata
 
-- **Estado:** ⏳ IN PROGRESS
+- **Estado:** ✅ COMPLETED (2026-12-01) — **no se implementa, y está medido**: repeat rate 1/50 (0,020), hit-rate efectivo con invalidación 0/50 = 0,000, contra un ahorro de ~6,7 s por acierto. Los slices 2-3 (recall-cache, proxy-context) se cierran con ese número; el slice 3 queda con su propia clave y su propio número si algún día se mide.
 - **Tipo:** feature (observabilidad) — slice de una fila PARCIAL
 - **Zona:** `src/storage/engine/cache.rs`, `src/metrics/core/mod.rs`
 
