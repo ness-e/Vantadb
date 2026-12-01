@@ -2606,3 +2606,12 @@ el propio SDK ya usa— los arregla a los tres.
 - **Tres filas nuevas, todas nacidas de la sonda:** `FIND-935` (el co-access es **O(lote²)** en el camino de lectura: 93 µs = 29 % de `get_many`), `FIND-936` (la cache volatil **nunca acierta**: `cache_hits=0`; el viaje cuesta 126 µs por pata frente a ~5 de un clon) y `FIND-937` (el decode del payload es el 47 % del resto, y el `header.bitset` ya lleva los bits de metadato con semantica Bloom — **medir cobertura antes**, porque si algun nodo vivo no lo lleva se pierden hits).
 - **Y la herramienta de disco que ya existia:** el carril encontro el disco a 8,11 GB y corrio `target-cleanup.ps1 -AutoSafe -MinFreeGB 10`, que podo **239 `.pdb` (9,3 GB)** antes de compilar. **No hay que inventar nada:** lo que falta es que alguien la invoque sin que un agente tenga que acordarse (`FIND-933`).
 - **Task file:** [FIND-932](../../tasks/FIND-932.md)
+
+### La fusion se cierra sin carril: su residuo es el ancho de la resta, no el RRF (`FIND-929`)
+
+- **La disciplina que hace util el numero:** el carril midio en un **worktree limpio**, no en el arbol de trabajo — alli `FIND-936` tenia `get.rs`/`cache.rs` sin commitear con un read-through que hace `cache_hits > 0`, **exactamente el eje de esta fila**. Medir ahi habria atribuido a otro carril un cambio no verificado.
+- **El reparto nuevo:** lexica **0,441 ms (22 %)**, vectorial **1,406 (71 %)**, residuo **0,154 (7,8 %)**; en config ancha (80q) la vectorial sube a **75 %** y el residuo baja a **3,7 %**. El residuo se movio 0,022-0,162 ms en 7 corridas: **su valor lo fija la deriva de la pata vectorial**, que es la que se le resta.
+- **Por que el RRF no crecio:** `c28a6c6b4` toca `lexical.rs`, `get.rs`, `probe.rs`, `serialization/`, `engine/mod.rs` — **ni `fusion.rs` ni `page.rs`**. El codigo del residuo es byte a byte el que se cronometro directo: **33 us p50 = 0,77 us por candidato = 2,0 %**, con los mismos 43 candidatos en 7 corridas.
+- **Lo que el reparto deja para `FIND-917`:** la pata vectorial es el **71-75 %**, y su barrido de ventana es **no monotono** (0,95 / 1,33 / 0,87 ms para ventana 10 / 40 / 80) — firma de `budget = (top_k*10).min(500)` en `vector.rs:122`, no de coste proporcional al trabajo. Anotado en esa fila.
+- **Recall** `09029e78e3467e6d` sin tocar (no se movio una linea de codigo), y el margen 4× intacto.
+- **Task file:** [FIND-929](../../tasks/FIND-929.md)
