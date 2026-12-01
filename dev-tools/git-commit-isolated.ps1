@@ -467,6 +467,24 @@ try {
     & git add -- @Paths
     if ($LASTEXITCODE -ne 0) { throw "git add failed for: $($Paths -join ', ')" }
 
+    # ══ FRONTMATTER OF THE STAGED DOCS (2026-12-01) ══════════════════════════
+    # `check-docs` judges the whole tree (1 025 documents) and only runs in the
+    # pre-push, so a `description` of 406 chars against a 400 limit cost **two
+    # push cycles** on 2026-11-30/12-01 (FIND-921, FIND-923). This checks only
+    # what THIS commit stages, in milliseconds, and does not depend on another
+    # lane's work — which is exactly what made `check-docs` unusable here.
+    $stagedDocs = @(& git diff --cached --name-only 2>$null | Where-Object { $_ -match '^docs/.*\.md$' })
+    if ($stagedDocs.Count -gt 0) {
+        if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+            Write-Host "WARNING: node not found — the staged frontmatter was NOT validated (check-docs will judge it at push)." -ForegroundColor Yellow
+        } else {
+            & node dev-tools/check-staged-frontmatter.mjs @stagedDocs
+            if ($LASTEXITCODE -ne 0) {
+                throw "staged frontmatter rejected — fix the document, not the check (see the lines above)"
+            }
+        }
+    }
+
     # ══ GENERATED DOC INDEX (2026-11-28) ═════════════════════════════════════
     # Closing a task or registering an avance entry changes the frontmatter
     # corpus, so docs/index.md + llms.txt go stale and `gen-index --check` (CI,

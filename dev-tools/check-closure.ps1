@@ -278,6 +278,16 @@ function Invoke-EndToEnd {
     & $write "docs/dev/avance/activo/core.md" "# core`n`n- ``FIND-902`` cerrada.`n"
     $cases += ,@("e2e (c'): removed row with avance entry passes", ((& $run @("-Diff", "-Base", "HEAD", "-Root", $tmp)) -eq 0))
 
+    # (c'') the same close with a task file still in PARCIAL: the avance entry is
+    # there, the row is out, and the work fell short of its bar. That is how
+    # FIND-917 was retired by mistake on 2026-11-30.
+    & $write "docs/dev/tasks/FIND-902.md" "---`ntitle: `"FIND-902`"`nkind: task`n---`n`n- **Estado:** ⏳ IN PROGRESS - soak 8,66x contra una vara de 2x`n"
+    $cases += ,@("e2e (c''): removed row whose task file says PARCIAL is a violation", ((& $run @("-Diff", "-Base", "HEAD", "-Root", $tmp)) -eq 1))
+
+    # (c''') and the same task file once the work is actually done
+    & $write "docs/dev/tasks/FIND-902.md" "---`ntitle: `"FIND-902`"`nkind: task`n---`n`n- **Estado:** ✅ COMPLETED`n"
+    $cases += ,@("e2e (c'''): removed row whose task file says COMPLETED passes", ((& $run @("-Diff", "-Base", "HEAD", "-Root", $tmp)) -eq 0))
+
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 
     $failed = 0
@@ -414,6 +424,21 @@ if ($Diff) {
 foreach ($id in $removedIds) {
     if (Test-AvanceHasId $id) { continue }
     $violations.Add("$id : row removed from docs/dev/Backlog.md with NO entry in docs/dev/avance/ — the close is not registered")
+}
+
+# ── (b2) a row removed while its task file says PARCIAL is not a close ───────
+# Measured 2026-11-30: FIND-917 was retired with its own task file saying the
+# work had fallen short of its bar (soak 8,66x against <=2x). The closure
+# invariant was satisfied — row out, avance entry present — and the row still
+# had to be restored by hand. The avance entry cannot judge that; the task file
+# is the only artefact that knows whether the bar was met.
+foreach ($id in $removedIds) {
+    $tf = Get-TaskFiles $null | Where-Object { $_.BaseName -eq $id } | Select-Object -First 1
+    if (-not $tf) { continue }   # a missing task file is H-08's finding, not this rule's
+    $estado = Get-Estado (Read-Utf8 $tf.FullName)
+    if ($estado -and $estado -notmatch 'COMPLETED') {
+        $violations.Add("$id : row removed while its task file says '$estado' — a row does not close on a partial (restore it, or finish the work)")
+    }
 }
 
 # ── (c) advisory: whole-tree legacy census (never fails by itself)
