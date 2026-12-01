@@ -412,6 +412,112 @@ jobs:
       - name: Public API snapshot matches committed golden file
         run: cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked
 
+  public-api-golden:
+    # FIND-925 (2026-12-01): el UNICO test que detecta una ruptura de la API
+    # publica es `tests/api/public_api.rs`, que compara el golden
+    # `tests/api/public-api.txt` contra el rustdoc JSON real. Hasta hoy lo
+    # corria un solo job, `public-api-snapshot` (`:380`), y su `if:` lo limita a
+    # `main` (`github.ref == 'refs/heads/main' || github.base_ref == 'main'`).
+    # En `develop` NADIE lo ejecutaba, MEDIDO: en el run `46518397455` (push a
+    # `develop`, 2026-11-30) el check-run `Public API Snapshot` aparece
+    # `skipped`. O sea: la unica barrera contra romper la superficie publica se
+    # comprobaba DESPUES de promocionar a `main`, con el cambio ya en la rama
+    # que se publica. Quinta vez en dos dias que un gate no falla porque no
+    # corre (FIND-919 fase cifrada, FIND-914 sin proveedor, `Semver`/`Public
+    # API`, `mcp_tests`).
+    #
+    # MEDIDO, no supuesto (2026-12-01, esta MISMA invocacion):
+    #   cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked
+    #   -> PASS [ 75.949s]  (1 test run: 1 passed, 8 skipped)
+    # con el harness en el pin 1.95.0 del repo y `nightly` instalado al lado
+    # (FIND-920 registro 63.21 s en el mismo escenario: el cuerpo del test es
+    # ~63-76 s caliente y el numero se mueve con el rustdoc, no con el
+    # harness). En CI, el job gemelo de `main`, run `40592702090` (2026-10-27):
+    # job completo 197 s, y el step del test 116 s. Y contencion medida en la
+    # misma maquina, arbol sucio y otra lane compilando en el mismo `target/`:
+    # el MISMO comando tardo 627 s y paso igual - el numero se mueve con el
+    # rustdoc y con la maquina, no con el codigo del test. Por eso el
+    # presupuesto de tiempo NO se deriva del caliente: ver TIMEOUT abajo.
+    #
+    # ¿NIGHTLY? SI - y no por el harness: el test lanza su propio hijo
+    # (`public_api.rs:134`, `.toolchain("nightly")` -> `rustup run nightly cargo
+    # rustdoc`) porque el rustdoc JSON es nightly-only. `rust-setup` instala
+    # SOLO el canal que se le pide (`action.yml:73-77`), asi que un job en
+    # 1.95.0 no tendria `nightly` en rustup y el hijo fallaria. La forma barata
+    # de tenerlo es declarar el canal aqui: un compilador, un target dir, y el
+    # rustdoc reusa los artefactos que el harness acaba de construir (por eso
+    # el step de `main` son 116 s). La alternativa -1.95.0 + `rustup toolchain
+    # install nightly`- SI son dos instrumentos: rust-cache indexa por
+    # toolchain, y el rustdoc del hijo recompilaria todas las dependencias en
+    # nightly dentro de un `target/` poblado por stable (huella distinta). No
+    # se usa. Que el harness pueda ir en stable esta medido y es irrelevante.
+    #
+    # GUARDA POR PATH, la misma que `clippy` (`:272`): el golden solo puede
+    # cambiar si cambia algo que el rustdoc ve (`src/**`, o `Cargo.toml` por
+    # features), y ambos estan en los patrones de `rust-scope` (`:182`). Un push
+    # SOLO-DOCS no ejecuta este job: se omite por `if:` y reporta `skipped`
+    # (= Success, y ademas no es required). Es correcto, no un agujero: no hay
+    # superficie que comparar. Fail-open igual que el resto: si `rust-scope` no
+    # termina bien, corre.
+    #
+    # SIN GUARD DE ACTOR a proposito (a diferencia de `public-api-snapshot`,
+    # `:393`): un bump de dependencias puede mover la superficie por
+    # re-exports, el job no es required -un `skipped` no deja ningun candado sin
+    # medir- y la guarda por path ya lo mantiene fuera de los PRs docs-only. El
+    # coste aceptado es ~2-3 min en un PR de Dependabot que toque Rust.
+    #
+    # REQUIRED: NO, todavia. Mismo criterio que `test-no-embedding-provider`
+    # (FIND-914) y `feature-combos` (FIND-219): un job nuevo gana historial
+    # antes de bloquear merges. La historia que falta es la de `develop` -en
+    # `main` el job gemelo ya la tiene-, y son 3 runs como minimo, no 3 verdes
+    # cualesquiera: (i) un push que toque Rust, verde y con el test EJECUTADO;
+    # (ii) un cambio de superficie con el golden sin actualizar -> ROJO, y el
+    # verde siguiente tras actualizarlo (prueba de que falla por la razon
+    # correcta); (iii) un push solo-docs -> `skipped`. Anadirlo al ruleset es
+    # acto del owner: `23692587` exige hoy 15 contexts y `Public API Snapshot`
+    # no esta entre ellos.
+    #
+    # TIMEOUT = PRESUPUESTO DECLARADO, no un numero inventado: el frio esperado
+    # es el que el propio job de `main` declara ("~6 min on the first cold
+    # rustdoc build", `:384-386`) y el caliente medido son 197 s. 20 min = 3x el
+    # frio declarado, ~6x el caliente medido en CI y ~2x el peor local medido
+    # hoy (627 s, con otra lane compilando el mismo `target/`); el primer run de
+    # `develop` (sin entradas de nightly en rust-cache) es la medicion que
+    # falta.
+    name: Public API Golden (develop)
+    needs: [rust-scope]
+    if: >-
+      !cancelled() &&
+      (github.ref == 'refs/heads/develop' || github.base_ref == 'develop') &&
+      (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: public-api-golden-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          toolchain: nightly
+          install-nextest: true
+          install-llvm-cov: false
+          install-system-deps: true
+          swap-mb: 4096
+
+      - name: Public API golden matches the committed snapshot
+        # `--status-level pass`: el perfil `default` solo imprime los tests
+        # lentos (>60 s: es el `SLOW` de la medicion de arriba). El contrato de
+        # FIND-925 exige que el PASS con su tiempo aparezca en el log del run de
+        # `develop`, y eso no puede depender de que el test tarde mas de 60 s.
+        # `--no-tests=fail`: si alguien des-ignora el test, `--run-ignored
+        # ignored-only` seleccionaria 0 y un verde vacio taparia el cambio.
+        run: >-
+          cargo nextest run -p vantadb --test public_api --run-ignored
+          ignored-only --locked --status-level pass --no-tests=fail
+
   adr-gate:
     # REGLA-5: public API changes require an ADR. Without this job the rule
     # depended on agent memory — this is the mechanical gate. Runs only on PRs
