@@ -1339,3 +1339,12 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Verificacion, con el escenario donde se peleaban:** la suite **completa en paralelo** → `vantadb --lib --features encryption` **2878 passed, 0 failed** (74,73 s) y `vantadb-mcp --lib` **64 passed, 0 failed** (7,42 s). El primer numero re-verifica ademas `FIND-924`: antes de esa fila, la misma invocacion daba **2871 / 7 failed**.
 - **Lo que NO se cierra, y se dice:** la clase vuelve si alguien escribe un `set_var` sobre una variable que el motor lea en tiempo de uso. El grep que la cerraria del todo — *ningun `set_var` sin serializar sobre `VANTADB_*` en tests* — **no esta en ningun gate**. Disciplina, no barrera.
 - **Task file:** [FIND-930](../../tasks/FIND-930.md)
+
+### El pre-push ya atribuye: un rojo ajeno no bloquea, y el paso se reporta `PARTIAL` (`FIND-938`)
+
+- **El diseno elegido fue atribuir, no callar.** No hay `SKIP` nuevo: `verify.ps1` recibe `-ScopeTip` y **clasifica cada fallo de `nextest` contra los ficheros que viajan**. Rojo de un fichero que no viaja **no bloquea** — y el paso se reporta `PARTIAL`, **nunca verde**, que es la diferencia entre un gate honesto y uno apagado. Rojo que viaja **sigue bloqueando**.
+- **Los dos sentidos, probados:** fixture con rojo untracked → `EXIT 0` + *"are NOT a verdict on this push"*; fixture con rojo commiteado y limpio → `EXIT 1` + *"[travels]"*; la mezcla sigue roja.
+- **Fail-closed en cinco bordes:** sin `-ScopeTip`, junit ausente **o stale** (freshness por `LastWriteTimeUtc`), drift de `Cargo.toml`/Lock, test que no mapea a fichero, y error de compilacion en un path que si viaja.
+- **Y el gate puede fallar:** `-ScopeSelfTest` **14/14**; con el clasificador ciego → **2/14 rojos**; con el que nunca bloquea → **3/14**. Los fixtures usan `git init` real y junit real, no asserts sobre constantes.
+- **Lo que queda, declarado con fila:** la atribucion es **por fichero de test, no por crate** (WIP en un modulo padre sigue bloqueando), y el paso **`downstream` sigue siendo de arbol** — la tercera puerta del mismo defecto → `FIND-941`.
+- **Task file:** [FIND-938](../../tasks/FIND-938.md)
