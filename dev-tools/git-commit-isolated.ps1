@@ -467,6 +467,25 @@ try {
     & git add -- @Paths
     if ($LASTEXITCODE -ne 0) { throw "git add failed for: $($Paths -join ', ')" }
 
+    # ══ SHARED FILE NEEDS A CONTENT EXPECTATION (2026-12-01) ════════════════
+    # FIND-921(a): an uncommitted edit to docs/dev/Backlog.md disappeared from
+    # the worktree three times in one day, with exit 0 and no message — the
+    # guard protects the commit and the index, but the WORKTREE of a shared file
+    # is nobody's. The only thing that reported it, every single time, was a
+    # `-ExpectPresent` checked against the blob. So it stops being optional:
+    # a commit that touches the shared Backlog must declare at least one
+    # expectation on it, and the check says exactly which one failed.
+    $touchesShared = @($Paths | Where-Object { $_ -match '(^|[\\/])docs[\\/]dev[\\/]Backlog\.md$' })
+    if ($touchesShared.Count -gt 0 -and $env:ALLOW_NO_BACKLOG_EXPECTATION -ne '1') {
+        $sharedExpectations = @($ExpectPresent | Where-Object { $_ -match '^docs/dev/Backlog\.md::' })
+        if ($sharedExpectations.Count -eq 0) {
+            throw "docs/dev/Backlog.md is in -Paths but no -ExpectPresent declares its content. " +
+            "That file lost an uncommitted edit three times in one day (FIND-921); a content " +
+            "expectation is the only thing that reported it. Add -ExpectPresent 'docs/dev/Backlog.md::<fragment you wrote>' " +
+            "(or ALLOW_NO_BACKLOG_EXPECTATION=1 to accept the blindness, in writing)."
+        }
+    }
+
     # ══ FRONTMATTER OF THE STAGED DOCS (2026-12-01) ══════════════════════════
     # `check-docs` judges the whole tree (1 025 documents) and only runs in the
     # pre-push, so a `description` of 406 chars against a 400 limit cost **two

@@ -11,7 +11,7 @@ description: "Dos incidentes medidos el 2026-11-30. (a) Una edicion sin commitea
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-921`, Alta)
 - **Origen:** cierre de `FIND-829` (2026-11-30)
 - **Prioridad:** 🟠 Alta
-- **Estado:** ⏳ IN PROGRESS - el segundo incidente (b) queda cerrado con guard; el primero (a) sigue abierto con dos caminos y dueño
+- **Estado:** ✅ COMPLETED (2026-12-01) - los dos incidentes cerrados: (b) el indice sale del indice en uso, y (a) un commit que toca el Backlog **no pasa sin una expectativa de contenido sobre el**
 
 ## Los dos incidentes, medidos
 
@@ -51,9 +51,10 @@ No se eligió *rechazar el commit*: eso habría dejado a cualquier carril bloque
 
 ## Lo que sigue abierto (a)
 
-Dos caminos, y ninguno es un parche local:
+**Cerrado el 2026-12-01.** De los dos caminos, se tomó el segundo, por una razón medida: **el único detector que funcionó las tres veces fue una expectativa de contenido**. Así que dejó de ser una disciplina que hay que recordar y pasó a ser un requisito del helper:
 
-1. **Partir el fichero por dominio** (`.opencode/AGENTS.md` ya declaró que `docs/dev/Backlog.md` es el cuello de botella compartido del día). Elimina la clase: nadie edita el fichero de otro.
-2. **Detectar la divergencia**: el helper podría guardar el hash del blob de los ficheros compartidos al empezar y avisar si al stagear es otro. Detecta el síntoma, no la causa.
+> Un commit cuyos `-Paths` incluyen `docs/dev/Backlog.md` **no se crea** si no declara al menos un `-ExpectPresent 'docs/dev/Backlog.md::<fragmento>'`. El mensaje nombra el incidente y el fichero. Escape declarado: `ALLOW_NO_BACKLOG_EXPECTATION=1`, que acepta la ceguera por escrito.
 
-Mientras no se elija, la disciplina que funciona es la que se usó hoy: **la edición y el commit del fichero compartido son la misma operación**, y cada commit lleva su `-ExpectPresent` contra el blob.
+No impide la pérdida — **convierte el silencio en un rojo**. La diferencia es la que hubo entre las tres pérdidas (exit 0, sin mensaje) y el commit de hoy con la expectativa mal escrita: ése **falló y dijo qué fragmento no estaba**.
+
+**El camino estructural (partir el `Backlog.md` por dominio) queda declarado y no hecho**, con su disparador: si dos carriles vuelven a colisionar por ese fichero, o si una expectativa mal copiada llega a bloquear un cierre legítimo más de una vez. Partirlo toca `check-closure`, `check-harness-contract`, `gen-index` y el contrato H-08 a la vez; hacerlo sin ese disparador sería el tipo de refactor que se paga con un rojo de instrumento.

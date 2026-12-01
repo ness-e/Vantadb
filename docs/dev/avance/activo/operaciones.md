@@ -1323,3 +1323,11 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Las 6 premisas refutadas:** no es un fallo, es el gate H-07 haciendo su trabajo. Lo unico que se puede mejorar es que llegue antes, y ya es el paso 1 del contrato.
 - **Las 7 aserciones vacuas:** la cura estructural es `FIND-920` (observables consultables). El resto es review, y decirlo es mas honesto que un lint difuso que simule medir.
 - **El job de CI perdido en el pool de macOS:** un `cancelled` con `steps: []` no es un rojo de codigo; reintentar un job que nunca arranco no esta en nuestras manos. Queda como ruido conocido del pool.
+
+### La expectativa de contenido deja de ser disciplina y pasa a ser requisito (`FIND-921`, mitad a)
+
+- **El dato que decidio el diseno:** de los dos incidentes de `FIND-921`, el que importaba —una edicion sin commitear del `Backlog.md` que desaparece con exit 0— ocurrio **tres veces** y **las tres** lo reporto lo mismo: una `-ExpectPresent` verificada contra el blob. Ningun guard, ningun hook, ningun mensaje.
+- **Lo que se hizo con eso:** no se pidio mas disciplina, se volvio requisito. Un commit cuyos `-Paths` incluyen `docs/dev/Backlog.md` **no se crea** si no declara al menos una expectativa sobre su contenido, y el error nombra el incidente. Escape declarado: `ALLOW_NO_BACKLOG_EXPECTATION=1`.
+- **Medicion:** el intento sin expectativa sale con **exit 2** y el mensaje del incidente, sin crear commit. Y el commit del propio arreglo, con una expectativa **mal copiada** (minuscula contra mayuscula al principio de la frase), **fallo diciendo que fragmento no estaba** — que es exactamente la conversion que se buscaba: de perdida silenciosa a rojo explicado.
+- **Lo que no se hizo, y por que:** partir el `Backlog.md` por dominio elimina la clase, pero toca `check-closure`, `check-harness-contract`, `gen-index` y H-08 a la vez. Queda declarado con su disparador: si dos carriles vuelven a colisionar por ese fichero, o si una expectativa mal copiada bloquea un cierre legitimo mas de una vez.
+- **Task file:** [FIND-921](../../tasks/FIND-921.md)
