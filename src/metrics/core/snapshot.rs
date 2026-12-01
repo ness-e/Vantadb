@@ -163,6 +163,19 @@ pub struct OperationalMetricsSnapshot {
     pub total_filtered_vector_queries: u64,
     /// Total brute-force fallback queries executed when ANN yielded no matches (TEC-04).
     pub brute_fallback_queries: u64,
+    /// Warm ids the co-access warmer handed to the read path (`FIND-939`).
+    ///
+    /// The denominator of `cache_warmer_prefetch_hits`: each attempt is one
+    /// `get()` materialization the warmer caused. A hit count with no
+    /// denominator cannot say whether the warmer pays — only that it landed.
+    pub cache_warmer_prefetch_attempts: u64,
+    /// Warm ids the read path materialized and inserted into the volatile cache
+    /// because the co-access warmer suggested them (`FIND-939`).
+    ///
+    /// A placement, not a re-read. `hits == attempts` is FIND-935's finding read
+    /// off production numbers: the warmer moves the work (+66.8% p50 with it on)
+    /// rather than removing it.
+    pub cache_warmer_prefetch_hits: u64,
     /// Per-subsystem memory breakdown at snapshot time.
     pub memory: MemoryBreakdownSnapshot,
 }

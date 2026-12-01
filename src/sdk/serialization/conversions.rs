@@ -263,6 +263,8 @@ mod tests {
             offload_latency_ms: 60,
             total_filtered_vector_queries: 0,
             brute_fallback_queries: 0,
+            cache_warmer_prefetch_attempts: 0,
+            cache_warmer_prefetch_hits: 0,
             memory,
         };
         let vanta: OperationalMetrics = metrics.into();

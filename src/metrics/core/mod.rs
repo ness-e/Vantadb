@@ -399,10 +399,50 @@ pub fn record_promotion() {
 
 // ── Cache warmer metrics ─────────────────────────────────────
 
+// FIND-939: the warmer's only observable used to be `CacheWarmer::metrics()`,
+// whose single caller was the test module. Nobody could see in production
+// whether the warmer pays. These two are fed at the event (`prefetch_hits` in
+// `CacheWarmer::record_prefetch_hit`, `prefetch_attempts` in
+// `suggest_warm_ids`), never from a sampler — same lesson as FIND-920: a number
+// that only moves when someone remembers to sample is not evidence.
+//
+// The pair is the minimum that makes the question answerable: each attempt is
+// one `get()` materialization the warmer caused, each hit is one of those that
+// landed in the volatile cache. `hits == attempts` means it moved the work
+// rather than removing it (FIND-935: +66.8% p50 with the warmer on).
+static CACHE_WARMER_PREFETCH_ATTEMPTS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CACHE_WARMER_PREFETCH_HITS_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// Record warm ids the co-access warmer handed to the read path (`FIND-939`).
+///
+/// The denominator of [`record_cache_warmer_prefetch_hit`]: the work the warmer
+/// causes. Each id is one `get()` materialization the read path pays for.
+pub fn record_cache_warmer_prefetch_attempts(attempts: u64) {
+    CACHE_WARMER_PREFETCH_ATTEMPTS_TOTAL.fetch_add(attempts, Ordering::Relaxed);
+}
+
+/// Record one warm id the read path materialized and inserted into the volatile
+/// cache (`FIND-939`).
+///
+/// A placement, not a re-read: read it against
+/// `record_cache_warmer_prefetch_attempts` (exposed as
+/// `cache_warmer_prefetch_attempts`) to get a yield. Alone it says nothing —
+/// a hit count with no denominator cannot answer "does this pay".
+pub fn record_cache_warmer_prefetch_hit() {
+    let total = CACHE_WARMER_PREFETCH_HITS_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(not(feature = "prometheus"))]
+    let _ = total;
+    // Keep the registered gauge honest without a sampler: it is set from the
+    // cumulative total at the event, so a scrape always sees the current count.
+    set_gauge!(CACHE_WARMER_PREFETCH_HITS, total);
+}
+
 /// Snapshot cache warmer metrics into Prometheus gauges.
-/// ponytail: `#[allow(dead_code)]` — called from `CacheWarmer::metrics()` which
-/// is only called from tests; wire into a periodic tick when one exists.
-#[allow(dead_code)]
+///
+/// `FIND-939`: test-only. Production reads the pair from
+/// `OperationalMetricsSnapshot`; this bundle is kept for tests that want the
+/// five numbers at once.
+#[cfg(test)]
 pub(crate) fn record_cache_warmer_metrics(metrics: crate::cache_warmer::CacheWarmerMetrics) {
     #[cfg(not(feature = "prometheus"))]
     let _ = metrics;
@@ -808,6 +848,9 @@ pub fn operational_metrics_snapshot() -> OperationalMetricsSnapshot {
         offload_latency_ms: LAST_OFFLOAD_LATENCY_MS.load(Ordering::Relaxed),
         total_filtered_vector_queries: TOTAL_FILTERED_VECTOR_QUERIES.load(Ordering::Relaxed),
         brute_fallback_queries: BRUTE_FALLBACK_QUERIES.load(Ordering::Relaxed),
+        cache_warmer_prefetch_attempts: CACHE_WARMER_PREFETCH_ATTEMPTS_TOTAL
+            .load(Ordering::Relaxed),
+        cache_warmer_prefetch_hits: CACHE_WARMER_PREFETCH_HITS_TOTAL.load(Ordering::Relaxed),
         memory: memory_breakdown_snapshot(),
     }
 }
@@ -923,6 +966,31 @@ mod tests {
         assert!(after.text_index_rebuilds > before.text_index_rebuilds);
         assert!(after.derived_index_rebuilds > before.derived_index_rebuilds);
         assert!(after.sparse_index_rebuilds > before.sparse_index_rebuilds);
+    }
+
+    /// `FIND-939`: the warmer's pair is on the snapshot, and the two recorders
+    /// are independent — an attempt is not a hit.
+    #[test]
+    fn test_record_cache_warmer_prefetch_pair() {
+        let before = operational_metrics_snapshot();
+        record_cache_warmer_prefetch_attempts(3);
+        record_cache_warmer_prefetch_hit();
+        let after = operational_metrics_snapshot();
+        // Shared statics: other tests can bump these, so only the delta is ours.
+        let attempts_delta = after
+            .cache_warmer_prefetch_attempts
+            .saturating_sub(before.cache_warmer_prefetch_attempts);
+        let hits_delta = after
+            .cache_warmer_prefetch_hits
+            .saturating_sub(before.cache_warmer_prefetch_hits);
+        assert!(
+            attempts_delta >= 3,
+            "3 warm ids handed out must be 3 attempts, got {attempts_delta}"
+        );
+        assert!(
+            hits_delta >= 1,
+            "1 recorded hit must be 1 hit, got {hits_delta}"
+        );
     }
 
     #[test]
