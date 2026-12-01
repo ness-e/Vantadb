@@ -2658,3 +2658,11 @@ el propio SDK ya usa— los arregla a los tres.
 - **Techo declarado:** el par mide **rendimiento de colocacion, no beneficio**. El beneficio solo se ve comparando servido/tiempo, que es lo que `FIND-935` midio a mano.
 - **Y una verificacion que queda para CI, no para aqui:** el golden `public-api.txt` crece **4 lineas** (2 campos y 2 funciones, porque `pub use core::*` hace publicas las `record_*`). **No se pudo correr en local** porque el pin de nightly vive en el workflow, y un canal flotante reproduce el ruido de `FIND-931`. El veredicto es el job `public-api-golden` — que es exactamente para lo que `FIND-925` lo puso y `FIND-931` le puso el pin.
 - **Task file:** [FIND-939](../../tasks/FIND-939.md)
+
+### `FIND-933` retirada: la premisa era falsa y su remedio habria empeorado el estado
+
+- **Lo que decia:** *"el workspace no declara `[profile.dev]` ni `[profile.test]`, asi que rustc emite DWARF completo"* — y proponia `debug = "line-tables-only"`.
+- **Lo que hay en HEAD:** `Cargo.toml:760-762` declara `[profile.dev]` con `opt-level = 1`, **`debug = 0`** y `strip = "none"` desde `db6ad7f79` (**26-nov**); y `Cargo.toml:772` tiene `incremental = false` desde `5a614422e3` (**28-nov**). Los **47 GB** de `debug` eran `target/debug/incremental`, **ya desactivado cinco dias antes** de que yo escribiera la fila.
+- **Por que el remedio era peor que el problema:** `debug = "line-tables-only"` **sube** `debug` de `0` a un nivel con informacion. Habria re-inflado los artefactos **para arreglar un sintoma que ya estaba apagado por otra via**.
+- **Por que se escribio mal, y es la leccion:** el comando `rg '^\[profile\.(dev|test)\]' Cargo.toml` no devolvio nada en mi terminal y lo interprete como ausencia de la seccion, **sin abrir el fichero**. El instrumento fallo y crei al instrumento en vez de al fichero — la regla que esta semana hemos aplicado a otras 30 filas, aplicada a la mia.
+- **Quien la cazo:** la auditoria **A6**, que **re-ejecuto la premisa en vez de leerla**. Es el `H-07` haciendo exactamente lo que existe para hacer.
