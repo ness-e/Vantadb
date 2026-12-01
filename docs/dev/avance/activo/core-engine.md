@@ -2531,3 +2531,12 @@ el propio SDK ya usa— los arregla a los tres.
 - **Task files:** [FIND-915](../../tasks/FIND-915.md), [FIND-916](../../tasks/FIND-916.md)
 - **Ids:** `FIND-915`, `FIND-916`, `FIND-906`, `FIND-554`, `FIND-917`, `FIND-596`
 
+### El indice expone cuantas veces se reconstruyo, sin leer un timestamp (`FIND-920`)
+
+- **El problema era el observable, no el test:** el review de `FIND-829` cazo que el test del rebuild afirmaba *"el spec vuelve a coincidir"*, y **una reescritura solo-de-estado tambien lo satisfacia**. Lo unico consultable era `rebuilt_at_ms`, un timestamp que hay que interpretar. De las **siete** aserciones vacuas de la sesion, **ninguna la cazo un test**.
+- **El cambio:** tres contadores monotonos en `OperationalMetricsSnapshot` (`text`, `derived`, `sparse`) incrementados en el **borde de materializacion** de los postings, justo despues del `write_backend_batch` — no donde se estampa el timestamp. El camino que satisfacia la asercion vieja (rama `else if !has_state`) **no entra al rebuild**, asi que no incrementa.
+- **RED demostrado antes del GREEN:** *"the writable reopen must REBUILD the postings (text_index_rebuilds 0 -> 0)"* falla sin el incremento y pasa con el, sin leer un timestamp en ningun punto.
+- **Medicion:** `serialization` **268 passed** · `metrics::` **71 passed** · clippy 0 con `--features encryption`.
+- **Contrato publico declarado:** 3 campos y 3 funciones aditivas en `vantadb::metrics`; el golden `tests/api/public-api.txt` se actualizo por insercion ordenada (6 lineas, 0 borrados) porque el generador exige rustdoc nightly, y **el job es main-only**: si el golden esta mal, el rojo aparece en la primera promocion a `main`. Queda escrito aqui, no descubierto alla.
+- **Flaky ajeno, medido y no tocado:** la corrida completa da **2867 passed, 9 failed**; los nueve pasan en aislamiento y con `--test-threads=1`. Son colisiones de estado compartido en tests de imagen HNSW (bytes de cabecera `left: 9, right: 8`), no de este cambio.
+- **Task file:** [FIND-920](../../tasks/FIND-920.md)
