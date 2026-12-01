@@ -73,6 +73,48 @@ reflexión hoy la llama; lo que falta no es un llamador, es un **consumidor**.
 superficie con cero consumidores, y `CONFIGURATION.md` (fuera del write-scope de esta
 fila) tendría que documentar un knob que nadie gira.
 
+## Decisión 2026-12-01 — la reflexión se documenta como API para hosts (no se cablea)
+
+Re-medido en `HEAD` `d380c9202`, con el mismo criterio que la fila pide: `rg` de cada
+símbolo fuera de sus tests.
+
+| Símbolo | Comando | Producción | Tests / re-exports |
+|---|---|---|---|
+| `perform_auto_recall_scored` | `rg -n "perform_auto_recall_scored" --glob '*.rs' .` | **1**: `vantadb-node/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134` · `core/hooks/mod.rs:11` |
+| `reflect_session` | `rg -n "reflect_session" --glob '*.rs' .` | **0** | definición `reflection/mod.rs:351` + **9** en `tests/reflection.rs` |
+| `load_reflection_run` | `rg -n "load_reflection_run" --glob '*.rs' .` | **0** | definición `reflection/mod.rs:322` + 1 en `tests/reflection.rs` |
+
+**Decisión:** scoring queda **cerrado** (consumidor de producción, perilla de host
+`memoryRecall({trust_aware:true})`, default byte-idéntico). Reflexión se **documenta
+como API para hosts** y no se cablea: la sección
+[Host API for composite scoring and reflection](../../api/VANTA_MEMORY.md#host-api-for-composite-scoring-and-reflection-find-290)
+dice qué hace cada primitiva, para quién es, qué **no** promete — y qué se pierde y
+quién paga si algún día se cablea.
+
+**Por qué no se cablea (las tres razones siguen medidas, no heredadas):** el pase acuña
+un namespace por sesión y por pase (`generate_run_id` hashea `now_ms`), **nada poda
+`reflection/`** (el pase de decay filtra `l1/` en `services/scheduler.rs:229`) y **nadie
+lee el resultado** (`load_reflection_run` sin llamadores de producción). Cablearlo sin
+promotion añade bytes, no valor.
+
+**Lo que sí cambió en código** (doc, no comportamiento): invariante 4 en
+`vanta-memory/src/core/reflection/mod.rs` — *the caller owns retention* — y una frase
+en el doc de `reflect_session`. Un host que llame al pase ahora lee, en el propio
+código, que la poda es suya.
+
+**Delta restante después de esta decisión:**
+
+| Delta | Estado |
+|---|---|
+| (a) scoring con consumidor | **cerrado** (`vantadb-node`) |
+| (a') reflexión sin consumidor | **cerrado por decisión**: API para hosts, documentada |
+| (b) promotion de lecciones a L1 | abierto, **fuera de scope por diseño** (`reflection/mod.rs:6`, `:245`) — dueño: carril de memoria |
+| (c) wiring del pase | bloqueado por (b) + falta regla de retención para `reflection/` |
+
+**Cero código de producto tocado.** Verificación: `git diff --stat` de este cierre
+muestra `docs/api/VANTA_MEMORY.md` + `docs/dev/tasks/FIND-290.md` + comentarios en
+`vanta-memory/src/core/reflection/mod.rs`.
+
 ## Contrato mecánico
 
 | Check | Comando | Resultado |

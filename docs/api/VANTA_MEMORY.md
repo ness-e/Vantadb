@@ -192,7 +192,8 @@ is a host agent runtime via `DIST-19` (`VantaCognitiveAPI`) — e.g. Ego.
 
 | Primitive | Status | Tracked in | Consumer / trigger |
 |---|---|---|---|
-| Composite scoring + reflection (`perform_auto_recall_scored`, `reflect_session`) | Opt-in, byte-identical by default | `FIND-290` | Host config + scheduler (`WIRE-15`); lesson promotion with quality gate |
+| Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb-node/src/lib.rs:48,1227`) — the knob is the host's |
+| Reflection (`reflect_session`, `load_reflection_run`) | **Host API by decision** (2026-12-01): no in-repo caller, retained on purpose | `FIND-290` | A host calls it and owns retention of `reflection/` + promotion to L1 (`WIRE-15`) |
 | L1 decay pass + prune gate (`run_decay_pass`, `is_prune_eligible`) | Read-only pass delivered; auto-prune out of contract | `FIND-289` | Maintenance cycle of the host/scheduler |
 | Task checkpoints (`begin`/`advance`/`load`) | API + resume test delivered | `FIND-288` | Host wires `begin`/`advance`/`load` per task |
 | Tool-call offload hook (`AfterToolCallHook`) | Storage + cursor + reclaimer delivered | `FIND-295` | Host post-tool-call capture, or declared host-API |
@@ -690,7 +691,12 @@ metric on the fixture improves the fresh+important record's rank 2 → 1
 (before `[r1,r2,r3,r4]` → after `[r2,r1,r3,r4]`); uniform signals preserve the
 legacy order; the existing entry points keep the legacy ordering
 **byte-identical** (opt-in by construction — no caller changes behavior).
-In-repo consumers today: **none** — activation is a host decision (FIND-290).
+**In-repo consumer** (measured 2026-12-01): `vantadb-node` imports it
+(`vantadb-node/src/lib.rs:48`) and calls it with `CompositeScoring::default()` when
+`memoryRecall` receives `trust_aware: true` (`:1227`, landed by FIND-320 S8). Every
+other caller stays on the legacy ordering — that is the opt-in contract, not an
+unfinished wiring. Host contract and the cost of it: [Host API for composite scoring
+and reflection](#host-api-for-composite-scoring-and-reflection-find-290).
 
 ## Reflection (MEMG-21)
 
@@ -729,8 +735,79 @@ let run = reflect_session(&db, "sess-1", now_ms, &ReflectionConfig::default())?;
 **byte-identical** (payload comparison, all records still present); same
 salt + `now_ms` → identical run (deterministic lessons); the persona type is
 ignored; a configured runner overrides the digest and its label is persisted.
-In-repo consumers today: **none** — promotion of lessons to L1 and its wiring
-into the scheduler are deferred → FIND-290 (Backlog).
+In-repo consumers today: **none** — `reflect_session` is a host API by decision
+(2026-12-01); promotion of lessons to L1 and its wiring into the scheduler are
+deferred → [Host API for composite scoring and
+reflection](#host-api-for-composite-scoring-and-reflection-find-290) (`WIRE-15`).
+
+## Host API for composite scoring and reflection (FIND-290)
+
+**Decision (2026-12-01):** neither primitive gets a new in-repo caller. Composite
+scoring already has one (the `vantadb-node` recall knob, above); the reflection pass is
+published here as a **host API** and is deliberately not connected to any scheduler or
+maintenance cycle inside this repo. This section is the contract, so the question is
+not reopened without new evidence.
+
+Measurement it rests on (`HEAD` 2026-12-01, `rg` over `*.rs`):
+
+| Symbol | Production callers | Everything else |
+|---|---|---|
+| `perform_auto_recall_scored` | **1** — `vantadb-node/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134`, re-export in `core/hooks/mod.rs:11` |
+| `reflect_session` | **0** | definition `reflection/mod.rs:351` + 9 call sites in `vanta-memory/tests/reflection.rs` |
+| `load_reflection_run` | **0** | definition `reflection/mod.rs:322` + 1 call site in the same test file |
+
+### What each one does
+
+| Primitive | One line | Contract |
+|---|---|---|
+| Composite scoring | Re-ranks recall candidates by `w_rel` · relevance + `w_rec` · recency + `w_imp` · importance (defaults 0.5/0.3/0.2) instead of relevance alone | [Composite scoring](#composite-scoring-memg-21) |
+| Reflection | Turns a session's **episodic** records into `WorkMethod` lessons that cite their source ids, in a separate namespace | [Reflection](#reflection-memg-21) |
+
+### Who it is for
+
+Hosts that already own the policy. `vanta-memory` is an internal workspace member
+consumed in-process by `vantadb-mcp`, `vanta-proxy` and `desktop/src-tauri`, and it is
+publishable (DIST-01, held in `release-plz.toml`) — so the audience is the `DIST-19`
+`VantaCognitiveAPI` façade that `vantadb-node` exposes plus any host that links the
+crate directly.
+
+The host decides the weights, whether the composite runs at all, the reflection cadence,
+and — the part that makes the pass useful — what happens to the lessons afterwards.
+
+### What it does NOT promise
+
+| Not promised | Consequence for the caller |
+|---|---|
+| Accuracy. The weights are declared policy (CrewAI defaults, cited in the module doc), not a calibration for this engine | Do not read `0.5/0.3/0.2` as tuned |
+| A behavior change for existing callers | Every entry point except the opt-in one keeps the legacy ordering byte-identical (pinned by `tests/composite_scoring.rs`) |
+| A schedule | `reflect_session` is pull-based. Nothing in this repo runs it; that is a host decision, not a missing line |
+| Mutation of `l1/` | The pass leaves `l1/<session>` byte-identical. **Promotion of lessons into L1 is unimplemented and out of scope** (`reflection/mod.rs:6`, `:245`) |
+| Retention of `reflection/` | Each pass mints `reflection/<session>/<run_id>` (`generate_run_id` hashes `now_ms`) and **nothing prunes it**: the decay/prune pass filters `l1/` only (`vanta-memory/src/services/scheduler.rs:229`). The caller owns cleanup |
+| A stability promise for external crates | The stable contract here is scoped to **in-repo** consumers; publishing the crate does not extend it |
+
+### Cost of this decision, stated once
+
+**What is lost by documenting instead of wiring.** A working, tested pass that no
+product path exercises: `reflect_session` and `load_reflection_run` are reachable only
+from tests, so a user of the default product cannot tell reflection exists, and the
+path rots against future changes to `read_active_session_records`, `MemoryRecord` or
+`sanitize_component` at the speed of its test maintenance — no faster, no slower.
+Pretending otherwise (a `main`, a bench, a scheduler tick) would convert "no consumer"
+into "a consumer that serves nobody", plus a measurable leak.
+
+**Who pays if it is wired.** Not this crate. The order is fixed by the measurement
+above:
+
+1. **Promotion first** — port `promote_dream_run` (`core/dream/mod.rs:927`, already
+   consumed by `vantadb-mcp/src/dreams.rs:275`) over `reflection/<s>/<run_id>`, with a
+   quality gate and the provenance already written at `reflection/mod.rs:254-260`.
+   Without it, lessons are bytes nobody reads.
+2. **Retention second** — a rule for `reflection/`; today there is none, and the
+   namespace count grows with `sessions × passes`, not with usage.
+3. **The wiring third** — the scheduler tick or the host call (`WIRE-15`).
+
+Steps 1–2 are the memory lane; step 3 belongs to whoever owns the host. Inverting the
+order is the speculative wiring MEMG-21 pre-mortem #2 rejects, with a leak attached.
 
 ## Contratos clave
 

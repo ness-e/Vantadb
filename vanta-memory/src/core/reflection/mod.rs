@@ -27,6 +27,12 @@
 //! 3. **Explicit precondition** — fewer than `ReflectionConfig::min_episodic`
 //!    episodes → `ReflectionError::NotEnoughMaterial` (skip is observable,
 //!    never silent).
+//! 4. **The caller owns retention** — every pass mints a new
+//!    `reflection/<sanitized_session>/<run_id>` (`generate_run_id` hashes
+//!    `now_ms`), and nothing in this crate prunes that prefix: the
+//!    decay/prune maintenance pass walks `l1/` only. A host that runs the pass
+//!    on a schedule must also delete old runs; the count grows with
+//!    `sessions × passes`, not with usage.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -347,7 +353,9 @@ pub fn load_reflection_run(
 /// declared `ReflectionConfig::min_episodic` precondition, produces lessons
 /// (runner when configured, deterministic digest otherwise) and persists the
 /// [`ReflectionRun`] under `reflection/<session>/<run_id>`. Pull-based — the
-/// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`).
+/// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`),
+/// and the owner also owns retention of the runs it creates: this crate has no
+/// pruning rule for `reflection/` (invariant 4 above).
 pub fn reflect_session(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
