@@ -2,6 +2,43 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// ── FIND-927/928: recall embed-hook lifecycle counters ─────────────────────
+//
+// The row's contract is to measure *inside the server*, not to infer from
+// source: how many times a `memory_recall` resolves the embedding provider,
+// and what each resolve costs. They live here, process-global, because the
+// hook is built inside `handle_tools_call` — whose signature is public and
+// must not grow a metrics parameter for a diagnostic.
+//
+// `provider_resolves` counts every `get_embedding_provider()` call the handler
+// makes for a recall (one per construction *request*; while the process-warm
+// ONNX state survives, a resolve is a ~0.1 ms slot lookup, which is exactly
+// what `*_NS` is there to expose).
+pub(crate) static RECALL_PROVIDER_RESOLVES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static RECALL_PROVIDER_RESOLVE_NS: AtomicU64 = AtomicU64::new(0);
+/// Embeddings actually attempted through the hook body (0 = the guard kept the
+/// vector arm from running at all).
+pub(crate) static RECALL_HOOK_EMBEDS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static RECALL_HOOK_EMBED_NS: AtomicU64 = AtomicU64::new(0);
+
+/// Record one provider resolve and how long it took.
+///
+/// Same `cfg` as its only callers (`query_embed_hook`'s two variants): a build
+/// without an embedding feature resolves no provider, so the helper would be
+/// dead code there — and the statics stay readable (they report zeros).
+#[cfg(any(feature = "embed-local", feature = "remote-inference"))]
+pub(crate) fn count_provider_resolve(elapsed: std::time::Duration) {
+    RECALL_PROVIDER_RESOLVES.fetch_add(1, Ordering::Relaxed);
+    RECALL_PROVIDER_RESOLVE_NS.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+}
+
+/// Record one hook-body embed and how long it took.
+#[cfg(any(feature = "embed-local", feature = "remote-inference"))]
+pub(crate) fn count_hook_embed(elapsed: std::time::Duration) {
+    RECALL_HOOK_EMBEDS.fetch_add(1, Ordering::Relaxed);
+    RECALL_HOOK_EMBED_NS.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+}
+
 // ── Request-scoped metrics ─────────────────────────────────────────────────
 
 #[derive(Default)]

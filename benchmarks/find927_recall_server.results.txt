@@ -1,0 +1,108 @@
+# FIND-927 / FIND-928 - the recall embedding gate, measured INSIDE the server
+# ============================================================================
+# Instrument: benchmarks/find927_recall_server.py -- drives a real
+# `vantadb-server --mcp` over its own stdio protocol and reads the server's own
+# counters back through the `capabilities` tool (`embedding.recall_hook`):
+#   provider_resolves    recalls that asked the engine for a provider
+#   provider_resolve_ms  what those resolves cost (warm slot lookup vs cold build)
+#   embeds               hook-body runs (0 = the recall guard kept the arm out)
+#
+# Machine  one Windows box, one store snapshot, one query.
+# Stores   find927-store      = copy of C:/Users/Eros/.vantadb, 0 usable vectors
+#          find927-vecstore   = fresh store + one L1 record WITH a 384-dim vector
+# Builds   BEFORE = HEAD (f7adc6166) with the eager gate, binary kept aside
+#          AFTER  = HEAD + the lazy hook (this commit)
+#          LIVE   = C:/Users/Eros/.cargo/bin/vantadb-server.exe (release v0.9.0)
+# Limits   the first recall of a process pays the cold ONNX session build in both
+#          builds; only the per-recall construction count and the warm timings are
+#          the gate's business.
+
+########## LIVE SERVER, AS IT RUNS TODAY ##########
+# One process, PID 34716, started 2026-12-01 03:47, still alive while measured.
+# Timed from an MCP client over the server's own protocol, 3 recalls, same query:
+#   3071 ms / 2650 ms / 2716 ms   effective_mode=keyword  recalled=0
+# Every call pays the whole cost: nothing survives between calls.
+
+########## v0.9.0 (the installed binary the live server runs) ##########
+# Same store, same query, 4 recalls, one process:
+#   2777.9 / 2791.0 / 2701.2 / 2918.2 ms
+# Cause, named not guessed: v0.9.0 does NOT contain FIND-706.
+#   git merge-base --is-ancestor 82077466c v0.9.0  -> NO
+#   git show v0.9.0:src/llm.rs | grep -c WARM_LOCAL -> 0   (HEAD: 7)
+# v0.9.0's `LocalOnnxProvider::from_llm_cfg` builds tokenizer + `commit_from_file`
+# on EVERY construction, so each recall loads the ONNX session again.
+
+########## BEFORE-FIX (eager hook) / VECTORLESS POOL ##########
+server   vantadb-server-before.exe (HEAD, eager gate)
+store    find927-store
+init     869.2 ms
+embedding provider=local_onnx status=Ready fallback=False
+counters before  {"embeds":0,"provider_resolves":0,"provider_resolve_ms_total":0.0}
+recall 1    1242.4 ms  effective_mode=keyword recalled=0
+recall 2       0.8 ms  effective_mode=keyword recalled=0
+recall 3       0.5 ms  effective_mode=keyword recalled=0
+recall 4       0.4 ms  effective_mode=keyword recalled=0
+recall 5       0.4 ms  effective_mode=keyword recalled=0
+counters after   {"embeds":0,"provider_resolves":5,"provider_resolve_ms_total":1241.7}
+
+DELTA over 5 recalls: provider_resolves=5 embeds=0 resolve_ms_total=1241.7
+per recall: resolves=1.00 embeds=0.00 resolve_ms=248.3
+# 1 construction per request, and 0 embedding calls: the guard was doing its job
+# (FIND-928) while the gate still built a provider whose vector could not rank.
+
+########## AFTER-FIX (lazy hook) / VECTORLESS POOL ##########
+server   target/debug/vantadb-server.exe (HEAD + lazy hook)
+store    find927-store
+init     866.7 ms
+embedding provider=local_onnx status=Ready fallback=False
+counters before  {"embeds":0,"provider_resolves":0,"provider_resolve_ms_total":0.0}
+recall 1       0.7 ms  effective_mode=keyword recalled=0
+recall 2       0.4 ms  effective_mode=keyword recalled=0
+recall 3       0.3 ms  effective_mode=keyword recalled=0
+recall 4       0.4 ms  effective_mode=keyword recalled=0
+recall 5       0.4 ms  effective_mode=keyword recalled=0
+counters after   {"embeds":0,"provider_resolves":0,"provider_resolve_ms_total":0.0}
+
+DELTA over 5 recalls: provider_resolves=0 embeds=0 resolve_ms_total=0.0
+per recall: resolves=0.00 embeds=0.00 resolve_ms=0.0
+# 0 constructions, p50 0.4 ms. The cold build the pool could never use is gone:
+# 1242.4 ms -> 0.7 ms on the first recall, and identical keyword answers.
+
+########## BEFORE-FIX (eager hook) / POOL WITH A USABLE VECTOR ##########
+server   vantadb-server-before.exe
+store    find927-vecstore (one L1 record with a 384-dim vector, written by memory_put)
+init     777.6 ms
+memory_put        5.3 ms
+recall 1    1860.7 ms  effective_mode=keyword recalled=1
+recall 2       0.6 ms  effective_mode=keyword recalled=1
+recall 3       0.6 ms  effective_mode=keyword recalled=1
+counters after   {"embeds":3,"provider_resolves":6,"provider_resolve_ms_total":1846.3}
+
+DELTA over 3 recalls: provider_resolves=6 embeds=3 resolve_ms_total=1846.3
+per recall: resolves=2.00 embeds=1.00 resolve_ms=615.4
+# 2 constructions per recall: one eager (its synthetic check) + one in the hook.
+
+########## AFTER-FIX (lazy hook) / POOL WITH A USABLE VECTOR ##########
+server   target/debug/vantadb-server.exe
+store    find927-vecstore
+init     890.5 ms
+memory_put        6.0 ms
+recall 1    1219.8 ms  effective_mode=keyword recalled=1
+recall 2       0.5 ms  effective_mode=keyword recalled=1
+recall 3       0.5 ms  effective_mode=keyword recalled=1
+counters after   {"embeds":3,"provider_resolves":3,"provider_resolve_ms_total":1210.9}
+
+DELTA over 3 recalls: provider_resolves=3 embeds=3 resolve_ms_total=1210.9
+per recall: resolves=1.00 embeds=1.00 resolve_ms=403.6
+# 1 construction per recall - exactly the one the vector arm needs. `embeds`
+# unchanged (3), same answers, same mode: the arm is alive, the extra build is not.
+# (The seeded record's flat vector scores under MIN_COSINE_SIMILARITY, so the hit
+# comes from the keyword pool and the mode stays `keyword` in BOTH builds - the
+# arm still ran, which is what the counter above proves.)
+
+########## THE GATE ITSELF ##########
+# vantadb-mcp/tests/find927_lazy_embed_hook.rs, run against the eager gate:
+#   test vector_pool_builds_exactly_one_provider ... FAILED   left: 2  right: 1
+#   test vectorless_pool_builds_no_provider        ... FAILED   left: 3  right: 0
+# and against the lazy hook:
+#   test result: ok. 2 passed; 0 failed

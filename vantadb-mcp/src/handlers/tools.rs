@@ -2439,10 +2439,12 @@ pub fn handle_tools_call(
             // EMB-15: hook de query con el MISMO proveedor (antes `None` →
             // keyword siempre, D38). Sin proveedor → `None` + modo keyword
             // avisado (`effective_mode`, nunca error duro).
+            //
+            // FIND-927/928: the hook is lazy — `query_embed_hook()` no longer
+            // builds the provider, so this line is free. The "embedding
+            // unavailable" warning the eager gate used to raise here now comes
+            // from the hook body, which only runs when the pool can rank.
             let hook = query_embed_hook();
-            if hook.is_none() {
-                warn!("memory_recall: embedding unavailable — keyword fallback");
-            }
             match perform_auto_recall_governed(
                 &embedded,
                 params,
@@ -3210,6 +3212,36 @@ pub fn handle_tools_call(
                 }
             }
             out["embedding"] = emb;
+            // FIND-927/928: the recall embed-hook lifecycle, measured in this
+            // process. `provider_resolves` is the number of times a
+            // `memory_recall` asked the engine for a provider; `*_ms` is what
+            // those resolves cost (a warm slot lookup vs a cold ONNX build).
+            if let Some(obj) = out["embedding"].as_object_mut() {
+                use std::sync::atomic::Ordering::Relaxed;
+                let resolves = crate::metrics::RECALL_PROVIDER_RESOLVES.load(Relaxed);
+                let resolve_ns = crate::metrics::RECALL_PROVIDER_RESOLVE_NS.load(Relaxed);
+                let embeds = crate::metrics::RECALL_HOOK_EMBEDS.load(Relaxed);
+                let embed_ns = crate::metrics::RECALL_HOOK_EMBED_NS.load(Relaxed);
+                obj.insert(
+                    "recall_hook".to_string(),
+                    json!({
+                        "provider_resolves": resolves,
+                        "provider_resolve_ms_total": resolve_ns as f64 / 1e6,
+                        "provider_resolve_ms_mean": if resolves == 0 {
+                            0.0
+                        } else {
+                            resolve_ns as f64 / 1e6 / resolves as f64
+                        },
+                        "embeds": embeds,
+                        "embed_ms_total": embed_ns as f64 / 1e6,
+                        "embed_ms_mean": if embeds == 0 {
+                            0.0
+                        } else {
+                            embed_ns as f64 / 1e6 / embeds as f64
+                        },
+                    }),
+                );
+            }
             // MEM-72: the memory ingest pipeline is a separate (LLM) subsystem
             // whose degraded state was invisible here — "no runner" and "no
             // work" looked identical. Additive key: `ingest` reports the runner
@@ -5311,20 +5343,42 @@ fn try_embed_query(text: &str) -> Result<Vec<f32>, String> {
 }
 
 // ── EMB-15 + FIND-681: hook de query para `memory_recall` ──────────────────
+/// Resolve the embedding provider, counting the resolve and its cost
+/// (FIND-927/928 instrumentation — see `crate::metrics`).
+#[cfg(any(feature = "embed-local", feature = "remote-inference"))]
+fn resolve_embed_provider() -> Box<dyn vantadb::llm::EmbeddingProvider> {
+    let started = std::time::Instant::now();
+    let provider = vantadb::llm::get_embedding_provider();
+    crate::metrics::count_provider_resolve(started.elapsed());
+    provider
+}
+
 #[cfg(any(feature = "embed-local", feature = "remote-inference"))]
 fn query_embed_hook() -> Option<vanta_memory::core::record::EmbedFn> {
-    if vantadb::llm::get_embedding_provider().is_synthetic() {
-        return None;
-    }
+    // FIND-927/928: the provider is built **inside** the closure, on its first
+    // and only call. Building it here cost one full resolve per request even
+    // when the pool has no usable vector — the recall's guard then never calls
+    // the hook, so the resolve was pure loss (measured: 2.7 s per recall on a
+    // binary without the process-warm ONNX state, 0.2 ms with it). Lazy is
+    // never worse: when the pool *can* rank, the closure resolves exactly once,
+    // which is precisely the construction the eager gate did.
     Some(std::sync::Arc::new(move |q: &str| {
-        let provider = vantadb::llm::get_embedding_provider();
-        if provider.is_synthetic() {
-            return None;
-        }
-        match provider.embed_query(q) {
-            Ok(v) if !v.is_empty() && v.iter().any(|&x| x != 0.0) => Some(v),
-            _ => None,
-        }
+        let started = std::time::Instant::now();
+        let provider = resolve_embed_provider();
+        let out = if provider.is_synthetic() {
+            // The honest signal the eager gate used to emit, now raised only
+            // when a recall actually needed a vector (never for a vectorless
+            // pool, where "embedding unavailable" was noise).
+            warn!("memory_recall: embedding provider is synthetic — keyword fallback");
+            None
+        } else {
+            match provider.embed_query(q) {
+                Ok(v) if !v.is_empty() && v.iter().any(|&x| x != 0.0) => Some(v),
+                _ => None,
+            }
+        };
+        crate::metrics::count_hook_embed(started.elapsed());
+        out
     }))
 }
 
