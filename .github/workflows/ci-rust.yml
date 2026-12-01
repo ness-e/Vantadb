@@ -293,6 +293,24 @@ jobs:
         # Verified 2026-08-12: clippy clean on all three (exit 0, no warnings).
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+      - name: Clippy per-crate feature combination (lib only)
+        # FIND-934 (2026-12-01): `--workspace --all-features` UNIFIES every
+        # member's features, so `vantadb` always gets `cli` and no per-crate
+        # combination is ever built. Measured: `clippy -p vanta-memory
+        # --all-features -- -D warnings` was EXIT 101 (two `dead_code` errors in
+        # `src/crypto.rs`) while the workspace command above was green — a
+        # combination nobody linted, and the one anyone working in that crate
+        # builds.
+        #
+        # MUST stay **lib-only**: measured, `-p vanta-memory --all-features
+        # --all-targets` is green because `--all-targets` pulls the
+        # dev-dependency `vantadb` with `features = ["cli"]` and unifies the hole
+        # away. A gate that goes green for the wrong reason is worse than none.
+        #
+        # Cost: rechecks `vantadb` with a different feature set. Measured locally
+        # 18-25 s warm; CI estimate +1-3 min on a job measured at 671 s.
+        run: cargo clippy -p vanta-memory --all-features --locked -- -D warnings
+
   semver-checks:
     # RELEASE-01: gate so a breaking change in the public API can never publish.
     # release-plz.toml has semver_check = true, but nothing ran cargo-semver-checks
@@ -515,8 +533,7 @@ jobs:
           install-system-deps: true
           swap-mb: 4096
 
-      - name: Public API golden matches the committed snapshot
-        # `--status-level pass`: el perfil `default` solo imprime los tests
+      - name: Public API golden matches the committed snapshot        # `--status-level pass`: el perfil `default` solo imprime los tests
         # lentos (>60 s: es el `SLOW` de la medicion de arriba). El contrato de
         # FIND-925 exige que el PASS con su tiempo aparezca en el log del run de
         # `develop`, y eso no puede depender de que el test tarde mas de 60 s.

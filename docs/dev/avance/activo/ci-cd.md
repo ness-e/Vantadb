@@ -1668,3 +1668,12 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Verificacion:** `actionlint` **exit 0 en 0,42 s**; y local con la variable puesta, el test da **ok** (8,61 s con cache), asi que el mecanismo funciona y el default no cambia para `main`.
 - **Y el hallazgo colateral del monitor, que no es nuestro:** `Tests (macOS)` salio `cancelled` porque GitHub no le asigno runner (`The job was not acquired by Runner of type hosted`), y `Tests Executed (guard)` —correctamente fail-closed— lo convirtio en required rojo. Un fallo de infraestructura enciende un required: se arregla re-ejecutando, no con codigo.
 - **Task file:** [FIND-931](../../tasks/FIND-931.md)
+
+### El hueco de features que el workspace tapaba, y el gate que lo cierra (`FIND-934`)
+
+- **La premisa se afino al medir:** el comando de la fila **no fallaba solo** — `clippy -p vanta-memory --all-features` sale **EXIT 0** con dos warnings; falla en la forma gateada que usan CI y `verify.ps1`: `-- -D warnings` → **EXIT 101**. Y eran **dos** simbolos, no uno: `VerifiedRegistryInfo` ademas de `verify_registry_key`.
+- **La causa:** el consumidor vive tras `cli` **y** `encryption`, y `vanta-memory --all-features` activa `encryption` (via `erasure`) **sin** `cli`. El arreglo es el `cfg` que el consumidor ya tiene, no un `allow`: `#[expect(dead_code)]` se cumpliria **al reves** y reventaria en la combinacion **con** `cli`.
+- **Y el dato que cambia la propuesta de gate:** con `crypto.rs` pristino, `-p vanta-memory --all-features --all-targets` sale **0**. No es que no haya hueco: `--all-targets` mete el dev-dependency `vantadb = { features = ["cli"] }` y la unificacion **vuelve a encender** `cli`. Un gate que sale verde por la razon equivocada es peor que ninguno, asi que el step nuevo es **lib-only** y lo dice en el comentario.
+- **Medicion:** `clippy -p vanta-memory --all-features -- -D warnings` **101 → 0** · `--lib` 0 → 0 (sin features el modulo `crypto` ni se compila, o sea "limpio" no significaba nada) · el comando exacto de CI 0 → 0 (`1m 41s`) · `nextest -E test(verify_key)` **6/6**: el consumidor sigue vivo.
+- **Colateral de la misma clase, declarado:** `clippy -p vantadb --no-default-features --features encryption` da `field repeat_ids is never read` en `probe.rs` — campo que **no existe en HEAD**, lo esta añadiendo el carril de `FIND-936`. Se comprueba al cerrar ese.
+- **Task file:** [FIND-934](../../tasks/FIND-934.md)
