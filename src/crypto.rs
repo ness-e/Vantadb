@@ -1212,6 +1212,16 @@ pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>, CryptoError> {
 
 /// Summary returned by [`verify_registry_key`] without holding any registry
 /// handle open or modifying on-disk state.
+///
+/// FIND-934: this struct and [`verify_registry_key`] are gated on `cli` because
+/// their only consumer is `cli_handlers::encryption::verify_key_with_reader`,
+/// which lives behind `cli`; the module is already behind `encryption`, so the
+/// effective condition is `cli + encryption`. Ungated, building `encryption`
+/// alone (`cargo clippy -p vanta-memory --all-features` pulls
+/// `vantadb/encryption` through `erasure` but not `vantadb/cli`) leaves both
+/// items with no caller - real `dead_code` in that combination, masked in CI
+/// only because workspace builds unify `cli` in.
+#[cfg(feature = "cli")]
 pub(crate) struct VerifiedRegistryInfo {
     pub(crate) key_version: u8,
     pub(crate) artifacts: Vec<&'static str>,
@@ -1236,6 +1246,10 @@ pub(crate) fn map_database_crypto_error(err: CryptoError) -> crate::error::Error
 /// Verify `key_material` against the existing `encryption.registry` under
 /// `data_dir` without acquiring `.vanta.lock`, creating a registry, or writing
 /// any bytes to disk (FIND-646).
+///
+/// FIND-934: gated on `cli`, the same condition as its only caller - see
+/// [`VerifiedRegistryInfo`].
+#[cfg(feature = "cli")]
 pub(crate) fn verify_registry_key(
     data_dir: &std::path::Path,
     key_material: &[u8],
