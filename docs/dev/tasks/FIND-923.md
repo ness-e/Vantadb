@@ -2,7 +2,7 @@
 title: "FIND-923: el pre-push resolvia la base de una rama nueva contra origin/HEAD y juzgaba todo el fork con main"
 kind: task
 status: active
-description: "Una rama cortada de develop se empujaba por primera vez y el hook medía merge-base(rama, origin/HEAD)..rama; origin/HEAD apunta a main, así que el rango incluía todo lo divergido desde el fork: 134 violaciones de cierre en una rama de 12 commits cuya base real es el tip de develop. Se resolvió como 'commits que no están en ninguna rama de origin'. Con la regla 14 (develop por PR) esto bloqueaba todo PR."
+description: "Una rama cortada de develop se empujaba por primera vez y el hook medía merge-base(rama, origin/HEAD)..rama; origin/HEAD apunta a main, así que el rango incluía todo lo divergido desde el fork: 134 violaciones de cierre en una rama de 12 commits. La base pasa a ser los commits que no están en ninguna rama de origin. Con la regla 14 (develop por PR) esto bloqueaba todo PR."
 ---
 
 # FIND-923: la primera push de una rama nueva medía el rango equivocado
