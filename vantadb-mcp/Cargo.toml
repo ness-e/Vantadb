@@ -41,6 +41,14 @@ axum = { workspace = true }
 embed-local = ["vantadb/embed-local"]
 remote-inference = ["vantadb/remote-inference"]
 
+# FIND-928: the recall breakdown probe lives in `benchmarks/` (the row's
+# declared probe location) and is compiled from this crate because it needs
+# both `vanta-memory` (the recall path) and `vantadb` (the provider gate).
+[[example]]
+name = "find928_recall_breakdown"
+path = "../benchmarks/find928_recall_breakdown.rs"
+required-features = ["embed-local"]
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # FIND-910: `cargo test` runs the lib tests in ONE process, so the tests that
