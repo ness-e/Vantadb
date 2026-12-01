@@ -57,3 +57,17 @@ Coste acompañante | **+85,8 % / +93,6 % / +113,8 %** (una corrida invertida: �
 - **Zona rota por compilación:** `src/sdk/serialization/conversions.rs` tiene el literal exhaustivo de `OperationalMetricsSnapshot` en un test; añadir campos **no compila** sin esas 2 líneas. Mínimo y declarado.
 - `CacheWarmer::clear()` conserva su `#[allow(dead_code)]`: **no es la ruta del gauge**, es otra fila.
 - **Comportamiento del calentador intacto:** `suggest_warm_ids` devuelve el mismo `Vec`; sólo colecciona en local y cuenta.
+
+## El golden: la edicion a mano tenia una errata, y la cazo el gate
+
+El cierre declaro que el golden crecia **4 lineas** por insercion ordenada y que el veredicto seria del job `public-api-golden`. **Se adelanto el veredicto: lo cazo el pre-push**, no hizo falta esperar a CI.
+
+```
+line 4064:
+  snapshot: pub fn vantadb::metrics::record_cache_warmer_prefetch_hits()   ← plural, escrito a mano
+  current:  pub fn vantadb::metrics::record_cache_warmer_prefetch_hit()    ← singular, lo que hay en el codigo
+```
+
+**Una `s` de mas.** Se regenero con el pin (`VANTADB_PUBLIC_API_TOOLCHAIN=nightly`, `nightly` local = `1.101.0 (2026-10-01)`, el mismo que genero el golden) y `VANTADB_PUBLIC_API_UPDATE=1`: **1 linea cambiada, 1 borrada** — exactamente la errata, y nada mas. Eso confirma ademas que la insercion a mano era correcta en las otras tres lineas y en el orden.
+
+**Lo que esto dice del andamiaje:** el golden ya se verifica en **dos** sitios (pre-push y el job de `develop`), ambos con el pin fijado. La errata habria llegado a `main` sin el segundo, y el primero la paro en el commit.
