@@ -2575,3 +2575,12 @@ el propio SDK ya usa— los arregla a los tres.
 - **Medicion:** `2871 passed / 7 failed` → **2878 passed / 0 failed**, dos corridas seguidas; aislamiento **15/15** por nombre exacto; el comando exacto del hook clippy **exit 0**. **No depende de la carga**: se reprodujo en la primera corrida en solitario.
 - **Residuo con fila propia:** dos tests fuera de la zona mutan la misma variable **sin serializar** (`src/crypto.rs`, `src/cli_handlers/backup.rs`). No fallaron en dos corridas, pero es la misma clase — que hoy no coincidan es suerte de interleaving, no aislamiento → `FIND-930`.
 - **Task file:** [FIND-924](../../tasks/FIND-924.md)
+
+### El estado caliente si sobrevive en HEAD; lo que no sobrevivia era el binario (`FIND-927`, `FIND-928`)
+
+- **La premisa de `FIND-927` era falsa para HEAD, y la causa esta medida, no deducida.** Mismo store y misma query: servidor **vivo** **2716 ms** constante; binario **v0.9.0** **2777-2918 ms**; **HEAD** **1242-2129 ms una vez** y despues **0,3-0,9 ms**. Y el mecanismo: `WARM_LOCAL` aparece **0** veces en `v0.9.0:src/llm.rs` y **7** en HEAD; el `from_llm_cfg` viejo hace `try_load_tokenizer` + `commit_from_file` en **cada** construccion.
+- **Lo que eso significa para medir:** mientras el servidor vivo corra `v0.9.0`, **cualquier medicion de recall mide el release, no `develop`**. Es la misma familia que las seis premisas refutadas de la semana, con una vuelta: esta vez el sujeto medido no era el que creiamos.
+- **El defecto de codigo que si habia, y su arreglo:** `query_embed_hook()` ya devolvia una closure; lo que la hacia no perezosa eran dos lineas que construian el proveedor para preguntar `is_synthetic()`. Ahora se construye **dentro**, en su primera llamada, que la guarda de `FIND-928` filtra. **Cero superficie publica** y **sin duplicar** la lectura del pool en el handler.
+- **Medicion del contador propio del servidor:** pool **sin** vector → **1,00 → 0,00** construcciones por recall y **1242,4 ms → 0,7 ms**; pool **con** vector → **2,00 → 1,00**. Y el test nuevo **falla sobre el codigo viejo** (`left: 2 right: 1`, `left: 3 right: 0`): no es una puerta que no pueda fallar.
+- **Dos filas cerradas con un solo arreglo**, porque eran el mismo defecto con dos nombres: la guarda de `FIND-928` evita **llamar** al hook, y el hook perezoso evita **construirlo**.
+- **Task files:** [FIND-927](../../tasks/FIND-927.md) · [FIND-928](../../tasks/FIND-928.md)
