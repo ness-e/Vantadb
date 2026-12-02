@@ -313,7 +313,17 @@ $SysInfo = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
 $TotalRAM = if ($SysInfo.TotalPhysicalMemory) { [math]::Round($SysInfo.TotalPhysicalMemory / 1GB) } else { 2 }
 $Cores = if ($SysInfo.NumberOfLogicalProcessors) { $SysInfo.NumberOfLogicalProcessors } else { 1 }
 $Jobs = if ($TotalRAM -ge 16) { [math]::Min($Cores, 4) } elseif ($TotalRAM -ge 4) { [math]::Min($Cores, 2) } else { 1 }
-Write-Host "${TotalRAM}GB ${Cores}cores j=${Jobs}" -ForegroundColor DarkGray
+
+# FIND-956 (2026-12-02): `$TotalRAM` es la RAM INSTALADA, no la DISPONIBLE.
+# Con 32 GB totales y 1.3 GB de commit libre, j=4 hacia que rustc abortara con
+# STATUS_STACK_BUFFER_OVERRUN (0xc0000409) al compilar la lib como `--test` /
+# `--benches`: `cli-probes` y `consumo guard` murieron por OOM, no por codigo,
+# y la tentacion fue ir saltando gates con SKIP (el antipatron). El techo va por
+# memoria LIBRE, que es la que el compilador puede pedir de verdad.
+$OSInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+$FreeRAM = if ($OSInfo.FreePhysicalMemory) { [math]::Round($OSInfo.FreePhysicalMemory / 1MB) } else { $TotalRAM }
+if ($FreeRAM -lt 6) { $Jobs = 1 } elseif ($FreeRAM -lt 10) { $Jobs = [math]::Min($Jobs, 2) }
+Write-Host "${TotalRAM}GB ${Cores}cores j=${Jobs} (free ${FreeRAM}GB)" -ForegroundColor DarkGray
 
 $env:RUST_MIN_STACK = "33554432"
 # Features del core gate: definición canónica compartida (dev-tools/gate-common.ps1)
