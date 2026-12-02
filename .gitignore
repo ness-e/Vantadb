@@ -294,3 +294,12 @@ llama-index-vector-stores-vantadb/
 
 # campaign-server budget artifacts (generated next to plan files, never content)
 *.budget.json
+
+# /web/ - el monorepo web (Landing + MemoryScreen + EditorScreen) era scope muerto y
+# ya no existe en este repo (.githooks/pre-commit lo declaraba). Las capturas de
+# evidencia visual de WEB-09 viven en el CHANGELOG y en docs/dev/avance/activo/
+# web-frontend.md; una carpeta local con PNGs sueltos no debe poder commitearse.
+# Medido 2026-12-02: 2 PNG (200 KB) untracked y sin ignorar quedaron en el arbol
+# tras el trabajo del 2026-11-24 - asi entraron tambien docs/.obsidian (16,5 MB)
+# y las bases de datos de test de 64 MB que hoy pesan en la historia.
+/web/
