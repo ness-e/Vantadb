@@ -1315,8 +1315,8 @@ pub fn vantadb::cli_handlers::mcp_call::parse_tool_args(&str) -> vantadb::error:
 pub fn vantadb::cli_handlers::mcp_call::resolve_args_template(&str, core::option::Option<&serde_json::value::Value>) -> vantadb::error::Result<alloc::string::String>
 pub mod vantadb::cli_handlers::mcp_init
 pub const vantadb::cli_handlers::mcp_init::SUPPORTED_CLIENTS: &[&str]
-pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_init(&str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
-pub fn vantadb::cli_handlers::mcp_init::inject_mcp_config(&str, &str, core::option::Option<&str>) -> vantadb::error::Result<serde_json::value::Value>
+pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_init(&str, &str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::mcp_init::inject_mcp_config(&str, &str, &std::path::Path, core::option::Option<&str>) -> vantadb::error::Result<serde_json::value::Value>
 pub fn vantadb::cli_handlers::mcp_init::resolve_default_config_path(&str) -> vantadb::error::Result<std::path::PathBuf>
 pub mod vantadb::cli_handlers::migrate
 pub fn vantadb::cli_handlers::migrate::cmd_migrate(&str, &str, bool, bool, bool, bool) -> vantadb::error::Result<()>
@@ -1577,7 +1577,7 @@ pub fn vantadb::cli_handlers::cmd_import(&str, &str, bool, bool) -> vantadb::err
 pub fn vantadb::cli_handlers::cmd_inspect(&str, &str, &str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_list(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_mcp_call(&str, &str, &str, u64) -> vantadb::error::Result<i32>
-pub fn vantadb::cli_handlers::cmd_mcp_init(&str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_mcp_init(&str, &str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate(&str, &str, bool, bool, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate_check(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate_plan(&str, bool, bool) -> vantadb::error::Result<()>
@@ -1606,7 +1606,7 @@ pub fn vantadb::cli_handlers::create_spinner(&str) -> indicatif::progress_bar::P
 pub fn vantadb::cli_handlers::dir_size(&std::path::Path) -> core::io::error::Result<usize>
 pub fn vantadb::cli_handlers::field_value_to_json(&vantadb::FieldValue) -> serde_json::value::Value
 pub fn vantadb::cli_handlers::human_readable_size(u64) -> alloc::string::String
-pub fn vantadb::cli_handlers::inject_mcp_config(&str, &str, core::option::Option<&str>) -> vantadb::error::Result<serde_json::value::Value>
+pub fn vantadb::cli_handlers::inject_mcp_config(&str, &str, &std::path::Path, core::option::Option<&str>) -> vantadb::error::Result<serde_json::value::Value>
 pub fn vantadb::cli_handlers::memory_node_id(&str, &str) -> u128
 pub fn vantadb::cli_handlers::open_database(&str, bool) -> vantadb::error::Result<vantadb::storage::StorageEngine>
 pub fn vantadb::cli_handlers::open_embedded(&str, bool) -> vantadb::error::Result<vantadb::Embedded>

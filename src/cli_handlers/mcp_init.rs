@@ -273,7 +273,7 @@ fn server_entry(client: &str, profile: &str, db: &str) -> Value {
 /// Injects or updates the VantaDB MCP server entry in the JSON document,
 /// preserving all existing top-level keys and other MCP server configurations.
 ///
-/// `db` must already be absolute — see [`absolute_db_path`].
+/// `db` must already be absolute — see `absolute_db_path`.
 pub fn inject_mcp_config(
     client: &str,
     profile: &str,
