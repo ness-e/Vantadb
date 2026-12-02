@@ -27,9 +27,9 @@ startup (`tools/list`).
 
 > **Unpublished tree — 0.10.0.** The counts and the `Brain` profile below
 > describe the **0.10.0** development tree, which is not released yet. The
-> published **0.9.0** build has no `brain` in the profile enum: its default is
-> `agent` (39 tools), and `VANTADB_MCP_PROFILE=brain` is rejected as invalid
-> there.
+> published **0.9.0** build has no `brain` in the profile enum, and its env-var
+> parsing is lenient: `VANTADB_MCP_PROFILE=brain` on 0.9.0 is **silently
+> ignored** — the `agent` default (39 tools) applies instead of an error.
 
 ---
 

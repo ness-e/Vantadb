@@ -132,7 +132,7 @@ Añade el global `--db` para fijar la ruta de la base de datos (`mcp init` la ab
 > VANTADB_MCP_PROFILE=brain vanta-cli server --mcp --db /ruta/absoluta/a/vantadb-data
 > ```
 
-> **Nota de versión — `brain` requiere >= 0.10.0.** En **0.9.0** el enum de perfiles no incluye `brain`: el default es `agent` (39 herramientas) y un `VANTADB_MCP_PROFILE=brain` explícito se rechaza por inválido. Deja la variable sin definir en 0.9.0 para obtener `agent`, o actualiza a 0.10.0 para la superficie cognitiva de 16 herramientas.
+> **Nota de versión — `brain` requiere >= 0.10.0.** En **0.9.0** el enum de perfiles no incluye `brain`, y la variable se parsea de forma laxa: definir `VANTADB_MCP_PROFILE=brain` ahí no falla — se **ignora en silencio** y aplica el default `agent` (39 herramientas). Deja la variable sin definir en 0.9.0, o actualiza a 0.10.0 para la superficie cognitiva de 16 herramientas.
 
 ---
 

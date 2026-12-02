@@ -132,7 +132,7 @@ Add a global `--db` to bake in the database path (`mcp init` absolutizes it, sin
 > VANTADB_MCP_PROFILE=brain vanta-cli server --mcp --db /absolute/path/to/vantadb-data
 > ```
 
-> **Version note — `brain` requires >= 0.10.0.** On **0.9.0** the profile enum has no `brain`: the default is `agent` (39 tools) and an explicit `VANTADB_MCP_PROFILE=brain` is rejected as invalid. Leave the variable unset on 0.9.0 to get `agent`, or upgrade to 0.10.0 for the 16-tool cognitive surface.
+> **Version note — `brain` requires >= 0.10.0.** On **0.9.0** the profile enum has no `brain`, and the env var is parsed leniently: setting `VANTADB_MCP_PROFILE=brain` there does not fail — it is **silently ignored** and the `agent` default (39 tools) applies. Leave the variable unset on 0.9.0, or upgrade to 0.10.0 for the 16-tool cognitive surface.
 
 ---
 
