@@ -442,7 +442,12 @@ try {
             # FIND-794: `--no-tests fail` es la aserción de población. `auto` ya
             # devuelve 4 en una ejecución filtrada, pero depende de cómo nextest
             # clasifique el run; el flag lo fija y el check estático lo exige.
-            $nextestCmd = ("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--build-jobs", "1", "-E", $fastGateFilter, "--no-tests", "fail")
+            # FIND-951: aqui habia un `1` fijo, sin razon escrita. `$Jobs` ya existia
+            # para check/clippy y es RAM-aware (32 GB y 12 cores -> 4). Con 107
+            # binarios de test (79 [[test]] + 24 [[bench]] + 3 [[bin]] + 1 lib) el
+            # enlace serial dominaba el pre-push; el valor no cambia la cobertura,
+            # solo cuantos targets se enlazan a la vez.
+            $nextestCmd = ("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--build-jobs", "$Jobs", "-E", $fastGateFilter, "--no-tests", "fail")
             # FIND-938: the audit profile writes a junit report; its `name` is the
             # test's module path, i.e. the file it lives in (`[profile.audit.junit]`
             # in .config/nextest.toml). Freshness is checked (a stale report from a
@@ -507,7 +512,7 @@ try {
             # command, and says how many crates were NOT exercised.
             $whyNot = if ($NoDownstream) { "the range carries no src/** (measured by the pre-push hook)" } else { "the pending work does not touch src/**" }
             Write-Host "  downstream... not run: $whyNot — $($consumers.Count) consumer(s) NOT exercised (nothing they depend on changed)" -ForegroundColor DarkYellow
-            Write-Host ("    cargo nextest run --profile audit {0} --build-jobs 1 --no-tests fail" -f (($consumers | ForEach-Object { "-p $_" }) -join ' ')) -ForegroundColor DarkGray
+            Write-Host ("    cargo nextest run --profile audit {0} --build-jobs $($Jobs) --no-tests fail" -f (($consumers | ForEach-Object { "-p $_" }) -join ' ')) -ForegroundColor DarkGray
         }
         elseif ($consumers.Count -eq 0) {
             # Fail CLOSED on an empty resolution: an unmeasured downstream is
@@ -522,7 +527,7 @@ try {
             $prevEAP = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             Write-Host "  downstream ($($consumers.Count) consumers, $downstreamWhy)..." -ForegroundColor Yellow -NoNewline
-            $out = & cargo nextest run --profile audit @pkgArgs --build-jobs 1 --no-tests fail 2>&1
+            $out = & cargo nextest run --profile audit @pkgArgs --build-jobs $Jobs --no-tests fail 2>&1
             $code = $LASTEXITCODE
             $ErrorActionPreference = $prevEAP
             $dsecs = "{0:n0}s" -f $dsw.Elapsed.TotalSeconds
@@ -560,7 +565,7 @@ try {
                 } else {
                     $hp = @()
                     foreach ($c in $healthy) { $hp += @("-p", $c) }
-                    $out2 = & cargo nextest run --profile audit @hp --build-jobs 1 --no-tests fail 2>&1
+                    $out2 = & cargo nextest run --profile audit @hp --build-jobs $Jobs --no-tests fail 2>&1
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "  downstream... FAIL $dsecs" -ForegroundColor Red
                         Write-Host $out2 -ForegroundColor Red
@@ -575,7 +580,7 @@ try {
             # 81 s warm vs 14.6 min for cargo-semver-checks, and it needs no
             # crates.io baseline — which is why semver-checks stays scoped to
             # `main` and this is the one a lane can run before pushing.
-            run "public_api" (("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--test", "public_api", "--run-ignored", "ignored-only", "--build-jobs", "1", "--no-tests", "fail"))
+            run "public_api" (("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--test", "public_api", "--run-ignored", "ignored-only", "--build-jobs", "$Jobs", "--no-tests", "fail"))
         }
     }
     if (-not (Skip-Step "coverage-budget")) {
