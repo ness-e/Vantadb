@@ -87,27 +87,23 @@ vanta-cli status           # database health diagnostics and system status
 
 ## ⚡ 60-Second Quickstart by IDE (MCP Integration)
 
-The MCP door is launched by `vanta-cli server --mcp`. It takes an **absolute** `--db` path:
+The MCP door is launched by `vanta-cli server --mcp`, with an **absolute** `--db` path. This is the canonical setup and it works on the published **0.9.0** build:
 
 ```bash
 vanta-cli server --mcp --db /absolute/path/to/vantadb-data
 ```
 
-The fastest path is to let the CLI write your client's config for you:
+Point `--db` at the database you intend: your MCP client launches the server from its own working directory, not from your shell's.
 
-```bash
-vanta-cli mcp init --client claude-code        # claude-code | cursor | windsurf | opencode
-vanta-cli mcp init --client cursor --dry-run   # print the JSON, write nothing
-```
+> **The profile is environment-only.** `server --mcp` has no `--profile` flag — the tool surface is selected by the `VANTADB_MCP_PROFILE` environment variable (`brain` | `agent` | `dev` | `memory` | `full`), read from the environment the client starts the server with: the `"env"` object below, or your shell:
+>
+> ```bash
+> VANTADB_MCP_PROFILE=brain vanta-cli server --mcp --db /absolute/path/to/vantadb-data
+> ```
 
-| IDE / Client | One-Line CLI Setup | Configuration File It Writes |
-| :--- | :--- | :--- |
-| **Claude Code** | `vanta-cli mcp init --client claude-code` | `~/.claude.json` (or the project `.mcp.json` when one exists) |
-| **Cursor** | `vanta-cli mcp init --client cursor` | `~/.cursor/mcp.json` |
-| **Windsurf** | `vanta-cli mcp init --client windsurf` | `~/.codeium/windsurf/mcp_config.json` |
-| **OpenCode** | `vanta-cli mcp init --client opencode` | `.opencode/opencode.json` (project-scoped) |
+> **Version note — `brain` requires >= 0.10.0.** On **0.9.0** the profile enum has no `brain`, and the env var is parsed leniently: setting `VANTADB_MCP_PROFILE=brain` there does not fail — it is **silently ignored** and the `agent` default (39 tools) applies. Leave the variable unset on 0.9.0, or upgrade to 0.10.0 for the 16-tool cognitive surface.
 
-Add a global `--db` to bake in the database path (`mcp init` absolutizes it, since the client runs the server from its own working directory); without it the server opens `./db` relative to wherever the client starts it.
+Add the entry to your client's config — Cursor / Windsurf / OpenCode:
 
 <details>
 <summary><b>View JSON configuration snippet for Cursor / Windsurf / OpenCode</b></summary>
@@ -126,13 +122,25 @@ Add a global `--db` to bake in the database path (`mcp init` absolutizes it, sin
 
 </details>
 
-> **The profile is environment-only.** `server --mcp` has no `--profile` flag — the tool surface is selected by the `VANTADB_MCP_PROFILE` environment variable (`brain` | `agent` | `dev` | `memory` | `full`), read from the environment the client starts the server with: the `"env"` object above, or your shell:
->
-> ```bash
-> VANTADB_MCP_PROFILE=brain vanta-cli server --mcp --db /absolute/path/to/vantadb-data
-> ```
+### Convenience: let the CLI write the config (0.10.0+)
 
-> **Version note — `brain` requires >= 0.10.0.** On **0.9.0** the profile enum has no `brain`, and the env var is parsed leniently: setting `VANTADB_MCP_PROFILE=brain` there does not fail — it is **silently ignored** and the `agent` default (39 tools) applies. Leave the variable unset on 0.9.0, or upgrade to 0.10.0 for the 16-tool cognitive surface.
+`vanta-cli mcp init` patches the client's config file for you, so you never hand-edit the JSON above:
+
+```bash
+vanta-cli mcp init --client claude-code        # claude-code | cursor | windsurf | opencode
+vanta-cli mcp init --client cursor --dry-run   # print the JSON, write nothing
+```
+
+| IDE / Client | One-Line CLI Setup | Configuration File It Writes |
+| :--- | :--- | :--- |
+| **Claude Code** | `vanta-cli mcp init --client claude-code` | `~/.claude.json` (or the project `.mcp.json` when one exists) |
+| **Cursor** | `vanta-cli mcp init --client cursor` | `~/.cursor/mcp.json` |
+| **Windsurf** | `vanta-cli mcp init --client windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+| **OpenCode** | `vanta-cli mcp init --client opencode` | `.opencode/opencode.json` (project-scoped) |
+
+Add a global `--db` to record the database path in the generated config.
+
+> **Version note — `mcp init` is 0.10.0+.** The published **0.9.0** build has no `mcp` subcommand at all (its namespace carries `mcp-call` only), so `vanta-cli mcp init …` fails as an unknown subcommand there. On 0.9.0, use the JSON snippet above — it is the same configuration, written by hand.
 
 ---
 
