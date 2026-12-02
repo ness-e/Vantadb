@@ -3,12 +3,26 @@
 
 # packaging/homebrew/vantadb.rb — Official Homebrew Formula for VantaDB (PRD-05 / Q25 Opción B)
 # Targets: macOS (Apple Silicon / Intel) and Linux (x86_64 / aarch64)
+#
+# PROVENANCE (2026-12-02): `version` says 0.9.0 and the four `sha256` are the
+# v0.9.0 sidecars (`*.tar.gz.sha256` published by
+# .github/workflows/release-binaries.yml), verified against the release assets.
+# This file used to say "0.10.0" with the 0.9.0 hashes: only the version line had
+# been hand-edited, so all four URLs 404'd. `scripts/docs/check-packaging-versions.mjs`
+# now fails when this version disagrees with the workspace or the other manifests.
+#
+# REFRESHING THE HASHES (no script: `scripts/update-homebrew-formula.sh` was
+# deleted, it rewrote all four digests with the last one it computed):
+#   for plat in x86_64-apple-darwin aarch64-apple-darwin \
+#               x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+#     curl -sL "https://github.com/ness-e/Vantadb/releases/download/v$VERSION/vantadb-$plat.tar.gz.sha256"
+#   done
 
 class Vantadb < Formula
   desc "VantaDB: an embedded persistent memory and vector retrieval engine for local-first AI applications"
   homepage "https://vantadb.dev"
   license "Apache-2.0"
-  version "0.10.0"
+  version "0.9.0"
 
   livecheck do
     url :stable

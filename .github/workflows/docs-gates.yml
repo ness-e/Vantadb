@@ -363,6 +363,48 @@ jobs:
         if: failure()
         run: node scripts/docs/check-npm-versions.mjs --json
         continue-on-error: true # CATEGORY: INFORMATIONAL - extra detail for a red build; the gate step already failed
+
+  # Onboarding review 2026-12-02. Two artifacts that could not possibly work shipped
+  # with zero gates reading them:
+  #   - packaging/homebrew/vantadb.rb said version "0.10.0" over the 0.9.0 sha256s
+  #     (4 of 4 URLs 404; the last release was v0.9.0), and the script that was
+  #     supposed to refresh it pointed at <repo>/vantadb.rb, which does not exist.
+  #   - packaging/winget/ carried a fabricated InstallerSha256 for a release that
+  #     never existed, plus a verification section citing .sig/.pem/.minisig files
+  #     release-binaries.yml does not publish.
+  #   - README advertised `vanta-cli mcp --profile brain`; `--profile` is declared
+  #     only under `mcp init`, so the documented command exits 2.
+  # `rg -i "install.sh|install.ps1|homebrew|winget|verify_clean_installs" .github/workflows/`
+  # returned 0 results before this job. Both gates are cheap (seconds), so this job
+  # does not go behind `docs-scope`: it reports on every run, which is what makes a
+  # required context safe (FIND-765).
+  packaging-and-cli-docs:
+    name: Packaging versions and documented CLI commands
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The packaging gate warns when the manifests disagree with the last tag.
+          # A default depth-1 clone has no tags, so the comparison would silently
+          # degrade to "unresolved" on every run. 50 commits + tags is enough for
+          # `git describe --tags --abbrev=0` right after a release and costs seconds.
+          fetch-depth: 50
+          fetch-tags: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The self-test carries the two assertions that matter: the exact README line
+      # that shipped (`mcp --profile brain`) must FAIL, and `server --mcp --db X`
+      # must pass. A gate whose own test cannot fail is not a gate.
+      - name: Self-test — documented CLI commands
+        run: node scripts/docs/check-cli-commands.mjs --self-test
+      - name: Gate — every `vanta-cli …` in the docs is a real command
+        run: node scripts/docs/check-cli-commands.mjs
+      - name: Self-test — packaging versions
+        run: node scripts/docs/check-packaging-versions.mjs --self-test
+      - name: Gate — Homebrew / winget / workspace / npm declare one version
+        run: node scripts/docs/check-packaging-versions.mjs
   check-frontier:
     if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')
 

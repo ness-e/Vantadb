@@ -1,15 +1,15 @@
 # VantaDB installer for Windows PowerShell.
-# Downloads the release zip and extracts vanta-cli.exe to $HOME/.vanta/bin,
-# then chains to the interactive setup wizard (FIND-104).
+# Downloads the release zip and extracts vanta-cli.exe to $HOME/.vanta/bin.
 #
 # One-liner (no clone, no rustup):
 #   irm https://raw.githubusercontent.com/ness-e/Vantadb/main/scripts/install.ps1 | iex
-# Flags: -DryRun (simulate, no effects) -NoWizard (skip chain)
-#        -WizardNonInteractive (wizard with defaults) -Version <tag> (pin a release)
+# Flags: -DryRun (simulate, no effects) -NoWizard (suppress the embeddings note)
+#        -Version <tag> (pin a release)
 #        -InstallDir <path> (override the default $HOME\.vanta\bin)
-#        -Modules <csv> (wizard module selection, pass-through: e.g. "mcp,embeddings";
-#                        valid ids: engine,mcp,server,proxy,desktop,embeddings,providers;
-#                        omitted = wizard defaults mcp,server,proxy,embeddings)
+#        -WizardNonInteractive / -Modules <csv> (accepted, NOT applied: see below)
+# Embeddings: the interactive setup wizard (scripts/setup-embeddings.ps1) is NOT
+# part of any tagged release — it only exists in the repository — so this
+# installer no longer downloads it. It prints the two commands that do work.
 # Trust: TLS 1.2 + official repo URL + sha256 of the payload verified
 # in-script (fail-closed: aborts if the .sha256 asset is missing or mismatches).
 # To verify manually, download the file and compare its hash
@@ -28,7 +28,6 @@ $ErrorActionPreference = "Stop"
 
 if (-not $installDir) { $installDir = "$HOME\.vanta\bin" }
 $binaryName = "vanta-cli.exe"
-$wizardFile = "scripts/setup-embeddings.ps1"
 
 if ($DryRun) {
     Write-Host "[dry-run] install.ps1 -DryRun: no changes, no network." -ForegroundColor Cyan
@@ -40,16 +39,14 @@ if ($DryRun) {
     Write-Host "[dry-run] would: download vantadb-x86_64-pc-windows-msvc.zip + .sha256, verify checksum"
     Write-Host "[dry-run] would: backup $installDir\$binaryName (.bak-<stamp>) + install"
     if (-not $NoWizard) {
-        $wMode = " (interactive)"
-        if ($WizardNonInteractive) { $wMode = " with -NonInteractive" }
-        $wModules = "mcp,server,proxy,embeddings (defaults)"
-        if ($Modules) { $wModules = ($Modules -join ',') }
-        Write-Host "[dry-run] would: chain wizard $wizardFile (<release-tag>/$wizardFile)$wMode [modules: $wModules; engine always-on, desktop frozen]" -ForegroundColor Cyan
+        Write-Host "[dry-run] note: embeddings wizard is not a release asset — the installer prints the" -ForegroundColor Yellow
+        Write-Host "[dry-run]       manual commands (clone + pwsh scripts/setup-embeddings.ps1) instead" -ForegroundColor Yellow
+        if ($Modules) { Write-Host "[dry-run] note: -Modules '$($Modules -join ',')' would NOT be applied" -ForegroundColor Yellow }
     } else {
-        Write-Host "[dry-run] would: skip wizard (-NoWizard)"
-        if ($Modules) { Write-Host "[dry-run] note: -Modules '$($Modules -join ',')' ignored (wizard skipped)" -ForegroundColor Yellow }
+        Write-Host "[dry-run] note: embeddings note suppressed (-NoWizard)"
+        if ($Modules) { Write-Host "[dry-run] note: -Modules '$($Modules -join ',')' ignored (-NoWizard)" -ForegroundColor Yellow }
     }
-    Write-Host "[dry-run] chain OK: installer -> wizard (simulated, exit 0)" -ForegroundColor Green
+    Write-Host "[dry-run] chain OK: installer -> vanta-cli (simulated, exit 0)" -ForegroundColor Green
     exit 0
 }
 
@@ -151,33 +148,26 @@ if ($installedCount -eq 0) {
 
 Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
 
-# --- Wizard chain (FIND-105): installer -> setup-embeddings interactivo ---
-$wizardUrl = "https://raw.githubusercontent.com/ness-e/Vantadb/$latestRelease/$wizardFile"
+# --- Embeddings setup ---
+# There is no wizard in the release assets. `scripts/setup-embeddings.ps1` lives
+# only in the repository (it is not in any tag), so the previous
+# `raw.githubusercontent.com/.../$latestRelease/scripts/setup-embeddings.ps1`
+# fetch was a guaranteed 404 reported as "Wizard did not run", after telling the
+# user to run a file they never received. Release the claim, not the 404.
 if ($NoWizard) {
     Write-Host ""
-    Write-Host "⏭️  Wizard skipped (-NoWizard). Run later:" -ForegroundColor Cyan
-    Write-Host "   pwsh $wizardFile -NonInteractive" -ForegroundColor Yellow
-    if ($Modules) { Write-Host "   note: -Modules '$($Modules -join ',')' ignored (wizard skipped)" -ForegroundColor Yellow }
+    Write-Host "⏭️  Embeddings setup note suppressed (-NoWizard)." -ForegroundColor Cyan
 } else {
     Write-Host ""
-    Write-Host "🧙 Chaining to the interactive setup wizard (FIND-104)..." -ForegroundColor Cyan
-    $wizardArgs = @()
-    if ($WizardNonInteractive) { $wizardArgs += '-NonInteractive' }
-    if ($Modules) { $wizardArgs += @('-Modules', ($Modules -join ',')) }
-    try {
-        $wizardTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vanta-wizard-" + [System.Guid]::NewGuid().ToString() + ".ps1")
-        Invoke-WebRequest -Uri $wizardUrl -OutFile $wizardTmp -UseBasicParsing
-        & pwsh -NoProfile -File $wizardTmp @wizardArgs
-        $wizardExit = $LASTEXITCODE
-        Remove-Item -Force $wizardTmp -ErrorAction SilentlyContinue
-        if ($wizardExit -ne 0) { throw "wizard exited with code $wizardExit" }
-        Write-Host "✅ Wizard completed" -ForegroundColor Green
-    } catch {
-        if ($wizardTmp) { Remove-Item -Force $wizardTmp -ErrorAction SilentlyContinue }
-        Write-Host "⚠️ Wizard did not run — CLI is installed; run manually:" -ForegroundColor Yellow
-        Write-Host "   pwsh $wizardFile -NonInteractive" -ForegroundColor Yellow
-        if ($Modules) { Write-Host "   (-Modules '$($Modules -join ',')' was not applied)" -ForegroundColor Yellow }
-    }
+    Write-Host "📎 Embeddings (optional) are not bundled with release ${latestRelease}:" -ForegroundColor Cyan
+    Write-Host "   the setup wizard ships in the repository only, never as a release asset." -ForegroundColor Cyan
+    Write-Host "   To configure them, from a clone:" -ForegroundColor Cyan
+    Write-Host "     git clone https://github.com/ness-e/Vantadb; cd Vantadb" -ForegroundColor Yellow
+    Write-Host "     pwsh scripts/setup-embeddings.ps1 -NonInteractive" -ForegroundColor Yellow
+    Write-Host "   The CLI and server work without it. Vector search needs vectors: pass them" -ForegroundColor Cyan
+    Write-Host "   explicitly (vanta-cli put --vector ...) or configure an embedding provider." -ForegroundColor Cyan
+    if ($Modules) { Write-Host "   (-Modules '$($Modules -join ',')' needs the wizard: NOT applied)" -ForegroundColor Yellow }
+    if ($WizardNonInteractive) { Write-Host "   (-NonInteractive is a wizard flag: nothing here to apply it to)" -ForegroundColor Yellow }
 }
 # --- Environment persistence (FIND-384) ---
 try {

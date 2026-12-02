@@ -2,16 +2,16 @@
 set -e
 
 # VantaDB installer for Linux and macOS.
-# Downloads the release tarball and extracts vanta-cli to ~/.vanta/bin,
-# then chains to the interactive setup wizard (FIND-104).
+# Downloads the release tarball and extracts vanta-cli to ~/.vanta/bin.
 #
 # One-liner (no clone, no rustup):
 #   curl -fsSL https://raw.githubusercontent.com/ness-e/Vantadb/main/scripts/install.sh | sh
-# Flags: --dry-run (simulate, no effects) --no-wizard (skip chain)
-#        --wizard-non-interactive (wizard with defaults) --help
-#        --modules <csv> (wizard module selection, pass-through: e.g. mcp,embeddings;
-#                         valid ids: engine,mcp,server,proxy,desktop,embeddings,providers;
-#                         omitted = wizard defaults mcp,server,proxy,embeddings)
+# Flags: --dry-run (simulate, no effects) --no-wizard (suppress the embeddings note)
+#        --wizard-non-interactive / --modules <csv> (accepted, NOT applied: see below)
+#        --help
+# Embeddings: the interactive setup wizard (scripts/setup-embeddings.ps1) is NOT
+# part of any tagged release — it only exists in the repository — so this
+# installer no longer downloads it. It prints the two commands that do work.
 # Trust: TLS required + official repo URL + sha256 of the payload verified
 # in-script (fail-closed: aborts if the .sha256 asset is missing or mismatches).
 # To verify manually, download the file and compare against the
@@ -19,7 +19,6 @@ set -e
 
 INSTALL_DIR="$HOME/.vanta/bin"
 BINARY_NAME="vanta-cli"
-WIZARD_FILE="scripts/setup-embeddings.ps1"
 
 DRY_RUN=0
 WITH_WIZARD=1
@@ -42,11 +41,10 @@ while [ $# -gt 0 ]; do
       ;;
     --help|-h)
       echo "Usage: install.sh [--dry-run] [--no-wizard] [--wizard-non-interactive] [--modules <csv>]"
-      echo "  --dry-run: print the installer->wizard chain without changes or network"
-      echo "  --no-wizard: install the CLI only; run the wizard later manually"
-      echo "  --wizard-non-interactive: chain the wizard with defaults (no prompts)"
-      echo "  --modules <csv>: wizard module selection (engine,mcp,server,proxy,desktop,embeddings,providers;"
-      echo "                   omitted = wizard defaults mcp,server,proxy,embeddings)"
+      echo "  --dry-run: print what the installer would do, no changes or network"
+      echo "  --no-wizard: do not print the embeddings setup note"
+      echo "  --wizard-non-interactive, --modules <csv>: accepted for compatibility but"
+      echo "                   NOT applied — the wizard is not shipped in release assets"
       exit 0
       ;;
     *)
@@ -68,7 +66,7 @@ if [ -n "$MODULES" ]; then
   esac
 fi
 
-# --- Dry-run (FIND-105 AC(a)): simulate installer -> wizard, no effects ---
+# --- Dry-run (FIND-105 AC(a)): simulate the install, no effects ---
 # Runs before OS detection so it works on any machine (incl. CI/Windows).
 if [ "$DRY_RUN" = "1" ]; then
   echo "[dry-run] install.sh --dry-run: no changes, no network."
@@ -76,14 +74,14 @@ if [ "$DRY_RUN" = "1" ]; then
   echo "[dry-run] would: download vantadb-<target>.tar.gz + .sha256, verify checksum"
   echo "[dry-run] would: backup $INSTALL_DIR/$BINARY_NAME (.bak-<stamp>) + install"
   if [ "$WITH_WIZARD" = "1" ]; then
-    if [ "$WIZARD_NONINTERACTIVE" = "1" ]; then MODE=" with -NonInteractive"; else MODE=" (interactive)"; fi
-    if [ -n "$MODULES" ]; then MODS="$MODULES"; else MODS="mcp,server,proxy,embeddings (defaults)"; fi
-    echo "[dry-run] would: chain wizard $WIZARD_FILE (<release-tag>/$WIZARD_FILE)$MODE via pwsh [modules: $MODS; engine always-on, desktop frozen]"
+    echo "[dry-run] note: embeddings wizard is not a release asset — the installer prints the"
+    echo "[dry-run]       manual commands (clone + pwsh scripts/setup-embeddings.ps1) instead"
+    if [ -n "$MODULES" ]; then echo "[dry-run] note: --modules '$MODULES' would NOT be applied"; fi
   else
-    echo "[dry-run] would: skip wizard (--no-wizard)"
-    if [ -n "$MODULES" ]; then echo "[dry-run] note: --modules '$MODULES' ignored (wizard skipped)"; fi
+    echo "[dry-run] note: embeddings note suppressed (--no-wizard)"
+    if [ -n "$MODULES" ]; then echo "[dry-run] note: --modules '$MODULES' ignored (--no-wizard)"; fi
   fi
-  echo "[dry-run] chain OK: installer -> wizard (simulated, exit 0)"
+  echo "[dry-run] chain OK: installer -> vanta-cli (simulated, exit 0)"
   exit 0
 fi
 
@@ -189,28 +187,29 @@ for BIN in "$BINARY_NAME" "vantadb-server"; do
   fi
 done
 
-# --- Wizard chain (FIND-105): installer -> setup-embeddings interactivo ---
+# --- Embeddings setup ---
+# There is no wizard in the release assets. `scripts/setup-embeddings.ps1` lives
+# only in the repository (it is not in any tag), so the previous
+# `curl raw…/$LATEST_RELEASE/scripts/setup-embeddings.ps1` was a guaranteed 404
+# that this script reported as "⚠️ Wizard did not run" — after telling the user
+# to run a file they never received. Release the claim, not the 404.
 if [ "$WITH_WIZARD" = "0" ]; then
   echo ""
-  echo "⏭️  Wizard skipped (--no-wizard). Run later:"
-  echo "   pwsh $WIZARD_FILE -NonInteractive"
-  if [ -n "$MODULES" ]; then echo "   note: --modules '$MODULES' ignored (wizard skipped)"; fi
+  echo "⏭️  Embeddings setup note suppressed (--no-wizard)."
 else
   echo ""
-  echo "🧙 Chaining to the interactive setup wizard (FIND-104)..."
-  WIZARD_URL="https://raw.githubusercontent.com/ness-e/Vantadb/$LATEST_RELEASE/$WIZARD_FILE"
-  if [ "$WIZARD_NONINTERACTIVE" = "1" ]; then WIZARD_ARGS="-NonInteractive"; else WIZARD_ARGS=""; fi
-  if [ -n "$MODULES" ]; then WIZARD_ARGS="$WIZARD_ARGS -Modules $MODULES"; fi
-  if command -v pwsh >/dev/null 2>&1 \
-    && mkdir -p "$(dirname "$TMPDIR/$WIZARD_FILE")" \
-    && curl -sL -f --ssl-reqd -o "$TMPDIR/$WIZARD_FILE" "$WIZARD_URL" \
-    && pwsh -NoProfile -File "$TMPDIR/$WIZARD_FILE" $WIZARD_ARGS; then
-    echo "✅ Wizard completed"
-  else
-    echo "⚠️ Wizard did not run — CLI is installed; run manually:"
-    echo "   pwsh $WIZARD_FILE -NonInteractive"
-    if [ -n "$MODULES" ]; then echo "   (-Modules '$MODULES' was not applied)"; fi
-    echo "   (tip: re-run the wizard from a downloaded file for full interactivity)"
+  echo "📎 Embeddings (optional) are not bundled with release $LATEST_RELEASE:"
+  echo "   the setup wizard ships in the repository only, never as a release asset."
+  echo "   To configure them, from a clone:"
+  echo "     git clone https://github.com/ness-e/Vantadb && cd Vantadb"
+  echo "     pwsh scripts/setup-embeddings.ps1 -NonInteractive"
+  echo "   The CLI and server work without it. Vector search needs vectors: pass them"
+  echo "   explicitly (vanta-cli put --vector …) or configure an embedding provider."
+  if [ -n "$MODULES" ]; then
+    echo "   (--modules '$MODULES' needs the wizard: NOT applied)"
+  fi
+  if [ "$WIZARD_NONINTERACTIVE" = "1" ]; then
+    echo "   (-NonInteractive is a wizard flag: nothing here to apply it to)"
   fi
 fi
 rm -rf "$TMPDIR"
