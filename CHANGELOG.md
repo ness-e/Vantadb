@@ -13,6 +13,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration to 0.10.0
+
+`0.10.0` publica la superficie de API que `develop` acumuló desde `0.9.0`. Hasta hoy nadie la había mirado contra lo publicado: `Semver Checks (public API)` sólo corre en `main` y en PRs dirigidos a `main`, y este es el primero. El inventario autoritativo lo emite ese job en cada PR a `main`; lo de abajo es lo que midió el 2026-12-02 en el PR #295, más lo que cambió el onboarding MCP.
+
+**Onboarding MCP — dos firmas públicas**
+
+- *(cli)* **BREAKING**: `cmd_mcp_init` e `inject_mcp_config` reciben ahora la ruta de la base de datos (`&str` y `&Path`) para emitir un `--db` **absoluto** en la configuración del cliente. El argv canónico es `server --mcp --db <ruta absoluta>` y el perfil viaja **sólo** por `VANTADB_MCP_PROFILE`: `server` nunca declaró `--profile`, y el generador emitía ese flag, que clap rechazaba antes de abrir la base de datos (el cliente veía cero tools).
+- *(mcp)* **BREAKING**: el perfil `brain` requiere `>= 0.10.0`. En `0.9.0` el enum no lo tiene y el parseo del entorno era laxo: `VANTADB_MCP_PROFILE=brain` se ignoraba **en silencio** y aplicaba `agent` (39 tools). Desde `0.10.0` el valor se resuelve, y un valor desconocido emite un `warn!` que lo nombra y lista los válidos.
+
+**Superficie de API — lo que `cargo semver-checks` detectó**
+
+- `mod vantadb::engine` — eliminado (con él, `struct EngineStats`, `enum SourceType` y `EngineStats`).
+- `enum KeySource` — nuevas variantes y paso a `#[non_exhaustive]`: deja de ser exhaustivamente comparable.
+- `Commands::Audit` — variante nueva en un enum exhaustivo.
+- `QueryResult::Write` — añade el campo `degraded`; deja de ser construible de forma exhaustiva.
+- `File::encryption_stream` — método eliminado.
+- `EncryptionConfig::key_source` / `env_key` y `StorageEngine::config` — pasan a `#[doc(hidden)]`: siguen accesibles, pero dejan de formar parte de la superficie documentada.
+- `SearchProfileConfig` — deja de derivar `Eq`.
+- `CPIndex` — deja de implementar `UnwindSafe`.
+- `feature sysinfo` — ya no está activa por defecto; la detección de hardware cae al camino nativo por `target_os`.
+
+En `0.x` el bump de **minor** es el que habilita los cambios incompatibles, así que migrar de `0.9.0` a `0.10.0` es la vía correcta para cualquiera de estos. El triaje de los aceptados vive en [`docs/api/COMPATIBILITY.md`](docs/api/COMPATIBILITY.md).
+
 ### Changed
 
 - *(benchmarks)* programa completo de mediciones honestas: datasets reales (GloVe-100, BEIR-SciFact, SIFT-1M) con manifiesto + sha256, semillas fijas en todos los harnesses, y todos los resultados a `metricas/`. La curva recall-QPS full-corpus (1.18M vectores × 10k queries) quedó publicada en `BENCHMARKS.md` §23 con un solo build (12h → ~3.5h).

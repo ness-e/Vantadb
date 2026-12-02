@@ -421,14 +421,25 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-953 (2026-12-02): este job llevaba `toolchain: nightly` FLOTANTE
+          # y sin `VANTADB_PUBLIC_API_TOOLCHAIN`, asi que su hijo pedia `nightly`
+          # a secas. Medido en el PR #295: 11176 lineas de diff, todas
+          # auto-traits nuevos (`impl UnsafeUnpin`, `impl !RefUnwindSafe`),
+          # exactamente el sintoma de FIND-931 - que se arreglo en
+          # `public-api-golden` (:530/:547) y NO aqui. Resultado: cualquier PR a
+          # `main` fallaba este check con independencia de su contenido. Mismo
+          # pin que el job gemelo; para subirlo hay que mover los dos sitios.
+          toolchain: nightly-2026-10-01
           install-nextest: true
           install-llvm-cov: false
           install-system-deps: true
           swap-mb: 4096
 
       - name: Public API snapshot matches committed golden file
-        run: cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked
+        env:
+          # FIND-953: mismo pin para el hijo que genera el rustdoc JSON.
+          VANTADB_PUBLIC_API_TOOLCHAIN: nightly-2026-10-01
+        run: cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked --no-tests=fail
 
   public-api-golden:
     # FIND-925 (2026-12-01): el UNICO test que detecta una ruptura de la API

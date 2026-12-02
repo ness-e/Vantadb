@@ -45,18 +45,48 @@ import { abs, ROOT } from "./lib.mjs";
  * `required: true` = its absence is a failure (the release train cannot ship
  * without it). `required: false` = the channel may be retired; absence is fine,
  * but a PRESENT file is still compared.
+ *
+ * `group` (2026-12-02): these manifests do NOT all describe the same thing.
+ *   - `dev`     the version being DEVELOPED (`[workspace.package]`, npm)
+ *   - `release` the LAST PUBLISHED release the packaging channels point at
+ *     (Homebrew tarballs, winget installer URL + sha256)
+ * While a release is in preparation `dev` is legitimately one release ahead of
+ * `release`. Requiring all five to be equal made the gate impossible to satisfy
+ * between the bump and the tag — and the tempting "fix" is to bump the
+ * packaging manifests to a version with no assets, which is exactly the P0 this
+ * gate exists to catch (a formula saying 0.10.0 with 0.9.0 hashes). So: equal
+ * inside a group is a hard failure; a difference BETWEEN groups is a note.
  */
 export const SOURCES = [
-  { id: "homebrew-formula", path: "Formula/vantadb.rb", kind: "ruby", required: false },
+  {
+    id: "homebrew-formula",
+    path: "Formula/vantadb.rb",
+    kind: "ruby",
+    required: false,
+    group: "release",
+  },
   {
     id: "homebrew-packaging",
     path: "packaging/homebrew/vantadb.rb",
     kind: "ruby",
     required: false,
+    group: "release",
   },
-  { id: "winget", path: "packaging/winget/ness-e.VantaDB.yaml", kind: "winget", required: false },
-  { id: "workspace", path: "Cargo.toml", kind: "cargo", required: true },
-  { id: "vantadb-node", path: "vantadb-node/package.json", kind: "npm", required: true },
+  {
+    id: "winget",
+    path: "packaging/winget/ness-e.VantaDB.yaml",
+    kind: "winget",
+    required: false,
+    group: "release",
+  },
+  { id: "workspace", path: "Cargo.toml", kind: "cargo", required: true, group: "dev" },
+  {
+    id: "vantadb-node",
+    path: "vantadb-node/package.json",
+    kind: "npm",
+    required: true,
+    group: "dev",
+  },
 ];
 
 // -------------------------------------------------------------------- parsing
@@ -149,28 +179,58 @@ export function evaluate({ sources, tag }) {
     };
   }
 
-  const distinct = [...new Set(declared.map((r) => r.norm))];
-  if (distinct.length > 1) {
-    const tally = new Map();
-    for (const r of declared) {
-      if (!tally.has(r.norm)) tally.set(r.norm, []);
-      tally.get(r.norm).push(r.id);
-    }
-    const detail = [...tally].map(([v, ids]) => `${v} (${ids.join(", ")})`).join(" vs ");
-    failures.push({
-      path: declared.map((r) => r.path).join(", "),
-      message: `packaging versions disagree: ${detail}`,
-    });
+  // Compare INSIDE each group. Two manifests that describe the same artefact
+  // disagreeing is the defect this gate exists for (a formula saying 0.10.0
+  // with 0.9.0 hashes). A difference BETWEEN groups is expected while a release
+  // is prepared, so it is a note.
+  const byGroup = new Map();
+  for (const r of declared) {
+    const g = r.group || "dev";
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(r);
   }
 
-  const agreed = distinct.length === 1 ? distinct[0] : null;
-  if (agreed != null) {
+  const agreedByGroup = new Map();
+  for (const [g, rs] of byGroup) {
+    const values = [...new Set(rs.map((r) => r.norm))];
+    if (values.length > 1) {
+      const detail = values
+        .map(
+          (v) =>
+            `${v} (${rs
+              .filter((r) => r.norm === v)
+              .map((r) => r.id)
+              .join(", ")})`,
+        )
+        .join(" vs ");
+      failures.push({
+        path: rs.map((r) => r.path).join(", "),
+        message: `${g} manifests disagree: ${detail}`,
+      });
+    } else {
+      agreedByGroup.set(g, values[0]);
+    }
+  }
+
+  if (new Set([...agreedByGroup.values()]).size > 1) {
+    notes.push(
+      `release track differs from dev: ${[...agreedByGroup]
+        .map(([g, v]) => `${g} ${v}`)
+        .join(" vs ")}` +
+        ` — expected while a release is prepared; the packaging manifests still describe the last` +
+        ` published release, which must only move once its assets exist`,
+    );
+  }
+
+  const agreed = agreedByGroup.size === 1 ? [...agreedByGroup.values()][0] : null;
+  const devAgreed = agreedByGroup.get("dev") ?? agreed;
+  if (devAgreed != null) {
     const tagNorm = normalize(tag);
     if (tagNorm == null) {
       notes.push("latest tag could not be resolved (shallow clone?) — tag comparison skipped");
-    } else if (tagNorm !== agreed) {
+    } else if (tagNorm !== devAgreed) {
       notes.push(
-        `declared ${agreed}, latest tag v${tagNorm} — expected between the release-plz bump and ` +
+        `dev declares ${devAgreed}, latest tag v${tagNorm} — expected between the release-plz bump and ` +
           `the tag; if it persists, a manifest was bumped without a release (or the reverse)`,
       );
     }
@@ -182,6 +242,7 @@ export function evaluate({ sources, tag }) {
     failures,
     notes,
     agreed,
+    agreedByGroup: Object.fromEntries(agreedByGroup),
     tag: normalize(tag),
   };
 }
@@ -382,7 +443,13 @@ function main() {
     return 1;
   }
 
-  console.log(`\nOK: ${result.agreed} across every declaring packaging manifest.`);
+  const byGroup = result.agreedByGroup || {};
+  const summary = Object.entries(byGroup)
+    .map(([g, v]) => `${g} ${v}`)
+    .join(" · ");
+  console.log(
+    `\nOK: ${summary || "(no group could be agreed)"} — each group is internally consistent.`,
+  );
   return 0;
 }
 
