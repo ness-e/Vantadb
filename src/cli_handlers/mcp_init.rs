@@ -230,11 +230,54 @@ fn require_home(client: &str, home: Option<PathBuf>) -> Result<PathBuf> {
     })
 }
 
+/// Absolute path for the emitted `--db`.
+///
+/// The MCP client runs the server from *its own* working directory, so the clap
+/// default `./db` would create the database beside the client's config instead of
+/// where the user expects it (MCP.md: "always an absolute path"). `absolute` is
+/// used instead of `canonicalize` because the database usually does not exist yet
+/// at `mcp init` time, and it does not add the Windows `\\?\` verbatim prefix.
+fn absolute_db_path(db: &str) -> PathBuf {
+    std::path::absolute(db).unwrap_or_else(|_| PathBuf::from(db))
+}
+
+/// MCP server entry for `client`.
+///
+/// The argv must parse with the real CLI: `Commands::Server` declares no
+/// `--profile`, so the profile travels only in the environment. OpenCode wants
+/// `type: "local"` plus `command` as an array and `environment` (the Cursor shape
+/// — command string + `args` + `env` — is silently ignored there).
+fn server_entry(client: &str, profile: &str, db: &str) -> Value {
+    let argv = ["server", "--mcp", "--db", db];
+    if client == "opencode" {
+        json!({
+            "type": "local",
+            "command": ["vanta-cli", argv[0], argv[1], argv[2], argv[3]],
+            "environment": {
+                "VANTADB_MCP_PROFILE": profile,
+                "VANTADB_STORAGE_PATH": db,
+            },
+            "enabled": true,
+        })
+    } else {
+        json!({
+            "command": "vanta-cli",
+            "args": argv,
+            "env": {
+                "VANTADB_MCP_PROFILE": profile,
+            },
+        })
+    }
+}
+
 /// Injects or updates the VantaDB MCP server entry in the JSON document,
 /// preserving all existing top-level keys and other MCP server configurations.
+///
+/// `db` must already be absolute — see [`absolute_db_path`].
 pub fn inject_mcp_config(
     client: &str,
     profile: &str,
+    db: &Path,
     existing_json: Option<&str>,
 ) -> Result<Value> {
     let mut root: Value = match existing_json {
@@ -267,21 +310,17 @@ pub fn inject_mcp_config(
             Error::InvalidInput(format!("'{container_key}' is not a valid JSON object"))
         })?;
 
-    let vantadb_server_config = json!({
-        "command": "vanta-cli",
-        "args": ["server", "--mcp", "--profile", profile],
-        "env": {
-            "VANTADB_MCP_PROFILE": profile
-        }
-    });
-
-    servers_obj.insert("vantadb".to_string(), vantadb_server_config);
+    servers_obj.insert(
+        "vantadb".to_string(),
+        server_entry(client, profile, &db.to_string_lossy()),
+    );
 
     Ok(root)
 }
 
 /// Main CLI handler for `vanta-cli mcp init`.
 pub fn cmd_mcp_init(
+    db: &str,
     client: &str,
     profile: &str,
     config_path: Option<&Path>,
@@ -289,6 +328,7 @@ pub fn cmd_mcp_init(
     json_output: bool,
 ) -> Result<()> {
     cmd_mcp_init_with_binary(
+        db,
         client,
         profile,
         config_path,
@@ -301,6 +341,7 @@ pub fn cmd_mcp_init(
 }
 
 fn cmd_mcp_init_with_binary(
+    db: &str,
     client: &str,
     profile: &str,
     config_path: Option<&Path>,
@@ -332,7 +373,8 @@ fn cmd_mcp_init_with_binary(
         None
     };
 
-    let updated_json = inject_mcp_config(client, profile, existing_content.as_deref())?;
+    let db_path = absolute_db_path(db);
+    let updated_json = inject_mcp_config(client, profile, &db_path, existing_content.as_deref())?;
     let formatted = serde_json::to_string_pretty(&updated_json).map_err(|e| {
         Error::Cli(ChainedError::msg(format!(
             "Failed to serialize JSON config: {e}"
@@ -404,6 +446,42 @@ fn cmd_mcp_init_with_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::{Cli, Commands};
+    use clap::Parser;
+
+    /// Absolute, platform-shaped database path: no filesystem access, so the
+    /// assertions below never depend on the CWD or on the directory existing.
+    fn test_db() -> &'static str {
+        if cfg!(windows) {
+            r"C:\vantadb-test\db"
+        } else {
+            "/var/tmp/vantadb-test/db"
+        }
+    }
+
+    /// The argv a client will actually execute, as emitted into its config.
+    fn emitted_argv(client: &str, config: &Value) -> Vec<String> {
+        let entry = if client == "opencode" {
+            &config["mcp"]["vantadb"]
+        } else {
+            &config["mcpServers"]["vantadb"]
+        };
+        let raw = if client == "opencode" {
+            // OpenCode spells the argv as `command`, binary first.
+            let command = entry["command"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{client}: 'command' must be an array, got {entry}"));
+            assert_eq!(command[0], "vanta-cli", "{client}: argv[0] is the binary");
+            &command[1..]
+        } else {
+            entry["args"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{client}: 'args' must be an array, got {entry}"))
+        };
+        raw.iter()
+            .map(|v| v.as_str().expect("argv entries are strings").to_string())
+            .collect()
+    }
 
     // ASan (required since `3ae7fd37e`) caught this on 2026-11-30:
     // `test_brain_profile_no_warning_when_binary_meets_minimum_version` panicked
@@ -451,7 +529,7 @@ mod tests {
 
     #[test]
     fn test_unsupported_client_rejected() {
-        let err = cmd_mcp_init("unknown-client", "brain", None, true, false);
+        let err = cmd_mcp_init(test_db(), "unknown-client", "brain", None, true, false);
         assert!(err.is_err());
         let msg = err.err().unwrap().to_string();
         assert!(msg.contains("Unsupported client 'unknown-client'"));
@@ -559,7 +637,13 @@ mod tests {
         });
         let existing_str = serde_json::to_string(&existing).unwrap();
 
-        let updated = inject_mcp_config("claude-code", "brain", Some(&existing_str)).unwrap();
+        let updated = inject_mcp_config(
+            "claude-code",
+            "brain",
+            Path::new(test_db()),
+            Some(&existing_str),
+        )
+        .unwrap();
 
         assert_eq!(updated["otherKey"], "preserved_value");
         assert_eq!(updated["mcpServers"]["fetch"]["command"], "uvx");
@@ -568,9 +652,13 @@ mod tests {
         assert_eq!(vanta_entry["command"], "vanta-cli");
         assert_eq!(
             vanta_entry["args"],
-            json!(["server", "--mcp", "--profile", "brain"])
+            json!(["server", "--mcp", "--db", test_db()])
         );
         assert_eq!(vanta_entry["env"]["VANTADB_MCP_PROFILE"], "brain");
+        assert!(
+            vanta_entry["env"].get("VANTADB_STORAGE_PATH").is_none(),
+            "the Cursor-family schema carries the path in --db only"
+        );
     }
 
     #[test]
@@ -585,20 +673,38 @@ mod tests {
         });
         let existing_str = serde_json::to_string(&existing).unwrap();
 
-        let updated = inject_mcp_config("opencode", "brain", Some(&existing_str)).unwrap();
+        let updated = inject_mcp_config(
+            "opencode",
+            "brain",
+            Path::new(test_db()),
+            Some(&existing_str),
+        )
+        .unwrap();
 
         assert_eq!(updated["version"], "1.0");
         assert_eq!(updated["mcp"]["existing_tool"]["command"], "node");
-        assert_eq!(updated["mcp"]["vantadb"]["command"], "vanta-cli");
-        assert_eq!(
-            updated["mcp"]["vantadb"]["args"],
-            json!(["server", "--mcp", "--profile", "brain"])
-        );
-        assert_eq!(
-            updated["mcp"]["vantadb"]["env"]["VANTADB_MCP_PROFILE"],
-            "brain"
-        );
         assert!(updated.get("mcpServers").is_none());
+
+        // OpenCode schema: `type: local`, `command` as an array, `environment`.
+        // A Cursor-shaped entry (command string + `args` + `env`) is ignored by
+        // OpenCode without an error, so the keys are pinned explicitly.
+        let entry = &updated["mcp"]["vantadb"];
+        assert_eq!(entry["type"], "local");
+        assert!(
+            entry["command"].is_array(),
+            "OpenCode requires 'command' to be an array, got {entry}"
+        );
+        assert_eq!(
+            entry["command"],
+            json!(["vanta-cli", "server", "--mcp", "--db", test_db()])
+        );
+        assert_eq!(entry["environment"]["VANTADB_MCP_PROFILE"], "brain");
+        assert_eq!(entry["environment"]["VANTADB_STORAGE_PATH"], test_db());
+        assert_eq!(entry["enabled"], true);
+        assert!(
+            entry.get("args").is_none() && entry.get("env").is_none(),
+            "the Cursor schema is not read by OpenCode: {entry}"
+        );
     }
 
     #[test]
@@ -607,14 +713,22 @@ mod tests {
 
         // 1. claude-code
         let claude_path = tmp.path().join("claude_code.json");
-        cmd_mcp_init("claude-code", "brain", Some(&claude_path), false, false).unwrap();
+        cmd_mcp_init(
+            test_db(),
+            "claude-code",
+            "brain",
+            Some(&claude_path),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(claude_path.exists());
         let content: Value =
             serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
         assert_eq!(content["mcpServers"]["vantadb"]["command"], "vanta-cli");
         assert_eq!(
             content["mcpServers"]["vantadb"]["args"],
-            json!(["server", "--mcp", "--profile", "brain"])
+            json!(["server", "--mcp", "--db", test_db()])
         );
         assert_eq!(
             content["mcpServers"]["vantadb"]["env"]["VANTADB_MCP_PROFILE"],
@@ -623,14 +737,22 @@ mod tests {
 
         // 2. cursor
         let cursor_path = tmp.path().join(".cursor").join("mcp.json");
-        cmd_mcp_init("cursor", "brain", Some(&cursor_path), false, false).unwrap();
+        cmd_mcp_init(
+            test_db(),
+            "cursor",
+            "brain",
+            Some(&cursor_path),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(cursor_path.exists());
         let content: Value =
             serde_json::from_str(&std::fs::read_to_string(&cursor_path).unwrap()).unwrap();
         assert_eq!(content["mcpServers"]["vantadb"]["command"], "vanta-cli");
         assert_eq!(
             content["mcpServers"]["vantadb"]["args"],
-            json!(["server", "--mcp", "--profile", "brain"])
+            json!(["server", "--mcp", "--db", test_db()])
         );
 
         // 3. windsurf
@@ -639,27 +761,111 @@ mod tests {
             .join("codeium")
             .join("windsurf")
             .join("mcp_config.json");
-        cmd_mcp_init("windsurf", "brain", Some(&windsurf_path), false, false).unwrap();
+        cmd_mcp_init(
+            test_db(),
+            "windsurf",
+            "brain",
+            Some(&windsurf_path),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(windsurf_path.exists());
         let content: Value =
             serde_json::from_str(&std::fs::read_to_string(&windsurf_path).unwrap()).unwrap();
         assert_eq!(content["mcpServers"]["vantadb"]["command"], "vanta-cli");
         assert_eq!(
             content["mcpServers"]["vantadb"]["args"],
-            json!(["server", "--mcp", "--profile", "brain"])
+            json!(["server", "--mcp", "--db", test_db()])
         );
 
         // 4. opencode
         let opencode_path = tmp.path().join(".opencode").join("opencode.json");
-        cmd_mcp_init("opencode", "brain", Some(&opencode_path), false, false).unwrap();
+        cmd_mcp_init(
+            test_db(),
+            "opencode",
+            "brain",
+            Some(&opencode_path),
+            false,
+            false,
+        )
+        .unwrap();
         assert!(opencode_path.exists());
         let content: Value =
             serde_json::from_str(&std::fs::read_to_string(&opencode_path).unwrap()).unwrap();
-        assert_eq!(content["mcp"]["vantadb"]["command"], "vanta-cli");
         assert_eq!(
-            content["mcp"]["vantadb"]["args"],
-            json!(["server", "--mcp", "--profile", "brain"])
+            content["mcp"]["vantadb"]["command"],
+            json!(["vanta-cli", "server", "--mcp", "--db", test_db()])
         );
+    }
+
+    // The regression this file exists for: `mcp init` emitted
+    // `server --mcp --profile brain`, a flag `Commands::Server` does not declare,
+    // so clap aborted on every generated config. Nothing in the repo parsed the
+    // generated argv back — these two tests are that missing proof.
+    #[test]
+    fn test_generated_argv_parses_with_the_real_cli() {
+        for client in SUPPORTED_CLIENTS {
+            let config = inject_mcp_config(client, "brain", Path::new(test_db()), None).unwrap();
+            let mut argv = vec!["vanta-cli".to_string()];
+            argv.extend(emitted_argv(client, &config));
+
+            assert!(
+                !argv.iter().any(|a| a == "--profile"),
+                "{client}: the profile must travel in the environment, not the argv: {argv:?}"
+            );
+
+            let parsed = Cli::try_parse_from(&argv)
+                .unwrap_or_else(|e| panic!("{client}: generated argv {argv:?} must parse: {e}"));
+            match parsed.command {
+                Commands::Server { mcp, .. } => assert!(mcp, "{client}: --mcp must be set"),
+                other => panic!("{client}: expected `server --mcp`, got {other:?}"),
+            }
+            assert_eq!(
+                Path::new(&parsed.db),
+                Path::new(test_db()),
+                "{client}: the emitted --db must reach clap verbatim"
+            );
+        }
+    }
+
+    #[test]
+    fn test_profile_flag_in_argv_is_rejected_by_the_real_cli() {
+        let mut argv: Vec<String> = vec![
+            "vanta-cli".to_string(),
+            "server".to_string(),
+            "--mcp".to_string(),
+            "--db".to_string(),
+            test_db().to_string(),
+        ];
+        assert!(
+            Cli::try_parse_from(&argv).is_ok(),
+            "the current argv must parse: {argv:?}"
+        );
+
+        // Re-introducing `--profile` is exactly the regression: prove the flag is
+        // rejected by clap itself, not merely absent from the emitted array.
+        argv.splice(3..3, ["--profile".to_string(), "brain".to_string()]);
+        assert!(
+            Cli::try_parse_from(&argv).is_err(),
+            "`--profile` must not be accepted by `server`: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn test_relative_db_is_emitted_absolute() {
+        let absolute = absolute_db_path("./db");
+        assert!(
+            absolute.is_absolute(),
+            "the client runs from its own CWD: {absolute:?} must be absolute"
+        );
+        assert!(
+            absolute.ends_with("db"),
+            "the last component must survive: {absolute:?}"
+        );
+
+        let already = Path::new(test_db());
+        assert_eq!(absolute_db_path(test_db()), already, "idempotent");
     }
 
     #[test]
@@ -667,7 +873,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("dry_run_test.json");
 
-        cmd_mcp_init("cursor", "brain", Some(&target), true, false).unwrap();
+        cmd_mcp_init(test_db(), "cursor", "brain", Some(&target), true, false).unwrap();
         assert!(!target.exists(), "Dry run must not create the target file");
     }
 
@@ -677,7 +883,7 @@ mod tests {
         let target = tmp.path().join("corrupt.json");
         std::fs::write(&target, "{ not valid json").unwrap();
 
-        let err = cmd_mcp_init("cursor", "brain", Some(&target), false, false);
+        let err = cmd_mcp_init(test_db(), "cursor", "brain", Some(&target), false, false);
         assert!(err.is_err());
         let msg = err.err().unwrap().to_string();
         assert!(msg.contains("Failed to parse existing JSON config"));
@@ -731,6 +937,7 @@ mod tests {
         let target = tmp.path().join("cursor_old.json");
 
         let warning = cmd_mcp_init_with_binary(
+            test_db(),
             "cursor",
             "brain",
             Some(&target),
@@ -760,6 +967,7 @@ mod tests {
         let v090_bin = write_fake_version_binary(tmp.path(), "vanta_090", "vanta-cli 0.9.0");
         let target_090 = tmp.path().join("cursor_090.json");
         let warn_090 = cmd_mcp_init_with_binary(
+            test_db(),
             "cursor",
             "brain",
             Some(&target_090),
@@ -782,6 +990,7 @@ mod tests {
         let target = tmp.path().join("cursor_0100.json");
 
         let warning = cmd_mcp_init_with_binary(
+            test_db(),
             "cursor",
             "brain",
             Some(&target),
@@ -799,6 +1008,7 @@ mod tests {
 
         let newer_bin = write_fake_version_binary(tmp.path(), "vanta_100", "vanta-cli 1.0.0");
         let warn_newer = cmd_mcp_init_with_binary(
+            test_db(),
             "claude-code",
             "brain",
             Some(&target),
@@ -821,6 +1031,7 @@ mod tests {
         let target = tmp.path().join("cursor_full.json");
 
         let warning = cmd_mcp_init_with_binary(
+            test_db(),
             "cursor",
             "full",
             Some(&target),
@@ -844,6 +1055,7 @@ mod tests {
 
         let start = std::time::Instant::now();
         let warning = cmd_mcp_init_with_binary(
+            test_db(),
             "cursor",
             "brain",
             Some(&target),

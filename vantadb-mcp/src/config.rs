@@ -68,6 +68,38 @@ impl std::str::FromStr for McpProfile {
     }
 }
 
+/// First `vanta-cli` release that ships the `brain` profile (FIND-626).
+const MIN_BRAIN_PROFILE_VERSION: &str = "0.10.0";
+
+/// Resolves `VANTADB_MCP_PROFILE`, warning (never failing the server) on a value
+/// this build does not know.
+///
+/// Silently defaulting used to serve a different tool surface than the operator
+/// asked for: `VANTADB_MCP_PROFILE=fll` served 16 listed tools instead of 84 with
+/// no message at all, and a pre-`brain` build turned `brain` into `agent`
+/// unnoticed. The parse error already names the value and lists the valid ones.
+fn resolve_profile(raw: &str) -> McpProfile {
+    let value = raw.trim();
+    match value.parse::<McpProfile>() {
+        Ok(profile) => profile,
+        Err(reason) => {
+            // Unreachable while this build ships `brain`; kept so an older build
+            // says *why* the name it accepts is not honoured here.
+            let hint = if value.eq_ignore_ascii_case("brain") {
+                format!(" 'brain' requires vanta-cli >= {MIN_BRAIN_PROFILE_VERSION}.")
+            } else {
+                String::new()
+            };
+            tracing::warn!(
+                "{};{hint} falling back to '{}'.",
+                reason,
+                McpProfile::default().as_str()
+            );
+            McpProfile::default()
+        }
+    }
+}
+
 /// Tuning knobs for the MCP server.
 #[derive(Clone, Debug)]
 pub struct McpConfig {
@@ -186,10 +218,10 @@ impl McpConfig {
     /// Reads `VANTADB_MCP_BYTE_BUDGET` env var, clamped to
     /// `[min_byte_budget, max_byte_budget]`.
     pub fn from_storage(storage: &StorageEngine) -> Self {
-        let profile = std::env::var("VANTADB_MCP_PROFILE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_default();
+        let profile = match std::env::var("VANTADB_MCP_PROFILE") {
+            Ok(raw) => resolve_profile(&raw),
+            Err(_) => McpProfile::default(),
+        };
         let mut config = Self {
             max_concurrency: storage.config().max_blocking_threads,
             profile,
@@ -265,6 +297,18 @@ mod tests {
         assert_eq!(McpProfile::from_str("brain").unwrap(), McpProfile::Brain);
         assert_eq!(McpProfile::from_str("Brain").unwrap(), McpProfile::Brain);
         assert_eq!(McpProfile::Brain.as_str(), "brain");
+    }
+
+    #[test]
+    fn unknown_profile_falls_back_to_default_instead_of_silently_differing() {
+        // The env var is process-global and racy under nextest, so the pure
+        // resolver is what gets pinned: a typo must land on the default, and a
+        // valid (even padded/cased) value must be honoured exactly.
+        assert_eq!(resolve_profile("fll"), McpProfile::default());
+        assert_eq!(resolve_profile(""), McpProfile::default());
+        assert_eq!(resolve_profile(" brain "), McpProfile::Brain);
+        assert_eq!(resolve_profile("FULL"), McpProfile::Full);
+        assert_eq!(resolve_profile("memory"), McpProfile::Memory);
     }
 
     #[test]

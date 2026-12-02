@@ -424,6 +424,7 @@ fn run(args: Cli) -> anyhow::Result<()> {
                 config_path,
                 dry_run,
             } => cli_handlers::cmd_mcp_init(
+                &args.db,
                 &client,
                 &profile,
                 config_path.as_deref(),
