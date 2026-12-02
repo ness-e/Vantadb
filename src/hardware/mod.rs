@@ -233,7 +233,7 @@ impl HardwareScout {
             let content = fs::read_to_string("/proc/meminfo").ok()?;
             let line = content.lines().find(|l| l.starts_with("MemTotal:"))?;
             let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-            return Some(kb * 1024);
+            Some(kb * 1024)
         }
 
         #[cfg(target_os = "macos")]
