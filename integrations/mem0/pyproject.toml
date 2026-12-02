@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "vantadb-py>=0.6.1,<0.10.0",
+    "vantadb-py>=0.6.1,<0.11.0",
     # FIND-644: floor 2.0.18 — mem0ai <2.0.18 is covered by open advisories:
     # GHSA-7587-9684-52r6 (CVE-2026-115324, critical SQLi in the Databricks
     # vector store, fixed 1.0.8), GHSA-5324-3w58-qpp2 (CVE-2026-116575,

@@ -6,8 +6,8 @@ Lee los 9 `integrations/*/pyproject.toml` y exige dos cosas:
    techo `<X` (PEP 440). `vantadb-py` queda exenta de este gate porque se
    verifica aparte (ver 2).
 2. M-15: el pin de `vantadb-py` sí está gateado — cada adapter debe declarar
-   piso `>=` y techo `<` explícitos. El techo canónico es `<0.10.0` (no
-   `<0.9.0` como decía la versión anterior de este docstring) y los pisos
+   piso `>=` y techo `<` explícitos. El techo canónico es `<0.11.0` (no
+   `<0.10.0`, que era el techo mientras la línea publicada era la 0.9.x) y los pisos
    permitidos son `0.6.1` (7 adapters) y `0.5.0` (los providers
    `ollama`/`openai`, compatibles con una minor anterior). Cambiar un piso es
    una decisión deliberada: actualiza `EXPECTED_VANTADB_FLOORS`.
@@ -29,7 +29,7 @@ ADAPTERS = sorted(p.name for p in ROOT.iterdir() if (p / "pyproject.toml").is_fi
 EXPECTED = ["crewai", "dspy", "haystack", "langchain", "letta", "llamaindex", "mem0", "ollama", "openai"]
 
 # M-15: canonical ceiling + allowed floors for the `vantadb-py` pin.
-VANTADB_CEILING = "<0.10.0"
+VANTADB_CEILING = "<0.11.0"
 EXPECTED_VANTADB_FLOORS = {
     "crewai": "0.6.1",
     "dspy": "0.6.1",

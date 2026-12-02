@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "vantadb-py>=0.6.1,<0.10.0",
+    "vantadb-py>=0.6.1,<0.11.0",
     # FIND-649: floor 0.3.81, not 0.3 — langgraph-checkpoint>=4.1 (inside the
     # >=2,<5 range below) calls Reviver(allowed_objects="core") at import
     # (langgraph/checkpoint/serde/jsonplus.py:47, since checkpoint 4.1.0) and

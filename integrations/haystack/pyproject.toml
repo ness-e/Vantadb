@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "vantadb-py>=0.6.1,<0.10.0",
+    "vantadb-py>=0.6.1,<0.11.0",
     # FIND-644: floor 2.3.1 — GHSA-hx9v-6r9f-w677/PYSEC-2026-1447 fixed there.
     "haystack-ai>=2.3.1,<3",
 ]

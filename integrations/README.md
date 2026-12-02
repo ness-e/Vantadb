@@ -25,12 +25,12 @@ trabajar contra el arbol actual, `cd integrations/<adapter> && pip install .`
 
 Toda dependencia de framework declara upper-bound next-major. Gate:
 `python -m pytest integrations/test_pins.py` (1 test de matriz + 9
-parametrizados ×9 dirs; `vantadb-py>=0.6.1,<0.10.0` exenta por traer techo propio).
+parametrizados ×9 dirs; `vantadb-py>=0.6.1,<0.11.0` exenta por traer techo propio).
 
-> Nota (2026-10-06): pin `vantadb-py` bumpeado a `>=0.6.1,<0.10.0` (decisión
+> Nota (2026-10-06): pin `vantadb-py` bumpeado a `>=0.6.1,<0.11.0` (decisión
 > owner) — piso real: 0.5.0 no tiene la API `Client`; el techo permite el
 > core live 0.9.0. Los 2 twins source-only (`ollama`/`openai`) declaran
-> `>=0.5.0,<0.10.0`. Evidencia en [MKT-20 §F6-3](../docs/dev/tasks/MKT-20.md).
+> `>=0.5.0,<0.11.0`. Evidencia en [MKT-20 §F6-3](../docs/dev/tasks/MKT-20.md).
 
 | Adapter | Paquete | Framework pin |
 |---------|---------|---------------|
