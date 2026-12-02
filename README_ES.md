@@ -42,56 +42,6 @@ VantaDB es el motor de memoria cognitiva embebido y local-first para agentes de 
 
 ---
 
-## ⚡ Quickstart de 60 Segundos por IDE (Integración MCP)
-
-Conecta VantaDB directamente a tu entorno o agente favorito en menos de 60 segundos con `--profile brain` (capacidades cognitivas L0→L3 completas):
-
-| IDE / Cliente | Configuración en 1 Línea (CLI) | Archivo de Configuración Manual |
-| :--- | :--- | :--- |
-| **Claude Code** | `claude mcp add vantadb -- vanta-cli mcp --profile brain` | `~/.claude.json` / `.claude.json` del proyecto |
-| **Cursor** | *Ajustes → MCP → Añadir Nuevo Servidor MCP* | `~/.cursor/mcp.json` o `.cursor/mcp.json` |
-| **Windsurf** | *Cascade → Añadir Servidor MCP Personalizado* | `~/.codeium/windsurf/mcp_config.json` |
-| **OpenCode** | `opencode mcp add vantadb -- vanta-cli mcp --profile brain` | `opencode.json` (raíz o `~/.opencode/`) |
-
-<details>
-<summary><b>Ver bloque JSON para Cursor / Windsurf / OpenCode</b></summary>
-
-```json
-{
-  "mcpServers": {
-    "vantadb": {
-      "command": "vanta-cli",
-      "args": ["mcp", "--profile", "brain"]
-    }
-  }
-}
-```
-
-</details>
-
----
-
-## Enlaces rápidos
-
-| Necesidad | Empieza aquí |
-| :--- | :--- |
-| Configurar en 60s en tu IDE | [Quickstart de 60 Segundos](#-quickstart-de-60-segundos-por-ide-integración-mcp) |
-| Comparar frente a otros motores | [Comparativa Arquitectónica (David vs. Goliat)](#️-comparativa-arquitectónica-david-vs-goliat) |
-| Umbrales honestos de uso | [Cuándo Usar VantaDB](#cuándo-usar-vantadb-y-cuándo-no) |
-| Comprender el límite del producto | [Límite del producto](#límite-del-producto--un-producto-cuatro-superficies) |
-| Probar el MVP en cinco minutos | [Quickstart de 5 minutos](docs/user/QUICKSTART.md) |
-| Instalar vía pip | [Instalación](#instalación) |
-| Usar la CLI embebida | [Referencia de CLI](#cli-embebida) |
-| Ejecutar como servidor local | [Modo servidor](#modo-servidor-y-demonio-self-healing) |
-| Seguir un tutorial | [Tutoriales](docs/user/tutorials/) |
-| Ejecutar ejemplos ejecutables | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
-| Leer las FAQ | [FAQ](docs/user/FAQ.md) |
-| Leer la documentación de arquitectura | [Documentación](#documentación) |
-| Contribuir de forma segura | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |
-| Reportar una vulnerabilidad | [SECURITY.md](.github/SECURITY.md) |
-
----
-
 ## Instalación
 
 VantaDB se distribuye como un paquete nativo de Python con wheels precompilados para Windows, macOS y Linux.
@@ -120,6 +70,90 @@ Para integración nativa con Rust, añade el crate a tu `Cargo.toml`:
 [dependencies]
 vantadb = "0.9"
 ```
+
+Los binarios `vanta-cli` / `vantadb-server` **no** los instala `pip` — vienen del instalador en una línea o de `cargo install` descritos en [CLI embebida](#cli-embebida).
+
+### Comprueba que funcionó
+
+```bash
+vanta-cli --version        # el binario está en PATH y su versión resuelta
+vanta-cli config doctor    # comprobaciones de salud y configuración pre-vuelo
+vanta-cli status           # diagnóstico de salud y estado del sistema de la base de datos
+```
+
+`status` informa sobre la base de datos indicada por `--db` (por defecto `./db`), así que ejecútalo después de crear una o apuntándolo a un directorio existente.
+
+---
+
+## ⚡ Quickstart de 60 Segundos por IDE (Integración MCP)
+
+La puerta MCP se lanza con `vanta-cli server --mcp`. Requiere una ruta `--db` **absoluta**:
+
+```bash
+vanta-cli server --mcp --db /ruta/absoluta/a/vantadb-data
+```
+
+El camino más rápido es dejar que la CLI escriba la configuración de tu cliente:
+
+```bash
+vanta-cli mcp init --client claude-code        # claude-code | cursor | windsurf | opencode
+vanta-cli mcp init --client cursor --dry-run   # imprime el JSON, no escribe nada
+```
+
+| IDE / Cliente | Configuración en 1 Línea (CLI) | Archivo de Configuración que Escribe |
+| :--- | :--- | :--- |
+| **Claude Code** | `vanta-cli mcp init --client claude-code` | `~/.claude.json` (o el `.mcp.json` del proyecto si ya existe) |
+| **Cursor** | `vanta-cli mcp init --client cursor` | `~/.cursor/mcp.json` |
+| **Windsurf** | `vanta-cli mcp init --client windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+| **OpenCode** | `vanta-cli mcp init --client opencode` | `.opencode/opencode.json` (ámbito de proyecto) |
+
+Añade el global `--db` para fijar la ruta de la base de datos (`mcp init` la absolutiza, porque el cliente arranca el servidor desde su propio directorio de trabajo); sin él, el servidor abre `./db` relativo a donde lo lance el cliente.
+
+<details>
+<summary><b>Ver bloque JSON para Cursor / Windsurf / OpenCode</b></summary>
+
+```json
+{
+  "mcpServers": {
+    "vantadb": {
+      "command": "vanta-cli",
+      "args": ["server", "--mcp", "--db", "/ruta/absoluta/a/vantadb-data"],
+      "env": { "VANTADB_MCP_PROFILE": "brain" }
+    }
+  }
+}
+```
+
+</details>
+
+> **El perfil va sólo por entorno.** `server --mcp` no tiene flag `--profile` — la superficie de herramientas la selecciona la variable de entorno `VANTADB_MCP_PROFILE` (`brain` | `agent` | `dev` | `memory` | `full`), leída del entorno con el que el cliente arranca el servidor: el objeto `"env"` de arriba, o tu shell:
+>
+> ```bash
+> VANTADB_MCP_PROFILE=brain vanta-cli server --mcp --db /ruta/absoluta/a/vantadb-data
+> ```
+
+> **Nota de versión — `brain` requiere >= 0.10.0.** En **0.9.0** el enum de perfiles no incluye `brain`: el default es `agent` (39 herramientas) y un `VANTADB_MCP_PROFILE=brain` explícito se rechaza por inválido. Deja la variable sin definir en 0.9.0 para obtener `agent`, o actualiza a 0.10.0 para la superficie cognitiva de 16 herramientas.
+
+---
+
+## Enlaces rápidos
+
+| Necesidad | Empieza aquí |
+| :--- | :--- |
+| Configurar en 60s en tu IDE | [Quickstart de 60 Segundos](#-quickstart-de-60-segundos-por-ide-integración-mcp) |
+| Comparar frente a otros motores | [Comparativa Arquitectónica (David vs. Goliat)](#️-comparativa-arquitectónica-david-vs-goliat) |
+| Umbrales honestos de uso | [Cuándo Usar VantaDB](#cuándo-usar-vantadb-y-cuándo-no) |
+| Comprender el límite del producto | [Límite del producto](#límite-del-producto--un-producto-cuatro-superficies) |
+| Probar el MVP en cinco minutos | [Quickstart de 5 minutos](docs/user/QUICKSTART.md) |
+| Instalar vía pip | [Instalación](#instalación) |
+| Usar la CLI embebida | [Referencia de CLI](#cli-embebida) |
+| Ejecutar como servidor local | [Modo servidor](#modo-servidor-y-demonio-self-healing) |
+| Seguir un tutorial | [Tutoriales](docs/user/tutorials/) |
+| Ejecutar ejemplos ejecutables | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
+| Leer las FAQ | [FAQ](docs/user/FAQ.md) |
+| Leer la documentación de arquitectura | [Documentación](#documentación) |
+| Contribuir de forma segura | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |
+| Reportar una vulnerabilidad | [SECURITY.md](.github/SECURITY.md) |
 
 ---
 
@@ -150,9 +184,14 @@ stored = db.memory.get("agent/main", "memory-001")
 hits = db.search("agent/main", query_vector=[0.11, 0.89, 0.55], top_k=5)
 
 # 5. Búsqueda vectorial por lotes (evaluación paralela SIMD multi-consulta)
+#    search_batch(vectors, top_k=10) -> list[list[tuple[int, float]]]: una lista
+#    por consulta de pares (node_id, score). Devuelve ids y scores, NO registros
+#    — sin key/payload. Emparéjalos con db.memory_node_id(ns, key) para mapear.
 batch_hits = db.search_batch(
-    "agent/main",
-    queries=[[0.11, 0.89, 0.55], [0.45, 0.22, 0.88]],
+    [
+        [0.11, 0.89, 0.55],
+        [0.45, 0.22, 0.88],
+    ],
     top_k=5,
 )
 
@@ -293,7 +332,7 @@ VantaDB es **un producto** que se instala una vez (un instalador → una CLI →
 | Superficie | Qué es | Estado hasta 1.0 |
 | :--- | :--- | :--- |
 | **Motor** (núcleo) | Memoria embebida: durabilidad con WAL, recuperación vectorial HNSW, BM25 + híbrida (RRF), namespaces, índices de metadatos, export/import — más el **motor de memoria agéntica `vanta-memory` (L0→L3)**: captura → dedup → escenas → persona + consolidación (dream). | **Activa** |
-| **Agente** (MCP) | `vantadb-mcp` — la puerta para IDEs de IA y agentes ([guía de configuración](docs/api/MCP.md)). Soporte para perfil cognitivo de alta densidad (`McpProfile::Brain`) y protocolo L0→L3. | **Activa** |
+| **Agente** (MCP) | `vantadb-mcp` — la puerta para IDEs de IA y agentes ([guía de configuración](docs/api/MCP.md)). Aquí se mide el North Star: sesiones que combinan put + search. | **Activa** |
 | **Estudio** (escritorio) | App Tauri, **reducida a visor** (inspeccionar memoria y sesiones). El resto de su superficie queda congelado. | **Congelado** (visor) |
 | **Laboratorio** | Experimentos explícitamente acotados: `vanta-proxy` (gateway LLM — congelado, **sin publicar hasta 1.0.0**), consola web (repo aparte), providers LLM remotos, GraphRAG, extras de IQL. | **Congelado** |
 
@@ -339,9 +378,11 @@ Descarga e instala el binario de la CLI al instante en un solo comando, sin comp
   ```
 
 > **Confianza (Trust):** ambos one-liners usan TLS contra el repo oficial `ness-e/Vantadb`,
-> y el script verifica el `.sha256` del payload antes de instalar
-> (warn-and-continue si falta el asset `.sha256` — ver la cabecera `Trust:` en
-> `scripts/install.sh` / `scripts/install.ps1`).
+> y el script verifica el `.sha256` del payload antes de instalar.
+> La verificación es **fail-closed**: si el asset `.sha256` falta, no es un
+> SHA-256 válido o no coincide con el payload, el instalador **aborta** con
+> exit distinto de cero y no instala nada (`FIND-641` — ver la cabecera `Trust:`
+> en `scripts/install.sh` / `scripts/install.ps1`).
 > Para verificar manualmente, descarga el script y compara su hash contra el asset
 > `.sha256` publicado en el release antes de pasarlo a un shell.
 >
@@ -444,9 +485,14 @@ Para exposición a la red o alojamiento de agentes sin bindings de Python, puede
 # Iniciar servidor con puerto y host personalizados
 vanta-cli server --http --host 0.0.0.0 --port 8080
 
-# O ejecutar el binario independiente
+# O ejecutar el binario independiente (mismas features, sin el wrapper de la CLI)
 ./vantadb-server
 ```
+
+`vantadb-server` no es una descarga aparte: el instalador en una línea lo deja
+junto a `vanta-cli` en `~/.vanta/bin`, y desde un checkout del código
+`cargo build -p vantadb-server --release` lo produce en
+`target/release/vantadb-server`.
 
 **Predeterminados:**
 

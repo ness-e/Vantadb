@@ -23,7 +23,13 @@ To avoid overwhelming an agent's context window with dozens of granular database
 | Other profiles (`agent`, `dev`, `memory`) | Scoped integrations | varies | Additional profiles exist; tool counts are reported by the server at startup. |
 
 Tool counts are build-dependent and reported by the server itself at
-startup (`tools/list`). The names below were measured on the 0.9.0 build.
+startup (`tools/list`).
+
+> **Unpublished tree — 0.10.0.** The counts and the `Brain` profile below
+> describe the **0.10.0** development tree, which is not released yet. The
+> published **0.9.0** build has no `brain` in the profile enum: its default is
+> `agent` (39 tools), and `VANTADB_MCP_PROFILE=brain` is rejected as invalid
+> there.
 
 ---
 
@@ -74,7 +80,8 @@ thread_get thread_list thread_delete thread_purge_expired
   "mcpServers": {
     "vantadb": {
       "command": "vanta-cli",
-      "args": ["server", "--mcp", "--profile", "brain", "--db", "./.vanta/memory.db"]
+      "args": ["server", "--mcp", "--db", "/absolute/path/to/.vanta/memory.db"],
+      "env": { "VANTADB_MCP_PROFILE": "brain" }
     }
   }
 }
@@ -87,7 +94,8 @@ thread_get thread_list thread_delete thread_purge_expired
   "mcpServers": {
     "vantadb": {
       "command": "vanta-cli",
-      "args": ["server", "--mcp", "--profile", "brain"]
+      "args": ["server", "--mcp", "--db", "/absolute/path/to/vantadb-data"],
+      "env": { "VANTADB_MCP_PROFILE": "brain" }
     }
   }
 }

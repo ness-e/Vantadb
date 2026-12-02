@@ -39,7 +39,9 @@ skip the wizard with `--no-wizard` / `-NoWizard`:
 
 Preview the installer→wizard chain without effects (or verify manually by
 downloading the script first and comparing its hash with the published
-`.sha256` release asset):
+`.sha256` release asset — the script itself verifies that asset **fail-closed**:
+missing, malformed or mismatched `.sha256` aborts the install with a non-zero
+exit, per `FIND-641`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ness-e/Vantadb/main/scripts/install.sh -o install.sh
@@ -310,7 +312,7 @@ wizard in that terminal, or export those variables yourself.
 
 ## Operational Notes & Troubleshooting
 
-- **Record Attributes (`record.key` & `record.payload`):** Returned records expose `.key` (string) and `.payload` (JSON/dict metadata or stored text string). To obtain the deterministic 128-bit graph node ID for `add_edge`, use `VantaDB.memory_node_id(namespace, key)` (or `db.memory_node_id(namespace, key)` / `vantadb.memory_node_id(namespace, key)`).
+- **Record Attributes (`record.key` & `record.payload`):** Returned records expose `.key` (string) and `.payload` (JSON/dict metadata or stored text string). To obtain the deterministic 128-bit graph node ID for `add_edge`, use `db.memory_node_id(namespace, key)` (a static method on `Client`) or the module-level `vantadb.memory_node_id(namespace, key)`.
 - **Path Security (`..` Traversal Rejection):** CLI and MCP file/export commands strictly reject relative paths containing `..` parent traversal components; pass canonical or clean forward relative paths (e.g. `./exports/backup.vanta`).
 - **Orphan Lock Recovery:** If a local server process was terminated abruptly and holds the storage lock, call `POST /api/shutdown` (when running) or ensure no stale `vantadb-server` process remains active before reopening the directory in embedded mode.
 - **Exclusive Process Lock (`.vanta.lock` vs. IDE MCP Server):** VantaDB acquires an exclusive OS-level file lock (`fs2::FileExt::try_lock_exclusive`, `src/storage/engine/init.rs:262-305`) on `<db_path>/.vanta.lock`. While the IDE MCP server (`vanta-cli server --mcp --db <path>`) is running, opening the same `<path>` in write mode from a local Python, Node.js, or CLI script fails immediately with `VANTADB_BUSY` (`DatabaseBusy`). To avoid lock collisions, point local test scripts at a separate `--db` directory, stop the IDE MCP server temporarily, or route operations through the active MCP server.

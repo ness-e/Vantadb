@@ -44,56 +44,6 @@ VantaDB is the local-first cognitive memory engine for AI agents ("SQLite for ag
 
 ---
 
-## ⚡ 60-Second Quickstart by IDE (MCP Integration)
-
-Connect VantaDB directly to your favorite agentic IDE or tool in under 60 seconds with `--profile brain` (full L0→L3 cognitive capabilities):
-
-| IDE / Client | One-Line CLI Setup | Manual Configuration File |
-| :--- | :--- | :--- |
-| **Claude Code** | `claude mcp add vantadb -- vanta-cli mcp --profile brain` | `~/.claude.json` / project `.claude.json` |
-| **Cursor** | *Settings → MCP → Add New MCP Server* | `~/.cursor/mcp.json` or `.cursor/mcp.json` |
-| **Windsurf** | *Cascade → Add Custom MCP Server* | `~/.codeium/windsurf/mcp_config.json` |
-| **OpenCode** | `opencode mcp add vantadb -- vanta-cli mcp --profile brain` | `opencode.json` (root or `~/.opencode/`) |
-
-<details>
-<summary><b>View JSON configuration snippet for Cursor / Windsurf / OpenCode</b></summary>
-
-```json
-{
-  "mcpServers": {
-    "vantadb": {
-      "command": "vanta-cli",
-      "args": ["mcp", "--profile", "brain"]
-    }
-  }
-}
-```
-
-</details>
-
----
-
-## Quick Links
-
-| Need | Start here |
-| :--- | :--- |
-| Configure in 60s for your IDE | [60-Second Quickstart](#-60-second-quickstart-by-ide-mcp-integration) |
-| Compare vs other engines | [Architectural Comparison (David vs. Goliath)](#️-architectural-comparison-david-vs-goliath) |
-| Honest thresholds | [When to Use VantaDB](#when-to-use-vantadb-and-when-not-to) |
-| Understand the product boundary | [Product Boundary](#product-boundary--one-product-four-surfaces) |
-| Try the MVP in five minutes | [5-Minute Quickstart](docs/user/QUICKSTART.md) |
-| Install via pip | [Installation](#installation) |
-| Use the embedded CLI | [CLI Reference](#embedded-cli) |
-| Run as a local server | [Server Mode](#server-mode--self-healing-daemon) |
-| Follow a tutorial | [Tutorials](docs/user/tutorials/) |
-| Run runnable examples | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
-| Read the FAQ | [FAQ](docs/user/FAQ.md) |
-| Read architecture docs | [Documentation](#documentation) |
-| Contribute safely | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |
-| Report a vulnerability | [SECURITY.md](.github/SECURITY.md) |
-
----
-
 ## Installation
 
 VantaDB is distributed as a native Python package with pre-compiled wheels for Windows, macOS, and Linux.
@@ -120,6 +70,90 @@ For Rust-native integration, add the crate to your `Cargo.toml`:
 [dependencies]
 vantadb = "0.9"
 ```
+
+The `vanta-cli` / `vantadb-server` binaries are **not** installed by `pip` — they come from the one-line installer or `cargo install` in [Embedded CLI](#embedded-cli).
+
+### Verify the install
+
+```bash
+vanta-cli --version        # binary is on PATH, resolved version
+vanta-cli config doctor    # pre-flight health and configuration checks
+vanta-cli status           # database health diagnostics and system status
+```
+
+`status` reports on the database at `--db` (default `./db`), so run it after you have created one or point it at an existing directory.
+
+---
+
+## ⚡ 60-Second Quickstart by IDE (MCP Integration)
+
+The MCP door is launched by `vanta-cli server --mcp`. It takes an **absolute** `--db` path:
+
+```bash
+vanta-cli server --mcp --db /absolute/path/to/vantadb-data
+```
+
+The fastest path is to let the CLI write your client's config for you:
+
+```bash
+vanta-cli mcp init --client claude-code        # claude-code | cursor | windsurf | opencode
+vanta-cli mcp init --client cursor --dry-run   # print the JSON, write nothing
+```
+
+| IDE / Client | One-Line CLI Setup | Configuration File It Writes |
+| :--- | :--- | :--- |
+| **Claude Code** | `vanta-cli mcp init --client claude-code` | `~/.claude.json` (or the project `.mcp.json` when one exists) |
+| **Cursor** | `vanta-cli mcp init --client cursor` | `~/.cursor/mcp.json` |
+| **Windsurf** | `vanta-cli mcp init --client windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+| **OpenCode** | `vanta-cli mcp init --client opencode` | `.opencode/opencode.json` (project-scoped) |
+
+Add a global `--db` to bake in the database path (`mcp init` absolutizes it, since the client runs the server from its own working directory); without it the server opens `./db` relative to wherever the client starts it.
+
+<details>
+<summary><b>View JSON configuration snippet for Cursor / Windsurf / OpenCode</b></summary>
+
+```json
+{
+  "mcpServers": {
+    "vantadb": {
+      "command": "vanta-cli",
+      "args": ["server", "--mcp", "--db", "/absolute/path/to/vantadb-data"],
+      "env": { "VANTADB_MCP_PROFILE": "brain" }
+    }
+  }
+}
+```
+
+</details>
+
+> **The profile is environment-only.** `server --mcp` has no `--profile` flag — the tool surface is selected by the `VANTADB_MCP_PROFILE` environment variable (`brain` | `agent` | `dev` | `memory` | `full`), read from the environment the client starts the server with: the `"env"` object above, or your shell:
+>
+> ```bash
+> VANTADB_MCP_PROFILE=brain vanta-cli server --mcp --db /absolute/path/to/vantadb-data
+> ```
+
+> **Version note — `brain` requires >= 0.10.0.** On **0.9.0** the profile enum has no `brain`: the default is `agent` (39 tools) and an explicit `VANTADB_MCP_PROFILE=brain` is rejected as invalid. Leave the variable unset on 0.9.0 to get `agent`, or upgrade to 0.10.0 for the 16-tool cognitive surface.
+
+---
+
+## Quick Links
+
+| Need | Start here |
+| :--- | :--- |
+| Configure in 60s for your IDE | [60-Second Quickstart](#-60-second-quickstart-by-ide-mcp-integration) |
+| Compare vs other engines | [Architectural Comparison (David vs. Goliath)](#️-architectural-comparison-david-vs-goliath) |
+| Honest thresholds | [When to Use VantaDB](#when-to-use-vantadb-and-when-not-to) |
+| Understand the product boundary | [Product Boundary](#product-boundary--one-product-four-surfaces) |
+| Try the MVP in five minutes | [5-Minute Quickstart](docs/user/QUICKSTART.md) |
+| Install via pip | [Installation](#installation) |
+| Use the embedded CLI | [CLI Reference](#embedded-cli) |
+| Run as a local server | [Server Mode](#server-mode--self-healing-daemon) |
+| Follow a tutorial | [Tutorials](docs/user/tutorials/) |
+| Run runnable examples | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
+| Read the FAQ | [FAQ](docs/user/FAQ.md) |
+| Read architecture docs | [Documentation](#documentation) |
+| Contribute safely | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |
+| Report a vulnerability | [SECURITY.md](.github/SECURITY.md) |
 
 ---
 
@@ -149,9 +183,14 @@ stored = db.memory.get("agent/main", "memory-001")
 hits = db.search("agent/main", query_vector=[0.11, 0.89, 0.55], top_k=5)
 
 # 5. Batch vector search (multi-query parallel SIMD evaluation)
+#    search_batch(vectors, top_k=10) -> list[list[tuple[int, float]]]: one list
+#    per query of (node_id, score) pairs. It returns ids and scores, NOT records
+#    — no key/payload. Pair them with db.memory_node_id(ns, key) to map back.
 batch_hits = db.search_batch(
-    "agent/main",
-    queries=[[0.11, 0.89, 0.55], [0.45, 0.22, 0.88]],
+    [
+        [0.11, 0.89, 0.55],
+        [0.45, 0.22, 0.88],
+    ],
     top_k=5,
 )
 
@@ -292,7 +331,7 @@ VantaDB is **one product** you install once (one installer → one CLI → one w
 | Surface | What it is | Status until 1.0 |
 | :--- | :--- | :--- |
 | **Engine** (core) | Embedded memory: WAL-backed durability, HNSW vector retrieval, BM25 + hybrid (RRF), namespaces, metadata indexes, export/import — plus the **agentic memory engine `vanta-memory` (L0→L3)**: capture → dedup → scenes → persona + dream consolidation. | **Active** |
-| **Agent** (MCP) | `vantadb-mcp` — the door for AI IDEs and agents ([setup guide](docs/api/MCP.md)). This is where the North Star is measured: sessions with put + search ([details](#north-star)). | **Active** |
+| **Agent** (MCP) | `vantadb-mcp` — the door for AI IDEs and agents ([setup guide](docs/api/MCP.md)). This is where the North Star is measured: sessions that combine put + search. | **Active** |
 | **Studio** (desktop) | Tauri app, being **reduced to a viewer** (inspect memory and sessions). The rest of its surface is frozen. | **Frozen** (viewer) |
 | **Lab** | Explicitly bounded experiments: `vanta-proxy` (LLM gateway — frozen, **not published until 1.0.0**), web console (separate repo), remote LLM providers, GraphRAG exposure, IQL extras. | **Frozen** |
 
@@ -338,9 +377,11 @@ Download and install the CLI binary instantly in a single command without compil
   ```
 
 > **Trust:** both one-liners use TLS against the official `ness-e/Vantadb`
-> repo, and the script verifies the payload `.sha256` before installing
-> (warn-and-continue if the `.sha256` asset is missing — see the `Trust:`
-> header in `scripts/install.sh` / `scripts/install.ps1`).
+> repo, and the script verifies the payload `.sha256` before installing.
+> Verification is **fail-closed**: if the `.sha256` asset is missing, is not a
+> valid SHA-256, or does not match the payload, the installer **aborts** with a
+> non-zero exit and installs nothing (`FIND-641` — see the `Trust:` header in
+> `scripts/install.sh` / `scripts/install.ps1`).
 > To verify manually, download the script and compare its hash against the
 > published `.sha256` release asset before piping it to a shell.
 >
@@ -442,9 +483,14 @@ For network exposure or agent hosting without Python bindings, you can run the s
 # Run server with custom port and host
 vanta-cli server --http --host 0.0.0.0 --port 8080
 
-# Or execute standalone binary
+# Or execute the standalone binary (same feature set, no CLI wrapper)
 ./vantadb-server
 ```
+
+`vantadb-server` is not a separate download: the one-line installer drops it
+next to `vanta-cli` in `~/.vanta/bin`, and from a source checkout
+`cargo build -p vantadb-server --release` produces it at
+`target/release/vantadb-server`.
 
 **Defaults:**
 
@@ -465,7 +511,7 @@ export VANTADB_HOST=0.0.0.0
 
 ## Benchmarks & Performance Baseline
 
-VantaDB includes a formal Python-native performance benchmark suite to capture ingestion throughput and query latency profiles under synthetic workloads.
+VantaDB includes a formal Python-native performance benchmark suite to capture ingestion throughput and query latency profiles under single-threaded synthetic workloads.
 
 ### In-Process Performance Baseline (10K Vectors, 128d, Cosine)
 
