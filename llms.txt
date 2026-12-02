@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-593 documentation pages; it deliberately omits the 396 task files,
+595 documentation pages; it deliberately omits the 396 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -437,10 +437,12 @@ is in docs/index.md in the repository.
 ## Reviews
 
 - [Anexo Técnico Forense: Verificación de Aseveraciones Externas](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/2026-11-03-forensic-verification-external-claims.md): Contraste forense y verificación línea por línea de claims externos frente a la evidencia del repositorio.
+- [Anexo: los seis informes de la auditoria, integros y sin condensar](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/2026-12-01-auditoria-anexos.md): Anexo del informe 2026-12-01-auditoria-completa. Contiene los seis informes de los auditores tal como se entregaron: titulos, evidencia literal, tablas de numeros, observaciones positivas, orden de cierre propuesto y las secciones de no verificado. El informe principal condensa; este anexo no.
 - [Análisis externo 2026-10-01 — catálogo 42 ítems (verificado) + decisiones owner](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/analisis-externo-2026-10-01.md): Registro versionado del análisis externo de 42 ítems y su meta-verificación: estado por ítem, correcciones aplicadas, filas creadas (DIST-15..18, WIRE-12..18, WSM-15, VER-10, SRV-10, FIND-221..223, MKT-22, PROV-13) y decisiones del owner.
 - [Archivo Histórico — No-Progreso](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/historial/archivo-historico.md): Fuente: Backlog (Investigaciones de Seguridad) INV-001
 - [Archivo Histórico — No-Progreso](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/historial/fuentes/ARCHIVO_HISTORICO.md): Fuente: Backlog (Investigaciones de Seguridad) INV-001
 - [Audit Quick — 2026-09-16 — post-cierre campaña FIND 31/31](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/audit-quick-20260916-061609.md): Profile: vantadb (unified-review --mode quick)
+- [Auditoria completa del proyecto - 6 agentes en paralelo, 13 P0 y 3 hallazgos refutados](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/2026-12-01-auditoria-completa.md): Auditoria de solo lectura sobre 1 040 documentos, 243 filas de Backlog, 395 task files, 21 workflows y 9 175 commits, con 6 agentes de scope disjunto. Resultado: 13 P0, 18 P1 y 15 P2; once de los P0 son del instrumento, no del producto. Incluye los tres hallazgos refutados y el plan de estabilizacion por orden.
 - [Auditoria de los 9 adaptadores y las skills - 2026-10-21](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/audit-adapters-skills-20261021.md): Auditoria de solo lectura de la superficie publica: integrations/** (9 adaptadores de framework Python), skills/** y la paridad core <-> bindings. 10 hallazgos High, 16 Medium, 11 Low y 4 sospechas. El gap que FIND-506 declaraba queda cerrado. La clase de bug dominante es 'mismo dato, distinto resultado' entre superficies.
 - [Auditoria profunda de VantaDB v0.9.0 - 141 hallazgos (multi-subagente)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/2026-10-20-auditoria-profunda-v0.9.0.md): Revision read-only de 12 areas del sistema con 8 subagentes: 2 P0, 39 P1, 59 P2, 41 P3. El ledger de una linea por hallazgo esta en el informe companion
 - [Auditoria profunda de la frontera FFI y los bindings - 2026-10-21](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/audit-ffi-bindings-20261021.md): Auditoria de solo lectura de vantadb-ffi-core, vantadb-node, vantadb-ts y vantadb-wasm. La frontera es memoria-segura por construccion (cero unsafe en los 3 transportes), pero hay divergencia silenciosa de contrato entre backends y stubs que fabrican datos. 7 hallazgos High, 10 Medium, 6 Low. Cierra FIND-504.
