@@ -721,6 +721,33 @@ try {
                     throw "REFUSED (FIND-792): foreign Backlog row(s) in the staged tree: $($foreign -join ', ')"
                 }
             }
+
+            # ── FIND-926b (2026-12-03): NEW rows must carry `Medición:` ───────
+            # H-02 in check-harness-contract.mjs enforces this, but only AFTER
+            # the commit exists. On 2026-12-03 six commits were created and then
+            # rejected because the field was written as "Medicion,", "Medición
+            # sobre" or "Medición tras". Same lesson as FIND-792: the rule moves
+            # BEFORE `commit-tree`, where refusing costs nothing and leaves no
+            # commit to reset (which the rules forbid anyway).
+            $newRows = @($newIds | Where-Object { $baseIds -notcontains $_ })
+            if ($newRows.Count -gt 0) {
+                $missingMedicion = New-Object System.Collections.Generic.List[string]
+                foreach ($line in ($blNew -split "`n")) {
+                    if ($line -notmatch 'Medici[oó]n:') {
+                        foreach ($rid in $newRows) {
+                            if ($line -match ('^\|\s*`' + [regex]::Escape($rid) + '`\s*\|')) {
+                                $missingMedicion.Add($rid)
+                            }
+                        }
+                    }
+                }
+                if ($missingMedicion.Count -gt 0) {
+                    $preCommitExitCode = 9
+                    $preCommitTitle = "REFUSED (FIND-926b): new Backlog row(s) without the canonical 'Medición:' field."
+                    $preCommitRefusal = "MISSING 'Medición:' in row(s) [$($missingMedicion -join ', ')]. H-02 rejects these AFTER the commit exists (that cost six extra commits on 2026-12-03); this is the same rule, before commit-tree. Write the literal Medición: (with the accent and the colon) inside each new row."
+                    throw "REFUSED (FIND-926b): row(s) without 'Medición:': $($missingMedicion -join ', ')"
+                }
+            }
         }
     }
 
