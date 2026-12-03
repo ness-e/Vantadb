@@ -643,7 +643,17 @@ jobs:
     # suite mide. Coste aceptado por el owner: la suite corre entera en sus PRs.
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [fmt, clippy, secret-scan]
+    # FIND-962 (2026-12-03): `clippy` salio de este `needs` (y de 10 mas). Medido
+    # en el timeline del run 47048406492: `Clippy Lints` ocupa 02,4 → 15,7 min y
+    # **15 jobs arrancaban en el minuto 15,7 exacto**, porque todos declaraban
+    # `needs: [fmt, clippy, secret-scan]`. Un lint no produce ningun artefacto que
+    # un test consuma: la dependencia no compraba nada y costaba 13,3 min de reloj
+    # por push (146 job-min en total). Retirarlo baja `CI: Rust` de 42,3 a ~29 min
+    # (-31 %). `clippy` SIGUE required y SIGUE vigilado: `tests-guard` lo conserva
+    # en su `needs` y es quien convierte su rojo en veredicto. No lo re-anadas aqui
+    # "para que falle antes": si clippy se pone rojo, el guard lo nombra, y los
+    # tests ya estan corriendo en paralelo mientras tanto.
+    needs: [fmt, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -689,7 +699,7 @@ jobs:
     name: Tests (Windows)
     runs-on: windows-latest
     timeout-minutes: 90
-    needs: [fmt, clippy, secret-scan]
+    needs: [fmt, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -733,7 +743,7 @@ jobs:
     name: Tests (macOS)
     runs-on: macos-latest
     timeout-minutes: 60
-    needs: [fmt, clippy, secret-scan]
+    needs: [fmt, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -938,7 +948,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: [fmt, clippy, secret-scan]
+    needs: [fmt, secret-scan]
     # Matriz: las 2 combinaciones en paralelo (~18 min pared en vez de ~36).
     strategy:
       fail-fast: false
@@ -1038,7 +1048,7 @@ jobs:
     # primer run de CI es la medición del frío.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [fmt, clippy, secret-scan]
+    needs: [fmt, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1100,7 +1110,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [fmt, clippy, secret-scan]
+    needs: [fmt, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1290,7 +1300,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [fmt, clippy]
+    needs: [fmt]
     # CATEGORY: EXPERIMENTAL — server, MCP, WASM, and adapter crates. These
     # crates are not in workspace default-members; this job checks them so
     # regressions surface in CI. Must pass before merge.
@@ -1331,7 +1341,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [fmt, clippy]
+    needs: [fmt]
     env:
       RUSTFLAGS: "-D warnings"
     steps:
@@ -1370,7 +1380,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [fmt, clippy]
+    needs: [fmt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1473,7 +1483,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    needs: [fmt, clippy]
+    needs: [fmt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1590,7 +1600,7 @@ jobs:
     # skipped below (CI_POLICY tiering: Heavy never gates; it runs in NIGHTLY
     # Heavy Certification) — 75 min is margin for the non-Heavy suite.
     timeout-minutes: 75
-    needs: [fmt, clippy]
+    needs: [fmt]
     # CATEGORY: BEST-EFFORT — nightly ASan can produce false positives.
     # Failures are reviewed manually. Does not gate releases.
     #
