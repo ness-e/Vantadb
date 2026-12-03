@@ -536,6 +536,13 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # FIND-967: el step `API delta` hace `git diff` contra el SHA base del
+          # PR. Con el checkout shallow por defecto ese SHA no existe en el clon
+          # y el script devuelve 2 (CANNOT EVALUATE) en cada run. Este job ya
+          # tiene 45 min de timeout y ~2,8 min de test; el fetch completo cuesta
+          # decenas de segundos y hace medible el delta.
+          fetch-depth: 0
 
       - uses: ./.github/actions/rust-setup
         with:
@@ -569,6 +576,22 @@ jobs:
         run: >-
           cargo nextest run -p vantadb --test public_api --run-ignored
           ignored-only --locked --status-level pass --no-tests=fail
+
+      # ── FIND-967 (2026-12-03): QUE cambio, no solo QUE COINCIDE ────────────
+      # El gate de arriba compara el golden commiteado contra el generado: si el
+      # contribuyente lo regenera, sale verde y **nadie se entera de que
+      # desaparecio `mod vantadb::engine`**. Esa informacion ya estaba en
+      # `git diff` del golden y ningun paso la leia. Medido en el PR #295: 14
+      # clases de breaking descubiertas solo al llegar a `main`, 1 193 commits
+      # despues. Este step las nombra AQUI, en develop, donde arreglarlas es
+      # barato. Es informativo (`--strict` no se pasa): en develop romper es
+      # trabajo normal pre-release; el veredicto bloqueante lo da `Semver Checks`
+      # en el PR a main.
+      - name: API delta since the base (named, not just "changed")
+        if: always()
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
+        run: node scripts/docs/check-api-delta.mjs --base "$BASE_SHA"
 
   adr-gate:
     # REGLA-5: public API changes require an ADR. Without this job the rule
