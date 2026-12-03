@@ -331,16 +331,26 @@ jobs:
     # `continue-on-error` came off this job and the first red will otherwise
     # look like a regression):
     #
-    #   cargo semver-checks -p vantadb --release-type minor
+    #   cargo semver-checks -p vantadb
     #
-    # `minor` is the correct level for a pre-1.0 crate: under 0.x rules the
-    # MINOR bump (0.9 -> 0.10) is the one that may carry breaking changes
-    # (docs/api/VERSIONING.md §Pre-1.0). `--release-type major` would demand
-    # 1.0.0 and `patch` would demand every delta be non-breaking — both are
-    # wrong answers for a develop→main PR. So the PR is expected to go GREEN
-    # with `minor`, and a red even with `minor` means a delta fell outside the
-    # rails: register it in COMPATIBILITY.md (with its migration note) or fix
-    # it. Do NOT relax the flag to get a green.
+    # NO `--release-type` FLAG (FIND-960, 2026-12-03). The flag's vocabulary is
+    # NOT the semver spec's, and conflating them kept this job red for a real
+    # release. Measured with cargo-semver-checks 0.49.0 against crates.io:
+    #   $ cargo semver-checks -p vantadb --default-features
+    #     Checking vantadb v0.9.0 -> v0.10.0 (major change)
+    #     Summary  no semver update required            -> exit 0
+    #   $ cargo semver-checks -p vantadb --release-type minor
+    #     Summary  semver requires new major version: 14 major and 0 minor -> exit 1
+    # In the tool's scale (its README, `required-update`): `major` means
+    # 0.5.2 -> 0.6.0 and `minor` means 0.5.2 -> 0.5.3. So for a pre-1.0 crate
+    # the 0.9 -> 0.10 bump IS "major" to the tool, and passing `minor` told it
+    # to treat a 14-breaking release as a PATCH. The spec's own wording (0.x
+    # MINOR may break, docs/api/VERSIONING.md §Pre-1.0) is what the old comment
+    # quoted — correct about semver, wrong about the flag.
+    # Deriving from the version pair needs no flag and survives the next bump:
+    # a red now means a delta fell outside the rails, so register it in
+    # COMPATIBILITY.md with its migration note, or fix it. Do NOT re-add a
+    # release-type to get a green.
     # Full procedure: docs/dev/workflow/PUBLISH.md §"El check Semver Checks en
     # el PR develop→main".
     # HARD-01: rails inventory + triage of accepted deltas:
@@ -393,7 +403,7 @@ jobs:
         # run. The cheap local detector already exists and is what a lane runs:
         #   cargo nextest run -p vantadb --test public_api --run-ignored ignored-only
         # (~81 s warm, compares against the golden tests/api/public-api.txt).
-        run: cargo semver-checks -p vantadb --release-type minor
+        run: cargo semver-checks -p vantadb
 
   public-api-snapshot:
     # HARD-01: golden snapshot of the `vantadb` public API
