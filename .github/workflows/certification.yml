@@ -96,6 +96,9 @@ jobs:
     uses: ./.github/workflows/ci-gate.yml
     permissions:
       checks: read
+      # FIND-964: ver la nota en nightly.yml:101. El reusable paso a pedir
+      # `contents: read` y este llamador no lo concedia -> startup_failure.
+      contents: read
   stress-protocol:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '0 3 * * 0')
 

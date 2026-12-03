@@ -101,6 +101,13 @@ jobs:
     uses: ./.github/workflows/ci-gate.yml
     permissions:
       checks: read
+      # FIND-964 (2026-12-03): el reusable workflow paso a pedir `contents: read`
+      # (para leer el ruleset y el sha) y este llamador solo concedia `checks`.
+      # Un `uses:` local no puede recibir mas permisos de los que el llamador
+      # concede, asi que GitHub rechazaba el workflow ENTERO al arrancar:
+      # `startup_failure`, sin jobs, ni siquiera en el schedule. Los dos lanes
+      # llevaban rotos desde el merge del 2026-12-02 (ultimo success: 12-01).
+      contents: read
 
   agent-eval:
     # FIND-151 contract: agent-eval regression = NO-GO. --offline is stdlib-only
