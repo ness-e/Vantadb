@@ -675,6 +675,9 @@ jobs:
       # second way to get the package into Python is how the two lanes drift.
       - uses: ./.github/actions/rust-setup
         with:
+          # FIND-963: restore-only. 2 entradas de 231 MB para un job que ejecuta
+          # ejemplos de documentacion; no esta en ningun ruleset.
+          save-if: 'false'
           install-system-deps: true
           swap-mb: 4096
 

@@ -65,6 +65,27 @@ inputs:
     description: 'Extra workspace target dirs for rust-cache (standalone crates outside the root target/). Default mirrors rust-cache upstream.'
     required: false
     default: '. -> target'
+  # ── FIND-963 (2026-12-03): dos inputs que rust-cache ya soporta y no se pasaban ──
+  # Measured on the same push after purging 1 408 sccache entries:
+  #   1 408 sccache entries = 0.63 GB total  (~450 KB each)
+  #      29 rust-cache entries = 11.78 GB     (~400-680 MB each)
+  # So `sccache` was churn, not size: the 10 GB budget is blown by `rust-cache`
+  # itself, with duplicates created by the env hash. Same shared-key, two and
+  # three times over:
+  #     rustdoc          474 MB x2    (d0281fd5 / 8469144e)
+  #     doctests         511 MB x2
+  #     fleet-providers  469 MB x3
+  #     python-examples  231 MB x2 + 228 + 227
+  # GitHub only evicts by LRU, and as the total exceeds 10 GB what gets evicted
+  # is the entry somebody just wrote.
+  save-if:
+    description: 'Save the cache at the end of the job. `false` = restore-only, for jobs that cannot amortise a 400-680 MB entry.'
+    required: false
+    default: 'true'
+  env-vars:
+    description: 'Environment variables that participate in the cache key. Empty pins the key, which stops the env hash from creating duplicate entries for the same shared-key (FIND-963).'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -117,6 +138,8 @@ runs:
         cache-bin: ${{ inputs.cache-bin }}
         shared-key: ${{ inputs.shared-key }}
         workspaces: ${{ inputs.workspaces }}
+        save-if: ${{ inputs.save-if }}
+        env-vars: ${{ inputs.env-vars }}
 
     # sccache is an optional cache: a transient download failure of the
     # binary (e.g. HTTP 504 from GitHub releases) must degrade to an uncached

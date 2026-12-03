@@ -93,6 +93,10 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          # FIND-963: restore-only. Este job compila ejemplos y no tiene ningun
+          # contexto required; guardaba 3 entradas (436 + 435 + 373 MB) para
+          # ahorrar minutos que no estan en el camino critico.
+          save-if: 'false'
           install-system-deps: true
           swap-mb: 4096
 
@@ -137,6 +141,9 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          # FIND-963: restore-only. 4 entradas (231 + 231 + 228 + 227 MB) para un
+          # job que construye una wheel y corre 4 imports; 0 contextos required.
+          save-if: 'false'
           install-system-deps: true
 
       - name: Set up Python
@@ -495,6 +502,11 @@ jobs:
           # clippy call below needs it requested explicitly.
           components: clippy
           shared-key: fleet-providers
+          # FIND-963: restore-only. Este job acumulaba TRES entradas de 469 MB
+          # cada una (hashes 8469144e, d0281fd5, 9399e940) = 1,4 GB, el mayor
+          # desperdicio del repo para un job que solo hace `clippy` de tres
+          # providers. Con save-if off la clave colapsa y no vuelve a crecer.
+          save-if: 'false'
           workspaces: |
             . -> target
             providers/openai -> target
