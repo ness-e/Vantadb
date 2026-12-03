@@ -60,6 +60,46 @@ impl BatchInsertOptions {
 }
 
 impl StorageEngine {
+    /// Pre-validate 100% of batch elements in memory before touching WAL, backend, or index (FIND-221).
+    pub(crate) fn validate_batch_elements(&self, nodes: &[UnifiedNode]) -> Result<()> {
+        let mut expected_dim = self.hnsw.load().vector_dimension();
+        for node in nodes {
+            for field in node.relational.keys() {
+                if field.is_empty() {
+                    return Err(crate::error::Error::InvalidInput(
+                        "batch_insert: relational field key must not be empty".into(),
+                    ));
+                }
+                if field.len() > 256 {
+                    return Err(crate::error::Error::InvalidInput(format!(
+                        "batch_insert: relational field key '{field}' exceeds max limit of 256 bytes"
+                    )));
+                }
+            }
+
+            let dim = node.vector.dimensions();
+            if dim > 0 {
+                if let VectorRepresentations::Full(ref v) = node.vector {
+                    for &x in v {
+                        if !x.is_finite() {
+                            return Err(crate::error::Error::InvalidInput(format!(
+                                "batch_insert: node {} vector contains non-finite float (NaN or Inf)",
+                                node.id
+                            )));
+                        }
+                    }
+                }
+                if let Some(expected) = expected_dim {
+                    if dim != expected {
+                        return Err(crate::error::Error::dimension_mismatch(expected, dim));
+                    }
+                } else {
+                    expected_dim = Some(dim);
+                }
+            }
+        }
+        Ok(())
+    }
     /// Bounds-checked write guard for the segment-0 vector store.
     ///
     /// A corrupt or empty `vector_store` (zero segments) must surface as a
@@ -68,6 +108,17 @@ impl StorageEngine {
         &self,
     ) -> Result<parking_lot::RwLockWriteGuard<'_, crate::storage::vfile::File>> {
         self.vector_store.first().map(|v| v.write()).ok_or_else(|| {
+            crate::error::Error::generic_error(
+                "corrupt storage: vector_store has no segment 0".to_string(),
+            )
+        })
+    }
+
+    /// Read-guard twin of [`Self::vstore0`] for read-only paths (ERR-003).
+    pub(crate) fn vstore0_read(
+        &self,
+    ) -> Result<parking_lot::RwLockReadGuard<'_, crate::storage::vfile::File>> {
+        self.vector_store.first().map(|v| v.read()).ok_or_else(|| {
             crate::error::Error::generic_error(
                 "corrupt storage: vector_store has no segment 0".to_string(),
             )
@@ -84,6 +135,7 @@ impl StorageEngine {
     /// Returns the number of entries physically removed.
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn gc_mvcc_versions(&self, safe_cutoff: Option<u64>) -> Result<u64> {
+        self.ensure_writable()?;
         let cutoff = safe_cutoff.unwrap_or_else(|| self.txn.stable_id());
 
         let backend = &*self.backend;
@@ -106,6 +158,10 @@ impl StorageEngine {
             return Ok(0);
         }
 
+        // FIND-651: physical deletes mutate the backend — run them under
+        // `insert_lock` so a concurrent `create_snapshot` cannot mirror the
+        // LSM mid-GC. The scan above stays lock-free (reads are safe to race).
+        let _guard = self.acquire_insert_lock("acquire insert_lock in gc_mvcc_versions")?;
         let len = keys.len() as u64;
         for key in &keys {
             backend.delete(BackendPartition::Default, key)?;
@@ -202,18 +258,26 @@ impl StorageEngine {
         Ok(())
     }
     /// Insert a node into a specific backend column family and update the HNSW index.
+    ///
+    /// FIND-651: the whole mutation (backend put → vstore append → index
+    /// entry) runs under `insert_lock` so a concurrent `create_snapshot`
+    /// cannot mirror a half-applied write. `apply_index_entry_unlocked`
+    /// replaces `refresh_index` here — the guard is already held and the
+    /// lock is non-reentrant.
     pub fn insert_to_cf(&self, node: &UnifiedNode, cf_name: &str) -> Result<()> {
         self.ensure_writable()?;
         let partition = crate::storage::ops::partition_from_cf_name(cf_name)?;
         let key = node.id.to_le_bytes();
         let val = postcard::to_allocvec(node).map_err(crate::error::Error::serialization)?;
+        let _guard = self.acquire_insert_lock("acquire insert_lock in insert_to_cf")?;
         self.backend.put(partition, &key, &val)?;
 
-        let mut vstore = self.vstore0()?;
-        let local_off = crate::storage::ops::write_node_to_vstore(&mut vstore, node)?;
-        let storage_offset = crate::lsm::pack_offset(0, local_off);
-        drop(vstore); // release vstore guard before refresh_index (acquires insert_lock) — Regla 8 lock order
-        self.refresh_index(node, storage_offset)?;
+        let storage_offset = {
+            let mut vstore = self.vstore0()?;
+            let local_off = crate::storage::ops::write_node_to_vstore(&mut vstore, node)?;
+            crate::lsm::pack_offset(0, local_off)
+        }; // vstore guard dropped before the index entry — Regla 8 lock order
+        self.apply_index_entry_unlocked(node, storage_offset)?;
         Ok(())
     }
 
@@ -286,36 +350,22 @@ impl StorageEngine {
                     continue;
                 }
 
-                let Some(vec_len_bytes) = (header.vector_len as u64).checked_mul(4) else {
-                    continue;
-                };
-                let Some(vec_end) = header.vector_offset.checked_add(vec_len_bytes) else {
-                    continue;
-                };
-                if vec_end > vstore.mmap_bytes().len() as u64 {
-                    continue;
-                }
-                let vec_start = header.vector_offset as usize;
-                let vec_end = vec_end as usize;
+                // ADR-0057 W3: in an encrypted segment the payload lives inside
+                // the decrypted node blob, not in the mapping.
+                let node_bytes = vstore.node_bytes(local_off)?;
 
-                let vec_bytes = &vstore.mmap_bytes()[vec_start..vec_end];
-                debug_assert_eq!(
-                    vec_bytes.as_ptr().align_offset(4),
-                    0,
-                    "f32 vector must be 4-byte aligned"
-                );
-                // SAFETY: 1) bounds ΓÇö guarded above, `vec_bytes` is an in-mapping byte
-                // slice of exactly `vector_len*4` bytes; 2) alignment ΓÇö `read_header`
-                // rejects non-4-multiple `vector_offset` (INV-024 M-1 central guard),
-                // so `vec_bytes.as_ptr()` is 4-byte aligned even in release; 3) the
-                // immediate .to_vec() eliminates aliasing concerns.
-                let f32_vec: Vec<f32> = unsafe {
-                    std::slice::from_raw_parts(
-                        vec_bytes.as_ptr() as *const f32,
-                        header.vector_len as usize,
+                // FIND-591: shared, alignment-agnostic decoder — `None`
+                // means corrupt bounds and the node is skipped, exactly
+                // like the inline branch did.
+                let Some(VectorRepresentations::Full(f32_vec)) =
+                    crate::storage::engine::get::decode_full_bytes(
+                        header.vector_len,
+                        header.vector_offset,
+                        node_bytes.as_slice(),
                     )
-                }
-                .to_vec();
+                else {
+                    continue;
+                };
 
                 collected.push((id, metadata, header, f32_vec));
             }

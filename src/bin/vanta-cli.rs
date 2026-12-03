@@ -2,7 +2,8 @@
 //! Handlers live in `vantadb::cli_handlers` for testability.
 
 use anyhow::Context as _;
-use clap::Parser;
+use clap::CommandFactory as _;
+use clap::FromArgMatches as _;
 
 use vantadb::cli::{Cli, Commands, ExportFormat};
 use vantadb::cli_handlers;
@@ -23,13 +24,32 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 // ERR-CORE-02: bin → anyhow con `.context()` (cadena humana en stderr).
 // La lib nunca usa anyhow; solo este bin. `?` sobre los handlers convierte
 // `Error` (Error + Send + Sync + 'static) vía el `From` genérico de anyhow.
+/// Build identity written by `build.rs`: `<version> (commit <sha>, worktree <state>)`.
+///
+/// Included only by this binary target on purpose. A `cargo:rustc-env` in the
+/// root package would invalidate the 200k-LOC engine on every commit (FIND-98);
+/// an OUT_DIR file only lands in this target's dep-info, so a commit costs one
+/// relink of `vanta-cli`.
+const BUILD_VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/build_version.txt"));
+
 fn main() -> anyhow::Result<()> {
-    run().context("vanta-cli: command failed")
+    // Dynamic completions (clap_complete `CompleteEnv`): when the shell
+    // integration sets COMPLETE=<shell>, this writes the registration script or
+    // answers a completion request and exits. It MUST run before any stdout
+    // write and before argument parsing (clap documents both requirements).
+    // Static scripts remain available via `vanta-cli completions --shell` and
+    // build.rs; the two paths are complementary, not alternatives.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+
+    // FIND-98: `--version`/`-V` must say which commit the running artifact came
+    // from — `vanta-cli 0.9.0` alone cannot distinguish a stale install. The
+    // `vanta-cli <version>` prefix stays (scripts/verify-release.ps1 matches it).
+    let args = Cli::from_arg_matches(&Cli::command().version(BUILD_VERSION).get_matches())?;
+
+    run(args).context("vanta-cli: command failed")
 }
 
-fn run() -> anyhow::Result<()> {
-    let args = Cli::parse();
-
+fn run(args: Cli) -> anyhow::Result<()> {
     if args.json {
         std::env::set_var("VANTADB_QUIET", "1");
     }
@@ -140,6 +160,15 @@ fn run() -> anyhow::Result<()> {
         Commands::Certificate(cmd) => match cmd {
             vantadb::cli::CertificateCommand::Verify { file } => {
                 let code = cli_handlers::cmd_certificate_verify(&args.db, &file, args.json)?;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+        },
+
+        Commands::Audit(cmd) => match cmd {
+            vantadb::cli::AuditCommand::Verify { path } => {
+                let code = cli_handlers::cmd_audit_verify(&path, args.json)?;
                 if code != 0 {
                     std::process::exit(code);
                 }
@@ -305,6 +334,27 @@ fn run() -> anyhow::Result<()> {
             }
         },
 
+        Commands::Encryption(cmd) => match cmd {
+            vantadb::cli::EncryptionCommand::Rotate {
+                new_key_file,
+                new_key_stdin,
+            } => cli_handlers::cmd_encryption_rotate(
+                &args.db,
+                new_key_file.as_deref(),
+                new_key_stdin,
+                args.json,
+            )?,
+            vantadb::cli::EncryptionCommand::VerifyKey {
+                key_file,
+                key_stdin,
+            } => cli_handlers::cmd_encryption_verify_key(
+                &args.db,
+                key_file.as_deref(),
+                key_stdin,
+                args.json,
+            )?,
+        },
+
         Commands::Verify => {
             let code = cli_handlers::cmd_verify(&args.db, args.json)?;
             if code != 0 {
@@ -365,6 +415,22 @@ fn run() -> anyhow::Result<()> {
             vantadb::cli::ConfigCommand::Doctor => {
                 cli_handlers::cmd_config_doctor(&args.db, args.json)?
             }
+        },
+
+        Commands::Mcp(cmd) => match cmd {
+            vantadb::cli::McpCommand::Init {
+                client,
+                profile,
+                config_path,
+                dry_run,
+            } => cli_handlers::cmd_mcp_init(
+                &args.db,
+                &client,
+                &profile,
+                config_path.as_deref(),
+                dry_run,
+                args.json,
+            )?,
         },
     }
 

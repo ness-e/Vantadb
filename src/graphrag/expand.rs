@@ -9,13 +9,23 @@ pub struct ExpandedNodes {
     pub max_hops_reached: usize,
 }
 
+/// Default upper bound on the number of edges followed out of each visited node (MEM0-03 / EGO-15).
+pub const DEFAULT_MAX_DEGREE_PER_NODE: usize = 128;
+
 pub fn expand_nodes(
     engine: &StorageEngine,
     seed_ids: &[u128],
     hops: usize,
     max_nodes: usize,
 ) -> Result<ExpandedNodes> {
-    expand_nodes_capped(engine, seed_ids, hops, max_nodes, usize::MAX, None)
+    expand_nodes_capped(
+        engine,
+        seed_ids,
+        hops,
+        max_nodes,
+        DEFAULT_MAX_DEGREE_PER_NODE,
+        None,
+    )
 }
 
 /// BFS expansion with per-node degree and weight guards (EGO-15).
@@ -62,8 +72,14 @@ pub fn expand_nodes_capped(
         if visited.len() >= max_nodes {
             break;
         }
-        let Ok(Some(node)) = engine.get(current) else {
-            continue;
+        // GR-01 / FIND-607: `Ok(None)` is the benign case — the node was
+        // deleted (or tombstoned) concurrently and is simply skipped. Any
+        // `Err` is a real storage/corruption failure and must propagate:
+        // swallowing it shrank the graph silently.
+        let node = match engine.get(current) {
+            Ok(Some(node)) => node,
+            Ok(None) => continue,
+            Err(e) => return Err(e),
         };
         // EGO-15: cap hub fan-out — a high-degree node otherwise triggers a
         // combinatorial read burst (Ego bounded this defensively client-side).

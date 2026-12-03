@@ -5,7 +5,7 @@ use std::collections::HashMap;
 /// Concurrent scalar index mapping field values to node IDs.
 ///
 /// `field → value → [node_id]` hash map that turns
-/// [`filter_field`](crate::storage::engine::StorageEngine::filter_field) from
+/// `filter_field` from
 /// a full table scan into an O(1) lookup (PERF-08).
 pub(crate) struct ScalarIndex {
     /// Per-field maps of value to node ID list.
@@ -36,6 +36,7 @@ impl ScalarIndex {
     }
 
     /// Look up node IDs by field and value.
+    #[allow(dead_code)]
     pub fn lookup(&self, field: &str, value: &FieldValue) -> Vec<u128> {
         self.indexes
             .get(field)

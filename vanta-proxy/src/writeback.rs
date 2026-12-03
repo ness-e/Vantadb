@@ -1,6 +1,6 @@
 //! L0 write-back: fire-and-forget tracking + retry + graceful flush.
 //!
-//! TDAM parity (`pending-writes.ts`): streaming responses cannot await the
+//! specification parity (`pending-writes.ts`): streaming responses cannot await the
 //! L0 write, so writes run detached with bounded retry (3 attempts,
 //! 500ms→1s→2s backoff — `withL0Retry`). A write that exhausts its retries
 //! lands in a pending queue persisted to disk; a graceful shutdown
@@ -37,23 +37,37 @@ struct Inner {
     pending: Mutex<Vec<PendingEntry>>,
     /// Best-effort persistence of failed-write labels across restarts.
     persist_path: Option<PathBuf>,
+    /// When false, [`WriteBack::track`] is a no-op. Production constructs the
+    /// coordinator enabled; this exists as the control arm of the FIND-909
+    /// overhead bench (same binary, same run, only this bit changes).
+    enabled: bool,
 }
 
 impl WriteBack {
     pub fn new(persist_path: Option<PathBuf>) -> Self {
+        Self::with_enabled(persist_path, true)
+    }
+
+    /// Explicit form of [`WriteBack::new`] — `enabled: false` turns the
+    /// fire-and-forget path off at the source instead of at the call site.
+    pub fn with_enabled(persist_path: Option<PathBuf>, enabled: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 pending: Mutex::new(Vec::new()),
                 persist_path,
+                enabled,
             }),
         }
     }
 
-    /// Fire-and-forget tracked write (TDAM `trackWrite` + `withL0Retry`):
+    /// Fire-and-forget tracked write (Vanta memory engine `trackWrite` + `withL0Retry`):
     /// spawns a task running `job` with 3 attempts and exponential backoff
     /// (500ms→1s→2s). On final failure the job is queued for the shutdown
     /// flush and its label persisted to disk.
     pub fn track(&self, label: impl Into<String>, job: L0Job) {
+        if !self.inner.enabled {
+            return;
+        }
         let this = self.clone();
         let label = label.into();
         tokio::spawn(async move {
@@ -223,7 +237,7 @@ impl WriteBack {
     }
 }
 
-/// Bounded exponential-backoff retry (TDAM `withL0Retry`): `attempts`
+/// Bounded exponential-backoff retry (Vanta memory engine `withL0Retry`): `attempts`
 /// attempts, sleeping `base_ms << i` between them (500→1000→2000 by
 /// default). Every failure is retried — callers pass only retryable work.
 pub async fn with_l0_retry<F, Fut>(mut f: F, attempts: u32, base_ms: u64) -> Result<(), String>
@@ -357,8 +371,40 @@ mod tests {
         assert_eq!(wb.pending_count(), 1, "still-failing write stays queued");
     }
 
+    /// FIND-909 RED: the disabled coordinator is the control arm of the
+    /// overhead bench — it must not spawn, run, or queue anything.
+    #[tokio::test]
+    async fn disabled_writeback_never_runs_the_job() {
+        let wb = WriteBack::with_enabled(None, false);
+        let counter = Arc::new(AtomicU32::new(0));
+        wb.track("turn-off", job_from_counter(Arc::clone(&counter), 0));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "disabled → job never runs"
+        );
+        assert_eq!(wb.pending_count(), 0, "disabled → nothing queued");
+    }
+
+    /// The default constructor keeps the production behaviour: the job runs.
+    #[tokio::test]
+    async fn enabled_writeback_runs_the_job() {
+        let wb = WriteBack::with_enabled(None, true);
+        let counter = Arc::new(AtomicU32::new(0));
+        wb.track("turn-on", job_from_counter(Arc::clone(&counter), 0));
+        for _ in 0..100 {
+            if counter.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "enabled → job ran once");
+        assert_eq!(wb.pending_count(), 0);
+    }
+
     #[test]
-    fn default_backoff_schedule_matches_tdam_500_1000_2000() {
+    fn default_backoff_schedule_matches_standard_schedule() {
         // Contract check without waiting: base<<i for i=0..2.
         assert_eq!(
             [0u64, 1, 2].map(|i| DEFAULT_BASE_MS << i),

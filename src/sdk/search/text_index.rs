@@ -26,12 +26,14 @@ pub(crate) fn ensure_text_index_query_ready(engine: &StorageEngine) -> Result<Te
             id: "bm25".into(),
         });
     };
-    if !Embedded::text_index_state_matches_spec(&state) {
+    if !Embedded::text_index_state_matches_spec(engine.tag_key(), &state) {
+        let spec = crate::text_index::TextIndexSpec::current(engine.tag_key());
         return Err(Error::Validation {
             field: "text_index_schema".into(),
-            reason:
-                "text_query requires text_index schema v3; reopen writable or run rebuild_index"
-                    .into(),
+            reason: format!(
+                "text_query requires text_index schema v{} ({}); reopen writable or run rebuild_index",
+                spec.schema_version, spec.key_format
+            ),
         });
     }
     Ok(state)

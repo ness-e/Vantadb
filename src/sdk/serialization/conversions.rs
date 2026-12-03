@@ -130,10 +130,12 @@ impl From<ExecutionResult> for QueryResult {
                 affected_nodes,
                 message,
                 node_id,
+                degraded,
             } => QueryResult::Write {
                 affected_nodes,
                 message,
                 node_id,
+                degraded,
             },
             ExecutionResult::StaleContext(node_id) => QueryResult::StaleContext { node_id },
         }
@@ -212,7 +214,10 @@ mod tests {
             ann_rebuild_ms: 500,
             ann_rebuild_scanned_nodes: 1000,
             derived_rebuild_ms: 300,
+            derived_index_rebuilds: 4,
             text_index_rebuild_ms: 400,
+            text_index_rebuilds: 5,
+            sparse_index_rebuilds: 6,
             text_postings_written: 15000,
             text_index_repairs: 2,
             text_lexical_queries: 50,
@@ -220,6 +225,9 @@ mod tests {
             text_candidates_scored: 10000,
             text_consistency_audits: 10,
             text_consistency_audit_failures: 1,
+            text_postings_cache_hits: 60,
+            text_postings_cache_misses: 40,
+            text_postings_cache_invalidations: 3,
             hybrid_query_ms: 600,
             hybrid_candidates_fused: 500,
             planner_hybrid_queries: 30,
@@ -253,6 +261,10 @@ mod tests {
             recall_latency_ms: 30,
             recall_strategy: 3,
             offload_latency_ms: 60,
+            total_filtered_vector_queries: 0,
+            brute_fallback_queries: 0,
+            cache_warmer_prefetch_attempts: 0,
+            cache_warmer_prefetch_hits: 0,
             memory,
         };
         let vanta: OperationalMetrics = metrics.into();
@@ -307,7 +319,7 @@ mod tests {
 
     #[test]
     fn test_vanta_value_to_field_value_datetime() {
-        let dt = chrono::Utc::now();
+        let dt = jiff::Timestamp::now();
         let vv = Value::DateTime(dt);
         let fv: FieldValue = vv.into();
         assert_eq!(fv, FieldValue::DateTime(dt));
@@ -343,7 +355,7 @@ mod tests {
 
     #[test]
     fn test_vanta_value_to_field_value_list_datetime() {
-        let dt = chrono::Utc::now();
+        let dt = jiff::Timestamp::now();
         let vv = Value::ListDateTime(vec![dt]);
         let fv: FieldValue = vv.into();
         assert_eq!(fv, FieldValue::ListDateTime(vec![dt]));
@@ -388,7 +400,7 @@ mod tests {
 
     #[test]
     fn test_field_value_to_vanta_value_datetime() {
-        let dt = chrono::Utc::now();
+        let dt = jiff::Timestamp::now();
         let fv = FieldValue::DateTime(dt);
         let vv: Value = fv.into();
         assert_eq!(vv, Value::DateTime(dt));
@@ -424,7 +436,7 @@ mod tests {
 
     #[test]
     fn test_field_value_to_vanta_value_list_datetime() {
-        let dt = chrono::Utc::now();
+        let dt = jiff::Timestamp::now();
         let fv = FieldValue::ListDateTime(vec![dt]);
         let vv: Value = fv.into();
         assert_eq!(vv, Value::ListDateTime(vec![dt]));
@@ -496,6 +508,7 @@ mod tests {
             affected_nodes: 3,
             message: "inserted 3 records".into(),
             node_id: Some(42),
+            degraded: true,
         };
         let vqr: QueryResult = result.into();
         match vqr {
@@ -503,10 +516,12 @@ mod tests {
                 affected_nodes,
                 message,
                 node_id,
+                degraded,
             } => {
                 assert_eq!(affected_nodes, 3);
                 assert_eq!(message, "inserted 3 records");
                 assert_eq!(node_id, Some(42));
+                assert!(degraded, "FIND-712: degradation must cross into the SDK");
             }
             _ => panic!("expected Write variant"),
         }
@@ -518,6 +533,7 @@ mod tests {
             affected_nodes: 1,
             message: "updated".into(),
             node_id: None,
+            degraded: false,
         };
         let vqr: QueryResult = result.into();
         match vqr {

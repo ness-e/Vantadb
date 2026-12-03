@@ -16,8 +16,12 @@ use vantadb::config::Config;
 use vantadb::index::IndexType;
 use vantadb::metadata;
 use vantadb::sdk::{
-    Embedded, MemoryInput, MemoryListOptions, MemorySearchRequest, NodeInput, ValidWindow,
+    Embedded, MemoryInput, MemoryListOptions, MemorySearchRequest, NodeInput, SearchProfileConfig,
+    SearchProfileMode, ValidWindow,
 };
+// EGO-15: the GraphRAG knobs (`max_degree_per_node` / `min_edge_weight`) are
+// core pipeline settings — the binding only forwards them.
+use vantadb::graphrag::pipeline::GraphRagPipeline;
 // FFI guards: single source of truth from core (WSM-09).
 use vantadb::{DistanceMetric, MAX_K, MAX_VEC_DIM};
 // Durability gate + ERR-022 clamp policy: shared std-only leaf (WIRE-07).
@@ -45,9 +49,9 @@ use crate::convert::{
     operational_metrics_to_pydict, py_any_to_value, py_dict_to_filter_ops, py_dict_to_metadata,
     py_dict_to_sparse_vector, query_result_to_pydict, rebuild_report_to_pydict,
     runtime_profile_label, search_explanation_to_pydict, text_index_audit_report_to_pydict,
-    text_index_repair_report_to_pydict, BusyError, ConflictError, CorruptError, Error,
-    NoVectorError, NotFoundError, ResourceLimitError, StorageError, TimeoutError, UnsupportedError,
-    ValidationError,
+    text_index_repair_report_to_pydict, with_err_meta, BusyError, ConflictError, CorruptError,
+    Error, NoVectorError, NotFoundError, ResourceLimitError, StorageError, TimeoutError,
+    UnsupportedError, ValidationError,
 };
 
 /// Clamp `top_k`/`k` to [`MAX_K`], warning when the caller requested more than
@@ -297,6 +301,7 @@ forward_to_db!(MemoryClient {
     put_batch,
     put_batch_raw,
     delete_by_filter,
+    forget,
     count,
     similar_to_key,
     search,
@@ -524,6 +529,8 @@ forward_to_db!(WikiClient {
 /// - ``vector`` (optional list of floats or NumPy array)
 /// - ``ttl_ms`` (optional int)
 /// - ``sparse_vector`` (optional dict of ``u32`` dim → weight)
+/// - ``confidence`` (optional float in ``[0,1]`` — declared confidence for
+///   asserted records, ADR-046 §D4; range validated at the core boundary)
 fn record_to_memory_input(py: Python<'_>, record: &Bound<'_, PyAny>) -> PyResult<MemoryInput> {
     let dict = record.cast::<PyDict>().map_err(|_| {
         PyTypeError::new_err(
@@ -572,6 +579,13 @@ fn record_to_memory_input(py: Python<'_>, record: &Bound<'_, PyAny>) -> PyResult
                 PyTypeError::new_err("put_batch: record 'sparse_vector' must be a dict")
             })?;
             input.sparse_vector = py_dict_to_sparse_vector(Some(sparse))?;
+        }
+    }
+    if let Some(conf) = dict.get_item("confidence")? {
+        if !conf.is_none() {
+            input.confidence = Some(conf.extract::<f32>().map_err(|_| {
+                PyTypeError::new_err("put_batch: record 'confidence' must be a float in [0,1]")
+            })?);
         }
     }
 
@@ -644,17 +658,57 @@ fn map_l0_error(err: L0Error) -> PyErr {
     match err {
         L0Error::Vanta(core) => map_vanta_error(core),
         L0Error::InvalidRole(role) => PyValueError::new_err(format!("invalid L0 role: {role}")),
-        L0Error::Cursor(cursor) => {
-            CorruptError::new_err(format!("malformed cursor payload: {cursor}"))
-        }
+        L0Error::Cursor(cursor) => with_err_meta(
+            CorruptError::new_err(format!("malformed cursor payload: {cursor}")),
+            "VANTADB_CORRUPT",
+            false,
+            Some("Repair or remove the malformed persisted L0 cursor, or restore from backup"),
+        ),
     }
 }
 
 /// Map a recall error into the Python exception hierarchy.
+///
+/// FIND-258: the nested wrappers (`Persona`/`Scene`/`Profile`) also carry a
+/// core `vantadb::error::Error` via `#[from]` chains (call-sites with `?` in
+/// `perform_auto_recall_governed`). Delegating those to `map_vanta_error`
+/// preserves the `VANTADB_*` `code`/`retriable`/`hint` contract instead of
+/// collapsing to a bare `RuntimeError` — the same chain-walk precedent as
+/// the desktop host (ERR-DESK-01, `desktop/src-tauri/src/commands/memory.rs`).
 fn map_recall_error(err: RecallError) -> PyErr {
+    use vanta_memory::core::persona::PersonaError;
+    use vanta_memory::core::profile::ProfileSyncError;
+    use vanta_memory::core::scene::SceneError;
+    let msg = err.to_string();
     match err {
-        RecallError::Vanta(core) => map_vanta_error(core),
-        other => PyRuntimeError::new_err(format!("memory recall failed: {other}")),
+        // Chains that end in a core error delegate to `map_vanta_error` so the
+        // typed subclass + `VANTADB_*` code cross the binding intact.
+        RecallError::Vanta(core)
+        | RecallError::Persona(PersonaError::Vanta(core))
+        | RecallError::Scene(SceneError::Vanta(core))
+        | RecallError::Profile(ProfileSyncError::Vanta(core))
+        | RecallError::Profile(ProfileSyncError::Persona(PersonaError::Vanta(core))) => {
+            map_vanta_error(core)
+        }
+        // A persisted payload that fails to deserialize is data corruption —
+        // coherent with `L0Error::Cursor` → `CorruptError` (FIND-258).
+        RecallError::MalformedRecord(_)
+        | RecallError::Persona(PersonaError::Serde(_))
+        | RecallError::Scene(SceneError::Serde(_))
+        | RecallError::Profile(ProfileSyncError::Serde(_))
+        | RecallError::Profile(ProfileSyncError::Persona(PersonaError::Serde(_))) => with_err_meta(
+            CorruptError::new_err(format!("memory recall failed: {msg}")),
+            "VANTADB_CORRUPT",
+            false,
+            Some("Repair or remove the malformed persisted memory record, or restore from backup"),
+        ),
+        #[allow(unreachable_patterns)]
+        _ => with_err_meta(
+            Error::new_err(format!("memory recall failed: {msg}")),
+            "VANTADB_IO_ERROR",
+            false,
+            None,
+        ),
     }
 }
 
@@ -831,21 +885,33 @@ impl Client {
     /// Records of one batch may route into different namespaces by setting
     /// each dict's ``namespace`` (ERR-030 routing, per record).
     ///
+    /// ``confidence`` (FIND-199) declares a batch-level confidence in ``[0,1]``
+    /// for asserted records (ADR-046 §D4); a per-record ``"confidence"`` dict
+    /// key takes precedence over the batch default. Range/finiteness are
+    /// validated at the core boundary (``ValidationError``).
+    ///
     /// For zero-copy ingestion of a 2D NumPy vector matrix, use
     /// ``put_batch_raw`` (PERF-15 buffer path, unchanged).
     ///
     /// Returns a list of ``MemoryRecord`` objects in input order.
-    #[pyo3(signature = (records))]
+    #[pyo3(signature = (records, confidence=None))]
     fn put_batch(
         &self,
         py: Python,
         records: Vec<Bound<'_, PyAny>>,
+        confidence: Option<f32>,
     ) -> PyResult<Vec<VantaPyMemoryRecord>> {
         let _g = enter(&self.op_gate)?;
 
         let mut inputs = Vec::with_capacity(records.len());
         for record in records {
-            inputs.push(record_to_memory_input(py, &record)?);
+            let mut input = record_to_memory_input(py, &record)?;
+            // Batch-level default: applies only where the record does not
+            // declare its own "confidence" (FIND-199).
+            if input.confidence.is_none() {
+                input.confidence = confidence;
+            }
+            inputs.push(input);
         }
 
         let engine = self.engine.clone();
@@ -1052,6 +1118,10 @@ impl Client {
     ///     sparse_vector: Optional dict of sparse term weights keyed by ``u32``
     ///         dimension id (``{7: 1.5, 42: 0.75}``); participates in sparse-dot
     ///         search alongside the dense vector. Empty/None skips sparse.
+    ///     confidence: Optional declared confidence in ``[0,1]`` for asserted
+    ///         records (ADR-046 §D4, FIND-199); ``None`` = default ``D_a``
+    ///         (1.0). Out-of-range/non-finite values are rejected by the core
+    ///         boundary (``ValidationError``), never clamped.
     ///
     /// Returns:
     ///     MemoryRecord: The stored record, exposing ``namespace``, ``key``,
@@ -1080,7 +1150,7 @@ impl Client {
 
     // PyO3 keyword argument binding requires matching function parameters in Rust.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (namespace, key, payload, metadata=None, vector=None, ttl_ms=None, sparse_vector=None))]
+    #[pyo3(signature = (namespace, key, payload, metadata=None, vector=None, ttl_ms=None, sparse_vector=None, confidence=None))]
     fn put(
         &self,
         py: Python,
@@ -1091,6 +1161,7 @@ impl Client {
         vector: Option<&Bound<'_, PyAny>>,
         ttl_ms: Option<u64>,
         sparse_vector: Option<&Bound<'_, PyDict>>,
+        confidence: Option<f32>,
     ) -> PyResult<VantaPyMemoryRecord> {
         let _g = enter(&self.op_gate)?;
         let mut input = MemoryInput::new(namespace, key, payload);
@@ -1104,6 +1175,9 @@ impl Client {
             None => None,
         };
         input.sparse_vector = py_dict_to_sparse_vector(sparse_vector)?;
+        // FIND-199: opt-in declared confidence; the core boundary enforces
+        // finite ∈ [0,1] (ADR-046 §D4 — ValidationError, never clamped).
+        input.confidence = confidence;
 
         let engine = self.engine.clone();
         // PERF-24: GIL RELEASED — pure Rust storage write + index update
@@ -1152,6 +1226,94 @@ impl Client {
         let namespace = namespace.to_string();
         py.detach(move || engine.delete_by_filter(&namespace, filter_ops))
             .map_err(map_vanta_error)
+    }
+
+    /// Unified memory forgetting API.
+    ///
+    /// Args:
+    ///     namespace: Namespace to forget records from.
+    ///     target: Key string, filter dict, or query dict ({"text": "...", "top_k": 10, "min_score": 0.5}).
+    ///     mode: "soft" (default), "hard", or "certified".
+    ///
+    /// Returns:
+    ///     dict: Summary with "mode", "forgotten_count", "keys", and "certificates".
+    #[pyo3(signature = (namespace, target, mode="soft"))]
+    fn forget<'py>(
+        &self,
+        py: Python<'py>,
+        namespace: &str,
+        target: &Bound<'py, PyAny>,
+        mode: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let _g = enter(&self.op_gate)?;
+        let forget_mode = match mode.to_ascii_lowercase().as_str() {
+            "soft" => vantadb::ForgetMode::Soft,
+            "hard" => vantadb::ForgetMode::Hard,
+            "certified" => vantadb::ForgetMode::Certified,
+            other => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "unknown forget mode '{other}', expected 'soft', 'hard', or 'certified'"
+                )))
+            }
+        };
+
+        let forget_target = if let Ok(key) = target.extract::<String>() {
+            vantadb::ForgetTarget::Key(key)
+        } else if let Ok(dict) = target.cast::<PyDict>() {
+            if dict.is_empty() {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "forget target dict cannot be empty",
+                ));
+            }
+            if let Some(text_val) = dict.get_item("text")? {
+                let text = text_val.extract::<String>()?;
+                let top_k = match dict.get_item("top_k")? {
+                    Some(v) if !v.is_none() => clamp_top_k(v.extract::<usize>()?),
+                    _ => clamp_top_k(10),
+                };
+                let min_score = match dict.get_item("min_score")? {
+                    Some(v) if !v.is_none() => v.extract::<f32>()?,
+                    _ => 0.0,
+                };
+                vantadb::ForgetTarget::Query {
+                    text,
+                    top_k,
+                    min_score,
+                }
+            } else if let Some(key_val) = dict.get_item("key")? {
+                vantadb::ForgetTarget::Key(key_val.extract::<String>()?)
+            } else {
+                let meta = py_dict_to_metadata(Some(dict))?;
+                vantadb::ForgetTarget::Filter(meta)
+            }
+        } else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "target must be a str (key) or a dict (filter or query)",
+            ));
+        };
+
+        let engine = self.engine.clone();
+        let ns = namespace.to_string();
+        let report = py
+            .detach(move || engine.forget(&ns, forget_target, forget_mode))
+            .map_err(map_vanta_error)?;
+
+        let result = PyDict::new(py);
+        let mode_str = match report.mode {
+            vantadb::ForgetMode::Soft => "soft",
+            vantadb::ForgetMode::Hard => "hard",
+            vantadb::ForgetMode::Certified => "certified",
+        };
+        result.set_item("mode", mode_str)?;
+        result.set_item("forgotten_count", report.forgotten_count)?;
+        result.set_item("keys", report.keys)?;
+        let certs_json: Vec<String> = report
+            .certificates
+            .iter()
+            .filter_map(|c| serde_json::to_string(c).ok())
+            .collect();
+        result.set_item("certificates", certs_json)?;
+        Ok(result)
     }
 
     /// Count memory records in a namespace, optionally filtered by metadata.
@@ -1215,7 +1377,7 @@ impl Client {
     ///         ``MAX_K`` (1000) with a warning when larger.
     ///
     /// Returns:
-    ///     list[SearchHit]: Hits ordered by similarity, each exposing
+    ///     `list[SearchHit]`: Hits ordered by similarity, each exposing
     ///     ``key``, ``payload``, ``metadata``, ``vector``, ``score``, and
     ///     ``node_id`` properties.
     ///
@@ -1279,7 +1441,7 @@ impl Client {
     ///         text-only (BM25) search.
     ///
     /// Returns:
-    ///     list[SearchHit]: Search hits ordered by relevance, each exposing
+    ///     `list[SearchHit]`: Search hits ordered by relevance, each exposing
     ///     ``key``, ``payload``, ``metadata``, ``vector``, ``score``, and
     ///     ``node_id`` properties.
     ///
@@ -1396,7 +1558,7 @@ impl Client {
     ///         weight); empty ``query_vector`` + ``text_query`` = text-only.
     ///
     /// Returns:
-    ///     list[SearchHit]: Hits ordered by descending relevance score.
+    ///     `list[SearchHit]`: Hits ordered by descending relevance score.
     ///
     /// Raises:
     ///     ValueError: If ``namespaces`` is empty, a namespace is invalid, or
@@ -1496,6 +1658,13 @@ impl Client {
     ///     query: Optional text query for lexical (BM25) seeds.
     ///     query_vector: Optional dense vector for ANN seeds (list, NumPy
     ///         array, or ``Vector``).
+    ///     max_degree_per_node: Optional cap on the edges followed out of each
+    ///         visited node (EGO-15). Omitted ⇒ the core default (128);
+    ///         ``0`` yields the seeds only. Same name and meaning as
+    ///         `GraphRagPipeline::max_degree_per_node`.
+    ///     min_edge_weight: Optional edge-weight floor — edges below it are
+    ///         skipped during expansion. Omitted ⇒ no filter (every edge kept,
+    ///         the pre-EGO-15 behavior).
     ///
     /// Returns:
     ///     dict: ``{"nodes": [{"id", "content", "score", "hop_distance"}],
@@ -1518,13 +1687,21 @@ impl Client {
     ///     >>> result["stats"]["seeds_found"] >= 1
     ///     True
     ///     ```
-    #[pyo3(signature = (namespace, query=None, query_vector=None))]
+    #[pyo3(signature = (
+        namespace,
+        query=None,
+        query_vector=None,
+        max_degree_per_node=None,
+        min_edge_weight=None,
+    ))]
     fn graphrag_search(
         &self,
         py: Python<'_>,
         namespace: &str,
         query: Option<String>,
         query_vector: Option<&Bound<'_, PyAny>>,
+        max_degree_per_node: Option<usize>,
+        min_edge_weight: Option<f32>,
     ) -> PyResult<Py<PyAny>> {
         let _g = enter(&self.op_gate)?;
         let vector = match query_vector {
@@ -1541,9 +1718,27 @@ impl Client {
         }
         let namespace = namespace.to_string();
         let engine = self.engine.clone();
+        // EGO-15: opt-in knobs. With neither passed the call below is byte-for-
+        // byte the pre-EGO-15 `graphrag_search` (default pipeline).
+        let pipeline = (max_degree_per_node.is_some() || min_edge_weight.is_some()).then(|| {
+            let pipeline = GraphRagPipeline::new();
+            let pipeline = match max_degree_per_node {
+                Some(max_degree_per_node) => pipeline.with_max_degree_per_node(max_degree_per_node),
+                None => pipeline,
+            };
+            pipeline.with_min_edge_weight(min_edge_weight)
+        });
         // GIL RELEASED: pure Rust — seed search + graph expansion + ranking.
         let result = py
-            .detach(move || engine.graphrag_search(&namespace, query.as_deref(), vector.as_deref()))
+            .detach(move || match pipeline {
+                Some(pipeline) => engine.graphrag_search_with_pipeline(
+                    &namespace,
+                    query.as_deref(),
+                    vector.as_deref(),
+                    &pipeline,
+                ),
+                None => engine.graphrag_search(&namespace, query.as_deref(), vector.as_deref()),
+            })
             .map_err(map_vanta_error)?;
 
         let dict = PyDict::new(py);
@@ -1970,7 +2165,10 @@ impl Client {
     /// Each element is a [`SearchRequest`][1] dataclass or an equivalent
     /// ``dict`` with the same keys as ``search``: ``namespace``,
     /// ``query_vector``, ``filters``, ``text_query``, ``top_k``,
-    /// ``distance_metric``, ``explain``.
+    /// ``distance_metric``, ``method``, ``explain``, ``query_sparse`` and —
+    /// since FIND-578 — the parity fields ``exclude_superseded``,
+    /// ``min_confidence``, ``as_of_ms``, ``valid_window``,
+    /// ``include_quarantined`` and ``search_profile``.
     ///
     /// [1]: https://vantadb.github.io (see `vantadb_py.SearchRequest`)
     ///
@@ -1983,7 +2181,7 @@ impl Client {
     ///     top_k: Fallback `top_k` for requests that omit it (default 10).
     ///
     /// Returns:
-    ///     list[list[SearchHit]]: One hit list per request, in input order.
+    ///     `list[list[SearchHit]]`: One hit list per request, in input order.
     ///
     /// Raises:
     ///     ValueError: If a request fails engine validation (raised eagerly on
@@ -2048,7 +2246,8 @@ impl Client {
     /// - ``{"kind": "read", "nodes": [{"id": str, "tier": str,
     ///   "confidence": float, "hits": int}, ...]}`` for ``SELECT``-style reads.
     /// - ``{"kind": "write", "affected_nodes": int, "message": str,
-    ///   "node_id": str | None}`` for writes.
+    ///   "node_id": str | None, "degraded": bool}`` for writes (``degraded``
+    ///   is ``true`` when auto-embedding degraded, FIND-712).
     /// - ``{"kind": "stale_context", "node_id": str}`` when rehydration is needed.
     ///
     /// ``u128`` node ids are returned as strings to avoid precision loss.
@@ -2064,6 +2263,61 @@ impl Client {
             .detach(move || engine.query(&query_str))
             .map_err(map_vanta_error)?;
         query_result_to_pydict(py, &result)
+    }
+
+    /// Parse an IQL statement into its canonical AST JSON, without executing it.
+    ///
+    /// The projection is the core's own: ``serde_json`` over the ``Statement``
+    /// returned by ``vantadb::parser::parse_statement`` — the shape documented
+    /// in ``docs/api/IQL.md`` §AST JSON and pinned by
+    /// ``src/parser/mod.rs::tests::test_ast_json_projection_shape``. Externally
+    /// tagged enums (``{"Query": {...}}`` / ``{"Insert": {...}}``), tuple
+    /// variants as arrays (``{"Relational": ["edad", "Eq", {"Int": 28}]}``).
+    ///
+    /// The method is pure: it never touches the engine, the graph or the WAL,
+    /// so it is safe to call on a client whose database is already closed.
+    ///
+    /// Unlike the JS bindings, Python decodes with :mod:`json`, so ``u128`` node
+    /// ids and ``Int`` literals keep arbitrary precision — the projection is
+    /// exact on this platform.
+    ///
+    /// GIL Policy: HELD — parsing is a microsecond-scale in-memory computation
+    /// and the result is built with CPython's own ``json`` (no I/O, no engine).
+    ///
+    /// Args:
+    ///     query: IQL statement to parse.
+    ///
+    /// Returns:
+    ///     dict: the AST as JSON-compatible data.
+    ///
+    /// Raises:
+    ///     ValidationError: If ``query`` is not a valid IQL statement
+    ///         (unexpected token, or trailing input after the statement). The
+    ///         exception carries ``line`` and ``col`` (both 1-based) pointing
+    ///         at the rejected token, and its message is the same
+    ///         ``IQL parse error at line N, col M: ...`` the ``query()`` path
+    ///         produces (FIND-722).
+    ///
+    /// Example:
+    ///     ```python
+    ///     >>> from vantadb_py import Client
+    ///     >>> db = Client(":memory:", backend="memory")
+    ///     >>> db.parse("FROM Person p FETCH name")["Query"]["from_entity"]
+    ///     'Person'
+    ///     ```
+    fn parse(&self, py: Python<'_>, query: &str) -> PyResult<Py<PyAny>> {
+        // Binding glue (api-contract R-8): the AST types, their serialization
+        // and the parse-error formatting all live in the core. `parse_iql`
+        // returns the same positioned `Error::IqlParse` the execution path
+        // produces (FIND-722), so this surface never re-derives line/col.
+        let statement =
+            vantadb::executor::parse_iql(query.trim_start()).map_err(map_vanta_error)?;
+        let json = serde_json::to_string(&statement).map_err(|e| {
+            map_vanta_error(vantadb::Error::InvalidInput(format!(
+                "AST JSON serialization failed: {e}"
+            )))
+        })?;
+        Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
     }
 
     /// Flush WAL and HNSW index to disk for durability.
@@ -2392,7 +2646,7 @@ impl Client {
     ///     time_range: Optional inclusive (from_ms, to_ms) window for edge creation time.
     ///
     /// Returns:
-    ///     list[int]: Visited node IDs in BFS order.
+    ///     `list[int]`: Visited node IDs in BFS order.
     ///
     /// Raises:
     ///     ValueError: If direction is invalid or time_range is malformed.
@@ -2752,6 +3006,48 @@ impl Client {
             None => None,
         };
 
+        // FIND-578: the batch path exposes the full `MemorySearchRequest`
+        // parity surface — the same corpus must not return different rows
+        // depending on the entry point. `search_profile` exists here even
+        // though the `search()` kwargs do not carry it yet (batch requests
+        // bind to the core wire shape, not to the `search()` signature).
+        let exclude_superseded: bool = match Self::request_field(obj, "exclude_superseded")? {
+            Some(v) => v.extract()?,
+            None => false,
+        };
+
+        let min_confidence: Option<f32> = match Self::request_field(obj, "min_confidence")? {
+            Some(v) => Some(v.extract()?),
+            None => None,
+        };
+
+        let as_of_ms: Option<u64> = match Self::request_field(obj, "as_of_ms")? {
+            Some(v) => Some(v.extract()?),
+            None => None,
+        };
+
+        let valid_window = match Self::request_field(obj, "valid_window")? {
+            Some(v) => {
+                let dict = v.cast::<PyDict>().map_err(|_| {
+                    PyTypeError::new_err(
+                        "search request 'valid_window' must be a dict {from_ms, to_ms}",
+                    )
+                })?;
+                py_valid_window(Some(dict))?
+            }
+            None => None,
+        };
+
+        let include_quarantined: bool = match Self::request_field(obj, "include_quarantined")? {
+            Some(v) => v.extract()?,
+            None => false,
+        };
+
+        let search_profile = match Self::request_field(obj, "search_profile")? {
+            Some(v) => Some(py_search_profile(&v)?),
+            None => None,
+        };
+
         Ok((
             MemorySearchRequest {
                 namespace,
@@ -2762,14 +3058,14 @@ impl Client {
                 top_k,
                 distance_metric,
                 explain,
-                exclude_superseded: false,
-                // SCH-03 temporal params + SCH-04 filter: batch request objects
-                // do not carry them yet (parity with `exclude_superseded`).
-                min_confidence: None,
-                as_of_ms: None,
-                valid_window: None,
-                include_quarantined: false,
-                search_profile: None,
+                exclude_superseded,
+                // SCH-04 confidence floor + SCH-07 temporal/quarantine params —
+                // validated at the core boundary (same wire names as `search`).
+                min_confidence,
+                as_of_ms,
+                valid_window,
+                include_quarantined,
+                search_profile,
                 range: None,
                 group_by: None,
                 mmr: None,
@@ -2817,6 +3113,81 @@ fn py_valid_window(value: Option<&Bound<'_, PyDict>>) -> PyResult<Option<ValidWi
         .extract::<u64>()
         .map_err(|_| PyValueError::new_err("valid_window.to_ms must be a non-negative integer"))?;
     Ok(Some(ValidWindow { from_ms, to_ms }))
+}
+
+/// FIND-578: parse a `search_profile` dict into the core
+/// [`SearchProfileConfig`] — the per-request search profile (MEM-01). Shape:
+/// `{"mode": "keyword"|"vector"|"hybrid", "rrf_k"?: int, "candidate_k"?: int,
+/// "dense_weight"?: float, "lexical_weight"?: float, "sparse_weight"?: float}`.
+/// Omitted fields stay `None` and delegate to the core defaults (`RRF_K`,
+/// `hybrid_candidate_budget`, weight 1.0); unknown keys are rejected — never
+/// silently ignored (same contract as `parse_search_method`/`valid_window`).
+fn py_search_profile(value: &Bound<'_, PyAny>) -> PyResult<SearchProfileConfig> {
+    let dict = value.cast::<PyDict>().map_err(|_| {
+        PyTypeError::new_err(
+            "search request 'search_profile' must be a dict, e.g. {\"mode\": \"hybrid\"}",
+        )
+    })?;
+
+    const KNOWN_KEYS: [&str; 6] = [
+        "mode",
+        "rrf_k",
+        "candidate_k",
+        "dense_weight",
+        "lexical_weight",
+        "sparse_weight",
+    ];
+    for (key, _) in dict.iter() {
+        let key: String = key.extract()?;
+        if !KNOWN_KEYS.contains(&key.as_str()) {
+            return Err(PyValueError::new_err(format!(
+                "Unknown search_profile key \"{key}\" — known values: {}",
+                KNOWN_KEYS.join(", ")
+            )));
+        }
+    }
+
+    let mode = match dict.get_item("mode")? {
+        Some(v) if !v.is_none() => match v.extract::<String>()?.as_str() {
+            "keyword" => SearchProfileMode::Keyword,
+            "vector" => SearchProfileMode::Vector,
+            "hybrid" => SearchProfileMode::Hybrid,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                "Unknown search_profile mode \"{other}\" — known values: keyword, vector, hybrid"
+            )))
+            }
+        },
+        _ => SearchProfileMode::default(),
+    };
+
+    let opt_usize = |key: &str| -> PyResult<Option<usize>> {
+        match dict.get_item(key)? {
+            Some(v) if !v.is_none() => Ok(Some(v.extract::<usize>().map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "search_profile.{key} must be a non-negative integer"
+                ))
+            })?)),
+            _ => Ok(None),
+        }
+    };
+    let opt_f32 = |key: &str| -> PyResult<Option<f32>> {
+        match dict.get_item(key)? {
+            Some(v) if !v.is_none() => Ok(Some(v.extract::<f32>().map_err(|_| {
+                PyTypeError::new_err(format!("search_profile.{key} must be a float"))
+            })?)),
+            _ => Ok(None),
+        }
+    };
+
+    Ok(SearchProfileConfig {
+        mode,
+        rrf_k: opt_usize("rrf_k")?,
+        candidate_k: opt_usize("candidate_k")?,
+        dense_weight: opt_f32("dense_weight")?,
+        lexical_weight: opt_f32("lexical_weight")?,
+        sparse_weight: opt_f32("sparse_weight")?,
+    })
 }
 
 /// Connect to a VantaDB database.

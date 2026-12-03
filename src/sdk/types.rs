@@ -12,11 +12,12 @@ mod search;
 
 pub use graph::{EdgeRecord, NodeInput, NodeRecord, QueryResult};
 pub use record::{
-    default_confidence, ConfidenceClass, ExportIntegrityVerification, ExportManifest, ExportReport,
-    FilterOp, ImportReport, MemoryExportLine, MemoryFilter, MemoryFilterItem, MemoryInput,
-    MemoryListOptions, MemoryListPage, MemoryRecord, NamespaceStats, NamespaceStatsMap,
-    ReinforceOutcome, ValidWindow, DEFAULT_EXPIRING_SOON_WINDOW_MS, DERIVATION_DISCOUNT,
-    EXPORT_MANIFEST_FORMAT, EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH,
+    default_confidence, ConfidenceClass, DedupPolicy, ExportIntegrityVerification, ExportManifest,
+    ExportReport, FilterOp, ImportReport, MemoryExportLine, MemoryFilter, MemoryFilterItem,
+    MemoryInput, MemoryListOptions, MemoryListPage, MemoryRecord, NamespaceStats,
+    NamespaceStatsMap, ReinforceOutcome, ValidWindow, DEFAULT_EXPIRING_SOON_WINDOW_MS,
+    DERIVATION_DISCOUNT, EXPORT_MANIFEST_FORMAT, EXPORT_MANIFEST_SCHEMA_VERSION,
+    MAX_DERIVATION_DEPTH,
 };
 #[cfg(any(debug_assertions, test))]
 pub use search::MemorySearchDebugReport;
@@ -129,8 +130,10 @@ pub enum Value {
     Float(f64),
     /// Boolean value.
     Bool(bool),
-    /// RFC 3339 datetime with timezone.
-    DateTime(chrono::DateTime<chrono::Utc>),
+    /// RFC 3339 datetime (UTC instant). FIND-652: `jiff::Timestamp` replaces
+    /// `chrono::DateTime<Utc>`; the serde bytes are unchanged via
+    /// `tsfmt::ser_ts` (chrono AutoSi format).
+    DateTime(#[serde(serialize_with = "crate::sdk::serialization::tsfmt::ser_ts")] jiff::Timestamp),
     /// List of UTF-8 strings.
     ListString(Vec<String>),
     /// List of signed 64-bit integers.
@@ -139,10 +142,31 @@ pub enum Value {
     ListFloat(Vec<f64>),
     /// List of booleans.
     ListBool(Vec<bool>),
-    /// List of RFC 3339 datetimes with timezone.
-    ListDateTime(Vec<chrono::DateTime<chrono::Utc>>),
+    /// List of RFC 3339 datetimes (UTC instants). Same serde contract as
+    /// [`Value::DateTime`].
+    ListDateTime(
+        #[serde(serialize_with = "crate::sdk::serialization::tsfmt::ser_ts_vec")]
+        Vec<jiff::Timestamp>,
+    ),
     /// Explicit null value.
     Null,
+}
+
+impl Value {
+    /// Estimate the in-memory/serialized byte footprint of this value (TEC-14).
+    pub fn estimated_bytes(&self) -> usize {
+        match self {
+            Value::String(s) => s.len(),
+            Value::Int(_) | Value::Float(_) | Value::DateTime(_) => 8,
+            Value::Bool(_) => 1,
+            Value::ListString(l) => l.iter().map(|s| s.len()).sum(),
+            Value::ListInt(l) => l.len() * 8,
+            Value::ListFloat(l) => l.len() * 8,
+            Value::ListBool(l) => l.len(),
+            Value::ListDateTime(l) => l.len() * 8,
+            Value::Null => 0,
+        }
+    }
 }
 
 struct ValueVisitor;
@@ -562,15 +586,15 @@ pub struct OperationalMetrics {
     pub jemalloc_mapped_bytes: Option<u64>,
     /// Bytes in retained pages by jemalloc, if available.
     pub jemalloc_retained_bytes: Option<u64>,
-    /// L1 extraction latency in milliseconds (last observed; TDAM metric-tracking-l1).
+    /// L1 extraction latency in milliseconds (last observed; Vanta memory engine metric-tracking-l1).
     pub l1_extraction_latency_ms: u64,
     /// L1 dedup latency in milliseconds (last observed).
     pub l1_dedup_latency_ms: u64,
-    /// L2 extraction latency in milliseconds (last observed; TDAM metric-tracking-l2).
+    /// L2 extraction latency in milliseconds (last observed; Vanta memory engine metric-tracking-l2).
     pub l2_extraction_latency_ms: u64,
     /// L2 LLM call duration in milliseconds (last observed).
     pub l2_llm_duration_ms: u64,
-    /// L3 generation latency in milliseconds (last observed; TDAM metric-tracking-l3).
+    /// L3 generation latency in milliseconds (last observed; Vanta memory engine metric-tracking-l3).
     pub l3_generation_latency_ms: u64,
     /// Persona context length before L3 update.
     pub persona_length_before: u64,
@@ -582,7 +606,7 @@ pub struct OperationalMetrics {
     pub recall_hit_count: u64,
     /// Best recall hit score scaled by 10_000 (basis points; 10_000 == 1.0).
     pub recall_top_score: u64,
-    /// Recall query latency in milliseconds (last observed; TDAM metric-tracking-recall).
+    /// Recall query latency in milliseconds (last observed; Vanta memory engine metric-tracking-recall).
     pub recall_latency_ms: u64,
     /// Recall strategy code used by the last query: 0=skipped, 1=keyword, 2=embedding, 3=hybrid.
     pub recall_strategy: u64,
@@ -758,9 +782,7 @@ mod tests {
     /// change stay mutually readable.
     #[test]
     fn test_value_postcard_roundtrips_all_variants() {
-        let dt = chrono::DateTime::parse_from_rfc3339("2024-05-01T12:00:00Z")
-            .expect("fixture datetime")
-            .with_timezone(&chrono::Utc);
+        let dt: jiff::Timestamp = "2024-05-01T12:00:00Z".parse().expect("fixture datetime");
         let variants = vec![
             Value::String("test".into()),
             Value::Int(-42),
@@ -841,7 +863,7 @@ mod tests {
 
     #[test]
     fn test_vanta_value_datetime() {
-        let dt: chrono::DateTime<chrono::Utc> = "2025-01-01T00:00:00Z".parse().unwrap();
+        let dt: jiff::Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
         let v = Value::DateTime(dt);
         let values = v.to_index_values();
         assert_eq!(values.len(), 1);
@@ -881,7 +903,7 @@ mod tests {
 
     #[test]
     fn test_vanta_value_to_index_list_datetime() {
-        let dt: chrono::DateTime<chrono::Utc> = "2025-06-15T12:00:00Z".parse().unwrap();
+        let dt: jiff::Timestamp = "2025-06-15T12:00:00Z".parse().unwrap();
         let v = Value::ListDateTime(vec![dt]);
         let values = v.to_index_values();
         assert_eq!(values.len(), 1);

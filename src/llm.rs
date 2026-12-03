@@ -21,6 +21,13 @@ use crate::error::{Error, Result};
 #[cfg(feature = "remote-inference")]
 use reqwest::blocking::Client;
 
+/// ort 2.x owns exactly one `Environment` per process, built explicitly and
+/// shared by every `Session` (no more global `init().commit()`). It lives here
+/// so `ensure_ort_ready` (dylib probe) and `load_session_inner` (session builds)
+/// always agree on which environment is current.
+#[cfg(feature = "embed-local")]
+static ORT_ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+
 // ── EmbeddingProvider trait ────────────────────────────────────────────
 
 /// Abstract embedding provider.
@@ -50,9 +57,101 @@ pub trait EmbeddingProvider: Send + Sync {
         }
         Ok(out)
     }
+
+    /// Returns `true` when this provider has no real inference session and
+    /// produces synthetic fallback vectors (or fails closed under strict mode).
+    ///
+    /// FIND-681 (VB-6): callers must inspect the live provider instance rather
+    /// than guessing from model-file presence on disk, because files can exist
+    /// while the ONNX Runtime shared library (`ORT_DYLIB_PATH`) is missing.
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(all(feature = "remote-inference", not(feature = "embed-local")))]
+struct UnconfiguredLocalProvider {
+    provider_name: String,
+}
+
+#[cfg(all(feature = "remote-inference", not(feature = "embed-local")))]
+impl EmbeddingProvider for UnconfiguredLocalProvider {
+    fn embed(&self, _text: &str) -> Result<Vec<f32>> {
+        Err(Error::Embedding(format!(
+            "embedding provider '{}' requires the `embed-local` feature, which is not compiled in this build",
+            self.provider_name
+        )))
+    }
+
+    fn is_synthetic(&self) -> bool {
+        true
+    }
 }
 
 // ── Factory ───────────────────────────────────────────────────────────
+
+/// Resolve the effective embedding provider WITHOUT the synthetic fallback.
+///
+/// FIND-413/FIND-414: this is the strict path — a provider that cannot be
+/// built is an error, never a silent dummy-embedding provider. The legacy
+/// [`get_embedding_provider`] keeps its never-fail contract for the callers
+/// that cannot surface an error (MCP tools, auto-embedding on insert).
+#[cfg(all(feature = "remote-inference", feature = "embed-local"))]
+pub(crate) fn try_embedding_provider() -> Result<Box<dyn EmbeddingProvider>> {
+    let cfg = Config::default().llm_cfg();
+    Ok(match cfg.embedding_provider.as_str() {
+        "openai" => Box::new(OpenAIProvider::new(&cfg)) as Box<dyn EmbeddingProvider>,
+        "ollama" => Box::new(OllamaProvider::new(&cfg)),
+        // "local" | "multilingual-e5-small" | anything else → local ONNX.
+        _ => {
+            let provider = LocalOnnxProvider::from_llm_cfg(&cfg)?;
+            if cfg.strict_embeddings && !provider.is_real() {
+                return Err(Error::Embedding(
+                    "strict embeddings mode: ONNX runtime or model weights unavailable".to_string(),
+                ));
+            }
+            Box::new(provider)
+        }
+    })
+}
+
+/// Resolve the effective embedding provider WITHOUT the synthetic fallback.
+///
+/// FIND-682 (VB-4): never route an explicit local provider (`"local"` or a
+/// local model id) to HTTP `OllamaProvider` when `embed-local` is absent.
+#[cfg(all(feature = "remote-inference", not(feature = "embed-local")))]
+pub(crate) fn try_embedding_provider() -> Result<Box<dyn EmbeddingProvider>> {
+    let cfg = Config::default().llm_cfg();
+    match cfg.embedding_provider.as_str() {
+        "openai" => Ok(Box::new(OpenAIProvider::new(&cfg)) as Box<dyn EmbeddingProvider>),
+        "ollama" => Ok(Box::new(OllamaProvider::new(&cfg))),
+        other => Err(Error::Embedding(format!(
+            "embedding provider '{other}' requires the `embed-local` feature, which is not compiled in this build"
+        ))),
+    }
+}
+
+/// Resolve the effective embedding provider WITHOUT the synthetic fallback.
+#[cfg(all(not(feature = "remote-inference"), feature = "embed-local"))]
+pub(crate) fn try_embedding_provider() -> Result<Box<dyn EmbeddingProvider>> {
+    let cfg = Config::default().llm_cfg();
+    let provider = LocalOnnxProvider::from_llm_cfg(&cfg)?;
+    if cfg.strict_embeddings && !provider.is_real() {
+        return Err(Error::Embedding(
+            "strict embeddings mode: ONNX runtime or model weights unavailable".to_string(),
+        ));
+    }
+    Ok(Box::new(provider))
+}
+
+/// Embed a retrieval query with the effective provider (FIND-413).
+///
+/// Errors are propagated to the caller: a failed embedding is NOT "0 results".
+#[cfg(any(feature = "remote-inference", feature = "embed-local"))]
+pub(crate) fn embed_query(text: &str) -> Result<Vec<f32>> {
+    let provider = try_embedding_provider()?;
+    provider.embed_query(text)
+}
 
 #[cfg(all(feature = "remote-inference", feature = "embed-local"))]
 /// Return the embedding provider selected by `VANTADB_EMBEDDING_PROVIDER`.
@@ -63,26 +162,12 @@ pub trait EmbeddingProvider: Send + Sync {
 /// | `ollama`| [`OllamaProvider`]                                |
 /// | `local` | [`LocalOnnxProvider`] — requires `embed-local` feature |
 pub fn get_embedding_provider() -> Box<dyn EmbeddingProvider> {
-    let cfg = Config::default().llm_cfg();
-    match cfg.embedding_provider.as_str() {
-        "openai" => Box::new(OpenAIProvider::new(&cfg)),
-        "ollama" => Box::new(OllamaProvider::new(&cfg)),
-        "local" | "multilingual-e5-small" => {
-            let model_dir = cfg.local_model_path;
-            // ponytail: unwrap fallback to deterministic dummy if model missing — keeps CI green without 691MB download
-            Box::new(
-                LocalOnnxProvider::new(&model_dir)
-                    .unwrap_or_else(|_| LocalOnnxProvider::new_dummy(384)),
-            )
-        }
-        _ => {
-            let model_dir = cfg.local_model_path;
-            Box::new(
-                LocalOnnxProvider::new(&model_dir)
-                    .unwrap_or_else(|_| LocalOnnxProvider::new_dummy(384)),
-            )
-        }
-    }
+    // FIND-681 (VB-6): preserve `strict_embeddings` on fallback so a broken
+    // ONNX Runtime dylib never silently emits deterministic dummy vectors.
+    try_embedding_provider().unwrap_or_else(|_| {
+        let strict = Config::default().llm_cfg().strict_embeddings;
+        Box::new(LocalOnnxProvider::new_dummy_with_policy(384, !strict))
+    })
 }
 
 #[cfg(all(feature = "remote-inference", not(feature = "embed-local")))]
@@ -91,37 +176,186 @@ pub fn get_embedding_provider() -> Box<dyn EmbeddingProvider> {
 /// | Value   | Provider                                          |
 /// |---------|---------------------------------------------------|
 /// | `openai`| [`OpenAIProvider`] — requires `VANTADB_OPENAI_API_KEY` |
-/// | _any_   | [`OllamaProvider`] (default)                      |
+/// | `ollama`| [`OllamaProvider`] (default)                      |
+/// | _other_ | Fail-closed [`UnconfiguredLocalProvider`] (no implicit HTTP egress) |
 pub fn get_embedding_provider() -> Box<dyn EmbeddingProvider> {
-    let cfg = Config::default().llm_cfg();
-    match cfg.embedding_provider.as_str() {
-        "openai" => Box::new(OpenAIProvider::new(&cfg)),
-        _ => Box::new(OllamaProvider::new(&cfg)),
-    }
+    try_embedding_provider().unwrap_or_else(|_| {
+        let cfg = Config::default().llm_cfg();
+        Box::new(UnconfiguredLocalProvider {
+            provider_name: cfg.embedding_provider,
+        })
+    })
 }
 
 #[cfg(all(not(feature = "remote-inference"), feature = "embed-local"))]
 /// Return the embedding provider — only `LocalOnnxProvider` available without `remote-inference`.
 pub fn get_embedding_provider() -> Box<dyn EmbeddingProvider> {
-    let cfg = Config::default().llm_cfg();
-    let model_dir = cfg.local_model_path;
-    Box::new(
-        LocalOnnxProvider::new(&model_dir).unwrap_or_else(|_| LocalOnnxProvider::new_dummy(384)),
-    )
+    // FIND-681 (VB-6): preserve `strict_embeddings` on fallback.
+    try_embedding_provider().unwrap_or_else(|_| {
+        let strict = Config::default().llm_cfg().strict_embeddings;
+        Box::new(LocalOnnxProvider::new_dummy_with_policy(384, !strict))
+    })
 }
 
 // ── LocalOnnxProvider (embed-local) ───────────────────────────────────
 
+/// FIND-706: the warm ONNX state, keyed by the *resolved* model directory and
+/// shared process-wide.
+///
+/// The MCP tools build a provider per write (`memory_put` →
+/// `get_embedding_provider()`), so a per-provider session paid
+/// `commit_from_file` on a ~470 MB graph for every single put — 2421 ms median
+/// per `memory_put` measured, 99.7 % of that tool's latency. Loading once per
+/// process and reusing it leaves only the forward pass.
+#[cfg(feature = "embed-local")]
+static WARM_LOCAL: std::sync::OnceLock<parking_lot::Mutex<Option<std::sync::Arc<WarmLocal>>>> =
+    std::sync::OnceLock::new();
+
+/// Result-cache capacity: 256 × 384 dims × 4 B ≈ 384 KB per model.
+#[cfg(feature = "embed-local")]
+const WARM_CACHE_CAP: usize = 256;
+
 #[cfg(feature = "embed-local")]
 pub struct LocalOnnxProvider {
-    session: Option<parking_lot::Mutex<ort::session::Session>>,
-    tokenizer: Option<tokenizers::Tokenizer>,
+    /// Session + tokenizer + result cache, shared process-wide (FIND-706).
+    warm: std::sync::Arc<WarmLocal>,
     dim: usize,
     family: EmbedFamily,
     // Reason: retained for ONNX provider diagnostics and reload introspection under embed-local.
     #[allow(dead_code)]
     model_dir: String,
     allow_dummy: bool,
+}
+
+/// Bounded result cache: effective text → vector.
+///
+/// Lives *inside* the model-keyed [`WarmLocal`], so it structurally cannot
+/// answer with another model's vector (the key that matters — the model — is
+/// the identity of the container). No TTL: `embed` is deterministic in
+/// (model, family prefix, text), so expiry would only force recomputation.
+/// FIFO eviction, not LRU: an agent's write working set is small and the extra
+/// bookkeeping buys nothing measurable.
+#[cfg(feature = "embed-local")]
+#[derive(Default)]
+struct EmbedCache {
+    map: std::collections::HashMap<String, Vec<f32>>,
+    order: std::collections::VecDeque<String>,
+}
+
+#[cfg(feature = "embed-local")]
+impl EmbedCache {
+    fn get(&self, effective: &str) -> Option<Vec<f32>> {
+        self.map.get(effective).cloned()
+    }
+
+    fn put(&mut self, effective: &str, vector: Vec<f32>) {
+        if self.map.insert(effective.to_string(), vector).is_some() {
+            return;
+        }
+        self.order.push_back(effective.to_string());
+        while self.order.len() > WARM_CACHE_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+/// The shared ONNX session, its tokenizer, its budget reservation and its
+/// result cache — one instance per live model directory.
+#[cfg(feature = "embed-local")]
+struct WarmLocal {
+    /// Resolved model dir this state was built from: the reuse key.
+    model_dir: String,
+    /// Vector width and family of the loaded model. Resolved once, with the
+    /// session: `detect_dim` parses `embeddings/manifest.json` and the budget
+    /// estimate stats the weights file, and neither changes while the session
+    /// lives. Recomputing them per provider also made `v.len() == dim` compare
+    /// against a dim that no longer necessarily belonged to the loaded model.
+    dim: usize,
+    family: EmbedFamily,
+    session: Option<parking_lot::Mutex<ort::session::Session>>,
+    tokenizer: Option<tokenizers::Tokenizer>,
+    /// FIND-642: bytes reserved in the process-global ONNX budget while this
+    /// session is resident (released on drop). Reserved **once** per session —
+    /// a per-provider reservation counted every put path as its own session.
+    reserved_bytes: u64,
+    cache: parking_lot::Mutex<EmbedCache>,
+}
+
+#[cfg(feature = "embed-local")]
+impl Drop for WarmLocal {
+    fn drop(&mut self) {
+        if self.reserved_bytes > 0 {
+            crate::memory_governor::release_onnx_session(self.reserved_bytes);
+        }
+    }
+}
+
+#[cfg(feature = "embed-local")]
+impl WarmLocal {
+    fn build(model_dir: &str, strict: bool) -> Result<Self> {
+        let dim = LocalOnnxProvider::detect_dim(model_dir);
+        let family = family_of(model_dir);
+        let tokenizer = LocalOnnxProvider::try_load_tokenizer(model_dir);
+        // FIND-642: the resident ONNX session counts against `memory_limit`.
+        // Estimate the footprint BEFORE loading (weights on disk x factor +
+        // fixed ORT overhead); strict mode fails closed with Error::Embedding,
+        // lenient mode degrades to the deterministic dummy with a warning.
+        let estimate = crate::memory_governor::estimate_onnx_session_bytes(
+            LocalOnnxProvider::onnx_model_weights_bytes(model_dir),
+        );
+        let session = match LocalOnnxProvider::onnx_budget_decision(
+            estimate,
+            crate::config::Config::default().memory_limit,
+            strict,
+        )? {
+            true => LocalOnnxProvider::try_load_session(model_dir),
+            false => None,
+        };
+        let reserved_bytes = if session.is_some() {
+            crate::memory_governor::reserve_onnx_session(estimate);
+            estimate
+        } else {
+            0
+        };
+        Ok(Self {
+            model_dir: model_dir.to_string(),
+            dim,
+            family,
+            session: session.map(parking_lot::Mutex::new),
+            tokenizer,
+            reserved_bytes,
+            cache: parking_lot::Mutex::new(EmbedCache::default()),
+        })
+    }
+}
+
+/// Return the warm state for `model_dir`, building it on first use and
+/// rebuilding only when the resolved model directory changes.
+///
+/// A build that ends **without** a session is returned but never cached: a
+/// degraded state must not be memoized, or installing the model while the
+/// process is up would keep failing until a restart (the pre-fix behaviour
+/// re-probed on every call, which is what `vanta setup embeddings` relies on).
+#[cfg(feature = "embed-local")]
+fn warm_local(model_dir: &str, strict: bool) -> Result<std::sync::Arc<WarmLocal>> {
+    let slot = WARM_LOCAL.get_or_init(|| parking_lot::Mutex::new(None));
+    // The slot lock is held across the build on purpose: two racing first
+    // writes would otherwise load the model twice and reserve the ONNX budget
+    // twice. Nothing here is `async`, so no runtime thread is parked on a
+    // suspended task (concurrency-async rule 2).
+    let mut guard = slot.lock();
+    if let Some(warm) = guard.as_ref() {
+        if warm.model_dir == model_dir && warm.session.is_some() {
+            return Ok(std::sync::Arc::clone(warm));
+        }
+    }
+    let built = std::sync::Arc::new(WarmLocal::build(model_dir, strict)?);
+    if built.session.is_some() {
+        *guard = Some(std::sync::Arc::clone(&built));
+    }
+    Ok(built)
 }
 
 /// Embedding model family — decides the e5 `query:`/`passage:` prefixes.
@@ -132,6 +366,8 @@ enum EmbedFamily {
     E5,
     /// sentence-transformers MiniLM (`*minilm*`): raw text, no prefixes.
     MiniLM,
+    /// Google EmbeddingGemma (`*gemma*` in model dir): 768d, dual official architecture.
+    Gemma,
     /// Anything else (bge, jina, distiluse, qwen, dummy): safe default, no prefixes.
     Other,
 }
@@ -144,6 +380,75 @@ enum EmbedKind {
     Document,
 }
 
+/// FIND-643: CPU features relevant to the ONNX Runtime ISA gate. `avx2`/`fma`
+/// are detected for observability and future gate refinement (e.g. if the
+/// loaded dylib ever moves to an x86-64-v3 baseline) — the shipped gate only
+/// requires `avx` (see `ort_cpu_supported`).
+#[cfg(feature = "embed-local")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct OrtCpuFeatures {
+    avx: bool,
+    avx2: bool,
+    fma: bool,
+}
+
+/// Detect host CPU features (CPUID/XGETBV via std; `is_x86_feature_detected`
+/// already accounts for OS AVX state). Non-x86 targets (aarch64 has NEON in
+/// baseline, wasm never reaches ORT loading) report full support.
+#[cfg(feature = "embed-local")]
+pub(crate) fn detect_ort_cpu_features() -> OrtCpuFeatures {
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        OrtCpuFeatures {
+            avx: std::is_x86_feature_detected!("avx"),
+            avx2: std::is_x86_feature_detected!("avx2"),
+            fma: std::is_x86_feature_detected!("fma"),
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        OrtCpuFeatures {
+            avx: true,
+            avx2: true,
+            fma: true,
+        }
+    }
+}
+
+/// FIND-643 pure ISA gate (unit-tested, no dylib).
+///
+/// Verified facts: (a) MLAS kernels runtime-dispatch with an SSE2 floor
+/// (DeepWiki platform-optimizations, onnxruntime#11833), BUT (b) the
+/// official Microsoft x64 release binaries — the dylib this engine loads
+/// via `ORT_DYLIB_PATH` / the setup wizard store — emit AVX in code paths
+/// that are NOT behind that dispatch, and crash with SIGILL on pre-AVX
+/// CPUs (documented downstream, e.g. kreuzberg install docs: "require
+/// AVX/AVX2 CPU instructions ... invalid opcode trap"; Microsoft's
+/// supported answer for non-AVX CPUs is building from source). (c) The
+/// `ort` crate's own pyke.io prebuilts go further (x86-64-v3 baseline),
+/// but `default-features=false` + `load-dynamic` means this engine never
+/// fetches them.
+///
+/// Minimum gate = AVX (x86-64-v2 SIMD floor; Sandy Bridge/Bulldozer 2011+).
+/// Returns `Err(feature)` naming the first missing required feature.
+/// Caveat: a self-compiled ORT without AVX on a pre-AVX CPU would be a
+/// false negative — accepted: the fallback degrades to dummy embeddings
+/// with an explicit warning, never a crash.
+#[cfg(feature = "embed-local")]
+pub(crate) fn ort_cpu_supported(f: OrtCpuFeatures) -> std::result::Result<(), &'static str> {
+    if !f.avx {
+        return Err("avx");
+    }
+    Ok(())
+}
+
+/// FIND-643 wrapper: `Ok(())` when the host CPU satisfies the ORT gate.
+#[cfg(feature = "embed-local")]
+pub(crate) fn ort_cpu_gate() -> std::result::Result<(), &'static str> {
+    ort_cpu_supported(detect_ort_cpu_features())
+}
+
 /// Classify the family from the model dir.
 // ponytail: substring match on model_dir; exact id map if a non-e5 path ever contains "e5".
 #[cfg(feature = "embed-local")]
@@ -153,6 +458,8 @@ fn family_of(model_dir: &str) -> EmbedFamily {
         EmbedFamily::E5
     } else if lower.contains("minilm") {
         EmbedFamily::MiniLM
+    } else if lower.contains("gemma") {
+        EmbedFamily::Gemma
     } else {
         EmbedFamily::Other
     }
@@ -185,50 +492,76 @@ impl LocalOnnxProvider {
     ///
     /// `model_dir` should point to the ONNX directory, e.g.
     /// `embeddings/models/multilingual-e5-small/onnx`.
-    /// If files are missing, returns a dummy deterministic provider (384d) so
-    /// tests and CI remain green without downloading 691MB. Real inference
-    /// is used when `model.onnx` + `tokenizer.json` are present and `ort`
-    /// loads successfully.
+    /// The rest of the configuration is read from the environment
+    /// (`VANTADB_EMBEDDING_PROVIDER`, `VANTADB_LOCAL_MODEL`,
+    /// `VANTADB_STRICT_EMBEDDINGS`, `VANTADB_ALLOW_DUMMY_EMBEDDINGS`) — the
+    /// provider must see the real configuration, never a hardcoded default
+    /// (FIND-414). An empty `model_dir` keeps `VANTADB_LOCAL_MODEL`.
+    ///
+    /// If the model files are missing, embedding fails closed in strict mode
+    /// (the default): the caller gets [`Error::Embedding`], never a silent
+    /// synthetic vector.
     pub fn new(model_dir: &str) -> Result<Self> {
-        Self::from_llm_cfg(&crate::config::LlmCfg {
-            local_model_path: model_dir.to_string(),
-            ..Default::default()
-        })
+        Self::from_llm_cfg(&crate::config::LlmCfg::for_local_model(model_dir))
     }
 
-    /// Create a new provider from [`LlmCfg`] (uses `local_model_path`).
+    /// Create a new provider from [`LlmCfg`](crate::config::LlmCfg) (uses `local_model_path`).
     pub fn from_llm_cfg(cfg: &crate::config::LlmCfg) -> Result<Self> {
-        let model_dir = &cfg.local_model_path;
-        let dim = Self::detect_dim(model_dir);
-        let family = family_of(model_dir);
-        // try to load tokenizer
-        let tokenizer = Self::try_load_tokenizer(model_dir);
-        // try to load session
-        let session = Self::try_load_session(model_dir);
-        let allow_dummy = !cfg.strict_embeddings;
+        // FIND-697: resolve a relative `local_model_path` against the cwd, the
+        // executable dir and the data dir — the provider must find an installed
+        // model no matter which directory launched the process.
+        let model_dir = crate::config::resolve_local_model_path(&cfg.local_model_path)
+            .to_string_lossy()
+            .into_owned();
+        // FIND-706: the session, the tokenizer and the model's shape are
+        // process-wide, not per provider. Building a provider is now a slot
+        // lookup — no `commit_from_file`, no manifest parse, no weights stat.
+        let warm = warm_local(&model_dir, cfg.strict_embeddings)?;
         Ok(Self {
-            session: session.map(parking_lot::Mutex::new),
-            tokenizer,
-            dim,
-            family,
-            model_dir: model_dir.to_string(),
-            allow_dummy,
+            dim: warm.dim,
+            family: warm.family,
+            warm,
+            model_dir,
+            allow_dummy: !cfg.strict_embeddings,
         })
     }
 
     /// Create a dummy provider with fixed dim (used as fallback).
     pub fn new_dummy(dim: usize) -> Self {
+        Self::new_dummy_with_policy(dim, true)
+    }
+
+    pub(crate) fn new_dummy_with_policy(dim: usize, allow_dummy: bool) -> Self {
         Self {
-            session: None,
-            tokenizer: None,
+            warm: std::sync::Arc::new(WarmLocal {
+                model_dir: "__dummy__".to_string(),
+                dim,
+                family: EmbedFamily::Other,
+                session: None,
+                tokenizer: None,
+                reserved_bytes: 0,
+                cache: parking_lot::Mutex::new(EmbedCache::default()),
+            }),
             dim,
             family: EmbedFamily::Other,
             model_dir: "__dummy__".to_string(),
-            allow_dummy: true,
+            allow_dummy,
         }
     }
 
+    /// Returns `true` if this provider has an active ONNX session and tokenizer loaded.
+    pub fn is_real(&self) -> bool {
+        self.warm.session.is_some() && self.warm.tokenizer.is_some()
+    }
+
     fn detect_dim(model_dir: &str) -> usize {
+        let lower = model_dir.to_ascii_lowercase();
+        if lower.contains("gemma") {
+            return 768;
+        }
+        if lower.contains("e5-small") || lower.contains("multilingual-e5-small") {
+            return 384;
+        }
         // Try manifest.json for exact dim, else default 384 for e5-small
         if let Ok(txt) = std::fs::read_to_string("embeddings/manifest.json") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
@@ -273,18 +606,9 @@ impl LocalOnnxProvider {
     }
 
     fn try_load_tokenizer(model_dir: &str) -> Option<tokenizers::Tokenizer> {
-        let candidates = [
-            std::path::Path::new(model_dir)
-                .join("tokenizer.json")
-                .to_path_buf(),
-            std::path::Path::new(model_dir)
-                .join("../tokenizer.json")
-                .to_path_buf(),
-            std::path::Path::new(model_dir)
-                .join("../../tokenizer.json")
-                .to_path_buf(),
-            std::path::PathBuf::from("embeddings/models/multilingual-e5-small/tokenizer.json"),
-        ];
+        // FIND-703: one candidate list for both the session and the tokenizer,
+        // so a partial install can never pair model A with model B's tokenizer.
+        let candidates = Self::tokenizer_candidates(model_dir);
         for p in candidates {
             if p.exists() {
                 if let Ok(tok) = tokenizers::Tokenizer::from_file(p) {
@@ -371,18 +695,33 @@ impl LocalOnnxProvider {
     /// Pre-check the ONNX Runtime dylib WITHOUT panicking.
     ///
     /// FIND-100: `ort`'s lazy loader `expect`s on `Dlopen`/`MissingApi`/`BadVersion`.
-    /// Worse, a panic inside `Session` building can fire while `ort` holds its global
-    /// `G_ENV` mutex; the poisoned mutex then panics again in `ort`'s nounwind process-
-    /// exit handler (`release_env_on_exit`) → abort even after a graceful run.
     /// Two layers: (1) `ort::init_from` performs the load + version check returning
     /// `Err` instead of panicking; (2) probe `ort::api()` under `catch_unwind` NOW,
-    /// outside any session/environment lock, so `setup_api` can never panic later
-    /// under `Environment::current`'s guard. Returns `true` when ORT is usable.
+    /// outside any session/environment lock, so `setup_api` can never panic later.
+    /// Returns `true` when ORT is usable. On ort 2.x the single per-process
+    /// `Environment` is built here and cached in `ORT_ENV` (a `build()` error with
+    /// an env already cached just means another caller got there first: ready).
     fn ensure_ort_ready() -> bool {
-        // wasm32 has no `init_from` (no `load-dynamic` there); session load below
-        // stays behind `catch_unwind` (gate FIND-58: wasm32 raw build must compile).
+        // wasm32 has no `init_from` (no `load-dynamic` there) and ort 2.x exposes
+        // no public `Environment` constructor for wasm — graceful dummy fallback,
+        // same contract as any other ORT failure (gate FIND-58: wasm32 raw build
+        // must compile).
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // FIND-643: SIGILL guard — `catch_unwind` cannot trap an illegal
+            // instruction, so the ISA the official dylib needs is checked
+            // BEFORE `init_from` touches it. A failed gate degrades to the
+            // dummy provider; strict mode surfaces Error::Embedding upstream.
+            if let Err(missing) = ort_cpu_gate() {
+                tracing::warn!(
+                    fallback = true,
+                    missing_isa = missing,
+                    "CPU lacks `{missing}` required by the official ONNX Runtime binary \
+                     (would SIGILL, not catchable); embedding calls fail closed (strict mode) \
+                     or degrade to deterministic vectors only if the dummy fallback is opted in"
+                );
+                return false;
+            }
             let path = Self::resolve_ort_dylib_path();
             let builder = match ort::init_from(&path) {
                 Ok(b) => b,
@@ -391,16 +730,32 @@ impl LocalOnnxProvider {
                         fallback = true,
                         error = %e,
                         path = %path.display(),
-                        "ONNX Runtime dylib unusable; using deterministic dummy embeddings"
+                        "ONNX Runtime dylib unusable; embedding calls fail closed (strict mode) \
+                         or degrade to deterministic vectors only if the dummy fallback is opted in"
                     );
                     return false;
                 }
             };
-            // Layer 0 (P2-01 follow-up): even `commit()` must never panic-escape
-            // (poisoned global) — wrap it too; strictly safer, zero cost.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.commit()));
-            // Layer 2: force `setup_api` now, outside `G_ENV`. A failure here only
-            // poisons `ort`'s `OnceLock` (catchable forever after), never its `Mutex`.
+            // Layer 0 (P2-01 follow-up): even `build()` must never panic-escape —
+            // wrap it too; strictly safer, zero cost.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build()));
+            match built {
+                Ok(Ok(env)) => {
+                    let _ = ORT_ENV.set(env);
+                }
+                _ if ORT_ENV.get().is_some() => {}
+                _ => {
+                    tracing::warn!(
+                        fallback = true,
+                        path = %path.display(),
+                        "ONNX Runtime environment build failed; embedding calls fail closed (strict mode) \
+                         or degrade to deterministic vectors only if the dummy fallback is opted in"
+                    );
+                    return false;
+                }
+            }
+            // Layer 2: force `setup_api` now. A failure here only poisons `ort`'s
+            // `OnceLock` (catchable forever after), never a mutex.
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = ort::api();
             }))
@@ -409,7 +764,8 @@ impl LocalOnnxProvider {
                 tracing::warn!(
                     fallback = true,
                     path = %path.display(),
-                    "ONNX Runtime API unavailable; using deterministic dummy embeddings"
+                    "ONNX Runtime API unavailable; embedding calls fail closed (strict mode) \
+                     or degrade to deterministic vectors only if the dummy fallback is opted in"
                 );
                 return false;
             }
@@ -417,8 +773,154 @@ impl LocalOnnxProvider {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = ort::init().commit();
-            true
+            false
+        }
+    }
+
+    /// Candidate ONNX weights paths in commit order — shared by
+    /// `load_session_inner` and the FIND-642 budget estimator so the estimate
+    /// always prices the file that actually loads.
+    pub(crate) fn model_path_candidates(model_dir: &str) -> Vec<std::path::PathBuf> {
+        let mut candidates = vec![
+            std::path::Path::new(model_dir)
+                .join("model.onnx")
+                .to_path_buf(),
+            std::path::Path::new(model_dir)
+                .join("onnx/model.onnx")
+                .to_path_buf(),
+            std::path::Path::new(model_dir)
+                .join("model_int8.onnx")
+                .to_path_buf(),
+        ];
+        // FIND-698: the hardcoded model dirs are a DISCOVERY fallback for an
+        // unset `local_model_path`, never a repair for a wrong one. Applied to a
+        // non-empty but invalid path, strict mode loaded an unrelated model and
+        // returned real vectors instead of failing closed — the opposite of the
+        // contract certified by the Scopegrain VB-6 probe.
+        if model_dir.trim().is_empty() {
+            candidates.push(std::path::PathBuf::from(
+                "embeddings/models/multilingual-e5-small/onnx/model.onnx",
+            ));
+            candidates.push(std::path::PathBuf::from(
+                "embeddings/models/embeddinggemma-2/onnx/model.onnx",
+            ));
+            candidates.push(std::path::PathBuf::from(
+                "embeddings/models/embeddinggemma-300m/onnx/model.onnx",
+            ));
+        }
+        candidates
+    }
+
+    /// Tokenizer candidates that mirror [`Self::model_path_candidates`]
+    /// (FIND-703): same three roots, same discovery gate. Keeping both lists in
+    /// one place is what stops a partial install from pairing one model's
+    /// weights with another model's tokenizer.
+    pub(crate) fn tokenizer_candidates(model_dir: &str) -> Vec<std::path::PathBuf> {
+        let mut candidates = vec![
+            std::path::Path::new(model_dir)
+                .join("tokenizer.json")
+                .to_path_buf(),
+            std::path::Path::new(model_dir)
+                .join("../tokenizer.json")
+                .to_path_buf(),
+            std::path::Path::new(model_dir)
+                .join("../../tokenizer.json")
+                .to_path_buf(),
+        ];
+        if model_dir.trim().is_empty() {
+            candidates.push(std::path::PathBuf::from(
+                "embeddings/models/multilingual-e5-small/tokenizer.json",
+            ));
+            candidates.push(std::path::PathBuf::from(
+                "embeddings/models/embeddinggemma-2/tokenizer.json",
+            ));
+            candidates.push(std::path::PathBuf::from(
+                "embeddings/models/embeddinggemma-300m/tokenizer.json",
+            ));
+        }
+        candidates
+    }
+
+    /// Resolve the ONNX weights file a session would commit, using the same
+    /// candidate order as `load_session_inner` — including the hardcoded
+    /// default-model fallbacks (FIND-642: the budget estimate must price the
+    /// file that actually loads).
+    fn resolve_model_path(model_dir: &str) -> Option<std::path::PathBuf> {
+        for p in Self::model_path_candidates(model_dir) {
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        // recursive fallback (mirrors load_session_inner): first *.onnx under
+        // model_dir, else model.onnx one level down.
+        if let Ok(dir) = std::fs::read_dir(model_dir) {
+            for e in dir.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("onnx") {
+                    return Some(path);
+                }
+                let sub = path.join("model.onnx");
+                if sub.exists() {
+                    return Some(sub);
+                }
+            }
+        }
+        None
+    }
+
+    /// Total on-disk bytes of the resolved model weights plus `*.onnx_data`
+    /// external-data sidecars in the same directory (FIND-642).
+    fn onnx_model_weights_bytes(model_dir: &str) -> u64 {
+        let Some(p) = Self::resolve_model_path(model_dir) else {
+            return 0;
+        };
+        let mut total = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        if let Some(dir) = p.parent() {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for e in entries.flatten() {
+                    let path = e.path();
+                    if path.extension().and_then(|s| s.to_str()) == Some("onnx_data") {
+                        total += std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    /// FIND-642 pure budget gate (unit-tested without the dylib): given the
+    /// estimated session footprint and the configured `memory_limit`, decide
+    /// whether the ONNX session may load.
+    ///
+    /// `Ok(true)` = load allowed · `Ok(false)` = over budget, degrade to the
+    /// deterministic dummy with an explicit warning (lenient mode) ·
+    /// `Err(Error::Embedding)` = strict-mode rejection (fail closed).
+    ///
+    /// `memory_limit` of `None`/`Some(0)` = "not configured" (same contract as
+    /// `MemoryGovernor::new`): unlimited, never blocks.
+    fn onnx_budget_decision(
+        estimate_bytes: u64,
+        memory_limit: Option<u64>,
+        strict: bool,
+    ) -> Result<bool> {
+        match memory_limit {
+            Some(limit) if limit > 0 && estimate_bytes > limit => {
+                if strict {
+                    Err(Error::Embedding(format!(
+                        "estimated ONNX session footprint ({estimate_bytes} bytes) exceeds memory_limit ({limit} bytes); \
+                         raise VANTADB_MEMORY_LIMIT, pick a smaller model, or set VANTADB_STRICT_EMBEDDINGS=false to degrade"
+                    )))
+                } else {
+                    tracing::warn!(
+                        fallback = true,
+                        estimate_bytes,
+                        memory_limit = limit,
+                        "ONNX session estimate exceeds memory_limit; using deterministic dummy embeddings"
+                    );
+                    Ok(false)
+                }
+            }
+            _ => Ok(true),
         }
     }
 
@@ -441,7 +943,8 @@ impl LocalOnnxProvider {
                 tracing::warn!(
                     fallback = true,
                     panic = msg,
-                    "ONNX Runtime panicked while loading session; using deterministic dummy embeddings"
+                    "ONNX Runtime panicked while loading session; embedding calls fail closed (strict mode) \
+                     or degrade to deterministic vectors only if the dummy fallback is opted in"
                 );
                 None
             }
@@ -449,22 +952,14 @@ impl LocalOnnxProvider {
     }
 
     fn load_session_inner(model_dir: &str) -> Option<ort::session::Session> {
-        let candidates = [
-            std::path::Path::new(model_dir)
-                .join("model.onnx")
-                .to_path_buf(),
-            std::path::Path::new(model_dir)
-                .join("onnx/model.onnx")
-                .to_path_buf(),
-            std::path::Path::new(model_dir)
-                .join("model_int8.onnx")
-                .to_path_buf(),
-            std::path::PathBuf::from("embeddings/models/multilingual-e5-small/onnx/model.onnx"),
-        ];
+        // Sessions borrow the shared 2.x Environment; `ensure_ort_ready` runs
+        // first (see `try_load_session`), so absence here is belt-and-braces.
+        let env = ORT_ENV.get()?;
+        let candidates = Self::model_path_candidates(model_dir);
         for p in candidates {
             if p.exists() {
                 if let Ok(sess) =
-                    ort::session::Session::builder().and_then(|mut b| b.commit_from_file(&p))
+                    ort::session::Session::builder(env).and_then(|mut b| b.commit_from_file(&p))
                 {
                     return Some(sess);
                 }
@@ -475,8 +970,8 @@ impl LocalOnnxProvider {
             for e in dir.flatten() {
                 let path = e.path();
                 if path.extension().and_then(|s| s.to_str()) == Some("onnx") {
-                    if let Ok(sess) =
-                        ort::session::Session::builder().and_then(|mut b| b.commit_from_file(&path))
+                    if let Ok(sess) = ort::session::Session::builder(env)
+                        .and_then(|mut b| b.commit_from_file(&path))
                     {
                         return Some(sess);
                     }
@@ -484,8 +979,8 @@ impl LocalOnnxProvider {
                 // check subdir onnx/
                 let sub = path.join("model.onnx");
                 if sub.exists() {
-                    if let Ok(sess) =
-                        ort::session::Session::builder().and_then(|mut b| b.commit_from_file(&sub))
+                    if let Ok(sess) = ort::session::Session::builder(env)
+                        .and_then(|mut b| b.commit_from_file(&sub))
                     {
                         return Some(sess);
                     }
@@ -553,8 +1048,17 @@ impl LocalOnnxProvider {
             return Err(Error::InvalidInput("text must not be empty".to_string()));
         }
         let effective = self.apply_prefix(text, kind);
+        // FIND-706: a hit skips tokenize + forward. Validity of the hit rests on
+        // the cache living inside the model-keyed warm state, and on the key
+        // being the *effective* text (prefix included), so `embed_query("x")`
+        // and `embed("x")` never collide under an e5 model.
+        let cached = { self.warm.cache.lock().get(&effective) };
+        if let Some(v) = cached {
+            return Ok(v);
+        }
         if let Some(v) = self.run_onnx(&effective) {
             if v.len() == self.dim {
+                self.warm.cache.lock().put(&effective, v.clone());
                 return Ok(v);
             }
         }
@@ -566,12 +1070,14 @@ impl LocalOnnxProvider {
                     .to_string(),
             ));
         }
+        // A synthetic vector is never cached: it must not outlive a transient
+        // ORT failure and shadow the real embedding afterwards.
         Ok(self.deterministic_embed(text))
     }
 
     fn run_onnx(&self, text: &str) -> Option<Vec<f32>> {
-        let tokenizer = self.tokenizer.as_ref()?;
-        let session_opt = self.session.as_ref()?;
+        let tokenizer = self.warm.tokenizer.as_ref()?;
+        let session_opt = self.warm.session.as_ref()?;
         // tokenize
         let encoding = tokenizer.encode(text, true).ok()?;
         let ids: Vec<i64> = encoding.get_ids().iter().map(|&x| x as i64).collect();
@@ -703,6 +1209,10 @@ impl EmbeddingProvider for LocalOnnxProvider {
         }
         Ok(out)
     }
+
+    fn is_synthetic(&self) -> bool {
+        !self.is_real()
+    }
 }
 
 // ── OllamaProvider ─────────────────────────────────────────────────────
@@ -733,7 +1243,7 @@ pub struct OllamaProvider {
 
 #[cfg(feature = "remote-inference")]
 impl OllamaProvider {
-    /// Create a new Ollama provider from [`LlmCfg`].
+    /// Create a new Ollama provider from [`LlmCfg`](crate::config::LlmCfg).
     pub fn new(cfg: &crate::config::LlmCfg) -> Self {
         Self {
             client: Client::builder()
@@ -815,7 +1325,7 @@ pub struct OpenAIProvider {
 
 #[cfg(feature = "remote-inference")]
 impl OpenAIProvider {
-    /// Create a new OpenAI provider from [`LlmCfg`].
+    /// Create a new OpenAI provider from [`LlmCfg`](crate::config::LlmCfg).
     ///
     /// A missing `VANTADB_OPENAI_API_KEY` does NOT panic: it is reported as
     /// [`Error::InvalidInput`] from [`EmbeddingProvider::embed`] instead.
@@ -929,7 +1439,7 @@ impl Default for LlmClient {
 
 #[cfg(feature = "remote-inference")]
 impl LlmClient {
-    /// Create a new client from [`LlmCfg`].
+    /// Create a new client from [`LlmCfg`](crate::config::LlmCfg).
     pub fn new(cfg: &crate::config::LlmCfg) -> Self {
         Self {
             client: Client::builder()
@@ -1071,8 +1581,11 @@ mod tests {
 
     #[test]
     fn local_embed_multilingual() {
-        let provider = LocalOnnxProvider::new("embeddings/models/multilingual-e5-small/onnx")
-            .unwrap_or_else(|_| LocalOnnxProvider::new_dummy(384));
+        let provider = match LocalOnnxProvider::new("embeddings/models/multilingual-e5-small/onnx")
+        {
+            Ok(p) if p.is_real() => p,
+            _ => LocalOnnxProvider::new_dummy(384),
+        };
         let v1 = provider.embed("hola mundo").expect("embed hola mundo");
         assert_eq!(v1.len(), 384, "dim must be 384 for multilingual-e5-small");
         let v2 = provider.embed("hola mundo").expect("embed self");
@@ -1122,17 +1635,17 @@ mod tests {
     // (`--test-threads=1`, ver task file FIND-100). No añadir tests con env
     // a este módulo sin mantener el pin serial.
     #[test]
+    #[serial_test::serial]
     fn f100_incompatible_dylib_never_panics() {
-        let key = "ORT_DYLIB_PATH";
-        let saved = std::env::var(key).ok();
-        std::env::set_var(key, "C:/nonexistent-dir-find100/onnxruntime.dll");
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
+        let _dylib = EnvGuard::set(
+            "ORT_DYLIB_PATH",
+            "C:/nonexistent-dir-find100/onnxruntime.dll",
+        );
         let built = std::panic::catch_unwind(|| {
             LocalOnnxProvider::new("embeddings/models/multilingual-e5-small/onnx")
         });
-        match saved {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
         let provider = built
             .expect("provider construction must not panic with incompatible dylib")
             .expect("new returns Ok via dummy fallback");
@@ -1142,15 +1655,10 @@ mod tests {
 
     // FIND-100: la resolución del dylib respeta `ORT_DYLIB_PATH` (pura, sin globals ORT).
     #[test]
+    #[serial_test::serial]
     fn f100_resolve_ort_dylib_path_honors_env() {
-        let key = "ORT_DYLIB_PATH";
-        let saved = std::env::var(key).ok();
-        std::env::set_var(key, "C:/custom/onnxruntime.dll");
+        let _dylib = EnvGuard::set("ORT_DYLIB_PATH", "C:/custom/onnxruntime.dll");
         let resolved = super::LocalOnnxProvider::resolve_ort_dylib_path();
-        match saved {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
         assert_eq!(
             resolved,
             std::path::PathBuf::from("C:/custom/onnxruntime.dll")
@@ -1273,7 +1781,13 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_strict_embeddings_policy() {
+        // FIND-698: the environment is process-wide, so another (non-serial)
+        // test that sets VANTADB_MEMORY_LIMIT could make the provider build
+        // fail before the strict-mode assertion is reached.
+        let _limit = EnvGuard::unset("VANTADB_MEMORY_LIMIT");
+        let _local_model = EnvGuard::unset("VANTADB_LOCAL_MODEL");
         let mut cfg = crate::config::LlmCfg {
             local_model_path: "nonexistent_dir_for_test".to_string(),
             strict_embeddings: true,
@@ -1294,6 +1808,445 @@ mod tests {
             .expect("permissive embed");
         assert_eq!(vec.len(), 384);
     }
+
+    // ── FIND-414: `LocalOnnxProvider::new` lee la configuración real ──
+
+    /// Guarda/restaura una env var (el entorno del proceso es global).
+    struct EnvGuard {
+        key: &'static str,
+        saved: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let saved = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, saved }
+        }
+
+        /// FIND-698: clear a variable for the duration of the test and restore
+        /// it on drop (an unset variable is process-wide state too).
+        fn unset(key: &'static str) -> Self {
+            let saved = std::env::var(key).ok();
+            std::env::remove_var(key);
+            Self { key, saved }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn find491_env_vars_restored_cleanly() {
+        let key = "VANTADB_STRICT_EMBEDDINGS";
+        let original = std::env::var(key).ok();
+        {
+            let _g = EnvGuard::set(key, "dummy_value_for_test");
+            assert_eq!(
+                std::env::var(key).ok().as_deref(),
+                Some("dummy_value_for_test")
+            );
+        }
+        assert_eq!(
+            std::env::var(key).ok(),
+            original,
+            "env var must be restored after guard drops"
+        );
+
+        let key2 = "VANTADB_ALLOW_DUMMY_EMBEDDINGS";
+        let original2 = std::env::var(key2).ok();
+        {
+            let _g = EnvGuard::set(key2, "dummy_value_for_test2");
+            assert_eq!(
+                std::env::var(key2).ok().as_deref(),
+                Some("dummy_value_for_test2")
+            );
+        }
+        assert_eq!(
+            std::env::var(key2).ok(),
+            original2,
+            "env var must be restored after guard drops"
+        );
+    }
+
+    // Prove-It (FIND-414): antes del fix, `new()` construía el `LlmCfg` desde
+    // `LlmCfg::default()` → `VANTADB_ALLOW_DUMMY_EMBEDDINGS=true` se ignoraba
+    // y el provider quedaba en strict mode aunque el usuario lo hubiera
+    // permitido explícitamente.
+    //
+    // El aserto es sobre el COMPORTAMIENTO observable (no solo sobre el flag
+    // privado `allow_dummy`): con el opt-out, `embed()` debe devolver un
+    // vector (el dummy determinista cuando el modelo ONNX no está cargado),
+    // nunca un error por la política strict.
+    //
+    // La justificación anterior ("el resultado de `embed()` depende de si el
+    // modelo ONNX está descargado, no es determinista") era falsa: lo que el
+    // modelo descarga cambia son los VALORES del vector, no el outcome
+    // `Ok`/`Err` que es lo que la env var controla.
+    #[test]
+    #[serial_test::serial]
+    fn f414_new_honors_allow_dummy_env() {
+        // `VANTADB_STRICT_EMBEDDINGS` tiene PRECEDENCIA sobre el opt-out
+        // (`Config::default().llm_cfg()`): hay que desactivarlo explícitamente
+        // para que la variable probada sea la que manda — si no, este test
+        // falla en una máquina con `VANTADB_STRICT_EMBEDDINGS=true` en el
+        // entorno del proceso.
+        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+
+        let provider = LocalOnnxProvider::new("embeddings/models/find414-missing/onnx")
+            .expect("provider build");
+
+        assert!(
+            provider.allow_dummy,
+            "VANTADB_ALLOW_DUMMY_EMBEDDINGS=true must relax the strict policy"
+        );
+        assert!(
+            provider.embed("texto").is_ok(),
+            "the opt-out must produce a vector (dummy if the model is missing), not an error"
+        );
+    }
+
+    // Sin el opt-out, el mismo provider queda en strict mode (default
+    // estricto: fail-closed, nunca fallback silencioso a vectores dummy).
+    //
+    // El aserto de comportamiento no puede ser "siempre `Err`": con el modelo
+    // ONNX cargado, strict devuelve el vector REAL (strict prohíbe el
+    // fallback sintético, no el embedding). Lo que strict prohíbe siempre es
+    // entregar el vector determinista: o hay vector real, o hay error.
+    #[test]
+    #[serial_test::serial]
+    fn f414_new_stays_strict_without_opt_out() {
+        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "true");
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "false");
+
+        let provider = LocalOnnxProvider::new("embeddings/models/find414-missing/onnx")
+            .expect("provider build");
+
+        assert!(
+            !provider.allow_dummy,
+            "strict embeddings must stay the default (fail-closed)"
+        );
+        let embedded = provider.embed("texto");
+        let synthetic = provider.deterministic_embed("texto");
+        assert!(
+            !embedded.as_ref().is_ok_and(|v| *v == synthetic),
+            "strict must fail closed, never return a synthetic vector"
+        );
+    }
+
+    // `VANTADB_LOCAL_MODEL` es el modelo efectivo cuando no se pasa uno
+    // explícito.
+    #[test]
+    #[serial_test::serial]
+    fn f414_new_uses_env_model_dir() {
+        let _model = EnvGuard::set("VANTADB_LOCAL_MODEL", "C:/models/find414/onnx");
+
+        let provider = LocalOnnxProvider::new("").expect("provider build");
+
+        assert_eq!(provider.model_dir, "C:/models/find414/onnx");
+    }
+
+    // ── FIND-642: ONNX session accounted against the RAM budget ────────
+    // Dylib-free: `onnx_budget_decision` is pure and
+    // `onnx_model_weights_bytes` works on a fake model.onnx.
+
+    // FIND-703: the hardcoded defaults are discovery for an UNSET model dir
+    // only; a non-empty (even invalid) dir must resolve to nothing so strict
+    // mode fails closed instead of loading an unrelated model — the exact
+    // regression FIND-698 fixed in the loader but left alive in the health probe.
+    #[test]
+    fn model_path_candidates_gate_the_hardcoded_defaults() {
+        let unset = LocalOnnxProvider::model_path_candidates("");
+        assert_eq!(
+            unset.len(),
+            6,
+            "unset dir must keep the 3 discovery fallbacks: {unset:?}"
+        );
+        let configured = LocalOnnxProvider::model_path_candidates("no/such/model-dir-xyz");
+        assert_eq!(
+            configured.len(),
+            3,
+            "a configured dir must not fall back: {configured:?}"
+        );
+        assert!(
+            configured
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("embeddings/models")),
+            "configured dir leaked a hardcoded default: {configured:?}"
+        );
+        let tokens = LocalOnnxProvider::tokenizer_candidates("no/such/model-dir-xyz");
+        assert!(
+            tokens
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("embeddings/models")),
+            "tokenizer candidates leaked a hardcoded default: {tokens:?}"
+        );
+        assert_eq!(LocalOnnxProvider::tokenizer_candidates("").len(), 6);
+    }
+
+    #[test]
+    fn onnx_budget_decision_within_limit_loads() {
+        assert!(LocalOnnxProvider::onnx_budget_decision(100, Some(1000), true).unwrap());
+        // estimate == limit is allowed (only a strict excess is rejected).
+        assert!(LocalOnnxProvider::onnx_budget_decision(1000, Some(1000), true).unwrap());
+    }
+
+    #[test]
+    fn onnx_budget_decision_no_limit_never_blocks() {
+        // memory_limit None (unset) and Some(0) ("not configured") = unlimited.
+        assert!(LocalOnnxProvider::onnx_budget_decision(u64::MAX, None, true).unwrap());
+        assert!(LocalOnnxProvider::onnx_budget_decision(u64::MAX, Some(0), true).unwrap());
+    }
+
+    #[test]
+    fn onnx_budget_decision_strict_rejects_over_limit() {
+        let err = LocalOnnxProvider::onnx_budget_decision(2000, Some(1000), true)
+            .expect_err("strict must fail closed over the limit");
+        assert!(matches!(err, Error::Embedding(_)), "got {err:?}");
+        assert!(format!("{err}").contains("2000"));
+    }
+
+    #[test]
+    fn onnx_budget_decision_lenient_degrades() {
+        // Lenient mode: over budget degrades (no session) instead of erroring.
+        assert!(!LocalOnnxProvider::onnx_budget_decision(2000, Some(1000), false).unwrap());
+    }
+
+    #[test]
+    fn onnx_budget_weights_count_sidecar_data() {
+        // A fake model.onnx of known size + external-data sidecar must be
+        // priced together (embeddinggemma-2 layout: 0.4MB + 1033.9MB).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("model.onnx"), vec![0u8; 1024]).unwrap();
+        std::fs::write(dir.path().join("model.onnx_data"), vec![0u8; 512]).unwrap();
+        assert_eq!(
+            LocalOnnxProvider::onnx_model_weights_bytes(dir.path().to_str().unwrap()),
+            1536
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn onnx_budget_over_limit_lenient_yields_dummy_provider() {
+        // Fake model.onnx + tiny memory_limit + non-strict -> provider builds,
+        // session is skipped (degraded), nothing is reserved.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("model.onnx"), vec![0u8; 4096]).unwrap();
+        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        let _limit = EnvGuard::set("VANTADB_MEMORY_LIMIT", "1MB");
+        let before = crate::memory_governor::onnx_session_reserved();
+        let provider = LocalOnnxProvider::new(dir.path().to_str().unwrap())
+            .expect("provider build must not error in lenient mode");
+        assert!(
+            !provider.is_real(),
+            "over-budget session must be skipped (degraded)"
+        );
+        assert_eq!(
+            crate::memory_governor::onnx_session_reserved(),
+            before,
+            "a skipped session must not leak budget"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn onnx_budget_over_limit_strict_errors() {
+        // Same setup but strict -> typed Error::Embedding, never a dummy.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("model.onnx"), vec![0u8; 4096]).unwrap();
+        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "true");
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "false");
+        let _limit = EnvGuard::set("VANTADB_MEMORY_LIMIT", "1MB");
+        let res = LocalOnnxProvider::new(dir.path().to_str().unwrap());
+        let err = match res {
+            Err(e) => e,
+            Ok(_) => panic!("strict over-budget must fail"),
+        };
+        assert!(matches!(err, Error::Embedding(_)), "got {err:?}");
+    }
+
+    // ── FIND-643: CPU ISA gate for the ORT dylib (no dylib required) ────
+
+    #[test]
+    fn ort_cpu_gate_rejects_missing_avx() {
+        let no_avx = super::OrtCpuFeatures {
+            avx: false,
+            avx2: false,
+            fma: false,
+        };
+        assert_eq!(
+            ort_cpu_supported(no_avx),
+            Err("avx"),
+            "pre-AVX CPU must be refused before the dylib loads (SIGILL)"
+        );
+    }
+
+    #[test]
+    fn ort_cpu_gate_accepts_avx_capable() {
+        let sandy = super::OrtCpuFeatures {
+            avx: true,
+            avx2: false,
+            fma: false,
+        };
+        assert_eq!(ort_cpu_supported(sandy), Ok(()));
+        let haswell = super::OrtCpuFeatures {
+            avx: true,
+            avx2: true,
+            fma: true,
+        };
+        assert_eq!(ort_cpu_supported(haswell), Ok(()));
+    }
+
+    #[test]
+    fn ort_cpu_gate_detection_runs() {
+        // Pure smoke on the host: the detection must run and its verdict be
+        // consistent (on this class of machine AVX is expected, but the gate
+        // contract is what is asserted, not the hardware).
+        let f = detect_ort_cpu_features();
+        assert_eq!(
+            ort_cpu_gate().is_ok(),
+            f.avx,
+            "gate verdict must equal ort_cpu_supported(detected)"
+        );
+    }
+
+    // ── FIND-706: warm session + result cache ─────────────────────────
+
+    #[test]
+    fn f706_embed_cache_is_bounded_and_hits() {
+        let mut cache = EmbedCache::default();
+        for i in 0..(WARM_CACHE_CAP + 44) {
+            cache.put(&format!("text-{i}"), vec![i as f32; 2]);
+        }
+        assert_eq!(cache.map.len(), WARM_CACHE_CAP, "cache must be bounded");
+        assert_eq!(
+            cache.order.len(),
+            WARM_CACHE_CAP,
+            "eviction queue must track"
+        );
+        let last = format!("text-{}", WARM_CACHE_CAP + 43);
+        assert!(cache.get(&last).is_some(), "newest entry must be cached");
+        assert!(
+            cache.get("text-0").is_none(),
+            "oldest entry must have been evicted"
+        );
+        // Overwriting an existing key must not grow the queue.
+        let before = cache.order.len();
+        cache.put(&last, vec![0.0; 2]);
+        assert_eq!(cache.order.len(), before);
+    }
+
+    #[test]
+    fn f706_warm_state_reuse_and_degraded_not_cached() {
+        // No model files under these dirs, so the build ends without a session.
+        // Contract: (a) a degraded state is never memoized — installing the
+        // model later is picked up by the next call instead of staying broken
+        // until a restart; (b) identity is per resolved model dir, so a second
+        // model can never inherit the first one's session or cache.
+        let a = warm_local("__f706-test-a__", false).expect("warm a");
+        assert!(a.session.is_none(), "no model files here → no session");
+        let a_again = warm_local("__f706-test-a__", false).expect("warm a again");
+        assert!(
+            !std::sync::Arc::ptr_eq(&a, &a_again),
+            "a state without a session must not be cached"
+        );
+        let b = warm_local("__f706-test-b__", false).expect("warm b");
+        assert_eq!(b.model_dir, "__f706-test-b__");
+    }
+
+    #[test]
+    fn f706_dummy_provider_has_no_session() {
+        let dummy = LocalOnnxProvider::new_dummy_with_policy(384, true);
+        assert!(!dummy.is_real());
+        assert!(dummy.is_synthetic());
+        // The dummy path must keep working with the feature on and no model.
+        assert_eq!(dummy.embed("hola").expect("dummy embed").len(), 384);
+    }
+
+    /// FIND-706 manual probe — needs the 470 MB ONNX model plus the ORT dylib,
+    /// so it is `#[ignore]`d and never runs in CI. It separates the three costs
+    /// the task demanded be measured *before* caching anything (tokenizer,
+    /// session load, forward), then replays the MCP write shape — 10 rounds x 3
+    /// `memory_put`s — through the real factory path.
+    ///
+    /// `cargo test -p vantadb --lib --features embed-local -- --ignored
+    ///  --nocapture find706` (from the repo root: the model path is relative).
+    #[test]
+    #[ignore = "manual probe: needs the ONNX model + ORT dylib on disk"]
+    #[cfg(feature = "embed-local")]
+    fn find706_embed_latency_probe() {
+        let dir = "embeddings/models/multilingual-e5-small/onnx";
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+
+        // 1) tokenizer alone
+        let t = std::time::Instant::now();
+        let tokenizer = LocalOnnxProvider::try_load_tokenizer(dir);
+        let tokenizer_ms = ms(t.elapsed());
+        assert!(
+            tokenizer.is_some(),
+            "no tokenizer under {dir} — run from the repo root"
+        );
+        drop(tokenizer);
+
+        // 2) session alone (graph + weights load)
+        let t = std::time::Instant::now();
+        let session = LocalOnnxProvider::try_load_session(dir);
+        let session_ms = ms(t.elapsed());
+        assert!(
+            session.is_some(),
+            "no ONNX session (dylib or weights missing)"
+        );
+        drop(session);
+
+        // 3) forward alone, on a warm provider
+        let warm = LocalOnnxProvider::new(dir).expect("provider");
+        assert!(
+            warm.is_real(),
+            "provider is not real — cannot probe the forward path"
+        );
+        warm.embed("warmup").expect("warmup");
+        let t = std::time::Instant::now();
+        for i in 0..10 {
+            warm.embed(&format!("forward probe {i}")).expect("forward");
+        }
+        let forward_ms = ms(t.elapsed()) / 10.0;
+        drop(warm);
+
+        println!(
+            "\nFIND-706 breakdown (ms): tokenizer={tokenizer_ms:.1} session={session_ms:.1} forward={forward_ms:.1}"
+        );
+
+        // 4) the MCP write path: one factory call per put, exactly what
+        //    `memory_put` does (vantadb-mcp/src/handlers/tools.rs:5145).
+        let rounds = 10;
+        let puts = 3;
+        let mut round_ms = Vec::new();
+        for r in 1..=rounds {
+            let t = std::time::Instant::now();
+            for p in 1..=puts {
+                let provider = crate::llm::get_embedding_provider();
+                provider
+                    .embed(&format!("FIND-706 sustained write probe round {r} put {p}"))
+                    .expect("embed");
+            }
+            round_ms.push(ms(t.elapsed()));
+        }
+        println!("| round | round total (ms) |");
+        println!("|------:|-----------------:|");
+        for (i, v) in round_ms.iter().enumerate() {
+            println!("| {} | {v:.0} |", i + 1);
+        }
+        println!("round 10 = {:.1} ms", round_ms[rounds - 1]);
+    }
 }
 
 // B2b Slice 4-bis — Tests (remote-inference only).
@@ -1305,17 +2258,28 @@ mod openai_provider_tests {
     // B2b RED: constructing without the env key must NOT panic; the missing
     // key surfaces as `InvalidInput` from `embed` instead.
     #[test]
+    #[serial_test::serial]
     fn missing_api_key_is_error_not_panic() {
-        let saved = std::env::var("VANTADB_OPENAI_API_KEY").ok();
+        struct KeyGuard {
+            saved: Option<String>,
+        }
+        impl Drop for KeyGuard {
+            fn drop(&mut self) {
+                match &self.saved {
+                    Some(key) => std::env::set_var("VANTADB_OPENAI_API_KEY", key),
+                    None => std::env::remove_var("VANTADB_OPENAI_API_KEY"),
+                }
+            }
+        }
+        let _guard = KeyGuard {
+            saved: std::env::var("VANTADB_OPENAI_API_KEY").ok(),
+        };
         std::env::remove_var("VANTADB_OPENAI_API_KEY");
 
         let cfg = crate::config::Config::default();
         let provider = OpenAIProvider::new(&cfg.llm_cfg());
         let res = provider.embed("hello");
 
-        if let Some(key) = saved {
-            std::env::set_var("VANTADB_OPENAI_API_KEY", key);
-        }
         let err = res.unwrap_err();
         assert!(
             matches!(err, Error::InvalidInput(ref msg) if msg.contains("VANTADB_OPENAI_API_KEY")),

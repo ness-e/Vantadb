@@ -2,7 +2,21 @@
 
 DEPRECATED (PY-03): the canonical import is ``import vantadb``. This package
 keeps working as an alias but warns on import.
-Timeline: removal one minor release after the warning ships (0.5.0 -> 0.6.0).
+
+Removal target: **1.0.0** — a DEFERRAL, not a constraint (registered in
+``docs/api/DEPRECATIONS.md``). The originally advertised target (0.6.0) was
+unreachable by construction: this very deprecation shipped *in* 0.6.0, and
+VERSIONING requires the deprecated name to outlive at least one MINOR.
+Removing the name today would also be legal in a 0.x MINOR (VERSIONING
+§Pre-1.0), but the removal is a rename of the native module — ``module-name`` in
+``pyproject.toml``, ``#[pymodule]`` in ``vantadb-python/src/lib.rs``, 52 import
+sites and the workflows that validate ``import vantadb_py`` — so it is deferred.
+The deferral is pending owner sign-off (FIND-118).
+
+Note for implementers: this package is not a thin shim — it holds the compiled
+extension (``vantadb_py.pyd``), the ``AsyncClient``/``SearchRequest`` wrapper and
+``migrate/``; ``vantadb/__init__.py`` re-exports from here. Removing the name is
+a rename of the native module, not the deletion of a file.
 """
 
 from __future__ import annotations
@@ -13,8 +27,8 @@ import warnings
 # suppresses this warning for its internal re-export, so only genuine
 # `import vantadb_py` / `from vantadb_py import ...` calls see it.
 warnings.warn(
-    "The 'vantadb_py' import name is deprecated and will be removed in the "
-    "next minor release (0.6.0). Use 'import vantadb' instead "
+    "The 'vantadb_py' import name is deprecated and will be removed in 1.0.0. "
+    "Use 'import vantadb' instead "
     "(same API, same distribution 'vantadb-py').",
     DeprecationWarning,
     stacklevel=2,
@@ -26,23 +40,24 @@ from functools import partial
 
 from .vantadb_py import (
     BusyError,
+    Client,
     ConflictError,
     CorruptError,
+    Error,
+    ListResult,
     NotFoundError,
     NoVectorError,
+    Record,
     ResourceLimitError,
+    SearchHit,
     StorageError,
     TimeoutError,
     UnsupportedError,
-    Client,
-    Error,
     ValidationError,
-    ListResult,
-    Record,
-    SearchHit,
     Vector,
     __version__,
     connect,
+    memory_node_id,
 )
 
 # AST-010: rename nativo completo (vector.rs `Vector`, convert.rs `Error`).
@@ -50,27 +65,28 @@ from .vantadb_py import (
 # nativo; los aliases `VantaVector`/`VantaError` se eliminaron con el rename.
 
 __all__ = [
-    "Client",
     "AsyncClient",
-    "ListResult",
-    "Record",
-    "SearchHit",
-    "Vector",
-    "SearchRequest",
-    "Error",
-    "NotFoundError",
-    "ValidationError",
-    "CorruptError",
-    "StorageError",
-    "ConflictError",
-    "UnsupportedError",
-    "ResourceLimitError",
     "BusyError",
+    "Client",
+    "ConflictError",
+    "CorruptError",
+    "Error",
+    "ListResult",
     "NoVectorError",
+    "NotFoundError",
+    "Record",
+    "ResourceLimitError",
+    "SearchHit",
+    "SearchRequest",
+    "StorageError",
     "TimeoutError",
+    "UnsupportedError",
+    "ValidationError",
+    "Vector",
     "__version__",
     "connect",
     "error_to_dict",
+    "memory_node_id",
 ]
 
 
@@ -132,6 +148,22 @@ class SearchRequest:
         explain: Whether to include search explanations (default False).
         query_sparse: Optional dict of sparse term weights keyed by ``u32``
             dimension id (``{7: 1.5}``); fused with dense/text scores.
+        exclude_superseded: Hide superseded and validity-expired records
+            (default False — ADR-028/ADR-046 §D3-6, FIND-578).
+        min_confidence: Optional confidence floor in ``[0, 1]``; only hits
+            whose record confidence is ``>=`` the value are returned
+            (ADR-046 §D2, FIND-578).
+        as_of_ms: Optional valid-time point — only records valid at that
+            instant are returned (ADR-046 §D3, FIND-578).
+        valid_window: Optional ``{"from_ms": int, "to_ms": int}`` half-open
+            validity-window overlap filter (ADR-046 §D3, FIND-578).
+        include_quarantined: Opt-in view of quarantined records (default
+            False — ADR-046 §D5, FIND-578).
+        search_profile: Optional dict ``{"mode": "keyword"|"vector"|"hybrid",
+            "rrf_k"?: int, "candidate_k"?: int, "dense_weight"?: float,
+            "lexical_weight"?: float, "sparse_weight"?: float}`` — the
+            per-request search profile (MEM-01, FIND-578). Omitted fields use
+            the core defaults.
 
     Example::
 
@@ -156,6 +188,14 @@ class SearchRequest:
     method: str | None = None
     explain: bool = False
     query_sparse: dict | None = None
+    # FIND-578: parity fields `Client.search` already exposes — the batch
+    # path must not return different rows for the same corpus.
+    exclude_superseded: bool = False
+    min_confidence: float | None = None
+    as_of_ms: int | None = None
+    valid_window: dict | None = None
+    include_quarantined: bool = False
+    search_profile: dict | None = None
 
     def asdict(self) -> dict:
         """Return this request as a plain dict (for non-dataclass callers).
@@ -365,6 +405,7 @@ class AsyncClient:
         vector: list[float] | None = None,
         ttl_ms: int | None = None,
         sparse_vector: dict | None = None,
+        confidence: float | None = None,
     ):
         return await self._run(
             self._sync.put,
@@ -375,6 +416,7 @@ class AsyncClient:
             vector,
             ttl_ms,
             sparse_vector,
+            confidence,
         )
 
     # ── Cognitive layer (DIST-02: vanta-memory capture/recall) ──
@@ -433,13 +475,15 @@ class AsyncClient:
         """Insert a node by explicit id (W1/API-02 canonical name)."""
         return await self._run(self._sync.insert_node, id, content, vector, fields)
 
-    async def put_batch(self, records):
+    async def put_batch(self, records, *, confidence: float | None = None):
         """Insert records from a list of dicts (W1/API-02 array-of-objects).
 
         Each dict mirrors ``put()`` kwargs: ``{"namespace", "key", "payload",
-        "metadata", "vector", "ttl_ms"}``. ``key`` is required.
+        "metadata", "vector", "ttl_ms", "confidence"}``. ``key`` is required.
+        ``confidence`` is a batch-level default (``[0,1]``); a per-record
+        ``"confidence"`` key takes precedence (FIND-199).
         """
-        return await self._run(self._sync.put_batch, records)
+        return await self._run(self._sync.put_batch, records, confidence)
 
     async def put_batch_raw(
         self,

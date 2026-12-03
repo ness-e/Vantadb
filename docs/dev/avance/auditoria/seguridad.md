@@ -262,3 +262,119 @@ tags: [vantadb, avance, security, audit, fuzz, miri, ffi]
 | `FIND-377` | 🟢 LOW | `src/lib.rs` / `Cargo.toml` | html_root_url en 0.3.0 y exclusión estrecha de feature-freez: alineados a 0.8.0 y raíz | ✅ RESUELTO |
 | `FIND-378` | 🟢 LOW | `README.md` | Comandos verify y certificate verify omitidos en bloque CLI: documentados | ✅ RESUELTO |
 
+---
+
+## Campaña Pre-`v0.10.0`: Hardening de Cifrado en Reposo, Redacción y Miri (2026-11-18)
+
+### FIND-585: Unificar predicado `is_new_database` y fallar cerrado ante modo mixto o pérdida de `encryption.registry` (absorbe FIND-590)
+- **Fecha:** 2026-11-18
+- **Objetivo:** Unificar la detección de base nueva entre `StorageEngine::init` (`src/storage/engine/init.rs`) y `backend_kv_crypto_from_config` (`src/backends/kv_crypto.rs`) para impedir apertura en modo mixto o reinicialización silenciosa si desaparece `encryption.registry`.
+- **Resultado:** ✅ Predicado autoritativo `is_new_database` compartido vía `register_detected_mode`/`encryption_decision_for` y guardas fail-closed ante pérdida de `encryption.registry` (59/59 tests encryption); auditoría `#18` PASS (residuos TOCTOU y purga de tablas rastreados en `FIND-634`).
+- **Commit:** `a59e7927e`
+
+### FIND-588: Redactar secretos en `Debug` de `Config` y sub-structs
+- **Fecha:** 2026-11-18
+- **Objetivo:** Implementar `fmt::Debug` manual en `Config`, `RbacCfg`, `StorageCfg`, `ServerCfg` y `LlmCfg` (`src/config.rs`) para redactar `api_key`, `alt_api_key`, `jwt_secret`, `openai_api_key`, `encryption_key`, `encryption_key_cmd`, llaves de `token_role_map` y credenciales en userinfo de URLs.
+- **Resultado:** ✅ Cero exposición de secretos en `{:?}` y `{:#?}` (71/71 tests de `config`); auditoría `#18` PASS.
+- **Commit:** `960420853`, `1e3abcce9`
+
+### FIND-508: Impedir escritura de `encryption.registry` en aperturas `read_only` (`ADR-0001`)
+- **Fecha:** 2026-11-18
+- **Objetivo:** Separar `KeyRegistry::open_existing` para que ninguna ruta de apertura o lectura en modo `read_only` (`init.rs`, `vfile_crypto.rs`, `kv_crypto.rs`, `index/serialize/crypto.rs`, `wal.rs`) cree ni modifique `encryption.registry` en disco.
+- **Resultado:** ✅ Barrera `read_only` verificada en los 5 subsistemas criptográficos (77/77 tests); auditoría `#18` PASS.
+- **Commit:** `cba4cf96c`, `848e3c731`
+
+### FIND-591: Eliminar casts desalineados en decodificación de vectores y habilitar `encryption` en Miri CI (absorbe FIND-396)
+- **Fecha:** 2026-11-18
+- **Objetivo:** Reemplazar todos los casts `from_raw_parts(.. as *const f32)` y `align_to::<u64>` sobre buffers de nodo en `archive.rs`, `txn.rs`, `get.rs` y `ops.rs` por decodificadores seguros sin `unsafe`, y activar la feature `encryption` en los jobs Miri de `.github/workflows/ci-rust.yml`.
+- **Resultado:** ✅ Decodificadores `f32s_from_le_bytes` y `u64s_from_le_bytes` centralizados en `src/storage/engine/get.rs`, 0 casts desalineados en los 4 módulos, tests `miri_vector_decode_*` y `miri_aead_envelope_roundtrip` verdes, y Miri CI ejecutando con `--features "cli,fjall,memmap2,fs2,encryption"`; auditorías `#16` y `#18` PASS.
+- **Commit:** `e806614d3`, `3f34c2325`, `c8b438f59`
+
+### FIND-592: Canario vectorial flotante de alta entropía en `tests/encryption_canary.rs` para `vstore` y `vector_index.bin`
+- **Fecha:** 2026-11-18
+- **Objetivo:** Verificar con un vector canario L2-normalizado de 16 floats (64 bytes IEEE-754 LE) que los bytes vectoriales son visibles en una base plaintext (control positivo) e indetectables en claro en todos los artefactos y snapshots de una base cifrada (control negativo).
+- **Resultado:** ✅ Controles positivo y negativo más read-back bit-exacto implementados en `tests/encryption_canary.rs:35-304`; auditorías `#16` y `#18` PASS.
+- **Commit:** `ebda11821`
+
+
+
+## Migración de backlog — pase 2 campaña `consolidation-2026-11-07` (2026-11-19)
+
+### FIND-587: La rotacion no comprueba que la base este cerrada: se pierde en silencio si lo esta (el otro proceso reescribe el registro con el wrapping viejo)
+- **Fecha:** 2026-11-19
+- **Objetivo:** Adquirir `.vanta.lock`, hacer `fsync` de `.bak` y retirar `--new-key <hex>` inseguro en `encryption rotate` (absorbía FIND-589).
+- **Resultado:** ✅
+- **Commit:** `c6603b658`, `ccd8122d5`
+
+### FIND-634: La rama TOCTOU de `kv_crypto` devuelve `EncryptionCorrupt` donde ADR-0057 prescribe `EncryptionKeyRequired`
+- **Fecha:** 2026-11-19
+- **Objetivo:** Alinear la rama TOCTOU de `kv_crypto` con ADR-0057 (`EncryptionKeyRequired`), purgar tablas de proceso y corregir el rollback de `rotate` (absorbía FIND-635..637).
+- **Resultado:** ✅
+- **Commit:** `f6e429db3`, `292b27d25`
+
+### FIND-646: No existe `vanta-cli encryption verify-key`: una clave maestra incorrecta solo se descubre al abrir la base
+- **Fecha:** 2026-11-19
+- **Objetivo:** Añadir `vanta-cli encryption verify-key` para comprobar una clave maestra contra el registry sin abrir la base.
+- **Resultado:** ✅
+- **Commit:** `3d5f27462`
+
+### FFI-02: Matriz de Códigos de Error Canónicos (`VantaErrorCode`) y Flush Asíncrono en WASM
+- **Fecha:** 2026-11-07
+- **Objetivo:** Matriz de códigos de error canónicos (`VantaErrorCode` numérico) y `closeAsync` (flush asíncrono) en WASM.
+- **Resultado:** ✅
+- **Commit:** `211d9d6bd`
+
+### TEC-10: Escaneo Obligatorio de Secretos en CI (`gitleaks` + `secretlint`) (`Q27 Opción B`)
+- **Fecha:** 2026-11-07
+- **Objetivo:** Escaneo obligatorio de secretos en CI (`gitleaks` + `secretlint`) integrado en `ci-rust` (Q27 Opción B).
+- **Resultado:** ✅
+- **Commit:** `5bbb54235`
+
+### FIND-615: El `unsafe` nuevo del Paso 0 (`align_to::<f32>()`) esta fuera de la cobertura de Miri: el gate de certificacion no se puede cerrar
+- **Fecha:** 2026-11-07
+- **Objetivo:** Cobertura Miri del `unsafe` del Paso 0 (`align_to::<f32>()`): gate Miri ejecutando con la feature `encryption` (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `3f34c2325`
+
+### FIND-616: El cap declarado de la cache de descifrado puede superar el `memory_limit` del operador: el suelo de 16 MiB por segmento ignora el limite
+- **Fecha:** 2026-11-07
+- **Objetivo:** Cap de la caché de descifrado frente a `memory_limit`: excepción `INV-012` para `DecryptCache` ratificada en ADR-0057 (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `bd89e845c`
+
+### FIND-617: El Paso 0 reintroduce un buffer cache en el path de lectura del vstore sin la medición que INV-012 exige
+- **Fecha:** 2026-11-07
+- **Objetivo:** Buffer cache del path de lectura vstore sin medición en el governor: excepción `INV-012` documentada en ADR-0057 (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `d7991b5e8`, `bd89e845c`
+
+### TEC-05: Wiring de Cifrado en Reposo (`ADR-0057` / `Q1 Opción C`) en Todos los Artefactos
+- **Fecha:** 2026-11-07
+- **Objetivo:** Wiring del cifrado en reposo (ADR-0057 / Q1 Opción C) en todos los artefactos: registro único, rotación de clave y endurecimiento AES-256-GCM + vacuum físico HNSW.
+- **Resultado:** ✅
+- **Commit:** `b693a2bf5`, `4eb5d5d99`
+
+### FIND-619: El `align_to` cambio la semantica de endianness del path cifrado: de little-endian explicito a endianness nativa
+- **Fecha:** 2026-11-07
+- **Objetivo:** Semántica de endianness del path cifrado tras `align_to`: paridad de decodificación `vfile` restaurada (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `7bbb5246b`
+
+### FIND-620: `read_record_bytes`: la aritmetica `usize` desborda en objetivos de 32 bits (wasm32) con un fichero manipulado
+- **Fecha:** 2026-11-07
+- **Objetivo:** Overflow `usize` en `read_record_bytes` en objetivos de 32 bits corregido en la ola de endurecimiento del cifrado (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `4eb5d5d99`
+
+### FIND-621: `File::write_header` es `pub` y no tiene guarda de segmento cifrado: escribiria en claro sobre un segmento cifrado y dejaria una entrada obsoleta en la cache
+- **Fecha:** 2026-11-07
+- **Objetivo:** Guarda de segmento cifrado en `File::write_header` vía helper `set_tombstone` con re-sellado al borrar (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `b7550140e`, `8e08939ff`
+
+### FIND-622: `read_full_vector` no despacha por `vector_kind`: para un nodo persistido como BINARY leeria la mitad de los bytes y los reinterpretaria como `f32`
+- **Fecha:** 2026-11-07
+- **Objetivo:** Dispatch por `vector_kind` en `read_full_vector` restaurado (paridad de decodificación de vectores completos) (SKIP verificado).
+- **Resultado:** ✅
+- **Commit:** `7bbb5246b`
+

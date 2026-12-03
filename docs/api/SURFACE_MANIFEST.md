@@ -9,39 +9,50 @@ tags: [vantadb, surface, release]
 
 # Public Surface Manifest
 
-> **workspace version: 0.9.0** (source: root `Cargo.toml` `[workspace.package]`).
+> **workspace version: 0.10.0** (source: root `Cargo.toml` `[workspace.package]`).
 > Status per surface is declared once in `STATUS_OVERRIDES` inside the generator;
 > versions, members, publish flags and release-plz overrides are derived mechanically.
 > Consolidates (by reference, never by copy) the binding taxonomy, the DIST-06 crate table, and the release taxonomy:
-> [BINDINGS_NAMESPACES.md](./BINDINGS_NAMESPACES.md) · [PUBLISH.md (DIST-06, tag namespaces)](../dev/workflow/PUBLISH.md) · taxonomy in `.opencode/AGENTS.md`.
+> [BINDINGS_NAMESPACES.md](./BINDINGS_NAMESPACES.md) · `docs/dev/workflow/PUBLISH.md` (DIST-06, tag namespaces) · taxonomy in `.opencode/AGENTS.md`.
 > This manifest does not resolve Backlog-vs-ADR-vs-code contradictions — it makes them detectable (deviations become `FIND-*` rows).
 
 ## Surfaces
 
 | Surface (path) | Crate / package | Version | Status | Channel | Tag namespace | Why |
 |---|---|---|---|---|---|---|
-| `.` | `vantadb` | 0.9.0 (workspace) | **PUBLIC** | crates.io (release-plz managed) | `v*.*.*` (wheels-60, npm-61) | crates.io via release-plz (`release.yml`); the only crates.io-published crate |
-| `vantadb-python` | `vantadb_py` | 0.9.0 (workspace) | **PUBLIC** | `publish = false` (non-crates.io channel) | `v*.*.*` (wheels-60 → PyPI `vantadb-py`) | PyPI `vantadb-py` wheels (`release-wheels-60.yml`); `publish = false` (PyO3 cdylib — PyPI is the product channel) |
-| `vantadb-server` | `vantadb-server` | 0.9.0 (workspace) | **PUBLIC** | `publish = false` (non-crates.io channel) | GitHub Release assets (binaries-63) | GitHub Release binaries, 5 targets (`release-binaries.yml`); `publish = false` (binary product, not a crate) |
-| `vantadb-mcp` | `vantadb-mcp` | 0.9.0 (workspace) | **INTERNAL** | `publish = false` (non-crates.io channel) | transitive via server binaries | library embedded in `vantadb-server` (`--mcp`); no independent distribution |
-| `vantadb-wasm` | `vantadb-wasm` | 0.9.0 (workspace) | **PUBLIC** | release-plz `release = false` | `v*.*.*` (npm-61) | npm `vantadb-wasm` via wasm-pack (`release-npm-61.yml`); release-plz `release = false` (npm channel, not crates.io) |
-| `vantadb-ffi-core` | `vantadb-ffi-core` | 0.9.0 (workspace) | **INTERNAL** | `publish = false` (non-crates.io channel) | none (compiled into bindings) | std-only FFI leaf shared by node/python/wasm; zero external consumers (dependency-only crate) |
-| `vanta-memory` | `vanta-memory` | 0.9.0 (workspace) | **EXPERIMENTAL** | release-plz `release = false` | `v*.*.*` (held — DIST-01) | DIST-01 hold: manifest publishable, release-plz `release = false` until Trusted Publishing bootstrap (owner) |
-| `vanta-proxy` | `vanta-proxy` | 0.9.0 (workspace) | **FROZEN** | `publish = false` (non-crates.io channel) | none until 1.0 (frozen) | Freeze List until 1.0 (DIST-18 re-scoped); source build only, no publish |
-| `vantadb-node` | `vantadb-node (npm)` | 0.9.0 | **EXPERIMENTAL** | npm (planned; `release-npm-node.yml`) | `node-v*.*.*` (npm-node; first release pending) | npm `vantadb-node` planned, never published (registry 404, 2026-10-03); `release-npm-node.yml` on `node-v*` tags |
-| `providers/openai` | `vantadb-openai` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (pending first publish) | PyPI `vantadb-openai` channel prepared (PROV-12), not yet published |
-| `providers/ollama` | `vantadb-ollama` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (pending first publish) | PyPI `vantadb-ollama` channel prepared (PROV-12), not yet published |
-| `providers/litellm` | `vantadb-litellm` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (pending first publish) | PyPI `vantadb-litellm` channel prepared (PROV-12), not yet published |
+| `.` | `vantadb` | 0.10.0 (workspace) | **PUBLIC** | crates.io (release-plz managed) | `v*.*.*` (wheels-60, npm-61) | crates.io via release-plz (`release.yml`); the only crates.io-published crate |
+| `vantadb-python` | `vantadb_py` | 0.10.0 (workspace) | **PUBLIC** | `publish = false` (non-crates.io channel) | `v*.*.*` (wheels-60 → PyPI `vantadb-py`) | PyPI `vantadb-py` wheels (`release-wheels-60.yml`); `publish = false` (PyO3 cdylib — PyPI is the product channel) |
+| `vantadb-server` | `vantadb-server` | 0.10.0 (workspace) | **PUBLIC** | `publish = false` (non-crates.io channel) | GitHub Release assets (binaries-63) | GitHub Release binaries, 5 targets (`release-binaries.yml`); `publish = false` (binary product, not a crate) |
+| `vantadb-mcp` | `vantadb-mcp` | 0.10.0 (workspace) | **INTERNAL** | `publish = false` (non-crates.io channel) | transitive via server binaries | library embedded in `vantadb-server` (`--mcp`); no independent distribution |
+| `vantadb-wasm` | `vantadb-wasm` | 0.10.0 (workspace) | **PUBLIC** | release-plz `release = false` | `v*.*.*` (npm-61) | npm `vantadb-wasm` via wasm-pack (`release-npm-wasm.yml`); release-plz `release = false` (npm channel, not crates.io) |
+| `vantadb-ffi-core` | `vantadb-ffi-core` | 0.10.0 (workspace) | **INTERNAL** | `publish = false` (non-crates.io channel) | none (compiled into bindings) | std-only FFI leaf shared by node/python/wasm; zero external consumers (dependency-only crate) |
+| `vanta-memory` | `vanta-memory` | 0.10.0 (workspace) | **EXPERIMENTAL** | release-plz `release = false` | `v*.*.*` (held — DIST-01) | DIST-01 hold: manifest publishable, release-plz `release = false` until Trusted Publishing bootstrap (owner) |
+| `vanta-proxy` | `vanta-proxy` | 0.10.0 (workspace) | **FROZEN** | `publish = false` (non-crates.io channel) | none until 1.0 (frozen) | Freeze List until 1.0 (DIST-18 re-scoped); source build only, no publish |
+| `vantadb-node` | `vantadb-node (npm)` | 0.10.0 | **PUBLIC** | npm (`release-npm-node.yml`) | `node-v*.*.*` (npm-node) | npm `vantadb-node` published via napi-rs (`release-npm-node.yml`); native Node.js binding |
+| `providers/openai` | `vantadb-openai` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (manual dispatch — `release-providers.yml`) | PyPI `vantadb-openai` published at 0.9.0 (`release-providers.yml`, 2026-10-20); EXPERIMENTAL maturity |
+| `providers/ollama` | `vantadb-ollama` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (manual dispatch — `release-providers.yml`) | PyPI `vantadb-ollama` published at 0.9.0 (`release-providers.yml`, 2026-10-20); EXPERIMENTAL maturity |
+| `providers/litellm` | `vantadb-litellm` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (manual dispatch — `release-providers.yml`) | PyPI `vantadb-litellm` published at 0.9.0 (`release-providers.yml`, 2026-10-20); EXPERIMENTAL maturity |
 | `fuzz` | `vantadb-fuzz` | see manifest | **INTERNAL** | `publish = false` (non-crates.io channel) | none (CI harness `fuzz.yml`) | cargo-fuzz harness; outside the workspace; never distributed |
+| `integrations/langchain` | `vantadb-langchain` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-langchain` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/llamaindex` | `vantadb-llamaindex` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-llamaindex` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/mem0` | `vantadb-mem0` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-mem0` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/crewai` | `vantadb-crewai` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-crewai` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/dspy` | `vantadb-dspy` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-dspy` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/haystack` | `vantadb-haystack` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-haystack` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/letta` | `vantadb-letta` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-letta` adapter (`release-adapters.yml`, manual dispatch) |
+| `integrations/openai` | `vantadb-openai` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/openai` (`vantadb-openai`) |
+| `integrations/ollama` | `vantadb-ollama` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/ollama` (`vantadb-ollama`) |
+| `skills/vantadb` | `vantadb` | n/a (skill bundle) | **PUBLIC** | repository / skill mirror | distributed with repo / release checkout | Agent skill bundle (`skills/vantadb/SKILL.md`, mirrored to `.opencode/skills/vantadb/`) |
+| `skills/vantadb-mcp` | `vantadb-mcp` | n/a (skill bundle) | **PUBLIC** | repository / skill mirror | distributed with repo / release checkout | MCP agent skill bundle (`skills/vantadb-mcp/SKILL.md`, mirrored to `.opencode/skills/vantadb-mcp/`) |
 
 ## Versions (REL-03 — generated, not manual)
 
 | Surface | Found | Expected |
 |---|---|---|
-| workspace (Rust crates) | 0.9.0 | 0.9.0 |
-| `vantadb` (npm, vantadb-ts) | 0.9.0 | 0.9.0 |
-| `vantadb-node` (npm, never-published allowance 0.7.0) | 0.9.0 | 0.9.0 |
-| `vantadb-py` (maturin dynamic version) | dynamic → 0.9.0 | dynamic → 0.9.0 |
+| workspace (Rust crates) | 0.10.0 | 0.10.0 |
+| `vantadb` (npm, vantadb-ts) | 0.10.0 | 0.10.0 |
+| `vantadb-node` (npm) | 0.10.0 | 0.10.0 |
+| `vantadb-py` (maturin dynamic version) | dynamic → 0.10.0 | dynamic → 0.10.0 |
 
 Gates: `node scripts/docs/check-npm-versions.mjs` (npm) + `tests/version_coherence.rs` (Rust surfaces + this manifest).
 
@@ -60,5 +71,5 @@ Gates: `node scripts/docs/check-npm-versions.mjs` (npm) + `tests/version_coheren
 | Task state (pending) | `docs/dev/Backlog.md` + `docs/dev/tasks/` |
 | Architecture decisions | `docs/dev/architecture/adr/` (immutable once accepted) |
 | Completed work | `docs/dev/avance/` (per-domain registry) |
-| Changelog | `docs/CHANGELOG.md` (release-plz owned; never hand-edited) |
+| Changelog | `CHANGELOG.md` (release-plz owned; never hand-edited) |
 | SDK serialization compat | `tests/sdk_serialization.rs` |

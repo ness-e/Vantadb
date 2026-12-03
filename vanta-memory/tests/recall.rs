@@ -70,6 +70,9 @@ fn write_persona(db: &Embedded, body: &str) {
         mode: PersonaMode::First,
         generated_at_ms: 1_000,
         generated_at: "2026-08-20T10:00:00Z".into(),
+        scene_versions: None,
+        source_episode_ids: vec![],
+        source_scene_names: vec![],
     };
     use vantadb::sdk::{MemoryInput, MemoryMetadata};
     db.put(MemoryInput {
@@ -724,5 +727,287 @@ fn quarantined_l1_records_are_never_recalled() {
             .iter()
             .all(|m| !m.content.contains("leaked-secret")),
         "quarantined record must not appear in recalled_memories"
+    );
+}
+
+// ── FIND-277: supersession gate on every recall read path ───────────────
+//
+// A record carrying a non-blank `superseded_by` pointer was invalidated by a
+// newer fact (MEM-60 / MEMG-01 dream consolidation + contradiction marking):
+// it is audit lineage, not current memory, and must never reach model
+// context — same containment class as quarantine (SCH-05). Write-side and
+// audit paths keep reading it through the raw readers.
+
+/// Superseded variant of [`record`]: same session, invalidated by `new_key`.
+fn superseded_record(id: &str, content: &str, new_key: &str) -> MemoryRecord {
+    MemoryRecord {
+        superseded_by: Some(new_key.into()),
+        ..record(id, content)
+    }
+}
+
+#[test]
+fn superseded_l1_records_are_never_recalled() {
+    let db = db();
+    put_l1(&db, &record("m1", "user prefers dark mode"));
+    // Higher keyword overlap than the active record — if the supersession
+    // gate were missing it would outrank m1 and reach the prompt.
+    put_l1(
+        &db,
+        &superseded_record("m2", "user prefers dark mode obsolete fact", "m3"),
+    );
+
+    let out = perform_auto_recall(
+        &db,
+        AutoRecallParams {
+            user_text: "what does the user prefer about dark mode?",
+            session_key: "sess-1",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig::default(),
+        },
+        None,
+    )
+    .expect("recall")
+    .expect("the active record must still be recalled");
+
+    let injected = out.prepend_context.as_deref().unwrap_or_default();
+    assert!(
+        injected.contains("dark mode"),
+        "active record must be recalled: {injected}"
+    );
+    assert!(
+        !injected.contains("obsolete fact"),
+        "superseded record must never reach the prompt: {injected}"
+    );
+    assert!(
+        out.recalled_memories.iter().all(|m| m.source_key != "m2"),
+        "superseded record must not appear in recalled_memories"
+    );
+}
+
+#[test]
+fn superseded_records_are_hidden_cross_session_under_agent_scope() {
+    let db = db();
+    put_l1(&db, &record("m1", "user prefers dark mode"));
+    // Same agent, other session — would be visible under Agent scope if it
+    // were not superseded (FIND-277 covers `read_scoped_records` too).
+    let stale = MemoryRecord {
+        superseded_by: Some("m3".into()),
+        ..scoped_record(
+            "m2",
+            "agent one stores superseded vim config",
+            "sess-2",
+            None,
+            Some("agent-1"),
+        )
+    };
+    put_l1(&db, &stale);
+
+    let out = recall_with_scope(
+        &db,
+        RecallScope::Agent,
+        ProfileIsolation {
+            team_id: "team-a".into(),
+            agent_id: "agent-1".into(),
+        },
+    )
+    .expect("own-session content");
+
+    let injected = out.prepend_context.as_deref().unwrap_or_default();
+    assert!(injected.contains("dark mode"));
+    assert!(
+        !injected.contains("vim config"),
+        "superseded cross-session record leaked: {injected}"
+    );
+}
+
+#[test]
+fn superseded_records_are_hidden_on_the_core_search_route() {
+    let db = db();
+    put_l1(&db, &record("m1", "user prefers dark mode"));
+    put_l1(
+        &db,
+        &superseded_record("m2", "user prefers dark mode obsolete fact", "m3"),
+    );
+
+    let out = perform_auto_recall(
+        &db,
+        AutoRecallParams {
+            user_text: "what does the user prefer about dark mode?",
+            session_key: "sess-1",
+            isolation: Some(ProfileIsolation::default()),
+            // MEMG-11 opt-in core hybrid path (BM25 + vector + RRF).
+            config: RecallConfig {
+                core_search: true,
+                ..RecallConfig::default()
+            },
+        },
+        None,
+    )
+    .expect("recall")
+    .expect("the active record must still be recalled");
+
+    let injected = out.prepend_context.as_deref().unwrap_or_default();
+    assert!(injected.contains("dark mode"));
+    assert!(
+        !injected.contains("obsolete fact"),
+        "superseded record reached the prompt via core_search: {injected}"
+    );
+}
+
+#[test]
+fn blank_superseded_pointer_counts_as_active() {
+    let db = db();
+    // `Some("")` / whitespace-only is a corrupt pointer, not a supersession
+    // (FIND-277 risk register): the record stays recallable.
+    let mut blank = record("m1", "user prefers dark mode");
+    blank.superseded_by = Some("   ".into());
+    put_l1(&db, &blank);
+
+    let out = perform_auto_recall(
+        &db,
+        AutoRecallParams {
+            user_text: "what does the user prefer about dark mode?",
+            session_key: "sess-1",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig::default(),
+        },
+        None,
+    )
+    .expect("recall")
+    .expect("record with blank superseded_by is still current");
+
+    assert!(out
+        .prepend_context
+        .as_deref()
+        .unwrap_or_default()
+        .contains("dark mode"));
+}
+
+#[test]
+fn raw_readers_still_return_superseded_for_writer_and_audit() {
+    use vanta_memory::core::record::l1_reader::{
+        read_active_session_records, read_session_records,
+    };
+
+    let db = db();
+    put_l1(&db, &record("m1", "user prefers dark mode"));
+    put_l1(&db, &superseded_record("m2", "obsolete fact", "m3"));
+
+    // Recall-facing view: only the current record.
+    let active = read_active_session_records(&db, "sess-1").expect("active read");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, "m1");
+
+    // Raw view (dedup re-reads, decay pass, cascade-forget, audit): the
+    // superseded record is still there — never silently deleted.
+    let all = read_session_records(&db, "sess-1").expect("raw read");
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|r| r.id == "m2"));
+}
+
+/// Seed a governance doc (ADR/convention) in a dedicated namespace — the
+/// PI-2 / MGR-23 route lists `adr`/`conventions`/`architecture` via
+/// `db.list` and maps records through `sdk_to_memory_record`, so these are
+/// raw payloads, not L1 JSON.
+fn put_governance_doc(
+    db: &Embedded,
+    namespace: &str,
+    key: &str,
+    content: &str,
+    metadata: &[(&str, vantadb::sdk::Value)],
+) {
+    use vantadb::sdk::{MemoryInput, MemoryMetadata};
+    let mut meta = MemoryMetadata::new();
+    for (k, v) in metadata {
+        meta.insert((*k).to_string(), v.clone());
+    }
+    db.put(MemoryInput {
+        namespace: namespace.into(),
+        key: key.into(),
+        payload: content.into(),
+        metadata: meta,
+        vector: None,
+        sparse_vector: None,
+        ttl_ms: None,
+        ..Default::default()
+    })
+    .expect("put governance doc");
+}
+
+#[test]
+fn superseded_governance_docs_are_never_recalled() {
+    let db = db();
+
+    // Active sibling — the only doc that may reach the prompt.
+    put_governance_doc(
+        &db,
+        "adr",
+        "adr-001",
+        "[ADR: storage] use fjall as the storage backend",
+        &[("category", vantadb::sdk::Value::String("adr".into()))],
+    );
+    // Engine-level supersession: node `superseded_by` → the ADR route's
+    // `db.list(..., exclude_superseded: true)` drops it before it ever
+    // enters the candidate pool.
+    put_governance_doc(
+        &db,
+        "adr",
+        "adr-000",
+        "[ADR: storage] use sled as the storage backend",
+        &[("category", vantadb::sdk::Value::String("adr".into()))],
+    );
+    db.supersede("adr", "adr-000", "adr-001")
+        .expect("supersede adr-000");
+
+    // Metadata-level supersession survives `exclude_superseded` (the node
+    // itself is not flagged); `sdk_to_memory_record` lifts it into
+    // `MemoryRecord.superseded_by` and the `is_active_record` guard inside
+    // `search_records` must drop it.
+    put_governance_doc(
+        &db,
+        "conventions",
+        "conv-1",
+        "[ADR: storage] use rocksdb as the storage backend",
+        &[
+            ("category", vantadb::sdk::Value::String("convention".into())),
+            (
+                "superseded_by",
+                vantadb::sdk::Value::String("adr-001".into()),
+            ),
+        ],
+    );
+
+    let out = perform_auto_recall(
+        &db,
+        AutoRecallParams {
+            user_text: "which storage backend should the engine use?",
+            session_key: "sess-1",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig::default(),
+        },
+        None,
+    )
+    .expect("recall")
+    .expect("the active ADR must still be recalled");
+
+    let injected = out.prepend_context.as_deref().unwrap_or_default();
+    assert!(
+        injected.contains("fjall"),
+        "active ADR must be recalled: {injected}"
+    );
+    assert!(
+        !injected.contains("sled"),
+        "engine-superseded ADR reached the prompt: {injected}"
+    );
+    assert!(
+        !injected.contains("rocksdb"),
+        "metadata-superseded convention reached the prompt: {injected}"
+    );
+    assert!(
+        out.recalled_memories
+            .iter()
+            .all(|m| m.source_key == "adr-001"),
+        "superseded governance doc must not appear in recalled_memories"
     );
 }

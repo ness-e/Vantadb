@@ -5,7 +5,7 @@
 //!
 //! A **scope** (caller-chosen label, e.g. an agent or tenant) registers a
 //! random 32-byte DEK (OS CSPRNG) that is stored **wrapped** with the core
-//! master [`Cipher`] (AES-256-GCM; [`Cipher::from_env`] resolves
+//! master `Cipher` (AES-256-GCM; `Cipher::from_env` resolves
 //! `VANTADB_ENCRYPTION_KEY` in production) as a record under the reserved
 //! namespace [`ERASURE_DEK_NAMESPACE`]. Payloads are sealed under the DEK
 //! ([`seal`]) and can only be opened with it ([`open`]).
@@ -103,11 +103,14 @@ pub struct ErasureReceipt {
     pub out_of_scope: Vec<String>,
     /// Receipt self-integrity (sha256 over the canonical body).
     pub integrity: CertificateIntegrity,
+    /// Cascaded record IDs (L2 scenes, L3 axioms/personas) purged in cascade (TEC-15 / GDPR).
+    #[serde(default)]
+    pub cascaded_ids: Vec<String>,
 }
 
 /// Register a fresh random DEK for `scope`.
 ///
-/// The scope maps to the DEK record key via [`sanitize_key`] (same rules the
+/// The scope maps to the DEK record key via `sanitize_key` (same rules the
 /// record ids use); scopes whose sanitized forms collide are the same scope,
 /// so a second `create_scope` for them is rejected.
 ///
@@ -220,7 +223,20 @@ pub fn erase_scope(
             algorithm: "sha256".into(),
             sha256: String::new(),
         },
+        cascaded_ids: Vec::new(),
     };
+    finalize(receipt)
+}
+
+/// Emit an erasure receipt for a scope including cascaded L2/L3 memory nodes (TEC-15).
+pub fn emit_cascade_erasure_receipt(
+    db: &Embedded,
+    scope: &str,
+    reason: &str,
+    cascaded_ids: Vec<String>,
+) -> Result<ErasureReceipt, ErasureError> {
+    let mut receipt = erase_scope(db, scope, reason)?;
+    receipt.cascaded_ids = cascaded_ids;
     finalize(receipt)
 }
 
@@ -246,7 +262,7 @@ pub struct ErasureVerification {
 /// Schema + integrity hash first, then a live re-scan of the re-checkable
 /// surfaces (`dek_record`, `version_history`). Verification is **not
 /// claim-driven**: before any verdict the receipt must be structurally valid
-/// ([`validate_schema`]) — known `status`, non-empty declared limits, all
+/// (`validate_schema`) - known `status`, non-empty declared limits, all
 /// canonical surfaces present exactly once. A surface the receipt claimed
 /// clean (`residues == 0`) that now holds an entry fails the verification
 /// (residues reappeared — e.g. the scope was re-created), and live residues
@@ -480,7 +496,7 @@ fn validate_schema(receipt: &ErasureReceipt) -> Result<(), ErasureError> {
 
 /// ISO 8601 UTC timestamp with millisecond precision.
 fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    vantadb::sdk::tsfmt::rfc3339_millis_z(jiff::Timestamp::now())
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

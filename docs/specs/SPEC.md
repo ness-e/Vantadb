@@ -8,7 +8,7 @@ tags: [spec, producto]
 
 # Spec: MVP — VantaDB como memoria automática en agentes de código
 
-> **Para qué es este archivo:** es el contrato del plan `docs/dev/plans/2026-09-17-mvp-memoria-agentes.md`. Dice QUÉ se va a construir, POR QUÉ (el problema que resuelve), CÓMO se verifica y QUÉ NO entra. Se lee antes de ejecutar cualquier tarea del plan y se actualiza si una decisión cambia. **Para qué se utiliza:** los sub-agentes lo usan como fuente de verdad (objetivo, límites, criterios de éxito) para no desviarse; el owner lo usa para auditar alcance.
+> **Para qué es este archivo:** es el contrato del plan `2026-09-17-mvp-memoria-agentes`. Dice QUÉ se va a construir, POR QUÉ (el problema que resuelve), CÓMO se verifica y QUÉ NO entra. Se lee antes de ejecutar cualquier tarea del plan y se actualiza si una decisión cambia. **Para qué se utiliza:** los sub-agentes lo usan como fuente de verdad (objetivo, límites, criterios de éxito) para no desviarse; el owner lo usa para auditar alcance.
 
 ## Objective
 
@@ -96,7 +96,7 @@ Convenciones del repo (Rust: `?`+`Result`, sin `unwrap` en prod, clippy `-D warn
 | 7 | Dummy solo con flag / dim bloquea+guía | ✅ Q4/Q5 embeddings-auto |
 | 8 | OCR: delegation default sin key; full solo nocturno con key | ✅ research 2026-09-17 |
 
-## Alcance cierre-mvp (plan `2026-09-18-cierre-mvp.md`, Gate P 2026-09-18)
+## Alcance cierre-mvp (plan `2026-09-18-cierre-mvp`, Gate P 2026-09-18)
 
 - **IMPL-112 (ingesta real):** la fuente de verdad es la spec `docs/dev/tasks/FIND-112.md` (trait `LlmRunner` reutilizado, matriz local+ollama/openai, TOML+env secrets-solo-env, gates G0–G4, 10 tests nombrados). S1 local primero; S2 solo si S1 sale sin fricción (Gate V si friccionó).
 - **S4/S6b (aprobación/programador):** diseño primero en `FIND-110-spec` / `FIND-113-spec` (cero código); ship solo con dueño defendible, si no re-DEFER honesto.
@@ -138,7 +138,7 @@ Consulta: `memory_list` (`vantadb-mcp`, read-only — `handlers/tools.rs:200-218
 |---|---|---|
 | 0 hallazgos high sin parche ≤ 7 días | owner 2026-09-24 (`VISION.md` §North Star) | Revisión semanal: filas abiertas high/crítica en `docs/dev/Backlog.md` + reportes de `docs/dev/reviews/` — ninguna con antigüedad > 7 días |
 | 0 colapso de performance en CI (≥3x) · regresión fina vía bench canónico | gate revivido HARD-06/FIND-154 (2026-09-27) · bandas recalibradas FIND-232 (2026-10-03) · A/B same-job opt-in FIND-233 (2026-10-04) | `python benchmarks/compare_baseline.py` — stable: warn >25% / bloqueo >200%; `query_hybrid`/`query_text`: warn >15% / bloqueo >300% + 0.5 ms absolutos; `insert.p99`: solo ≥100 ms absoluto. La señal fina (<2–3x) vive en `cargo bench -p vantadb --bench canonical_p99` vs `docs/user/operations/BENCHMARKS.md` §11 · instrumento cross-VM: A/B same-job opt-in (`perf-bench.yml` `ab_ref`, FIND-233) |
-| 100% artefactos con versión sincronizada | rails HARD-01 (`docs/api/COMPATIBILITY.md`, `docs/api/VERSIONING.md`) + release-plz | Post-release: versión publicada (crates.io `vantadb` · npm `vantadb`/`vantadb-wasm` · PyPI `vantadb-py` · GitHub Release) == head de `docs/CHANGELOG.md` |
+| 100% artefactos con versión sincronizada | rails HARD-01 (`docs/api/COMPATIBILITY.md`, `docs/api/VERSIONING.md`) + release-plz | Post-release: versión publicada (crates.io `vantadb` · npm `vantadb`/`vantadb-wasm` · PyPI `vantadb-py` · GitHub Release) == head de `CHANGELOG.md` |
 | 0 violaciones Regla 11 en material público | `AGENTS.md` Regla 11 | Review pre-publicación: todo claim de performance cita bench reproducible + comando (`BENCHMARKS.md`) |
 
 ## Adenda 2026-09-24 — Decisiones post-investigación integral

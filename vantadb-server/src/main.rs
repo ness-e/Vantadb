@@ -21,7 +21,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Application entrypoint. Starts either the MCP stdio server (`--mcp`) or the
 /// HTTP CLI server.
-/// The single CLI flag this binary understands (alongside `-h`/`--help`).
+/// The server-mode flag (the binary also understands `-h`/`--help` and
+/// `-V`/`--version`).
 const MCP_FLAG: &str = "--mcp";
 
 #[tokio::main]
@@ -39,6 +40,11 @@ async fn main() -> anyhow::Result<()> {
 
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print_help();
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        print_version();
         return Ok(());
     }
 
@@ -106,7 +112,7 @@ fn validate_args(args: &[String]) -> Result<(), String> {
 
 /// Whether `arg` is a flag this binary understands.
 fn is_known_flag(arg: &str) -> bool {
-    matches!(arg, "-h" | "--help" | "--mcp")
+    matches!(arg, "-h" | "--help" | "-V" | "--version" | "--mcp")
 }
 
 /// Prints the usage message and exits (called on `-h`/`--help`).
@@ -117,7 +123,39 @@ fn print_help() {
          vantadb-server [OPTIONS]\n\n\
          OPTIONS:\n    \
          {MCP_FLAG}    Run as an MCP stdio server instead of the HTTP CLI server\n    \
-         -h, --help    Print help information"
+         -h, --help    Print help information\n    \
+         -V, --version    Print version and source commit"
+    );
+}
+
+/// Commit this binary was compiled from (`build.rs`; `unknown` when there was
+/// no git metadata at build time).
+const BUILD_COMMIT: &str = env!("VANTADB_BUILD_COMMIT");
+
+/// Whether the build tree had uncommitted tracked changes: `clean`, `dirty`, or
+/// `unknown` (no git metadata).
+const BUILD_WORKTREE: &str = env!("VANTADB_BUILD_WORKTREE");
+
+/// One-line version report: crate version plus the commit it was built from
+/// (FIND-741).
+///
+/// A DoD that verifies behaviour against a binary must be able to reject an
+/// artifact that does not come from the commit under test, so the line always
+/// carries the commit and the worktree state — a binary from a dirty tree does
+/// not represent `HEAD` either.
+fn version_line(version: &str, commit: &str, worktree: &str) -> String {
+    if commit == "unknown" {
+        format!("vantadb-server {version} (commit unknown, not a git checkout)")
+    } else {
+        format!("vantadb-server {version} (commit {commit}, worktree {worktree})")
+    }
+}
+
+/// Prints the crate version and source commit (called on `-V`/`--version`).
+fn print_version() {
+    println!(
+        "{}",
+        version_line(env!("CARGO_PKG_VERSION"), BUILD_COMMIT, BUILD_WORKTREE)
     );
 }
 
@@ -131,6 +169,8 @@ mod tests {
         assert_eq!(validate_args(&["--mcp".to_string()]), Ok(()));
         assert_eq!(validate_args(&["-h".to_string()]), Ok(()));
         assert_eq!(validate_args(&["--help".to_string()]), Ok(()));
+        assert_eq!(validate_args(&["-V".to_string()]), Ok(()));
+        assert_eq!(validate_args(&["--version".to_string()]), Ok(()));
         assert_eq!(
             validate_args(&["--mcp".to_string(), "-h".to_string()]),
             Ok(())
@@ -162,6 +202,23 @@ mod tests {
         assert_eq!(
             validate_args(&["--mcp".to_string(), "--bogus".to_string(), "x".to_string()]),
             Err("--bogus".to_string())
+        );
+    }
+
+    /// FIND-741: all three states a stale-binary check must distinguish.
+    #[test]
+    fn version_line_names_commit_and_worktree() {
+        assert_eq!(
+            version_line("0.9.0", "7818ecd99", "clean"),
+            "vantadb-server 0.9.0 (commit 7818ecd99, worktree clean)"
+        );
+        assert_eq!(
+            version_line("0.9.0", "7818ecd99", "dirty"),
+            "vantadb-server 0.9.0 (commit 7818ecd99, worktree dirty)"
+        );
+        assert_eq!(
+            version_line("0.9.0", "unknown", "unknown"),
+            "vantadb-server 0.9.0 (commit unknown, not a git checkout)"
         );
     }
 }

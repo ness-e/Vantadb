@@ -16,13 +16,32 @@ OpenAI embedding + storage adapter for [VantaDB](https://github.com/ness-e/Vanta
 cd integrations/openai && pip install .
 ```
 
-### From PyPI (the provider, after its first release)
+### From PyPI (the canonical Rust provider)
 
 ```bash
-pip install vantadb-openai   # installs the Rust provider (providers-v* lane)
+pip install vantadb-openai   # installs the Rust provider (published since 0.9.0)
 ```
 
+> **Name collision:** `pip install vantadb-openai` installs the **Rust
+> provider**, not this Python adapter — and the two expose different APIs
+> (both use the module name `vantadb_openai`). Pick the quickstart that
+> matches what you installed.
+
 ## Quickstart
+
+### Rust provider (`pip install vantadb-openai`)
+
+```python
+from vantadb_openai import VantaDBOpenAI
+
+store = VantaDBOpenAI("/tmp/vantadb-openai", api_key="sk-...")
+emb = store.embed(["VantaDB is an embedded vector database."])
+rid = store.store("VantaDB is an embedded vector database.", emb[0], metadata={"lang": "en"})
+results = store.search("openai_store", emb[0], top_k=5)
+print(rid, results)
+```
+
+### Python adapter (source-only, this repo)
 
 ```python
 from vantadb_openai import VantaDBOpenAI
@@ -41,6 +60,15 @@ for doc in results:
 
 ## API
 
+### Rust provider (`vantadb-openai` on PyPI)
+
+- `embed(texts)` — generate embeddings via OpenAI's API
+- `store(text, embedding, metadata=None, key=None)` — store a record; returns `"<namespace>:<key>"`
+- `search(namespace, query_embedding, text_query=None, filters=None, distance_metric=None, top_k=10)` — hybrid vector + BM25 search
+- `get(namespace, key)` · `list(namespace, limit=100, cursor=None)` · `delete(key, namespace=None)` · `list_namespaces()`
+
+### Python adapter (source-only)
+
 - `add_texts(texts, metadatas=None, ids=None)` — embed and store texts
 - `similarity_search(query, k=4)` — search by query text
 - `delete(ids)` — delete by IDs
@@ -50,8 +78,9 @@ for doc in results:
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent hybrid search:** vectors + BM25 text search out of the box,
-  even when the embedding API is unavailable (keyword search keeps working).
+- **Persistent vector & opt-in hybrid search:** persisted HNSW vector search
+  by default with optional hybrid RRF fusion via `text_query=` (or BM25-only
+  search via `db.memory.search(..., text_query=...)` in `vantadb`).
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

@@ -6,6 +6,7 @@
 //! so every edge here points downward or stays in-crate).
 
 use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -28,8 +29,24 @@ impl crate::index_port::sealed::Sealed for IndexBackend {}
 /// Open an existing index file behind the cycle-breaking handle.
 /// Fresh (never-written) paths fall back to the in-memory/mmap constructors below.
 /// Returns `Box` (unique ownership for the init phase; `Arc::from` shares it after).
-pub(crate) fn open_index_port(path: &Path, use_mmap: bool) -> Result<Box<dyn IndexPort>, Error> {
+///
+/// ADR-0057 W6: `image_crypto` is the **write** context of the index image,
+/// resolved by the engine at the open (ADR-0057 D5). Installing it here means
+/// the image's nonce epoch is allocated — and the encryption registry written
+/// — **outside every engine lock**: without it, the image would resolve its
+/// context at its first write, which happens under the `insert_lock`.
+pub(crate) fn open_index_port(
+    path: &Path,
+    use_mmap: bool,
+    #[cfg_attr(not(feature = "encryption"), allow(unused_variables))] image_crypto: Option<
+        crate::index::serialize::crypto::HnswImageCryptoContext,
+    >,
+) -> Result<Box<dyn IndexPort>, Error> {
     let index = CPIndex::open_index(path, use_mmap)?;
+    #[cfg(feature = "encryption")]
+    if let Some(context) = image_crypto {
+        crate::index::serialize::crypto::store(&index.crypto, Some(context));
+    }
     Ok(Box::new(index))
 }
 
@@ -92,7 +109,10 @@ impl IndexPort for CPIndex {
     where
         Self: Sized,
     {
-        Self::load_from_file(path, use_mmap).ok_or_else(|| {
+        // ADR-0057 W5: the image's own header decides the mode — a v9 image
+        // without a key is an explicit `EncryptionKeyRequired`, never
+        // "corrupt" (ADR-0057 D7).
+        Self::load_from_file_checked(path, use_mmap)?.ok_or_else(|| {
             Error::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("index file missing or unreadable: {}", path.display()),
@@ -131,40 +151,26 @@ impl IndexPort for CPIndex {
     }
 
     fn persist_mmap(&self, path: &Path) -> Result<Box<dyn IndexPort>, Error> {
-        // Moved `save_vector_index` mmap dance, byte-identical (F3X): serialize to a
-        // temp file + mapping, rename into place with no open handles (Windows),
-        // re-map the final file and attach it as the live backend. RCU-friendly:
-        // builds a NEW index instead of mutating through the shared handle.
-        let data = self.serialize_to_bytes();
-        let temp_path = path.with_extension("bin.tmp");
-
-        let result = (|| -> std::io::Result<Box<CPIndex>> {
-            // Scope the temp file + its mapping so both are released (dropped)
-            // BEFORE the rename. Windows refuses `rename` while the source file
-            // has ANY open handle — including a live memory map. This ordering is
-            // the same proven pattern used in `CPIndex::sync_to_mmap`.
-            {
-                let file = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&temp_path)?;
-                file.set_len(data.len() as u64)?;
-
-                // SAFETY: `file` is a newly created/truncated handle at `data.len()` bytes.
-                // `MmapMut::map_mut` creates a writable mapping of matching size.
-                // The mapped memory is immediately initialized via `copy_from_slice` below.
-                let mut mapped = unsafe { MmapMut::map_mut(&file)? };
-                mapped.copy_from_slice(&data);
-                mapped.flush()?;
-                // `mapped` and `file` drop here — no handles left open on `temp_path`.
+        // Serialize to a temp file and rename it with no open temp handle
+        // (Windows) via `write_atomic`, then re-map the final file and attach
+        // it as the live backend. RCU-friendly: build a NEW index instead of
+        // mutating through the shared handle.
+        //
+        // ADR-0057 W5: when the database is encrypted the temp file holds the
+        // **ciphertext** (one AEAD envelope over the whole image) and the new
+        // index is rebuilt from the decrypted payload.
+        #[cfg(feature = "encryption")]
+        let (data, payload) = match self.image_write_crypto(path)? {
+            Some(crypto) => {
+                let (file_bytes, payload) = self.encrypted_image_bytes(&crypto)?;
+                (file_bytes, Some(payload))
             }
-
-            // Atomic swap into place. `temp_path` has no open handles now (mapping +
-            // File dropped above), so rename succeeds on Windows too. The destination
-            // `path` is re-mapped fresh below, after the rename takes effect.
-            std::fs::rename(&temp_path, path)?;
+            None => (self.serialize_to_bytes(), None),
+        };
+        #[cfg(not(feature = "encryption"))]
+        let (data, payload) = (self.serialize_to_bytes(), None::<Vec<u8>>);
+        let result = (|| -> std::io::Result<Box<CPIndex>> {
+            crate::utils::fs::write_atomic(path, |writer| writer.write_all(&data))?;
 
             // Re-open the final file and map it as the new zero-copy backend. Deserialize
             // from the in-memory `data` (source of truth) rather than the mapping so the
@@ -174,12 +180,26 @@ impl IndexPort for CPIndex {
             // so the mapping size exactly covers the file; `map_mut` validates internally.
             let mapped = unsafe { MmapMut::map_mut(&file)? };
 
-            let mut new_index = CPIndex::deserialize_from_bytes(&data, false)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+            let mut new_index = match &payload {
+                // The encrypted image: the payload was decrypted in RAM.
+                Some(payload) => {
+                    CPIndex::deserialize_payload(payload, crate::index::graph::VECTOR_INDEX_VERSION)
+                }
+                // The plaintext image: the bytes are the file's own.
+                None => CPIndex::deserialize_from_bytes(&data, false),
+            }
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
             new_index.backend = IndexBackend::MMapFile {
                 path: path.to_path_buf(),
                 mmap: Some(mapped),
             };
+            // The new index keeps the **same** encryption context: the nonce
+            // sequence of the artefact must not restart (a new epoch per
+            // flush would write the registry on every checkpoint).
+            #[cfg(feature = "encryption")]
+            if let Some(crypto) = crate::index::serialize::crypto::resolved(&self.crypto) {
+                crate::index::serialize::crypto::store(&new_index.crypto, Some(crypto));
+            }
             Ok(Box::new(new_index))
         })();
 
@@ -272,6 +292,12 @@ impl IndexPort for CPIndex {
 
     fn contains_node(&self, id: u128) -> bool {
         self.nodes.contains_key(&id)
+    }
+
+    fn vector_dimension(&self) -> Option<usize> {
+        // Inherent method wins — deliberate delegation (same pattern as the
+        // neighbouring `contains_node` / `node_count`).
+        self.vector_dimension()
     }
 
     fn node_count(&self) -> usize {
@@ -398,7 +424,12 @@ impl IndexPort for CPIndex {
 
     fn remove_node(&self, id: u128) -> bool {
         // Does NOT touch `total_nodes` — legacy pairing (only vacuum decrements).
-        self.nodes.remove(&id).is_some()
+        let removed = self.nodes.remove(&id).is_some();
+        if removed {
+            // FIND-411 (R4): an empty index has no vector dimension.
+            self.forget_vector_dimension_if_empty();
+        }
+        removed
     }
 
     fn add_node(

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vantadb-llamaindex"
-version = "0.9.0"
+version = "0.10.0"
 description = "LlamaIndex adapter for VantaDB — embedded vector memory for AI agents"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -23,9 +23,15 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "vantadb-py>=0.6.1,<0.10.0",
-    "llama-index-core>=0.12,<1",
+    "vantadb-py>=0.6.1,<0.11.0",
+    # FIND-644: floor 0.13.0 — 14 advisories on 0.12.x; the last 0.12 fix is
+    # 0.12.41 but GHSA-cr7q-2w66-hjcm/PYSEC-2026-1562 only land at 0.13.0,
+    # which is verified clean.
+    "llama-index-core>=0.13.0,<1",
 ]
+
+[project.optional-dependencies]
+openai = ["llama-index-embeddings-openai>=0.3.0"]
 
 [project.urls]
 Homepage = "https://github.com/ness-e/Vantadb"

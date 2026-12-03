@@ -1,6 +1,6 @@
 {
   "name": "vantadb",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "VantaDB TypeScript SDK — browser AI agent memory: WASM-powered embedded vector & graph memory for JS runtimes (Node, Bun, Deno, browser)",
   "type": "module",
   "engines": {
@@ -43,7 +43,7 @@
     "type": "git",
     "url": "git+https://github.com/ness-e/Vantadb.git"
   },
-  "homepage": "https://vantadb.dev",
+  "homepage": "https://github.com/ness-e/Vantadb#readme",
   "bugs": "https://github.com/ness-e/Vantadb/issues",
   "keywords": [
     "vector-database",
@@ -73,5 +73,12 @@
     "typescript-eslint": "^8.64.0",
     "vite-plugin-wasm": "^3.6.0",
     "vitest": "^4.1.11"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "^14.0.2",
+      "minimatch": ">=11.0.7"
+    },
+    "minimatch": ">=11.0.7"
   }
 }

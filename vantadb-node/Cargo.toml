@@ -1,6 +1,6 @@
 [package]
 name = "vantadb-node"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.94.1"
 description = "Native Node.js bindings for VantaDB via napi-rs (additional backend to WASM)"
@@ -25,9 +25,17 @@ vantadb = { path = "..", default-features = false, features = ["fjall", "memmap2
 # DIST-19 S3: in-process cognitive facade — same path+version pattern as `vantadb`
 # above (version 0.8.0 = [workspace.package], verified). Default (lean) build:
 # LLM-free recall/assemble/consolidate only, no reqwest/tokio pull-in.
-vanta-memory = { path = "../vanta-memory", version = "0.9.0" }
+vanta-memory = { path = "../vanta-memory", version = "0.10.0" }
 # WIRE-07: durability gate (OpGate) + ERR-022 clamp policy — std-only leaf.
 vantadb-ffi-core = { path = "../vantadb-ffi-core" }
+
+[features]
+# EGO-07: opt-in local ONNX embeddings for `embed_on_put`. NOT in the default
+# build on purpose - `ort` + `tokenizers` add a per-platform native runtime to
+# the cdylib, and the model weights are fetched by `scripts/setup-embeddings.ps1`
+# (never shipped in the npm package). Turn it on with
+# `npm run build -- --features embed-local`.
+embed-local = ["vantadb/embed-local"]
 
 [build-dependencies]
 napi-build = "2"

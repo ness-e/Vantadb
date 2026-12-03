@@ -1,12 +1,20 @@
 use super::super::builder::Embedded;
+// FIND-608 (absorbe FIND-147): every import below is only used by
+// `#[cfg(any(debug_assertions, test))]` methods — gate them identically so a
+// `--release`/`--benches` compile never emits `unused_imports` warnings.
+#[cfg(any(debug_assertions, test))]
 use super::super::serialization::{validate_metadata, validate_namespace};
 #[cfg(any(debug_assertions, test))]
 use super::super::serialization::{DERIVED_INDEX_STATE_KEY, TEXT_INDEX_STATE_KEY};
+#[cfg(any(debug_assertions, test))]
 use super::super::types::*;
+#[cfg(any(debug_assertions, test))]
 use super::debug;
+#[cfg(any(debug_assertions, test))]
 use crate::backend::BackendPartition;
 #[cfg(any(debug_assertions, test))]
 use crate::backend::BackendWriteOp;
+#[cfg(any(debug_assertions, test))]
 use crate::error::{Error, Result};
 
 impl Embedded {
@@ -91,7 +99,7 @@ impl Embedded {
         new_tf: u32,
     ) -> Result<()> {
         let engine = self.engine_handle()?;
-        let pkey = crate::text_index::posting_key(namespace, token, key);
+        let pkey = crate::text_index::posting_key(engine.tag_key(), namespace, token, key);
         let Some(bytes) = engine.get_from_partition(BackendPartition::TextIndex, &pkey)? else {
             return Err(Error::NotFound {
                 kind: "posting".into(),
@@ -113,7 +121,7 @@ impl Embedded {
         new_positions: Vec<u32>,
     ) -> Result<()> {
         let engine = self.engine_handle()?;
-        let pkey = crate::text_index::posting_key(namespace, token, key);
+        let pkey = crate::text_index::posting_key(engine.tag_key(), namespace, token, key);
         let Some(bytes) = engine.get_from_partition(BackendPartition::TextIndex, &pkey)? else {
             return Err(Error::NotFound {
                 kind: "posting".into(),
@@ -134,7 +142,7 @@ impl Embedded {
         new_df: u64,
     ) -> Result<()> {
         let engine = self.engine_handle()?;
-        let skey = crate::text_index::term_stats_key(namespace, token);
+        let skey = crate::text_index::term_stats_key(engine.tag_key(), namespace, token);
         let val = crate::text_index::term_stats_value(new_df)?;
         engine.put_to_partition(BackendPartition::TextIndex, &skey, &val)
     }
@@ -148,7 +156,7 @@ impl Embedded {
         new_doc_len: u32,
     ) -> Result<()> {
         let engine = self.engine_handle()?;
-        let dkey = crate::text_index::doc_stats_key(namespace, key);
+        let dkey = crate::text_index::doc_stats_key(engine.tag_key(), namespace, key);
         let Some(bytes) = engine.get_from_partition(BackendPartition::TextIndex, &dkey)? else {
             return Err(Error::NotFound {
                 kind: "doc_stats".into(),
@@ -185,7 +193,7 @@ impl Embedded {
         let engine = self.engine_handle()?;
         let Some(bytes) = engine.get_from_partition(
             BackendPartition::TextIndex,
-            &crate::text_index::posting_key(namespace, token, key),
+            &crate::text_index::posting_key(engine.tag_key(), namespace, token, key),
         )?
         else {
             return Ok(None);

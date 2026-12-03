@@ -3,10 +3,9 @@ name = "vanta-memory"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "VantaDB Memory Engine: four-layer (L0-L3) LLM-driven memory pipeline (port of TDAM, host-neutral)"
+description = "VantaDB Memory Engine: four-layer (L0-L3) LLM-driven memory pipeline (host-neutral autonomous memory pipeline)"
 license = "Apache-2.0"
 repository = "https://github.com/ness-e/Vantadb"
-homepage = "https://vantadb.dev"
 documentation = "https://docs.rs/vanta-memory"
 keywords = ["memory", "llm", "agents", "embedded", "database"]
 categories = ["database-implementations"]
@@ -18,23 +17,23 @@ categories = ["database-implementations"]
 [dependencies]
 # `version` requerido para publicar: crates.io no admite deps path-only (Cargo
 # book, "Local paths in published crates").
-vantadb = { path = "../", version = "0.9.0", default-features = false }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1.0"
-thiserror = "2"
-toml = "1.1"
-tracing = "0.1"
-# chrono is re-exported via vantadb::sdk::VantaValue::DateTime; used in seed
-# round-trip parsing (MD import → DateTime detection via RFC3339).
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+vantadb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+# jiff (FIND-652) backs vantadb::sdk::Value::DateTime (jiff::Timestamp); used
+# in seed round-trip parsing (MD import → DateTime detection via RFC3339).
+jiff = { workspace = true }
 # MEMG-17 (piezas b+c): DEK CSPRNG + sha256 de los recibos de erasure. Ambas
 # ya viven en el lockfile (mismas versiones que el core); optional bajo el
 # feature `erasure` — el build default queda intacto.
 rand = { version = "0.9", optional = true }
-sha2 = { version = "0.11", optional = true }
+sha2 = { workspace = true }
 # Only pulled in with `llm-driver` (standalone OpenAI-compatible runner).
 # Matches the workspace pattern (src/llm.rs: reqwest blocking + json).
-reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"], optional = true }
+reqwest = { workspace = true, features = ["json", "blocking", "rustls-tls"], optional = true }
 # Only pulled in with `precise-tokens` (D21 amendment, ADR-029): exact cl100k
 # BPE token counting instead of the chars/3 heuristic. Pinned minor to guard
 # against tokenizer drift vs OpenAI's API (Risk Register).
@@ -43,17 +42,21 @@ tiktoken-rs = { version = "0.12", optional = true }
 # the Tokio driver primitives (spawn/spawn_blocking, interval, watch). The
 # pull-based pass (`services/scheduler::run_pass`) adds no Tokio usage to the
 # default build (pre-mortem ADR-0054 T2).
-tokio = { version = "1", features = ["rt", "time", "sync", "macros"], optional = true }
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"], optional = true }
+
+# Native snapshot restore requires exclusive filesystem locking; wasm does not inherit fs2.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+vantadb = { workspace = true, features = ["fs2"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 # MEMG-17: los tests de recibos recomputan el hash canónico (paridad con el
 # atacante que edita el JSON y recalcula) — mismo sha2 del core, solo en tests.
-sha2 = "0.11"
+sha2 = { workspace = true }
 # MEM-46: unification enables `vantadb::llm` (EmbeddingProvider trait) during
 # tests so D19 fakes can implement the real core trait. Production default
 # build stays lean (no reqwest from the core).
-vantadb = { path = "../", features = ["remote-inference"] }
+vantadb = { workspace = true, features = ["remote-inference", "cli", "fjall"] }
 
 [features]
 # LLM-driven paths (L1 extraction, L2 scenes, L3 persona, recall composer).
@@ -83,7 +86,7 @@ fjall = ["vantadb/fjall"]
 # wrapped with the core master key) + verifiable erasure receipts (VER-02
 # contract). Pulls the core `encryption` feature (AES-256-GCM + KDF) and the
 # DEK CSPRNG / receipt hashing. Opt-in: the default build stays lean.
-erasure = ["vantadb/encryption", "dep:rand", "dep:sha2"]
+erasure = ["vantadb/encryption", "dep:rand"]
 
 # MEM-55 + WIRE-15: bridges the core HTTP server's `/conversation/add` route
 # to the memory pipeline (`services/conversation_hook`) and enables the

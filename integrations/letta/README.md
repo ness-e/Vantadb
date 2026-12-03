@@ -4,16 +4,16 @@ Letta storage adapter for [VantaDB](https://github.com/ness-e/Vantadb).
 
 ## Install
 
-> **Not on PyPI yet.** The `vantadb-letta` package declares Alpha
-> status and will go live with the first `adapters-v*` tag release
-> (no local `dist/` built yet). Until then, install from source.
+> **Published on PyPI at 0.9.0** (verified live 2026-10-20). The PyPI
+> install pulls the published release; to run against the current tree use
+> the repo-checkout path.
 
 ```bash
-# Today, from a repo checkout
+# From a repo checkout (current tree)
 cd integrations/letta && pip install .
 ```
 
-### Install from PyPI (after first release)
+### Install from PyPI
 
 ```bash
 pip install vantadb-letta
@@ -55,8 +55,10 @@ unless you specifically need to back it with an embedded local store.
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent hybrid search:** vectors + BM25 text search out of the box,
-  where Letta's own memory is designed for its server-side platform.
+- **Persistent vector, BM25 & hybrid search:** HNSW vector search with
+  embeddings, BM25 lexical search when `embedding=None`, and optional hybrid
+  RRF fusion via `text_query=`, where Letta's own memory is designed for its
+  server-side platform.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

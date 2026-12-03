@@ -56,20 +56,37 @@ falta): [`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/2026-10-20-releas
    -Smoke` (assets + registries + sha256 + `vanta-cli --version`).
 9. **Higiene post-release:** sincronizar `develop` con `main` (ff-only) para que
    un `develop → main` futuro no revierta fixes que solo estan en `main`.
+10. **`Formula/vantadb.rb` al dia con el tag.** El bump es **manual** (version +
+    4 SHA256) y ningun gate lo comprueba: en v0.9.0 el release salio y la
+    formula se quedo en 0.8.0, asi que `brew install vantadb` servia la version
+    anterior. Verificar que `version` del `.rb` == tag y que los 4 SHA256
+    coinciden con los sidecars `vantadb-<target>.tar.gz.sha256` del release:
+    `grep -E 'version "|sha256 "' Formula/vantadb.rb`.
+11. **`release-manifest.json` al dia con el tag.** Es la fuente que lee
+    `scripts/verify-release.ps1` (paso 8): si `version`/`tag` no coinciden con
+    el release, la verificacion post-release falla o valida artefactos viejos.
+    El bump tambien es **manual** — hacerlo en el mismo commit del bump de
+    version, antes de pushear el tag.
+12. **Lockfile de `vantadb-node`: verificar `npm ci` con el npm mas reciente.**
+    El lockfile puede quedar internamente inconsistente (peer opcional
+    `@emnapi/runtime` sin entrada hoisted) aunque `npm ci` pase con el npm
+    local: npm 10 lo rechazo pidiendo `2.0.0-alpha.3` y npm 11.21 pidiendo
+    `1.11.3`, mientras npm 11.6 lo aceptaba. Antes de publicar, copiar
+    `package.json`+`package-lock.json` a un directorio limpio y ejecutar
+    `npx -y npm@latest-11 ci` (y `npm@10 ci` si algun job usa npm 10). Si
+    falla, regenerar el lockfile con `npx -y npm@latest-11 install
+    --package-lock-only` — no subir la version de npm como parche.
 
 ## Chain overview
 
 ```text
 merge develop -> main
   -> release.yml (release-plz: bump, changelog, git tag, crates.io)
-    -> tag v*.*.*  -> 7 downstream lanes, TODOS con el MISMO tag core:
+    -> tag v*.*.*  -> nucleo automatico (PRE-PUB 2026-10-29: resto manual):
          release-wheels.yml     (PyPI vantadb-py)
-         release-npm-61.yml     (npm vantadb + vantadb-wasm)
-         release-npm-node.yml   (npm vantadb-node)
-         release-adapters.yml   (PyPI, 7 adapters)
-         release-providers.yml  (PyPI, 3 providers)
-         release-sbom.yml       (SBOM)
-         release-binaries.yml   (GitHub Release assets)
+         release-npm-wasm.yml   (npm vantadb + vantadb-wasm)
+         (manuales por dispatch: release-npm-node, release-adapters,
+          release-providers, release-binaries)
 ```
 
 > Los lanes no usan namespaces de tag propias: el fan-out los despacha a todos
@@ -82,6 +99,39 @@ below is green (assets + registries + smoke).
 ## develop→main: merge commit, no squash (2026-10-02)
 
 Los PRs `develop → main` se mergean con **merge commit** (`gh pr merge --merge`), no `--squash`: release-plz lee los commits convencionales del historial para generar el changelog, y con squash solo ve el commit resumen (changelog "### Other" — pasó en 0.7.0 y 0.8.0). Con merge commit el changelog sale rico automáticamente (validado en 0.6.x). Los Release PR de release-plz siguen squash (1 commit).
+
+### El check `Semver Checks` en el PR develop→main (2026-11-29)
+
+El job `semver-checks` de `ci-rust.yml` perdió su `continue-on-error` el 2026-11-28, así que
+**el PR `develop → main` es el primer sitio donde este check puede ponerse rojo**. No es una
+regresión: el árbol de `develop` acumula deltas de API aceptados para el próximo MINOR y el
+baseline publicado no los tiene.
+
+**Comando exacto (el mismo que corre CI):**
+
+```sh
+cargo semver-checks -p vantadb --release-type minor
+```
+
+**Por qué `minor`.** El crate está por debajo de 1.0: bajo reglas 0.x el salto MINOR
+(0.9 → 0.10) es **el que puede llevar breaking changes** (`docs/api/VERSIONING.md`
+§ Pre-1.0). `--release-type major` exigiría `1.0.0` y `--release-type patch` exigiría que
+ningún delta rompa nada; ninguno de los dos es la pregunta que hace este PR.
+
+**Qué significa cada resultado:**
+
+| Resultado | Lectura | Acción |
+|---|---|---|
+| exit 0 con `--release-type minor` | Los deltas acumulados caben en el próximo MINOR | Mergear |
+| exit 100 con `minor` | Un delta queda fuera de los rails aceptados | Registrarlo con su nota de migración en `docs/api/COMPATIBILITY.md` § "Pre-release deltas", o corregirlo. **No** relajar el flag para obtener verde |
+| exit 1 / rojo por compilación | No es semver: es el gate de API diciendo que no pudo medir | Tratarlo como cualquier otro rojo de CI |
+
+La lista medida de deltas vive en `docs/api/COMPATIBILITY.md` § "Pre-release deltas" — se
+regenera con el comando de arriba, no se cita congelada acá. El detector barato que puede
+correr cualquier carril antes del PR es
+`cargo nextest run -p vantadb --test public_api --run-ignored ignored-only` (compara contra
+`tests/api/public-api.txt`, ~81 s en caliente).
+
 ## crates.io — `release.yml`
 
 - Trigger: `push: branches: [main]` only.
@@ -121,7 +171,7 @@ a la vez, el OIDC nunca arranca.
 | crates.io | **Trusted Publishing (OIDC)** | — (el secret existe, pero **no** va en el `env` del step) | `release.yml` |
 | PyPI (prod) | token | `PYPI_TOKEN` | `release-wheels`, `release-providers`, `release-adapters` |
 | PyPI (test) | token | `TEST_PYPI_TOKEN` | los mismos tres, en el job `publish-testpypi` |
-| npm | token (`NODE_AUTH_TOKEN`) | `NPM_TOKEN` | `release-npm-61`, `release-npm-node` |
+| npm | token (`NODE_AUTH_TOKEN`) / OIDC | `NPM_TOKEN` | `release-npm-wasm`, `release-npm-node` |
 | GitHub (tag/PR) | PAT con fallback | `RELEASE_PLZ_TOKEN` | `release.yml` |
 
 **Por qué crates.io va con OIDC y los demás con token:** el token de crates.io
@@ -137,33 +187,39 @@ seguir dando 403 al publicar. Un token solo está verificado si un publish
 real lo acepta.
 
 Ventaja del token frente a OIDC: sirve igual para el **primer publish** de un
-paquete o crate que aún no existe (`vantadb-node` en npm, `vanta-memory` en
-crates.io), donde Trusted Publishing todavía no puede configurarse.
+paquete o crate que aún no existe (`vanta-memory` en crates.io), donde Trusted Publishing todavía no puede configurarse.
 
 ## PyPI wheels — `release-wheels.yml`
 
-- Tags `v*.*.*` publish to prod PyPI (`environment: pypi`, token
-  `PYPI_TOKEN` + provenance attestation); `workflow_dispatch` with
-  `publish_testpypi=true` publishes to TestPyPI (`environment: testpypi`, token
-  `TEST_PYPI_TOKEN`).
+- Tags `v*.*.*` publish to prod PyPI (`environment: release`, token
+  `PYPI_TOKEN` + provenance attestation). **FIND-467:** no `push.tags` — el
+  unico disparo automatico es el `fanout` de `release.yml`
+  (`gh workflow run release-wheels.yml --ref <tag>`), que corre sobre el tag
+  asi que `github.ref == refs/tags/v*` y los gates de publish aplican igual;
+  tener ambos triggers duplicaba el run (PAT no suprime eventos) y la carrera
+  devolvia HTTP 400 en PyPI. `workflow_dispatch` con
+  `publish_testpypi=true` publishes to TestPyPI (`environment: release`, token
+  `TEST_PYPI_TOKEN`) y es la via de recuperacion manual
+  (`gh workflow run release-wheels.yml --ref vX.Y.Z`).
 - PRs to `main` touching `src/`, `vantadb-python/`, `Cargo.*` run build +
   smoke only (no publish).
 - Tag namespaces: strict `v*.*.*` (three numeric parts).
 
-## npm WASM + TS — `release-npm-61.yml`
+## npm WASM + TS — `release-npm-wasm.yml`
 
-- Tags `v*.*.*` publish both packages (`environment: npm`, token
+- Tags `v*.*.*` publish both packages (`environment: release`, token
   `NPM_TOKEN` via `NODE_AUTH_TOKEN`):
   `publish-wasm` builds `vantadb-wasm` with wasm-pack, then `publish-ts`
   rewrites the exact wasm version into `vantadb-ts` and publishes `vantadb`.
 - PRs touching `vantadb-wasm/**` or `vantadb-ts/**` run CI only.
 - `workflow_dispatch` selects `wasm` / `ts` / `both` + `dry_run`.
 
-## npm Node — `release-npm-node.yml`
+## npm Node — `release-npm-node.yml` (PRE-PUB manual)
 
-- Tags `node-v*.*.*` publish the Node binding (`environment: npm`, OIDC).
-- PRs touching `vantadb-node/**` run CI only.
-- Own namespace so core `v*` releases never publish the Node package by accident.
+- Sin trigger de tags (fanout no lo llama): solo `workflow_dispatch` y PRs.
+  Al publicar usa `environment: release` (OIDC).
+- Matriz recortada a linux-x64 + windows-x64 (eran 7).
+- Own namespace (`node-v*.*.*`) reservado para cuando vuelva a tags: core `v*` releases never publish the Node package by accident.
 
 ## Orden del bump npm y sincronización multi-manifiesto (FIND-230, FIND-379) — gate `check-npm-versions`
 
@@ -172,9 +228,11 @@ crates.io), donde Trusted Publishing todavía no puede configurarse.
 A partir de FIND-379, la sincronización de versiones entre todos los manifiestos del monorepo está completamente automatizada mediante el script `scripts/docs/sync-workspace-version.mjs` y el job `release-plz-pr` en `.github/workflows/release.yml`.
 
 Cuando `release-plz` abre o actualiza el Release PR en la rama `release-plz-*`, el paso `Sync workspace version across monorepo manifests on Release PR branch` ejecuta:
+
 ```bash
 node scripts/docs/sync-workspace-version.mjs --write
 ```
+
 Este script sincroniza automáticamente con la versión de `[workspace.package]` en `Cargo.toml`:
 1. `vantadb-ts/package.json`: actualiza `"version": "<version>"`.
 2. `server.json`: actualiza `"version": "<version>"` (descriptor público del registro MCP).
@@ -194,7 +252,7 @@ El script puede ejecutarse manualmente o en CI:
 
 Regla mecánica: el gate **`Check npm package versions`** (`gate-docs.yml`, script `scripts/docs/check-npm-versions.mjs` — mismo script local y CI) falla si `vantadb-ts/package.json` ≠ versión del workspace.
 
-Excepción `vantadb-node`: **nunca publicado** en npm (registry 404, 2026-10-03). Su versión puede quedarse en `0.7.0` (versión "never-published" documentada en el script); a partir de su primer release debe igualar la versión del workspace (y la entrada `TARGETS` del script — `scripts/docs/check-npm-versions.mjs` — pasa manualmente a `policy: 'workspace'`). `vantadb-wasm` no necesita gate: su manifest npm lo genera wasm-pack desde el crate, que hereda `version.workspace = true`.
+`vantadb-node`: **publicado en npm desde v0.9.0** — misma regla `policy: 'workspace'` que `vantadb` en `scripts/docs/check-npm-versions.mjs` (su versión debe igualar la del workspace). `vantadb-wasm` no necesita gate: su manifest npm lo genera wasm-pack desde el crate, que hereda `version.workspace = true`.
 
 El skip "already published" de `release-npm-61.yml` y `release-npm-node.yml` ahora emite `::warning::` visible en el run — ya no es un skip mudo.
 
@@ -230,20 +288,19 @@ El skip "already published" de `release-npm-61.yml` y `release-npm-node.yml` aho
      exist (verified 2026-10-06). Historical state: 4/7 published by token
      2026-10-07 (langchain, crewai, dspy, haystack).
   2. **Dry-run:** `gh workflow run release-adapters.yml -f publish_testpypi=true`
-     → approve the `testpypi` environment deployment → ≥5 dists on
-     test.pypi.org (expected: 14 — 7 wheels + 7 sdists).
-  3. **Tag:** `git tag adapters-v0.5.0 && git push --tags` → approve the
-     `pypi` environment deployment → `publish-pypi` green (OIDC).
+     → 14 dists esperados en test.pypi.org (7 wheels + 7 sdists), sin approvals
+     (`environment: release` sin reviewers).
+  3. **Tag/manual:** `gh workflow run release-adapters.yml -f publish_pypi=true`
+     (sin trigger de tags pre-pub) → `publish-pypi` green (OIDC).
   4. **Post:** `GET https://pypi.org/pypi/<name>/json` = 200 ×7; remove the
      "Not on PyPI yet" notices from the READMEs + `FRAMEWORKS.md` and re-run
      `node scripts/docs/gen-index.mjs --check` (cleanup commit).
 
 ## Providers — `release-providers.yml`
 
-- Tags `providers-v*.*.*` publish the 3 Rust providers (`vantadb-openai`,
-  `vantadb-ollama`, `vantadb-litellm`) to prod PyPI after the 12-wheel matrix
-  passes (3 providers × linux-x86_64 / macOS / Windows / linux-aarch64,
-  maturin-action, abi3-py311).
+- Sin trigger de tags pre-pub (manual por dispatch): publican los 3 Rust providers (`vantadb-openai`,
+  `vantadb-ollama`, `vantadb-litellm`) a prod PyPI tras la matriz de 3 wheels
+  linux-x86_64 (recortada de 12).
 - `workflow_dispatch` with `publish_testpypi=true` goes to TestPyPI
   (+ `verify-testpypi-install`); PRs touching `providers/**` build the same
   matrix without publishing.
@@ -257,41 +314,39 @@ El skip "already published" de `release-npm-61.yml` y `release-npm-node.yml` aho
      — **same PyPI pending-publisher constraint as §Adapters (2026-10-07):
      token-first for new names, then normal publishers** — or token.
   2. Dry-run: `gh workflow run release-providers.yml -f publish_testpypi=true`
-     → 12 wheels on test.pypi.org + `verify-testpypi-install` green.
-  3. Tag: `git tag providers-v0.5.0 && git push --tags` → `publish-pypi` +
-     `verify-pypi-install` green.
+     → 3 wheels on test.pypi.org + `verify-testpypi-install` green.
+  3. Manual: `gh workflow run release-providers.yml -f publish_pypi=true`
+     → `publish-pypi` + `verify-pypi-install` green.
   4. Post: `GET https://pypi.org/pypi/<name>/json` = 200 ×3; remove the
      "after first release" caveats from the three provider READMEs.
 
 ## Binaries — `release-binaries.yml`
 
-- Trigger: `release: types: [published]` + manual dispatch only (FIND-140:
-  the old `push.tags: [v*]` built 5 targets just to discard).
-- Builds `vanta-cli` + `vantadb-server` for 5 targets with the custom
-  allocator (Windows mimalloc, Linux/macOS jemalloc), uploads
-  `tar.gz`/`zip` + sha256 to the GitHub Release.
+- Trigger: `release: types: [published]` + manual dispatch only (FIND-140).
+  Sin fanout pre-pub: se corre a mano tras el release.
+- Builds `vanta-cli` + `vantadb-server` para linux-x86_64 (recortado de 5
+  targets pre-pub) con el custom allocator (jemalloc en Linux), uploads
+  `tar.gz` + sha256 al GitHub Release.
 - Backfill manual: `workflow_dispatch` con input `release_tag` (ej. `v0.8.0`);
   sin input = solo build sin upload.
 - v0.8.0+ ships binaries; releases ≤ v0.7.0 predate the `RELEASE_PLZ_TOKEN`
   cascade fix and have **no** binary assets (known gap — see Post-release
   verification below).
 
-## SBOM — `release-sbom.yml`
+## SBOM — step en `release-binaries.yml` (ex `release-sbom.yml`, fusionado pre-pub)
 
-- Tags `v*` (broad: matches any `v` tag, including `v*.*.*`) generate
-  CycloneDX SBOMs (Rust + web + Python) as workflow artifacts.
+- Genera CycloneDX SBOMs (Rust + Python) y los sube como assets del Release
+  junto a los binarios (antes: artifacts efímeros que nadie leía).
 - Read-only permissions; never blocks publish.
 
 ## Tag namespace table
 
 | Namespace | Owner workflow(s) | Publishes to |
 |-----------|-------------------|--------------|
-| `v*.*.*` | wheels-60, npm-61 | PyPI (`vantadb-py`), npm (`vantadb-wasm`, `vantadb`) |
-| `node-v*.*.*` | npm-node | npm (Node binding) |
-| `adapters-v*.*.*` | adapters-62 | PyPI (7 adapters) |
-| `providers-v*.*.*` | release-providers.yml | PyPI (`vantadb-openai`, `vantadb-ollama`, `vantadb-litellm`) |
-| `v*` (broad) | sbom-64 | Artifacts only (no registry) |
-| GitHub Release | binaries-63 | Release assets (binaries) |
+| `v*.*.*` | release-wheels.yml (via fanout de `release.yml`, FIND-467), release-npm-wasm.yml | PyPI (`vantadb-py`), npm (`vantadb-wasm`, `vantadb`) |
+| `node-v*.*.*` (reservado, manual pre-pub) | release-npm-node.yml | npm (Node binding) |
+| `adapters-v*.*.*` (reservado, manual pre-pub) | release-adapters.yml | PyPI (7 adapters) |
+| `providers-v*.*.*` (reservado, manual pre-pub) | release-providers.yml | PyPI (`vantadb-openai`, `vantadb-ollama`, `vantadb-litellm`) |
 | manual dispatch only | publish-mcp-registry.yml | MCP Registry (`io.github.ness-e/vantadb`) — owner-gated, first publish = owner login/claim |
 
 ## MCP Registry — `publish-mcp-registry.yml` (FIND-344)
@@ -322,13 +377,13 @@ El skip "already published" de `release-npm-61.yml` y `release-npm-node.yml` aho
 |-------|----------|----------|----------------|-------------|-----|
 | `vanta-memory` | publishable | Publish to crates.io (**hold**) | crates.io | `release.yml` (release-plz) | DIST-01: publishable + `release = false` hold until Trusted Publishing bootstrap (owner) — see DIST-01 |
 | `vantadb-python` | `publish = false` | No crates.io publish | PyPI `vantadb-py` wheels | `release-wheels.yml` (`v*.*.*`) | cdylib extension module (PyO3) — PyPI is the product channel |
-| `vantadb-node` | `publish = false` | No crates.io publish | npm `vantadb-node` | `release-npm-node.yml` (`node-v*.*.*`) | napi cdylib — npm is the channel; never published yet (404 documented) |
-| `vantadb-server` | `publish = false` | No crates.io publish | GitHub Release binaries (5 targets) | `release-binaries.yml` | Binary product — distributed as release assets, not as a crate |
+| `vantadb-node` | `publish = false` | No crates.io publish | npm `vantadb-node` | `release-npm-node.yml` (manual pre-pub) | napi cdylib — npm is the channel — published since v0.9.0 |
+| `vantadb-server` | `publish = false` | No crates.io publish | GitHub Release binaries (1 target linux-x64 pre-pub) | `release-binaries.yml` | Binary product — distributed as release assets, not as a crate |
 | `vantadb-mcp` | `publish = false` | No publish | Library embedded in `vantadb-server` (`--mcp`) | `release-binaries.yml` (transitive) | Library-only crate (no bin target) — ships inside the server binary |
 | `vanta-proxy` | `publish = false` | No publish (until 1.0.0) | Source build only | — | Freeze List (owner 2026-10-01): frozen, publish deferred to 1.0.0 (DIST-18 re-scoped) |
-| `providers/openai` | `publish = false` | No crates.io publish | PyPI `vantadb-openai` wheels | `release-providers.yml` (`providers-v*.*.*`) | PyO3 extension (engine embedded); PyPI is the product channel — PROV-12 |
-| `providers/ollama` | `publish = false` | No crates.io publish | PyPI `vantadb-ollama` wheels | `release-providers.yml` (`providers-v*.*.*`) | Same as `providers/openai` |
-| `providers/litellm` | `publish = false` | No crates.io publish | PyPI `vantadb-litellm` wheels | `release-providers.yml` (`providers-v*.*.*`) | Same as `providers/openai` |
+| `providers/openai` | `publish = false` | No crates.io publish | PyPI `vantadb-openai` wheels | `release-providers.yml` (manual pre-pub) | PyO3 extension (engine embedded); PyPI is the product channel — PROV-12 |
+| `providers/ollama` | `publish = false` | No crates.io publish | PyPI `vantadb-ollama` wheels | `release-providers.yml` (manual pre-pub) | Same as `providers/openai` |
+| `providers/litellm` | `publish = false` | No crates.io publish | PyPI `vantadb-litellm` wheels | `release-providers.yml` (manual pre-pub) | Same as `providers/openai` |
 | `vantadb-ffi-core` | `publish = false` | No publish | None — compiled into the python/wasm/node bindings | — | Std-only leaf shared by the FFI transports; zero external consumers |
 | `fuzz` | `publish = false` | No publish | None (dev tool) | `fuzz.yml` (CI) | cargo-fuzz harness; outside the workspace; never distributed |
 
@@ -336,15 +391,16 @@ Publishable crates for context (they complete the release-plz invariant):
 
 | Crate | Manifest | Channel | Produced by | Why |
 |-------|----------|---------|-------------|-----|
-| `vantadb` (core + `vanta-cli`) | publishable | crates.io + GitHub Release binaries | `release.yml` (release-plz) + `release-binaries.yml` | The only crates.io-published crate today (0.8.0 live) |
-| `vantadb-wasm` | publishable | npm `vantadb-wasm` (wasm-pack) | `release-npm-61.yml` (`v*.*.*`) | WASM bindings ship via npm — `release = false` in `release-plz.toml` |
+| `vantadb` (core + `vanta-cli`) | publishable | crates.io + GitHub Release binaries | `release.yml` (release-plz) + `release-binaries.yml` | The only crates.io-published crate today (0.9.0 live) |
+| `vantadb-wasm` | `publish = false` | npm `vantadb-wasm` (wasm-pack) | `release-npm-wasm.yml` (`v*.*.*`) | WASM bindings ship via npm only — `release = false` in `release-plz.toml`, and the manifest blocks `cargo publish` (H04-03: this row used to claim "publishable") |
+| `vantadb-wasm/threads-kernel` | `publish = false` | None — compiled into the wasm threads build | `release-npm-wasm.yml` (transitive) | STRAT-04 spike (`WASM_THREADS.md`); sub-crate of the wasm build, not a workspace member, never distributed |
 
 ### Invariant — `release-plz.toml` consistency
 
 - `[workspace] publish = true` — release-plz manages the publishable
   workspace members; the `[[package]]` overrides are the only exceptions and
   must stay a subset of this page.
-- Current overrides: `vantadb` (changelog path `docs/CHANGELOG.md`),
+- Current overrides: `vantadb` (changelog path `CHANGELOG.md`),
   `vantadb-wasm` (`release = false` — npm channel), `vanta-memory`
   (`release = false` — DIST-01 hold). `release = false` means release-plz
   ignores the package entirely (no update/changelog/tag/publish); a
@@ -361,7 +417,9 @@ Publishable crates for context (they complete the release-plz invariant):
 Re-verify by command — both must match this page:
 
 ```powershell
-# (a) manifest scan → exactly the 10 `publish = false` crates above
+# (a) manifest scan → exactly the 12 `publish = false` crates (10 in the decision
+#     table above + vantadb-wasm + vantadb-wasm/threads-kernel, documented in the
+#     "publishable crates for context" table as explicit opt-outs)
 rg -n "^\s*publish = false" --glob "**/Cargo.toml" -g "!target/**" -g "!node_modules/**"
 
 # (b) release-plz overrides → subset of {vantadb, vantadb-wasm, vanta-memory}
@@ -377,29 +435,27 @@ rg -n "^\[\[package\]\]|^name = |^\s*(release|publish) = " release-plz.toml
 PAT, Contents RW + Pull requests RW sobre `ness-e/Vantadb`) con fallback
 `secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN`. **Con el PAT presente, el
 tag lo crea el usuario, no el bot**: GitHub NO suprime los eventos generados
-por un PAT, asi que el push del tag dispara por si solo los 7 workflows
-tag-triggered, y `release: published` dispara el de binarios. Ademas el Release
+por un PAT, asi que el push del tag dispara por si solo los workflows
+tag-triggered restantes (npm-wasm; wheels ya no tiene `push.tags` desde
+FIND-467 y corre solo via fanout), y `release: published` dispara el de binarios. Ademas el Release
 PR gana checks (antes salian 0 por generarse con `GITHUB_TOKEN`).
 
-Verificado en el release 0.9.0: el push del tag `v0.9.0` lanzo los 7 lanes
+Verificado en el release 0.9.0: el push del tag `v0.9.0` lanzo los lanes
 (wheels, npm x2, adapters, providers, sbom, binaries) sin que el job `fanout`
-tuviera que hacer nada.
+tuviera que hacer nada. (Pre-pub 2026-10-29: el fanout solo despacha el
+nucleo — wheels + npm-wasm; el resto es manual.)
 
 ### Fallback: job `fanout` en `release.yml` (FIND-342/F1)
 
 Si el tag se crease con `GITHUB_TOKEN`, GitHub suprime los eventos derivados y
 nadie publicaria. Para ese caso, tras `release-plz-release` (si hubo release,
-`releases_created`), un job `fanout` despacha por API los **7** lanes sobre el
-tag publicado (`gh workflow run <downstream> -R "${{ github.repository }}" --ref
+`releases_created`), un job `fanout` despacha por API el **nucleo** sobre el
+tag publicado (pre-pub: wheels + npm-wasm; resto manual — ver el job para la
+lista comentada) (`gh workflow run <downstream> -R "${{ github.repository }}" --ref
 <tag>`, tag derivado de los outputs `releases`/`releases_created`):
 
 - `release-wheels.yml --ref <tag>` (sin inputs)
-- `release-npm-61.yml --ref <tag> -f package=both` (`package` es requerido)
-- `release-npm-node.yml --ref <tag> -f publish=true`
-- `release-adapters.yml --ref <tag> -f publish_pypi=true`
-- `release-providers.yml --ref <tag> -f publish_pypi=true`
-- `release-sbom.yml --ref <tag>` (sin inputs)
-- `release-binaries.yml --ref <tag> -f release_tag=<tag>`
+- `release-npm-wasm.yml --ref <tag> -f package=both` (`package` es requerido)
 
 El `-R` es **obligatorio**: el job no hace checkout, asi que sin el repo
 explicito `gh` aborta con `fatal: not a git repository` (run 39379695535).
@@ -423,9 +479,8 @@ por la rama `workflow_dispatch` de su `if:`). pypi/npm siguen detras de su
 
 ```powershell
 gh workflow run release-wheels.yml --ref vX.Y.Z
-gh workflow run release-npm-61.yml --ref vX.Y.Z -f package=both
-gh workflow run release-sbom.yml --ref vX.Y.Z
-# environments pypi/npm: aprobar los pending deployments (owner)
+gh workflow run release-npm-wasm.yml --ref vX.Y.Z -f package=both
+# environment `release`: sin reviewers, no hay approvals que dar.
 ```
 
 ## Post-release verification (release completion gate)
@@ -440,7 +495,7 @@ Owner: the release driver (`vanta-lead` / owner). Do not announce the release
 pwsh scripts/verify-release.ps1 -Tag vX.Y.Z -Smoke
 ```
 
-Checks, for the tag: the 10 binary assets (5 targets × archive + `.sha256`) and
+Checks, for the tag: the 2 binary assets (linux-x64 archive + `.sha256`) and
 the 4 wheels on the GitHub Release; `vantadb` on crates.io; `vantadb-py` on
 PyPI; `vantadb` + `vantadb-wasm` on npm; and (`-Smoke`) downloads the current
 platform's archive, verifies its sha256 and runs `vanta-cli --version`.
@@ -482,4 +537,4 @@ VantaDB state:
 |-----|--------|
 | Releases ≤ v0.7.0 have **no binary assets** | Historical: the `release:published` cascade was suppressed before `RELEASE_PLZ_TOKEN` (2026-10-02) and `release-binaries` only became operational at v0.8.0 (FIND-229 backfill). `releases/latest` (v0.8.0+) is unaffected. No backfill planned: old refs cannot produce honest binaries with the current workflow. |
 | `vanta-memory` not on crates.io | On hold in `release-plz.toml` (DIST-01) — excluded from the check. |
-| `vantadb-node` not on npm | Never published (404 documented) — excluded from the check. |
+| `vantadb-node` not on npm | Published since v0.9.0 — included in the workspace-version check (FIND-474). |

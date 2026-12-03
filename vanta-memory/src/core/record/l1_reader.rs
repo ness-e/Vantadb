@@ -9,13 +9,14 @@
 //!
 //! Persistence goes through the VantaDB SDK (Principio 2): records live under
 //! the `l1/<session>` namespace, key = sanitized record id, payload = the
-//! serialized [`MemoryRecord`].
+//! serialized `MemoryRecord`.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::abstractions::MemoryRecord;
+use crate::core::abstractions::{MemoryRecord, MemoryType};
 use crate::core::conversation::{sanitize_component, sanitize_key};
 use crate::core::record::lifecycle::{scan_decay, DecayPolicy, DecayReport};
 use crate::core::record::L1Error;
@@ -36,9 +37,145 @@ pub fn read_session_records(
 /// Read all persisted L1 records from an explicit `l1/<session>` namespace
 /// (used by cross-session recall, MEM-40, where the namespace is already
 /// resolved — e.g. enumerated via `list_namespaces`).
+///
+/// **Raw reader:** returns every record, including superseded ones —
+/// write-side paths (dedup re-reads, consolidation, decay pass, GDPR
+/// cascade-forget) and audit surfaces need the full namespace content.
+/// Recall-facing callers must use [`read_active_namespace_records`] instead.
 pub fn read_namespace_records(
     db: &vantadb::sdk::Embedded,
     namespace: &str,
+) -> Result<Vec<MemoryRecord>, L1Error> {
+    read_namespace_records_impl(db, namespace, false)
+}
+
+/// Read all persisted L1 records of a session, **current records only**
+/// (FIND-277): the recall-facing variant of [`read_session_records`].
+/// Records carrying a non-blank `superseded_by` pointer (MEM-60/MEMG-01
+/// contradiction + dream consolidation lineage) or engine-invalidated
+/// (`superseded_by` on the node, `invalid_at_ms <= now`) are excluded — a
+/// superseded fact is audit history, not current memory, and must never
+/// reach model context. Same containment class as quarantine (SCH-05).
+pub fn read_active_session_records(
+    db: &vantadb::sdk::Embedded,
+    session_key: &str,
+) -> Result<Vec<MemoryRecord>, L1Error> {
+    read_active_namespace_records(db, &l1_namespace(session_key))
+}
+
+/// Active-records variant of [`read_namespace_records`] (FIND-277): the
+/// entry point every recall read path routes through
+/// (`perform_auto_recall`, cross-session `read_scoped_records`).
+///
+/// The filter runs at two levels because L1 supersession lives **inside the
+/// payload** (`mark_contradiction` re-persists the record, the engine never
+/// sees the pointer): `exclude_superseded` at the query level still drops
+/// engine-invalidated records (`invalid_at_ms <= now`, node-level
+/// `superseded_by`), and [`is_active_record`] then drops payload-level
+/// supersession after deserialization.
+pub fn read_active_namespace_records(
+    db: &vantadb::sdk::Embedded,
+    namespace: &str,
+) -> Result<Vec<MemoryRecord>, L1Error> {
+    read_namespace_records_impl(db, namespace, true)
+}
+
+/// Whether a decoded L1 record is still current (FIND-277): `superseded_by`
+/// unset or blank. A `Some("")`/whitespace-only pointer is corrupt data, not
+/// a supersession — the record stays active.
+pub fn is_active_record(record: &MemoryRecord) -> bool {
+    record
+        .superseded_by
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+}
+
+/// Why an L1 payload could not be decoded as a `MemoryRecord` (FIND-259).
+///
+/// The reader has two silent layers: the `serde_json` decode and the
+/// [`sdk_to_memory_record`] fallback that reinterprets whatever did not decode.
+/// A payload whose `type` is outside [`MemoryType`] is a **write** bug (the
+/// record's declared content and type are lost: the fallback reports it as an
+/// episodic record whose content is the raw payload); a payload with no `type`
+/// at all is the documented plain-payload case (ADRs / documents, FIND-699).
+/// The two are counted separately because they have different owners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum L1DecodeFailure {
+    /// The payload is a JSON object that declares a `type`, and that `type` is
+    /// not one of the seven [`MemoryType`] values.
+    InvalidType,
+    /// Not an L1 envelope: not JSON, not an object, or no `type` field.
+    Unparseable,
+}
+
+/// Process-wide decode-failure counters of the L1 reader (FIND-259).
+///
+/// Monotonic since process start; [`reset_decode_stats`] exists for tests and
+/// for a host that wants per-window numbers. **Additive surface:** counting
+/// never changes what the reader returns — the fallback still yields a record
+/// for every payload it yielded before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct L1DecodeStats {
+    /// Payloads skipped by the `MemoryRecord` decode because their `type` is
+    /// outside the valid set.
+    pub invalid_type: u64,
+    /// Payloads skipped by the `MemoryRecord` decode for any other reason
+    /// (plain payload, truncated JSON, missing required field).
+    pub unparseable: u64,
+}
+
+static INVALID_TYPE_FAILURES: AtomicU64 = AtomicU64::new(0);
+static UNPARSEABLE_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Decode-failure counters since process start (FIND-259). Read them to tell
+/// "an L1 write used an invalid `type`" apart from "this namespace holds plain
+/// payloads" — the two look identical from `memory_recall` (nothing comes back).
+pub fn decode_stats() -> L1DecodeStats {
+    L1DecodeStats {
+        invalid_type: INVALID_TYPE_FAILURES.load(Ordering::Relaxed),
+        unparseable: UNPARSEABLE_FAILURES.load(Ordering::Relaxed),
+    }
+}
+
+/// Zero the counters returned by [`decode_stats`].
+pub fn reset_decode_stats() {
+    INVALID_TYPE_FAILURES.store(0, Ordering::Relaxed);
+    UNPARSEABLE_FAILURES.store(0, Ordering::Relaxed);
+}
+
+/// Classify a payload that failed `serde_json::from_str::<MemoryRecord>`.
+/// A `type` that is present but not a [`MemoryType`] is a type bug; everything
+/// else (plain text, document, incomplete envelope) is generic.
+fn classify_decode_failure(payload: &str) -> L1DecodeFailure {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(serde_json::Value::Object(map)) => match map.get("type") {
+            // `&Value` is its own Deserializer: classify without cloning.
+            Some(declared) if MemoryType::deserialize(declared).is_err() => {
+                L1DecodeFailure::InvalidType
+            }
+            _ => L1DecodeFailure::Unparseable,
+        },
+        _ => L1DecodeFailure::Unparseable,
+    }
+}
+
+/// Count one decode failure (see [`L1DecodeFailure`] for the split).
+fn note_decode_failure(payload: &str) {
+    let counter = match classify_decode_failure(payload) {
+        L1DecodeFailure::InvalidType => &INVALID_TYPE_FAILURES,
+        L1DecodeFailure::Unparseable => &UNPARSEABLE_FAILURES,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Shared paged read behind [`read_namespace_records`] (raw) and
+/// [`read_active_namespace_records`] (current-only). `active_only` adds the
+/// engine-level `exclude_superseded` filter plus the post-deserialization
+/// [`is_active_record`] gate for payload-level supersession.
+fn read_namespace_records_impl(
+    db: &vantadb::sdk::Embedded,
+    namespace: &str,
+    active_only: bool,
 ) -> Result<Vec<MemoryRecord>, L1Error> {
     use vantadb::sdk::{MemoryListOptions, MemoryListPage};
 
@@ -54,15 +191,32 @@ pub fn read_namespace_records(
             // quarantined records. This is the single choke point for every
             // recall read path (`perform_auto_recall`, `context_assemble`).
             include_quarantined: false,
+            // FIND-277: active reads also drop engine-invalidated records
+            // (node `superseded_by` + `invalid_at_ms <= now`, ADR-046 §D3-6).
+            // Payload-level supersession is filtered below after decoding.
+            exclude_superseded: active_only,
             ..Default::default()
         };
         let page: MemoryListPage = db.list(namespace, options)?;
         for record in page.records {
-            if let Ok(mut mem) = serde_json::from_str::<MemoryRecord>(&record.payload) {
-                mem.vector = usable_vector_filter(record.vector.as_deref());
-                records.push(mem);
-            } else {
-                tracing::debug!(key = %record.key, "l1 record failed to deserialize; skipped");
+            match serde_json::from_str::<MemoryRecord>(&record.payload) {
+                Ok(mut mem) => {
+                    mem.vector = usable_vector_filter(record.vector.as_deref());
+                    if !active_only || is_active_record(&mem) {
+                        records.push(mem);
+                    }
+                }
+                Err(_) => {
+                    // FIND-259: the fallback below keeps the record, but the
+                    // declared `type` is gone — count the cause so an invalid
+                    // L1 write is visible instead of just absent from recall.
+                    note_decode_failure(&record.payload);
+                    // Fallback: construct MemoryRecord from raw SDK record (e.g. ADRs or documents)
+                    let mem = sdk_to_memory_record(record);
+                    if !active_only || is_active_record(&mem) {
+                        records.push(mem);
+                    }
+                }
             }
         }
         match page.next_cursor {
@@ -74,9 +228,79 @@ pub fn read_namespace_records(
     Ok(records)
 }
 
+/// Convert a core SDK `MemoryRecord` to a `vanta_memory` `MemoryRecord`.
+pub fn sdk_to_memory_record(rec: vantadb::sdk::MemoryRecord) -> MemoryRecord {
+    let meta_map: serde_json::Map<String, serde_json::Value> = rec
+        .metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), vanta_to_json_value(v)))
+        .collect();
+    let superseded_by = rec
+        .superseded_by
+        .or_else(|| match rec.metadata.get("superseded_by") {
+            Some(vantadb::sdk::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        });
+    // FIND-699: a plain (non-envelope) payload still carries its scoping in
+    // metadata. Without this, a record written by any MCP client through
+    // `memory_put` was invisible to `memory_recall{scope:"agent"|"team"}` — the
+    // silent-data-loss mode that motivated the finding.
+    //
+    // Resolve the three values BEFORE the struct literal: `meta_map` is moved
+    // into `metadata` there, so a closure borrowing it cannot be called later.
+    let scoping = |key: &str| {
+        meta_map
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let team_id = scoping("team_id");
+    let user_id = scoping("user_id");
+    let agent_id = scoping("agent_id");
+    MemoryRecord {
+        id: rec.key.clone(),
+        content: rec.payload,
+        memory_type: MemoryType::Episodic,
+        priority: 50,
+        scene_name: String::new(),
+        source_message_ids: Vec::new(),
+        metadata: serde_json::Value::Object(meta_map),
+        timestamps: Vec::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        version: rec.version as u32,
+        session_key: rec.namespace.clone(),
+        session_id: String::new(),
+        task_id: None,
+        team_id,
+        user_id,
+        agent_id,
+        vector: usable_vector_filter(rec.vector.as_deref()),
+        heat: 0,
+        superseded_by,
+    }
+}
+
+pub fn vanta_to_json_value(v: &vantadb::sdk::Value) -> serde_json::Value {
+    match v {
+        vantadb::sdk::Value::String(s) => serde_json::Value::String(s.clone()),
+        vantadb::sdk::Value::Int(i) => serde_json::json!(i),
+        vantadb::sdk::Value::Float(f) => serde_json::json!(f),
+        vantadb::sdk::Value::Bool(b) => serde_json::Value::Bool(*b),
+        vantadb::sdk::Value::Null => serde_json::Value::Null,
+        vantadb::sdk::Value::ListString(l) => serde_json::json!(l),
+        vantadb::sdk::Value::ListInt(l) => serde_json::json!(l),
+        vantadb::sdk::Value::ListFloat(l) => serde_json::json!(l),
+        vantadb::sdk::Value::ListBool(l) => serde_json::json!(l),
+        _ => serde_json::Value::Null,
+    }
+}
+
 /// Run the L1 forgetting-curve pass over one session (MEMG-07).
 ///
-/// Composes [`read_session_records`] + [`scan_decay`] — **read-only**: the
+/// Composes [`read_session_records`] + `scan_decay` — **read-only**: the
 /// curve deprioritizes records (effective heat); it never mutates or deletes
 /// them, and the discard gate stays explicit
 /// ([`crate::core::record::lifecycle::PRUNE_HEAT_THRESHOLD`]). Pull-based
@@ -269,11 +493,16 @@ pub fn recall_candidates(
     embed: Option<&crate::core::record::l1_writer::EmbedFn>,
 ) -> Vec<MemoryRecord> {
     let query_vector = embed.and_then(|hook| hook(content));
+    // FIND-277: same "active" semantics as the recall readers — a blank
+    // `superseded_by` pointer is corrupt data, not a supersession, so dedup
+    // and recall share one definition of current.
+    let non_superseded: Vec<&MemoryRecord> =
+        records.iter().filter(|r| is_active_record(r)).collect();
 
     // Pool 1 — legacy keyword overlap (doubles as the no-vector fallback).
-    let mut keyword_pool: Vec<(usize, &MemoryRecord)> = records
+    let mut keyword_pool: Vec<(usize, &MemoryRecord)> = non_superseded
         .iter()
-        .map(|r| (overlap_score(&r.content, content), r))
+        .map(|r| (overlap_score(&r.content, content), *r))
         .filter(|(score, _)| *score > 0)
         .collect();
     keyword_pool.sort_by(|a, b| {
@@ -283,13 +512,13 @@ pub fn recall_candidates(
 
     // Pool 2 — semantic similarity over records that carry a usable vector.
     let vector_pool: Vec<(f32, &MemoryRecord)> = match query_vector.as_deref() {
-        Some(query) => records
+        Some(query) => non_superseded
             .iter()
             .filter_map(|r| {
                 let record_vector = r.vector.as_deref()?;
                 cosine_similarity(record_vector, query)
                     .filter(|sim| *sim >= MIN_COSINE_SIMILARITY)
-                    .map(|sim| (sim, r))
+                    .map(|sim| (sim, *r))
             })
             .collect(),
         None => Vec::new(),
@@ -471,6 +700,37 @@ mod tests {
 
         let none = recall_candidates(&records, "rust cargo build", 5, None);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn test_recall_excludes_superseded_records() {
+        let records = vec![
+            record(
+                "m1",
+                "user prefers dark mode and vim",
+                "2026-08-20T10:00:00.000Z",
+            ),
+            record("m2", "user prefers light theme", "2026-08-20T10:00:00.000Z"),
+            record("m3", "team uses postgres", "2026-08-20T10:00:00.000Z"),
+        ];
+        let mut rec_superseded = record(
+            "m0",
+            "user prefers dark mode always",
+            "2026-08-20T10:00:00.000Z",
+        );
+        rec_superseded.superseded_by = Some("m1".to_string());
+        let mut mixed = records.clone();
+        mixed.insert(0, rec_superseded);
+
+        let candidates = recall_candidates(&mixed, "user prefers dark mode", 5, None);
+        assert!(
+            !candidates.iter().any(|r| r.id == "m0"),
+            "superseded record m0 must be excluded from recall"
+        );
+        assert!(
+            candidates.iter().any(|r| r.id == "m1"),
+            "active record m1 must be recalled"
+        );
     }
 
     #[test]

@@ -1,0 +1,653 @@
+{
+  "result": {
+    "tools": [
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Put"
+        },
+        "description": "Inserts or updates a memory record in a namespace with payload, vector, optional sparse vector, optional metadata, optional TTL, and optional provenance fields (confidence, confidence_class, derived_from \u2014 FIND-278). Records without 'vector' are auto-embedded via the active provider (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning' (never a hard error).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "confidence": {
+              "description": "Optional declared confidence score in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' \u2014 a derived score is computed from parents (FIND-278).",
+              "type": "number"
+            },
+            "confidence_class": {
+              "description": "Optional provenance class: 'asserted' (default, direct claim from a writer) or 'derived' (computed from 'derived_from' parents). Case-insensitive (FIND-278).",
+              "enum": ["asserted", "derived"],
+              "type": "string"
+            },
+            "dedup_policy": {
+              "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683).",
+              "enum": ["off", "exact", "semantic"],
+              "type": "string"
+            },
+            "derived_from": {
+              "description": "Optional same-namespace parent keys. Required non-empty when confidence_class is 'derived'; forbidden when asserted (FIND-278).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "expires_at_ms": {
+              "description": "Optional absolute Unix-ms timestamp after which the record expires (TTL)",
+              "type": "number"
+            },
+            "key": {
+              "description": "Unique key for the record",
+              "type": "string"
+            },
+            "metadata": {
+              "description": "Optional metadata key-value pairs",
+              "type": "object"
+            },
+            "namespace": {
+              "description": "Target namespace",
+              "type": "string"
+            },
+            "payload": {
+              "description": "Text content of the memory. For L1 recall (`memory_recall`, `context_assemble`) the payload of an `l1/*` namespace must be the serialized L1 envelope `{\"id\",\"content\",\"type\",\"priority\",\"scene_name\",\"created_at\",\"updated_at\",\"session_key\",\"agent_id\"?,\"team_id\"?}`: recall decodes that envelope, and scoping for scope=\"agent\"|\"team\" comes from it (FIND-699). A plain-text payload is stored and searchable via memory_search but will NOT be recalled; its metadata.agent_id/team_id are honoured as a fallback.",
+              "type": "string"
+            },
+            "quarantine": {
+              "description": "Mark the record as quarantined (untrusted content; excluded from default search/list/recall until explicitly promoted). Default false (SCH-05).",
+              "type": "boolean"
+            },
+            "sparse_vector": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Optional sparse term-weight vector, e.g. {\"0\": 0.5, \"7\": 1.25} (dimension id -> weight)",
+              "type": "object"
+            },
+            "vector": {
+              "description": "Optional embedding vector",
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["namespace", "key", "payload"],
+          "type": "object"
+        },
+        "name": "memory_put",
+        "outputSchema": {
+          "description": "The stored record (structuredContent mirrors the JSON text content)",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Get"
+        },
+        "description": "Retrieves a memory record by namespace and key.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "key"],
+          "type": "object"
+        },
+        "name": "memory_get",
+        "outputSchema": {
+          "description": "The record (structuredContent mirrors the JSON text content)",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Supersede"
+        },
+        "description": "Marks an existing memory record as superseded by another existing record (durable soft-dead, recoverable). Errors if either key is missing, if old_key equals new_key, or if the old record is already superseded.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "type": "string"
+            },
+            "new_key": {
+              "description": "Key of the record that supersedes it",
+              "type": "string"
+            },
+            "old_key": {
+              "description": "Key of the record to mark as superseded",
+              "type": "string"
+            }
+          },
+          "required": ["namespace", "old_key", "new_key"],
+          "type": "object"
+        },
+        "name": "memory_supersede"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Query IQL"
+        },
+        "description": "Executes an IQL statement against TYPED GRAPH NODES and memory namespaces. Each memory namespace is queryable as an IQL table named by its sanitized form ('/' and '-' become '_', a leading digit/dot gets a '_' prefix; e.g. namespace 'mmd/s1/history' \u2192 'SELECT * FROM mmd_s1_history'). Records written before this feature are visible too (no migration). Graph workflow: create nodes with 'INSERT NODE#<id> TYPE <Type> { field: value }', then query them with 'SELECT * FROM <Type>' or read a single node with 'FROM NODE#<id>'. A type/namespace collision returns the union of both. Scanning an unknown or empty name returns [] without error. LISP is not supported; statements must be IQL.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "IQL statement",
+              "type": "string"
+            }
+          },
+          "required": ["query"],
+          "type": "object"
+        },
+        "name": "query_iql"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Recall"
+        },
+        "description": "MEM-59: high-level recall that mirrors vanta-memory's auto-recall hook (MEM-18) over the public MCP surface. Runs keyword/embedding/hybrid search over L1 records visible under the given scope (session/agent/team), ranks with the same D38 dual-pool + RRF logic, and returns the structured hits plus the prepended context block. Read-only; idempotent; does not require a session_key (clients pick scope explicitly).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "Raw query text (same shape as the auto-recall hook's user_text)",
+              "type": "string"
+            },
+            "scope": {
+              "description": "Cross-session reach of the L1 recall pool (D22). Default: agent.",
+              "enum": ["session", "agent", "team"],
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Maximum memories returned, default 5 (RecallConfig::default)",
+              "type": "number"
+            }
+          },
+          "required": ["query"],
+          "type": "object"
+        },
+        "name": "memory_recall",
+        "outputSchema": {
+          "description": "{prepend_context, recalled: [{content, score, type}], effective_mode}",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Dream"
+        },
+        "description": "TEC-07/PRD-06: consolidates unconsolidated L1 memories for a namespace/session via dreaming pass (dedupe, contradiction resolution, relative date normalization, and safe auto-promotion of high-confidence patterns).",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "description": "Session or namespace to consolidate into L1/L2/L3 dream views",
+              "type": "string"
+            }
+          },
+          "required": ["namespace"],
+          "type": "object"
+        },
+        "name": "memory_dream",
+        "outputSchema": {
+          "description": "Dream consolidation run details, including run_id, inputs_scanned, and consolidation stats",
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Memory Search"
+        },
+        "description": "Hybrid memory search in a namespace (API-04 canonical name, mem0/Letta parity): text/vector/hybrid modes, filters, distance metric, RRF tuning, and explain output. SCH-07: accepts the temporal (`as_of_ms`/`valid_window`) and quarantine-view (`include_quarantined`) query params and reports the selective-abstention signal (`abstained`/`abstention_reason`) in structuredContent when the configured `confidence_threshold` filters every candidate. The legacy `search_memory` alias stays dispatchable but is not listed.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "as_of_ms": {
+              "description": "Valid-time point (ADR-046 \u00a7D3, SCH-03): keep only records whose validity window contains this unix-ms instant (`valid_at_ms <= as_of_ms < invalid_at_ms`). Omit for no temporal filter (default)",
+              "type": "number"
+            },
+            "distance_metric": {
+              "enum": ["cosine", "euclidean"],
+              "type": "string"
+            },
+            "exclude_superseded": {
+              "description": "Exclude superseded/invalidated records (FIND-577). Default false",
+              "type": "boolean"
+            },
+            "explain": {
+              "type": "boolean"
+            },
+            "filters": {
+              "type": "object"
+            },
+            "include_quarantined": {
+              "description": "Include quarantined records (SCH-05, ADR-046 \u00a7D5). Default false: quarantined content is excluded from search/list/retrieval",
+              "type": "boolean"
+            },
+            "min_confidence": {
+              "description": "Opt-in confidence filter (ADR-046 \u00a7D2, SCH-04): keep only hits whose record confidence is >= this value (finite, within [0, 1]); omit for no filter (default)",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "query_vector": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "search_profile": {
+              "description": "Optional search profile (MEM-01): mode forces the retrieval channel (keyword/vector/hybrid); rrf_k/candidate_k tune RRF. Wire format matches the native API and the IQL PROFILE clause.",
+              "properties": {
+                "candidate_k": {
+                  "description": "Per-channel candidate budget (1..max_candidate_k, default core)",
+                  "type": "number"
+                },
+                "mode": {
+                  "enum": ["keyword", "vector", "hybrid"],
+                  "type": "string"
+                },
+                "rrf_k": {
+                  "description": "RRF k parameter (1..max_rrf_k, default core)",
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "text_query": {
+              "type": "string"
+            },
+            "top_k": {
+              "description": "Top K hits, default 10",
+              "type": "number"
+            },
+            "valid_window": {
+              "description": "Valid-time window overlap (SCH-03): half-open `[from_ms, to_ms)`; `from_ms < to_ms` is validated at the core boundary. Omit for no filter",
+              "properties": {
+                "from_ms": {
+                  "type": "number"
+                },
+                "to_ms": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": ["namespace"],
+          "type": "object"
+        },
+        "name": "memory_search",
+        "outputSchema": {
+          "description": "Budgeted envelope {hits, byte_count, truncated, abstained, abstention_reason} (text payload stays the raw hits array). `abstained=true` + a stable reason code (`no_candidates_above_threshold` | `all_quarantined`) when the configured `confidence_threshold` emptied the page \u2014 never a silent empty page (ADR-046 \u00a7D2, SCH-07)",
+          "properties": {
+            "abstained": {
+              "type": "boolean"
+            },
+            "abstention_reason": {
+              "type": ["string", "null"]
+            },
+            "byte_count": {
+              "type": "number"
+            },
+            "hits": {
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Memory Forget"
+        },
+        "description": "Unified memory forgetting tool. Forgets records in a namespace by key, metadata filters, or semantic query using 'soft' (mark invalid_at), 'hard' (physical delete), or 'certified' (with cryptographic purge certificates) mode.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "description": "Forgetting mode: 'soft', 'hard', or 'certified' (default 'hard')",
+              "enum": ["soft", "hard", "certified"],
+              "type": "string"
+            },
+            "namespace": {
+              "description": "Target namespace (default: \"default\")",
+              "type": "string"
+            },
+            "target": {
+              "description": "Target: {\"key\": \"...\"}, or {\"filters\": {...}}, or {\"query\": {\"text\": \"...\", \"top_k\": 10, \"min_score\": 0.7}}",
+              "type": "object"
+            }
+          },
+          "required": ["target"],
+          "type": "object"
+        },
+        "name": "memory_forget"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Vanta Scene"
+        },
+        "description": "Consolidated L2 Scene tool for structured narrative navigation. Actions: 'read', 'list', 'query', 'write', 'edit'.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": ["read", "list", "query", "write", "edit"],
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object"
+            },
+            "content": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "scene_name": {
+              "type": "string"
+            },
+            "session_key": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "name": "vanta_scene"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Vanta Dream"
+        },
+        "description": "Consolidated L3 Dream tool for memory consolidation and persona axioms. Actions: 'list', 'load', 'consolidate', 'promote', 'discard'.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": ["list", "load", "consolidate", "promote", "discard"],
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object"
+            },
+            "dream_id": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            }
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "name": "vanta_dream"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Vanta Graph"
+        },
+        "description": "Consolidated Graph and Lineage tool. Actions: 'neighbors', 'traverse', 'page_rank', 'degree_centrality', 'topological_sort', 'is_dag', 'remove_edge'.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "neighbors",
+                "traverse",
+                "page_rank",
+                "degree_centrality",
+                "topological_sort",
+                "is_dag",
+                "remove_edge"
+              ],
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object"
+            },
+            "edge_type": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "max_depth": {
+              "type": "number"
+            },
+            "node_id": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "name": "vanta_graph"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Vanta Dispatch"
+        },
+        "description": "Universal meta-tool for VantaDB: executes any tool across the 90-tool catalog with full privileges. Rejects recursive dispatch.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "description": "Arguments for target tool",
+              "type": "object"
+            },
+            "tool": {
+              "description": "Target VantaDB tool name",
+              "type": "string"
+            }
+          },
+          "required": ["tool"],
+          "type": "object"
+        },
+        "name": "vanta_dispatch"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Bugfix Record"
+        },
+        "description": "Records a structured bugfix pattern (symptom, root cause, fix summary, files touched, regression test) into the skill store.",
+        "inputSchema": {
+          "properties": {
+            "files_touched": {
+              "description": "List of modified file paths",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "fix_summary": {
+              "description": "Summary of the fix",
+              "type": "string"
+            },
+            "id": {
+              "description": "Optional bugfix pattern identifier (auto-generated if omitted)",
+              "type": "string"
+            },
+            "regression_test": {
+              "description": "Regression test name or command verifying the fix",
+              "type": "string"
+            },
+            "root_cause": {
+              "description": "Root cause analysis",
+              "type": "string"
+            },
+            "symptom": {
+              "description": "Observed symptom or error message",
+              "type": "string"
+            }
+          },
+          "required": ["symptom", "root_cause", "fix_summary"],
+          "type": "object"
+        },
+        "name": "bugfix_record"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Bugfix Query"
+        },
+        "description": "Queries previously recorded bugfix patterns by keyword/symptom or touched file path.",
+        "inputSchema": {
+          "properties": {
+            "file": {
+              "description": "Filter bugfix patterns by touched file path",
+              "type": "string"
+            },
+            "query": {
+              "description": "Search query matching against symptom, root cause, or fix summary",
+              "type": "string"
+            },
+            "symptom": {
+              "description": "Alias for query (matches symptom, root cause, or fix summary)",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bugfix_query"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true,
+          "title": "Context Assemble"
+        },
+        "description": "Assembles a ready-to-send context window under a token budget with the memory OS context engine: compacts the provided chat history and injects session recall (relevant L1 memories for the query, user persona, scene navigation) when session_key matches a known session. Returns {messages, report{mode,msgs_conserved,msgs_before,tokens_before,tokens_after}, mmd_injected, recall_injected}. Read-only.",
+        "inputSchema": {
+          "properties": {
+            "messages": {
+              "description": "Optional chat history to compact; each item is {role: system|user|assistant|tool_call|tool_result, content: string, id?: string}. Omit to get recall blocks only.",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "query": {
+              "description": "Optional user text that drives L1 memory search",
+              "type": "string"
+            },
+            "session_key": {
+              "description": "Session whose memories/persona/scenes feed the recall blocks",
+              "type": "string"
+            },
+            "token_budget": {
+              "description": "Token budget for the assembled context (must be > 0)",
+              "type": "number"
+            }
+          },
+          "required": ["session_key", "token_budget"],
+          "type": "object"
+        },
+        "name": "context_assemble"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false,
+          "title": "Thread Send"
+        },
+        "description": "Appends one message (role, content) to a thread AND feeds the memory pipeline: 'user'/'assistant' turns are captured as L0 records and one L1 extraction task is queued for the writer's scheduler. Roles are free-form strings ('user', 'assistant', ...); other roles are stored but not captured. Returns {ok:true, memory:{captured,queued}} \u2014 `queued` means a scheduler will consolidate it (see capabilities.ingest when it is `none`).",
+        "inputSchema": {
+          "properties": {
+            "content": {
+              "description": "Message body",
+              "type": "string"
+            },
+            "role": {
+              "description": "Sender role label",
+              "type": "string"
+            },
+            "thread_id": {
+              "description": "Thread id (u128 as returned by thread_create)",
+              "type": "string"
+            }
+          },
+          "required": ["thread_id", "role", "content"],
+          "type": "object"
+        },
+        "name": "thread_send"
+      }
+    ]
+  }
+}

@@ -35,6 +35,17 @@ Authorization: Bearer <VANTADB_API_KEY>
 
 Without an API key (dev mode), requests pass through unauthenticated.
 
+### Three identity levels
+
+| Level | Credential | Notes |
+|-------|-----------|-------|
+| **L1 — transport** | `Authorization: Bearer <token>` | The token is matched against `api_key` / `alt_api_key` (or a JWT via `jwt_secret`). |
+| **L2 — service** | Bearer token mapped to a service principal | Resolved by the auth middleware; authorizes downstream via its principal. |
+| **L3 — user** | Bearer token **plus** `x-vanta-user-key: <user key>` | The key is resolved against the `user` principal (`src/server/state.rs`, `USER_KEY_HEADER`). Resolution is **deny-by-default**: a missing or unknown key fails closed with `401` and the hint `"Provide a valid x-vanta-user-key header."` |
+
+`x-vanta-user-key` is declared as the `userKey` security scheme in
+[`openapi.yaml`](./openapi.yaml) (`components.securitySchemes.userKey`).
+
 ## Multi-tenant (namespace-scoped credentials)
 
 **Tenant model:** a **namespace is a tenant boundary** (the namespace is the
@@ -250,9 +261,9 @@ Execute an IQL (Interactive Query Language) statement against the database.
 |-----------|--------|
 | Read | `FROM <entity> [WHERE <field> ~ "<text>" \| <field> = <value> \| <field> ~ "<text>", min = <score>] [RANK BY <field> [DESC]] [FETCH <field>,...] [PROFILE keyword\|vector\|hybrid]` |
 | Insert | `INSERT NODE#<id> TYPE <type> {<key>: <value>,...} [VECTOR [<f32>,...]]` |
-| Update | `UPDATE NODE#<id> SET <key>=<value>,...` or `UPDATE NODE#<id> VECTOR [...]` |
+| Update | `UPDATE NODE#<id> SET <key>=<value>,...` or `UPDATE NODE#<id> SET VECTOR [...]` |
 | Delete | `DELETE NODE#<id>` |
-| Relate | `RELATE <source> -> <target> AS <label> [WEIGHT <f32>]` |
+| Relate | `RELATE NODE#<src> --"<label>"--> NODE#<dst> [WEIGHT <n>]` |
 
 **Read response:**
 
@@ -381,8 +392,18 @@ A subsequent GET returns `record not found`.
 
 ### `GET /api/v2/records/{ns}/{key}/versions?version=<n>`
 
-Version history of a record. Returns an array of version entries; with `version`
-returns only that revision.
+Version history of a record. Returns an array of every **retained** revision,
+oldest first; with `version` returns only that revision.
+
+There is no `limit`/`cursor` here, by decision (`FIND-158`, API-03). The
+response is a per-key window with a ceiling configured server-side:
+`version_history_limit` (default **32**, FIFO-evicted on every write). It is
+unbounded only when an operator disables the cap
+(`VANTADB_VERSION_HISTORY_LIMIT=0`). Paginating would turn this array into a page
+object — the `limit` + `cursor` + `has_more` scheme that `/list` and `/search`
+use — and break every array consumer, to guard a configuration the operator
+opted into. Use `?version=<n>` for a point-read. Revisit if a deployment with
+the cap disabled shows histories large enough to matter.
 
 ### `GET /api/v2/list?namespace=<ns>&limit=100&cursor=<cursor>&filter_ops=<json>`
 
@@ -398,8 +419,9 @@ Cursor-paginated listing of records in a namespace. `cursor` is the opaque
 ```
 
 When called **without `namespace`** (all-namespaces fan-out), each namespace is
-listed with an internal per-namespace window (`NS_CAP = 10_000`) and the
-response carries one additional additive field:
+listed with an internal per-namespace window of `cursor + limit + 1` records —
+the extra record is the `has_more` probe the handler adds, exactly like the
+single-namespace path — and the response carries one additional additive field:
 
 ```json
 {
@@ -410,10 +432,14 @@ response carries one additional additive field:
 }
 ```
 
-`truncated_namespaces` lists the namespaces whose listing hit the per-namespace
-window and may hold more records than this response contains. It is empty when
-no namespace was truncated. Clients should treat a non-empty value as "request
-these namespaces individually for complete results".
+`next_cursor` remains a **single global position** over the merged window, not a
+composite cursor: a per-namespace position would have to be versioned into the
+wire and would need the namespace list to be stable across pages, to fix a case
+that is already signalled. `truncated_namespaces` lists the namespaces whose own
+page was capped and may hold more records than this response contains; it is
+empty when no namespace was truncated. That field **is** the contract — clients
+must treat a non-empty value as "request these namespaces individually for
+complete results" (`FIND-158`).
 
 ### `POST /api/v2/export`
 
@@ -425,6 +451,13 @@ Export records to a JSONL file on the server. Body: `path` (required), optional
 Import records inline (`records`) or from a server-side file (`path`). With a file, set
 `format` to `jsonl` (default) or `bulk` for `.vdbdump` bulk files. `records` and `path`
 are mutually exclusive.
+
+Both `POST /api/v2/export` and `POST /api/v2/import` keep a **verb path, by
+decision** (`FIND-158`): they are one-shot actions around data that crosses the
+server boundary (`export` writes a file, `import` reads one), not stored
+collections. The plural rule applies to collections you can `GET`; there is no
+`/exports` or `/imports` resource to list or fetch, and inventing one just to
+pluralize the path would document a resource that does not exist.
 
 ## Search
 
@@ -667,12 +700,41 @@ Appends a role-tagged message (auto-embedded). Body requires `role` and `content
 
 Deletes the thread and its messages.
 
+## MCP proxy (MCP-35)
+
+### `POST /api/v2/mcp/proxy`
+
+MCP-over-HTTP escape hatch. The body is a JSON-RPC request object
+(`{method, params}`); the route forwards the two methods that need storage:
+
+| `method` | Forwarded to | Notes |
+|----------|--------------|-------|
+| `tools/call` | `handle_tools_call` | `params` is `{name, arguments}` |
+| `resources/read` | `handle_resources_read` | `params` is `{uri}` |
+
+Any other method answers `-32601` (`proxy: method not supported: <method>`).
+
+The response envelope is `{success: true, data: <result>}` on success and
+`{success: false, error: {code, message, data}}` on failure.
+
+> **Scope note:** this route lives in the **MCP server's** HTTP router
+> (`vantadb-mcp/src/server.rs`), not in `src/server/router.rs` — which is why
+> `scripts/check_openapi_parity.mjs` (that scans only the core router) does not
+> cover it, and why it has no `openapi.yaml` path entry. It is loopback-only
+> and, when `api_key`/`alt_api_key` is configured, requires a matching
+> `Authorization: Bearer` header (a mismatch answers `401` with `-32005`).
+
 ## Web Console (stable)
 
 ### `GET /dashboard` and `GET /dashboard/{path}`
 
 Web console entry point and static asset fallback for Vanta Studio. Requires starting the
 server with `--dashboard-dir <dir>`; otherwise `/dashboard` responds 404 with a hint.
+
+> **No authentication.** These routes are mounted by `mount_dashboard` **after**
+> the auth middleware (`src/server/router.rs`), so they are **public on
+> loopback** even when `require_auth` guards `/api/v2/*`. `openapi.yaml` declares
+> them with `security: []` on purpose.
 
 > Promoted from experimental to stable 2026-08-25: covered by e2e tests and served as the
 > Vanta Studio admin surface (ADR-0026/ADR-0027).
@@ -769,12 +831,15 @@ Once the binary is on your `PATH`, see [Starting the Server](#starting-the-serve
   OIDC lands, API keys, JWT, and bearer tokens are the auth surface.
 - **No mTLS for inter-node.** SRV-09 is on the roadmap. Today the HTTP
   server is single-node, so the gap is not user-visible.
-- **No encryption at rest.** The `encryption` feature ships AES-256-GCM
-  primitives, but no storage write path uses them yet (FIND-249): WAL and
-  data files live on disk in plain form. The server warns during startup when
-  `VANTADB_ENCRYPTION_KEY` is set; deployment to encrypted volumes or
-  block-storage encryption remains the operator's responsibility until the
-  wiring lands.
+- **Encryption at rest is opt-in and partial.** The `encryption` feature
+  (off by default) encrypts the WAL, the VantaFile segments, the backend KV
+  and the HNSW image when `VANTADB_ENCRYPTION_KEY` is set; the text index and
+  the snapshots follow by transitivity. The **keys** of the backend and the
+  **tokens** of the text index stay in cleartext (they are part of the key, not
+  of the value), the value sizes leak, and the mode is decided from the bytes on
+  disk: an existing plaintext database is never migrated in place (the key is
+  ignored with a warning). Block-storage encryption remains the operator's
+  responsibility. Full limits: `SECURITY.md`.
 
 **Sources** (all verified 2026-08-29 via `webfetch`):
 
@@ -890,8 +955,9 @@ refuses to start without a key regardless of host.
 | `PUT` | `/api/v2/skills/{skill_id}` | Bearer (if configured) | Skills | Update skill (optimistic lock) |
 | `PATCH` | `/api/v2/skills/{skill_id}` | Bearer (if configured) | Skills | Patch skill fields |
 | `DELETE` | `/api/v2/skills/{skill_id}` | Bearer (if configured) | Skills | Delete skill and all versions |
-| `GET` | `/dashboard` | Bearer (if configured) | Stable | Web console entry point |
-| `GET` | `/dashboard/{path}` | Bearer (if configured) | Stable | Web console static assets |
+| `GET` | `/dashboard` | None (public on loopback) | Stable | Web console entry point |
+| `GET` | `/dashboard/{path}` | None (public on loopback) | Stable | Web console static assets |
+| `POST` | `/api/v2/mcp/proxy` | Bearer (if configured) | MCP | MCP-over-HTTP proxy to the writer (MCP-35) — see § MCP proxy |
 | `POST` | `/api/v2/conversations` ⚠️ experimental | Bearer (if configured) | Experimental | Conversation turn ingestion |
 
 ## Error responses

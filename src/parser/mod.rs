@@ -1575,6 +1575,51 @@ mod tests {
         assert_eq!(v["Query"]["offset"], serde_json::Value::Null);
     }
 
+    #[test]
+    fn test_ast_json_projection_ids_are_decimal_strings() {
+        // ADR-0062 (FIND-723): the six `u128` id fields cross the JSON wire as
+        // decimal strings. A JSON number is an IEEE-754 double in every JS
+        // decoder, and an id must be bit-exact to be usable (it goes back into
+        // `delete`/`relate`). One case per id-bearing variant (5 variants, 6
+        // fields): dropping the attribute from any of the six fails here.
+        // This is a pin, not a structural guard — a NEW `u128` field would not
+        // be covered until a case is added for it.
+        const SOURCE: &str = "123456789012345678901234";
+        const TARGET: &str = "987654321098765432109876";
+        const THREAD: &str = "340282366920938463463374607431768211455"; // u128::MAX
+
+        fn ast_json(iql: &str) -> serde_json::Value {
+            let (_, stmt) =
+                parse_statement(iql).unwrap_or_else(|e| panic!("must parse {iql}: {e}"));
+            serde_json::to_value(&stmt).expect("statement must serialize to JSON")
+        }
+
+        // Insert / Update / Delete carry `node_id`.
+        let v = ast_json(&format!(
+            "INSERT NODE#{SOURCE} TYPE Person {{ name: \"x\" }}"
+        ));
+        assert_eq!(v["Insert"]["node_id"].as_str(), Some(SOURCE), "{v}");
+        let v = ast_json(&format!("UPDATE NODE#{SOURCE} SET name = \"x\""));
+        assert_eq!(v["Update"]["node_id"].as_str(), Some(SOURCE), "{v}");
+        let v = ast_json(&format!("DELETE NODE#{SOURCE}"));
+        assert_eq!(v["Delete"]["node_id"].as_str(), Some(SOURCE), "{v}");
+
+        // Relate carries `source_id` and `target_id`.
+        let v = ast_json(&format!(
+            "RELATE NODE#{SOURCE} --\"knows\"--> NODE#{TARGET}"
+        ));
+        assert_eq!(v["Relate"]["source_id"].as_str(), Some(SOURCE), "{v}");
+        assert_eq!(v["Relate"]["target_id"].as_str(), Some(TARGET), "{v}");
+
+        // InsertMessage carries `thread_id`.
+        let v = ast_json(&format!("INSERT MESSAGE SYSTEM \"hi\" TO THREAD#{THREAD}"));
+        assert_eq!(
+            v["InsertMessage"]["thread_id"].as_str(),
+            Some(THREAD),
+            "{v}"
+        );
+    }
+
     // ─── LIMIT / OFFSET pagination (WIRE-12) ─────────────────────
 
     #[test]
@@ -1707,9 +1752,10 @@ mod tests {
         // A trailing statement terminator is tolerated (lenient, same as
         // non-paginated statements).
         assert!(parse_statement("FROM Doc LIMIT 5;").is_ok());
-        // Boundary of this fix: statements WITHOUT pagination keep the legacy
-        // trailing-input behavior (still tracked as FIND-312).
-        assert!(parse_statement("FROM Doc garbage").is_ok());
+        // FIND-518/FIND-519: the trailing-input rejection is now strict for
+        // EVERY statement (not only the paginated/aggregated ones).
+        assert!(parse_statement("FROM Doc p garbage").is_err());
+        assert!(parse_statement("FROM Doc WHERE a = 1, b = 2").is_err());
     }
 
     #[test]
@@ -1895,6 +1941,126 @@ mod tests {
         assert!(out.contains(&"GROUP".to_string()), "got {out:?}");
     }
 
+    // ─── FIND-518: WHERE mal formado + trailing input ───────────
+
+    /// FIND-518: un `WHERE` mal formado es un **error de parseo** — nunca una
+    /// consulta sin filtro. Antes el `opt(...)` alrededor de la clausula
+    /// devolvia `None` (en `nom`, un `opt` ante `Err::Error` restaura el
+    /// input) y el `WHERE` entero se descartaba como trailing input: la query
+    /// se ejecutaba como un escaneo completo sin filtro.
+    #[test]
+    fn test_parse_query_rejects_malformed_where_clause() {
+        assert!(parse_query("FROM Doc WHERE n =").is_err());
+        assert!(parse_query("FROM Doc WHERE").is_err());
+        assert!(parse_query("FROM Doc WHERE n = AND m = 2").is_err());
+        // El `AND` cuya condicion no parsea no puede dejar el resto como
+        // trailing input: el filtro se perderia entero.
+        assert!(parse_query("FROM Doc WHERE a = 1 AND b =").is_err());
+        assert!(parse_query("MATCH Doc WHERE n =").is_err());
+    }
+
+    /// FIND-518: el mismo contrato en la superficie `SELECT`.
+    #[test]
+    fn test_parse_select_rejects_malformed_where_clause() {
+        assert!(parse_statement("SELECT * FROM Doc WHERE n =").is_err());
+        assert!(parse_statement("SELECT * FROM Doc WHERE").is_err());
+        assert!(parse_statement("SELECT * FROM Doc WHERE a = 1 AND b =").is_err());
+    }
+
+    /// FIND-518/FIND-519: a nivel de statement, un `WHERE` mal formado y el
+    /// trailing input son errores de parseo.
+    #[test]
+    fn test_parse_statement_rejects_malformed_where_clause() {
+        assert!(parse_statement("FROM Doc WHERE n =").is_err());
+        assert!(parse_statement("FROM Doc WHERE a = 1, b = 2").is_err());
+        assert!(parse_statement("SELECT * FROM Doc WHERE a = 1, b = 2").is_err());
+    }
+
+    /// FIND-312 subcase: trailing INTERNO en subquery — el `WHERE` interno
+    /// rompe el `)` del caller, el fallback del subquery deja el `WHERE`
+    /// entero como trailing input y la query se ejecutaba sin filtro.
+    #[test]
+    fn test_parse_statement_rejects_trailing_input_inside_a_subquery() {
+        assert!(parse_statement(
+            "SELECT * FROM t WHERE x > (SELECT COUNT(*) FROM u GROUP BY g WHERE y = 1)"
+        )
+        .is_err());
+        // Control: el subquery bien formado sigue parseando.
+        assert!(
+            parse_statement("SELECT * FROM t WHERE x > (SELECT * FROM u)").is_ok(),
+            "a well-formed subquery must keep parsing"
+        );
+    }
+
+    /// FIND-519: el trailing input de cualquier statement se descartaba en
+    /// silencio (se aplicaba un filtro y se perdia el otro, `PROFILE bogus`
+    /// corria sin perfil, `INSERT ... LINK ...` inserta el nodo sin arista).
+    /// Casos de la auditoria de la gramatica IQL (2026-10-21, F-02).
+    #[test]
+    fn test_parse_statement_rejects_trailing_input_on_every_statement() {
+        // Trailing junk detras de un statement ya parseado.
+        assert!(parse_statement("FROM Doc p garbage").is_err());
+        assert!(parse_statement("SELECT * FROM Doc p garbage").is_err());
+        // La coma no es separador de condiciones (solo `AND`): la segunda
+        // condicion se perdia en silencio.
+        assert!(parse_statement("FROM Doc WHERE a = 1, b = 2").is_err());
+        // El brazo vectorial caia a match lexico cuando el `min` no parseaba.
+        assert!(parse_statement(r#"FROM Doc WHERE bio ~ "x", min >= 0.88"#).is_err());
+        assert!(parse_statement(r#"FROM Doc WHERE bio ~ "x", minimum = 0.5"#).is_err());
+        // `PROFILE bogus` / `PROFILE KEYWORD` (los modos son lowercase).
+        assert!(parse_statement("FROM Doc PROFILE bogus").is_err());
+        assert!(parse_statement("FROM Doc PROFILE KEYWORD").is_err());
+        // El nodo se insertaba sin arista.
+        assert!(parse_statement("INSERT NODE#1 TYPE N { a: 1 } LINK NODE#2").is_err());
+        assert!(parse_statement("DELETE NODE#1 garbage").is_err());
+        assert!(parse_statement("UPDATE NODE#1 SET a = 1 garbage").is_err());
+    }
+
+    /// Control: el `<alias>` de la superficie `FROM`/`MATCH` es una feature
+    /// documentada (`docs/api/IQL.md`), asi que `FROM Doc garbage` es una
+    /// statement VALIDA con alias `garbage` — no trailing input. El trailing
+    /// junk real es lo que va detras de un alias explicito.
+    #[test]
+    fn test_parse_statement_keeps_the_documented_alias() {
+        let (_, stmt) = parse_statement("FROM Doc garbage").unwrap();
+        match stmt {
+            Statement::Query(q) => assert_eq!(q.target_alias, "garbage"),
+            other => panic!("expected Query, got {other:?}"),
+        }
+    }
+
+    /// El `;` final (REPL/CLI) se sigue tolerando en todas las statements.
+    #[test]
+    fn test_parse_statement_tolerates_trailing_semicolon() {
+        assert!(parse_statement("FROM Doc;").is_ok());
+        assert!(parse_statement("FROM Doc WHERE n = 1;").is_ok());
+        assert!(parse_statement("SELECT * FROM Doc;").is_ok());
+        assert!(parse_statement("DELETE NODE#1;").is_ok());
+        assert!(parse_statement("  FROM Doc ;  ").is_ok());
+    }
+
+    /// Control: un statement valido no puede pasar a fallar.
+    #[test]
+    fn test_parse_statement_valid_statements_still_parse() {
+        for q in [
+            "FROM Doc",
+            "FROM Doc WHERE n = 1",
+            "FROM Doc WHERE a = 1 AND b = 2",
+            "FROM Doc WHERE n > 1 FETCH name RANK BY score DESC",
+            "FROM Doc LIMIT 5 OFFSET 2",
+            "FROM Doc AS OF 42",
+            "FROM Doc PROFILE hybrid rrf_k 20 candidate_k 64",
+            "SELECT * FROM Doc WHERE n = 1",
+            "SELECT COUNT(*) FROM Doc GROUP BY c",
+            "INSERT NODE#1 TYPE N { a: 1 }",
+            "UPDATE NODE#1 SET a = 1",
+            "DELETE NODE#1",
+            r#"RELATE NODE#1 --"amigo"--> NODE#2"#,
+        ] {
+            assert!(parse_statement(q).is_ok(), "must parse: {q}");
+        }
+    }
+
     #[test]
     fn test_ast_json_select_aggregation_shape() {
         // WIRE-13: aggregate fields serialize additively (serde default
@@ -1910,5 +2076,152 @@ mod tests {
         let v = serde_json::to_value(&stmt).expect("statement must serialize to JSON");
         assert_eq!(v["Select"]["aggregates"], serde_json::json!([]));
         assert_eq!(v["Select"]["group_by"], serde_json::Value::Null);
+    }
+
+    // ─── FIND-522/523/525/526: IQL grammar hardening ────────────
+    //
+    // (FIND-524 y FIND-528 viven fuera del parser — sus tests adversariales
+    // están en `physical_plan/scan.rs` y `executor.rs`.)
+
+    /// `SELECT * FROM t WHERE x > (SELECT ...)` anidado `depth` veces.
+    fn nested_subquery(depth: usize) -> String {
+        let mut q = String::new();
+        for _ in 0..depth {
+            q.push_str("SELECT * FROM t WHERE x > (");
+        }
+        q.push_str("SELECT * FROM t");
+        for _ in 0..depth {
+            q.push(')');
+        }
+        q
+    }
+
+    /// FIND-522: `min = <non-finite>` se aceptaba y degradaba a "0 hits sin
+    /// error" — el mismo síntoma observable que un provider caído (F-06 del
+    /// audit de gramática IQL, 2026-10-21).
+    #[test]
+    fn test_min_score_rejects_non_finite_literals() {
+        for q in [
+            r#"FROM Doc WHERE bio ~ "x", min = nan"#,
+            r#"FROM Doc WHERE bio ~ "x", min = NaN"#,
+            r#"FROM Doc WHERE bio ~ "x", min = inf"#,
+            r#"FROM Doc WHERE bio ~ "x", min = -inf"#,
+            r#"FROM Doc WHERE bio ~ "x", min = infinity"#,
+            r#"FROM Doc WHERE bio ~ "x", min = 1e400"#, // overflow literal → inf
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+    }
+
+    /// FIND-522: `min_score` es un umbral de similitud coseno — fuera de
+    /// `[0, 1]` nunca matchea (o siempre lo hace) y nadie avisa.
+    #[test]
+    fn test_min_score_rejects_out_of_range_values() {
+        for q in [
+            r#"FROM Doc WHERE bio ~ "x", min = 1.0001"#,
+            r#"FROM Doc WHERE bio ~ "x", min = 2"#,
+            r#"FROM Doc WHERE bio ~ "x", min = -0.5"#,
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+        for q in [
+            r#"FROM Doc WHERE bio ~ "x", min = 0"#,
+            r#"FROM Doc WHERE bio ~ "x", min = 1"#,
+            r#"FROM Doc WHERE bio ~ "x", min = 0.5"#,
+        ] {
+            assert!(parse_statement(q).is_ok(), "must parse: {q}");
+        }
+    }
+
+    /// FIND-522: el rechazo de literales no finitos aplica a TODA posición
+    /// que acepta floats — no solo a `min`.
+    #[test]
+    fn test_non_finite_floats_rejected_in_all_float_positions() {
+        for q in [
+            "FROM Doc WHERE x = nan",
+            "FROM Doc WHERE x = inf",
+            r#"INSERT NODE#1 TYPE N { a: nan }"#,
+            "INSERT NODE#1 TYPE N { a: 1 } VECTOR [0.1, nan]",
+            "UPDATE NODE#1 SET VECTOR [inf, 0.0]",
+            "FROM Doc WITH TEMPERATURE nan",
+            "SELECT * FROM Doc WITH TEMPERATURE inf",
+            r#"RELATE NODE#1 --"e"--> NODE#2 WEIGHT nan"#,
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+    }
+
+    /// FIND-523: la recursión `parse_select` ↔ `parse_subquery_condition_inner`
+    /// no tenía tope — ~30k niveles cabían en el cap de 1 MiB y desbordaban el
+    /// stack (DoS de una sola query). Dentro del tope sigue parseando.
+    #[test]
+    fn test_subquery_depth_within_bound_parses() {
+        assert!(parse_statement(&nested_subquery(1)).is_ok());
+        assert!(parse_statement(&nested_subquery(MAX_SUBQUERY_DEPTH)).is_ok());
+    }
+
+    /// FIND-523: superado `MAX_SUBQUERY_DEPTH` la query es un parse error
+    /// limpio, nunca un stack overflow.
+    #[test]
+    fn test_subquery_depth_beyond_bound_is_a_parse_error() {
+        assert!(parse_statement(&nested_subquery(MAX_SUBQUERY_DEPTH + 1)).is_err());
+        assert!(parse_statement(&nested_subquery(20)).is_err());
+    }
+
+    /// FIND-523 (adversarial): ~10k niveles dentro del cap de input, sobre un
+    /// stack diminuto — el parser devuelve `Err`, el hilo no crashea.
+    #[test]
+    fn test_deeply_nested_subqueries_error_without_stack_overflow() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let q = nested_subquery(10_000);
+                assert!(
+                    parse_statement(&q).is_err(),
+                    "deep nesting must be a parse error"
+                );
+            })
+            .expect("spawn parser thread")
+            .join()
+            .expect("parser thread must finish, not crash");
+    }
+
+    /// FIND-525: un `SIGUE` presente pero mal formado (overflow de u32,
+    /// bounds invertidos, partes faltantes) se descartaba en silencio vía
+    /// `opt(...)` y la query corría como escaneo sin traversía.
+    #[test]
+    fn test_sigue_clause_fails_loud_when_malformed_or_out_of_range() {
+        for q in [
+            r#"FROM Usuario SIGUE 1..5000000000 "e""#, // max overflows u32
+            r#"FROM Usuario SIGUE 5000000000..2 "e""#, // min overflows u32
+            r#"FROM Usuario SIGUE 5..2 "e""#,          // inverted bounds
+            r#"FROM Usuario SIGUE 1.. "e""#,           // missing max
+            r#"FROM Usuario SIGUE 1..2"#,              // missing edge label
+            "FROM Usuario SIGUE",                      // keyword alone
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+        // Un SIGUE válido sigue parseando.
+        let (_, stmt) = parse_statement(r#"FROM Usuario SIGUE 1..3 "amigo""#).unwrap();
+        match stmt {
+            Statement::Query(q) => assert!(q.traversal.is_some()),
+            other => panic!("expected Query, got {other:?}"),
+        }
+    }
+
+    /// FIND-526: una keyword en minúscula se consumía como alias y la cláusula
+    /// siguiente se perdía — `FROM Doc where x = 1` devolvía TODOS los Doc.
+    /// La comparación reservada es case-insensitive desde FIND-526; estos
+    /// casos pinchan la regresión end-to-end (a nivel statement).
+    #[test]
+    fn test_lowercase_keyword_is_not_consumed_as_alias() {
+        for q in [
+            "FROM Doc where x = 1",
+            "FROM Doc limit 5",
+            "FROM Doc rank by score",
+            "SELECT * FROM Doc where x = 1",
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
     }
 }

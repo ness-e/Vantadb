@@ -84,6 +84,12 @@ pub const DERIVATION_DISCOUNT: f32 = 0.9;
 /// ADR-046 §D4): longer chains are rejected with `Error::Validation`.
 pub const MAX_DERIVATION_DEPTH: usize = 16;
 
+/// Standard EU AI Act Art. 50 provenance metadata field names (TEC-12).
+pub const META_AI_GENERATED: &str = "ai_generated";
+pub const META_SYNTHESIZER_MODEL: &str = "synthesizer_model";
+pub const META_CONFIDENCE_SCORE: &str = "confidence_score";
+pub const META_PROMPT_HASH: &str = "prompt_hash";
+
 /// Provenance class of a memory record (ADR-046 §D2):
 /// `Asserted` = direct claim from a writer; `Derived` = computed by the engine
 /// from `derived_from` parents. `#[non_exhaustive]` — may grow (e.g.
@@ -219,6 +225,28 @@ pub struct MemoryInput {
     /// of an already-quarantined key preserves the state either way (I2).
     #[serde(default)]
     pub quarantine: bool,
+    /// Optional merge policy for multi-writer / update resolution.
+    #[serde(default)]
+    pub merge_policy: Option<crate::sdk::merge::MergePolicy>,
+    /// Optional deduplication policy (FastGate).
+    #[serde(default)]
+    pub dedup_policy: Option<DedupPolicy>,
+}
+
+/// Policy for duplicate detection and FastGate pre-LLM routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DedupPolicy {
+    /// No deduplication check. Standard KV upsert.
+    #[default]
+    Off,
+    /// Fast exact duplicate detection (normalized content hash + namespace).
+    /// If identical content exists in the namespace, reinforces existing record without creating a new node.
+    Exact,
+    /// FastGate semantic duplicate detection.
+    /// Evaluates exact match, cosine similarity, and token Jaccard similarity.
+    /// Routes to NoopReinforce, Supersede, or Add.
+    Semantic,
 }
 
 impl MemoryInput {
@@ -243,7 +271,51 @@ impl MemoryInput {
             confidence: None,
             derived_from: None,
             quarantine: false,
+            merge_policy: None,
+            dedup_policy: None,
         }
+    }
+
+    /// Set the deduplication policy.
+    pub fn with_dedup_policy(mut self, policy: DedupPolicy) -> Self {
+        self.dedup_policy = Some(policy);
+        self
+    }
+
+    /// Set the merge policy.
+    pub fn with_merge_policy(mut self, policy: crate::sdk::merge::MergePolicy) -> Self {
+        self.merge_policy = Some(policy);
+        self
+    }
+
+    /// Set the vector.
+    pub fn with_vector(mut self, vector: Vec<f32>) -> Self {
+        self.vector = Some(vector);
+        self
+    }
+
+    /// Inject EU AI Act Art. 50 provenance metadata (TEC-12).
+    pub fn with_art50_provenance(
+        mut self,
+        synthesizer_model: impl Into<String>,
+        confidence_score: f32,
+        prompt_hash: impl Into<String>,
+    ) -> Self {
+        self.metadata
+            .insert(META_AI_GENERATED.to_string(), Value::Bool(true));
+        self.metadata.insert(
+            META_SYNTHESIZER_MODEL.to_string(),
+            Value::String(synthesizer_model.into()),
+        );
+        self.metadata.insert(
+            META_CONFIDENCE_SCORE.to_string(),
+            Value::Float(confidence_score as f64),
+        );
+        self.metadata.insert(
+            META_PROMPT_HASH.to_string(),
+            Value::String(prompt_hash.into()),
+        );
+        self
     }
 }
 
@@ -374,6 +446,46 @@ impl MemoryRecord {
     pub fn validity_overlaps(&self, from_ms: u64, to_ms: u64) -> bool {
         self.valid_at_ms < to_ms && self.invalid_at_ms.is_none_or(|inv| inv > from_ms)
     }
+
+    /// Whether this record carries EU AI Act Art. 50 provenance metadata (TEC-12).
+    pub fn is_ai_generated(&self) -> bool {
+        self.metadata
+            .get(META_AI_GENERATED)
+            .and_then(|v| match v {
+                Value::Bool(b) => Some(*b),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    /// The Art. 50 synthesizer model name if present (TEC-12).
+    pub fn synthesizer_model(&self) -> Option<&str> {
+        self.metadata
+            .get(META_SYNTHESIZER_MODEL)
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
+            })
+    }
+
+    /// The Art. 50 calibrated confidence score if present (TEC-12).
+    pub fn confidence_score(&self) -> Option<f32> {
+        self.metadata
+            .get(META_CONFIDENCE_SCORE)
+            .and_then(|v| match v {
+                Value::Float(f) => Some(*f as f32),
+                Value::Int(i) => Some(*i as f32),
+                _ => None,
+            })
+    }
+
+    /// The Art. 50 prompt hash if present (TEC-12).
+    pub fn prompt_hash(&self) -> Option<&str> {
+        self.metadata.get(META_PROMPT_HASH).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        })
+    }
 }
 
 /// Stable list options for namespace-scoped memory records.
@@ -459,6 +571,12 @@ pub struct NamespaceStats {
     pub expiring_soon: u64,
     /// Records whose TTL has already passed (expired).
     pub expired: u64,
+    /// Number of records that have a live vector attached (TEC-14).
+    #[serde(default)]
+    pub live_vector_count: u64,
+    /// Estimated memory/storage size in bytes for the records in this namespace (TEC-14).
+    #[serde(default)]
+    pub estimated_bytes: u64,
 }
 
 /// Map of namespace → [`NamespaceStats`], in BTreeMap (key-sorted) order.

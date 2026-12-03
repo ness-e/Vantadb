@@ -199,6 +199,7 @@ fn present_globals(counts: &[u64]) -> Vec<u64> {
 /// Read-only salvage preview: coherent prefix + explicit discards.
 /// Never mutates; `Ok` even when incoherent (that is the point).
 #[cfg(any(feature = "cli", test))]
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct SalvagePreview {
     /// Durable per-shard counts as read.
@@ -287,6 +288,7 @@ fn quarantine_and_truncate(shard_path: &Path, valid_end: u64) -> Result<PathBuf>
 /// Mutating salvage: truncate shards to the coherent prefix (quarantined).
 /// Returns the post-salvage preview (coherent) plus pre counts in `SalvageDone`.
 #[cfg(any(feature = "cli", test))]
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct SalvageDone {
     /// Counts before truncation.
@@ -331,6 +333,7 @@ pub(crate) fn salvage(base_path: &Path, num_shards: usize) -> Result<SalvageDone
 /// come from `detect_shard_count`/`read_shard_meta` (same resolution as
 /// recovery and salvage). Read-only: never truncates, quarantines or mutates.
 #[cfg(any(feature = "cli", test))]
+#[allow(dead_code)]
 pub(crate) fn verify_shards(
     base_path: &Path,
     num_shards: usize,
@@ -359,6 +362,7 @@ pub(crate) fn verify_shards(
 
 impl ShardedWal {
     /// Create a new `ShardedWal` with the given base path, shard count, and sync mode.
+    #[allow(dead_code)]
     pub fn new(
         base_path: &Path,
         num_shards: usize,
@@ -374,6 +378,54 @@ impl ShardedWal {
         sync_mode: crate::config::SyncMode,
         wal_buffer_size: usize,
         flush_threshold: Option<usize>,
+    ) -> Result<Self> {
+        Self::new_impl(
+            base_path,
+            num_shards,
+            sync_mode,
+            wal_buffer_size,
+            flush_threshold,
+            None,
+        )
+    }
+
+    /// Create a new **encrypted** `ShardedWal` (WAL format v4, ADR-0057 W2).
+    ///
+    /// The context is **shared by every shard**: one DEK means one nonce
+    /// space, so a per-shard counter would reuse nonces. Each shard file
+    /// keeps its own frame ordinal (the AAD slot), exactly like the
+    /// monolithic WAL.
+    #[cfg(feature = "encryption")]
+    // The engine wiring that opens the encrypted WAL from the configuration
+    // lands with the activation wave (W6); until then this constructor is
+    // only exercised by the tests of this wave.
+    #[allow(dead_code)]
+    pub fn new_encrypted(
+        base_path: &Path,
+        num_shards: usize,
+        sync_mode: crate::config::SyncMode,
+        wal_buffer_size: usize,
+        flush_threshold: Option<usize>,
+        crypto: crate::wal::WalCrypto,
+    ) -> Result<Self> {
+        Self::new_impl(
+            base_path,
+            num_shards,
+            sync_mode,
+            wal_buffer_size,
+            flush_threshold,
+            Some(crypto),
+        )
+    }
+
+    #[cfg_attr(not(feature = "encryption"), allow(unused_variables))]
+    fn new_impl(
+        base_path: &Path,
+        num_shards: usize,
+        sync_mode: crate::config::SyncMode,
+        wal_buffer_size: usize,
+        flush_threshold: Option<usize>,
+        crypto: Option<crate::wal::WalCryptoSlot>,
     ) -> Result<Self> {
         // AUDREP-16: reconcile to the layout actually on disk. The requested
         // `num_shards` only applies to a brand-new WAL. Opening an existing WAL
@@ -400,12 +452,35 @@ impl ShardedWal {
             } else {
                 base_path.to_path_buf()
             };
-            let writer = WalWriter::open_with_buffer(
-                &shard_path,
-                sync_mode,
-                wal_buffer_size,
-                flush_threshold,
-            )?;
+            let writer = {
+                #[cfg(feature = "encryption")]
+                {
+                    match &crypto {
+                        Some(c) => WalWriter::open_encrypted_with_buffer(
+                            &shard_path,
+                            sync_mode,
+                            wal_buffer_size,
+                            flush_threshold,
+                            c.clone(),
+                        )?,
+                        None => WalWriter::open_with_buffer(
+                            &shard_path,
+                            sync_mode,
+                            wal_buffer_size,
+                            flush_threshold,
+                        )?,
+                    }
+                }
+                #[cfg(not(feature = "encryption"))]
+                {
+                    WalWriter::open_with_buffer(
+                        &shard_path,
+                        sync_mode,
+                        wal_buffer_size,
+                        flush_threshold,
+                    )?
+                }
+            };
             shards.push(Arc::new(Mutex::new(writer)));
         }
 
@@ -419,7 +494,25 @@ impl ShardedWal {
         // behind and tripping verify_shard_counts on the next recovery
         // (truncated-shard abort). WalWriter counts the durable on-disk records
         // when it opens a file, so the next write continues the sequence.
-        let durable_records: u64 = shards.iter().map(|s| s.lock().record_count()).sum();
+        // CRASH-01: also take into account durable records in rotated segments.
+        let durable_records: u64 = shards
+            .iter()
+            .map(|s| {
+                let live_path = s.lock().path().to_path_buf();
+                let rotated_count: u64 = enumerate_rotated_segments(&live_path)
+                    .iter()
+                    .filter_map(|p| WalReader::open(p).ok())
+                    .map(|mut r| {
+                        let mut c = 0u64;
+                        while r.next_record().ok().flatten().is_some() {
+                            c += 1;
+                        }
+                        c
+                    })
+                    .sum();
+                rotated_count + s.lock().record_count()
+            })
+            .sum();
         let next_shard = (durable_records % num_shards as u64) as usize;
 
         Ok(Self {
@@ -478,6 +571,8 @@ impl ShardedWal {
     /// Since records are distributed round-robin across shards, each shard
     /// skips at most `ceil(checkpoint_seq / num_shards)` of its own records,
     /// with the first `checkpoint_seq % num_shards` shards skipping one extra.
+    #[cfg_attr(not(feature = "encryption"), allow(unused_variables))]
+    #[allow(dead_code)]
     pub fn recover(
         &self,
         checkpoint_seq: u64,
@@ -490,25 +585,51 @@ impl ShardedWal {
         let mut records = Vec::new();
 
         for (i, shard) in self.shards.iter().enumerate() {
-            let path = {
+            let (path, key) = {
                 let guard = shard.lock();
-                guard.path().to_path_buf()
+                #[cfg(feature = "encryption")]
+                let key = guard.crypto().map(|c| c.key());
+                #[cfg(not(feature = "encryption"))]
+                let key = ();
+                (guard.path().to_path_buf(), key)
             };
-            if !path.exists() {
+            let mut seg_paths = enumerate_rotated_segments(&path);
+            if path.exists() {
+                seg_paths.push(path.clone());
+            }
+            if seg_paths.is_empty() {
                 continue;
             }
-            let mut reader = WalReader::open(&path).map_err(|e| {
-                Error::wal_error(format!("Failed to open shard {} for recovery: {}", i, e))
-            })?;
 
             let shard_skip = skip_base + if (i as u64) < extra_shards { 1 } else { 0 };
             let mut current_seq = 0u64;
-            while let Some(record) = reader.next_record()? {
-                current_seq += 1;
-                if current_seq <= shard_skip {
-                    continue;
+            for seg_path in &seg_paths {
+                if let Ok(meta) = std::fs::metadata(seg_path) {
+                    if meta.len() < crate::wal::WalHeader::SIZE as u64 {
+                        continue;
+                    }
                 }
-                records.push((current_seq, i, record));
+                #[cfg(feature = "encryption")]
+                let reader = match &key {
+                    Some(k) => WalReader::open_with_key(seg_path, k.clone()),
+                    None => WalReader::open(seg_path),
+                };
+                #[cfg(not(feature = "encryption"))]
+                let reader = WalReader::open(seg_path);
+                let mut reader = reader.map_err(|e| {
+                    Error::wal_error(format!(
+                        "Failed to open segment {:?} of shard {} for recovery: {}",
+                        seg_path, i, e
+                    ))
+                })?;
+
+                while let Some(record) = reader.next_record()? {
+                    current_seq += 1;
+                    if current_seq <= shard_skip {
+                        continue;
+                    }
+                    records.push((current_seq, i, record));
+                }
             }
             shard_counts[i] = current_seq;
         }
@@ -538,6 +659,7 @@ impl ShardedWal {
     /// serialize anyway, so a thread per shard on every flush was pure spawn
     /// overhead. Durability contract unchanged — all shards are synced before
     /// this returns.
+    #[allow(dead_code)]
     pub fn flush_all(&self) -> Result<()> {
         for shard in &self.shards {
             shard.lock().sync()?;
@@ -546,7 +668,22 @@ impl ShardedWal {
     }
 
     /// Rotate all shards (flush, archive, and start fresh WAL files).
+    ///
+    /// The rotation itself is a re-open of the same segment (the history stays
+    /// in one file so the recovery can replay it), so this is also the place
+    /// where the **physical erasure** of the deleted payloads happens
+    /// (FIND-343): the deleted nodes' records are replaced by payload-free
+    /// tombstones before the segment is re-opened.
+    ///
+    /// The erasure is opportunistic: a failure never fails the rotation (it
+    /// is a privacy improvement, not a durability step).
     pub fn rotate_all(&self) -> Result<()> {
+        if let Err(err) = self.redact_erased() {
+            tracing::warn!(
+                error = %err,
+                "WAL physical erasure skipped: the deleted payloads stay in the segments"
+            );
+        }
         for shard in &self.shards {
             // Hold the lock across sync + swap (AUDREP-15): releasing it between
             // the two lets a concurrent append() land on the old writer after it
@@ -554,12 +691,80 @@ impl ShardedWal {
             let mut guard = shard.lock();
             let path = guard.path().to_path_buf();
             guard.sync()?;
-            *guard = WalWriter::open_with_buffer(
+            // The fresh segment keeps the encryption context: an encrypted WAL
+            // stays encrypted across a rotation.
+            #[cfg(feature = "encryption")]
+            let writer = match guard.crypto() {
+                Some(c) => WalWriter::open_encrypted_with_buffer(
+                    &path,
+                    self.sync_mode,
+                    self.wal_buffer_size,
+                    self.flush_threshold,
+                    c.clone(),
+                )?,
+                None => WalWriter::open_with_buffer(
+                    &path,
+                    self.sync_mode,
+                    self.wal_buffer_size,
+                    self.flush_threshold,
+                )?,
+            };
+            #[cfg(not(feature = "encryption"))]
+            let writer = WalWriter::open_with_buffer(
                 &path,
                 self.sync_mode,
                 self.wal_buffer_size,
                 self.flush_threshold,
             )?;
+            *guard = writer;
+        }
+        Ok(())
+    }
+
+    /// Archive current WAL segments to `<shard>.wal.<timestamp>` and start fresh WAL segments (CRASH-01).
+    #[allow(dead_code)]
+    pub fn force_rotate_to_archive(&self) -> Result<()> {
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        for (i, shard) in self.shards.iter().enumerate() {
+            let mut guard = shard.lock();
+            let path = guard.path().to_path_buf();
+            guard.sync()?;
+            let archive_name = format!(
+                "{}.{}",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                now + i as u128
+            );
+            let archive_path = path.with_file_name(&archive_name);
+            std::fs::rename(&path, &archive_path)?;
+            crate::utils::fs::sync_parent_dir(&archive_path)?;
+
+            #[cfg(feature = "encryption")]
+            let writer = match guard.crypto() {
+                Some(c) => WalWriter::open_encrypted_with_buffer(
+                    &path,
+                    self.sync_mode,
+                    self.wal_buffer_size,
+                    self.flush_threshold,
+                    c.clone(),
+                )?,
+                None => WalWriter::open_with_buffer(
+                    &path,
+                    self.sync_mode,
+                    self.wal_buffer_size,
+                    self.flush_threshold,
+                )?,
+            };
+            #[cfg(not(feature = "encryption"))]
+            let writer = WalWriter::open_with_buffer(
+                &path,
+                self.sync_mode,
+                self.wal_buffer_size,
+                self.flush_threshold,
+            )?;
+            *guard = writer;
         }
         Ok(())
     }
@@ -568,6 +773,210 @@ impl ShardedWal {
     pub fn total_record_count(&self) -> u64 {
         self.shards.iter().map(|s| s.lock().record_count()).sum()
     }
+
+    /// Physically erase the payloads of the **deleted** nodes from every WAL
+    /// segment (FIND-343).
+    ///
+    /// A node is *erased* when its **last effective** record in the global
+    /// WAL order is a `Delete`: the node does not exist any more, so the
+    /// payloads its earlier records carry are dead bytes. Every record of
+    /// such a node is replaced by a payload-free tombstone:
+    ///
+    /// * the record **count** does not change, so the `checkpoint_seq`
+    ///   semantics ("the first N records are already applied") stay exact;
+    /// * the replayed **state** does not change: a deleted node is absent
+    ///   with and without the redaction;
+    /// * the VER-01 chain is recomputed over the new frames.
+    ///
+    /// The global order is the one the recovery uses: the records are sorted
+    /// by `(per-shard index, shard index)`, and the per-shard index runs
+    /// across the rotated segments of that shard (oldest first).
+    ///
+    /// "Effective" skips the records of a transaction that was never
+    /// committed: a `Delete` inside an aborted transaction never happened, so
+    /// the node it names is **not** erased.
+    ///
+    /// The pass is opportunistic: an encrypted (v4) segment, a corrupt tail
+    /// and a segment with nothing to redact are left alone.
+    pub(crate) fn redact_erased(&self) -> Result<crate::wal::WalRedactReport> {
+        use crate::wal::{record_node_id, WalRedactReport};
+        use std::collections::HashMap;
+
+        // ponytail: the pass rewrites every segment (O(segment bytes)) and
+        // runs only in `compact_wal` — never in the insert/delete hot path.
+        // The ceiling is the auto-rotate size (256 MiB): a full-size segment
+        // costs one extra copy of itself per compaction. Split the segments
+        // or amortize the rewrite if that ever shows up in a profile.
+
+        // ── 1. Collect the segments of every shard (oldest first) ──
+        let mut segments: Vec<(usize, PathBuf)> = Vec::new();
+        for (i, shard) in self.shards.iter().enumerate() {
+            let live = shard.lock().path().to_path_buf();
+            for archive in rotated_segments(&live) {
+                segments.push((i, archive));
+            }
+            segments.push((i, live));
+        }
+
+        // ── 2. Read the records and compute the erase set ──
+        // `last[id]` = (per-shard index, shard index, is_delete) of the last
+        // **effective** record of that node.
+        let mut last: HashMap<u128, (u64, usize, bool)> = HashMap::new();
+        let mut per_shard_index: HashMap<usize, u64> = HashMap::new();
+        // The fate of every transaction: a record inside a transaction that
+        // never committed never happened. The commit/abort marker can sit in
+        // another segment than the records it closes, so the fates are read
+        // first, over every segment.
+        let mut committed: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for (_, path) in &segments {
+            let Ok(mut reader) = WalReader::open(path) else {
+                // A segment that cannot be read (an **encrypted** v4 one, or a
+                // foreign file) makes the global order unknowable: the pass
+                // is skipped rather than redacting on a partial view.
+                return Ok(crate::wal::WalRedactReport {
+                    segments: segments.len() as u64,
+                    skipped: Some("a segment is not readable (encrypted or foreign)"),
+                    ..Default::default()
+                });
+            };
+            while let Ok(Some(record)) = reader.next_record() {
+                if let WalRecord::Commit(txn) = record {
+                    committed.insert(txn);
+                }
+            }
+        }
+        for (shard_idx, path) in &segments {
+            let Ok(mut reader) = WalReader::open(path) else {
+                continue;
+            };
+            let base = *per_shard_index.entry(*shard_idx).or_insert(0);
+            let mut index = base;
+            let mut current_txn: Option<u64> = None;
+            while let Ok(Some(record)) = reader.next_record() {
+                let effective = match current_txn {
+                    None => true,
+                    Some(txn) => committed.contains(&txn),
+                };
+                if effective {
+                    if let Some(id) = record_node_id(&record) {
+                        let key = (index, *shard_idx);
+                        let replace = last
+                            .get(&id)
+                            .map(|(i, s, _)| (*i, *s) < key)
+                            .unwrap_or(true);
+                        if replace {
+                            last.insert(
+                                id,
+                                (
+                                    index,
+                                    *shard_idx,
+                                    matches!(record, WalRecord::Delete { .. }),
+                                ),
+                            );
+                        }
+                    }
+                }
+                index += 1;
+                match &record {
+                    WalRecord::Begin(txn) => current_txn = Some(*txn),
+                    WalRecord::Commit(_) | WalRecord::Abort(_) => current_txn = None,
+                    _ => {}
+                }
+            }
+            per_shard_index.insert(*shard_idx, index);
+        }
+
+        let erased: std::collections::HashSet<u128> = last
+            .iter()
+            .filter(|(_, (_, _, is_delete))| *is_delete)
+            .map(|(id, _)| *id)
+            .collect();
+
+        // ── 3. Redact every segment ──
+        let predicate =
+            |record: &WalRecord| record_node_id(record).is_some_and(|id| erased.contains(&id));
+        let mut report = WalRedactReport {
+            segments: segments.len() as u64,
+            ..Default::default()
+        };
+        let live_paths: Vec<PathBuf> = self
+            .shards
+            .iter()
+            .map(|s| s.lock().path().to_path_buf())
+            .collect();
+        for (shard_idx, path) in &segments {
+            let outcome = if live_paths.contains(path) {
+                let mut writer = self.shards[*shard_idx].lock();
+                writer.redact_erased(&predicate)?
+            } else {
+                redact_archived_segment(path, &predicate)?
+            };
+            report.scanned += outcome.scanned;
+            report.redacted += outcome.redacted;
+            report.bytes_before += outcome.bytes_before;
+            report.bytes_after += outcome.bytes_after;
+            if report.skipped.is_none() {
+                report.skipped = outcome.skipped;
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// The rotated segments of a shard, oldest first (chronological order).
+///
+/// `try_auto_rotate` renames `<shard>.wal` to `<shard>.wal.<millis>`; the
+/// suffix is the rotation timestamp, so the numeric order of the
+/// suffixes is the chronological one.
+pub(crate) fn enumerate_rotated_segments(live: &Path) -> Vec<PathBuf> {
+    let dir = live.parent().unwrap_or(Path::new("."));
+    let name = live
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prefix = format!("{name}.");
+    let mut found: Vec<(u128, PathBuf)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let Some(suffix) = file_name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(ts) = suffix.parse::<u128>() {
+            found.push((ts, entry.path()));
+        }
+    }
+    found.sort_by_key(|(ts, _)| *ts);
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+pub(crate) fn rotated_segments(live: &Path) -> Vec<PathBuf> {
+    enumerate_rotated_segments(live)
+}
+
+/// Redact a **rotated** segment (an archive): it is not open by any writer,
+/// so the swap can be done in place.
+fn redact_archived_segment(
+    path: &Path,
+    erased: &dyn Fn(&WalRecord) -> bool,
+) -> Result<crate::wal::SegmentRedact> {
+    use crate::wal::{scratch_path, swap_segment, write_redacted_segment};
+    let tmp = scratch_path(path);
+    let outcome = write_redacted_segment(path, &tmp, erased)?;
+    if outcome.redacted == 0 {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(outcome);
+    }
+    if let Err(err) = swap_segment(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(outcome)
 }
 
 impl std::fmt::Debug for ShardedWal {
@@ -586,12 +995,57 @@ mod tests {
     use crate::config::SyncMode;
     use crate::node::UnifiedNode;
 
-    fn test_wal_path() -> PathBuf {
-        std::env::temp_dir().join(format!("vanta_test_sharded_{}", rand::random::<u32>()))
+    /// Per-test scratch path. The returned `TempDir` **must stay bound** for the
+    /// whole test body: it owns the directory, so the shard files *and* the
+    /// `<shard>.corrupt` quarantine siblings die with the tree. `clean_shards`
+    /// only ever deleted the files it knew about, so the quarantine residue
+    /// used to survive in `%TEMP%` forever (FIND-744). Bind it first: locals
+    /// drop in reverse order, so writers/readers close before the tree goes.
+    fn test_wal_path() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().expect("create per-test temp dir");
+        // No nonce needed: the `TempDir` is already unique per test, so a fixed
+        // base name carries no collision risk (FIND-744).
+        let path = tmp.path().join("vanta_test_sharded");
+        (tmp, path)
     }
 
     fn make_record(id: u128) -> WalRecord {
         WalRecord::Insert(UnifiedNode::new(id))
+    }
+
+    #[test]
+    fn test_verify_shard_counts_shapes() {
+        let accepted: &[&[u64]] = &[
+            &[],
+            &[5],
+            &[0, 0, 0, 0],
+            &[1, 0, 0, 0],
+            &[2, 1, 1],
+            &[2, 2, 2, 1],
+            &[3, 3, 3, 3],
+        ];
+        for counts in accepted {
+            assert!(
+                verify_shard_counts(counts).is_none(),
+                "coherent counts rejected: {counts:?}"
+            );
+        }
+
+        let rejected: &[(&[u64], usize)] = &[
+            (&[2, 1, 2, 2], 1),
+            (&[0, 1, 1, 1], 0),
+            (&[3, 1, 1, 1], 1),
+            (&[1, 2], 0),
+            (&[2, 2, 1, 2], 2),
+        ];
+        for (counts, shard) in rejected {
+            let message = verify_shard_counts(counts)
+                .unwrap_or_else(|| panic!("incoherent counts accepted: {counts:?}"));
+            assert!(
+                message.contains(&format!("shard {shard}")),
+                "expected shard {shard} in error for {counts:?}: {message}"
+            );
+        }
     }
 
     /// Helper: remove shard files for cleanup.
@@ -624,11 +1078,107 @@ mod tests {
         }
     }
 
+    // ─── FIND-343: physical erasure of the deleted payloads ──────────
+
+    /// A node whose payload carries the canary.
+    fn node_with_canary(id: u128, canary: &str) -> UnifiedNode {
+        let mut node = UnifiedNode::new(id);
+        node.set_field(
+            "payload",
+            crate::node::FieldValue::String(canary.to_string()),
+        );
+        node
+    }
+
+    /// Whether the file still holds the canary.
+    fn file_contains(path: &Path, canary: &str) -> bool {
+        let bytes = std::fs::read(path).unwrap_or_default();
+        bytes.windows(canary.len()).any(|w| w == canary.as_bytes())
+    }
+
+    /// FIND-343: the payload of a deleted node is erased even when the
+    /// `Insert` and the `Delete` landed in **different shards** — the erase
+    /// set is computed in the global WAL order, not per shard.
+    #[test]
+    fn redact_erased_erases_across_shards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let canary = "FIND343-sharded-canary-7a2f";
+
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        sw.append(&WalRecord::Insert(node_with_canary(5, canary)))
+            .unwrap();
+        sw.append(&WalRecord::Delete { id: 5 }).unwrap();
+        sw.flush_all().unwrap();
+        let count_before = sw.total_record_count();
+
+        let shard0 = dir.path().join("vanta.shard0.wal");
+        let shard1 = dir.path().join("vanta.shard1.wal");
+        assert!(
+            file_contains(&shard0, canary),
+            "the Insert must land in shard 0"
+        );
+
+        let report = sw.redact_erased().unwrap();
+        assert_eq!(report.redacted, 1, "one record carries the payload");
+        assert!(
+            !file_contains(&shard0, canary),
+            "the deleted payload survived in shard 0"
+        );
+        assert_eq!(
+            sw.total_record_count(),
+            count_before,
+            "the record count must not change: the checkpoint_seq semantics depend on it"
+        );
+        // The tombstone survives: the node stays deleted after the replay.
+        let mut reader = WalReader::open(&shard1).unwrap();
+        let mut tombstones = Vec::new();
+        while let Some(record) = reader.next_record().unwrap() {
+            if let WalRecord::Delete { id } = record {
+                tombstones.push(id);
+            }
+        }
+        assert_eq!(tombstones, vec![5], "the tombstone must survive");
+    }
+
+    /// FIND-343: the payload is erased from the **rotated** segments too —
+    /// the WAL archives are the ones an attacker reads first.
+    #[test]
+    fn redact_erased_erases_the_rotated_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let canary = "FIND343-archive-canary-3e8b";
+
+        // The insert lands in a segment that is then rotated by hand (the
+        // auto-rotate only fires at 256 MiB).
+        {
+            let mut writer = WalWriter::open(&path, SyncMode::Periodic).unwrap();
+            writer
+                .append(&WalRecord::Insert(node_with_canary(6, canary)))
+                .unwrap();
+            writer.sync().unwrap();
+        }
+        let archive = dir.path().join("vanta.wal.1700000000000");
+        std::fs::rename(&path, &archive).unwrap();
+
+        // The live segment carries the tombstone.
+        let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
+        sw.append(&WalRecord::Delete { id: 6 }).unwrap();
+        sw.flush_all().unwrap();
+
+        let report = sw.redact_erased().unwrap();
+        assert_eq!(report.redacted, 1, "one record carries the payload");
+        assert!(
+            !file_contains(&archive, canary),
+            "the deleted payload survived in the rotated segment"
+        );
+    }
+
     // ─── Construction ───────────────────────────────────────────
 
     #[test]
     fn test_new_single_shard() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
         assert_eq!(sw.num_shards, 1);
         assert_eq!(sw.shards.len(), 1);
@@ -637,7 +1187,7 @@ mod tests {
 
     #[test]
     fn test_new_multiple_shards() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 4, SyncMode::Periodic).unwrap();
         assert_eq!(sw.num_shards, 4);
         assert_eq!(sw.shards.len(), 4);
@@ -646,7 +1196,7 @@ mod tests {
 
     #[test]
     fn test_new_zero_shards_defaults_to_one() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 0, SyncMode::Periodic).unwrap();
         assert_eq!(sw.num_shards, 1);
         assert_eq!(sw.shards.len(), 1);
@@ -655,7 +1205,7 @@ mod tests {
 
     #[test]
     fn test_new_with_buffer_custom_parameters() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new_with_buffer(&path, 2, SyncMode::Periodic, 128 * 1024, Some(10))
             .unwrap();
         assert_eq!(sw.num_shards, 2);
@@ -666,7 +1216,7 @@ mod tests {
 
     #[test]
     fn test_debug_format() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
         let fmt = format!("{:?}", sw);
         assert!(fmt.contains("ShardedWal"));
@@ -678,7 +1228,7 @@ mod tests {
 
     #[test]
     fn test_append_single_record() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
         sw.append(&make_record(42)).unwrap();
         assert_eq!(sw.total_record_count(), 1);
@@ -687,7 +1237,7 @@ mod tests {
 
     #[test]
     fn test_append_multiple_records() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
         sw.append(&make_record(1)).unwrap();
         sw.append(&make_record(2)).unwrap();
@@ -698,7 +1248,7 @@ mod tests {
 
     #[test]
     fn test_append_round_robin_distribution() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let num_shards = 3;
         let sw = ShardedWal::new(&path, num_shards, SyncMode::Periodic).unwrap();
 
@@ -721,7 +1271,7 @@ mod tests {
 
     #[test]
     fn test_append_round_robin_uneven() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let num_shards = 3;
         let sw = ShardedWal::new(&path, num_shards, SyncMode::Periodic).unwrap();
 
@@ -738,7 +1288,7 @@ mod tests {
 
     #[test]
     fn test_append_all_record_variants() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
 
         sw.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
@@ -761,7 +1311,7 @@ mod tests {
 
     #[test]
     fn test_batch_append_multiple_records() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         let records: Vec<WalRecord> = (0..10).map(make_record).collect();
@@ -772,7 +1322,7 @@ mod tests {
 
     #[test]
     fn test_batch_append_empty() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 3, SyncMode::Periodic).unwrap();
         sw.batch_append(vec![]).unwrap();
         assert_eq!(sw.total_record_count(), 0);
@@ -781,7 +1331,7 @@ mod tests {
 
     #[test]
     fn test_batch_append_single_record() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 3, SyncMode::Periodic).unwrap();
         sw.batch_append(vec![make_record(99)]).unwrap();
         assert_eq!(sw.total_record_count(), 1);
@@ -792,7 +1342,7 @@ mod tests {
 
     #[test]
     fn test_flush_all() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         sw.append(&make_record(1)).unwrap();
@@ -804,7 +1354,7 @@ mod tests {
 
     #[test]
     fn test_flush_all_empty() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
         // Flush with no records should succeed
         sw.flush_all().unwrap();
@@ -816,7 +1366,7 @@ mod tests {
 
     #[test]
     fn test_total_record_count_empty() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 3, SyncMode::Periodic).unwrap();
         assert_eq!(sw.total_record_count(), 0);
         clean_shards(&path, 3);
@@ -824,7 +1374,7 @@ mod tests {
 
     #[test]
     fn test_total_record_count_after_ops() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         assert_eq!(sw.total_record_count(), 0);
@@ -841,7 +1391,7 @@ mod tests {
 
     #[test]
     fn test_rotate_all_reopens_files() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         sw.append(&make_record(1)).unwrap();
@@ -864,7 +1414,7 @@ mod tests {
 
     #[test]
     fn test_rotate_all_empty() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         // Rotating with no records should succeed
@@ -877,7 +1427,7 @@ mod tests {
 
     #[test]
     fn test_recover_all_records() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         sw.append(&make_record(10)).unwrap();
@@ -897,7 +1447,7 @@ mod tests {
 
     #[test]
     fn test_recover_with_checkpoint_skips_old_records() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         sw.append(&make_record(10)).unwrap();
@@ -919,7 +1469,7 @@ mod tests {
 
     #[test]
     fn test_recover_checkpoint_global_seq_4_shards() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 4, SyncMode::Periodic).unwrap();
 
         // Write 8 records (2 per shard via round-robin)
@@ -952,7 +1502,7 @@ mod tests {
 
     #[test]
     fn test_recover_empty_wal() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         let mut recovered = Vec::new();
@@ -968,7 +1518,7 @@ mod tests {
 
     #[test]
     fn test_recover_missing_shard_file_skips_gracefully() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
 
         // Write to shard 0 only (odd number of round-robins)
@@ -998,7 +1548,7 @@ mod tests {
 
     #[test]
     fn test_append_to_rotated_wal_works() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
 
         sw.append(&make_record(1)).unwrap();
@@ -1016,7 +1566,7 @@ mod tests {
 
     #[test]
     fn test_meta_persists_resolved_shard_count() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         ShardedWal::new(&path, 3, SyncMode::Periodic).unwrap();
         assert_eq!(read_shard_meta(&path), Some(3));
         clean_shards(&path, 3);
@@ -1024,7 +1574,7 @@ mod tests {
 
     #[test]
     fn test_reopen_with_different_shard_count_no_loss() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         {
             let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
             for i in 0..6 {
@@ -1050,7 +1600,7 @@ mod tests {
 
     #[test]
     fn test_reopen_single_file_legacy_with_multi_shard_request() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         {
             let sw = ShardedWal::new(&path, 1, SyncMode::Periodic).unwrap();
             for i in 0..3 {
@@ -1078,7 +1628,7 @@ mod tests {
 
     #[test]
     fn test_reopen_resumes_round_robin_position() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         {
             let sw = ShardedWal::new(&path, 4, SyncMode::Periodic).unwrap();
             sw.append(&make_record(1)).unwrap();
@@ -1129,7 +1679,7 @@ mod tests {
 
     #[test]
     fn test_salvage_preview_truncated_reports_explicit_discards() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         {
             let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
             for i in 1..=4 {
@@ -1172,7 +1722,12 @@ mod tests {
 
     #[test]
     fn test_salvage_truncate_restores_coherent_recovery() {
-        let path = test_wal_path();
+        // FIND-744: this is the one test in the module whose reopen quarantines
+        // a torn tail into `<shard>.corrupt` — the 54 B residue that used to
+        // land loose in `%TEMP%` (measured: +1 file per run of this test, 0 for
+        // its siblings). `close()` makes the cleanup falsable: `Drop` swallows
+        // the delete error.
+        let (tmp, path) = test_wal_path();
         {
             let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
             for i in 1..=4 {
@@ -1226,11 +1781,15 @@ mod tests {
         for b in done.backups {
             let _ = std::fs::remove_file(b);
         }
+        // Drop the last writer before the tree: Windows cannot delete a
+        // directory that still holds an open handle.
+        drop(sw);
+        tmp.close().expect("per-test temp dir must be removable");
     }
 
     #[test]
     fn test_find354_recover_interleaved_writes_in_strict_global_seq_order() {
-        let path = test_wal_path();
+        let (_tmp, path) = test_wal_path();
         let num_shards = 4;
         let sw = ShardedWal::new(&path, num_shards, SyncMode::Periodic).unwrap();
 

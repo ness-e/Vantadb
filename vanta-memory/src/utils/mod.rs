@@ -1,7 +1,7 @@
 //! Orchestration utilities: pipeline manager, timers, locks, checkpointing.
 //!
-//! MEM-16: injectable clock ([`managed_timer`]), local state backend
-//! ([`local_backend`]), timer scanner, persistent checkpoint and the
+//! MEM-16: injectable clock (`managed_timer`), local state backend
+//! (`local_backend`), timer scanner, persistent checkpoint and the
 //! pipeline managers + factory.
 
 pub mod backup;
@@ -26,8 +26,9 @@ pub use backup::{
 pub use checkpoint::{Checkpoint, CheckpointError, CheckpointManager, RunnerSessionState};
 #[cfg(feature = "erasure")]
 pub use erasure::{
-    create_scope, erase_scope, open, seal, verify_erasure_receipt, ErasureError, ErasureReceipt,
-    ErasureVerification, ERASURE_DEK_NAMESPACE, ERASURE_RECEIPT_SCHEMA_VERSION,
+    create_scope, emit_cascade_erasure_receipt, erase_scope, open, seal, verify_erasure_receipt,
+    ErasureError, ErasureReceipt, ErasureVerification, ERASURE_DEK_NAMESPACE,
+    ERASURE_RECEIPT_SCHEMA_VERSION,
 };
 pub use local_backend::{BackendSnapshot, LocalStateBackend, PipelineSessionStatePatch};
 pub use managed_timer::{Clock, FakeClock, ManagedTimer, SystemClock};

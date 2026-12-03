@@ -10,20 +10,29 @@
 //! (arXiv:2304.03442v2 §4.2) — reflections are generated periodically,
 //! synthesize higher-level insights from recent observations and cite the
 //! records that served as evidence. The in-crate precedent is
-//! [`crate::core::dream`]: an optional LLM runner ([`Reflector`]) with an
+//! [`crate::core::dream`]: an optional LLM runner (`Reflector`) with an
 //! LLM-free deterministic degradation (P4) — without a runner the pass emits
 //! a digest lesson per scene (top-priority episodes, declared
-//! [`DIGEST_TOP`]); nothing blocks and nothing is lost.
+//! `DIGEST_TOP`); nothing blocks and nothing is lost.
 //!
 //! ## Invariants
 //!
-//! 1. **Never mutates `l1/<session>`** — reads via `read_session_records`,
-//!    writes only to `reflection/<session>/<run_id>`.
+//! 1. **Never mutates `l1/<session>`** — reads via
+//!    `read_active_session_records` (FIND-659: current records only — a
+//!    superseded episode is audit lineage, not lesson material; same leak
+//!    class as the FIND-277 L2 fix), writes only to
+//!    `reflection/<session>/<run_id>`.
 //! 2. **LLM-free by default** — deterministic lessons; a host may inject a
-//!    [`Reflector`] for true synthesis.
-//! 3. **Explicit precondition** — fewer than [`ReflectionConfig::min_episodic`]
-//!    episodes → [`ReflectionError::NotEnoughMaterial`] (skip is observable,
+//!    `Reflector` for true synthesis.
+//! 3. **Explicit precondition** — fewer than `ReflectionConfig::min_episodic`
+//!    episodes → `ReflectionError::NotEnoughMaterial` (skip is observable,
 //!    never silent).
+//! 4. **The caller owns retention** — every pass mints a new
+//!    `reflection/<sanitized_session>/<run_id>` (`generate_run_id` hashes
+//!    `now_ms`), and nothing in this crate prunes that prefix: the
+//!    decay/prune maintenance pass walks `l1/` only. A host that runs the pass
+//!    on a schedule must also delete old runs; the count grows with
+//!    `sessions × passes`, not with usage.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -36,7 +45,7 @@ use crate::core::abstractions::{MemoryRecord, MemoryType};
 use crate::core::conversation::sanitize_component;
 use crate::core::dream::generate_run_id;
 use crate::core::prompts::l1_extraction::epoch_ms_to_rfc3339;
-use crate::core::record::l1_reader::read_session_records;
+use crate::core::record::l1_reader::{is_active_record, read_active_session_records};
 use crate::core::record::L1Error;
 
 /// Top-`DIGEST_TOP` episodes (priority desc, then `updated_at` desc) cited in
@@ -47,7 +56,7 @@ pub const DIGEST_TOP: usize = 3;
 ///
 /// Ponytail: plain struct with builder-style overrides, no env vars — hosts
 /// construct one explicitly and hand it to [`reflect_session`]. `Debug` /
-/// `Clone` are hand-rolled: [`Reflector`] is a trait object (no auto
+/// `Clone` are hand-rolled: `Reflector` is a trait object (no auto
 /// `Debug`; `Clone` deliberately drops the runner, same choice as
 /// `DreamConfig`).
 pub struct ReflectionConfig {
@@ -129,7 +138,7 @@ pub trait Reflector: Send + Sync {
     ) -> Result<Vec<MemoryRecord>, String>;
 }
 
-/// Context handed to a [`Reflector`] when a host runs an LLM-driven pass.
+/// Context handed to a `Reflector` when a host runs an LLM-driven pass.
 #[derive(Debug, Clone)]
 pub struct ReflectionContext {
     pub session_id: String,
@@ -194,12 +203,12 @@ impl From<L1Error> for ReflectionError {
 // ── LLM-free digest (deterministic degradation, P4) ──
 
 /// Deterministic LLM-free reflection: one `WorkMethod` lesson per scene,
-/// built from the top-[`DIGEST_TOP`] episodes (priority desc, then
+/// built from the top-`DIGEST_TOP` episodes (priority desc, then
 /// `updated_at` desc) and citing **every** source id of the scene in
 /// `metadata.reflection.source_ids`.
 ///
 /// Pure function (no I/O): the digest is the P4 degradation of Park's
-/// synthesis — nothing blocks, nothing is lost; the [`Reflector`] runner
+/// synthesis — nothing blocks, nothing is lost; the `Reflector` runner
 /// replaces it with true synthesis when configured.
 pub fn reflect_episodic(
     records: &[MemoryRecord],
@@ -209,7 +218,7 @@ pub fn reflect_episodic(
     let mut by_scene: BTreeMap<&str, Vec<&MemoryRecord>> = BTreeMap::new();
     for record in records
         .iter()
-        .filter(|r| r.memory_type == MemoryType::Episodic)
+        .filter(|r| r.memory_type == MemoryType::Episodic && is_active_record(r))
     {
         by_scene
             .entry(record.scene_name.as_str())
@@ -337,11 +346,16 @@ pub fn load_reflection_run(
 
 /// Run one reflection pass over a session's episodic memory.
 ///
-/// Scans `l1/<session>` read-only, filters the episodic records, enforces the
-/// declared [`ReflectionConfig::min_episodic`] precondition, produces lessons
+/// Scans `l1/<session>` read-only — **active records only** (FIND-659):
+/// superseded episodes are invalidated facts kept for audit lineage, and
+/// must never feed lesson synthesis (same gate as the recall-facing
+/// readers, FIND-277) — filters the episodic records, enforces the
+/// declared `ReflectionConfig::min_episodic` precondition, produces lessons
 /// (runner when configured, deterministic digest otherwise) and persists the
 /// [`ReflectionRun`] under `reflection/<session>/<run_id>`. Pull-based — the
-/// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`).
+/// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`),
+/// and the owner also owns retention of the runs it creates: this crate has no
+/// pruning rule for `reflection/` (invariant 4 above).
 pub fn reflect_session(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
@@ -353,7 +367,9 @@ pub fn reflect_session(
             "session_id must not be empty".into(),
         ));
     }
-    let records = read_session_records(db, session_id)?;
+    // FIND-659: read_active_session_records, not the raw reader — superseded
+    // episodes would otherwise feed lessons (and count toward min_episodic).
+    let records = read_active_session_records(db, session_id)?;
     let episodes: Vec<MemoryRecord> = records
         .into_iter()
         .filter(|r| r.memory_type == MemoryType::Episodic)

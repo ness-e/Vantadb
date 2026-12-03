@@ -102,6 +102,7 @@ LISP used a custom `parse_sexpr()` tokenizer. Nom-based IQL parsing is more main
 The ROADMAP.md defers Query Language decisions to Phase 5. Based on this analysis:
 
 ### 3.1 SDK Query Builder (TSK-XXX)
+
 ```python
 # Builder pattern instead of string concatenation
 q = client.query_builder()
@@ -124,5 +125,5 @@ Implementing recursive LISP in the Rust engine was the wrong architecture. Push 
 ## See Also
 
 - [EXPERIMENTAL_GOVERNANCE_DESIGN](./EXPERIMENTAL_GOVERNANCE_DESIGN.md) — Governance was the companion system to LISP
-- [Backlog](../Backlog.md) — GOV-01 governance redesign, Phase 5 IQL enhancements
-- [ROADMAP.md](../strategy/ROADMAP.md) — Query Language decision deferred to Phase 5
+- Backlog — GOV-01 governance redesign, Phase 5 IQL enhancements
+- `ROADMAP.md` — Query Language decision deferred to Phase 5

@@ -8,7 +8,7 @@ tags: [vantadb, api]
 
 # Embedded SDK Reference
 
-> Core Rust SDK struct `Embedded` — the primary entry point for all embedded database operations. Used directly in Rust and exposed via [PyO3](../user/glosario/pyo3.md) (Python), wasm-bindgen (TypeScript), and [MCP](./MCP.md).
+> Core Rust SDK struct `Embedded` — the primary entry point for all embedded database operations. Used directly in Rust and exposed via PyO3 (Python), wasm-bindgen (TypeScript), and [MCP](./MCP.md).
 >
 > **Naming (ADR-0047 anti-stutter):** canonical names are `Embedded`, `Config`,
 > `MemoryRecord`, `SearchHit`, `Error`, `MemoryInput`, `MemoryFilter`. Legacy
@@ -46,6 +46,9 @@ let db = Embedded::from_engine(engine);
 | `open_readonly(path)` | Open an existing database in read-only mode |
 | `open_with_config(config)` | Open or create with full `Config` |
 | `from_engine(engine)` | Wrap an existing `Arc<StorageEngine>` handle |
+| `engine_handle()` | Returns the underlying storage engine handle `Arc<StorageEngine>` for testing and low-level engine operations |
+| `with_dedup_filter(filter)` | Override the deduplication filter with a custom `DuplicatePreventionFilter` handle |
+| `dedup_filter()` | Access the active deduplication filter `Arc<DuplicatePreventionFilter>` |
 
 ### Audit Log
 
@@ -79,7 +82,7 @@ CRUD operations for persistent memory records identified by `(namespace, key)` p
 | `count(namespace, filter)` | Count memory records in a namespace, optionally filtered by metadata. Returns `u64`. Filter uses `MemoryFilter` (equality + operators). `None` counts all records |
 | `list(namespace, options)` | List records in a namespace with cursor pagination. Returns `MemoryListPage` |
 | `list_namespaces()` | List all namespaces. Returns `Vec<String>` |
-| `search(request: MemorySearchRequest)` | [hybrid-search](../user/glosario/hybrid-search.md) (vector + lexical) search. Returns `Vec<MemorySearchHit>` |
+| `search(request: MemorySearchRequest)` | Hybrid search (vector + lexical) search. Returns `Vec<MemorySearchHit>` |
 | `search_page(request: MemorySearchRequest)` | Same pipeline as `search` with cursor-based pagination (WIRE-08). Returns `MemorySearchPage { hits, next_cursor, abstained, abstention_reason }`: `next_cursor` is `Some` only when the page is full (`hits.len() == top_k`); a short page is the last page. `abstained`/`abstention_reason` carry the selective-abstention signal (ADR-0046 §D2, SCH-07) when the configured `confidence_threshold` empties the page. Resume by passing the token back in `MemorySearchRequest::cursor` — the next page returns hits after the last returned hit's identity in the current ranking. Resume is **best-effort, not a snapshot**: a hit returned in a previous page can be returned again (or skipped) when interleaved writes reorder its rank across the anchor (BM25/IDF are recalculated corpus-wide on every write); writes that rank *before* the anchor are never duplicated. The token is bound to the request's plan fingerprint (mismatch → `SEARCH_CURSOR_INVALID`) and to the current process; pagination is rejected with `mmr`/`group_by`. See [SEARCH_PARITY](./SEARCH_PARITY.md) for the Milvus/Qdrant mapping |
 | `search_with_method(request, method)` | Same as `search` with an explicit index backend override for the dense-vector portion: `Some(IndexType::Ivf)` / `Some(IndexType::Scann)` / `Some(IndexType::Flat)` / `Some(IndexType::Hnsw)`. `None` (default) keeps automatic engine routing untouched; the shared engine config is never mutated (thread-safe, per-search override) |
 | `search_page_with_method(request, method)` | SCH-07: the page-shaped mirror of `search_with_method` — same hits as `search_with_method` plus the `MemorySearchPage` envelope (`next_cursor`, `abstained`, `abstention_reason`). Used by page-shaped transports (MCP `search_with_method`) so the abstention signal is never dropped at the `Vec` edge |
@@ -180,7 +183,7 @@ pub struct MemorySearchRequest {
 }
 ```
 
-*Note: Lexical search uses the [BM25](../user/glosario/bm25.md) algorithm.*
+*Note: Lexical search uses the BM25 algorithm.*
 
 #### v2 search options (ADR-0046, SCH-03/04/05)
 
@@ -415,7 +418,7 @@ Low-level operations on the node-graph model (numeric node IDs, edges, graph tra
 | `graph_accumulator_add(acc, node_id, delta)` | Atomically add `delta` to the accumulator for `node_id`. Returns the previous value |
 | `graph_accumulator_get(acc, node_id)` | Get the current value for `node_id`. Returns `Option<f64>` |
 | `graph_accumulator_snapshot(acc)` | Capture a consistent snapshot of all accumulator values. Returns `HashMap<u128, f64>` |
-| `search_vector(vector, top_k)` | Pure [hnsw](../user/glosario/hnsw.md) vector search. Returns `Vec<SearchHit>` |
+| `search_vector(vector, top_k)` | Pure HNSW vector search. Returns `Vec<SearchHit>` |
 | `query(iql_query)` | Execute IQL query string. Returns `QueryResult` |
 | `vacuum()` | Purge tombstoned nodes from the HNSW index. Returns a `VacuumReport` with counts and timing |
 | `pipeline(mode)` | Run the segment optimizer pipeline (vacuum → merge → reindex). Each phase is logged independently; a phase failure does not abort subsequent phases |
@@ -499,27 +502,50 @@ pub struct NodeRecord {
 
 ## Threads API
 
-Conversation threads with append-only messages and optional TTL expiry.
+Conversation threads with append-only messages and an optional TTL window.
+The TTL is **inactivity-based**: `send_message` re-arms it. Expiry is evaluated
+only when `purge_expired_threads()` runs — there is no background sweeper.
 
 | Method | Description |
 |--------|-------------|
-| `create_thread(title, ttl_secs)` | Create a new conversation thread. Returns the thread's numeric ID. Pass `title` for display and optional `ttl_secs` for auto-expiry |
-| `get_thread(thread_id)` | Retrieve a thread by its ID. Returns `Option<MessageThread>` |
+| `create_thread(title, ttl_secs)` | Create a new conversation thread. Returns the thread's numeric ID. Pass `title` for display and optional `ttl_secs` for a TTL window of that many seconds of inactivity |
+| `get_thread(thread_id)` | Retrieve a thread by its ID. Returns `Option<MessageThread>` (an expired thread stays readable until `purge_expired_threads()` runs) |
 | `list_threads(limit, offset)` | List threads with pagination. Returns `Vec<MessageThread>` |
 | `delete_thread(thread_id)` | Delete a thread by its ID |
-| `send_message(thread_id, role, content)` | Append a message to a thread. `role` is the message role (e.g., "user", "assistant") |
-| `purge_expired_threads()` | Purge threads whose TTL has expired. Returns the number of threads removed |
+| `send_message(thread_id, role, content)` | Append a message to a thread. `role` is the message role (e.g., "user", "assistant"). **Re-arms the thread's TTL** |
+| `purge_expired_threads()` | Purge threads whose TTL has expired — **this is the only mechanism that expires a thread**. Returns the number of threads removed |
 | `recover_archived_nodes(summary_id)` | Recover shadow-archived nodes that belonged to a summary node. Scans TombstoneStorage for nodes with a `belonged_to` edge targeting `summary_id`, re-activates them, and inserts them back into the active store. Returns `Vec<NodeRecord>` |
 
 ## Snapshots API
 
-Instant filesystem snapshots via hard links (Unix) or copy (Windows).
+Filesystem snapshots copy mutable files; Unix hard-links immutable WAL archives,
+sealed Fjall journals and Fjall tables/blobs. Windows copies all files. The
+capture holds the engine's `insert_lock` quiesce barrier across the whole mirror
+(FIND-651): in-process writers block up to `insert_lock_timeout_ms` and then fail
+with a retriable `Timeout`, so a snapshot taken while SDK writers are active is
+coherent — it observes a file set frozen at a commit boundary. The quiesce
+caveat now applies only to out-of-process writers: another process mutating the
+data files directly (raw copies/edits outside the engine) can still race the
+mirror; keep external writers quiesced or use the engine handle that owns them.
+Opening a snapshot path directly creates a data-only view and writes Fjall
+files in that snapshot directory. Use `restore_from` for a full restore.
+
+RocksDB snapshots copy files from a native checkpoint, not the live backend
+root. The inventory records the backend kind: SDK and scheduled restores reject
+a configured mismatch before staging. Static `StorageEngine::snapshot_restore`
+APIs have no config and warn instead; reopen with the snapshot's backend.
+Restore does not migrate between backends. Legacy snapshots have no kind.
+
+Scheduling and consuming pending restores are serialized by a bookkeeping
+lock. Contention beyond five seconds returns retriable `DatabaseBusy`; retry
+after the in-flight restore or scheduling operation completes.
 
 | Method | Description |
 |--------|-------------|
-| `create_snapshot(name)` | Create an instant point-in-time snapshot. All data files in the storage directory are hard-linked into `<data_dir>/snapshots/<name>` (O(1)) |
+| `create_snapshot(name)` | Capture data and backend files under `<data_dir>/snapshots/<name>`; a format marker and synced inventory manifest distinguish completed captures from incomplete ones. Existing names are rejected |
 | `list_snapshots()` | List all existing snapshot names. Returns `Vec<String>` |
-| `restore_from(config, name)` | DESTRUCTIVE static associated function: replace the live database directory with the contents of snapshot `<name>`, then reopen. Close every open handle first (`db.close()?; let db = Embedded::restore_from(config.clone(), "name")?;`). The current data is staged aside (atomic rename, sibling of `data_dir`) with best-effort rollback on failure; all snapshots survive the swap. `name` must be a plain identifier (path traversal rejected). Indexes rebuild from storage on reopen |
+| `restore_from(config, name)` | DESTRUCTIVE static associated function: restore snapshot `<name>` and reopen. Close every open handle first (`db.close()?; let db = Embedded::restore_from(config.clone(), "name")?;`). Data and backend are staged with rollback on I/O errors; legacy snapshots without either format marker restore data only. All snapshots survive the swap. `name` must be a plain identifier (path traversal rejected) |
+| `restore_from_with_backend(config, name)` | DESTRUCTIVE static associated function: same restore, backend compatibility checks and reopen behavior as `restore_from`. Returns `Result<(Embedded, bool)>`; the boolean reports whether backend state was restored. Legacy data-only snapshots return `false`. Close every open handle first; requires `fs2` |
 
 ### Restore flow
 
@@ -528,9 +554,23 @@ db.close()?;                                       // release the fs2 lock + han
 let db = Embedded::restore_from(config.clone(), "snap-1")?; // swap + reopen
 ```
 
-Restore requires exclusive access to the database directory: on Windows an open
-engine makes the swap fail loudly; on Unix an open handle would silently fork
-state, so always close/drop handles first (the SDK wrapper reopens for you).
+Restore requires exclusive access to the database directory: with `fs2`, an open
+engine causes the swap to fail on both Windows and Unix. Without the lock, an
+open handle could silently fork state on Unix. Always close/drop handles first
+(the SDK wrapper reopens for you).
+
+Restore is not a crash-atomic two-tree transaction. If an interruption or
+incomplete rollback leaves `data.pre_restore_*` or `backend.pre_restore_*`,
+subsequent opens fail closed and require manual recovery of those directories.
+Offline and scheduled restore require the `fs2` feature; builds without it
+reject restore requests rather than proceeding without a lock.
+The snapshot inventory validates file paths and lengths, not content hashes.
+
+The storage root is a managed directory —
+[STORAGE_FORMATS.md §6](STORAGE_FORMATS.md#6-reserved-names-at-the-storage-root)
+lists the names reserved for the backend and the restore machinery; a user
+file placed at the root under a backend-reserved name is staged aside and
+discarded by a complete restore.
 
 ## Skills API — Separate Module
 
@@ -580,19 +620,20 @@ per `(owner_agent, name)` while a head exists. Content is stored as-is
 | Method | Description |
 |--------|-------------|
 | `graphrag_search(namespace, query, query_vector)` | Run the GraphRAG pipeline: seed → expand → retrieve → generate context. Uses the default pipeline configuration (seed_k=10, hops=2, max=100, top_k=20). For custom settings, construct `GraphRagPipeline` directly. `query` and `query_vector` are optional |
+| `graphrag_search_with_pipeline(namespace, query, query_vector, pipeline)` | Run the GraphRAG pipeline with custom pipeline configuration (`GraphRagPipeline`). `query` and `query_vector` are optional |
 
 ## Maintenance
 
 | Method | Description |
 |--------|-------------|
-| `flush()` | Flush [wal](../user/glosario/wal.md) + [hnsw](../user/glosario/hnsw.md) to disk for durability |
-| `compact_wal()` | Archive [wal](../user/glosario/wal.md) file and start fresh |
-| `vacuum()` | Purge tombstoned nodes from the [hnsw](../user/glosario/hnsw.md) index. Returns a `VacuumReport` with counts and timing |
+| `flush()` | Flush WAL + HNSW to disk for durability |
+| `compact_wal()` | Archive WAL file and start fresh |
+| `vacuum()` | Purge tombstoned nodes from the HNSW index. Returns a `VacuumReport` with counts and timing |
 | `pipeline()` | Run the segment optimizer pipeline (vacuum → merge → reindex). Each phase is logged independently; a phase failure does not abort subsequent phases |
 | `optimizer_config()` | Return the current segment optimizer configuration |
 | `set_optimizer_config(config)` | Override the segment optimizer configuration. Takes effect on the next pipeline invocation |
 | `purge_expired()` | Delete TTL-expired records. Returns count purged |
-| `rebuild_index()` | Rebuild ANN ([hnsw](../user/glosario/hnsw.md)), derived, and text indexes. Returns `IndexRebuildReport` |
+| `rebuild_index()` | Rebuild ANN (HNSW), derived, and text indexes. Returns `IndexRebuildReport` |
 | `reindex_hnsw_from_text(namespace, page_size)` | Rebuild the vector index from text records using cursor-based pagination (`page_size` default 1000, max 1000). Safe alternative to unbounded enumeration |
 | `compact_layout()` | BFS-order physical compaction of vector store. Returns nodes compacted |
 
@@ -646,12 +687,12 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Bool(bool),
-    DateTime(chrono::DateTime<chrono::Utc>),
+    DateTime(jiff::Timestamp),
     ListString(Vec<String>),
     ListInt(Vec<i64>),
     ListFloat(Vec<f64>),
     ListBool(Vec<bool>),
-    ListDateTime(Vec<chrono::DateTime<chrono::Utc>>),
+    ListDateTime(Vec<jiff::Timestamp>),
     Null,
 }
 ```
@@ -690,6 +731,13 @@ pub struct MemorySearchHit {
     pub explanation: Option<SearchExplanationHit>,
 }
 ```
+
+`score` is higher-is-better. Its scale depends on the metric: for **cosine** (the default) it is
+the similarity ∈ [-1, 1]; for **Euclidean** it is the negated L2 distance (`-d`). Since
+FIND-411 the Euclidean scale is the same in every backend (the flat scan used to return `-d²`
+while the HNSW path returned `-d`, so scores were not comparable across backends or across
+corpora of different sizes under the same `flat_threshold`). The full contract is in
+[scores.md](./scores.md).
 
 ### `EdgeRecord`
 
@@ -731,6 +779,7 @@ pub enum QueryResult {
         affected_nodes: u64,
         message: String,
         node_id: Option<u128>,
+        degraded: bool,
     },
     StaleContext {
         node_id: u128,
@@ -883,7 +932,9 @@ All fallible methods return `Result<T, Error>`. `Error` is a
 > `VANTADB_TIMEOUT`, `VANTADB_BUSY`, `VANTADB_RESOURCE_LIMIT`,
 > `VANTADB_CORRUPT`, `VANTADB_INVALID_ARGUMENT`, `VANTADB_IO_ERROR`,
 > `VANTADB_WASM_ERROR`, `VANTADB_CLOSED`), `is_retriable()` matrix,
-> `recovery_hint()` guide. Read that first.
+> `recovery_hint()` guide. Read that first. (MCP adds one **transport-level**
+> string that `code()` never returns — `VANTADB_INTERNAL_ERROR`, for a failure
+> that wraps no `Error`; see `ERROR_HANDLING.md` §6.1.)
 
 ### Stable error codes
 
@@ -906,6 +957,7 @@ which can change without a major bump. The HTTP error envelopes in
 - `Error::IncompatibleFormat { expected_magic, expected_version, found_magic, found_version, hint }` — incompatible binary format
 - `Error::NotInitialized` — engine not open
 - `Error::ResourceLimit(String)` — resource limit exceeded (backpressure)
+- `Error::QuotaExceeded { namespace, limit_bytes, current_bytes }` — namespace storage quota exceeded (TEC-14)
 - `Error::VectorLenOverflow { id, len, limit }` — serialized vector length exceeds the u32 on-disk header field (ERR-CORE-01)
 - `Error::EdgeCountOverflow { id, count, limit }` — edge count exceeds the u16 `DiskNodeHeader` field (ERR-CORE-01, hardens ERR-029)
 - `Error::NodeIdCollision(u128)` — two nodes have colliding IDs
@@ -926,6 +978,10 @@ which can change without a major bump. The HTTP error envelopes in
 - `Error::Schema(String)` — schema-related error
 - `Error::DatabaseBusy(String)` — database locked by another process
 - `Error::NoVectorForKey(String)` — a record exists but does not carry a vector, so vector-based operations (e.g. `similar_to_key`) cannot proceed
+- `Error::EncryptionKeyRequired` — encrypted database opened without supplying a master key (`ADR-0057`)
+- `Error::EncryptionKeyRejected` — supplied master key failed authentication tag verification (`ADR-0057`)
+- `Error::EncryptionCorrupt(String)` — encrypted envelope or ciphertext is malformed or tampered (`ADR-0057`)
+- `Error::EncryptionUnsupported(String)` — encrypted database opened by a build compiled without `--features encryption` (`ADR-0057`)
 - `Error::Generic(ChainedError)` — generic catch-all error
 
 ### `is_retriable()` — retry classification

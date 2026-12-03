@@ -200,7 +200,7 @@ Filas completadas NO viven más en el Backlog: se eliminan al completar y su reg
 
 ## Limpieza DAUD 2026-08-26 (DESKTOP-QW5, H-13)
 
-> **Origen:** `docs/dev/plans/2026-08-25-research-desktop-quickwins.md` Wave1 Task5 (DESKTOP-QW5). **Motivo:** filas DAUD-01..09 en P37 marcadas ✅ Hecho/Cerrada pero aún presentes en `docs/dev/Backlog.md` como stale — fixes ya aplicados en commits `3c53d8b2`, `480935a7`, `b865c625`; DAUD-02 resuelta por `ad0f34b1` (DESKTOP-QW4); DAUD-08 stash `06aa1a86` consumida por `b865c625` (actual stash `2fc26b26`).
+> **Origen:** `2026-08-25-research-desktop-quickwins` Wave1 Task5 (DESKTOP-QW5). **Motivo:** filas DAUD-01..09 en P37 marcadas ✅ Hecho/Cerrada pero aún presentes en `docs/dev/Backlog.md` como stale — fixes ya aplicados en commits `3c53d8b2`, `480935a7`, `b865c625`; DAUD-02 resuelta por `ad0f34b1` (DESKTOP-QW4); DAUD-08 stash `06aa1a86` consumida por `b865c625` (actual stash `2fc26b26`).
 > **Acción:** eliminadas 9 filas `| \`DAUD-01..09\`` de `docs/dev/Backlog.md` P37 + colapso P37 a `0 — ✅ 9/9 ejecutadas` (Exec Summary 118→109 activas, `last_reviewed` 2026-08-26). Registro de dominio en `docs/dev/avance/activo/desktop.md` §P37 + este historial. Plan quickwins Wave1 5/5.
 
 | ID | Destino | Commit/evidencia |
@@ -241,7 +241,7 @@ Filas completadas NO viven más en el Backlog: se eliminan al completar y su reg
 
 ### FIND-37 — dispatcher híbrido sparse unwrap (2026-08-27)
 
-> **Origen:** `codegraph-20260827-143245` Fase 9, plan `docs/dev/plans/2026-08-27-backlog-pipeline.md` Task 1 (Wave 0). Gap verificado: 6 unwraps en `src/sdk/search/mod.rs:207,240,265,315,346,369` + 3 en `debug_ops.rs:288,335,374` — `has_sparse` bool garantizaba Some en teoría pero violaba `clippy::unwrap_used` y era panickable en prod si request sin sparse llegaba a hybrid.
+> **Origen:** `codegraph-20260827-143245` Fase 9, plan `2026-08-27-backlog-pipeline` Task 1 (Wave 0). Gap verificado: 6 unwraps en `src/sdk/search/mod.rs:207,240,265,315,346,369` + 3 en `debug_ops.rs:288,335,374` — `has_sparse` bool garantizaba Some en teoría pero violaba `clippy::unwrap_used` y era panickable en prod si request sin sparse llegaba a hybrid.
 
 | ID | Destino | Commit/evidencia |
 |---|---|---|
@@ -349,3 +349,21 @@ Filas retiradas **sin completar** porque ya no aplican (obsoletas o superadas). 
 - **UX-10** (Toggle de visibilidad de columnas) - obsoleto: Desktop congelado (`feature-freez/README.md:10`); el residual persiste en la copia congelada. Fila removida del catalogo.
 - **UX-12** (Jerarquia del bloque RESUMEN) - obsoleto: Desktop congelado (`feature-freez/README.md:10`); el residual persiste en la copia congelada. Fila removida del catalogo.
 - **UX-15** (Microcopy EN en DataExplorer) - obsoleto: Desktop congelado (`feature-freez/README.md:10`); el residual persiste en la copia congelada. Fila removida del catalogo.
+
+## Barrido de marcas "re-verificado" contra HEAD (2026-11-27, FIND-811)
+
+Filas retiradas **sin completar** porque su afirmacion no se sostiene leyendo HEAD (no porque el trabajo este hecho). Las 8 filas del mismo barrido que siguen vivas quedaron en el catalogo con su campo `Medición:` y la cita de linea corregida.
+
+- **FIND-271** (CRASH_MODEL.md:75 stale) - refutada: el path citado **nunca existio**. `git cat-file -e HEAD:docs/dev/architecture/CRASH_MODEL.md` → exit 128, y tambien falla en `b7b2b4c04` (2026-10-04, el commit del dia en que se escribio la fila). El texto real (`docs/dev/wasm/CRASH_MODEL.md:75`) ya decia "no WAL, no atomicity on OPFS writes" ese mismo dia: no habia referencia stale que corregir. Fila removida del catalogo.
+- **FIND-282** (governance.source sin consumidor) - refutada: `RecallGovernance::source` (`vanta-memory/src/core/hooks/auto_recall.rs:101`) se invoca en 4 sitios (`:479`, `:537`, `:549`, `:564`) y el resumen viaja en `RecallResult.governance` (`:246`). Introducido por `b312482da` (VER-04, 2026-09-29): **6 dias antes** de que la fila se escribiera. Fila removida del catalogo.
+
+## Cierre del barrido de marcas "verificado <fecha>" (2026-11-27, FIND-818)
+
+Cuatro lotes midieron **37 filas** contra HEAD: **27 VIVA** (8 de ellas con la cita de línea o el path corregido), **7 CAMBIADA** (contrato reescrito) y **3 refutadas y retiradas**. El censo final quedó a **0 celdas con marca fechada sin evidencia in-cell**, medido con los predicados del gate por celda sobre las 390 filas de tabla del catálogo (490 líneas con pipe, 100 de ellas separadores).
+
+- **FIND-271** y **FIND-282** - retiradas en el primer lote (2026-11-27, FIND-811): el path citado no existio nunca / el productor existia 6 dias antes de la marca. Detalle en la seccion anterior.
+- **FIND-477** (comentario de `release-plz.toml` cita rutas upstream inexistentes) - **refutada**: las dos rutas existen hoy. `crates/release_plz_core/src/version.rs` contiene el mapping literal (`matches!(diff.semver_check, SemverCheck::Incompatible(_))` -> `VersionIncrement::breaking(self)`) y `crates/next_version/src/version_increment.rs` existe dentro del mismo repo con `pub fn breaking` -> `Minor` para 0.x (leidos 2026-11-27 de `raw.githubusercontent.com/release-plz/release-plz/main`). El comentario bajo sospecha es correcto y no habia nada que arreglar. Fila removida del catalogo.
+- **FIND-818** (fila de teardown del barrido) - completada: 4 lotes, censo a 0. Se retira la fila porque ya no hay marcas sin barrer y el gate `reverify (FIND-811)` impide que una marca nueva nazca sin comando. El barrido completo, los tres modos de fallo con un ejemplo medido de cada uno y la deuda residual viven en `docs/dev/tasks/FIND-818.md`.
+- **Sin retiradas en los lotes 2-3** (`2026-10-18`:10 · `2026-11-22`:11): lo que estaba mal en esas 21 filas eran las **citas**, no las filas. Los tres casos instructivos: `EGO-07` citaba `memory.rs:733`, que nunca fue `put_one` (esta en `:971` desde antes de la marca); `EGO-15` citaba `seed.rs:25`, movido a `:31` dos dias antes; y `EGO-08` "citaba un plan inexistente" que **si existio** (`2026-10-08-ego-feedback-0.9.0.md`, alta `16fe0c0b0`, baja `4e831d3e1`) — ausencia en `HEAD` no es inexistencia.
+
+

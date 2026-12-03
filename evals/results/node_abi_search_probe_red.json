@@ -1,0 +1,82 @@
+{
+  "benchmark": "node_abi_search_probe",
+  "finding": "FIND-668",
+  "timestamp": "2026-11-29T07:04:20.453Z",
+  "environment": {
+    "node": "v26.8.1",
+    "platform": "win32",
+    "arch": "x64",
+    "dim": 64,
+    "top_k": 10,
+    "searches": 20,
+    "addon": "vantadb-node/index.cjs (prebuilt napi addon)"
+  },
+  "results": [
+    {
+      "records": 500,
+      "dim": 64,
+      "top_k": 10,
+      "searches": 20,
+      "insert_ms": 302.73,
+      "search_vector": {
+        "n": 20,
+        "p50": 0.599,
+        "p95": 1.329,
+        "p99": 2.07,
+        "mean": 0.735
+      },
+      "search_hybrid": {
+        "n": 20,
+        "p50": 5.05,
+        "p95": 6.903,
+        "p99": 6.992,
+        "mean": 5.176
+      },
+      "hybrid_over_vector_p50": 8.43
+    },
+    {
+      "records": 2000,
+      "dim": 64,
+      "top_k": 10,
+      "searches": 20,
+      "insert_ms": 1581.18,
+      "search_vector": {
+        "n": 20,
+        "p50": 0.819,
+        "p95": 1.782,
+        "p99": 1.786,
+        "mean": 0.965
+      },
+      "search_hybrid": {
+        "n": 20,
+        "p50": 9.056,
+        "p95": 10.843,
+        "p99": 12.345,
+        "mean": 9.341
+      },
+      "hybrid_over_vector_p50": 11.06
+    },
+    {
+      "records": 10000,
+      "dim": 64,
+      "top_k": 10,
+      "searches": 20,
+      "insert_ms": 12222.33,
+      "search_vector": {
+        "n": 20,
+        "p50": 1.32,
+        "p95": 2.596,
+        "p99": 3.94,
+        "mean": 1.667
+      },
+      "search_hybrid": {
+        "n": 20,
+        "p50": 25.533,
+        "p95": 29.873,
+        "p99": 30.615,
+        "mean": 26.015
+      },
+      "hybrid_over_vector_p50": 19.34
+    }
+  ]
+}

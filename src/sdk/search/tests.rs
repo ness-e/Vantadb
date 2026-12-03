@@ -103,6 +103,118 @@ fn test_search_top_k_zero() {
 }
 
 #[test]
+fn test_search_top_k_zero_still_rejects_non_finite_query() {
+    // FIND-535: the `top_k == 0` early return must not skip the finiteness
+    // gate — an invalid query errors regardless of the page size, on every
+    // search entry point that funnels through `run_search_page`.
+    let db = setup();
+    for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let req = MemorySearchRequest {
+            namespace: "test".into(),
+            query_vector: vec![bad_val, 0.2, 0.3],
+            top_k: 0,
+            ..Default::default()
+        };
+        let err = db
+            .search(req.clone())
+            .expect_err("non-finite query must fail search even at top_k=0");
+        assert!(
+            err.to_string().contains("non-finite"),
+            "search({bad_val}) at top_k=0: expected finiteness error, got {err}"
+        );
+        let err_page = db
+            .search_page(req)
+            .expect_err("non-finite query must fail search_page even at top_k=0");
+        assert!(
+            err_page.to_string().contains("non-finite"),
+            "search_page({bad_val}) at top_k=0: expected finiteness error, got {err_page}"
+        );
+    }
+}
+
+#[test]
+fn test_search_top_k_zero_still_rejects_invalid_namespace_and_filters() {
+    // FIND-535 (residual): the `top_k == 0` early return in `run_search_page`
+    // fired *before* `search_impl` ran `validate_namespace`/`validate_metadata`
+    // — an invalid namespace or reserved filter key produced a silent empty
+    // page instead of a validation error.
+    let db = setup();
+
+    // Invalid namespace (empty) + top_k = 0 must error on every entry point.
+    let req = MemorySearchRequest {
+        namespace: "".into(),
+        text_query: Some("hello".into()),
+        top_k: 0,
+        ..Default::default()
+    };
+    assert!(
+        db.search(req.clone()).is_err(),
+        "search: empty namespace must fail even at top_k=0"
+    );
+    assert!(
+        db.search_page(req.clone()).is_err(),
+        "search_page: empty namespace must fail even at top_k=0"
+    );
+    assert!(
+        db.search_with_method(req.clone(), Some(crate::index::IndexType::Flat))
+            .is_err(),
+        "search_with_method: empty namespace must fail even at top_k=0"
+    );
+
+    // Reserved metadata filter key + top_k = 0 must error (not a silent page).
+    let mut filters = MemoryMetadata::new();
+    filters.insert("__vanta_forbidden".into(), Value::Int(1));
+    let req = MemorySearchRequest {
+        namespace: "test".into(),
+        text_query: Some("hello".into()),
+        top_k: 0,
+        filters,
+        ..Default::default()
+    };
+    let err = db
+        .search(req.clone())
+        .expect_err("search: reserved filter key must fail even at top_k=0");
+    assert!(
+        err.to_string().contains("reserved"),
+        "expected reserved-key validation error, got: {err}"
+    );
+    assert!(
+        db.search_page(req).is_err(),
+        "search_page: reserved filter key must fail even at top_k=0"
+    );
+
+    // search_multi: invalid filters must error ahead of its own early
+    // returns (top_k == 0 AND empty namespace list alike). Per design the
+    // `request.namespace` field is ignored by search_multi, so it is left
+    // empty here to prove it is not validated on this path.
+    let mut filters = MemoryMetadata::new();
+    filters.insert("__vanta_forbidden".into(), Value::Int(1));
+    let req = MemorySearchRequest {
+        namespace: String::new(),
+        text_query: Some("hello".into()),
+        top_k: 0,
+        filters: filters.clone(),
+        ..Default::default()
+    };
+    assert!(
+        db.search_multi(&["test"], req.clone()).is_err(),
+        "search_multi: reserved filter key must fail even at top_k=0"
+    );
+    assert!(
+        db.search_multi(&[], req).is_err(),
+        "search_multi: reserved filter key must fail even with no namespaces"
+    );
+    // A valid request still honors the silent early returns.
+    let req = MemorySearchRequest {
+        namespace: String::new(),
+        text_query: Some("hello".into()),
+        top_k: 0,
+        ..Default::default()
+    };
+    assert!(db.search_multi(&["test"], req).unwrap().is_empty());
+}
+
+#[test]
 fn test_search_invalid_namespace() {
     let db = setup();
     let req = MemorySearchRequest {
@@ -743,8 +855,10 @@ fn test_select_filter_strategy_highly_selective() {
     // For a more selective test let's query a very rare value.
     // With only 2 records, "red" has freq 1 and total_nodes = 2, so sel = 0.5.
     // That's > 0.1 → PostFilter + 0.01.  Let's use a value that doesn't exist.
-    // Non-existent value → selectivity 0.0 → PreFilter.
-    filters.insert("nonexistent".into(), Value::String("nope".into()));
+    // Non-existent value of a TRACKED field → selectivity 0.0 → PreFilter.
+    // (FIND-554: an untracked FIELD is UNKNOWN — 0.5 — not 0.0; a tracked
+    // field with a value the stats do not hold matches nothing → 0.0.)
+    filters.insert("color".into(), Value::String("nope".into()));
     let strategy = CostEstimator::new(&engine).select_filter_strategy(&filters);
     assert_eq!(
         strategy,
@@ -907,17 +1021,38 @@ fn test_bitset_from_filters() {
     let bitset = db
         .bitset_from_filters("test", &filters)
         .expect("bitset from filters");
-    assert!(!bitset.is_empty(), "bitset should contain alpha records");
-    // "a" and "c" have alpha; verify via records
+    assert!(!bitset.is_empty(), "bitset should contain filter bits");
+    // "a" and "c" have alpha; verify their node bitsets match the query mask while "b" does not
     let records = db.records_for_namespace("test", &filters).unwrap();
     assert_eq!(records.len(), 2, "two alpha records");
+    for rec in &records {
+        let node = db
+            .engine_handle()
+            .unwrap()
+            .get(rec.node_id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            node.bitset.matches_mask(&bitset),
+            "alpha node bitset should match query filter bitset"
+        );
+    }
+    let beta_records = db
+        .records_for_namespace(
+            "test",
+            &MemoryMetadata::from([("group".into(), Value::String("beta".into()))]),
+        )
+        .unwrap();
+    assert_eq!(beta_records.len(), 1);
+    let beta_node = db
+        .engine_handle()
+        .unwrap()
+        .get(beta_records[0].node_id)
+        .unwrap()
+        .unwrap();
     assert!(
-        bitset.has_bit(records[0].node_id as usize),
-        "bitset has first alpha node_id"
-    );
-    assert!(
-        bitset.has_bit(records[1].node_id as usize),
-        "bitset has second alpha node_id"
+        !beta_node.bitset.matches_mask(&bitset),
+        "beta node bitset should not match alpha filter bitset"
     );
 }
 

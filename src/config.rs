@@ -11,9 +11,12 @@ use crate::backend::BackendKind;
 use crate::storage::engine::SegmentOptimizerConfig;
 #[cfg(feature = "advanced-tokenizer")]
 use crate::tokenizer::AdvancedTokenizerConfig;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::env;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 #[cfg(feature = "hot-reload")]
 use std::sync::{Arc, RwLock};
@@ -28,6 +31,48 @@ pub(crate) const MAX_TEXT_STATS_CACHE: usize = 100_000;
 pub(crate) const MAX_TEXT_NS_CACHE: usize = 1_000;
 /// Maximum field→value pairs in cardinality_stats before eviction.
 pub(crate) const MAX_CARDINALITY_PAIRS: usize = 10_000;
+
+/// Debug-only marker for secret fields (FIND-588): `"[REDACTED]"` when a value
+/// is set, `"None"` when unset — so `{:?}` still tells you *whether* a secret
+/// is configured without printing it. Deliberately display-only redaction:
+/// key-material zeroization happens where the key is actually used
+/// (`crate::crypto`, `Zeroizing`), and `Config` fields stay `pub` movable
+/// `String`s — a `Drop` impl would forbid moving fields out of the struct
+/// (E0509) and break the public API right before the `v0.10.0` freeze.
+fn redacted(v: &Option<String>) -> &'static str {
+    if v.is_some() {
+        "[REDACTED]"
+    } else {
+        "None"
+    }
+}
+
+/// Debug-only redaction of URL userinfo (FIND-588 audit): a URL may embed
+/// credentials as `scheme://user[:pass]@host`, so the userinfo segment is
+/// replaced with `[REDACTED]` while the rest of the URL stays visible for
+/// diagnostics. Minimal manual parse — no URL-crate dependency: the
+/// authority is delimited by the first `/`, `?`, or `#` after `://` (or end
+/// of string), and the userinfo ends at the **last** `@` inside it. Without
+/// `://`, or without `@` inside the authority, the URL is returned untouched
+/// (an `@` in the path or query is never treated as userinfo).
+fn redact_url_userinfo(url: &str) -> Cow<'_, str> {
+    let Some(scheme_end) = url.find("://") else {
+        return Cow::Borrowed(url);
+    };
+    let auth_start = scheme_end + 3;
+    let auth_end = url[auth_start..]
+        .find(['/', '?', '#'])
+        .map(|i| auth_start + i)
+        .unwrap_or(url.len());
+    let Some(at) = url[auth_start..auth_end].rfind('@') else {
+        return Cow::Borrowed(url);
+    };
+    let mut out = String::with_capacity(url.len());
+    out.push_str(&url[..auth_start]);
+    out.push_str("[REDACTED]");
+    out.push_str(&url[auth_start + at..]);
+    Cow::Owned(out)
+}
 
 // FFI guard constants — single source of truth for transport-specific limits
 // (WSM-09, research-vantadb-wasm-20260825 H-12). Values are `max()` across all
@@ -139,14 +184,14 @@ impl PrefetchMode {
 
 /// Opt-in group-commit batching for the async ingestion pipeline (WIRE-06).
 ///
-/// When enabled, [`AsyncIngestionPipeline`](crate::ingestion::AsyncIngestionPipeline)
+/// When enabled, `AsyncIngestionPipeline`
 /// workers accumulate up to `max_batch_records` tasks (waiting at most
 /// `max_wait_ms` for the batch to fill) and commit them with a single
 /// `batch_insert_with_opts` call: one `insert_lock` acquisition, one WAL
 /// `batch_append` per shard (≤1 fsync per shard), one HNSW bulk insert —
 /// instead of one of each per record.
 ///
-/// Default (`enabled = false`) = current behavior, byte-identical.
+/// Default (`enabled = true`) = group-commit batching enabled by default.
 ///
 /// Declared latency window (Hyrum surface): with `enabled = true` a task's
 /// acknowledgement is delayed by up to `max_wait_ms` plus the batch commit
@@ -154,7 +199,7 @@ impl PrefetchMode {
 /// written to the WAL under the configured [`SyncMode`] (durable = acked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InsertBatchConfig {
-    /// Master switch. `false` (default) = per-record path, unchanged.
+    /// Master switch. `true` (default) enables group-commit batching (WIRE-06).
     pub enabled: bool,
     /// Cycle closes when this many records are queued (bounded batch size).
     pub max_batch_records: usize,
@@ -165,18 +210,30 @@ pub struct InsertBatchConfig {
     pub max_queued_records: usize,
 }
 
+/// Canonical alias for group-commit configuration.
+pub type GroupCommitConfig = InsertBatchConfig;
+
 impl Default for InsertBatchConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            max_batch_records: 32,
-            max_wait_ms: 1,
+            enabled: true,
+            max_batch_records: 64,
+            max_wait_ms: 2,
             max_queued_records: 1024,
         }
     }
 }
 
 impl InsertBatchConfig {
+    /// Alias for max_wait_ms / max_delay_ms.
+    pub fn window_ms(&self) -> u64 {
+        self.max_wait_ms
+    }
+
+    /// Alias for max_batch_records.
+    pub fn max_batch_size(&self) -> usize {
+        self.max_batch_records
+    }
     /// Boundary validation for env/builder input: zero `max_batch_records`
     /// (a nonsensical bound that would silently degrade to 1-record batches)
     /// and zero `max_queued_records` (a zero-capacity channel cannot be
@@ -199,7 +256,7 @@ impl InsertBatchConfig {
 }
 
 /// RBAC domain configuration mapping API tokens to roles (Q1=B: propio, 6to dominio).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RbacCfg {
     /// Map of token values to role names.
     pub token_role_map: HashMap<String, String>,
@@ -211,6 +268,32 @@ pub struct RbacCfg {
     /// `token_role_map`) to a namespace-scoped role can only touch the
     /// namespaces granted here — on every namespace-enforced surface.
     pub roles: HashMap<String, RbacRoleCfg>,
+}
+
+/// Debug view of `token_role_map` (FIND-588): the map's *keys* are live API
+/// tokens, so only the mapped roles are printed, keyed by `[REDACTED]`.
+struct RedactedTokenRoleMap<'a>(&'a HashMap<String, String>);
+
+impl fmt::Debug for RedactedTokenRoleMap<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut map = f.debug_map();
+        for role in self.0.values() {
+            map.entry(&"[REDACTED]", &role);
+        }
+        map.finish()
+    }
+}
+
+impl fmt::Debug for RbacCfg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RbacCfg")
+            .field(
+                "token_role_map",
+                &RedactedTokenRoleMap(&self.token_role_map),
+            )
+            .field("roles", &self.roles)
+            .finish()
+    }
 }
 
 /// MEMG-04: namespace grants for one operator-declared role.
@@ -230,9 +313,10 @@ pub struct RbacRoleCfg {
 /// Compat alias: `RbacConfig` es el nombre historico; `RbacCfg` es el canonico F3C.
 // Sin shims de env aqui — solo alias de tipo (cero costo, cero divergencia).
 pub type RbacConfig = RbacCfg;
+pub type StorageConfig = StorageCfg;
 
 /// Storage domain view (F3C C2): organizacion interna; fuente unica sigue en [`Config`] plano.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StorageCfg {
     pub storage_path: String,
     pub read_only: bool,
@@ -245,17 +329,50 @@ pub struct StorageCfg {
     pub wal_buffer_size: Option<usize>,
     pub flush_threshold: Option<usize>,
     pub encryption_key: Option<String>,
+    /// Path to a file holding the hex-encoded master key.
+    /// Configured via `VANTADB_ENCRYPTION_KEY_FILE`.
+    pub encryption_key_file: Option<std::path::PathBuf>,
+    /// Command whose stdout is the hex-encoded master key.
+    /// Configured via `VANTADB_ENCRYPTION_KEY_CMD`.
+    pub encryption_key_cmd: Option<String>,
     pub wal_shards: usize,
     pub flat_threshold: Option<usize>,
     pub export_base_dir: Option<std::path::PathBuf>,
     /// Backup directory for live snapshots (checkpoints).
     /// Configured via `VANTADB_BACKUP_DIR` (legacy `VANTA_BACKUP_DIR` is deprecated).
     pub backup_dir: Option<std::path::PathBuf>,
+    pub group_commit: GroupCommitConfig,
     pub segment_optimizer: SegmentOptimizerConfig,
 }
 
+impl fmt::Debug for StorageCfg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorageCfg")
+            .field("storage_path", &self.storage_path)
+            .field("read_only", &self.read_only)
+            .field("force_mmap", &self.force_mmap)
+            .field("mmap_hnsw", &self.mmap_hnsw)
+            .field("backend_kind", &self.backend_kind)
+            .field("sync_mode", &self.sync_mode)
+            .field("version_history_limit", &self.version_history_limit)
+            .field("bulk_commit_interval", &self.bulk_commit_interval)
+            .field("wal_buffer_size", &self.wal_buffer_size)
+            .field("flush_threshold", &self.flush_threshold)
+            .field("encryption_key", &redacted(&self.encryption_key))
+            .field("encryption_key_file", &self.encryption_key_file)
+            .field("encryption_key_cmd", &redacted(&self.encryption_key_cmd))
+            .field("wal_shards", &self.wal_shards)
+            .field("flat_threshold", &self.flat_threshold)
+            .field("export_base_dir", &self.export_base_dir)
+            .field("backup_dir", &self.backup_dir)
+            .field("group_commit", &self.group_commit)
+            .field("segment_optimizer", &self.segment_optimizer)
+            .finish()
+    }
+}
+
 /// Server domain view (F3C C1, polo dominante 9/14 churn).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerCfg {
     pub host: String,
     pub port: u16,
@@ -278,8 +395,34 @@ pub struct ServerCfg {
     pub self_healing_quiet_secs: u64,
 }
 
+impl fmt::Debug for ServerCfg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerCfg")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("api_key", &redacted(&self.api_key))
+            .field("alt_api_key", &redacted(&self.alt_api_key))
+            .field("jwt_secret", &redacted(&self.jwt_secret))
+            .field("require_auth", &self.require_auth)
+            .field("allow_insecure", &self.allow_insecure)
+            .field("rate_limit_rpm", &self.rate_limit_rpm)
+            .field("trusted_proxies", &self.trusted_proxies)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("dashboard_dir", &self.dashboard_dir)
+            .field("tls_cert_path", &self.tls_cert_path)
+            .field("tls_key_path", &self.tls_key_path)
+            .field("log_format", &self.log_format)
+            .field("audit_log_path", &self.audit_log_path)
+            .field("audit_max_bytes", &self.audit_max_bytes)
+            .field("audit_max_files", &self.audit_max_files)
+            .field("self_healing", &self.self_healing)
+            .field("self_healing_quiet_secs", &self.self_healing_quiet_secs)
+            .finish()
+    }
+}
+
 /// LLM domain view (F3C C3).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LlmCfg {
     pub llm_url: String,
     pub llm_model: String,
@@ -299,6 +442,23 @@ pub struct LlmCfg {
     pub strict_embeddings: bool,
     #[cfg(feature = "advanced-tokenizer")]
     pub advanced_tokenizer_config: Option<AdvancedTokenizerConfig>,
+}
+
+impl fmt::Debug for LlmCfg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("LlmCfg");
+        s.field("llm_url", &redact_url_userinfo(&self.llm_url))
+            .field("llm_model", &self.llm_model)
+            .field("llm_summarize_model", &self.llm_summarize_model)
+            .field("local_model_path", &self.local_model_path)
+            .field("openai_api_key", &redacted(&self.openai_api_key))
+            .field("openai_model", &self.openai_model)
+            .field("embedding_provider", &self.embedding_provider)
+            .field("strict_embeddings", &self.strict_embeddings);
+        #[cfg(feature = "advanced-tokenizer")]
+        s.field("advanced_tokenizer_config", &self.advanced_tokenizer_config);
+        s.finish()
+    }
 }
 
 /// Eviction/memory domain view (F3C C4).
@@ -347,10 +507,13 @@ impl Default for StorageCfg {
             wal_buffer_size: None,
             flush_threshold: None,
             encryption_key: None,
+            encryption_key_file: None,
+            encryption_key_cmd: None,
             wal_shards: 4,
             flat_threshold: Some(10000),
             export_base_dir: None,
             backup_dir: None,
+            group_commit: GroupCommitConfig::default(),
             segment_optimizer: SegmentOptimizerConfig::default(),
         }
     }
@@ -399,6 +562,98 @@ impl Default for LlmCfg {
     }
 }
 
+impl LlmCfg {
+    /// Effective configuration for a local ONNX embedding provider (FIND-414).
+    ///
+    /// Reads the environment through [`Config::default`] — the single source
+    /// the rest of the engine uses — so the provider honors the *real* policy
+    /// (`VANTADB_EMBEDDING_PROVIDER`, `VANTADB_LOCAL_MODEL`,
+    /// `VANTADB_STRICT_EMBEDDINGS`, `VANTADB_ALLOW_DUMMY_EMBEDDINGS`) instead
+    /// of a hardcoded [`LlmCfg::default`].
+    ///
+    /// A non-empty `model_dir` overrides `VANTADB_LOCAL_MODEL` (an explicit
+    /// argument wins over the environment); an empty one keeps the env value.
+    // Compiled only where it is used: the local provider (`embed-local` /
+    // `remote-inference`) and the unit tests that pin the contract.
+    // `LocalOnnxProvider` (el unico consumidor) es `embed-local`: en un build solo
+    // `remote-inference` esta fn se compilaria sin llamarla y el gate `-D warnings`
+    // (clippy `never_used`) caeria (FIND-414, review adversarial Required #2).
+    #[cfg(any(feature = "embed-local", test))]
+    pub(crate) fn for_local_model(model_dir: &str) -> Self {
+        let mut cfg = Config::default().llm_cfg();
+        if !model_dir.trim().is_empty() {
+            cfg.local_model_path = model_dir.to_string();
+        }
+        cfg
+    }
+}
+
+/// Base directories tried for a relative `local_model_path`, in order.
+///
+/// The default (`embeddings/models/...`) used to be resolved against the
+/// process cwd only, so a server launched from any other directory reported the
+/// model as missing even when it was installed (FIND-697). Candidates: the cwd
+/// (repository checkouts), the executable's directory (models shipped next to
+/// the binary) and the VantaDB data dir (`~/.vantadb`, where
+/// `scripts/setup-embeddings.ps1` installs the model).
+fn local_model_bases() -> Vec<PathBuf> {
+    let mut bases = Vec::with_capacity(3);
+    if let Ok(cwd) = env::current_dir() {
+        bases.push(cwd);
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bases.push(dir.to_path_buf());
+        }
+    }
+    if let Some(data_dir) = home_data_dir(crate::utils::env_chain(
+        env::var_os("HOME"),
+        env::var_os("USERPROFILE"),
+    )) {
+        bases.push(data_dir);
+    }
+    bases
+}
+
+/// `~/.vantadb`, the data dir `scripts/setup-embeddings.ps1` installs the model into.
+///
+/// Returns `None` when `HOME`/`USERPROFILE` is absent **or empty**: an empty
+/// home used to yield a `.vantadb` base relative to the CWD, so the model could
+/// resolve as missing (or match by accident) depending on the launch directory
+/// (FIND-751). Filters again on purpose: the test hands over the raw `Some("")`.
+fn home_data_dir(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    crate::utils::env_value(home).map(|h| PathBuf::from(h).join(".vantadb"))
+}
+
+/// Resolve `local_model_path` against `local_model_bases`.
+///
+/// Absolute paths are returned untouched, and so is a relative path that no
+/// candidate contains: the error message must keep naming what the user
+/// configured instead of a path this function invented.
+pub fn resolve_local_model_path(raw: &str) -> PathBuf {
+    // FIND-703: an unset path must stay unset. `Path::new("").join("..")`
+    // resolves to the cwd, which made every "is it empty?" discovery branch
+    // unreachable and silently pointed the loader at the launch directory.
+    if raw.trim().is_empty() {
+        return PathBuf::new();
+    }
+    let configured = Path::new(raw);
+    if configured.is_absolute() {
+        return configured.to_path_buf();
+    }
+    for base in local_model_bases() {
+        let candidate = base.join(configured);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    debug!(
+        model_path = raw,
+        "local model path not found under cwd, exe dir or data dir; keeping the configured value"
+    );
+    configured.to_path_buf()
+}
+
 impl Default for EvictionCfg {
     fn default() -> Self {
         Self {
@@ -444,10 +699,13 @@ impl From<&Config> for StorageCfg {
             wal_buffer_size: cfg.wal_buffer_size,
             flush_threshold: cfg.flush_threshold,
             encryption_key: cfg.encryption_key.clone(),
+            encryption_key_file: cfg.encryption_key_file.clone(),
+            encryption_key_cmd: cfg.encryption_key_cmd.clone(),
             wal_shards: cfg.wal_shards,
             flat_threshold: cfg.flat_threshold,
             export_base_dir: cfg.export_base_dir.clone(),
             backup_dir: cfg.backup_dir.clone(),
+            group_commit: cfg.insert_batch,
             segment_optimizer: cfg.segment_optimizer,
         }
     }
@@ -663,7 +921,7 @@ impl HotReloadConfig {
 /// let db = Embedded::open_with_config(config).expect("open database");
 /// db.close().expect("close database");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// Directory path for persistent storage.
     pub storage_path: String,
@@ -704,6 +962,10 @@ pub struct Config {
     /// text-index counter (FIND-304). Best-effort under concurrency — the
     /// isolation barrier is namespace-scoped RBAC, this is a resource control.
     pub max_records_per_namespace: Option<u64>,
+    /// Hard limit on records per namespace (TEC-14b). None = unlimited.
+    pub max_namespace_records: Option<usize>,
+    /// Hard limit on storage bytes per namespace (TEC-14b). None = unlimited.
+    pub max_namespace_bytes: Option<u64>,
     /// If true, the engine operates in read-only mode.
     pub read_only: bool,
     /// If true, force mmap-based vector storage.
@@ -907,11 +1169,34 @@ pub struct Config {
     /// Optional AES-256-GCM encryption key (hex-encoded 32-byte value).
     ///
     /// Requires the `encryption` feature. Configured via
-    /// `VANTADB_ENCRYPTION_KEY`. **Not yet applied to any storage write
-    /// path:** WAL, HNSW, VantaFile, backend KV, text index and snapshots
-    /// remain plaintext (FIND-249); the engine warns at open when the feature
-    /// and key are both active.
+    /// `VANTADB_ENCRYPTION_KEY` (or the file/command sources; see
+    /// `docs/user/operations/CONFIGURATION.md`).
+    ///
+    /// With the feature and a key both active, the engine encrypts its four
+    /// on-disk write paths (WAL, VantaFile segments, backend KV, HNSW image);
+    /// the text index and the snapshots follow by transitivity. The mode is
+    /// decided from the bytes on disk, and a **new** database created with a
+    /// key is encrypted from the first byte.
+    ///
+    /// An **existing plaintext** database is never migrated in place: the key
+    /// is ignored with a warning (export + import into a new database instead).
+    /// See `SECURITY.md` for the declared limits.
     pub encryption_key: Option<String>,
+    /// Path to a file holding the hex-encoded master key.
+    ///
+    /// Second source of the fixed key-source precedence
+    /// (environment → file → command, ADR-0057 D2). Configured via
+    /// `VANTADB_ENCRYPTION_KEY_FILE`. On Unix the file must be a regular
+    /// file (never a symlink) with `0600`-equivalent permissions; on Windows
+    /// the check is limited to "regular file, non-empty".
+    pub encryption_key_file: Option<std::path::PathBuf>,
+    /// Command whose stdout is the hex-encoded master key (KMS shim).
+    ///
+    /// Last source of the fixed key-source precedence
+    /// (environment → file → command, ADR-0057 D2). Configured via
+    /// `VANTADB_ENCRYPTION_KEY_CMD`. The command runs **once at open**; its
+    /// output is captured into a zeroizing buffer and is never logged.
+    pub encryption_key_cmd: Option<String>,
     /// Number of WAL shards for reduced mutex contention (default: 4).
     /// Each shard has its own append lock; workloads hash node IDs across shards.
     /// Set to 0 to disable WAL, or 1 for single-file (legacy) behaviour.
@@ -948,6 +1233,19 @@ pub struct Config {
     /// Controls automatic tombstone reclamation, segment compaction, and
     /// index rebuild scheduling.
     pub segment_optimizer: SegmentOptimizerConfig,
+    /// Whether to shred JSON metadata fields into a columnar representation during `put`.
+    /// When disabled (default: false), `put` does not run JSON shredding on the write critical path.
+    pub enable_json_shredding: bool,
+    /// Deduplication policy for memory writes (default: `DedupPolicy::Off`).
+    pub dedup_policy: crate::sdk::DedupPolicy,
+    /// EGO-07: embed the payload on `put` when the caller supplied no `vector`
+    /// (default: `false`). Requires the `embed-local` feature (local ONNX model,
+    /// model files **not** shipped in any package — the `setup-embeddings`
+    /// wizard fetches them) or `remote-inference`. With neither compiled in, a
+    /// put that needs an embedding fails with an explicit error naming the
+    /// feature instead of storing a vectorless record. Configured via
+    /// `VANTADB_EMBED_ON_PUT`.
+    pub embed_on_put: bool,
     /// Hot-reloadable config snapshot.
     ///
     /// When `cfg(feature = "hot-reload")` is enabled, a background watcher
@@ -955,6 +1253,105 @@ pub struct Config {
     /// Read via [`Config::hot_reload()`].
     #[cfg(feature = "hot-reload")]
     pub hot_reload_config: Arc<RwLock<HotReloadConfig>>,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("Config");
+        s.field("storage_path", &self.storage_path)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("llm_url", &redact_url_userinfo(&self.llm_url))
+            .field("llm_model", &self.llm_model)
+            .field("llm_summarize_model", &self.llm_summarize_model)
+            .field("local_model_path", &self.local_model_path)
+            .field("openai_api_key", &redacted(&self.openai_api_key))
+            .field("openai_model", &self.openai_model)
+            .field("embedding_provider", &self.embedding_provider)
+            .field("strict_embeddings", &self.strict_embeddings)
+            .field("memory_limit", &self.memory_limit)
+            .field("max_records_per_namespace", &self.max_records_per_namespace)
+            .field("max_namespace_records", &self.max_namespace_records)
+            .field("max_namespace_bytes", &self.max_namespace_bytes)
+            .field("read_only", &self.read_only)
+            .field("force_mmap", &self.force_mmap)
+            .field("mmap_hnsw", &self.mmap_hnsw)
+            .field("prefetch_mode", &self.prefetch_mode)
+            .field("rss_threshold", &self.rss_threshold)
+            .field("eviction_weight_hits", &self.eviction_weight_hits)
+            .field(
+                "eviction_weight_confidence",
+                &self.eviction_weight_confidence,
+            )
+            .field(
+                "eviction_weight_importance",
+                &self.eviction_weight_importance,
+            )
+            .field("eviction_weight_recency", &self.eviction_weight_recency)
+            .field("eviction_ratio", &self.eviction_ratio)
+            .field("backend_kind", &self.backend_kind)
+            .field("max_blocking_threads", &self.max_blocking_threads)
+            .field("max_connections", &self.max_connections)
+            .field("pool_acquire_timeout_ms", &self.pool_acquire_timeout_ms)
+            .field(
+                "circuit_breaker_failure_threshold",
+                &self.circuit_breaker_failure_threshold,
+            )
+            .field(
+                "circuit_breaker_open_timeout_secs",
+                &self.circuit_breaker_open_timeout_secs,
+            )
+            .field("sync_mode", &self.sync_mode)
+            .field("api_key", &redacted(&self.api_key))
+            .field("alt_api_key", &redacted(&self.alt_api_key))
+            .field("jwt_secret", &redacted(&self.jwt_secret))
+            .field("require_auth", &self.require_auth)
+            .field("allow_insecure", &self.allow_insecure)
+            .field("rate_limit_rpm", &self.rate_limit_rpm)
+            .field("trusted_proxies", &self.trusted_proxies)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("dashboard_dir", &self.dashboard_dir)
+            .field("batch_size", &self.batch_size)
+            .field("insert_batch", &self.insert_batch)
+            .field("version_history_limit", &self.version_history_limit)
+            .field("memory_default_ttl_ms", &self.memory_default_ttl_ms)
+            .field(
+                "quarantine_review_default_days",
+                &self.quarantine_review_default_days,
+            )
+            .field("confidence_threshold", &self.confidence_threshold)
+            .field("ttl_sweep_interval_ms", &self.ttl_sweep_interval_ms)
+            .field("self_healing", &self.self_healing)
+            .field("self_healing_quiet_secs", &self.self_healing_quiet_secs)
+            .field("bulk_commit_interval", &self.bulk_commit_interval)
+            .field("wal_buffer_size", &self.wal_buffer_size)
+            .field("flush_threshold", &self.flush_threshold)
+            .field("tls_cert_path", &self.tls_cert_path)
+            .field("tls_key_path", &self.tls_key_path)
+            .field("log_format", &self.log_format)
+            .field("insert_lock_timeout_ms", &self.insert_lock_timeout_ms)
+            .field("file_lock_timeout_ms", &self.file_lock_timeout_ms);
+        #[cfg(feature = "advanced-tokenizer")]
+        s.field("advanced_tokenizer_config", &self.advanced_tokenizer_config);
+        s.field("rbac_config", &self.rbac_config)
+            .field("encryption_key", &redacted(&self.encryption_key))
+            .field("encryption_key_file", &self.encryption_key_file)
+            .field("encryption_key_cmd", &redacted(&self.encryption_key_cmd))
+            .field("wal_shards", &self.wal_shards)
+            .field("flat_threshold", &self.flat_threshold)
+            .field("export_base_dir", &self.export_base_dir)
+            .field("backup_dir", &self.backup_dir)
+            .field("audit_log_path", &self.audit_log_path)
+            .field("audit_max_bytes", &self.audit_max_bytes)
+            .field("audit_max_files", &self.audit_max_files)
+            .field("segment_optimizer", &self.segment_optimizer)
+            .field("enable_json_shredding", &self.enable_json_shredding)
+            .field("dedup_policy", &self.dedup_policy)
+            .field("embed_on_put", &self.embed_on_put);
+        #[cfg(feature = "hot-reload")]
+        s.field("hot_reload_config", &self.hot_reload_config);
+        s.finish()
+    }
 }
 
 /// Parse a memory limit string into bytes.
@@ -1147,6 +1544,16 @@ impl Default for Config {
                 debug!(val = v, "VANTADB_MAX_RECORDS_PER_NAMESPACE");
                 (v > 0).then_some(v)
             },
+            max_namespace_records: {
+                let v = parse_env_or("VANTADB_MAX_NAMESPACE_RECORDS", 0usize);
+                debug!(val = v, "VANTADB_MAX_NAMESPACE_RECORDS");
+                (v > 0).then_some(v)
+            },
+            max_namespace_bytes: {
+                let v = parse_env_or("VANTADB_MAX_NAMESPACE_BYTES", 0u64);
+                debug!(val = v, "VANTADB_MAX_NAMESPACE_BYTES");
+                (v > 0).then_some(v)
+            },
             read_only: false,
             force_mmap: false,
             mmap_hnsw: true,
@@ -1308,19 +1715,25 @@ impl Default for Config {
             insert_batch: {
                 let d = InsertBatchConfig::default();
                 let v = InsertBatchConfig {
-                    enabled: parse_env_or("VANTADB_INSERT_BATCH_ENABLED", d.enabled),
-                    max_batch_records: parse_env_or(
-                        "VANTADB_INSERT_BATCH_MAX_RECORDS",
-                        d.max_batch_records,
+                    enabled: parse_env_or(
+                        "VANTADB_GROUP_COMMIT_ENABLED",
+                        parse_env_or("VANTADB_INSERT_BATCH_ENABLED", d.enabled),
                     ),
-                    max_wait_ms: parse_env_or("VANTADB_INSERT_BATCH_WAIT_MS", d.max_wait_ms),
+                    max_batch_records: parse_env_or(
+                        "VANTADB_GROUP_COMMIT_MAX_BATCH_SIZE",
+                        parse_env_or("VANTADB_INSERT_BATCH_MAX_RECORDS", d.max_batch_records),
+                    ),
+                    max_wait_ms: parse_env_or(
+                        "VANTADB_GROUP_COMMIT_WINDOW_MS",
+                        parse_env_or("VANTADB_INSERT_BATCH_WAIT_MS", d.max_wait_ms),
+                    ),
                     max_queued_records: parse_env_or(
                         "VANTADB_INSERT_BATCH_QUEUE",
                         d.max_queued_records,
                     ),
                 }
                 .sanitized();
-                debug!(?v, "VANTADB_INSERT_BATCH_*");
+                debug!(?v, "VANTADB_INSERT_BATCH_* / VANTADB_GROUP_COMMIT_*");
                 v
             },
             version_history_limit: {
@@ -1465,6 +1878,22 @@ impl Default for Config {
                 }
                 v
             },
+            encryption_key_file: {
+                let v = env::var("VANTADB_ENCRYPTION_KEY_FILE")
+                    .ok()
+                    .map(std::path::PathBuf::from);
+                if v.is_some() {
+                    debug!("VANTADB_ENCRYPTION_KEY_FILE is set (path not logged)");
+                }
+                v
+            },
+            encryption_key_cmd: {
+                let v = env::var("VANTADB_ENCRYPTION_KEY_CMD").ok();
+                if v.is_some() {
+                    debug!("VANTADB_ENCRYPTION_KEY_CMD is set (command not logged)");
+                }
+                v
+            },
             wal_shards: parse_env_or("VANTADB_WAL_SHARDS", 4usize),
             flat_threshold: {
                 let v = parse_env_or::<u32>("VANTADB_FLAT_THRESHOLD", 10000);
@@ -1513,6 +1942,29 @@ impl Default for Config {
             },
             rbac_config: RbacConfig::default(),
             segment_optimizer: SegmentOptimizerConfig::default(),
+            enable_json_shredding: {
+                match env::var("VANTADB_ENABLE_JSON_SHREDDING") {
+                    Ok(s) => matches!(s.trim().to_lowercase().as_str(), "1" | "true" | "yes"),
+                    Err(_) => false,
+                }
+            },
+            dedup_policy: {
+                match env::var("VANTADB_DEDUP_POLICY").as_deref() {
+                    Ok("exact") => crate::sdk::DedupPolicy::Exact,
+                    Ok("semantic") => crate::sdk::DedupPolicy::Semantic,
+                    _ => crate::sdk::DedupPolicy::Off,
+                }
+            },
+            embed_on_put: {
+                match env::var("VANTADB_EMBED_ON_PUT") {
+                    Ok(s) => {
+                        let on = matches!(s.trim().to_lowercase().as_str(), "1" | "true" | "yes");
+                        debug!(val = on, "VANTADB_EMBED_ON_PUT");
+                        on
+                    }
+                    Err(_) => false,
+                }
+            },
             #[cfg(feature = "hot-reload")]
             hot_reload_config: Arc::new(RwLock::new(HotReloadConfig::default())),
         }
@@ -1520,6 +1972,26 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Create a lightweight in-memory configuration (`BackendKind::InMemory` and `storage_path = ":memory:"`).
+    pub fn in_memory() -> Self {
+        Self {
+            storage_path: ":memory:".to_string(),
+            backend_kind: crate::backend::BackendKind::InMemory,
+            ..Default::default()
+        }
+    }
+
+    /// Sets whether JSON shredding is enabled on `put` operations.
+    pub fn with_json_shredding(mut self, enabled: bool) -> Self {
+        self.enable_json_shredding = enabled;
+        self
+    }
+
+    /// EGO-07: embed the payload on `put` when the caller supplied no `vector`.
+    pub fn with_embed_on_put(mut self, enabled: bool) -> Self {
+        self.embed_on_put = enabled;
+        self
+    }
     /// Creates a configuration from environment variables.
     pub fn from_env() -> Self {
         Self::default()
@@ -1540,6 +2012,18 @@ impl Config {
     /// Sets the per-namespace record quota (MEMG-04). `0` = unlimited.
     pub fn with_max_records_per_namespace(mut self, limit: u64) -> Self {
         self.max_records_per_namespace = (limit > 0).then_some(limit);
+        self
+    }
+
+    /// Sets the hard limit on records per namespace (TEC-14b). `0` = unlimited (`None`).
+    pub fn with_max_namespace_records(mut self, limit: usize) -> Self {
+        self.max_namespace_records = (limit > 0).then_some(limit);
+        self
+    }
+
+    /// Sets the hard limit on storage bytes per namespace (TEC-14b). `0` = unlimited (`None`).
+    pub fn with_max_namespace_bytes(mut self, limit: u64) -> Self {
+        self.max_namespace_bytes = (limit > 0).then_some(limit);
         self
     }
 
@@ -1690,6 +2174,11 @@ impl Config {
         self
     }
 
+    /// Sets group-commit configuration (alias for with_insert_batching).
+    pub fn with_group_commit(self, config: GroupCommitConfig) -> Self {
+        self.with_insert_batching(config)
+    }
+
     /// Sets the bulk import commit interval (records per batch).
     pub fn with_bulk_commit_interval(mut self, interval: usize) -> Self {
         self.bulk_commit_interval = Some(interval);
@@ -1744,11 +2233,33 @@ impl Config {
     /// Sets the encryption key for at-rest AES-256-GCM encryption.
     ///
     /// The key should be a hex-encoded 32-byte (64 hex char) value.
-    /// Requires the `encryption` feature. Note: the feature ships AES-256-GCM
-    /// primitives but no storage write path is wired yet — data at rest stays
-    /// plaintext (FIND-249) and the engine warns at open.
+    /// Requires the `encryption` feature. With it and a key both active, the
+    /// engine encrypts its four on-disk write paths (WAL, VantaFile segments,
+    /// backend KV, HNSW image). An existing plaintext database is **not**
+    /// migrated in place: the key is ignored with a warning. See
+    /// `SECURITY.md` for the declared limits.
     pub fn with_encryption(mut self, key: String) -> Self {
         self.encryption_key = Some(key);
+        self
+    }
+
+    /// Sets the path of the file holding the hex master key.
+    ///
+    /// Second source of the fixed key-source precedence
+    /// (environment → file → command, ADR-0057 D2). On Unix the file must
+    /// have `0600`-equivalent permissions and must not be a symlink.
+    pub fn with_encryption_key_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.encryption_key_file = Some(path.into());
+        self
+    }
+
+    /// Sets the command whose stdout is the hex master key (KMS shim).
+    ///
+    /// Last source of the fixed key-source precedence
+    /// (environment → file → command, ADR-0057 D2). The command runs once at
+    /// open; its output is never logged.
+    pub fn with_encryption_key_cmd(mut self, cmd: impl Into<String>) -> Self {
+        self.encryption_key_cmd = Some(cmd.into());
         self
     }
 
@@ -1807,7 +2318,9 @@ impl Config {
     /// Only safe-to-reload fields (see [`HotReloadConfig`]) are applied.
     /// Changes to storage paths, backend, TLS, or API keys are ignored.
     ///
-    /// The thread exits when the returned [`watch::Sender`] is dropped.
+    /// The watcher thread exits when the returned
+    /// [`mpsc::Sender`](std::sync::mpsc::Sender) is dropped (it closes the
+    /// channel the thread is blocked on).
     #[cfg(feature = "hot-reload")]
     pub fn watch_config<C: Fn() + Send + 'static>(
         config: Arc<RwLock<Self>>,
@@ -1982,6 +2495,21 @@ mod tests {
     use super::*;
 
     // ── LogFormat ──────────────────────────────────────────────
+
+    #[test]
+    fn test_config_namespace_quota_builders() {
+        let cfg = Config::in_memory()
+            .with_max_namespace_records(100)
+            .with_max_namespace_bytes(50_000);
+        assert_eq!(cfg.max_namespace_records, Some(100));
+        assert_eq!(cfg.max_namespace_bytes, Some(50_000));
+
+        let cfg_zero = cfg
+            .with_max_namespace_records(0)
+            .with_max_namespace_bytes(0);
+        assert_eq!(cfg_zero.max_namespace_records, None);
+        assert_eq!(cfg_zero.max_namespace_bytes, None);
+    }
 
     #[test]
     fn test_log_format_default() {
@@ -2354,11 +2882,14 @@ mod tests {
     // ── InsertBatchConfig (WIRE-06) ────────────────────────────
 
     #[test]
-    fn test_insert_batch_default_is_disabled_and_bounded() {
+    fn test_insert_batch_default_is_enabled_and_bounded() {
         let cfg = InsertBatchConfig::default();
-        assert!(!cfg.enabled, "batching must be opt-in");
-        assert_eq!(cfg.max_batch_records, 32);
-        assert_eq!(cfg.max_wait_ms, 1);
+        assert!(
+            cfg.enabled,
+            "group-commit batching is enabled by default (ACT-03)"
+        );
+        assert_eq!(cfg.max_batch_records, 64);
+        assert_eq!(cfg.max_wait_ms, 2);
         assert_eq!(cfg.max_queued_records, 1024);
     }
 
@@ -2371,7 +2902,7 @@ mod tests {
             max_queued_records: 0,
         }
         .sanitized();
-        assert_eq!(cfg.max_batch_records, 32, "zero batch size degrades");
+        assert_eq!(cfg.max_batch_records, 64, "zero batch size degrades");
         assert_eq!(cfg.max_queued_records, 1024, "zero queue capacity degrades");
         assert_eq!(cfg.max_wait_ms, 0, "zero wait is valid (no gather window)");
         assert!(cfg.enabled, "sanitized must not flip the switch");
@@ -2380,8 +2911,8 @@ mod tests {
     #[test]
     fn test_with_insert_batching_roundtrip() {
         let wanted = InsertBatchConfig {
-            enabled: true,
-            max_batch_records: 64,
+            enabled: false,
+            max_batch_records: 128,
             max_wait_ms: 5,
             max_queued_records: 256,
         };
@@ -2390,7 +2921,7 @@ mod tests {
         assert_eq!(
             Config::default().insert_batch,
             InsertBatchConfig::default(),
-            "default config must not enable batching"
+            "default config reflects default batching"
         );
     }
 
@@ -2524,5 +3055,265 @@ mod tests {
         changed_hot.rate_limit_rpm = hot.rate_limit_rpm + 1;
         assert!(changed_hot.apply_to(&mut target));
         assert_eq!(target.rate_limit_rpm, changed_hot.rate_limit_rpm);
+    }
+
+    // ── FIND-414: la config del provider local se lee del entorno ──
+
+    /// Guarda/restaura una env var (el entorno del proceso es global).
+    struct EnvGuard {
+        key: &'static str,
+        saved: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let saved = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, saved }
+        }
+
+        fn unset(key: &'static str) -> Self {
+            let saved = std::env::var(key).ok();
+            std::env::remove_var(key);
+            Self { key, saved }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    // Prove-It (FIND-414): antes del fix, `LocalOnnxProvider::new` construía el
+    // `LlmCfg` desde `LlmCfg::default()` (valores hardcodeados) → las env vars
+    // documentadas no se leían en ningún sitio. El canonical es `VANTADB_*`
+    // (los alias legacy `VANTA_*` se movieron a `Config` en F3C C7).
+    #[test]
+    #[serial_test::serial]
+    fn f414_local_model_cfg_reads_environment() {
+        let _provider = EnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "local");
+        let _model = EnvGuard::set(
+            "VANTADB_LOCAL_MODEL",
+            "C:/models/multilingual-e5-small/onnx",
+        );
+        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
+
+        let cfg = LlmCfg::for_local_model("");
+
+        assert_eq!(
+            cfg.embedding_provider, "local",
+            "VANTADB_EMBEDDING_PROVIDER must reach the provider config"
+        );
+        assert_eq!(
+            cfg.local_model_path, "C:/models/multilingual-e5-small/onnx",
+            "VANTADB_LOCAL_MODEL must reach the provider config"
+        );
+        assert!(
+            !cfg.strict_embeddings,
+            "VANTADB_STRICT_EMBEDDINGS=false must relax the strict policy"
+        );
+    }
+
+    // El argumento explícito gana sobre el entorno (mismo criterio que el resto
+    // de los overrides por constructor).
+    #[test]
+    #[serial_test::serial]
+    fn f414_local_model_cfg_explicit_dir_overrides_env() {
+        let _model = EnvGuard::set("VANTADB_LOCAL_MODEL", "C:/models/from-env/onnx");
+
+        let cfg = LlmCfg::for_local_model("C:/models/explicit/onnx");
+
+        assert_eq!(cfg.local_model_path, "C:/models/explicit/onnx");
+    }
+
+    // ── FIND-588: Debug nunca imprime secretos ────────────────
+
+    /// Canary values are unique per field so a leak can be traced back to the
+    /// exact field that printed it. `token_role_map` keys are API tokens and
+    /// must never appear either — only the mapped role is visible.
+    #[test]
+    fn config_debug_redacts_every_secret() {
+        const CANARIES: &[&str] = &[
+            "CANARY_OPENAI_KEY",
+            "CANARY_API_KEY",
+            "CANARY_ALT_KEY",
+            "CANARY_JWT_SECRET",
+            "CANARY_ENCRYPTION_KEY",
+            "CANARY_INLINE_IN_CMD",
+            "CANARY_RBAC_TOKEN",
+        ];
+
+        let mut rbac = RbacCfg::default();
+        rbac.token_role_map
+            .insert("CANARY_RBAC_TOKEN".to_string(), "admin".to_string());
+
+        let cfg = Config {
+            openai_api_key: Some("CANARY_OPENAI_KEY".to_string()),
+            api_key: Some("CANARY_API_KEY".to_string()),
+            alt_api_key: Some("CANARY_ALT_KEY".to_string()),
+            jwt_secret: Some("CANARY_JWT_SECRET".to_string()),
+            encryption_key: Some("CANARY_ENCRYPTION_KEY".to_string()),
+            encryption_key_cmd: Some("echo CANARY_INLINE_IN_CMD".to_string()),
+            encryption_key_file: Some(std::path::PathBuf::from("visible/key/path.hex")),
+            rbac_config: rbac,
+            ..Config::in_memory()
+        };
+
+        let outputs = vec![
+            format!("{cfg:?}"),
+            format!("{cfg:#?}"),
+            format!("{:?}", cfg.storage_cfg()),
+            format!("{:#?}", cfg.storage_cfg()),
+            format!("{:?}", cfg.server_cfg()),
+            format!("{:?}", cfg.llm_cfg()),
+            format!("{:?}", cfg.rbac_cfg()),
+        ];
+
+        for out in &outputs {
+            for canary in CANARIES {
+                assert!(
+                    !out.contains(canary),
+                    "Debug output leaked secret canary {canary}:\n{out}"
+                );
+            }
+            assert!(
+                out.contains("[REDACTED]"),
+                "expected [REDACTED] marker in Debug output:\n{out}"
+            );
+        }
+
+        #[cfg(feature = "advanced-tokenizer")]
+        {
+            let out = format!("{:?}", cfg.advanced_tokenizer_config);
+            for canary in CANARIES {
+                assert!(
+                    !out.contains(canary),
+                    "Debug output leaked secret canary {canary}:\n{out}"
+                );
+            }
+        }
+
+        // Non-secret path stays visible for diagnostics.
+        let flat = format!("{cfg:?}");
+        assert!(
+            flat.contains("visible/key/path.hex"),
+            "encryption_key_file (a path, not a secret) must stay visible:\n{flat}"
+        );
+        // Roles (values of token_role_map) stay visible; the token key does not.
+        assert!(
+            flat.contains("admin"),
+            "RBAC role names must stay visible:\n{flat}"
+        );
+    }
+
+    /// URL userinfo (`scheme://user[:pass]@host`) is credentials-bearing and
+    /// must be redacted in `Debug` too (FIND-588 audit finding on `llm_url`).
+    #[test]
+    fn config_debug_redacts_url_userinfo() {
+        // Case 1: user:pass in authority → both redacted, host/path kept.
+        let cfg = Config {
+            llm_url: "http://user:CANARY_PW@host:11434/v1".to_string(),
+            ..Config::in_memory()
+        };
+        for out in [format!("{cfg:?}"), format!("{:?}", cfg.llm_cfg())] {
+            assert!(
+                !out.contains("CANARY_PW"),
+                "Debug leaked URL password:\n{out}"
+            );
+            assert!(!out.contains("user:"), "Debug leaked URL userinfo:\n{out}");
+            assert!(
+                out.contains("[REDACTED]@host:11434/v1"),
+                "expected redacted userinfo with host intact:\n{out}"
+            );
+        }
+
+        // Case 2: no userinfo → URL intact.
+        let cfg = Config {
+            llm_url: "http://localhost:11434".to_string(),
+            ..Config::in_memory()
+        };
+        let out = format!("{cfg:?}");
+        assert!(out.contains("http://localhost:11434"), "{out}");
+
+        // Case 3: `@` in the path is not userinfo → intact.
+        let cfg = Config {
+            llm_url: "http://host/path@notuserinfo".to_string(),
+            ..Config::in_memory()
+        };
+        let out = format!("{cfg:?}");
+        assert!(out.contains("http://host/path@notuserinfo"), "{out}");
+
+        // Case 4: only the userinfo token is redacted; `@` in query survives.
+        let cfg = Config {
+            llm_url: "https://tok@host?x=a@b".to_string(),
+            ..Config::in_memory()
+        };
+        let out = format!("{cfg:?}");
+        assert!(!out.contains("tok@"), "Debug leaked URL token:\n{out}");
+        assert!(out.contains("[REDACTED]@host?x=a@b"), "{out}");
+    }
+
+    // Sin env y sin argumento explícito → el default documentado.
+    #[test]
+    #[serial_test::serial]
+    fn f414_local_model_cfg_falls_back_to_default_model_dir() {
+        let _model = EnvGuard::unset("VANTADB_LOCAL_MODEL");
+
+        let cfg = LlmCfg::for_local_model("");
+
+        assert_eq!(
+            cfg.local_model_path, "embeddings/models/multilingual-e5-small/onnx",
+            "without env and without an explicit dir the documented default applies"
+        );
+    }
+
+    // FIND-697: a relative `local_model_path` resolves against the cwd, the
+    // executable dir and the data dir instead of the cwd alone.
+    #[test]
+    fn f697_relative_local_model_path_resolves_against_known_bases() {
+        let resolved = resolve_local_model_path("src");
+        assert!(
+            resolved.is_absolute() && resolved.exists() && resolved.ends_with("src"),
+            "a relative dir present in the checkout must resolve to an existing absolute path: {resolved:?}"
+        );
+        // Nothing matches: the configured string survives so the error names it.
+        assert_eq!(
+            resolve_local_model_path("no/such/model-dir-xyz"),
+            PathBuf::from("no/such/model-dir-xyz")
+        );
+        // Absolute paths are taken as-is.
+        let abs = std::env::temp_dir();
+        assert_eq!(resolve_local_model_path(&abs.to_string_lossy()), abs);
+        // FIND-703: unset stays unset (an empty join would resolve to the cwd).
+        assert_eq!(resolve_local_model_path(""), PathBuf::new());
+        assert_eq!(resolve_local_model_path("   "), PathBuf::new());
+    }
+
+    // FIND-751: `HOME=` yields `Some("")`; `.vantadb` joined onto the empty path
+    // is a CWD-relative base that can hide the installed model (FIND-697 class).
+    #[test]
+    fn f751_home_data_dir_needs_a_non_empty_home() {
+        use std::ffi::OsString;
+
+        assert_eq!(home_data_dir(None), None);
+        assert_eq!(
+            home_data_dir(Some(OsString::new())),
+            None,
+            "an empty HOME must not yield a CWD-relative .vantadb base"
+        );
+
+        let home = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\tester")
+        } else {
+            PathBuf::from("/home/tester")
+        };
+        assert_eq!(
+            home_data_dir(Some(home.clone().into_os_string())),
+            Some(home.join(".vantadb"))
+        );
     }
 }

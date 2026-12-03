@@ -38,6 +38,24 @@ export type UntrustedInput = FlatValue | Value | Date;
 export type NodeId = number | bigint;
 
 /**
+ * Canonical AST JSON for an IQL statement — the projection the Rust core
+ * produces from `vantadb::parser::parse_statement` (`docs/api/IQL.md` §AST
+ * JSON, pinned by `src/parser/mod.rs::tests::test_ast_json_projection_shape`).
+ *
+ * Declared once (`vantadb-wasm`) and re-exported here so the two packages
+ * cannot drift.
+ *
+ * **Numeric caveat (JS only):** ids are safe — the core emits the six `u128`
+ * id fields (`node_id`, `source_id`, `target_id`, `thread_id`) as decimal
+ * strings (ADR-0062), so they cross `JSON.parse` bit-exact; keep them as
+ * strings and never `Number()` them. `Int` literals above 2^53
+ * (`9_007_199_254_740_991`) still lose precision through this surface, because
+ * every JSON *number* is an IEEE-754 double. Python is unaffected
+ * (`json.loads` keeps arbitrary precision).
+ */
+export type { AstJson } from "vantadb-wasm";
+
+/**
  * Metadata/filters as provided by callers: plain JS values (preferred,
  * e.g. `{ lang: "en" }`), `Date` instances (normalized to `DateTime`), or the
  * tagged wire form (backward compat, e.g. `{ lang: { String: "en" } }`).
@@ -110,8 +128,11 @@ export interface ListOptions {
   limit?: number;
   /** Opaque page cursor: the WASM backend emits decimal strings (policy
    * string-u64) while the native backend emits numbers; both accept either
-   * form back (FIND-125 resync against `vantadb-wasm/src/lib.rs:200-229`). */
-  cursor?: string | number;
+   * form back (FIND-125 resync against `vantadb-wasm/src/lib.rs:200-229`).
+   * `null` is accepted too: `MemoryListPage.next_cursor` is `null` with the
+   * key present on the native addon, so feeding it straight back must
+   * typecheck (FIND-158). */
+  cursor?: string | number | null;
   /** Valid-time point (SCH-07, ADR-046 §D3): keep only records whose validity
    * window contains this unix-ms instant. */
   as_of_ms?: number | null;
@@ -121,6 +142,10 @@ export interface ListOptions {
   /** Include quarantined records (SCH-07, ADR-046 §D5). Default false:
    * quarantined content is excluded from search/list/retrieval. */
   include_quarantined?: boolean;
+  /** When true, hide records marked as superseded (ADR-028). Default false:
+   * superseded records remain listed for backward compatibility — same
+   * default as the WASM and Python bindings. */
+  exclude_superseded?: boolean;
   /** Opt-in confidence filter (SCH-07, ADR-046 §D2): keep only records whose
    * `confidence` is `>= min_confidence` (finite, in [0, 1]). */
   min_confidence?: number | null;
@@ -135,8 +160,14 @@ export interface ValidWindow {
 export interface MemoryListPage {
   records: MemoryRecord[];
   /** Opaque next cursor (decimal string from WASM, number from native);
-   * absent on the last page. Feed back into `ListOptions.cursor`. */
-  next_cursor?: string | number;
+   * `null` on the last page **with the key present** (the native addon emits
+   * `null` rather than omitting it; WASM omits it). `undefined` means the
+   * backend did not report one. Feed back into `ListOptions.cursor`.
+   *
+   * FIND-158 (2026-11-27): this type said `string | number` and the native
+   * addon emits `null`, so a client doing `=== undefined` re-fed `null` and
+   * looped on the first page. Measured against the real addon, not read. */
+  next_cursor?: string | number | null;
 }
 
 // TS-09 (breaking, 0.7.0): every multi-parameter call takes a single input
@@ -176,8 +207,8 @@ export interface ListInput extends ListOptions {
 export interface ScanInput {
   namespace: string;
   limit?: number;
-  /** Opaque page cursor, same form as `ListOptions.cursor`. */
-  cursor?: string | number;
+  /** Opaque page cursor, same form as `ListOptions.cursor` (`null` accepted). */
+  cursor?: string | number | null;
 }
 
 /** Input for `count`. */
@@ -287,7 +318,7 @@ export interface NodeRecord {
   confidence_score: number;
   importance: number;
   hits: number;
-  last_accessed: string;
+  last_accessed: number;
   epoch: number;
   tier: "Hot" | "Cold";
   is_alive: boolean;
@@ -295,18 +326,28 @@ export interface NodeRecord {
 
 export interface EdgeRecord {
   /**
-   * Target node id. The WASM layer serializes u128 ids as strings
-   * (JS number-safety); the SDK normalizes them to bigint on read.
-   * Both forms are accepted so hand-constructed fixtures round-trip.
+   * Target node id. Rust serializes u128 ids as decimal strings
+   * (`u128_serde`, `src/sdk/serialization/graph_types.rs`); `getNode()`/
+   * `recoverArchivedNodes()` normalize them to bigint on read while
+   * `query()` passes the wire strings through — both forms reach callers.
    */
   target: string | bigint;
   label: string;
   weight: number;
+  /**
+   * Whether this entry is the auto-created reverse half of a bidirectional
+   * edge (`addEdge`). Load-bearing for directional traversal
+   * (`TraversalDirection::Reverse`, src/graph.rs) — CORE-02. Always present
+   * on the wire.
+   */
+  reverse: boolean;
+  /** Logical creation timestamp (Unix ms); `0` when unknown (legacy data). */
+  created_at_ms: number;
 }
 
 export interface QueryResult {
   Read?: NodeRecord[];
-  Write?: { affected_nodes: number; message: string; node_id?: string };
+  Write?: { affected_nodes: number; message: string; node_id?: string | null };
   StaleContext?: { node_id: string };
 }
 
@@ -333,9 +374,7 @@ export type FilterOperator = "$eq" | "$neq" | "$gt" | "$gte" | "$lt" | "$lte";
 
 /** One condition for {@link FilterInput}: an input value (implicit `$eq`) or an
  * object of `$op` keys mapped to values (`{$gte: v, $lt: v2}` = range). */
-export type FilterCondition =
-  | UntrustedInput
-  | { [op in FilterOperator]?: UntrustedInput };
+export type FilterCondition = UntrustedInput | { [op in FilterOperator]?: UntrustedInput };
 
 /** Canonical cross-SDK filter DSL, interchangeable with Python/MCP/CLI:
  * `{field: value}` = implicit `$eq`; `{field: {$gte: v}}` = advanced op(s).
@@ -499,4 +538,56 @@ export interface GraphRagResult {
   /** LLM-ready context block (nodes + relationships), empty when no seeds. */
   context_text: string;
   stats: GraphRagStats;
+}
+
+// ---------------------------------------------------------------------------
+// Memory Forgetting & Attestation (TEC-03, VER-02)
+// ---------------------------------------------------------------------------
+
+/** Mode of memory forgetting. */
+export type ForgetMode = "soft" | "hard" | "certified";
+
+/** Input options for `forget()`. */
+export interface ForgetOptions {
+  namespace: string;
+  key: string;
+  mode?: ForgetMode;
+}
+
+/** One line of the per-surface inventory in a PurgeCertificate. */
+export interface SurfaceReport {
+  surface: string;
+  action: string;
+  residues: number;
+  evidence: string;
+}
+
+/** WAL linkage evidence in a PurgeCertificate. */
+export interface ChainEvidence {
+  scheme: string;
+  format_version: number;
+  chained: boolean;
+  status: string;
+  verify_command: string;
+}
+
+/** Integrity information in a PurgeCertificate. */
+export interface CertificateIntegrity {
+  algorithm: string;
+  sha256: string;
+}
+
+/** Cryptographic certificate of memory deletion (VER-02). */
+export interface PurgeCertificate {
+  schema_version: number;
+  timestamp: string;
+  namespace: string;
+  key: string;
+  node_id: string;
+  reason: string;
+  status: string;
+  surfaces: SurfaceReport[];
+  chain: ChainEvidence;
+  out_of_scope: string[];
+  integrity: CertificateIntegrity;
 }

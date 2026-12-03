@@ -11,9 +11,9 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::index_port::IndexPort;
 use crate::lsm::SegmentLevel;
-use crate::node::LabelIntern;
+use crate::node::{FilterBitset, LabelIntern, VectorRepresentations};
 use crate::storage::engine::StorageEngine;
-use crate::storage::engine::{BackendKind, FLAG_TOMBSTONE, GIB, MIB};
+use crate::storage::engine::{BackendKind, GIB, MIB, STORAGE_ALIGNMENT};
 use crate::storage::ops;
 #[cfg(unix)]
 use crate::storage::vfile::install_sigbus_handler;
@@ -29,34 +29,166 @@ impl StorageEngine {
     pub fn open_with_config(path: &str, config: Option<Config>) -> Result<Self> {
         let startup_started = Instant::now();
         let config = config.unwrap_or_default();
-        // ENC-01 (FIND-249): activating `encryption` today protects nothing at
-        // rest — silence would read as "encrypted". Say it explicitly.
-        #[cfg(feature = "encryption")]
-        warn_encryption_not_wired(&config);
         let caps = crate::hardware::HardwareCapabilities::global();
         let effective_memory = config.memory_limit.unwrap_or(caps.total_memory);
+        // FIND-598 (Paso 0): the decrypted-node cache of every segment is
+        // sized from the **effective** memory limit (the budget the operator
+        // declared, or the total RAM). Rule 4 of `memory-budget.md`: a
+        // resident structure declares its cap.
+        crate::storage::vfile::set_decrypt_cache_memory_limit(effective_memory);
 
-        let (lock_file, backend, data_dir) = Self::init_storage(path, &config)?;
+        let base_path = Self::storage_root(path)?;
+        let lock_file = if matches!(config.backend_kind, BackendKind::InMemory) {
+            None
+        } else {
+            let file = Self::acquire_db_lock(&base_path, &config)?;
+            Self::check_restore_staging(&base_path)?;
+            if !config.read_only && !cfg!(feature = "fs2") {
+                match std::fs::symlink_metadata(base_path.join(".restore_pending")) {
+                    Ok(_) => return Err(crate::storage::engine::restore_requires_fs2()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(Error::Io(err)),
+                }
+            }
+            if !config.read_only {
+                let _ = crate::storage::lock::write_lock_metadata(
+                    &file,
+                    &crate::storage::lock::LockMetadata::current(),
+                );
+                #[cfg(feature = "fs2")]
+                {
+                    let _pending_lock = Self::acquire_pending_restore_lock(&base_path)?;
+                    Self::cleanup_pending_restore_temps(&base_path);
+                    Self::apply_pending_restore(&base_path, false, config.backend_kind)?;
+                }
+            } else {
+                Self::apply_pending_restore(&base_path, true, config.backend_kind)?;
+            }
+            Some(file)
+        };
+
+        // ADR-0057 W6: resolve **one** encryption context for this process,
+        // from the `Config`, and decide the database's mode from the
+        // artefacts themselves. The context is handed down to the four
+        // artefacts (WAL, VantaFile, backend KV, HNSW image): the DEK and the
+        // nonce space belong to the **database**, not to the artefact's file.
+        // The lock and pending restore precede this disk inspection. A busy
+        // database therefore reports DatabaseBusy before a missing key.
+        #[cfg(feature = "encryption")]
+        let mut encryption = DbEncryption::resolve(path, &config)?;
+
+        let (lock_file, backend, data_dir) =
+            Self::init_storage(path, &base_path, &config, lock_file)?;
+
+        // The backend may have created the registry (a brand-new database
+        // with a key is encrypted from its first byte), so the mode is
+        // decided **again**, now that the registry exists.
+        #[cfg(feature = "encryption")]
+        encryption.after_open(&data_dir)?;
+
+        // ADR-0057 W3: the encryption context of the `vfile` artefact. It is
+        // resolved **once** here, at open, and handed down to every segment:
+        // the DEK and the nonce space belong to the artefact, not to the file.
+        // Without a key the context is `None` and every segment stays
+        // plaintext (byte-identical to the layout before this change).
+        //
+        // The in-memory backend has no `data_dir` (and nothing at rest): the
+        // context is not resolved for it — the registry must never be written
+        // outside a real storage root.
+        let vfile_crypto: crate::storage::vfile_crypto::VFileCryptoSlot = {
+            #[cfg(feature = "encryption")]
+            {
+                use crate::crypto::registry::Artifact;
+                if data_dir.as_os_str().is_empty()
+                    || encryption.mode != EncryptionMode::Encrypted
+                    || !encryption.encrypted.contains(&Artifact::VantaFile)
+                {
+                    // A plaintext database (or one whose segments were never
+                    // encrypted): the segments stay plaintext, byte-identical
+                    // to the layout before the at-rest wiring.
+                    None
+                } else {
+                    crate::storage::vfile_crypto::vfile_crypto_from_config(&data_dir, &config)?
+                }
+            }
+            #[cfg(not(feature = "encryption"))]
+            {
+                None
+            }
+        };
 
         let (hnsw, vector_store, segment_registry, wal_writer, wal_replay_ms, wal_records_replayed) =
             if matches!(config.backend_kind, BackendKind::InMemory) {
                 let hnsw = crate::index::port_impl::new_in_memory_port();
-                let vs = File::create_in_memory(64 * MIB);
+                // FIND-597: `create_in_memory` eagerly allocates its
+                // buffer — real RSS, unlike the mmap'd on-disk segments
+                // whose reservation is only address space — so it must
+                // fit inside `Config::memory_limit`. The reservation
+                // keeps the historical 64 MiB while the budget allows
+                // and shrinks to a quarter of the effective limit below
+                // that: the HNSW index is 100 % RAM-resident
+                // (`.opencode/rules/memory-budget.md` R-1) and the rest
+                // of the engine needs headroom. `0` effective memory =
+                // "limit undetected" (Miri) keeps the historical size;
+                // the floor is the segment header (FIND-517: a smaller
+                // buffer cannot hold the VFLE header + cursor).
+                let initial_vstore = if effective_memory == 0 {
+                    64 * MIB
+                } else {
+                    (effective_memory / 4).clamp(STORAGE_ALIGNMENT, 64 * MIB)
+                };
+                let mut vs = File::create_in_memory(initial_vstore);
+                // FIND-597: a declared `memory_limit` also installs a
+                // hard growth cap on the segment — a single vstore can
+                // never eat the whole budget (a write that cannot fit
+                // returns `ResourceLimit`, not an OOM abort).
+                if let Some(limit) = config.memory_limit {
+                    vs = vs.with_mem_growth_cap(limit);
+                }
                 let vstore = vec![parking_lot::RwLock::new(vs)];
                 let reg = crate::lsm::SegmentRegistry::new();
                 let wal_writer = None;
                 (hnsw, vstore, reg, wal_writer, 0u64, 0u64)
             } else {
-                let (mut hnsw, vector_store, segment_registry) =
-                    Self::init_indexes(&data_dir, &config, caps, effective_memory)?;
+                // ADR-0057 W6: the write context of the index image, resolved
+                // at the open (outside every engine lock — ADR-0057 D5).
+                #[cfg(feature = "encryption")]
+                let image_crypto = encryption.hnsw_context(&data_dir)?;
+                #[cfg(not(feature = "encryption"))]
+                let image_crypto: Option<
+                    crate::index::serialize::crypto::HnswImageCryptoContext,
+                > = None;
+                let (mut hnsw, vector_store, segment_registry) = Self::init_indexes(
+                    &data_dir,
+                    &config,
+                    caps,
+                    effective_memory,
+                    vfile_crypto,
+                    image_crypto,
+                )?;
+                // The read side of the WAL: the engine resolved the key
+                // once, so the reader uses the same DEK as the writer.
+                #[cfg(feature = "encryption")]
+                let wal_key_material = encryption.wal_key()?;
+                #[cfg(not(feature = "encryption"))]
+                let wal_key_material: Option<&[u8]> = None;
                 let (wal_replay_ms, wal_records_replayed) = Self::recover_state(
                     &data_dir,
                     &config,
                     backend.as_ref(),
                     &mut *hnsw,
                     &vector_store,
+                    wal_key_material,
                 )?;
-                let wal_writer = crate::storage::wal::init_wal(&data_dir, &config)?;
+                // ADR-0057 W2: the WAL context comes from the **same** one
+                // the engine resolved: one DEK, one nonce space, one
+                // registry for the whole database.
+                let wal_writer = Self::init_wal(
+                    &data_dir,
+                    &config,
+                    #[cfg(feature = "encryption")]
+                    encryption.wal_context(&data_dir)?,
+                )?;
                 (
                     hnsw,
                     vector_store,
@@ -106,11 +238,33 @@ impl StorageEngine {
 
         let cardinality_stats = Self::initialize_cardinality_stats(backend.as_ref());
 
+        // FIND-829: the key of the index blind tags, resolved **once** per open
+        // from the same mode record as the other artefacts (see
+        // `DbEncryption::tag_key`). A plaintext database gets `Unkeyed` — the
+        // byte-identical layout of today, so no existing base pays a rebuild.
+        #[cfg(feature = "encryption")]
+        let tag_key = encryption.tag_key(&data_dir)?;
+        #[cfg(not(feature = "encryption"))]
+        let tag_key = crate::text_index::TagKey::Unkeyed;
+
         let engine = Self {
+            tag_key,
             config: config.clone(),
             read_only: config.read_only,
             hnsw: arc_swap::ArcSwap::new(Arc::new(hnsw)),
             insert_lock: parking_lot::FairMutex::new(()),
+            sdk_purge_lock: std::sync::Arc::new(parking_lot::RwLock::new(())),
+            // FIND-661: engine-owned SDK locks — every `Embedded` wrapper
+            // (and `ThreadStore`/`SkillStore`) over this engine shares them,
+            // closing the per-wrapper read-modify-write races.
+            sdk_supersede_lock: std::sync::Arc::new(parking_lot::Mutex::new(())),
+            sdk_merge_lock: std::sync::Arc::new(parking_lot::Mutex::new(())),
+            sdk_thread_message_lock: std::sync::Arc::new(parking_lot::Mutex::new(())),
+            sdk_thread_index_lock: std::sync::Arc::new(parking_lot::Mutex::new(())),
+            sdk_skill_write_lock: std::sync::Arc::new(parking_lot::Mutex::new(())),
+            sdk_dedup_filter: std::sync::Arc::new(
+                crate::utils::duplicate_prevention::DuplicatePreventionFilter::default(),
+            ),
             pending_hnsw_batch: parking_lot::Mutex::new(Vec::new()),
             cache: super::cache::CacheLayer::new(cardinality_stats),
             last_query_timestamp: std::sync::atomic::AtomicU64::new(0),
@@ -121,7 +275,9 @@ impl StorageEngine {
             segment_registry,
             wal: wal_writer.map(std::sync::Arc::new),
             _lock_file: lock_file,
-            backend,
+            #[cfg(feature = "encryption")]
+            _crypto_guard: encryption.take_guard(),
+            backend: backend.clone(),
             memory_governor: Some(std::sync::Arc::new(
                 crate::memory_governor::MemoryGovernor::new(&config),
             )),
@@ -132,7 +288,22 @@ impl StorageEngine {
             ),
             edge_index: Some(std::sync::Arc::new(crate::edge_index::EdgeIndex::new())),
             scalar_index: Some(std::sync::Arc::new(crate::scalar_index::ScalarIndex::new())),
-            label_intern: parking_lot::Mutex::new(LabelIntern::new()),
+            label_intern: parking_lot::Mutex::new(
+                match backend.get(BackendPartition::InternalMetadata, super::LABEL_INTERN_KEY) {
+                    Ok(Some(bytes)) => match LabelIntern::from_bytes(&bytes) {
+                        Ok(intern) => intern,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "failed to deserialize label intern, starting empty");
+                            LabelIntern::new()
+                        }
+                    },
+                    Ok(None) => LabelIntern::new(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "failed to read label intern from metadata, starting empty");
+                        LabelIntern::new()
+                    }
+                },
+            ),
         };
 
         // OLD-20: Warm HNSW top-layer nodes on startup so the first search
@@ -149,125 +320,123 @@ impl StorageEngine {
         Ok(engine)
     }
 
-    fn init_storage(
-        path: &str,
-        config: &Config,
-    ) -> Result<(Option<StdFile>, Arc<dyn StorageBackend>, PathBuf)> {
+    fn storage_root(path: &str) -> Result<PathBuf> {
         ops::prevent_path_traversal(path)?;
-        let base_path = PathBuf::from(path);
+        Ok(PathBuf::from(path))
+    }
 
-        if matches!(config.backend_kind, BackendKind::InMemory) {
-            let backend: Arc<dyn StorageBackend> =
-                Arc::new(crate::backends::in_memory::InMemoryBackend::new());
-            return Ok((None, backend, PathBuf::new()));
-        }
-
+    pub(super) fn acquire_db_lock(base_path: &Path, config: &Config) -> Result<StdFile> {
         if config.read_only && !base_path.exists() {
             return Err(Error::NotFound {
                 kind: "database_path".into(),
                 id: base_path.display().to_string(),
             });
         }
-        let lock_file = {
-            let lock_path = base_path.join(".vanta.lock");
-            if !config.read_only {
-                std::fs::create_dir_all(&base_path).map_err(Error::Io)?;
+        let lock_path = base_path.join(".vanta.lock");
+        if !config.read_only {
+            std::fs::create_dir_all(base_path).map_err(Error::Io)?;
+        }
+
+        let file_result = OpenOptions::new()
+            .read(true)
+            .write(!config.read_only)
+            .create(!config.read_only)
+            .open(&lock_path);
+
+        let file = match file_result {
+            Ok(f) => f,
+            Err(e) => {
+                if config.read_only {
+                    return Err(Error::NotFound {
+                        kind: "lock_file".into(),
+                        id: base_path.join(".vanta.lock").display().to_string(),
+                    });
+                } else {
+                    return Err(Error::Io(e));
+                }
             }
+        };
 
-            let file_result = OpenOptions::new()
-                .read(true)
-                .write(!config.read_only)
-                .create(!config.read_only)
-                .open(&lock_path);
+        let mut delay = std::time::Duration::from_millis(5);
+        let total_limit = std::time::Duration::from_millis(config.file_lock_timeout_ms);
+        let start_time = Instant::now();
+        let mut acquired = false;
 
-            let file = match file_result {
-                Ok(f) => f,
-                Err(e) => {
-                    if config.read_only {
-                        return Err(Error::NotFound {
-                            kind: "lock_file".into(),
-                            id: base_path.join(".vanta.lock").display().to_string(),
-                        });
-                    } else {
-                        return Err(Error::Io(e));
-                    }
+        while start_time.elapsed() < total_limit {
+            let lock_res: std::io::Result<()> = if config.read_only {
+                #[cfg(feature = "fs2")]
+                {
+                    fs2::FileExt::try_lock_shared(&file)
+                }
+                #[cfg(not(feature = "fs2"))]
+                {
+                    Ok(())
+                }
+            } else {
+                #[cfg(feature = "fs2")]
+                {
+                    fs2::FileExt::try_lock_exclusive(&file)
+                }
+                #[cfg(not(feature = "fs2"))]
+                {
+                    Ok(())
                 }
             };
 
-            let mut delay = std::time::Duration::from_millis(5);
-            let total_limit = std::time::Duration::from_millis(config.file_lock_timeout_ms);
-            let start_time = Instant::now();
-            let mut acquired = false;
-
-            while start_time.elapsed() < total_limit {
-                let lock_res: std::io::Result<()> = if config.read_only {
-                    #[cfg(feature = "fs2")]
-                    {
-                        fs2::FileExt::try_lock_shared(&file)
-                    }
-                    #[cfg(not(feature = "fs2"))]
-                    {
-                        Ok(())
-                    }
-                } else {
-                    #[cfg(feature = "fs2")]
-                    {
-                        fs2::FileExt::try_lock_exclusive(&file)
-                    }
-                    #[cfg(not(feature = "fs2"))]
-                    {
-                        Ok(())
-                    }
-                };
-
-                if lock_res.is_ok() {
-                    acquired = true;
-                    if !config.read_only {
-                        let _ = crate::storage::lock::write_lock_metadata(
-                            &file,
-                            &crate::storage::lock::LockMetadata::current(),
-                        );
-                    }
-                    break;
-                }
-
-                // wasm32: single-threaded, no other process can release the
-                // lock between retries and std::thread::sleep panics there
-                // (condvar::no_threads) — one pass suffices; a miss surfaces
-                // as DatabaseBusy after the loop, no hot spin.
-                #[cfg(not(target_arch = "wasm32"))]
-                std::thread::sleep(delay);
-                delay = std::cmp::min(delay * 2, std::time::Duration::from_millis(100));
+            if lock_res.is_ok() {
+                acquired = true;
+                break;
             }
 
-            if !acquired {
-                let holder_detail = crate::storage::lock::read_lock_metadata(&lock_path)
-                    .map(|meta| {
-                        format!(
-                            " (held by '{}', PID {} on host '{}')",
-                            meta.process_name, meta.pid, meta.hostname
-                        )
-                    })
-                    .unwrap_or_default();
+            // wasm32: single-threaded, no other process can release the
+            // lock between retries and std::thread::sleep panics there
+            // (condvar::no_threads) — one pass suffices; a miss surfaces
+            // as DatabaseBusy after the loop, no hot spin.
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::sleep(delay);
+            delay = std::cmp::min(delay * 2, std::time::Duration::from_millis(100));
+        }
 
-                let msg = if config.read_only {
+        if !acquired {
+            let holder_detail = crate::storage::lock::read_lock_metadata(&lock_path)
+                .map(|meta| {
                     format!(
+                        " (held by '{}', PID {} on host '{}')",
+                        meta.process_name, meta.pid, meta.hostname
+                    )
+                })
+                .unwrap_or_default();
+
+            let msg = if config.read_only {
+                format!(
                         "Database at '{}' is locked exclusively by another process (writer){holder_detail}. \
                          Cannot acquire shared read-only lock within timeout.",
                         base_path.display()
                     )
-                } else {
-                    format!(
-                        "Database at '{}' is locked by another process{holder_detail}. \
+            } else {
+                format!(
+                    "Database at '{}' is locked by another process{holder_detail}. \
                          Cannot acquire exclusive writer lock within timeout.",
-                        base_path.display()
-                    )
-                };
-                return Err(Error::DatabaseBusy(msg));
-            }
+                    base_path.display()
+                )
+            };
+            return Err(Error::DatabaseBusy(msg));
+        }
 
-            Some(file)
-        };
+        Ok(file)
+    }
+
+    fn init_storage(
+        path: &str,
+        base_path: &Path,
+        config: &Config,
+        lock_file: Option<StdFile>,
+    ) -> Result<(Option<StdFile>, Arc<dyn StorageBackend>, PathBuf)> {
+        if matches!(config.backend_kind, BackendKind::InMemory) {
+            let backend: Arc<dyn StorageBackend> =
+                Arc::new(crate::backends::in_memory::InMemoryBackend::new());
+            return Ok((None, backend, PathBuf::new()));
+        }
 
         #[cfg(unix)]
         {
@@ -277,14 +446,14 @@ impl StorageEngine {
         }
 
         if !config.read_only {
-            crate::schema::load_or_create_schema(&base_path)?;
+            crate::schema::load_or_create_schema(base_path)?;
             info!(
                 "Storage schema: version={} flags={}",
                 crate::schema::CURRENT_SCHEMA_VERSION,
                 0
             );
         } else {
-            crate::schema::check_schema_compatibility(&base_path)?;
+            crate::schema::check_schema_compatibility(base_path)?;
         }
 
         // C2S2 (OCP): construction goes through `BackendRegistry` — a new
@@ -311,50 +480,108 @@ impl StorageEngine {
         Ok((lock_file, backend, data_dir))
     }
 
+    /// Open the write-ahead log, encrypted when the database is encrypted.
+    ///
+    /// ADR-0057 W2: the context is the engine's **one** resolved context, so
+    /// the WAL shares the database's DEK, nonce space and registry with the
+    /// other three artefacts. A plaintext database keeps the plaintext WAL,
+    /// byte-identical to the layout before the at-rest wiring.
+    fn init_wal(
+        data_dir: &Path,
+        config: &Config,
+        #[cfg(feature = "encryption")] crypto: Option<crate::wal::WalCrypto>,
+    ) -> Result<Option<crate::wal_sharded::ShardedWal>> {
+        if config.read_only {
+            return Ok(None);
+        }
+        #[cfg(feature = "encryption")]
+        if let Some(crypto) = crypto {
+            let wal_path = data_dir.join("vanta.wal");
+            return Ok(Some(crate::wal_sharded::ShardedWal::new_encrypted(
+                &wal_path,
+                config.wal_shards,
+                config.sync_mode,
+                config.wal_buffer_size.unwrap_or(64 * 1024),
+                config.flush_threshold,
+                crypto,
+            )?));
+        }
+        crate::storage::wal::init_wal(data_dir, config)
+    }
+
     fn init_indexes(
         data_dir: &Path,
         config: &Config,
         caps: &crate::hardware::HardwareCapabilities,
         effective_memory: u64,
+        crypto: crate::storage::vfile_crypto::VFileCryptoSlot,
+        // ADR-0057 W6 / D5: the write context of the index image, resolved
+        // at the open of the engine (outside every engine lock).
+        image_crypto: Option<crate::index::serialize::crypto::HnswImageCryptoContext>,
     ) -> Result<(
         Box<dyn IndexPort>,
         Vec<parking_lot::RwLock<File>>,
         crate::lsm::SegmentRegistry,
     )> {
         let index_path = data_dir.join("vector_index.bin");
+        if !config.read_only {
+            let tmp = crate::utils::fs::tmp_path_for(&index_path);
+            if tmp.exists() {
+                tracing::warn!(path = %tmp.display(), "Removing stale HNSW index temporary file");
+                std::fs::remove_file(tmp).map_err(Error::Io)?;
+            }
+        }
 
         let use_mmap = config.mmap_hnsw
             && (config.force_mmap
                 || caps.profile == crate::hardware::HardwareProfile::LowResource
                 || effective_memory < 16 * GIB);
 
-        let mut hnsw: Box<dyn IndexPort> =
-            match crate::index::port_impl::open_index_port(&index_path, use_mmap) {
-                Ok(loaded) => {
-                    if use_mmap {
-                        info!(
-                            backend = "mmap",
-                            "HNSW Resource Governance: MMap backend activated (cold-start)"
-                        );
-                    }
-                    loaded
+        let mut hnsw: Box<dyn IndexPort> = match crate::index::port_impl::open_index_port(
+            &index_path,
+            // ADR-0001: a `read_only` open loads the image with `fs::read`
+            // — never an RW handle + writable `MmapMut` (which also fails
+            // on read-only filesystems, forcing a spurious rebuild). The
+            // loaded index then keeps no file-backed write surface.
+            use_mmap && !config.read_only,
+            image_crypto,
+        ) {
+            Ok(loaded) => {
+                if loaded.is_mmap() {
+                    info!(
+                        backend = "mmap",
+                        "HNSW Resource Governance: MMap backend activated (cold-start)"
+                    );
                 }
-                Err(_) => {
-                    if use_mmap {
-                        info!(
-                            backend = "mmap",
-                            "HNSW Resource Governance: MMap backend activated (fresh)"
-                        );
-                        crate::index::port_impl::new_mmap_port(index_path.clone())
-                    } else {
-                        info!(
-                            backend = "in-memory",
-                            "HNSW Performance Mode: InMemory backend"
-                        );
-                        crate::index::port_impl::new_in_memory_port()
-                    }
+                loaded
+            }
+            Err(_) => {
+                if config.read_only {
+                    // ADR-0001 residual: a fresh index under `read_only`
+                    // must be RAM-resident — `new_mmap_port` is lazy
+                    // (creates nothing today), but it records the image
+                    // path a future ungated `persist_*` call would write
+                    // to. `recover_state` rebuilds the graph in memory.
+                    info!(
+                        backend = "in-memory",
+                        "HNSW read-only: no persisted image — in-memory rebuild"
+                    );
+                    crate::index::port_impl::new_in_memory_port()
+                } else if use_mmap {
+                    info!(
+                        backend = "mmap",
+                        "HNSW Resource Governance: MMap backend activated (fresh)"
+                    );
+                    crate::index::port_impl::new_mmap_port(index_path.clone())
+                } else {
+                    info!(
+                        backend = "in-memory",
+                        "HNSW Performance Mode: InMemory backend"
+                    );
+                    crate::index::port_impl::new_in_memory_port()
                 }
-            };
+            }
+        };
 
         if let Some(threshold) = config.flat_threshold {
             hnsw.set_flat_threshold(Some(threshold));
@@ -373,7 +600,7 @@ impl StorageEngine {
             ] {
                 let path = data_dir.join(level.file_name());
                 if path.exists() {
-                    let vf = File::open_read_only(path.clone())?;
+                    let vf = File::open_with_crypto(path.clone(), 0, true, crypto.clone())?;
                     reg.register(level.as_u8(), level.as_u8(), path);
                     vfs.push(parking_lot::RwLock::new(vf));
                 }
@@ -381,14 +608,18 @@ impl StorageEngine {
             // Fallback: if no levels exist, open legacy path (may fail)
             if vfs.is_empty() {
                 let legacy = data_dir.join("vector_store.vanta");
-                let vf = File::open_read_only(legacy)?;
+                let vf = File::open_with_crypto(legacy, 0, true, crypto.clone())?;
                 let path = data_dir.join(SegmentLevel::L0.file_name());
                 reg.register(0, 0, path);
                 vfs.push(parking_lot::RwLock::new(vf));
             }
             (reg, vfs)
         } else {
-            crate::lsm::SegmentRegistry::open_or_create(data_dir, &config.segment_optimizer)?
+            crate::lsm::SegmentRegistry::open_or_create(
+                data_dir,
+                &config.segment_optimizer,
+                crypto,
+            )?
         };
 
         Ok((hnsw, vfiles, segment_registry))
@@ -400,24 +631,39 @@ impl StorageEngine {
         backend: &dyn StorageBackend,
         hnsw: &mut dyn IndexPort,
         vector_store: &[parking_lot::RwLock<File>],
+        // ADR-0057 W2: the key of the WAL artefact — an encrypted WAL needs
+        // it to replay; a plaintext WAL ignores it.
+        #[cfg_attr(not(feature = "encryption"), allow(unused_variables))] wal_key: Option<&[u8]>,
     ) -> Result<(u64, u64)> {
         let index_path = data_dir.join("vector_index.bin");
 
+        // The read side of the WAL: the engine resolved the key once, so the
+        // reader uses the same DEK as the writer.
+        #[cfg(feature = "encryption")]
+        let wal_key = match wal_key {
+            Some(material) => Some(crate::wal::WalKey::open(data_dir, material)?),
+            None => None,
+        };
+
         if hnsw.is_empty() {
-            // Rebuild from L0 (and eventually all levels) — for now L0 is primary
-            let report = {
-                let l0_vf = vector_store[0].write();
-                crate::storage::archive::rebuild_hnsw_from_vstore(hnsw, &l0_vf, index_path)?
-            };
-            crate::metrics::record_ann_rebuild(report.duration_ms, report.scanned_nodes);
-            if report.scanned_nodes > 0 {
-                info!(
-                    scanned_nodes = report.scanned_nodes,
-                    indexed_vectors = report.indexed_vectors,
-                    skipped_tombstones = report.skipped_tombstones,
-                    duration_ms = report.duration_ms,
-                    "Index reconstructed from File"
-                );
+            // Rebuild from L0 (and eventually all levels) — for now L0 is
+            // primary. An empty `vector_store` means there is nothing to
+            // rebuild from; skip instead of panicking on a raw index (ERR-003).
+            if let Some(l0) = vector_store.first() {
+                let report = {
+                    let l0_vf = l0.write();
+                    crate::storage::archive::rebuild_hnsw_from_vstore(hnsw, &l0_vf, index_path)?
+                };
+                crate::metrics::record_ann_rebuild(report.duration_ms, report.scanned_nodes);
+                if report.scanned_nodes > 0 {
+                    info!(
+                        scanned_nodes = report.scanned_nodes,
+                        indexed_vectors = report.indexed_vectors,
+                        skipped_tombstones = report.skipped_tombstones,
+                        duration_ms = report.duration_ms,
+                        "Index reconstructed from File"
+                    );
+                }
             }
         }
 
@@ -453,9 +699,12 @@ impl StorageEngine {
                 }
             };
 
-            // With multi-shard WAL the base vanta.wal never exists; check shard0 instead.
-            let guard_path = shard_path_for(0);
-            if guard_path.exists() {
+            // With multi-shard WAL the base vanta.wal never exists; check all shard active or rotated segments.
+            let has_wal_files = (0..num_shards).any(|idx| {
+                let p = shard_path_for(idx);
+                p.exists() || !crate::wal_sharded::enumerate_rotated_segments(&p).is_empty()
+            });
+            if has_wal_files {
                 let wal_replay_started = Instant::now();
 
                 // Compute per-shard skip from global checkpoint based on round-robin distribution.
@@ -479,22 +728,54 @@ impl StorageEngine {
                 let mut shard_counts = vec![0u64; num_shards];
                 for (shard_idx, shard_count) in shard_counts.iter_mut().enumerate() {
                     let shard_path = shard_path_for(shard_idx);
-                    if !shard_path.exists() {
+                    // CRASH-01: enumerate and replay all rotated segments in chronological order first,
+                    // followed by the active segment.
+                    let mut segment_paths =
+                        crate::wal_sharded::enumerate_rotated_segments(&shard_path);
+                    if shard_path.exists() {
+                        segment_paths.push(shard_path.clone());
+                    }
+                    if segment_paths.is_empty() {
                         continue;
                     }
-                    let mut reader = crate::wal::WalReader::open(&shard_path).map_err(|e| {
-                        Error::wal_error(format!(
-                            "Failed to open WAL shard {shard_idx} during recovery: {e}"
-                        ))
-                    })?;
+
                     let skip = full_rounds + if (shard_idx as u64) < remainder { 1 } else { 0 };
                     let mut local_pos = 0u64;
-                    while let Some(record) = reader.next_record()? {
-                        if local_pos >= skip {
-                            let global_seq = shard_idx as u64 + num_shards as u64 * local_pos;
-                            pending.push(TimedRecord { global_seq, record });
+
+                    for seg_path in &segment_paths {
+                        if let Ok(meta) = std::fs::metadata(seg_path) {
+                            if meta.len() < crate::wal::WalHeader::SIZE as u64 {
+                                continue;
+                            }
                         }
-                        local_pos += 1;
+                        #[cfg(feature = "encryption")]
+                        let mut reader = match &wal_key {
+                            // An encrypted (v4) WAL needs the key; a plaintext
+                            // (v3) one ignores it.
+                            Some(key) => {
+                                crate::wal::WalReader::open_with_key(seg_path, key.clone())
+                            }
+                            None => crate::wal::WalReader::open(seg_path),
+                        }
+                        .map_err(|e| {
+                            Error::wal_error(format!(
+                                "Failed to open WAL segment {seg_path:?} for shard {shard_idx} during recovery: {e}"
+                            ))
+                        })?;
+                        #[cfg(not(feature = "encryption"))]
+                        let mut reader = crate::wal::WalReader::open(seg_path).map_err(|e| {
+                            Error::wal_error(format!(
+                                "Failed to open WAL segment {seg_path:?} for shard {shard_idx} during recovery: {e}"
+                            ))
+                        })?;
+
+                        while let Some(record) = reader.next_record()? {
+                            if local_pos >= skip {
+                                let global_seq = shard_idx as u64 + num_shards as u64 * local_pos;
+                                pending.push(TimedRecord { global_seq, record });
+                            }
+                            local_pos += 1;
+                        }
                     }
                     *shard_count = local_pos;
                 }
@@ -509,6 +790,7 @@ impl StorageEngine {
                 }
                 pending.sort_by_key(|tr| tr.global_seq);
                 let mut skip_mask = vec![false; pending.len()];
+                let mut record_txn_id = vec![0u64; pending.len()];
                 // MOD-02: track the currently-open txn batch by (txn_id, start
                 // position). A txn's batch is [Begin, ops…, Commit] written by a
                 // single `batch_append`, so its records occupy contiguous
@@ -528,6 +810,7 @@ impl StorageEngine {
                                 skip_mask[start..i].fill(true);
                             }
                             open_txn = Some((*txn_id, i));
+                            record_txn_id[i] = *txn_id;
                         }
                         crate::wal::WalRecord::Commit(txn_id) => {
                             // Only the matching txn's Commit closes its batch; a
@@ -538,6 +821,7 @@ impl StorageEngine {
                                     open_txn = None;
                                 }
                             }
+                            record_txn_id[i] = *txn_id;
                         }
                         crate::wal::WalRecord::Abort(txn_id) => {
                             if let Some((open_id, start)) = open_txn {
@@ -546,14 +830,206 @@ impl StorageEngine {
                                     open_txn = None;
                                 }
                             }
+                            record_txn_id[i] = *txn_id;
                         }
-                        _ => {}
+                        _ => {
+                            if let Some((open_id, _)) = open_txn {
+                                record_txn_id[i] = open_id;
+                            }
+                        }
                     }
                 }
                 if let Some((_, start)) = open_txn {
                     // Trailing incomplete batch at EOF: nothing after it can be
                     // attributed to a different writer, so discard it fail-safe.
                     skip_mask[start..].fill(true);
+                }
+
+                // ── TXN-01 Capa B: Physical Crash Recovery Undo Pass ──
+                // Purge dirty uncommitted data left in the KV backend / stores if a crash occurred
+                // between store application (step 5) and WAL Commit marker persistence (step 6).
+                for (i, tr) in pending.iter().enumerate() {
+                    if !skip_mask[i] {
+                        continue;
+                    }
+                    let uncommitted_txn_id = record_txn_id[i];
+                    if uncommitted_txn_id == 0 {
+                        continue;
+                    }
+                    match &tr.record {
+                        crate::wal::WalRecord::Insert(node) => {
+                            let key = node.id.to_le_bytes();
+                            if let Ok(Some(bytes)) = backend.get(BackendPartition::Default, &key) {
+                                if let Ok(meta) =
+                                    crate::storage::ops::deserialize_node_payload::<
+                                        crate::storage::ops::NodeMetadata,
+                                    >(&bytes, "node metadata")
+                                {
+                                    if meta.created_by_txn == uncommitted_txn_id {
+                                        let _ = backend.delete(BackendPartition::Default, &key);
+                                        let packed = hnsw.storage_offset_of(node.id);
+                                        hnsw.remove_node(node.id);
+                                        if hnsw.entry_point() == Some(node.id) {
+                                            let new_ep =
+                                                hnsw.find_new_entry_point().unwrap_or(u128::MAX);
+                                            hnsw.set_entry_point(new_ep);
+                                        }
+                                        if let Some(packed) = packed {
+                                            let (seg_id, local_off) =
+                                                crate::lsm::unpack_offset(packed);
+                                            if let Some(vs) = vector_store.get(seg_id as usize) {
+                                                let mut vstore = vs.write();
+                                                let _ = vstore.set_tombstone(local_off, true);
+                                            }
+                                        } else {
+                                            for vs in vector_store {
+                                                let mut vstore = vs.write();
+                                                let mut cursor =
+                                                    crate::storage::engine::STORAGE_ALIGNMENT;
+                                                let header_size = std::mem::size_of::<
+                                                    crate::node::DiskNodeHeader,
+                                                >(
+                                                )
+                                                    as u64;
+                                                while cursor + header_size <= vstore.write_cursor {
+                                                    if let Some(hdr) = vstore.read_header(cursor) {
+                                                        if hdr.id == node.id {
+                                                            let _ =
+                                                                vstore.set_tombstone(cursor, true);
+                                                            break;
+                                                        }
+                                                        cursor += vstore.node_stride(
+                                                            header_size,
+                                                            crate::storage::vfile::payload_len_for_header(&hdr),
+                                                        );
+                                                    } else {
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        crate::wal::WalRecord::Update { id, node: _ } => {
+                            let node_id = *id;
+                            let key = node_id.to_le_bytes();
+                            if let Ok(Some(bytes)) = backend.get(BackendPartition::Default, &key) {
+                                if let Ok(meta) =
+                                    crate::storage::ops::deserialize_node_payload::<
+                                        crate::storage::ops::NodeMetadata,
+                                    >(&bytes, "node metadata")
+                                {
+                                    if meta.created_by_txn == uncommitted_txn_id {
+                                        let _ = backend.delete(BackendPartition::Default, &key);
+                                        let packed = hnsw.storage_offset_of(node_id);
+                                        hnsw.remove_node(node_id);
+                                        if hnsw.entry_point() == Some(node_id) {
+                                            let new_ep =
+                                                hnsw.find_new_entry_point().unwrap_or(u128::MAX);
+                                            hnsw.set_entry_point(new_ep);
+                                        }
+                                        if let Some(packed) = packed {
+                                            let (seg_id, local_off) =
+                                                crate::lsm::unpack_offset(packed);
+                                            if let Some(vs) = vector_store.get(seg_id as usize) {
+                                                let mut vstore = vs.write();
+                                                let _ = vstore.set_tombstone(local_off, true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        crate::wal::WalRecord::Delete { id } => {
+                            let key = id.to_le_bytes();
+                            if let Ok(Some(bytes)) = backend.get(BackendPartition::Default, &key) {
+                                if let Ok(mut meta) =
+                                    crate::storage::ops::deserialize_node_payload::<
+                                        crate::storage::ops::NodeMetadata,
+                                    >(&bytes, "node metadata")
+                                {
+                                    if meta.deleted_by_txn == Some(uncommitted_txn_id) {
+                                        meta.deleted_by_txn = None;
+                                        if let Ok(val) = postcard::to_allocvec(&meta) {
+                                            let _ =
+                                                backend.put(BackendPartition::Default, &key, &val);
+                                        }
+                                        let mut found_offset = hnsw.storage_offset_of(*id);
+                                        if let Some(packed) = found_offset {
+                                            let (seg_id, local_off) =
+                                                crate::lsm::unpack_offset(packed);
+                                            if let Some(vs) = vector_store.get(seg_id as usize) {
+                                                let mut vstore = vs.write();
+                                                let _ = vstore.set_tombstone(local_off, false);
+                                            }
+                                        } else {
+                                            for (seg_idx, vs) in vector_store.iter().enumerate() {
+                                                let mut vstore = vs.write();
+                                                let mut cursor =
+                                                    crate::storage::engine::STORAGE_ALIGNMENT;
+                                                let header_size = std::mem::size_of::<
+                                                    crate::node::DiskNodeHeader,
+                                                >(
+                                                )
+                                                    as u64;
+                                                while cursor + header_size <= vstore.write_cursor {
+                                                    if let Some(hdr) = vstore.read_header(cursor) {
+                                                        if hdr.id == *id {
+                                                            let _ =
+                                                                vstore.set_tombstone(cursor, false);
+                                                            let packed = crate::lsm::pack_offset(
+                                                                seg_idx as u8,
+                                                                cursor,
+                                                            );
+                                                            found_offset = Some(packed);
+                                                            if !hnsw.contains_node(*id) {
+                                                                let kind = crate::node::NodeFlags::vector_kind(hdr.flags);
+                                                                let vec_data = if let Ok(
+                                                                    node_bytes,
+                                                                ) =
+                                                                    vstore.node_bytes(cursor)
+                                                                {
+                                                                    crate::storage::engine::get::decode_vector_by_kind(
+                                                                        kind,
+                                                                        hdr.vector_len,
+                                                                        hdr.vector_offset,
+                                                                        node_bytes.as_slice(),
+                                                                    ).unwrap_or(VectorRepresentations::None)
+                                                                } else {
+                                                                    VectorRepresentations::None
+                                                                };
+                                                                let _ = hnsw.add_node(
+                                                                    *id,
+                                                                    FilterBitset::from_u128(
+                                                                        hdr.bitset,
+                                                                    ),
+                                                                    vec_data,
+                                                                    packed,
+                                                                );
+                                                            }
+                                                            break;
+                                                        }
+                                                        cursor += vstore.node_stride(
+                                                            header_size,
+                                                            crate::storage::vfile::payload_len_for_header(&hdr),
+                                                        );
+                                                    } else {
+                                                        break;
+                                                    }
+                                                }
+                                                if found_offset.is_some() {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
 
                 for (i, tr) in pending.into_iter().enumerate() {
@@ -585,11 +1061,11 @@ impl StorageEngine {
                                 let (seg_id, local_off) = crate::lsm::unpack_offset(packed_offset);
                                 if let Some(vs) = vector_store.get(seg_id as usize) {
                                     let mut vstore = vs.write();
-                                    if let Some(h) = vstore.read_header(local_off) {
-                                        let mut tombstoned = h;
-                                        tombstoned.flags |= FLAG_TOMBSTONE;
-                                        vstore.write_header(local_off, &tombstoned)?;
-                                    }
+                                    // ADR-0057 W3: in an encrypted segment the
+                                    // header lives inside the ciphertext, so
+                                    // the node is re-sealed instead of being
+                                    // patched in place.
+                                    vstore.set_tombstone(local_off, true)?;
                                 }
                             }
                             // PERF-23/28: Remove from HNSW graph to prevent zombie nodes
@@ -626,33 +1102,518 @@ impl StorageEngine {
     }
 }
 
-/// ENC-01 (FIND-249): the `encryption` feature ships AES-256-GCM primitives,
-/// but no storage write path uses them — with the feature compiled in and a
-/// key configured, every on-disk artifact is still plaintext. Returns the
-/// notice the engine must emit at open; `None` when encryption is not active
-/// (no key) or there is nothing at rest to protect (`InMemory`).
+// ─── ADR-0057 W6: the activation ─────────────────────────────────
+//
+// The engine resolves **one** encryption context per process, from the
+// `Config`, and hands it to the four artefacts. The mode of the database is
+// decided from the artefacts themselves (ADR-0057 D1 rule 2: the reader
+// decides by the bytes on disk, never by the configuration).
+
+/// The encryption mode of a database.
 #[cfg(feature = "encryption")]
-fn encryption_not_wired_notice(config: &Config) -> Option<&'static str> {
-    config.encryption_key.as_ref()?;
-    if matches!(config.backend_kind, BackendKind::InMemory) {
-        return None;
-    }
-    Some(concat!(
-        "encryption is NOT yet wired: with the `encryption` feature enabled and ",
-        "an encryption key configured, no on-disk artifact is encrypted — WAL, ",
-        "HNSW index, VantaFile segments, backend KV, text index and snapshots ",
-        "remain PLAINTEXT. Do not rely on this feature for at-rest protection; ",
-        "use OS/volume-level encryption if you need it today. See FIND-249."
-    ))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EncryptionMode {
+    /// No artefact of this database is encrypted: the bytes on disk are the
+    /// plaintext layout.
+    Plaintext,
+    /// At least one artefact is encrypted: the database needs the key.
+    Encrypted,
 }
 
-/// Emit the FIND-249 notice at engine open. Gated by environment: it only
-/// fires when the `encryption` feature is compiled in AND a key is configured
-/// (one notice per activation/open — the condition itself is the gate, no
-/// process-global state).
+/// ADR-0057 W6: the encryption context of one database.
+///
+/// The engine resolves it **once**, at the open, and hands it to the four
+/// artefacts: the DEK and the nonce space belong to the **database**, not to
+/// the artefact's file. The registry behind it is **shared** by the four
+/// artefacts — one in-memory state, one `persist` path (FIND-514).
 #[cfg(feature = "encryption")]
-fn warn_encryption_not_wired(config: &Config) {
-    if let Some(notice) = encryption_not_wired_notice(config) {
-        tracing::warn!("{notice}");
+pub(crate) struct DbEncryption {
+    /// The master key material (zeroizing) — `None` when no key resolved.
+    material: Option<std::sync::Arc<crate::crypto::Zeroizing<Vec<u8>>>>,
+    /// The mode of the database.
+    mode: EncryptionMode,
+    /// The artefacts the registry records as encrypted — the **mode record**
+    /// of the database (ADR-0057 D1 rule 3: no mixed mode).
+    encrypted: std::collections::BTreeSet<crate::crypto::registry::Artifact>,
+    /// The storage root of this database.
+    root: std::path::PathBuf,
+    /// Whether the database is brand new (no artefact on disk yet).
+    /// Whether the open is read-only: an epoch is never allocated then, and
+    /// the registry is never written.
+    read_only: bool,
+    /// Whether the backend is in-memory: there is nothing at rest, so the
+    /// key is not used and nothing is said about it.
+    in_memory: bool,
+    /// RAII guard keeping `PROCESS_KEYS` / `DETECTED_MODES` entries for
+    /// `root` alive until either open fails or `StorageEngine` drops.
+    _crypto_guard: Option<crate::crypto::ProcessCryptoGuard>,
+}
+
+#[cfg(feature = "encryption")]
+impl DbEncryption {
+    /// Resolve the context of the database at `path`.
+    ///
+    /// The master key comes from the `Config` first — a programmatic
+    /// `Config::encryption_key` is invisible to the environment, and the
+    /// artefacts that resolve their own context must see the **same** key
+    /// (ADR-0057 D2 lists the environment first, but the engine's decision
+    /// is the authoritative one for the at-rest path).
+    fn resolve(path: &str, config: &Config) -> Result<Self> {
+        let root = Path::new(path);
+        let data_dir = root.join("data");
+        let mode = detect_encryption_mode(&data_dir);
+        let new_database = is_new_database(root, &data_dir);
+
+        // FIND-585 / ADR-0057 R-7: encrypted artefacts exist on disk (the
+        // mode is decided by their headers) but `encryption.registry` is
+        // gone — the DEKs it wrapped are unrecoverable. Fail closed instead
+        // of re-initialising a fresh registry (new salt, new DEKs) over
+        // existing ciphertext, which would silently corrupt every later
+        // read. Recovery is manual: restore `encryption.registry` (or
+        // `encryption.registry.bak`) from a snapshot.
+        if mode == EncryptionMode::Encrypted
+            && !crate::crypto::registry::KeyRegistry::path_in(&data_dir).exists()
+        {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "database".to_string(),
+            });
+        }
+
+        let env_key = config
+            .encryption_key
+            .clone()
+            .or_else(|| std::env::var("VANTADB_ENCRYPTION_KEY").ok());
+        let material = match crate::crypto::resolve_master_key_material_strict(
+            env_key.as_deref(),
+            config.encryption_key_file.as_deref(),
+            config.encryption_key_cmd.as_deref(),
+        ) {
+            Ok(material) => Some(std::sync::Arc::new(material)),
+            Err(crate::crypto::CryptoError::KeyNotSet) => None,
+            Err(err) => return Err(crypto_error(err)),
+        };
+
+        // An encrypted database opened without a key: refuse, loudly. The
+        // backend must never be opened in that state — it would hand the
+        // ciphertext back as if it were plaintext (FIND-516).
+        if mode == EncryptionMode::Encrypted && material.is_none() {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "database".to_string(),
+            });
+        }
+
+        // The decision, registered process-wide: the artefacts that resolve
+        // their own context (the backend, the HNSW image) must use the
+        // engine's key — and must use **no** key when the database stays
+        // plaintext (a plaintext database is never migrated implicitly —
+        // ADR-0057 D7). An in-memory backend has nothing at rest: the key
+        // is not used at all.
+        let in_memory = matches!(config.backend_kind, BackendKind::InMemory);
+        let encrypt = match mode {
+            EncryptionMode::Encrypted => true,
+            EncryptionMode::Plaintext => new_database && material.is_some() && !in_memory,
+        };
+        let crypto_guard = crate::crypto::ProcessCryptoGuard::acquire(root);
+        crate::crypto::register_process_key(root, if encrypt { material.clone() } else { None });
+        // FIND-585: also record *why* — the backend needs to tell an
+        // "encrypt" verdict backed by ciphertext on disk from a brand-new
+        // one, so a registry lost mid-open fails closed even on an empty
+        // backend.
+        crate::crypto::register_detected_mode(root, mode == EncryptionMode::Encrypted);
+
+        Ok(Self {
+            material,
+            mode,
+            encrypted: Default::default(),
+            root: root.to_path_buf(),
+            read_only: config.read_only,
+            in_memory,
+            _crypto_guard: Some(crypto_guard),
+        })
+    }
+
+    /// Transfer ownership of the process crypto registration guard to the
+    /// constructed [`StorageEngine`].
+    fn take_guard(&mut self) -> Option<crate::crypto::ProcessCryptoGuard> {
+        self._crypto_guard.take()
+    }
+
+    /// Re-decide the mode now that the backend is open (it may have created
+    /// the registry of a brand-new database) and record which artefacts are
+    /// encrypted.
+    fn after_open(&mut self, data_dir: &Path) -> Result<()> {
+        self.mode = detect_encryption_mode(data_dir);
+        if self.mode != EncryptionMode::Encrypted {
+            // A plaintext database with a key configured: say it out loud.
+            if self.material.is_some() && !self.in_memory {
+                warn_encryption_not_applied();
+            }
+            return Ok(());
+        }
+        let Some(material) = self.material.as_ref() else {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "database".to_string(),
+            });
+        };
+        // FIND-585: the same fail-closed guard as `resolve`, repeated here
+        // because the registry could have been deleted between the two
+        // checks — `open_or_create` below would otherwise mint a fresh
+        // registry over existing ciphertext (ADR-0057 R-7).
+        if !crate::crypto::registry::KeyRegistry::path_in(data_dir).exists() {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "database".to_string(),
+            });
+        }
+        // FIND-508 / ADR-0001 (Read-Only Barrier): a `read_only` open reads
+        // the registry — the **mode record** of the database — and stops
+        // there. `open_existing` never creates nor persists the file, and
+        // `ensure_dek` is skipped: a missing entry cannot be repaired
+        // without writing, so the artefact stays out of `self.encrypted`
+        // (the mode record governs what reads as encrypted).
+        if self.read_only {
+            let registry =
+                crate::crypto::registry::KeyRegistry::open_existing(data_dir, &material[..])
+                    .map_err(crypto_error)?;
+            self.encrypted = registry.artifacts();
+            crate::crypto::register_process_key(&self.root, Some(material.clone()));
+            return Ok(());
+        }
+        // The registry is the **mode record**: it says which artefacts are
+        // encrypted. A brand-new database gets the four entries, so every
+        // artefact is encrypted from its first byte (ADR-0057 D7). The
+        // entries are created **here**, at open — outside every engine lock
+        // (ADR-0057 D5).
+        let mut registry =
+            crate::crypto::registry::KeyRegistry::open_or_create(data_dir, &material[..])
+                .map_err(crypto_error)?;
+        // The four DEKs are ensured **whenever the mode is encrypted**, not
+        // only for a brand-new database. A crash between the backend opening
+        // (which creates the registry with a single `BackendKv` entry) and this
+        // point left the registry saying "encrypted" while the WAL, the
+        // segments and the HNSW image were still in plaintext — a silent
+        // mixed mode (ADR-0057 D1 rule 3 forbids it) with no warning.
+        //
+        // `ensure_dek` is a no-op for an artefact that already has an entry
+        // (it returns the existing DEK, it never re-derives one), so this
+        // cannot invalidate a single existing ciphertext.
+        for artifact in [
+            crate::crypto::registry::Artifact::Wal,
+            crate::crypto::registry::Artifact::VantaFile,
+            crate::crypto::registry::Artifact::HnswImage,
+            crate::crypto::registry::Artifact::BackendKv,
+        ] {
+            registry.ensure_dek(artifact).map_err(crypto_error)?;
+        }
+        self.encrypted = registry.artifacts();
+        crate::crypto::register_process_key(&self.root, Some(material.clone()));
+        Ok(())
+    }
+
+    /// The write-side context of the `wal` artefact — `None` for a plaintext
+    /// database.
+    fn wal_context(&self, data_dir: &Path) -> Result<Option<crate::wal::WalCrypto>> {
+        use crate::crypto::registry::Artifact;
+        // FIND-508 / ADR-0001: a read-only open has no WAL writer — and
+        // `WalCrypto::open` allocates a fresh nonce epoch, which persists
+        // the registry. The read side uses `wal_key` instead.
+        if self.read_only {
+            return Ok(None);
+        }
+        if self.mode != EncryptionMode::Encrypted || !self.encrypted.contains(&Artifact::Wal) {
+            return Ok(None);
+        }
+        let Some(material) = self.material.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(crate::wal::WalCrypto::open(data_dir, &material[..])?))
+    }
+
+    /// The read-side key of the `wal` artefact (the recovery path).
+    fn wal_key(&self) -> Result<Option<&[u8]>> {
+        use crate::crypto::registry::Artifact;
+        if self.mode != EncryptionMode::Encrypted || !self.encrypted.contains(&Artifact::Wal) {
+            return Ok(None);
+        }
+        Ok(self.material.as_ref().map(|material| &material[..]))
+    }
+
+    /// The **write** context of the `hnsw` artefact — `None` for a plaintext
+    /// database.
+    ///
+    /// It is resolved **here**, at the open of the engine, so the nonce epoch
+    /// of the image is allocated (and the registry written) **outside every
+    /// engine lock** (ADR-0057 D5). Without it, the image would resolve its
+    /// context at its first write — which happens under the `insert_lock`.
+    fn hnsw_context(
+        &self,
+        data_dir: &Path,
+    ) -> Result<Option<crate::index::serialize::crypto::HnswImageCryptoContext>> {
+        use crate::crypto::registry::Artifact;
+        if self.mode != EncryptionMode::Encrypted || !self.encrypted.contains(&Artifact::HnswImage)
+        {
+            return Ok(None);
+        }
+        let Some(material) = self.material.as_ref() else {
+            return Ok(None);
+        };
+        let image_path = data_dir.join("vector_index.bin");
+        let identifier = crate::index::serialize::crypto::image_identifier(data_dir, &image_path);
+        let crypto = if self.read_only {
+            crate::index::serialize::crypto::HnswImageCrypto::open_read(
+                data_dir,
+                &material[..],
+                identifier,
+            )?
+        } else {
+            crate::index::serialize::crypto::HnswImageCrypto::open(
+                data_dir,
+                &material[..],
+                identifier,
+            )?
+        };
+        Ok(Some(std::sync::Arc::new(crypto)))
+    }
+
+    /// The key of the index blind tags (`FIND-829`).
+    ///
+    /// The index follows the **backend**: the text/derived/sparse keyspaces are
+    /// partitions inside the backend KV (ADR-0057 §1.2), they have no artefact
+    /// of their own, and a fifth `Artifact` would break [`Artifact::from_code`]
+    /// for older builds — the registry would fail to parse (`RegistryInvalid`)
+    /// and even the rollback path with `encryption.registry.bak` would refuse
+    /// the open. HKDF with a distinct `info` buys the same independence.
+    ///
+    /// Three properties, on purpose:
+    ///
+    /// 1. the "encrypted" predicate is **read** from the same snapshot the other
+    ///    artefacts use (`self.mode` + `self.encrypted`) — not re-derived from
+    ///    the files on disk, so the two can never disagree;
+    /// 2. the only dangerous branch is **fail-closed**: a database that says
+    ///    "encrypted" without a usable DEK is an error, never a silent
+    ///    [`TagKey::Unkeyed`] (a keyless tag in a keyed index is the `R1`
+    ///    failure of `FIND-830`);
+    /// 3. no lock and no write: `open_existing` never persists, so a read-only
+    ///    open stays read-only (ADR-0001) and the key table of ADR-0057 D5 is
+    ///    untouched.
+    fn tag_key(&self, data_dir: &Path) -> Result<crate::text_index::TagKey> {
+        use crate::crypto::registry::Artifact;
+        use crate::text_index::TagKey;
+        // Nothing at rest: there is no index to protect.
+        if self.in_memory
+            || self.mode != EncryptionMode::Encrypted
+            || !self.encrypted.contains(&Artifact::BackendKv)
+        {
+            return Ok(TagKey::Unkeyed);
+        }
+        let Some(material) = self.material.as_ref() else {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "text-index".to_string(),
+            });
+        };
+        let registry = crate::crypto::registry::KeyRegistry::open_existing(data_dir, &material[..])
+            .map_err(crypto_error)?;
+        let Some(dek) = registry.dek(Artifact::BackendKv) else {
+            return Err(Error::EncryptionKeyRequired {
+                artifact: "text-index".to_string(),
+            });
+        };
+        let key = TagKey::blind(&dek[..], &registry.db_salt())?;
+        debug_assert!(
+            key.is_keyed(),
+            "the index must be keyed exactly when the backend is: mode={:?}",
+            self.mode
+        );
+        Ok(key)
+    }
+}
+
+/// The format version of an on-disk artefact header, if the file exists.
+#[cfg(feature = "encryption")]
+fn header_version(path: &Path) -> Option<u16> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; crate::binary_header::Header::SIZE];
+    file.read_exact(&mut head).ok()?;
+    let header = crate::binary_header::Header::deserialize(&head).ok()?;
+    Some(header.format_version)
+}
+
+/// The WAL files of a database (the single-shard one and the shards).
+#[cfg(feature = "encryption")]
+fn wal_paths(data_dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut paths = vec![data_dir.join("vanta.wal")];
+    if let Ok(entries) = std::fs::read_dir(data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("vanta.shard") && name.ends_with(".wal") {
+                paths.push(entry.path());
+            }
+        }
+    }
+    paths
+}
+
+/// The VantaFile segments of a database (`L0..L3` plus the legacy name).
+#[cfg(feature = "encryption")]
+fn vfile_paths(data_dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut paths: Vec<std::path::PathBuf> = (0..4)
+        .map(|level| data_dir.join(format!("vstore_L{level}.vanta")))
+        .collect();
+    paths.push(data_dir.join("vector_store.vanta"));
+    paths
+}
+
+/// Decide the encryption mode of the database from the artefacts themselves
+/// (ADR-0057 D1 rule 2: the reader decides by the bytes on disk, never by
+/// the configuration).
+#[cfg(feature = "encryption")]
+fn detect_encryption_mode(data_dir: &Path) -> EncryptionMode {
+    // The registry only exists for an encrypted database: it holds the
+    // wrapped DEKs, and it is created only when a key resolved.
+    if crate::crypto::registry::KeyRegistry::path_in(data_dir).exists() {
+        return EncryptionMode::Encrypted;
+    }
+    // The WAL: format v4 is the encrypted one.
+    for path in wal_paths(data_dir) {
+        if header_version(&path).is_some_and(|v| v >= crate::wal::WAL_ENCRYPTED_FORMAT_VERSION) {
+            return EncryptionMode::Encrypted;
+        }
+    }
+    // The VantaFile segments: format v3 is the encrypted one.
+    for path in vfile_paths(data_dir) {
+        if header_version(&path)
+            .is_some_and(|v| v >= crate::storage::vfile::VFILE_ENCRYPTED_VERSION)
+        {
+            return EncryptionMode::Encrypted;
+        }
+    }
+    // The HNSW image: format v9 is the encrypted one.
+    let image = data_dir.join("vector_index.bin");
+    if header_version(&image)
+        .is_some_and(|v| v >= crate::index::graph::VECTOR_INDEX_ENCRYPTED_VERSION)
+    {
+        return EncryptionMode::Encrypted;
+    }
+    EncryptionMode::Plaintext
+}
+
+/// Whether the database is **brand new**: it holds no data at all.
+///
+/// A brand-new database with a key is encrypted from its first byte
+/// (ADR-0057 D7); an existing database — even one that was only *opened* —
+/// stays plaintext: a key never migrates it (no implicit migration, no
+/// mixed mode).
+///
+/// FIND-585: this is the **authoritative** half of the "brand new"
+/// predicate — the artefact half (registry, WAL, segments, index image,
+/// storage-root files). Its counterpart is the backend's `is_empty()` —
+/// the data half — which `backend_kv_crypto_from_config` uses only as a
+/// *consistency guard* against the decision this function feeds (via
+/// `register_process_key`), never as a competing predicate.
+#[cfg(feature = "encryption")]
+fn is_new_database(root: &Path, data_dir: &Path) -> bool {
+    if crate::crypto::registry::KeyRegistry::path_in(data_dir).exists() {
+        return false;
+    }
+    if wal_paths(data_dir).iter().any(|path| path.exists()) {
+        return false;
+    }
+    if vfile_paths(data_dir).iter().any(|path| path.exists()) {
+        return false;
+    }
+    if data_dir.join("vector_index.bin").exists() {
+        return false;
+    }
+    // Engine lock and pending-restore bookkeeping are not database artefacts.
+    // Any other root file means the database has been opened before (the
+    // schema, the backend files).
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == ".vanta.lock"
+                || name == ".restore_pending.lock"
+                || name == ".restore_pending"
+                || super::is_pending_restore_tmp(&name)
+                || entry.path().is_dir()
+            {
+                continue;
+            }
+            return false;
+        }
+    }
+    true
+}
+
+/// ADR-0057 D7: a plaintext database opened with a key configured stays
+/// plaintext — the key is ignored for it, and the mismatch is said out loud.
+#[cfg(feature = "encryption")]
+fn warn_encryption_not_applied() {
+    tracing::warn!(
+        "encryption key configured but this database is PLAINTEXT: the WAL, the \
+         VantaFile segments, the HNSW image and the backend key-value store stay \
+         in cleartext. VantaDB never migrates a database implicitly (ADR-0057 D7) \
+         — to encrypt an existing database, export it and import it into a new \
+         database created with the key configured. The key is ignored for this \
+         database."
+    );
+}
+
+/// Map a crypto failure onto the crate error surface (ADR-0057 D6).
+#[cfg(feature = "encryption")]
+fn crypto_error(err: crate::crypto::CryptoError) -> Error {
+    crate::crypto::map_database_crypto_error(err)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod t32_tests {
+    use super::*;
+
+    #[test]
+    fn test_in_memory_zero_memory_limit_means_unlimited() {
+        let engine = StorageEngine::open_with_config(
+            ":memory:",
+            Some(Config {
+                backend_kind: BackendKind::InMemory,
+                memory_limit: Some(0),
+                ..Config::default()
+            }),
+        )
+        .expect("open :memory: with memory_limit: Some(0)");
+
+        let mut vstore = engine.vstore0().expect("vstore0");
+        // Some(0) means unconfigured/unlimited: growth past initial 64 MiB must succeed,
+        // not fail with ResourceLimit("capped at 0 bytes").
+        let target = vstore.size + 4096;
+        vstore
+            .ensure_capacity(target, target)
+            .expect("memory_limit: Some(0) must mean unlimited, not 0-byte cap");
+    }
+
+    #[test]
+    fn test_in_memory_tiny_memory_limit_coherence() {
+        let engine = StorageEngine::open_with_config(
+            ":memory:",
+            Some(Config {
+                backend_kind: BackendKind::InMemory,
+                memory_limit: Some(32),
+                ..Config::default()
+            }),
+        )
+        .expect("open :memory: with tiny memory_limit: Some(32)");
+
+        let mut vstore = engine.vstore0().expect("vstore0");
+        assert_eq!(vstore.size, STORAGE_ALIGNMENT);
+        // Existing header capacity (STORAGE_ALIGNMENT) is coherent with the cap.
+        vstore
+            .ensure_capacity(STORAGE_ALIGNMENT, STORAGE_ALIGNMENT)
+            .expect("header floor must remain coherent");
+        // Any growth above the floor still fails with ResourceLimit.
+        let err = vstore
+            .ensure_capacity(STORAGE_ALIGNMENT + 64, STORAGE_ALIGNMENT + 64)
+            .expect_err("growth above tiny limit must fail with ResourceLimit");
+        assert!(matches!(err, Error::ResourceLimit(_)), "got {err:?}");
     }
 }

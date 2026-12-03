@@ -16,13 +16,13 @@ before `1.0.0` — and enumerates the public API surfaces covered by the policy.
 
 Until `1.0.0`:
 
-- **MINOR** releases (`0.5.0` → `0.6.0`) **may contain breaking changes**. This follows
+- **MINOR** releases (`0.9.0` → `0.10.0`) **may contain breaking changes**. This follows
   the semver `0.x` convention: the MINOR version acts as the compatibility boundary.
-- **PATCH** releases (`0.6.0` → `0.6.1`) are always backward-compatible: bug fixes,
+- **PATCH** releases (`0.9.0` → `0.9.1`) are always backward-compatible: bug fixes,
   performance improvements, and doc updates only. No API removals, no signature
   changes, no on-disk format changes.
 
-Every breaking change is marked in `docs/CHANGELOG.md` via a `feat!:` commit or a
+Every breaking change is marked in `CHANGELOG.md` via a `feat!:` commit or a
 `BREAKING CHANGE:` footer, so consumers can scan for them mechanically.
 
 ## The 11 public API surfaces
@@ -105,14 +105,19 @@ The contracts above are checked mechanically, not by convention:
 - The 9 artifact names (`vantadb`, `vantadb-py`, `vantadb-node`,
   `vantadb-ts`, `vantadb-server`, `vantadb-mcp`, `vanta-cli`, `vanta-proxy`,
   `vanta-memory`) are frozen through `1.0.0` by the naming freeze
-  [ADR-0045](../dev/architecture/adr/ADR-0045-naming-freeze.md) — renaming one is
+  [ADR-0045](../dev/architecture/adr/ADR-0045-naming-freeze.md) - renaming one is
   never silent: it ships an alias with a mandatory removal date, registered in
   `DEPRECATIONS.md` (after `1.0.0`, a breaking name change requires a MAJOR).
+  **Scope:** the freeze covers those nine *artifact* names - crate, distributions,
+  binaries. Import module names inside a distribution (for example `vantadb_py`,
+  surface 2) are API surface governed by the deprecation policy above, **not** by
+  the ADR-0045 freeze; they may be removed in a pre-1.0 MINOR once the one-MINOR
+  window has elapsed.
 
 ## Release mechanics
 
 Version bumps, tags, and changelog entries are produced automatically by
 [release-plz](https://release-plz.github.io/) + [git-cliff](https://git-cliff.org/)
 from Conventional Commits. See the *Release Workflow* section of
-[`CONTRIBUTING.md`](../../CONTRIBUTING.md) for the full flow, and
+[`CONTRIBUTING.md`](../../.github/CONTRIBUTING.md) for the full flow, and
 [`docs/user/operations/UPGRADE.md`](../user/operations/UPGRADE.md) for consumer upgrade guidance.

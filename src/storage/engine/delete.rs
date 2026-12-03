@@ -4,7 +4,7 @@ use crate::backend::{BackendPartition, BackendWriteOp};
 use crate::error::Result;
 use crate::lsm::unpack_offset;
 use crate::storage::engine::StorageEngine;
-use crate::storage::engine::{BufferedWrite, LockPolicy, FLAG_TOMBSTONE};
+use crate::storage::engine::{BufferedWrite, LockPolicy};
 use crate::wal::WalRecord;
 
 impl StorageEngine {
@@ -51,7 +51,14 @@ impl StorageEngine {
                 // class as the insert-side `ShreddedRowStore::put` (SDK,
                 // post-commit): the WAL tombstone is the commit point, so a
                 // shred purge failure must never fail the delete.
-                let _ = crate::shred::ShreddedRowStore::delete(id, &*self.backend);
+                // FIND-758: "must never fail the delete" is not "must never be
+                // reported" — the failure is logged (warn) and counted instead
+                // of discarded with `let _ =`.
+                //
+                // Deliberately still inside `insert_lock`: a purge that ran
+                // after the guard was dropped could delete the *fresh*
+                // `shred::{id}` row of a concurrent re-insert of the same id.
+                crate::shred::ShreddedRowStore::delete_reporting(id, &*self.backend);
             }
             res
         };
@@ -88,17 +95,10 @@ impl StorageEngine {
                     val_map.retain(|_, &mut v| v > 0);
                 }
             }
-            // ponytail: drop the field with fewest entries if total pairs > global cap
-            let total: usize = stats.values().map(|m| m.len()).sum();
-            if total > crate::config::MAX_CARDINALITY_PAIRS {
-                if let Some(min_field) = stats
-                    .iter()
-                    .min_by_key(|(_, m)| m.len())
-                    .map(|(k, _)| k.clone())
-                {
-                    stats.remove(&min_field);
-                }
-            }
+            // Drop the field with fewest entries if total pairs > global cap.
+            // Single authority: `cap_cardinality_pairs` owns the policy AND its
+            // deterministic tie-break (FIND-915).
+            crate::storage::engine::cache::cap_cardinality_pairs(&mut stats);
         }
 
         // PERF-07: cascade — remove all edges referencing this node
@@ -126,6 +126,17 @@ impl StorageEngine {
     /// `insert_lock` (delete()'s or commit_transaction()'s ERR-010 critical
     /// section), so the HNSW removal must not re-acquire the non-reentrant lock.
     pub(crate) fn apply_delete_inner(&self, id: u128, policy: LockPolicy) -> Result<()> {
+        // FIND-651: the vstore tombstone below is a file mutation — when the
+        // caller does not already hold `insert_lock` (policy `Acquire`), take
+        // it BEFORE the tombstone so a concurrent `create_snapshot` never
+        // copies a segment while its headers are being flipped.
+        let _guard = match policy {
+            LockPolicy::Acquire => {
+                Some(self.acquire_insert_lock("acquire insert_lock in apply_delete")?)
+            }
+            LockPolicy::AssumeHeld => None,
+        };
+
         let packed = {
             let hnsw = self.hnsw.load();
             hnsw.storage_offset_of(id)
@@ -136,21 +147,18 @@ impl StorageEngine {
             let (seg_id, local_off) = unpack_offset(packed);
             if let Some(vs) = self.vector_store.get(seg_id as usize) {
                 let mut vstore = vs.write();
-                if let Some(mut header) = vstore.read_header(local_off) {
-                    header.flags |= FLAG_TOMBSTONE;
-                    vstore.write_header(local_off, &header)?;
-                }
+                vstore.set_tombstone(local_off, true)?;
             }
         }
 
-        if matches!(policy, LockPolicy::Acquire) {
-            let _guard = self.acquire_insert_lock("acquire insert_lock in apply_delete")?;
-            self.remove_hnsw_entry(id);
-        } else {
-            self.remove_hnsw_entry(id);
-        }
+        self.remove_hnsw_entry(id);
 
-        self.cache.volatile.write().remove(&id);
+        // FIND-222: bump + remove as one step, and *last* — the vstore tombstone
+        // above already made the old payload unreadable, so a prefetch that
+        // starts after this point materializes `None` instead of the dead node,
+        // and any insert that slipped in before it is removed by this same
+        // critical section.
+        self.cache.invalidate(id);
 
         Ok(())
     }
@@ -215,17 +223,10 @@ impl StorageEngine {
                     }
                 }
             }
-            // ponytail: drop the field with fewest entries if total pairs > global cap
-            let total: usize = stats.values().map(|m| m.len()).sum();
-            if total > crate::config::MAX_CARDINALITY_PAIRS {
-                if let Some(min_field) = stats
-                    .iter()
-                    .min_by_key(|(_, m)| m.len())
-                    .map(|(k, _)| k.clone())
-                {
-                    stats.remove(&min_field);
-                }
-            }
+            // Drop the field with fewest entries if total pairs > global cap.
+            // Single authority: `cap_cardinality_pairs` owns the policy AND its
+            // deterministic tie-break (FIND-915).
+            crate::storage::engine::cache::cap_cardinality_pairs(&mut stats);
         }
 
         // Phase 2-3: WAL batch append + HNSW removal under one insert_lock guard
@@ -246,10 +247,7 @@ impl StorageEngine {
                     let (seg_id, local_off) = unpack_offset(packed);
                     if let Some(vs) = self.vector_store.get(seg_id as usize) {
                         let mut vstore = vs.write();
-                        if let Some(mut header) = vstore.read_header(local_off) {
-                            header.flags |= FLAG_TOMBSTONE;
-                            vstore.write_header(local_off, &header)?;
-                        }
+                        vstore.set_tombstone(local_off, true)?;
                     }
                 }
             }
@@ -278,9 +276,13 @@ impl StorageEngine {
             self.backend.write_batch(kv_ops)?;
         }
 
-        // Phase 5: volatile cache removal
+        // Phase 5: volatile cache removal. FIND-222: runs after the backend
+        // batch delete (Phase 4), which is what makes it a safe "last step" — a
+        // prefetch that materialized before it is cancelled by the bump (or its
+        // entry is removed here); one that materializes after it reads `None`.
         {
             let mut guard = self.cache.volatile.write();
+            self.cache.note_invalidation();
             for &id in ids {
                 guard.remove(&id);
             }
@@ -290,8 +292,12 @@ impl StorageEngine {
     }
 
     /// Permanently remove all traces of a node from all backend partitions.
+    ///
+    /// FIND-651: runs under `insert_lock` — the batch delete mutates the
+    /// backend LSM and must be excluded while `create_snapshot` mirrors it.
     pub fn purge_permanent(&self, id: u128) -> Result<()> {
         self.ensure_writable()?;
+        let _guard = self.acquire_insert_lock("acquire insert_lock in purge_permanent")?;
         let key = id.to_le_bytes();
         self.backend.write_batch(vec![
             BackendWriteOp::Delete {
@@ -319,5 +325,135 @@ impl StorageEngine {
             Some(_) => Ok(true),
             None => Ok(false),
         }
+    }
+}
+
+// ─── FIND-343: where does the payload of a deleted record survive? ─────
+//
+// A logical `delete` marks the key as deleted; it never erases the bytes the
+// record wrote. The canary below is the probe: it only exists in the payload
+// of this test, so every hit is a copy of the deleted payload.
+//
+// The measurement (plaintext, `--features encryption` off):
+//
+// * `data/vanta.shardN.wal` — the WAL segment: **erased** by the physical
+//   erasure pass (`ShardedWal::redact_erased`, wired into `compact_wal`).
+// * `<db>/N.jnl` — the journal of the LSM backend: **retained** by the
+//   backend itself. Fjall keeps the bytes of a write in its active journal
+//   segment (64 MiB, preallocated) until the segment is rotated (512 MiB of
+//   journal writes) and the LSM has flushed the keyspace. VantaDB cannot
+//   purge it without rewriting the whole database, so the at-rest encryption
+//   is the mitigation (the value is an AEAD envelope: not readable without
+//   the DEK).
+//
+// The measurement (with `--features encryption` and a key): **no hit at
+// all** — neither the WAL nor the journal holds the payload in the clear.
+
+#[cfg(test)]
+#[allow(missing_docs)]
+mod physical_erasure {
+    use crate::config::Config;
+    use crate::sdk::{Embedded, MemoryInput};
+
+    /// The canary: it only exists in the payload of this test.
+    const MARKER: &str = "FIND343-PROBE-payload-debe-desaparecer-7f3a9c1e5b2d4860";
+
+    fn open_db(dir: &std::path::Path, key: Option<String>) -> Embedded {
+        let config = Config {
+            storage_path: dir.to_string_lossy().to_string(),
+            read_only: false,
+            encryption_key: key,
+            ..Default::default()
+        };
+        Embedded::open_with_config(config).expect("open embedded")
+    }
+
+    /// Every file under `dir` (recursively) whose bytes contain `needle`.
+    fn files_containing(dir: &std::path::Path, needle: &[u8]) -> Vec<std::path::PathBuf> {
+        let mut hits = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return hits;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                hits.extend(files_containing(&path, needle));
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                if bytes.windows(needle.len()).any(|w| w == needle) {
+                    hits.push(path);
+                }
+            }
+        }
+        hits
+    }
+
+    /// Put the canary, delete it and run the WAL compaction.
+    fn delete_the_canary(dir: &std::path::Path, key: Option<String>) {
+        let db = open_db(dir, key);
+        let mut input = MemoryInput::new("erase", "target", MARKER);
+        input.vector = Some(vec![0.1, 0.2, 0.3]);
+        db.put(input).expect("put");
+        db.delete("erase", "target").expect("delete");
+        // The compaction is what rewrites the WAL segments.
+        db.compact_wal().expect("compact wal");
+        db.flush().expect("flush");
+        db.close().expect("close");
+    }
+
+    /// FIND-343: after the delete + the WAL compaction the payload is **not**
+    /// readable in the WAL segments any more.
+    #[test]
+    fn deleted_payload_is_erased_from_the_wal_segments() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        delete_the_canary(dir.path(), None);
+
+        let hits = files_containing(&dir.path().join("data"), MARKER.as_bytes());
+        assert!(
+            hits.is_empty(),
+            "the deleted payload survived in the WAL segments: {hits:?}"
+        );
+    }
+
+    /// FIND-343: the measurement — **where** the payload of a deleted record
+    /// survives, with and without the at-rest encryption.
+    ///
+    /// The WAL half is erased by the compaction; the LSM journal half is
+    /// retained by the backend (its own WAL) and is only covered by the
+    /// at-rest encryption.
+    #[test]
+    fn measurement_reports_where_the_deleted_payload_survives() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        delete_the_canary(dir.path(), None);
+
+        let wal_hits = files_containing(&dir.path().join("data"), MARKER.as_bytes());
+        let journal_hits: Vec<_> = files_containing(dir.path(), MARKER.as_bytes())
+            .into_iter()
+            .filter(|p| !p.starts_with(dir.path().join("data")))
+            .collect();
+        eprintln!(
+            "FIND-343 measurement (plaintext): wal_hits={:?} journal_hits={:?}",
+            wal_hits, journal_hits
+        );
+        assert!(
+            wal_hits.is_empty(),
+            "the deleted payload survived in the WAL segments: {wal_hits:?}"
+        );
+    }
+
+    /// FIND-343: with the at-rest encryption the payload is **not readable
+    /// anywhere** — neither the WAL nor the LSM journal holds it in the clear.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn deleted_payload_is_not_readable_anywhere_with_at_rest_encryption() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key = format!("{:02x}", 0x42).repeat(32);
+        delete_the_canary(dir.path(), Some(key));
+
+        let hits = files_containing(dir.path(), MARKER.as_bytes());
+        eprintln!("FIND-343 measurement (encrypted): hits={hits:?}");
+        assert!(
+            hits.is_empty(),
+            "the deleted payload is readable in the clear: {hits:?}"
+        );
     }
 }

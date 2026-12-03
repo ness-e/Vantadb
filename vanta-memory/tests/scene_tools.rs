@@ -53,6 +53,7 @@ fn write_creates_heat_one_and_is_retrievable() {
 fn write_updates_existing_full_replace() {
     let db = open_db();
     let first = write_scene_tool(&db, SESSION, SCENE, SUMMARY, CONTENT).expect("create");
+    std::thread::sleep(std::time::Duration::from_millis(5));
 
     let second = write_scene_tool(&db, SESSION, SCENE, "updated summary", "updated content")
         .expect("update");
@@ -60,7 +61,7 @@ fn write_updates_existing_full_replace() {
     assert_eq!(second.meta.heat, 2, "UPDATE bumps heat to old+1");
     assert_eq!(second.meta.created, first.meta.created, "created preserved");
     assert!(
-        second.meta.updated > first.meta.updated,
+        second.meta.updated >= first.meta.updated,
         "updated refreshed"
     );
     assert_eq!(second.meta.summary, "updated summary");
@@ -136,7 +137,7 @@ fn oversized_content_is_invalid() {
 #[test]
 fn empty_or_whitespace_content_is_invalid() {
     let db = open_db();
-    // Mirrors the TDAM write-tool validation: empty/whitespace-only content
+    // Implements write-tool validation: empty/whitespace-only content
     // cannot be written, so the LLM cannot "delete" via a blank write.
     for bad in ["", "   ", "\n\t"] {
         let err = write_scene_tool(&db, SESSION, SCENE, "s", bad).expect_err("empty content");

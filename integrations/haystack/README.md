@@ -4,16 +4,16 @@ Haystack DocumentStore adapter for [VantaDB](https://github.com/ness-e/Vantadb).
 
 ## Install
 
-> **Not on PyPI yet.** The `vantadb-haystack` package declares Alpha
-> status and will go live with the first `adapters-v*` tag release
-> (no local `dist/` built yet). Until then, install from source.
+> **Published on PyPI at 0.9.0** (verified live 2026-10-20). The PyPI
+> install pulls the published release; to run against the current tree use
+> the repo-checkout path.
 
 ```bash
-# Today, from a repo checkout
+# From a repo checkout (current tree)
 cd integrations/haystack && pip install .
 ```
 
-### Install from PyPI (after first release)
+### Install from PyPI
 
 ```bash
 pip install vantadb-haystack
@@ -42,17 +42,18 @@ for doc in results:
 
 - `write_documents(documents, policy)` — store documents
 - `filter_documents(filters)` — retrieve by filter
-- `delete_documents(filters)` — remove documents
-- `count_documents(filters)` — count documents
+- `delete_documents(document_ids=None)` — remove documents by id
+- `count_documents()` — count documents
 
 ## Why VantaDB?
 
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent hybrid search:** vectors + BM25 text search out of the box,
-  where Haystack's `InMemoryDocumentStore` covers only small single-process
-  cases.
+- **Persistent vector, BM25 & hybrid search:** HNSW vector search with
+  embeddings, BM25 lexical search when `embedding=None`, and optional hybrid
+  RRF fusion via `text_query=`, where Haystack's `InMemoryDocumentStore`
+  covers only small single-process cases.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

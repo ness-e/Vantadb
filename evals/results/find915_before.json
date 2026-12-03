@@ -1,0 +1,45 @@
+{
+  "benchmark": "search_scaling_probe",
+  "finding": "FIND-669",
+  "timestamp": "2026-11-30T13:23:26-0400",
+  "environment": {
+    "os": "Windows",
+    "arch": "AMD64",
+    "dims": 64,
+    "vantadb_version": "0.9.0"
+  },
+  "points": [
+    {
+      "n_keys": 500,
+      "n_queries": 100,
+      "p50_ms": 7.321,
+      "p95_ms": 10.2313,
+      "p99_ms": 10.8074,
+      "us_per_key": 14.642,
+      "runs_p50": [7.3228, 7.1025, 7.321]
+    },
+    {
+      "n_keys": 2000,
+      "n_queries": 100,
+      "p50_ms": 7.2431,
+      "p95_ms": 12.1431,
+      "p99_ms": 27.3968,
+      "us_per_key": 3.622,
+      "runs_p50": [6.6236, 7.4988, 7.2431]
+    },
+    {
+      "n_keys": 10000,
+      "n_queries": 100,
+      "p50_ms": 12.3046,
+      "p95_ms": 15.4037,
+      "p99_ms": 35.0424,
+      "us_per_key": 1.23,
+      "runs_p50": [10.8024, 26.3, 12.3046]
+    }
+  ],
+  "growth_exponent": 0.177,
+  "us_per_key_first": 14.642,
+  "us_per_key_last": 1.23,
+  "per_key_factor": 0.084,
+  "verdict": "LINEAL EN EL CORPUS: el coste sigue al corpus y el coste por clave es plano. El 'drift' del soak es el espacio de busqueda creciendo, no una fuga."
+}

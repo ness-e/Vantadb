@@ -4,13 +4,21 @@
 //! + `crate::error` only — same profile as `search_profile.rs`). The leaf names NO
 //!   concrete `storage`/`index` type, so `storage → index_port ← index` edges cannot cycle.
 //!
-//! `pub` (not `pub(crate)`) is load-bearing: benchmarks call `dyn IndexPort` methods
-//! through `storage.hnsw`, and external targets cannot name `pub(crate)` traits.
+//! `pub` (not `pub(crate)`) is load-bearing: `dyn IndexPort` still appears in
+//! `pub` signatures (`storage::archive::{traverse_graph, reindex_nodes, …}`)
+//! and external targets cannot name `pub(crate)` traits. Note (FIND-655) that
+//! `pub` visibility of the trait does NOT hand out the live index anymore:
+//! `StorageEngine::hnsw` is `pub(crate)` and `vec_index()` returns the
+//! read-only `IndexReader` facade, so external code cannot obtain a `dyn
+//! IndexPort` that points at the engine's index.
 //! New surface is additive; breaking `pub` signature changes are covered by ADR-042.
 //! Plain-data index types (`IndexType`, `FreshHnswReport`) live here so both sides
 //! name the leaf instead of each other (re-exported at their old paths for compat).
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "encryption")]
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +82,251 @@ pub trait VectorStoreRef: Send + Sync {
     fn read_header(&self, offset: u64) -> Option<DiskNodeHeader>;
     /// Whole backing mapping (search rescans it for disk-resident vectors).
     fn mmap_bytes(&self) -> &[u8];
+    /// The **FULL** vector payload of the node at `offset`, as `f32`s.
+    ///
+    /// A plaintext store answers with a **borrowed** view of the mapping
+    /// (zero-copy). An encrypted store materialises the payload instead: the
+    /// ciphertext is not a `&[f32]`, so the zero-copy tier is forfeited
+    /// there (ADR-0057 §5.2).
+    ///
+    /// `None` = the node has no readable FULL vector at that offset.
+    fn read_full_vector(&self, offset: u64, header: &DiskNodeHeader) -> Option<Cow<'_, [f32]>> {
+        let _ = offset;
+        full_vector_from_bytes(self.mmap_bytes(), header)
+    }
+
+    /// The **FULL** vector payload of the node at `offset`, as a [`NodeVector`]
+    /// the caller **owns**.
+    ///
+    /// Same contract as [`Self::read_full_vector`], one difference: the words
+    /// come with their owner, so a store whose vector is *not* borrowed from a
+    /// mapping (an encrypted one: the payload lives in a decrypted buffer) can
+    /// hand over the **refcount** of that buffer instead of copying it.
+    ///
+    /// `read_full_vector` stays in place — it is the zero-copy path for a
+    /// plaintext store and the default here delegates to it, so every existing
+    /// implementor keeps working unchanged. Prefer this method when the store
+    /// may be encrypted: it is the one that does not `memcpy` (FIND-598).
+    fn read_full_vector_shared(
+        &self,
+        offset: u64,
+        header: &DiskNodeHeader,
+    ) -> Option<NodeVector<'_>> {
+        self.read_full_vector(offset, header)
+            .map(NodeVector::from_cow)
+    }
+}
+
+/// The words of a node's FULL vector, with an owner behind them.
+///
+/// A plaintext store answers with a borrow of the mapping; an encrypted store
+/// cannot — its words live in a decrypted buffer that a bounded LRU may evict,
+/// so a `&[f32]` tied to `&self` is not expressible. The only legal answer used
+/// to be a `Vec`: one `memcpy` of the payload **per read**, 9 % of the encrypted
+/// p99 (FIND-598). This type carries the refcount of the buffer instead, so the
+/// copy disappears and the words stay valid as long as the caller holds them.
+///
+/// The variants are private: callers only need a `&[f32]`, while the owning
+/// variant names `AlignedBlob` (crate-internal). `Deref` keeps every
+/// `&node_vector` usable wherever a `&[f32]` was.
+pub struct NodeVector<'a> {
+    inner: NodeVectorInner<'a>,
+}
+
+enum NodeVectorInner<'a> {
+    /// Zero-copy view of a plaintext mapping.
+    Borrowed(&'a [f32]),
+    /// Materialised words (an implementor that cannot do better).
+    Owned(Vec<f32>),
+    /// Words inside a decrypted, 8-byte-aligned buffer held by the store.
+    #[cfg(feature = "encryption")]
+    Leased {
+        /// The decrypted node buffer — the refcount is the owner.
+        blob: Arc<AlignedBlob>,
+        /// Byte offset of the payload inside `blob`.
+        start: usize,
+        /// Word count of the payload.
+        words: usize,
+    },
+}
+
+impl<'a> NodeVector<'a> {
+    /// Wrap a `Cow` answer of the legacy method (its `Owned` half is a copy the
+    /// implementor already made).
+    pub(crate) fn from_cow(cow: Cow<'a, [f32]>) -> Self {
+        let inner = match cow {
+            Cow::Borrowed(words) => NodeVectorInner::Borrowed(words),
+            Cow::Owned(words) => NodeVectorInner::Owned(words),
+        };
+        Self { inner }
+    }
+
+    /// Lease `words` words of `blob`, starting at byte `start`.
+    ///
+    /// `None` when the range is not inside the buffer — the caller's header
+    /// disagrees with the blob it decrypted.
+    #[cfg(feature = "encryption")]
+    pub(crate) fn from_lease(blob: Arc<AlignedBlob>, start: usize, words: usize) -> Option<Self> {
+        // Reject the range here so `as_slice` never has to: the words are
+        // validated once, at the boundary.
+        let _ = blob.words(start, words)?;
+        Some(Self {
+            inner: NodeVectorInner::Leased { blob, start, words },
+        })
+    }
+
+    /// The words.
+    pub fn as_slice(&self) -> &[f32] {
+        match &self.inner {
+            NodeVectorInner::Borrowed(words) => words,
+            NodeVectorInner::Owned(words) => words,
+            #[cfg(feature = "encryption")]
+            NodeVectorInner::Leased { blob, start, words } => blob
+                .words(*start, *words)
+                // Unreachable: `from_lease` validated this exact `(start, words)`
+                // pair against this blob, and the blob never changes afterwards.
+                // Falling back to the empty slice keeps a hot read path free of
+                // a panic site either way.
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl std::ops::Deref for NodeVector<'_> {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        self.as_slice()
+    }
+}
+
+/// A byte buffer whose base pointer is guaranteed to be **8-byte aligned**.
+///
+/// The engine reads `f32`/`u64` payloads out of the node bytes with
+/// `align_to`, which needs an aligned base: 8 bytes for the `u64` (BINARY)
+/// payloads, 4 for the `f32` (FULL) ones. A `Vec<u8>` is only 1-byte
+/// aligned, so the blob lives in a `Vec<u64>` (whose alignment is 8) and is
+/// viewed as bytes.
+///
+/// Lives in this leaf (it used to live in `storage::vfile`) because
+/// [`NodeVector`] names it and storage and index must both be able to: the
+/// leaf is the only module both sides may depend on. The `Zeroize`/`Drop`
+/// wipe stays in `storage::vfile` — it is an encryption concern, not a
+/// layout one.
+#[cfg(feature = "encryption")]
+pub(crate) struct AlignedBlob {
+    words: Vec<u64>,
+    len: usize,
+}
+
+#[cfg(feature = "encryption")]
+impl std::fmt::Debug for AlignedBlob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlignedBlob")
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl AlignedBlob {
+    /// Copy `bytes` into an 8-byte aligned buffer.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        let words = vec![0u64; bytes.len().div_ceil(8)];
+        let mut blob = Self {
+            words,
+            len: bytes.len(),
+        };
+        blob.as_mut_slice().copy_from_slice(bytes);
+        blob
+    }
+
+    /// The bytes of the blob.
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        // SAFETY: `align_to` is a transmute of the middle slice's elements.
+        // `u8` has no invalid bit patterns and its alignment (1) is weaker
+        // than the source's (8), so the prefix and the suffix are empty and
+        // the byte view covers the whole buffer.
+        let (_, bytes, _) = unsafe { self.words.align_to::<u8>() };
+        &bytes[..self.len]
+    }
+
+    /// The length of the blob in bytes.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// `count` `f32` words of the blob, starting at byte `start`.
+    ///
+    /// `None` = the range does not fit the blob exactly.
+    pub(crate) fn words(&self, start: usize, count: usize) -> Option<&[f32]> {
+        let end = start.checked_add(count.checked_mul(4)?)?;
+        let bytes = self.as_slice().get(start..end)?;
+        // SAFETY: `align_to` is a transmute of the middle slice's elements and
+        // every bit pattern is a valid `f32`. The base of the blob is 8-byte
+        // aligned (it lives in a `Vec<u64>`) and callers pass a `start` that is
+        // a multiple of 4 (`ENCRYPTED_PAYLOAD_OFFSET` = 64), so the slice is
+        // 4-byte aligned and the prefix and suffix of `align_to` are empty —
+        // the `words.len() != count` guard below turns any violated
+        // assumption into `None` instead of a misaligned read.
+        let (_, words, _) = unsafe { bytes.align_to::<f32>() };
+        if words.len() != count {
+            return None;
+        }
+        Some(words)
+    }
+
+    /// The bytes of the blob, mutably.
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: same as `as_slice`, on the mutable variant: `u8` has no
+        // invalid bit patterns and the prefix/suffix are empty.
+        let (_, bytes, _) = unsafe { self.words.align_to_mut::<u8>() };
+        &mut bytes[..self.len]
+    }
+
+    /// The whole backing buffer, padding included (test-only).
+    ///
+    /// The zeroize test asserts that the wipe covers the *padding* of the last
+    /// word too — `as_slice` stops at `len` and would not see those bytes.
+    #[cfg(test)]
+    pub(crate) fn words_raw(&self) -> &[u64] {
+        &self.words
+    }
+}
+
+/// The FULL vector payload of a node, read out of a plaintext mapping.
+///
+/// The payload lives at `header.vector_offset` and holds `vector_len` `f32`
+/// words. The mapping base is page-aligned and `vector_offset` is 4-byte
+/// aligned (the central guard of `File::read_header`), so the words can be
+/// viewed in place — zero-copy.
+pub fn full_vector_from_bytes<'a>(
+    bytes: &'a [u8],
+    header: &DiskNodeHeader,
+) -> Option<Cow<'a, [f32]>> {
+    const _: () = assert!(
+        cfg!(target_endian = "little"),
+        "VantaDB vector layout requires little-endian architecture"
+    );
+    let kind = header.flags & crate::node::NodeFlags::VECTOR_KIND_MASK;
+    let is_full = kind
+        == (crate::node::NodeFlags::VECTOR_KIND_FULL << crate::node::NodeFlags::VECTOR_KIND_SHIFT)
+        || (kind == 0 && header.vector_len > 0);
+    if !is_full {
+        return None;
+    }
+    let start = header.vector_offset as usize;
+    let end = start.checked_add((header.vector_len as usize).checked_mul(4)?)?;
+    let slice = bytes.get(start..end)?;
+    // SAFETY: `align_to` is a transmute of the middle slice's elements. Every
+    // bit pattern is a valid `f32`, and the middle slice is by construction
+    // 4-byte aligned (the mapping base is page-aligned and `vector_offset` is
+    // 4-byte aligned — the central guard of `File::read_header`).
+    let (_, words, _) = unsafe { slice.align_to::<f32>() };
+    if words.len() != header.vector_len as usize {
+        return None;
+    }
+    Some(Cow::Borrowed(words))
 }
 
 /// Mmap role behind which the `storage::vfile` calls in `graph/types.rs` hide (B2/B3).
@@ -156,6 +409,15 @@ pub trait IndexPort: MmapBackend + sealed::Sealed + Send + Sync {
     fn is_sq8_vector(&self, id: u128) -> Option<bool>;
     /// Presence probe.
     fn contains_node(&self, id: u128) -> bool;
+    /// Dimension of the vectors held by the index (`None` = the index holds
+    /// no vector yet).
+    ///
+    /// FIND-411 (R4): the **canonical** rule for the vector dimension of a
+    /// base — the dimension of the vectors the index actually holds. It is
+    /// deliberately independent of the entry point (a quantized entry point
+    /// carries no `f32` slice) and it is the single source of truth for
+    /// every consumer (SDK, MCP, server).
+    fn vector_dimension(&self) -> Option<usize>;
     /// Number of indexed nodes.
     fn node_count(&self) -> usize;
     /// Whether the index has no nodes.

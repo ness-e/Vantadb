@@ -1,0 +1,151 @@
+# ============================================================================
+# FIND-928 - dos bloques en este fichero:
+#   BLOQUE 1 = ANTES de la guarda (commit 775e64ee8, medido el 2026-12-01)
+#   BLOQUE 2 = DESPUES de la guarda (mismo instrumento, misma maquina)
+# La unica diferencia entre los dos bloques de la seccion 'guard' es el pool:
+# con vector -> el hook se llama (1900 ms si es caro); sin vector -> 0 llamadas.
+# ============================================================================
+
+########## BLOQUE 1 - ANTES DE LA GUARDA ##########
+
+# FIND-928 - memory_recall breakdown: raw instrument output
+#
+# probe   benchmarks/find928_recall_breakdown.rs (--selftest OK; run separately, not captured here)
+# build   cargo build -p vantadb-mcp --features embed-local --release --example find928_recall_breakdown
+# env     VANTADB_EMBEDDING_PROVIDER=local
+#         VANTADB_LOCAL_MODEL=<repo>/embeddings/models/multilingual-e5-small/onnx
+#         ORT_DYLIB_PATH=<user>/AppData/Local/VantaDB/onnxruntime/onnxruntime.dll
+# store   snapshot copy of C:/Users/Eros/.vantadb taken while the MCP server held the live store:
+#         same 6 namespaces; the copy yields 2 active records from its single l1/* namespace
+#         (the live store reports 6 records there, 0 with a vector), and 0 usable vectors
+# date    2026-12-01
+#
+# limits  one machine, one query, no load control beyond what the runs show.
+#         Cold numbers are ONE sample per process, so n = number of processes.
+#         The warm block is a single process: at 0.1-0.2 ms the split is below the
+#         instrument resolution, so only the cold block is a split worth reading.
+#         Live MCP recall on the same store, measured the same day: 4846 / 5871 / 6017 ms.
+#
+
+== FIND-928 recall breakdown ==
+store      C:\Users\Eros\AppData\Local\Temp\opencode\find928-store
+query      "find928 breakdown: cuanto pesa el sobre del recall"
+runs       7
+
+census     6 namespaces (1 l1/*) ┬╖ 2 records in the recall pool ┬╖ 0 with a usable vector ┬╖ 0.5 ms
+pool scan  5 namespaces (1 session + l1/* + 3 ADR/convention slots)
+open       1180.1 ms (not part of recall)
+
+cold total 2586.4 ms ┬╖ hook Some ┬╖ (this process's only cold recall ΓÇö its split comes from `--only gate` in a separate process)
+gate       0.1 ms ΓåÆ hook Some ┬╖ provider is_synthetic=false (2nd construction 0.0 ms)
+embed      first 0.0 ms ┬╖ warm p50 0.0 ms (dim 384, n=7)
+full       cold 2586.4 ms ┬╖ warm p50 0.1 ms ┬╖ p95 0.2 ms ┬╖ effective_mode=none (Ok(None)) ┬╖ recalled=0
+
+phase            n   p50 ms   p95 ms
+gate             1      0.1      0.1
+embed            7      0.0      0.0
+persona          7      0.0      0.0   (hit=false)
+scenes           7      0.0      0.0   (entries=0)
+l1 read          7      0.1      0.1   (records=2, ns=5, vectors=0)
+full (warm)      7      0.1      0.2
+
+== accounting (warm p50) ==
+full                            0.1 ms
+  gate                          0.1 ms   39.0 %
+  embed                         0.0 ms   16.0 %
+  persona                       0.0 ms    2.2 %
+  scenes                        0.0 ms    2.5 %
+  l1 read                       0.1 ms   64.8 %
+  sum of pieces                 0.2 ms  124.4 %
+  residual                     -0.0 ms  -24.4 %   <- unaccounted (ranking/format/JSON)
+cold full recall             2586.4 ms
+
+== variants (one piece moved at a time, n=7) ==
+variant                        p50 ms   delta vs full
+no-embed (hook=None)               0.1       -0.0
+no-l1 (empty user_text)            0.0       -0.1
+no-persona-scenes (ACL l1)         0.1       -0.0
+
+cross-check: no-embed delta -0.0 ms vs direct embed +0.0 ms ┬╖ no-l1 delta -0.1 ms vs direct l1 +0.1 ms
+full_cold_ms   1906.4
+full_cold_ms   1943.2
+full_cold_ms   1803.3
+full_cold_ms   1860.5
+full_cold_ms   1914.2
+## cold primitives, one fresh process each (--only gate)
+gate_cold_ms   1812.3
+embed_cold_ms  43.0
+dim            384
+---
+gate_cold_ms   1885.8
+embed_cold_ms  53.2
+dim            384
+---
+gate_cold_ms   2129.3
+embed_cold_ms  68.0
+dim            384
+---
+
+
+
+########## BLOQUE 2 - DESPUES DE LA GUARDA ##########
+
+
+== FIND-928 recall breakdown ==
+store      C:\Users\Eros\AppData\Local\Temp\opencode\find928-store
+query      "find928 breakdown: cuanto pesa el sobre del recall"
+runs       7
+
+census     6 namespaces (1 l1/*) ┬╖ 2 records in the recall pool ┬╖ 0 with a usable vector ┬╖ 0.2 ms
+pool scan  5 namespaces (1 session + l1/* + 3 ADR/convention slots)
+open       915.0 ms (not part of recall)
+
+cold total 1650.0 ms ┬╖ hook Some ┬╖ (this process's only cold recall ΓÇö its split comes from `--only gate` in a separate process)
+gate       0.1 ms ΓåÆ hook Some ┬╖ provider is_synthetic=false (2nd construction 0.0 ms)
+embed      first 11.2 ms ┬╖ warm p50 0.0 ms (dim 384, n=7)
+full       cold 1650.0 ms ┬╖ warm p50 0.1 ms ┬╖ p95 0.1 ms ┬╖ effective_mode=none (Ok(None)) ┬╖ recalled=0
+
+phase            n   p50 ms   p95 ms
+gate             1      0.1      0.1
+embed            7      0.0      0.1
+persona          7      0.0      0.0   (hit=false)
+scenes           7      0.0      0.0   (entries=0)
+l1 read          7      0.1      0.1   (records=2, ns=5, vectors=0)
+full (warm)      7      0.1      0.1
+
+== accounting (warm p50) ==
+full                            0.1 ms
+  gate                          0.1 ms   58.7 %
+  embed                         0.0 ms   21.6 %
+  persona                       0.0 ms    2.4 %
+  scenes                        0.0 ms    3.0 %
+  l1 read                       0.1 ms   74.8 %
+  sum of pieces                 0.2 ms  160.4 %
+  residual                     -0.1 ms  -60.4 %   <- unaccounted (ranking/format/JSON)
+cold full recall             1650.0 ms
+
+== variants (one piece moved at a time, n=7) ==
+variant                        p50 ms   delta vs full
+no-embed (hook=None)               0.1       -0.0
+no-l1 (empty user_text)            0.0       -0.1
+no-persona-scenes (ACL l1)         0.1       -0.0
+
+cross-check: no-embed delta -0.0 ms vs direct embed +0.0 ms ┬╖ no-l1 delta -0.1 ms vs direct l1 +0.1 ms
+
+== guard (FIND-928) ==
+pool       2 records ┬╖ 0 with a usable vector
+note       the rows below time the recall body only: the handler's own
+           gate (`query_embed_hook` in tools.rs) is the caller's and is
+           reported above as `cold total`
+recall + hook that sleeps 1900 ms  p50 0.1 ms ┬╖ p95 0.8 ms ┬╖ hook calls 0
+recall + real provider hook        0.1 ms ┬╖ hook calls 0 ┬╖ effective_mode=none (Ok(None))
+
+--- --only vectors (in-memory store, one record WITH a usable vector) ---
+recall + hook that sleeps 1900 ms  1900.4 ms ┬╖ hook calls 1 ┬╖ effective_mode=keyword
+recall + vector hook               0.1 ms ┬╖ hook calls 1 ┬╖ effective_mode=hybrid ┬╖ recalled=1
+
+--- --only full x3 (handler-shaped cold total, after the guard) ---
+full_cold_ms   1493.6
+full_cold_ms   1462.5
+full_cold_ms   1688.3
+

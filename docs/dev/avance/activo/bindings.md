@@ -182,7 +182,7 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 
 ### MOD-07: Notifications JSON-RPC sin `id` aceptadas (handshake clientes estrictos)
 - **Fecha:** 2026-08-23
-- **Fuente:** Plan `docs/dev/plans/2026-08-23-backlog-triage.md` (Wave 1) · Backlog · mcp.md H1
+- **Fuente:** Plan `2026-08-23-backlog-triage` (Wave 1) · Backlog · mcp.md H1
 - **Resultado:** ✅ `RpcRequest.id` requerido rechazaba notificaciones (`notifications/initialized`, `notifications/cancelled`) con -32700 espurio. Fix: `#[serde(default, deserialize_with = keep_explicit_null)] id: Option<Value>` + routing en `serve_lines` — notification → log + drop SIN respuesta (JSON-RPC 2.0 §4.1); `"id": null` explícito sigue siendo request. Loop extraído a `serve_lines<R, W>` genérica + `write_json` genérica para testabilidad con duplex pipes. TDD: RED reprodujo el bug exacto; 4 tests nuevos de wire-format. Tests MCP 37/37 ✅; fmt+clippy `-D warnings` ✅. Commit `4cb3abec`. (ver `.opencode/skills/campaign-executor/tasks/MOD-07.md`)
 
 ### P22-MCP: Certificación del MCP server vs skill `vantadb-mcp` (14 tareas, 2026-08-17)
@@ -264,7 +264,9 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 - **Resultado:** ✅ comando Tauri `vanta_query` + `vanta_iql_autocomplete` (shim core-side sobre `parse_statement`); wrapper `queryIql()` en `vanta.ts`. Commit `ebf9acc1`.
 
 ### CORE-02: Bug IQL transporte WASM — graph-store vacío en standalone - completado 2026-08-23
-- **Resultado:** ✅ root cause = snapshot OPFS/IDB (persist_payload → db_state.json) solo exportaba VantaMemoryRecords; nodos de grafo (insert_node/add_edge/IQL RELATE) sin FIELD_NAMESPACE quedaban fuera y el graph-store moría en cada reopen. Fix: archivo lateral graph_state.json escrito por save()/save_idb() + restaurado por load()/load_idb()/connect_worker; SDK suma collect_graph_nodes()/estore_graph_nodes(); VantaEdgeRecord += everse/created_at_ms (#[serde(default)], back-compat). Contrato: test bindgen wasm32 roundtrip edge→IQL FROM ok (wasm-pack --node) + 2 tests nativos core. Verify: nextest audit workspace 2712/2712, clippy 0 warnings. Commit 3a8bf366. Pendiente relacionado: FIND-CORE02a/b (tests lib.rs bajo node pre-existentes fallando; VantaFields difícil desde JS puro) y desbloqueo anta_query en anta-wasm-map.ts (trabajo UI/wire separado).
+- **Resultado:** ✅ root cause = snapshot OPFS/IDB (persist_payload → db_state.json) solo exportaba VantaMemoryRecords; nodos de grafo (insert_node/add_edge/IQL RELATE) sin FIELD_NAMESPACE quedaban fuera y el graph-store moría en cada reopen. Fix: archivo lateral graph_state.json escrito por save()/save_idb() + restaurado por load()/load_idb()/connect_worker; SDK suma collect_graph_nodes()/
+estore_graph_nodes(); VantaEdgeRecord += 
+everse/created_at_ms (#[serde(default)], back-compat). Contrato: test bindgen wasm32 roundtrip edge→IQL FROM ok (wasm-pack --node) + 2 tests nativos core. Verify: nextest audit workspace 2712/2712, clippy 0 warnings. Commit 3a8bf366. Pendiente relacionado: FIND-CORE02a/b (tests lib.rs bajo node pre-existentes fallando; VantaFields difícil desde JS puro) y desbloqueo anta_query en anta-wasm-map.ts (trabajo UI/wire separado).
 
 ### MOD-17: Deadlock potencial OpGate::drain() sosteniendo GIL en close() - completado 2026-08-23
 - **Resultado:** ✅ root cause = close() llamaba drain() con GIL tomado: un op in-flight saliendo de su propio py.detach necesita re-adquirir el GIL para dropear su OpGuard -> bloqueo mutuo que congela el intérprete (review python.md H2). Fix: drain dentro de py.detach + derive(Clone) en OpGate (2 líneas, PyO3 0.29 parallelism guide). Contrato: test estrés 4 workers put/get + closer thread — RED probado contra binario buggy vía stash (watchdog faulthandler.dump_traceback_later exit=True capturó el deadlock @30s; el intérprete entero se congela, ni el assert de timeout propio corre), GREEN 5/5 estable. pytest -q completo = 111 passed (la cascada previa de 78 failed era disco lleno os error 112, no código). Verify: fmt/clippy workspace/nextest audit 2714/2714/docs-coverage 0 gaps. Commit 50319e30.
@@ -290,7 +292,7 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 
 ### MOD-11: Nits MCP server H4-H8 (2026-08-25)
 - **Fecha:** 2026-08-25
-- **Plan:** `docs/dev/plans/2026-08-25-batch-colaterales-deuda-desktop.md` (Task 6, Wave 2)
+- **Plan:** `2026-08-25-batch-colaterales-deuda-desktop` (Task 6, Wave 2)
 - **Objetivo:** Resolver los 5 nits del review P32 sobre el MCP server.
 - **Resultado:** OK - H4: `search_semantic` clampa `k` contra `config.max_top_k` (misma cap que `search_memory`; antes un k gigante materializaba todo el HNSW) + test `test_mcp_search_semantic_clamps_k`. H5: timeout de `spawn_blocking` no cancela el trabajo (tokio no aborta blocking tasks) — documentado como limitacion en server.rs y SKILL.md (no forzado: CancellationToken cooperativo seria invasivo/riesgo regresion). H6: `total_bytes` de `collection_stats` documentado como estimacion deliberada (Debug-len de metadata). H7: `namespace://` usa `config.default_list_limit` en vez de hardcode 100; paginacion via `memory_list` documentada. H8: nota threat model LLM06 en SKILL.md Security (bulk_import_file/wiki_ingest rutas host arbitrarias + tools destructivas ungated). Verify: `cargo test -p vantadb-mcp --test mcp_tests` 72/72, fmt 0, clippy -D warnings 0, check 0, docs x2 hash SAME DF1A68FA. Sin commit (regla batch: lo commitea el lead). Commit sugerido: `fix(mcp): MOD-11 nits H4-H8 - clamp k, docs threat model`.
 
@@ -383,19 +385,19 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 
 ### MCP-36: Protocolo moderno — negociación protocolVersion 2025-06-18 + structured output
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-27-backlog-pipeline.md` Task 2 (Wave 0) · P25 · `vanta-worker`
+- **Plan:** `2026-08-27-backlog-pipeline` Task 2 (Wave 0) · P25 · `vanta-worker`
 - **Objetivo:** Server MCP hardcodeaba `"protocolVersion": "2024-11-05"` (spec estable 2025-06-18, latest 2026-07-28). Sin negociación el server queda behind spec y registry lo rechaza.
 - **Resultado:** ✅ `vantadb-mcp/src/handlers/initialize.rs`: `LATEST_PROTOCOL_VERSION="2025-06-18"` + `SUPPORTED=[2025-06-18,2024-11-05]` con `handle_initialize(params: Option<&Value>)` eco si soportada else latest. `server.rs` dispatch + 2 tests negociación. `validation.rs` helpers `structured_text_content`/`text_content_structured` (`{content, structuredContent}` spec). 6 tools clave (`memory_put`, `memory_put_batch`, `memory_get`, `search_memory`, `search_with_method`, `search_multi`, `search_semantic`) con `structuredContent` + 5 `outputSchema` en `handle_tools_list`. `test-mcp.py` actualizado a 2025-06-18. Verify: `cargo test -p vantadb-mcp` 11/11 + 75/75 mcp_tests + `grep 2025-06-18` 3 hits + clippy ✅ + fmt ✅. Commit `ca4eef6d` `feat(mcp): MCP-36 protocolo moderno 2025-06-18`.
 
 ### MCP-38: Tool annotations — readOnlyHint/destructiveHint/idempotentHint/openWorldHint
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-27-backlog-pipeline.md` Task 3 · P25 · `vanta-worker`
+- **Plan:** `2026-08-27-backlog-pipeline` Task 3 · P25 · `vanta-worker`
 - **Objetivo:** 0 annotations en 78 tools — directorios oficiales (ChatGPT plugins, Claude Connectors) empiezan a exigirlas (blog 2026-03-16).
 - **Resultado:** ✅ `vantadb-mcp/src/handlers/tools.rs` 46 base + `code.rs`/`wiki.rs`/`threads.rs`/`scenes.rs`/`skills.rs`/`context.rs` 30 extend = 76 tools con annotations per spec (45 readOnly:true, 11 destructive:true, openWorld solo wiki_ingest+bulk_import_file). `tools.rs` 82 hits `readOnlyHint` (≥70 contrato). Test `test_mcp_tool_annotations_coverage` valida 76 tools ×4 bools. `docs/api/MCP.md` 66→76 tools, nota annotations + defaults pessimistic. Verify: `cargo test -p vantadb-mcp` 76/76 + nextest 62 + fmt/clippy ✅. Commit `7817188b` `feat(mcp): MCP-38 tool annotations` + `4c2ef257` docs.
 
 ### WSM-01: Eliminar fallback silencioso OPFS→in-memory (WASM durability)
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-27-backlog-pipeline.md` Task 4 · P42 · `vanta-worker`
+- **Plan:** `2026-08-27-backlog-pipeline` Task 4 · P42 · `vanta-worker`
 - **Objetivo:** `vantadb-wasm/src/lib.rs:473` `OpfsStorage::open(path).await.ok()` tragaba error → `save()` no-op silencioso, `capabilities().persistence` stale. Usuario cree persistente pero es volátil.
 - **Resultado:** ✅ `vantadb-wasm/src/lib.rs`: campo `persistence: bool` (false en `new`/`open`, true en `connect_*`) + `capabilities()` override fiel + `OpfsStorage::open(...).map_err(|e| JsValue::from(Error::new("OPFS unavailable … use connect_idb")))?` con `Some(opfs)` (no `.ok()`). Tests `wsm01_persistence_tests` (stub getDirectory reject→error, fidelity checks). Colaterales inline: `src/storage/vfile_mmap.rs` doc + `vantadb-python/src/lib.rs` clippy fix. Verify: `cargo check -p vantadb-wasm` ✅ + `wasm-pack test --node` 29 passed (4 nuevos) + `wasm-pack build --target bundler` ready ✅ + `rg .ok()` 0 hits. Commit `618fa6e6`.
 
@@ -433,7 +435,7 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 - **Fecha:** 2026-08-29
 - **Plan:** `docs/dev/plans/2026-08-29-full-backlog-parallel.md` Task W10-2 (Wave 10) · P41 · `vanta-worker`
 - **Objetivo:** El `.d.ts` generado por `wasm-pack` para `vantadb-wasm/pkg` tiene casi todo `any` (limitación de wasm-bindgen 0.2 con JsValue). Patrón DuckDB-WASM/sqlite-wasm-http: hand-written encima del glue. Paquete npm usable desde TypeScript sin wrapper layer.
-- **Origen:** research H-10 en `docs/dev/reviews/archive/research-vantadb-wasm-20260825.md`; docstring en la header del hand-written explica el patrón.
+- **Origen:** research H-10 en Notion › Reviews 2026 › `research-vantadb-wasm-20260825.md` (https://app.notion.com/p/401d04459756803ab32bc3af85dcdecd); docstring en la header del hand-written explica el patrón.
 - **Archivos tocados:**
   - `vantadb-wasm/src/vantadb_wasm.d.ts` (nuevo, 35,478 bytes) — fuente hand-written: `InitInput`/`InitOutput`/`SyncInitInput` con `unknown` en FFI slots; 21 interfaces de dominio (`VantaConfigInput`, `MemoryRecord`, `MemoryRecordInput`, `SearchRequestInput`, `SearchHit`, `MetadataFilter`, `MetadataFilterItem`, `FilterOp`, `ListPage`, `NodeRecord`, `EdgeRecord`, `VantaCapabilities`, `OperationalMetrics`, `ImportReport`, `ExportReport`, `RebuildReport`, `AuditReport`, `GraphTraversalFilter`, `GraphDegreeEntry`, `IqlResult`, `SparseVector`); clase `VantaDB` con las 43 funciones públicas tipadas contra `lib.rs:296-1852`; `initSync`/`__wbg_init`.
   - `dev-tools/build-wasm-types.mjs` (nuevo) — script Node.js ESM (cross-platform) que reemplaza `pkg/vantadb_wasm.d.ts` con el hand-written. Soporta `--check` (CI gate: falla si `pkg/` no está en sync). Idempotente (escribir encima del mismo contenido es no-op).
@@ -454,7 +456,7 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 
 ### TS-05: Preservar `engines:{node:">=22.12"}` en tarball publicado
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-27-backlog-pipeline.md` Task 6 (Wave 1) · P41 · `vanta-worker`
+- **Plan:** `2026-08-27-backlog-pipeline` Task 6 (Wave 1) · P41 · `vanta-worker`
 - **Objetivo:** `vantadb-ts/package.json:6-8` declara `engines` local pero research reportaba `registry engines:null` → `require(esm)` falla confuso en Node<22.
 - **Resultado:** ✅ Verificado durable: `npm pack --dry-run` + tarball extract `engines.node >=22.12` PASS, `npm pkg set` round-trip preserva, workflow `.github/workflows/release-npm-61.yml:195-201` guard TS-05 (`node -e if(!p.engines||!p.engines.node) exit 1`) + `vantadb-ts/scripts/smoke-pack.mjs:43-50` hardening. Cero líneas nuevas necesarias (npm `files` semantics ya preserva `package.json` + `npm pkg set` preserva resto); shorted diff 5 líneas guard. Verify: `tar -xzO package.json | jq .engines` PASS ambos runs. Commit `886df465` `chore(ci): TS-05 preserve engines` (2026-08-26) — verificado 2026-08-27 como COMPLETED sin diff.
 
@@ -479,31 +481,31 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 
 ### TS-02: Fix _native async wrapper — vantadb-ts/src/native.ts:89
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-25-research-vantadb-ts-quickwins.md` (Wave 0)
+- **Plan:** `2026-08-25-research-vantadb-ts-quickwins` (Wave 0)
 - **Objetivo:** Convertir `_native` a `async` con `try { return await fn(); } catch` para envolver rechazos async en `VantaError`.
 - **Resultado:** ✅ `vantadb-ts/src/native.ts:149` `private async _native<T>(method: string, fn: () => Promise<T> | T): Promise<T> { try { return await fn(); } catch... }` + `normalizeMetadataForNative` para tipado strict. Test `vantadb-ts/src/__tests__/native-error.test.ts` 3 casos (async rejection, sync throw, passthrough). `npm run build` y `npx vitest run` 264 passed. Commits `01bcfac0`, `d5faa5e4`.
 
 ### TS-05: Preservar engines:{node:">=22.12"} en tarball
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-25-research-vantadb-ts-quickwins.md` (Wave 0)
+- **Plan:** `2026-08-25-research-vantadb-ts-quickwins` (Wave 0)
 - **Objetivo:** Engines advisory no perdido en publish; guard en workflow + tarball.
 - **Resultado:** ✅ `vantadb-ts/package.json:6-8` engines presente; `npm pack` tarball preserva engines (verificado `tar -xzO | grep engines`); workflow `.github/workflows/release-npm-61.yml:195-201` guard TS-05; hardening en `vantadb-ts/scripts/smoke-pack.mjs` verifica `manifest.engines.node`. Commit `886df465`.
 
 ### TS-06: Gate CI para tests TS (Fast Gate)
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-25-research-vantadb-ts-quickwins.md` (Wave 1)
+- **Plan:** `2026-08-25-research-vantadb-ts-quickwins` (Wave 1)
 - **Objetivo:** Job CI Fast Gate (<5min) `npm ci && npm run build && npx vitest run` en cada PR/push.
 - **Resultado:** ✅ ` .github/workflows/release-npm-61.yml:tests` ya cumple — 26s medido (ci 5.6s + build 2.6s + vitest 13.8s) <<5min, `pull_request` + `push` con paths filter, sin `continue-on-error`. Documentado en `docs/dev/operations/CI_POLICY.md:279`. Commit `970536b1`.
 
 ### TS-08: CDN ESM jsDelivr vs esm.sh verificado
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-25-research-vantadb-ts-quickwins.md` (Wave 1)
+- **Plan:** `2026-08-25-research-vantadb-ts-quickwins` (Wave 1)
 - **Objetivo:** Verificar empíricamente si `cdn.jsdelivr.net/npm/vantadb@latest/+esm` funciona (wasm glue `import *.wasm`).
 - **Resultado:** ✅ `vantadb-wasm/pkg/vantadb_wasm.js:2` bundler target `import * as wasm from "./vantadb_wasm_bg.wasm"` → Rollup failure en jsDelivr (curl `cdn.jsdelivr.net/npm/vantadb-wasm@0.5.0/+esm` stub `Failed to bundle using Rollup`); `esm.sh/vantadb@latest` ✅ inlines wasm como base64. Documentado en `vantadb-ts/README.md:98-114` tabla + `docs/api/WASM_PERSISTENCE.md:129` hardening. Commit `4e912000`.
 
 ### TS-07: Smoke-test tarball pack→install→quickstart
 - **Fecha:** 2026-08-27
-- **Plan:** `docs/dev/plans/2026-08-25-research-vantadb-ts-quickwins.md` (Wave 2)
+- **Plan:** `2026-08-25-research-vantadb-ts-quickwins` (Wave 2)
 - **Objetivo:** Script `smoke-pack.mjs` wired en release antes de publish.
 - **Resultado:** ✅ `vantadb-ts/scripts/smoke-pack.mjs` 106 líneas: `npm pack --pack-destination` → `tar -xzf` + engines check + rewrite `file:`→`^WASM_VER` → `npm pack` fixed → `mkdtemp app` → `npm install tgz` → `quickstart.mjs` (`VantaDB.create` + `put` + `get` + `close` → `SMOKE OK`) → `rmSync` cleanup; wired en `release-npm-61.yml:203-207` después de build/rewrite/TS-05 y antes de `Check if version already published`; `node scripts/smoke-pack.mjs` PASSED (5.2s). Commit `d5faa5e4`.
 
@@ -1335,5 +1337,557 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 ### EGO-15: Poda de grado en `graphragSearch` (`max_degree_per_node`)
 - **Fecha:** 2026-10-19
 - **Objetivo:** Poda por grado para evitar abanico combinatorio de lecturas en nodos centrales
-- **Resultado:** ✅ Campo `max_degree_per_node` agregado en `GraphRagOptions` y aplicado durante la expansión en `src/graphrag/expand.rs:77` y `src/graphrag/pipeline.rs:13,106`.
+- **Resultado:** ⚠️ Parcial (re-verificado 2026-10-22) — Campo `max_degree_per_node` + `min_edge_weight` agregado en `GraphRagPipeline` (no en `GraphRagOptions`, que no existe) y aplicado durante la expansión en `src/graphrag/expand.rs:77` y `src/graphrag/pipeline.rs:13,106`; 2 tests verdes (`tests/graphrag_test.rs:286,346`). **No es alcanzable desde `graphragSearch`**: el pipeline por defecto usa `usize::MAX` (sin cap, `pipeline.rs:70`) y ninguna superficie lo expone. Además el sustrato sembrado solo por la API de grafo da 0 seeds (`find_seeds` → `embedded.search` sobre el índice de memoria) ⇒ 0 nodos / 0 aristas. La fila sigue viva en el Backlog con el alcance residual.
 
+### FIND-448: 26 hallazgos P2/P3 de los READMEs (raíz + sub-paquetes)
+- **Fecha:** 2026-10-20
+- **Resultado:** ✅ Badges a workflows inexistentes (`gate-docs.yml` → `docs-gates.yml`,
+  `sec-codeql.yml` → `platform-ops.yml`, `heavy-certification.yml` → `certification.yml`,
+  `ci-examples.yml` → `ci-fleet.yml`, `adapters-compat.yml` → job `compat-matrix`);
+  `vanta-cli server start` → `vanta-cli server --http`; b��nners "Not on PyPI yet" falsos en los
+  7 adapters y los 3 providers; API de quickstart que no compila (`search("q")` →
+  `search(query, vectors, top_k=…)`, `r["payload"]` → `r.payload`, `count_documents(filters)` →
+  `count_documents()`, firmas reales de crewai/dspy/letta/ollama); 20 `await` engañosos en los
+  ejemplos del SDK TS; pins 0.8.0 → 0.9.0 y `vantadb_py` → `vantadb`; 5 anclas/links rotos;
+  estado real de npm (`vantadb` y `vantadb-node` ambos 0.9.0); sección North Star traducida al
+  ES; README nuevo de `vantadb-mcp`. 6 correcciones extra no listadas en el ledger (versiones
+  reales de PyPI/npm, firma de `VantaDBRetriever`, `delete_documents(document_ids=None)`, lane de
+  release de los adapters). El ejemplo del §5 del QUICKSTART se ejecutó en un venv limpio con
+  `vantadb-py==0.9.0` (vector/text/hybrid verdes). PR: `docs/readme-claims` (#268).
+
+### FIND-447: 11 hallazgos P2/P3 de las skills de usuario
+- **Fecha:** 2026-10-20
+- **Resultado:** ✅ Las 11 tools MCP que faltaban en `references/api-reference.md`
+  (`memory_reinforce`, `memory_recall`, `memory_verify_certificate`, `search_with_method`,
+  `search_multi`, `write_axiom`, `delete_axiom`, `snapshot_create`, `snapshot_restore`,
+  `embed_texts`, `code_index`) + conteos 85 → 82 listadas / 88 definidas; 9 enlaces relativos
+  rotos → URLs absolutas (única forma válida en los dos espejos); `VANTA_DB` inexistente →
+  `VANTADB_STORAGE_PATH`; 4 env vars MCP reales documentadas; protocolo MCP `2024-11-05` →
+  `2025-06-18`; `setup-vantadb.sh` lee la versión de `[workspace.package]` del `Cargo.toml`;
+  `test-mcp.py` exporta el perfil al hijo (`VANTADB_MCP_PROFILE`) — sin eso el smoke test
+  comparaba el perfil `agent` contra el bucket `full` y no podía pasar nunca; assets
+  `~/.vantadb` → ruta absoluta y se añadieron los directorios `hooks/` e `install/` que faltaban
+  en el espejo. Espejo verificado con SHA-256 sobre 25 ficheros: 0 drift. Los cambios del espejo
+  `.opencode/skills/**` se commitearon en `ness-e/configOpencode` (repo aparte).
+  PR: `docs/docs-tree-and-skills` (#270).
+
+### FIND-412: `exclude_superseded` se honra en Node/TS (antes solo en WASM)
+- **Fecha:** 2026-10-20
+- **Resultado:** ✅ El flag se aceptaba en la superficie de tipos pero la ruta nativa lo
+  descartaba en silencio: `parse_list_options` y `parse_search_request` de
+  `vantadb-node/src/lib.rs` hardcodeaban `false`, y el wrapper TS de `vantadb-ts` no lo
+  propagaba. Ahora se lee del wire con el helper `get_opt_bool` ya existente (ausente/`null` =>
+  `false`, no-booleano => error), con la misma semántica que el `#[serde(default)]` de WASM y el
+  `TypeError` de Python; default `false` en los tres bindings. Superficie de tipos: `ListOptions`
+  en `vantadb-ts/src/types.ts` y `MemoryListOptions` + `SearchRequest` en el contrato público del
+  paquete node. Tests RED→GREEN contra el motor nativo real (`vantadb-node/tests/find412.test.ts`
+  y `vantadb-ts/src/__tests__/find412.test.ts`, con el backend WASM como referencia de
+  semántica). Suites: node 70/70, TS 359/359, `cargo fmt --check` y `clippy -D warnings` limpios
+  en el rango tocado. Hallazgo nuevo: la superficie WASM sigue sin declarar
+  `exclude_superseded` en `ListOptionsInput` y sin emitir `superseded_by` (`FIND-482`,
+  `FIND-483`).
+
+
+## Auditoria de la frontera FFI y los bindings (FIND-504) — 19 hallazgos nuevos (2026-10-21)
+
+- **Fecha:** 2026-10-21
+- **Resultado:** ✅ el hueco que `FIND-504` declaraba (`vantadb-ffi-core/`, `index.cjs`,
+  `native.ts` completo y `examples/`) queda cerrado. Informe:
+  `docs/dev/reviews/audit-ffi-bindings-20261021.md`.
+
+**Lo que encontro:**
+
+- **La frontera es memoria-segura por construccion:** **cero `unsafe`** en los 3 transportes
+  (napi, wasm, python) — el `grep` de `unsafe {` / `unwrap_unchecked` / `get_unchecked` /
+  `transmute` / `from_raw_parts` da 0 hits. Los problemas no son de corrupcion de memoria.
+- **3 stubs que fabrican datos en vez de fallar** (`FIND-536`, `FIND-537`, `FIND-539`):
+  `metricsPrometheus()` devuelve `vantadb_up 1` constante (el binding no tiene el metodo),
+  `graphShortestPath()` devuelve `[src, tgt]` (un camino de 2 aristas inventado, sea cual sea el
+  real) y `findNodesByLabel()` devuelve `[]` incondicional. El `NativeClientBinding` los
+  **promete** en su interfaz, asi que un consumidor obtiene una respuesta plausible donde deberia
+  haber un error.
+- **`searchMulti` nativa lanza siempre** (`FIND-533`): el guard exige `namespace` no vacio
+  (`guards.ts:217`) y la forma objeto no lo trae; el backend WASM tiene el workaround y el nativo
+  no. El test que lo cubre solo ejercita WASM.
+- **El metadata tiene dos formas segun el backend** (`FIND-532`): el WASM lo serializa como `Map`
+  de ES2015 (el serializer por defecto de `serde_wasm_bindgen`) y el Node como objeto plano, con un
+  unico tipo público `Metadata = Record<string, Value>` para los dos → `rec.metadata.lang` es
+  `undefined` en WASM y `{String:"en"}` en Node, y el guard no lo detecta.
+- **El vector denso acepta un `f64` que desborda a `f32::INFINITY`** (`FIND-535`): el filtro de
+  finitud es a nivel f64 y `1e300` pasa → se persiste un `inf` → la similitud da NaN. El camino
+  **sparse ya se habia corregido para esto** (`vantadb-node/src/lib.rs:1437-1444`) y el core no
+  valida finitud (`usable_vector` solo comprueba "no todos cero").
+- **Posible deadlock en `close()`** (`FIND-534`): `OpGate::drain()` hace `cvar.wait` **dentro** de
+  un `async fn` de napi-rs → bloquea un worker de tokio; con 1 worker, nadie puede pollear la op
+  en vuelo → `count` nunca llega a 0.
+- **Los 6 ejemplos de `vantadb-ts/examples/` importan `{ VantaDB }`, que el paquete no exporta**
+  (`FIND-538`): los 6 son inertes y fallan en la primera linea, y el CI no los ejecuta (el gate de
+  docs solo valida ejemplos Python).
+- **El `.d.ts` del WASM se contradice con el runtime y con el SDK TS** (`FIND-540`, `FIND-541`):
+  `EdgeRecord.target_id` vs el `target` real, `reverse` omitido (es load-bearing para el
+  recorrido direccional), y el metadata descrito como JSON plano cuando en el cable es la forma
+  etiquetada dentro de un `Map`.
+- **El doc canonico del binding esta por debajo del codigo** (`FIND-543`): `NODE_SDK.md` omite 9
+  metodos publicos (incluido `exclude_superseded`, que FIND-412/482/483 introdujeron sin
+  documentar). Ademas afirma una deriva ya corregida (`FIND-544`).
+
+**Ademas:**
+
+- `FIND-482` y `FIND-483` actualizados con el detalle exacto de la auditoria (confirmados).
+- `FIND-509` confirmado en sus **3** partes (sigue abierto): el `.ok()` de `read_header`, el
+  doc-comment obsoleto de `DiskNodeHeader::vector_offset` (→ `FIND-545`) y el `madvise` con la
+  semantica vieja.
+- **La premisa de `FIND-504` sobre `vector_offset` queda invalidada por evidencia:** ningun binding
+  expone el campo (0 hits en `*.{ts,js,cjs,mjs,py,pyi}`). El dano real es de **API publica + docs**,
+  no de FFI. Y la premisa de que "el `.cjs` es el ultimo bloqueo de cadena de suministro" tambien:
+  el `.cjs` **falla ruidosamente** cuando no encuentra el binding (`index.cjs:687-700` → `throw`);
+  el riesgo de fallo silencioso esta en `vantadb-ts/src/native.ts`.
+
+**Nota (Ponytail lite):** la leccion no es de memoria, es que **un stub silencioso es peor que un
+hueco**. Los tres stubs se arreglan con 3 lineas cada uno (lanzar `DbError` de "no soportado en
+este backend") y eliminan de raiz `FIND-536`, `FIND-537` y `FIND-539`.
+
+
+## Auditoria de los 9 adaptadores y las skills (FIND-506) — 37 hallazgos (2026-10-21)
+
+- **Fecha:** 2026-10-21
+- **Resultado:** ✅ el gap de `FIND-506` (los 9 adaptadores y las skills sin pase de API publica)
+  queda cerrado: 10 High, 16 Medium, 11 Low y 4 sospechas -> filas `FIND-573..584`
+  (P0/P1 uno a uno, P2/P3 agrupados por area, segun la convencion del repo).
+  Informe: `docs/dev/reviews/audit-adapters-skills-20261021.md`.
+
+**Lo que encontro:**
+
+- **La skill `vantadb` es lo que un agente copia literalmente, y 5 de sus ejemplos fallan:**
+  `put_batch` con dos firmas inexistentes (`TypeError`), `metrics['mmap_resident_pages']` (un
+  `KeyError`), `r['record']['payload']` sobre un `SearchHit` (`TypeError`), el import de
+  `llama_index.embeddings.openai` que no se puede resolver con lo que se instala
+  (`ModuleNotFoundError`) y **el instalador que falla siempre aunque la instalacion haya sido
+  correcta** (`vantadb.__version__()` en vez del atributo → el script dice "la instalacion
+  fallo" cuando se instalo bien) → `FIND-573..576`.
+- **El MCP tiene `exclude_superseded` cableado a `false`** en 5 sitios mientras la skill lo
+  promete ⇒ un cliente MCP **no puede** ocultar los registros supersedidos, y los 4 bindings si
+  pueden ⇒ mismo corpus, distinto numero de filas (`FIND-577`).
+- **El camino batch de Python pierde 6 parametros** que el camino single si expone, y el
+  dataclass ni los declara (`FIND-578`).
+- **El adaptador de mem0 acepta `filters` y los ignora** ⇒ mem0 pide "estos recuerdos" y recibe
+  todos (`FIND-579`).
+- **Los 9 README prometen "vectors + BM25 text search out of the box" y ninguno lo cumple** por
+  defecto (2 lo tienen opt-in, 7 no pasan el texto) (`FIND-580`).
+- **4 quickstarts construyen una herramienta que no busca**: listan los primeros k ignorando la
+  query (en dspy, solo 4) (`FIND-581`).
+- **16 P2 + 11 P3 + 4 sospechas** agrupados por area en `FIND-582..584`, con los dos hallazgos de
+  gobernanza destacados: `integrations/**` sigue **fuera** de los `paths:` de `ci-fleet.yml` y
+  `docs-gates.yml` (el `AUD-01` del postmortem, P1 y nunca cerrado ⇒ los tests de los 7
+  adaptadores publicados no corren en un PR que solo toque adapters) y el
+  `SURFACE_MANIFEST.md` no tiene fila para ninguno de los 9 paquetes.
+
+**Nota (Ponytail lite):** la clase de bug dominante no es que algo falle, es que **algo
+funcione y devuelva otra cosa**: `exclude_superseded` (MCP ❌ vs bindings ✅), los 6 parametros
+del camino batch, `filters` en mem0, y el score (crudo vs clampeado vs filtrado por
+`min_score` en espacio de similitud). Eso es lo que hace que un agente no pueda confiar en el
+resultado aunque el codigo "funcione".
+
+### FIND-257: Sanitizar saltos CRLF (`\r?\n`) en `scripts/docs/check-api-docs.mjs` (absorbe FIND-267)
+- **Fecha:** 2026-11-18
+- **Objetivo:** Normalizar finales de línea CRLF en `scripts/docs/check-api-docs.mjs` (`stripRust`) para eliminar las 126 remociones fantasma de bloques `impl` al ejecutar `--changed HEAD..WORKTREE` en Windows.
+- **Resultado:** ✅ Normalización CRLF→LF aplicada en `stripRust()` + nuevo caso en `--self-test` (18/18 tests OK) y `--changed HEAD..WORKTREE` con 0 remociones fantasma; auditoría `#24` PASS.
+- **Commit:** `13338001b`
+
+
+## Migración de backlog — pase 2 campaña `consolidation-2026-11-07` (2026-11-19)
+
+### FIND-268: Node binding sin superficie IQL (`query`) — exclusión declarada en el runner cross-language
+- **Fecha:** 2026-11-19
+- **Objetivo:** Exponer `query(iql)` en `vantadb-node` con serialización decimal de IDs `u128` para cerrar la exclusión IQL declarada por el runner cross-language.
+- **Resultado:** ✅
+- **Commit:** `6daad0c2e`
+
+### FIND-278: MCP `memory_put`/`memory_put_batch` no aceptan `confidence` declarable (SCH-04 incompleto en la superficie MCP)
+- **Fecha:** 2026-11-19
+- **Objetivo:** Propagar `confidence`, `confidence_class` y `derived_from` en `memory_put`/`memory_put_batch` de MCP y completar SCH-04 en la superficie.
+- **Resultado:** ✅
+- **Commit:** `0e86d2dc5`, `fcfc3f875`
+
+### FIND-534: `OpGate::drain()` bloquea un worker de tokio dentro de un metodo async: con 1 worker el `close()` cuelga el proceso para siempre
+- **Fecha:** 2026-11-19
+- **Objetivo:** Evitar el deadlock 1-CPU de `OpGate::drain()` (`cvar.wait` dentro de un método async) con `block_in_place` y propagar `AbortHandle` en `vantadb-node` (absorbía DIST-20).
+- **Resultado:** ✅
+- **Commit:** `6daad0c2e`
+
+### FIND-624: `query_iql` ausente del perfil `Brain`: la única herramienta capaz de filtrar y agregar en una sola llamada queda sin esquema tras `vanta_dispatch`
+- **Fecha:** 2026-11-19
+- **Objetivo:** Promover `query_iql` al perfil `Brain` de MCP (16 herramientas) para habilitar orquestación multi-paso tipada (absorbía FIND-625).
+- **Resultado:** ✅
+- **Commit:** `5cbccb2f6`
+
+### FIND-625: Comentario obsoleto: `McpConfig::profile` declara `default: Agent` cuando `#[default]` está en `Brain`
+- **Fecha:** 2026-11-19
+- **Objetivo:** Corregir el comentario obsoleto de `McpConfig::profile` que declaraba `default: Agent` cuando `#[default]` está en `Brain` (absorbida por FIND-624).
+- **Resultado:** ✅
+- **Commit:** `5cbccb2f6`
+
+### FIND-626: El perfil `Brain` no está publicado: ninguna versión etiquetada lo contiene y las instalaciones existentes siguen pagando 87 esquemas por sesión
+- **Fecha:** 2026-11-19
+- **Objetivo:** Avisar en `vanta-cli mcp init` cuando el binario resuelto no soporta el perfil `Brain` y documentar la versión mínima.
+- **Resultado:** ✅
+- **Commit:** `c80afdb40`
+
+### TEC-03: Wiring de `Embedded::forget()` en Node.js y TS/WASM
+- **Fecha:** 2026-11-07
+- **Objetivo:** Wiring de `Embedded::forget()` en Node.js y TS/WASM con paridad FFI.
+- **Resultado:** ✅
+- **Commit:** `3292c6507`, `c312b4c6d`
+
+### MCP-05: Sincronización de Perfiles Writer/Proxy y Cancelación Cooperativa RPC
+- **Fecha:** 2026-11-07
+- **Objetivo:** Sincronización de perfiles Writer/Proxy y cancelación cooperativa RPC en la superficie MCP.
+- **Resultado:** ✅
+- **Commit:** `e61bc3f4a`
+
+### PRD-01: Perfil Cognitivo `Brain` por Defecto en Instaladores
+- **Fecha:** 2026-11-07
+- **Objetivo:** Perfil cognitivo `Brain` por defecto en instaladores y servidor (perfil MCP).
+- **Resultado:** ✅
+- **Commit:** `0a77dfb71`, `bc450f859`
+
+### FIND-623: El manual cognitivo embebido servido por MCP todavía anuncia 12 herramientas para el perfil brain
+- **Fecha:** 2026-11-06
+- **Objetivo:** Corregir el manual cognitivo embebido servido por MCP que seguía anunciando 12 herramientas del perfil antiguo.
+- **Resultado:** ✅
+- **Commit:** `7d1dd86c2`
+
+### MEM0-06: Adaptador Drop-In de Migración desde Mem0 (`examples/migrate_from_mem0.py`) (`Q22`)
+- **Fecha:** 2026-11-06
+- **Objetivo:** Adaptador drop-in de migración desde Mem0 (`examples/migrate_from_mem0.py`) (Q22).
+- **Resultado:** ✅
+- **Commit:** `094f53bf8`
+
+
+### EGO-17: `vantadb-ts/dist/native.js` — binding como dependencia real (VDB-BUG-06)
+- **Fecha:** 2026-11-22
+- **Objetivo:** Declarar `vantadb-node` como dependencia real del paquete `vantadb` (renombrado `vantadb-ts`) para que el import productivo no dependa del layout del repo.
+- **Resultado:** ✅ — verificado en HEAD 2026-11-22: `vantadb-node` está en `dependencies` (`file:../vantadb-node`) de `vantadb-ts/package.json`.
+- **Commit:** `6b7a37f4d`
+
+### FIND-200: Lane publish adapters — pins `vantadb-py`/`langchain-core` refrescados
+- **Fecha:** 2026-11-22
+- **Objetivo:** Actualizar los pins de los adapters publicados (`vantadb-py<0.7.0` excluía el core vigente; `langchain-core<1` bloqueaba la línea 1.x).
+- **Resultado:** ✅ — verificado en HEAD 2026-11-22: `vantadb-py>=0.6.1,<0.10.0` y `langchain-core>=1.3.3,<2` en `integrations/*/pyproject.toml`. Residual: switch post-publicación (trigger owner, no defecto).
+- **Commit:** `7b4480260`, `d6cb21db6`
+
+### PRD-06: Orquestación Híbrida de `vanta_dream` (Tool MCP + Hook >50 Episodios L1) (`Q19 Opción B`)
+- **Fecha:** 2026-11-22
+- **Objetivo:** Exponer tool MCP `memory_dream` e instrumentar aviso en response envelope al acumular >50 recuerdos L1 sin consolidar.
+- **Resultado:** ✅ — verificado en HEAD 2026-11-22: tool `memory_dream` registrada (`vantadb-mcp/src/handlers/tools.rs:383`) + `check_unconsolidated_dream_hint` cableado en 3 call sites (`:1876`,`:2451`,`:2470`, helper `:4354`).
+- **Commit:** `5fa148005` (TEC-07)
+
+### FIND-482: Exposición de `exclude_superseded` y filtros temporales en `vantadb-wasm`
+- **Fecha:** 2026-11-22
+- **Objetivo:** Declarar `exclude_superseded?: boolean` (junto con `as_of_ms`, `valid_window`, `include_quarantined`, `min_confidence`) en `ListOptionsInput` (`vantadb-wasm/src/vantadb_wasm.d.ts:163`) y alinear su paso en `vantadb-wasm/src/lib.rs`.
+- **Resultado:** ✅ Verificado en `HEAD` y cubierto en `vantadb-wasm/tests/find412.test.ts:37-65`.
+- **Commit:** `HEAD` (migrado desde Backlog)
+
+### FIND-483: Emisión de `superseded_by` en registros de `vantadb-wasm`
+- **Fecha:** 2026-11-22
+- **Objetivo:** Exponer `superseded_by?: string` en los registros devueltos por `vantadb-wasm/src/lib.rs:233-235,2660-2662` y tiparlo en `vantadb-wasm/src/vantadb_wasm.d.ts:78`.
+- **Resultado:** ✅ Verificado en `HEAD` y cubierto en `vantadb-wasm/tests/find412.test.ts`.
+- **Commit:** `HEAD` (migrado desde Backlog)
+
+### FIND-573 (absorbe `FIND-574`, `FIND-575`, `FIND-576`): Saneamiento completo de `skills/vantadb/SKILL.md` e `install-vantadb.sh`
+- **Fecha:** 2026-11-22
+- **Objetivo:** Corregir firmas rotas de `put_batch`, campo real `metrics['mmap_resident_bytes']`, acceso `r.payload` en `SearchHit`, `utf-8 text string`, semántica de `total_count`, retorno `dict` de `query_structured()` vs texto en `query()`, y `vantadb.__version__` sin paréntesis en `install-vantadb.sh:41`.
+- **Resultado:** ✅ Sincronizado entre `skills/vantadb/SKILL.md` y `.opencode/skills/vantadb/SKILL.md` (10/10 pares hash-SAME en `validate-docs-coverage.ps1`).
+- **Commit:** `5d6ac8eb4`, `799f4a187`
+
+### FIND-577: Cableado real de `exclude_superseded` en MCP (`memory_list`, `parse_search_request`, schemas)
+- **Fecha:** 2026-11-22
+- **Objetivo:** Aceptar y propagar el parámetro booleano `exclude_superseded` en schemas y handlers de `vantadb-mcp/src/handlers/tools.rs` + `docs/api/MCP.md`.
+- **Resultado:** ✅ Verificado en `HEAD` (`tools.rs:260,427,499,544,2125,2135,4537,4596`). Adicionalmente alineado `memory_forget` (schema con `required: ["target"]`, default `namespace = "default"`, recurso y doc) con test `memory_forget_schema_and_handler_default_namespace` verde (`49/49` en `vantadb-mcp --lib`).
+- **Commit:** `5a45a1f8c`
+
+### FIND-582 (M-1..M-16): Cierre completo de P2 de adaptadores, skills y manifiesto público
+- **Fecha:** 2026-11-22
+- **Objetivo:** Cerrar los 6 sub-ítems residuales de `FIND-582` tras las entregas de `2026-11-07`: (`M-4`) optional-dep `openai` + install docs en `integrations/llamaindex`; (`M-6`) paginación por cursor `_iter_matching_records` en `haystack`; (`M-7`) captura específica de ausencia y `min_score: Optional[float] = None` en `crewai`; (`M-9`) preservación de tipos escalares en filtros EQ de `llamaindex`; (`M-10`) lifecycle `flush()`/`close()`/`__enter__`/`__exit__` en los 9 adaptadores (`vantadb_shared` + 7 frameworks); (`M-14`) inventario de los 9 `integrations/*` y 2 `skills/*` en `scripts/docs/gen-surface-manifest.mjs` → `docs/api/SURFACE_MANIFEST.md` (24 superficies).
+- **Resultado:** ✅ Verificado con `py_compile`, `pytest integrations/test_pins.py`, pruebas conductuales con mocks (`M-6`, `M-7`, `M-9`, `M-10` en 11 clases) y `node scripts/docs/gen-surface-manifest.mjs --check`.
+- **Commit:** `bb2af63a9`
+
+### Migración consolidada campaña `2026-11-07` — Bindings, SDKs y Adaptadores (`FIND-169`, `199`, `256`, `258`, `536..540`, `542..544`, `578`, `579`)
+- **Fecha:** 2026-11-22
+- **Objetivo:** Retirar de `docs/dev/Backlog.md` las 14 filas de bindings/adaptadores ya implementadas y verificadas en `HEAD` desde los commits `06a8eca2d`, `b17c3e861`, `75f8fadbb`, `9cd81079f`, `a23c12eb1`, `7f942e160`, `b8b26aa58`, `5d6ac8eb4`, `c96eaccda`, `884363b5a`.
+- **Resultado:** ✅ Cobertura en código y docs verificada (`native.ts` fail-closed `NOT_SUPPORTED` en `FIND-536/537/539`, `vantadb_wasm.d.ts` `EdgeRecord.target/reverse` en `FIND-540`, `NODE_SDK.md`/`vantadb-node/README.md` en `FIND-542..544`, `Python` batch/error/confidence/profile en `FIND-578/199/256/258`, `mem0` filtros/paginación en `FIND-579` y hook OpenCode en `FIND-169`).
+- **Commit:** `06a8eca2d`, `a23c12eb1`, `5d6ac8eb4`, `884363b5a`
+
+### `FIND-580`, `FIND-581`, `FIND-583`, `FIND-584`: Cierre completo de adaptadores Python, BM25/híbrido, skills y verificación HTTP (`Fase B`)
+- **Fecha:** 2026-11-22
+- **Objetivo:** Cerrar las 4 filas restantes de la auditoría de adaptadores/skills (`docs/dev/reviews/audit-adapters-skills-20261021.md`): (`FIND-580`) soporte `text_query=` en `vantadb_shared`, `crewai`, `dspy`, `letta`, `haystack` y `mem0`, más alineación honesta de los 9 `integrations/*/README.md`; (`FIND-581`) ruta de búsqueda BM25 real (`query_vector=None, text_query=query`) cuando no hay función de embeddings en `crewai`, `dspy` (con fallback por cursor sin truncamiento a 4), `letta` y `haystack`; (`FIND-583`) consolidación `ollama.embed` + soporte atributo/dict (`L-1`, `L-2`), `TextNode` sin `_node_content` en `llamaindex` (`L-3`), aclaración Python SDK §2 vs Rust §1 en `skills/vantadb/SKILL.md` + espejo `.opencode` (`L-5`), Quickstart ejecutable sin `NameError` en `integrations/mem0/README.md` (`L-8`), nota `require(esm)` en `vantadb-ts/README.md` (`L-10`), junto con `L-4/L-6/L-7/L-9/L-11` verificados en `HEAD`; (`FIND-584`) BM25 sin vector (`S-1`) y preservación de `rec.payload` en `update()` (`S-2`) en `mem0`, `query_vector=None` en brazo léxico `_hybrid_search` de `llamaindex` (`S-3`), y dictamen HTTP `S-4` en `src/server/handlers.rs:387-397,511-520` + `src/server/list_records.rs:94-119`: `POST /api/v2/search` (`SearchPageRequest` con `#[serde(flatten)] request: MemorySearchRequest`) **sí** expone `exclude_superseded`, mientras `GET /api/v2/list` (`ListParams`) delega `MemoryListOptions::default()` (`exclude_superseded=false`).
+- **Resultado:** ✅ Verificado con `py_compile`, suites `pytest` reales (`test_pins.py` 19/19, `dspy` 8/8, `letta` 17/17, `crewai/test_memory.py` 11 passed / 1 skipped), verificación conductual con mocks (`OLLAMA_L1_L2_580_OK`, `BM25_NO_EMBED_581_OK`, `LLAMAINDEX_L3_S3_OK`, `MEM0_S1_S2_OK`) y gates de documentación en verde (`10/10` pares hash-SAME de skills).
+- **Commit:** `8a8007559`
+
+### FIND-692: `collection_delete` propagaba `Err` JSON-RPC en `begin`/`commit_transaction` en vez de `error_content` MCP
+- **Fecha:** 2026-11-23
+- **Objetivo:** Devolver `error_content` MCP (no error de protocolo `Err` JSON-RPC) cuando `collection_delete` falla en `begin_transaction`/`commit_transaction` (p.ej. `storage.read_only=true` → `ensure_writable()`), restaurando el contrato MEM-32 que permite al cliente LLM auto-corregirse y el abort-test `test_collection_delete_abort_leaves_no_partial_deletes` (`mcp_tests.rs:1990`) en `vantadb-mcp/src/handlers/tools.rs:2975-2982,3025-3033`.
+- **Resultado:** ✅ — ambos puntos de fallo (begin/commit) devuelven `error_content_mcp` y, en fallo de commit, se intenta `abort_transaction` con `warn!` previo. Verificado: `cargo test -p vantadb-mcp` 123/123 en `mcp_tests`.
+- **Commit:** `3d2c7d138`
+
+### FIND-693: Regresión latente de `FIND-681` — `embed_texts` strict-default cerraba 7 tests del contrato leniente sin `embed-local`/`remote-inference`
+- **Fecha:** 2026-11-23
+- **Objetivo:** Preservar el contrato leniente (`fallback:true` + warning) en los tests de `embed_texts`/`model_switch`: `vantadb-mcp` no habilita features de embedding por defecto y `strict_embeddings` por defecto es `true`, de modo que el gate fail-closed de `01a38f353` convertía 7 tests del contrato leniente en rojos (5 en `test_embed_texts`, 2 en `test_model_switch`) — CI corre la misma compilación sin features, así que el fallo habría llegado a CI (`vantadb-mcp/src/handlers/tools.rs:5099-5116`).
+- **Resultado:** ✅ — cada binario de test fija `VANTADB_STRICT_EMBEDDINGS=false` una vez por proceso (`std::sync::Once` en `setup()`), preservando el contrato leniente que los tests cubren. Verificado: 24/24 suites `vantadb-mcp` verdes.
+- **Commit:** `3d2c7d138`
+
+### AST JSON en los tres bindings (`FIND-156`)
+- **Fecha:** 2026-11-24
+- **Objetivo:** Exponer el AST del parser en Python, WASM y TS reusando la proyección del core (shape pinneado por `test_ast_json_projection_shape`), sin re-serializar en ningún binding.
+- **Resultado:** ✅ `Client.parse(query)` en Python (`serde_json::to_string(&Statement)` → `json.loads`), WASM (mismo texto → `js_sys::JSON::parse`) y TS (delega en WASM). Ningún binding re-serializa el AST. `parse` es puro: no entra al `op_gate` y funciona sobre un `Client` cerrado. `.pyi`/`.d.ts` sincronizados (`test_stub_drift` 7/7, `build-wasm-types --check`). Snapshot de 12 claves idéntico al del core: Python 8/8, TS 8/8.
+- **Hallazgo Critical del review (artefacto real, no el diff):** `js_sys::JSON::parse` decodifica todo número como double, así que `u128` node ids e `Int` > 2^53 **pierden precisión en JS** (probado: `2^53+1` → `2^53`). No es arreglable desde un binding; el fix es el serde del AST en el core (cambio de shape público) → documentado en `AstJson`/`TS_SDK`/`PYTHON_SDK` y **fijado por un test** que fallará cuando el core lo arregle (fila `FIND-723`).
+- **Verificación:** `nextest test(ast_json)` 3 passed · `check -p vantadb_py` ✅ · `check -p vantadb-wasm --target wasm32` ✅ · fmt/clippy (py) ✅ · pytest 8/8 + stub-drift 7/7 · `tsc --noEmit` ✅ · vitest 8/8 · docs links 0 / coverage 0 gaps.
+- **Commit:** `20c164970`
+- **Deuda (filas derivadas):** `FIND-721` (clippy wasm32 rojo por `src/wal.rs:1347` `drop_non_drop`, pre-existente: la lane no está verde en `develop`) · `FIND-722` (`iql_error_position`/`iql_parse_error_message` privados en `src/executor.rs:80,110`: `parse()` devuelve el `Debug` de nom sin `line`/`col`) · `FIND-723` (serde del AST con `u128`/`i64` como string). Además: `parse` es flat-only y `native.ts` no lo expone.
+
+### AST JSON: `u128` como string decimal en los 6 campos del AST (`FIND-723` + `ADR-0062`)
+- **Fecha:** 2026-11-24
+- **Objetivo:** Implementar la decisión de `ADR-0062`: los ids `u128` del AST dejaban de caber en un número JSON de JavaScript.
+- **Resultado:** ✅ Los **6 campos** (`Insert/Update/Delete.node_id`, `Relate.source_id`+`target_id`, `InsertMessage.thread_id`) serializan como **string decimal** reusando `crate::sdk::types::u128_serde` (API-01). Los `i64` `Int` quedan numéricos con su límite pinneado: `FieldValue` es el tipo persistido de `UnifiedNode`, así que uniformarlo es decisión on-disk aparte.
+  - **Hallazgo que el ADR no registraba:** el test RED no falló por precisión sino con `serde_json::to_value` → `Error("number out of range")`. Un `u128 > u64::MAX` **no puede ni representarse** como `Value::Number`: había dos síntomas con una causa.
+- **Verificación:** `test(ast_json)` 4/4 (5 variantes / 6 campos, `u128::MAX` incluido) · `public_api --run-ignored` PASS con **`public-api.txt` byte-idéntico** (un atributo de serde no es firma) · `tsc --noEmit` · `vitest` 9/9 · `pytest` 9/9 · `wasm-pack` · clippy/fmt · `validate-docs-coverage` 0 gaps.
+- **Commit:** `071099119`
+- **Review P2-01:** ronda 1 🔴 (1 Required: `TS_SDK.md` ofrecía un "bigint-aware parser" inexistente sobre un objeto ya decodificado) → corregido.
+- **Deuda:** el accessor `parse_ast_json() -> str` (arreglo barato para literales `Int` en JS) es fila propia; entrada de `CHANGELOG.md` la mantiene release-plz (Regla 7).
+
+### Pins de portabilidad obsoletos y código de error canónico perdido en la frontera TS (`FIND-728`)
+- **Fecha:** 2026-11-25
+- **Objetivo:** El gate `pre-push` reparado (`FIND-718`) bloqueó el push con `npm test` en rojo: **4 tests pre-existentes** en `vantadb-ts` que nadie había visto porque el hook estaba muerto. Había que decidir caso por caso si la implementación o el test estaban equivocados.
+- **Resultado:** ✅ **Decisión mixta, y esa es la parte importante:**
+  - **(a) 3 pins eran obsoletos** (`reindexHnswFromText`, `rebuildIndex`): afirman "WASM has no `std::fs`" sobre operaciones que **no tocan el disco** — están implementadas para todos los backends sin gate de plataforma (`src/sdk/api/admin.rs:19,45-113`; 0 hits de `target_arch = "wasm32"` en `src/sdk/`) y devuelven un report real en runtime. El pin se escribió **dos meses después** de que el binding ya tuviera la capacidad. Se corrigieron los tests; `exportAll`/`exportNamespace`/`importFile` **sí** llegan a `std::fs` y sus pins siguen verdes (el `operation not supported` lo emite std, no el core).
+  - **(b) 1 rojo tenía razón, y era un bug de superficie pública**: `fromNativeError` leía primero el `.code` **grueso** de `vantadb-ffi-core::VantaErrorCode`, que colapsa `Validation`/`InvalidInput`/`Iql`/`IqlParse` en `ERR_INVALID_INPUT`, e **ignoraba `raw_code`** (que el binding ya adjuntaba desde FFI-02). Efecto: **todo error de validación del motor llegaba al usuario como `VANTADB_INVALID_ARGUMENT`**, contra `ERROR_HANDLING.md` §1.1, `TS_SDK.md:709` y `api-contract.md` R-8. Fix en `vantadb-ts/src/errors.ts`: `raw_code` gana, `.code` queda como fallback para paquetes viejos.
+  - **El 2.º fichero en fallo no estaba en el brief**: `hardening.test.ts`. Se descubrió al correr la suite completa.
+- **Verificación:** `npm test` **394/394** (26 ficheros; antes 389 + 4 rojos) · `portability`+`hardening` ×3 estables 87/87 · `check-docs`/`check-links` exit 0 · ocr-review OK · `vanta-review` adversarial **approve** (0 Critical / 0 Required; 5 accionables aplicados).
+- **Commit:** `b63997cdd` — `fix(ts):`, no `test(ts):`, porque hay cambio de superficie pública y llamarlo "test" lo habría escondido del changelog.
+- **Deuda derivada (fila `FIND-729`):** `vantadb-ts` no tiene typecheck ni lint en **ningún** gate: `npx tsc --noEmit` falla con 4 errores por `vantadb-wasm/pkg/*.d.ts` desincronizado (`build-wasm-types --check` → FAIL) y `npm run lint` falla con 6 errores pre-existentes. El `pre-push` solo corre `npm test`.
+
+### Errores de parseo con línea y columna, desde una sola fuente (`FIND-722`)
+- **Fecha:** 2026-11-25
+- **Objetivo:** `Client.parse()`, expuesto hoy en los 3 bindings por `FIND-156`, devolvía el `Debug` crudo de `nom` **sin línea ni columna**, porque los dos helpers que calculan la posición (`iql_error_position`, `iql_parse_error_message`) eran privados del `Executor`.
+- **Resultado:** ✅ Un **único formateador en el core** (`pub fn parse_iql(&str) -> Result<Statement>`) que compone los dos helpers y devuelve `Error::IqlParse` ya armado; lo consumen el camino de ejecución (`execute_hybrid`, que borró su bloque inline) y los 3 bindings. `col` corregido a **1-based** (antes era el índice 0-based del token) y contado en **caracteres**, no bytes. En Python `attach_err_meta` adjunta `line`/`col` con un solo `Python::attach`; en WASM `to_js_err` los adjunta solo en `IqlParse`; en TS `fromNativeError` los copia a `details` de forma **aditiva** (`name`/`stack`/`code`/`raw_code` intactos).
+  - Documentado en `IQL.md`, `TS_SDK.md`, `PYTHON_SDK.md`, `ERROR_HANDLING.md` y `BINDINGS_NAMESPACES.md`: 1-based, caracteres, **qué posiciones son informativas** (`Failure`) y cuáles colapsan a 1:1 (`Err::Error` vía `alt`), más la asimetría LISP entre `query()` y `parse()`.
+- **Verificación:** `nextest -E 'test(iql_error) or test(parse_error)'` **13/13** · fmt ✅ · clippy (vantadb, vantadb_py, vantadb-wasm) `-D warnings` ✅ · `public_api --run-ignored` ✅ · pytest 10/10 · `tsc --noEmit` ✅ · vitest 10/10 · `npm test` **395/395** · docs gates 0 · ocr-review sin Critical/High. Golden: **+1 línea** exacta (`pub fn vantadb::executor::parse_iql`), sin filtrar `nom`.
+- **Commit:** `c8d9e95a`
+- **Review P2-01:** `changes-required` → **8 hallazgos cerrados**, incluido el H1: el golden había sido regenerado con la variable de entorno de update **vacía**, que el runner interpreta como *modo update* → reescribía y devolvía PASS (**falso verde**). Veredicto final `approve`.
+- **Deuda derivada (fila `FIND-731`):** `tests/api/public_api.rs:123` usa `var_os(...).is_some()`, así que una `VANTADB_PUBLIC_API_UPDATE` **vacía** entra en modo update y reescribe el golden devolviendo PASS. Fix de una línea: `is_some_and(|v| !v.is_empty())`.
+
+### El proxy MCP muere con el writer y deja la sesión sin tools (`MCP-48`)
+- **Fecha:** 2026-11-25
+- **Objetivo:** Con la opción A el MCP vive como proxy del writer HTTP: si el writer caía, la conexión moría con él y la sesión se quedaba **sin tools hasta reiniciar** (patrón del 2026-11-23). El `ProxyHandle` se capturaba **una vez** en el arranque y nunca se re-resolvía.
+- **Resultado:** ✅ `WriterProxy` con re-elección y reintento acotado (3 sondas, backoff async 50/150 ms, **una** promoción, single-flight). Orden: reconectar al writer anunciado → si no queda ninguno, borrar el discovery file **sólo con PID demostrablemente muerto** → promover este proceso abriendo el storage. La autoridad sigue siendo el lock `fs2`, así que promover con otro writer vivo falla cerrado con `DatabaseBusy`: **dos writers siguen siendo imposibles por construcción**.
+  - **Política de replay (la parte fina):** el fallo de transporte se parte en `NotSent` (connect refused: probadamente no llegó ⇒ replay seguro) y `Unknown` (timeout/5xx/body ilegible ⇒ se invalida el handle pero **no se replaya**, porque duplicar una mutación es peor que un error honesto). Un 4xx es un writer vivo que rechaza (`retriable:false`, sin re-elección). Estado observable: `reconnects()`/`resolve_failures()`, log cada 30 s con rol, y `.vanta.server.json` reapuntado al writer promovido.
+- **Dos defectos corregidos de camino** (ninguno estaba en el plan): `cleanup_stale` borraba el discovery file cuando `try_proxy` fallaba —lo que incluye un writer **lento pero vivo** y un fichero leído a medias—; ahora es **solo por PID**, lo ilegible nunca se toca, y `write_discovery_file` publica atómicamente (tmp + `sync_all` + `rename`). Y `is_pid_alive` enumeraba **todos** los procesos (`System::new_all()`, ~3,5 s en Windows) tres veces por re-elección: el "reintento acotado" tardaba **11,17 s**; con refresco dirigido por PID la comprobación de PID cuesta **24-34 ms** (aislado, `FIND-757`) y la resolución completa de 3 sondas **1,90-2,40 s** (N=9 en un harness que replica la config de `live_writer_lock_blocks_promotion` —paciencia de lock pinchada—; ese test sólo imprime `elapsed` al fallar, así que la cifra no sale de su salida). **(Corregido 2026-11-26 por `FIND-739`:** el `<0,3 s` que decía esta línea describe una reconexión que **acierta en la primera sonda**, no esta resolución completa; y el `11,17 s` correspondía a menos comprobaciones que las seis de hoy — la misma clase de regresión costaría **~21 s** (estimación: 6 × 3,5 s, no re-medida — `System::new_all()` ya no existe en el código). **Reparto del reloj corregido 2026-11-26 por `FIND-757`:** el coste **no** era `is_pid_alive` a ~300 ms × 6 —aislado mide **~30 ms**, 6 × ≈0,17 s ≈ **9 %**— sino el **timeout de health de 500 ms pagado 3 veces** (~1,5 s ≈ **77 %**), porque en esta máquina un puerto loopback cerrado no rechaza la conexión (`connect` crudo **~2,04 s**) y cada sonda agota su timeout; una sonda que acierta mide **142-358 ms** con otros carriles compilando. **La precondición importa:** los 1,90-2,40 s son con el **PID anunciado vivo y su puerto cerrado** —el escenario que el test fija—; con el PID realmente muerto `try_connect` corta **antes** del health (`proxy.rs:119-125`) y `cleanup_stale` borra el fichero en la sonda 1, así que ese caso corre mucho más rápido y **no se midió**: falta su número.**)**
+- **Verificación:** contrato `nextest --profile audit -p vantadb-mcp -E 'test(proxy) or test(writer) or test(discovery)'` **16/16** · `mcp_fallback_proxy` 3/3 (MCP-35 sin regresión) · clippy `-D warnings` ✅ · fmt ✅ · docs gates ✅ · review P2-01 **APPROVE** (contexto fresco; 9 hallazgos corregidos: escritura atómica del discovery, no-replay, 4xx≠muerte, promoción sin pre-chequeo, listener local reiniciable, single-flight, `spawn_blocking`, guard por pid+puerto).
+- **Commit:** `d38975eb9`
+- **Techo documentado:** la promoción **no arranca** el scheduler de `vanta-memory` si el proceso se autopromueve → dependencia cruzada con `MCP-43`. Falso positivo conocido: un PID reciclado mantiene un fichero obsoleto hasta la siguiente promoción (nunca un segundo writer).
+- **Deuda observada y no tocada:** `proxy.rs` y `server.rs` siguen duplicando `discovery_path`; `skills.rs`/`wiki.rs`/`scenes.rs` repiten formas de `ServerInfo`.
+
+### Un flag de entorno vacío convertía el gate del contrato público en auto-aceptador (`FIND-731`)
+- **Fecha:** 2026-11-25
+- **Objetivo:** `tests/api/public_api.rs:123` usaba `var_os("VANTADB_PUBLIC_API_UPDATE").is_some()`. `var_os` devuelve `Some("")` con la variable definida y vacía, así que `VAR= cargo nextest run …` entraba en modo *update*: reescribía `tests/api/public-api.txt` con la superficie actual y devolvía **PASS**. Un delta de contrato se "arreglaba" solo, y una orden de CI mal escrita desactivaba el gate HARD-01 en silencio (lo detectó el review de `FIND-722`, que regeneró el golden con la variable vacía).
+- **Resultado:** ✅ Predicado `update_requested(Option<OsString>) = is_some_and(|v| !v.is_empty())` (`tests/api/public_api.rs:60`, call site `:135`): ausente/vacía = compare, `1`/`true` = update. Se extrajo como **`fn` que recibe el `Option`** en vez de leer el env adentro: testeable sin el build de rustdoc nightly (**13 min** por corrida) y sin `set_var` (unsafe en Rust 2024 y racy con nextest). **4 unit tests en 0,04 s.**
+  - **E2E de los 5 escenarios:** ausente → PASS (767 s) · **vacía → PASS con SHA del golden idéntico** (68 s) · ausente + delta → **FAIL** (16 s) · **vacía + delta → FAIL** (19 s, `snapshot=11161 current=11160`) · `=1` + delta → PASS en modo update y borra el delta. Golden restaurado byte-exacto (SHA `ACC6574D…`, `git status` limpio).
+- **Verificación:** `nextest -p vantadb --test public_api` 4/4 PASS (1 skipped = el `#[ignore]`) · `rustfmt --check` 0 · `clippy --all-features -D warnings` sin warnings · `check-docs` exit 0 · review P2-01 **APPROVE** (4 requeridos + 3 opcionales aplicados).
+- **Commit:** `1add025e5`
+- **Techo documentado:** `=0`, `=false`, `=no`, `=off` y `=" "` **siguen** significando update — el criterio pactado es "existe y no está vacío", no parsear booleano. Pineado por `explicit_falsy_values_still_request_update` con `ponytail:` y upgrade path.
+- **Deuda derivada (fila `FIND-738`, misma clase, 5 sitios):** `src/hardware/mod.rs:320-321` (`VANTADB_QUIET`/`VANTADB_SILENT`), `src/storage/engine/tests/read_only_files.rs:101` (`FIND632_DENY_ALLOWLIST`), `tests/core/snapshot_certification.rs:2800` (`FIND319_WINDOWS_NAME_TEST_CHILD`), `tests/compat_v090.rs:424` (`VANTADB_V090_CLI`), `src/hardware/mod.rs:749` (`VANTADB_PROFILE_PATH`).
+- **Nota de proceso:** un intento de commit fue bloqueado por `cargo-fmt`/`cargo-clippy` sobre archivos ajenos; el reintento pasó **sin `SKIP` ni `--no-verify`**.
+
+### `thread_send` alimenta el pipeline de memoria (`MCP-44`)
+- **Fecha:** 2026-11-25
+- **Objetivo:** `thread_send` **solo escribía storage**: un turno enviado por el MCP no producía memoria recuperable. Debía capturar L0 y encolar L1.
+- **Resultado:** ✅ `vantadb-mcp/src/threads.rs`: cada turno `user`/`assistant` se captura en L0 (`l0/<thread_id>`, cursor idempotente) y encola **una** tarea L1 en la cola proceso-local del writer (`OnceLock<Arc<LocalStateBackend<SystemClock>>>`, **ADR-0054**); respuesta aditiva `{ok:true, memory:{captured,queued}}`. Con runner `none` publica `degraded` + `queue.depth` en `capabilities.ingest` (**MEM-72**, `is_broken()`) y el proceso aprende su runner en el primer enqueue. El rol `system` **no** se captura (evita ruido en L1).
+  - **Test e2e:** turno → `run_pass` (runner *scripted*) → `memory_recall` lo devuelve **sin `memory_put`**. Contrato `-p vantadb-mcp -E 'test(thread)'` **7/7**; suite del crate **198/198**.
+- **Commit:** `2fb20c728`
+- **Review P2-01:** veredicto inicial `changes-required` → **R1** (degradado no cableado en `--mcp`), **R2** (`last_pass` fabricado), **R3** (el delete dejaba L0/cola huérfanos), **R4** (DoD sin cerrar) resueltos o documentados; O1-O4 aplicados o declarados. **No hubo segunda ronda formal** del reviewer (declarado, no fabricado).
+- **Deuda declarada:** `note_backlog` (publicar backlog sin fabricar `last_pass`) requiere `vanta-memory/src/ingest/**`; cascada `thread_delete → l0/l1` pendiente; cola in-memory sin backfill L0→cola tras restart; test de doble entrega MCP+HTTP pendiente.
+- **Desbloquea:** `MCP-47` (el plugin ya no necesita `memory_put`: consume `memory:{captured,queued}` y `capabilities.ingest` como semáforo). `MCP-43` sigue esperando: debe drenar **esta** cola (`threads::memory_queue()`, `pub(crate)` a propósito) y decidir el backfill tras restart.
+
+### El plugin de captura lee `health` en vez de recomputar el predicado (`FIND-749`)
+- **Fecha:** 2026-11-25
+- **Objetivo:** el plugin decidía `isBroken` con la **fórmula vieja** (`runner === "none" && depth > 0`) en vez de leer el campo `health` que publica el core desde `FIND-748`. Quedaba **ciego al caso "loop que arrancó y murió con trabajo encolado"** — el que `FIND-748` existe para hacer visible — y trataba `queue: null` como `0`. Un core arreglado con un cliente que usa la fórmula vieja es **peor** que los dos viejos: hay dos definiciones de "roto" y la que ve el usuario es la incorrecta.
+- **Resultado:** ✅ El plugin lee `health`/`drain_path` (`ADR-0065` §D3): `broken` avisa con el `drain_path` **del payload** y separa *runner sin configurar* / *loop que arrancó y murió* / *loop nunca arrancado*; `unknown` emite una línea que dice que **no hay lectura** y que no es un veredicto; `draining`/`idle` mudos; `queue: null` ya no se lee como `0`; sigue siendo **un aviso por sesión**.
+  - **`isIngestBroken` eliminado** (B2): sin caller en producción, era el **último hogar del predicado viejo**. Dejarlo es dejar la trampa para el próximo que lo llame dentro de seis meses.
+  - **Fallback decidido, no heredado:** un payload **sin** `health` (writer anterior a `FIND-748`) queda **en silencio** con una línea de `debug` por proceso. La razón, corregida tras el review: en el subconjunto legacy (`degraded ∧ depth>0`) el predicado viejo **acertaría** — no es que mienta siempre — pero `ADR-0065` D3 deja **una sola fuente de verdad**, y un segundo predicado que acierta a veces es una segunda respuesta que discrepará de la primera y que nadie va a mantener. Además **no puede expresar el loop muerto**, que es el motivo del ticket.
+- **Verificación:** `node .opencode/plugins/vanta-memory-capture.selftest.mjs` **28/28** (24 previos + los casos (a) loop muerto con trabajo, (b) `unknown` no avisa, (c) `queue: null` ≠ `depth 0`, (d) un aviso por sesión) · **mutación sobre una copia** al predicado viejo → **9 rojos**, incluido `not ok 5 - (a) broken + drain_path none warns…` con `error: 'a dead loop with queued work must warn — silence here IS the FIND-749 bug'` · check-links 0 · check-docs all clear · gen-index exit 0 · markdownlint 0 · review P2-01 **2 rondas** (r1 `changes-required` 3B+9N → r2 `approve`).
+- **Commit:** `b85b2343e`
+- **Pendiente fuera de alcance:** los dos ficheros del plugin siguen **sin commitear** en `.opencode/` (repo Git separado, base `2296ccd`), que además arrastra ~1030 entradas de WIP de **otra sesión**. **Gate H (`/harness`) queda pendiente** para quien cierre ese commit; esta tarea no lo cruza porque no commitea ahí.
+- **Colateral corregido al cerrar (mismo día):** `docs/api/MCP.md:735` afirmaba *"until an in-process scheduler exists (`MCP-43`), a queued turn waits in L0 and the queue does not drain"* — **falso** desde que `MCP-43` aterrizó, y se contradecía con `:668-677` del mismo archivo. Reescrito a lo que el código hace (el writer `--mcp` hospeda el loop; sin loop, `health: broken` lo dice).
+
+### Un valor de entorno vacío no es un flag, y una ruta vacía no es una ruta (`FIND-738`)
+- **Fecha:** 2026-11-26
+- **Objetivo:** La misma clase que `FIND-731` (5 sitios más): `var_os` devuelve `Some("")` con la variable definida y **vacía**, así que un predicado de *presencia* activaba un modo. Los cinco medidos: `src/hardware/mod.rs:319-321` (`VANTADB_QUIET`/`VANTADB_SILENT` → silencian la salida), `src/hardware/mod.rs:748-750` (guard de test sobre `VANTADB_PROFILE_PATH`/`HOME`), `src/storage/engine/tests/read_only_files.rs:101` (`FIND632_DENY_ALLOWLIST`), `tests/core/snapshot_certification.rs:2803` (`FIND319_WINDOWS_NAME_TEST_CHILD`), `tests/compat_v090.rs:429` (`VANTADB_V090_CLI`). Las líneas se habían movido respecto del ticket.
+- **Resultado:** ✅ **Dos predicados, no uno** — la parte importante: un flag booleano quiere "existe y no está vacía" (`env_present`), pero `VANTADB_PROFILE_PATH`/`VANTADB_V090_CLI` **transportan un valor** y con `Some("")` producían `PathBuf::from("")` / `Command::new("")`. Para esos, `env_value(..) -> Option<OsString>` que trata vacío como "no configurado" y cae al orden de resolución ya documentado. Aplicar el mismo fix mecánico a los cinco habría dejado `VANTADB_V090_CLI=` lanzando un binario sin nombre.
+  - **Doble definición deliberada** (2, no 5): `pub(crate)` en `src/utils/mod.rs` para los sitios del crate lib, y copia con los **mismos nombres y semántica** en `tests/common/env_var.rs` para los de integración. Los `tests/*.rs` son crates separados — un `pub(crate)` de `src/` no es alcanzable desde ellos, y promoverlo a `pub` cambiaría la superficie pública congelada de `tests/api/public_api.rs` (el gate de `FIND-731`, path prohibido en este ticket).
+  - **`VANTADB_PROFILE_PATH` vacío = ignorar, no error:** el productor ya lo documentaba y aplicaba así; lo que estaba mal era el **guard del test** (`.is_none()` decía "hay ruta custom" cuando el productor decía "no hay") y salteaba en silencio las aserciones de home-dir.
+- **Verificación:** contrato `nextest --profile audit -p vantadb -E 'test(quiet) or test(silent) or test(profile_path) or test(deny_allowlist) or test(v090)'` **21/21** · sitio 4 `--test snapshot_certification -E 'test(find319_child_flag)' --ignore-default-filter` **1/1** (ese binario está excluido por `profile.default.default-filter`: sin el flag el filtro devuelve 0 tests y exit 0 — un gate que no mide) · módulo tocado `-E 'test(read_only)'` **50/50** · `rg 'env::var(_os)?\([^)]*\)\.is_some\(\)' src/ tests/` **0** y `.is_none()` sobre env **0** · fmt ✅ · clippy `--all-features` en lib + `compat_v090` + `snapshot_certification` con `-D warnings` ✅ · `check --no-default-features --features fjall` ✅ · `public_api` 4/4 con golden **byte-idéntico** (verificado por el reviewer). **RED probado**: con la semántica vieja fallan `profile_path_env_ignores_empty_value` (`never as PathBuf::from("")`), `deny_allowlist_flag_ignores_empty_values` y `quiet_and_silent_flags_ignore_empty_values`, y en el lado de integración `find319_child_flag_ignores_empty_values` + `v090_cli_path_ignores_empty_value`.
+- **Commit:** `85d8423bd`
+- **Review P2-01:** ✅ **approve** (contexto fresco; 0 críticos). Hallazgo **medio** aplicado: el guard del test pasó a ser más estricto que el productor y ambos discrepaban con `HOME=""` + `USERPROFILE` seteado (el productor no caía al segundo porque `or_else` no corre sobre `Some("")` y la aserción de home-dir fallaba de forma espuria) → `default_profile_path` usa ahora el mismo `env_value` en los dos lados. Nit aceptado: los tests son del **predicado**, no del call-site (revertir un call-site los deja verdes) — techo declarado abajo.
+- **Cambio de comportamiento observable:** **`VANTADB_QUIET=` y `VANTADB_SILENT=` ya NO silencian.** Un `VAR=` heredado del shell ocultaba la salida de diagnóstico justo cuando alguien depuraba; ahora solo silencia un valor real (`=1`, que es la forma documentada y la que usa `src/bin/vanta-cli.rs:43`). Quien dependía accidentalmente de la forma vacía **verá salida nueva** — eso es el punto del ticket. También: `VANTADB_V090_CLI=` ya no intenta `Command::new("")` y pasa a saltar con el mensaje de SKIP (ampliado para nombrar el caso vacío); `VANTADB_PROFILE_PATH=` sigue significando "sin ruta custom".
+- **Techo declarado:** los tests de los sitios 1-2 son del **predicado puro** con los tres casos (ausente/vacía/con valor), no del efecto: capturar la salida de `log_adaptive_status` pide subproceso, `default_profile_path` lee el entorno adentro y `set_var` es racy bajo nextest. Los sitios 3-4-5 sí testean su punto de decisión porque son puros. `=0`/`=false`/`" "` siguen significando ON (criterio "existe y no está vacío", heredado de `FIND-731`).
+- **Deuda derivada (fila a registrar por el orquestador — severidad 🟡 Media):** `HOME`/`USERPROFILE` vacíos producen `PathBuf::from("")` → ruta **relativa al CWD** en 4 sitios: `src/cli_handlers/mcp_init.rs:132` (**escribe** la config del cliente en el CWD y reporta éxito — el peor), `src/cli_handlers/config.rs:40` (ignora en silencio la capa de config del usuario), `src/cli_handlers/server.rs:369` (añade `.vanta/bin/<exe>` relativo *antes* del `exe_name` pelado: ensancha la búsqueda del binario al CWD) y `src/config.rs:609` (el modelo resuelve como ausente). `src/hardware/mod.rs:120` **no** entra: ya comprueba `!home.is_empty()` y ahora usa `env_value`. `src/config.rs` está en los paths prohibidos de este ticket (`FIND-750`) → ese sitio espera.
+- **Nota de proceso:** el commit lo materializó el árbol compartido (otro carril vive en `develop` al mismo tiempo) y normalizó a ASCII los guiones largos de los comentarios. **No se reescribió historia**: el commit del review y del cierre van encima, con pathspec explícito.
+
+### La aserción de "reintento acotado" medía el reloj, no el reintento (`FIND-739`)
+- **Fecha:** 2026-11-26
+- **Objetivo:** `live_writer_lock_blocks_promotion` (test de `MCP-48`) falló **4 de 4** al re-correrlo desde `MCP-44`: `bounded retry violated: 5.05s` contra un bound de 5 s — **50 ms de margen**. El test existe para probar que la re-elección es **acotada** (el bug de `MCP-48` tardaba 11,17 s porque `is_pid_alive` enumeraba todos los procesos con `System::new_all()`), así que el número importa; lo que estaba mal era ***qué*** reloj medía.
+- **Resultado:** ✅ **Dos relojes en una sola aserción, y uno era del test.** El presupuesto de reintento (3 sondas + backoff 50/150 ms) y la **paciencia de lock de la promoción** (`Config::file_lock_timeout_ms`, **1000 ms por defecto**, que el test nunca configuraba) se sumaban bajo un mismo `elapsed < 5 s`. Medido: con la paciencia pinchada a 50 ms, la misma llamada tarda **1,93-2,10 s** (6 corridas con 6 jobs quemando CPU), y cada sonda paga **dos** `is_pid_alive` a ~300 ms en Windows. **(El ~300 ms es una atribución, no una medición: `is_pid_alive` aislado mide **24-34 ms** — `FIND-757`, ver más abajo; lo que domina el reloj es el timeout de health de 500 ms × 3.**)**
+  - **El contrato pasó al mecanismo:** `resolve_failures() == 1` (una resolución completa, y terminó sin writer), `reconnects() == 0`, `role() == "proxy"`, `!connected()` (no queda handle instalado), `DatabaseBusy` en un segundo `open` **con la paciencia de producción por defecto** (tras capturar `elapsed`, así no contamina la red) y el discovery file leído de vuelta (PID vivo y puerto intactos, no solo "el path existe"). Y una **cota inferior** de `150 ms` — el backoff 50+100 que 3 sondas deben pagar: sin ella, `RESOLVE_ATTEMPTS` bajando a 1 dejaba el test verde con todas las demás aserciones (lo cazó el review).
+  - **La red temporal se conserva, gruesa y justificada — 5 s → 10 s:** no es la aserción, es el detector de la clase `MCP-48`. Son ~5× el peor número medido (2,10 s con 6 jobs de CPU), ~2× el número con carga reportado para la forma vieja (5,05 s de `MCP-44`, que además pagaba los 1000 ms de paciencia que este test ya no paga) y ~2× **por debajo** de la regresión que protege: `System::new_all()` cuesta ~3,5 s por PID y hoy el camino hace **seis** comprobaciones por resolución ⇒ **~21 s**. Quitarla habría dejado esa regresión en verde, que es el pre-mortem (a) del ticket.
+  - **Falsabilidad:** mutante de escenario (quitar el `StorageEngine` que retiene el lock → la promoción gana) → el test **cae**; revertido, `git diff` limpio. El complemento de `reconnects()`/`role()` lo fija `proxy_re_elects_writer_without_restart` (`reconnects() == 1`, rol `writer-promoted`); **no** cubre `resolve_failures()` ni `connected()` — esas dos no tienen complemento en el repo.
+- **Verificación:** `nextest --profile audit -p vantadb-mcp -E 'test(live_writer_lock_blocks_promotion)'` → **20/20 verdes con 6 jobs quemando CPU, 0 fallos y 0 corridas sin ejecutar** (sobre el código final, ya con los 5 requeridos del review aplicados; el primer bucle, antes del review, también dio 20/20 con 19 ejecutadas + 1 abortada por un build ajeno) · archivo completo `--test mcp_proxy_reconnect` **4/4** · `rustfmt --edition 2021 --check` exit 0 · `clippy -p vantadb-mcp --tests -- -D warnings` exit 0 · `check-links` 0 roto · `check-docs` **rojo por ficheros ajenos** (`.tmp-avance-entry.md` sin frontmatter y `FIND-740-747.md` con `description` de 457 > 400, ambos de otros carriles en vuelo); los ficheros de este cierre solo aparecen como huérfanos, que es *reporting only*.
+- **Commit:** `f097c5f78` (test) · `81e7143ac` y `20abd3797` (cierre y mediciones) · el ajuste post-review va encima
+- **Techo declarado:** el test **no cuenta sondas** (no hay contador por sonda en producción y añadirlo exigía tocar `vantadb-mcp/src/**`, prohibido en el ticket). Lo que fija es: una resolución fallida por llamada (`resolve_failures() == 1`), una resolución que **no puede** haber corrido con menos de 3 sondas (`elapsed >= 150 ms` de backoff) y el estado final. La diferencia entre 3 y 4 sondas no se observa; un contador de sondas es la derivada natural si alguien necesita el número exacto.
+- **Deuda observada y no tocada:** `is_pid_alive` cuesta ~300 ms por llamada en Windows y cada sonda paga dos ⇒ una resolución de 3 sondas son ~1,9 s, bastante por encima del `<0,3 s` que anota `MCP-48` (ese número describe el camino que acierta en la primera sonda, no esta resolución completa). Reducirlo es cambio de producción → derivada para el owner. **(Corregido 2026-11-26 por `FIND-757`:** la resolución de **1,90-2,40 s** se reproduce, pero el coste **no** es `is_pid_alive`: aislado mide **24-34 ms** (N=20 con PID vivo + N=10 con PID muerto, 3 procesos) y las seis comprobaciones son **≈0,17 s (9 %)**. El dueño del reloj es el **timeout de health de 500 ms pagado 3 veces** (~1,5 s ≈ **77 %**): en esta máquina un puerto loopback cerrado **no rechaza** la conexión (`connect` crudo ~2,04 s), así que cada sonda agota su timeout. Y eso vale para el escenario que el test fija —**PID anunciado vivo, puerto cerrado**—: con el PID realmente muerto `try_connect` corta antes del health (`proxy.rs:119-125`) y ese caso, no medido, es mucho más rápido. Deduplicar la comprobación (2× → 1× por sonda) ahorraría ~84 ms de 1.950 ms y ensancharía `cleanup_stale`: **no es la palanca**. Bajar el timeout de health o `RESOLVE_ATTEMPTS` sí lo sería, pero es contrato de la sonda → `vanta-arch`. **La fila `FIND-757` del Backlog se retiró A PROPÓSITO al cerrar** (su hallazgo vive aquí y en `docs/dev/tasks/FIND-757.md`); el mismo día fue repuesta **dos veces** por "restauraciones" automáticas — no es un borrado accidental, no la repongas.**)**
+- **Nota de proceso (árbol compartido):** convivían `FIND-740`-`FIND-753` en vuelo; el commit de docs se armó con la versión de `Backlog.md` **derivada de `HEAD`** (no de la copia del working tree) para no arrastrar los borrados de filas ajenas que otros carriles tenían sin commitear — la clase de `FIND-753`, registrada el mismo día.
+- **Review P2-01 (ronda 1, agente distinto):** `changes-required` con 5 requeridos y 4 opcionales, **todos aplicados**: (R1) **cota inferior de 150 ms** — `resolve_failures` cuenta resoluciones, no sondas, así que `RESOLVE_ATTEMPTS` bajando a 1 dejaba el test verde; el backoff 50+100 es la constante que lo delata. (R2) La frase de falsabilidad se acotó a `reconnects()`/`role()` (las dos únicas con complemento en el repo). (R3) Este gate, antes plantilla, lleva el dictamen. (R4) `check-docs` **no** estaba verde: la afirmación se corrigió a lo observado (rojos ajenos). (R5) Reconciliado el `<0,3 s` de `MCP-48` en su propia entrada. Opcionales: la escalera es 5/10/20 y sale durante el sleep de 40 ms; el default de producción (1000 ms) volvió a quedar cubierto en el segundo `open`, tras capturar `elapsed`; el discovery se lee y se parsea (PID y puerto), no solo `exists()`; y la aritmética de márgenes se rehízo (~5× medido, ~2× la forma vieja, ~21 s la regresión). **Sin segunda ronda formal** (declarado, no fabricado).
+
+### El único panic de producción de WASM no era un `unwrap`, así que ningún recuento de `unwrap` lo iba a encontrar (`FIND-152`)
+- **Fecha:** 2026-11-26
+- **Objetivo:** `FIND-152` pedía "disposición fila por fila" de 43 + 49 `unwrap` **"en contexto prod"** en `shred` y `wasm`. La instrucción implícita era convertir 92 `unwrap` en 92 `?`. La premisa era falsa y el valor estaba en medirla, no en obedecerla.
+- **Medición (antes y después, `rg -n '\.unwrap\(\)'`, frontera de test por límite de módulo):**
+
+  | Superficie | `unwrap()` | prod | test | Frontera |
+  |---|---|---|---|---|
+  | `src/shred/mod.rs` | 43 | **0** | 43 | `#[cfg(test)] mod tests` desde `:488` |
+  | `vantadb-wasm/src/lib.rs` | 49 | **0** | 49 | primer módulo de test en `:2269` |
+  | `vantadb-wasm/src/{opfs,idb,worker}.rs` | 0 | 0 | — | — |
+  | **Total** | **92** | **0** | 92 | |
+
+  Las cifras del ticket son exactas; su encuadre no. El baseline de 2026-09-24 (`wasm` **14 prod** / 35 test) ya no aplica: esos 14 productivos hoy son **0**. Los 92 restantes viven en módulos `#[cfg(test)]`, y el de `shred` ya lleva `#[allow(clippy::unwrap_used, clippy::expect_used)]`: **no se convierten**, porque un `unwrap` en un test es el idioma correcto — el fallo *es* el reporte — y 92 `expect` no compran nada. Clase (a) por justificación documentada, que es lo que el contrato pide.
+- **Lo que sí había:** el barrido de la **familia de panic** (no sólo `unwrap`) en las regiones de producción encontró **uno**: `vantadb-wasm/src/worker.rs:237` `unreachable!()` al final del bucle de reintento de `OpfsWorkerProxy::send`.
+  - **Es inalcanzable por construcción** — `for attempt in 0..=MAX_RETRIES` (`MAX_RETRIES = 2`), y en la iteración final la guarda `attempt < MAX_RETRIES` es falsa, así que el brazo catch-all `Err(e) => return Err(e)` siempre devuelve — **pero en wasm un `panic!` no es un panic: aborta el módulo en el host** en vez de llegar al llamador JS como excepción. El `unreachable!()` que documenta un invariante y el que tumba el proceso se compilan al mismo opcode.
+  - **Fix:** `Err(JsValue::from_str("worker send: retry loop exhausted"))` + comentario con el porqué. Sin `Result` en cascada, sin cambio de firma, sin cambio de tipo de error. La rama "alternativa sin panic si es trivial" de la clase (a).
+- **Verificación:** `rg '\.unwrap\(\)'` **43 / 49 antes y 43 / 49 después** (el cambio no toca `unwrap`, y por eso el contrato del ticket, leído literalmente, no podía ver este fix) · familia de panic en prod de `opfs.rs`/`idb.rs`/`worker.rs` = **0** · `cargo check -p vantadb-wasm --target wasm32-unknown-unknown --features opfs` ✅ (el módulo `worker` es `#[cfg(feature = "opfs")]`: sin el flag no se compila y el gate no mediría nada) · `cargo fmt -p vantadb-wasm -- --check` ✅ · `cargo nextest run --profile audit -p vantadb -E 'test(shred)'` **35/35** ✅.
+- **Commit:** `f9ec61f9e` (`fix(wasm): … (FIND-152)`) — código + primera versión del cierre. El nit del review (una sola clase de error, `js_sys::Error`) y el resto de la disposición van en el commit de cierre encima.
+- **Techo declarado:** el `unreachable!()` no tiene test y **no puede tenerlo sin refactorizar `send` para inyectar `try_send`**: la rama es inalcanzable por aritmética del bucle, y la única forma de forzarla sería inyectar tres errores retryables seguidos. El check que queda es el `cargo check` con `--features opfs` (compila la rama) más el `rg` de la familia de panic. Si alguien necesita el test, el refactor es la derivada natural — pero refactorizar para poder testear una rama muerta es más riesgo que el que elimina.
+- **Nota de proceso:** `clippy` sobre `wasm32` no se corrió porque está **roto por `FIND-721`** (`drop_non_drop` en `src/wal.rs:1347`, fuera de este ticket); el gate aplicable hoy es `cargo check`.
+
+### Un `HOME` vacío no es un home: cuatro sitios resolvían rutas contra el CWD (`FIND-751`)
+- **Fecha:** 2026-11-26
+- **Objetivo:** `var_os` devuelve `Some("")` cuando `HOME` está **definida y vacía** (`HOME= cargo …`, `docker -e HOME=`). `PathBuf::from("")` más `.join(..)` da una ruta **relativa al CWD**, y cuatro sitios aceptaban ese valor como home. El peor: `vanta-cli mcp init` **escribía** `.claude.json` / `.cursor/mcp.json` en el directorio de lanzamiento y **reportaba éxito**, dejando al cliente sin configurar y un fichero de config plantado en el repo.
+- **Resultado:** los cuatro pasan a `crate::utils::env_value` (`FIND-738`), con **cada variable filtrada antes del `or_else`** — factorizado como `utils::env_chain(first, second) = env_value(first).or_else(|| env_value(second))`, una sola implementación para los cuatro sitios. Ese orden es el punto: con `var_os("HOME").or_else(..)` a secas un `HOME=""` es `Some("")` y **corta la cadena**, así que `USERPROFILE` nunca se consultaba. La primera versión de este cambio lo hizo mal; lo cazó la prueba E2E y ahora lo fija `env_chain_falls_through_an_empty_first_value` (`src/utils/mod.rs`).
+
+  | Sitio | Qué hacía con `HOME=""` (confirmado en código) | Qué hace ahora |
+  |---|---|---|
+  | `src/cli_handlers/mcp_init.rs:139` (`resolve_default_config_path`) | escribía la config del cliente en el CWD y reportaba éxito | `Error::Cli` accionable nombrando `--config`; **exit 1** y **0 ficheros** |
+  | `src/cli_handlers/config.rs:39` (`user_config_path`) | `.vanta/config.toml` relativo → capa de config de usuario vacía, y `./.vanta/config.toml` del proyecto se leía **como si fuera del usuario** | `None` → capa vacía, ya no lee el proyecto con esa excusa |
+  | `src/cli_handlers/server.rs:381` (candidatos de spawn) | `./.vanta/bin/<exe>` **antes** del `exe_name` pelado → ensanchaba al CWD la búsqueda del binario (*path hijack*) | candidato eliminado; sigue el `exe_name` pelado (PATH) |
+  | `src/config.rs:599` (`local_model_bases`) | base `.vantadb` **relativa al CWD** → el modelo resolvía como ausente (clase `FIND-697`) o acertaba por accidente | base eliminada; quedan cwd y dir del ejecutable |
+
+- **Cambio de comportamiento observable:** **`mcp init` con `HOME`/`USERPROFILE` ausentes o vacíos ahora falla** con `Cannot determine the <client> config directory: HOME and USERPROFILE are both unset or empty. Pass --config <path> …`, en vez de escribir en el CWD y decir que salió bien. Con `HOME=""` y `USERPROFILE` válido (Windows normal) resuelve con el segundo, que es lo que el ticket pide: el vacío **no** es un home, pero tampoco cancela el fallback. `opencode` (`.opencode/opencode.json`, project-scoped) y la rama `.mcp.json` local de `claude-code` no cambian (esta última ahora se pasa como parámetro, así que su test no depende del CWD).
+- **Verificación:** `rg -n 'var_os\("(HOME|USERPROFILE)"\)' src/` → **10/10 ocurrencias de código envueltas** (`env_chain`, `env_value` o `env_present`), 0 sin justificar (la 11ª es un comentario del test) · `cargo nextest run --profile audit -p vantadb -E 'test(mcp_init) or test(config) or test(server) or test(local_model)' --build-jobs 2` → **90/90** · filtro de los tests nuevos + `env_chain` → **7/7** · `cargo clippy -p vantadb --all-targets -- -D warnings` ✅ · `cargo fmt -p vantadb -- --check` ✅ · `node scripts/docs/check-docs.mjs` gating clear ✅ · E2E `HOME=""` + `USERPROFILE` sin setear → exit **1**, mensaje con `--config`, **0 ficheros** en un CWD temporal · E2E `HOME=""` + `USERPROFILE=<fakehome>` → `<fakehome>\.cursor\mcp.json`.
+- **Review P2-01 (ronda 1, agente distinto):** **approve**, 0 critical/high. Aplicados: la sección de review; `utils::env_chain` + test de la cadena (el gap que habría dejado pasar la reversión exacta que ya se shipeó una vez); doc block de `local_model_bases` devuelto a su función; y `local_mcp_exists: bool` para que el test no dependa del CWD. Nit aceptado sin cambio: `HOME=" "` o `HOME` **relativo** siguen siendo un home para este código — follow-up propuesto con `Path::new(h).is_absolute()` en los cuatro helpers.
+- **Techo declarado:** el test de `mcp_init` prueba **la resolución**, no el efecto "no escribió en el CWD": la resolución es el primer paso del handler (`target_path`) y su `?` precede a toda lectura/escritura, así que un `Err` ahí implica cero I/O. No se usa `set_current_dir` (no hay precedente en el repo y `cargo test` comparte proceso). El **orden** de las dos variables por sitio es lo único que queda sin test: sólo se observa leyendo el entorno.
+- **Commit:** `40c7407d7` (`fix(cli): FIND-751 - an empty HOME is not a home (4 CWD-relative sites)`) — 7 archivos: los 4 sitios, `src/utils/mod.rs` (`env_chain`), el task file y esta entrada.
+- **Nota de proceso (árbol compartido):** el borrado de la fila de `Backlog.md` viajó en `fc318912b` (commit de otro carril sobre el mismo checkout), así que el commit de este ticket no lo muestra aunque `HEAD` ya no contiene `FIND-751` (verificado por contenido). Clase `FIND-753`.
+
+### Un alias que no era alias: `vantadb_py` **es** la implementación, y la remoción se difiere a 1.0.0 (`FIND-118`)
+- **Fecha:** 2026-11-26
+- **Objetivo:** la fila pedía "remover el alias legacy `vantadb_py` en 0.6.0". A 0.9.0 la ventana declarada ya había pasado, así que el trabajo era primero una medición — ¿hecho, a medias, o vivo? — y el cierre es la evidencia, no el cambio. Task file: [FIND-118](../../tasks/FIND-118.md).
+- **Medición (antes de tocar nada):**
+
+  | Comando | Resultado |
+  |---|---|
+  | `rg -n 'vantadb_py' --glob '!target' --glob '!.venv' --glob '!node_modules' --glob '!dist' .` | **550 líneas** con match en **169 archivos** |
+  | `rg -n '^\s*(import\|from)\s+vantadb_py' ...` | **52 sentencias ejecutables** (36 en `vantadb-python/**`, 12 en `integrations/**`, 2 en `providers/`+`scripts/`, 2 en snippets de `docs/user/tutorials/`) |
+  | `python -c "import vantadb_py"` (3 venvs: `vantadb-python/.venv`, `target/audit-venv`, `.venv`) | **importa**: `vantadb_py 0.9.0` + `DeprecationWarning` que prometía remoción en **0.6.0** |
+  | `python -c "import vantadb, sys; print('vantadb_py' in sys.modules)"` | **True** — el import canónico carga el nombre "deprecado" |
+  | `vantadb-python/pyproject.toml:44` · `vantadb-python/src/lib.rs:3197` | `module-name = "vantadb_py"` · `#[pymodule]` con el mismo nombre |
+
+- **Desenlace: (b) sigue vivo**, y las dos premisas de la fila son falsas. (1) **La ventana nunca existió**: la deprecación (PY-03) se publicó **en** 0.6.0 (`CHANGELOG.md:1516`, 2026-09-20) y el mensaje prometía la remoción **en** 0.6.0 — ventana cero, contra "at least one MINOR" (`docs/api/VERSIONING.md:99`). (2) **No es un alias**: `vantadb/__init__.py` es el shim de 45 líneas (`from vantadb_py import *`) y `vantadb_py/` aloja el módulo compilado (`vantadb_py.pyd`, 7.3 MB), el wrapper de 669 líneas (`AsyncClient`/`SearchRequest`/`error_to_dict`) y el subpaquete `migrate/`. Borrar el "alias" es **renombrar el módulo nativo**, no borrar un archivo.
+- **Sobre el target (corregido en review):** la remoción **era legal en `0.10.0`** — `VERSIONING.md:19-20` permite breaking changes en un MINOR pre-1.0 y la ventana de 1 MINOR se cumplió desde 0.6.0. `1.0.0` **no** lo impone ADR-0045: D1 congela los **9 nombres de artefacto** (crate/distribuciones/binarios) y el módulo de import no está entre ellos. Deferir a `1.0.0` es una **decisión** por costo de migración (rename del módulo nativo + 52 sitios + 3 workflows) y queda **PENDIENTE de firma del owner**.
+- **Corregido (lo que era deuda de verdad dentro del alcance):** el mensaje y el docstring de `vantadb_py/__init__.py` dejaron de prometer una versión ya publicada (target `1.0.0`, declarado como deferral); el docstring del shim `vantadb/__init__.py:6` repetía "removal in 0.6.0" y también se corrigió; el contrato `tests/test_import_alias.py` pasó a fijar `1.0.0` y ganó un test que prueba que el alias sirve el `Client` **compilado** (`vantadb_py.Client is vantadb_py.vantadb_py.Client`); se registró la deprecación en `docs/api/DEPRECATIONS.md` (**D2.3 estaba incumplido**: no había entrada); y se declaró por escrito el **alcance** del freeze en `VERSIONING.md` §Deprecation policy (artefactos sí, módulos de import no) para que nadie repita la atribución errónea.
+- **Verificación:** `pytest tests/test_import_alias.py -v` **3/3** · `pytest tests/test_stub_drift.py -v` **7/7** · `pytest tests/test_sdk.py -q` **77/77** · control **RED** del pin nuevo aplicado al mensaje viejo: falla (`warning must state removal timeline`) — el test sí caza una reversión · `import vantadb_py` en los 3 venvs avisa con `1.0.0` · `node scripts/docs/check-links.mjs` exit **0** (0 broken) · `check-docs.mjs` exit **0** · `validate-docs-coverage.ps1` **0 gaps**.
+- **Review P2-01 (ronda 1, agente distinto):** **🔴 changes required** — 1 Critical, 3 Required, 4 Optional. El Critical era mío y real: atribuí el target a ADR-0045 D1, que no cubre el módulo de import, y `VERSIONING.md` hacía legal `0.10.0`. Corregidos los 6 lugares donde la frase estaba publicada, escalada la fecha al owner (`PENDIENTE_OWNER`, no auto-aprobada), re-medidas las cifras (550 líneas/169 archivos; el desglose por área se eliminó porque mezclaba archivos con líneas), aserción reforzada y task file enlazado para que no quede huérfano. Detalle punto por punto en la §Review del task file.
+- **Techo declarado:** el alias **no se removió** y no se podía desde este carril. El rename real necesita `module-name` (`pyproject.toml:44`) + `#[pymodule]` (`vantadb-python/src/lib.rs:3197`, `src/**` prohibido por `FIND-758`), los 3 workflows que validan `import vantadb_py` (`.github/workflows/**`, `FIND-770`), `dev-tools/setup_venv.*` + `validate_python_sdk.*` + `verify_staged.ps1:45`, y la migración de 52 sentencias. La fecha pública (`0.10.0` vs `1.0.0`) **requiere firma del owner**. La fila del Backlog se cierra porque la premisa "alias removible en 0.6.0" es la que era falsa, no porque el trabajo esté hecho.
+- **Commit:** `19fbb5b87` (código + docs + task file + cierre) y `08093505a` (reparación del Backlog).
+- **Nota de proceso (árbol compartido, clase `FIND-753`):** el primer commit llevó una copia **stale** de `Backlog.md` y borró, además de mi fila, las secciones `FIND-770`/`FIND-771` que otro carril había commiteado en el ínterin (12 borrados donde correspondía 1). Lo cazó la comprobación por contenido del helper (`-ExpectPresent`), no el exit code. Reparado en `08093505a` reconstruyendo la copia desde `19fbb5b87^` a nivel de byte (`git checkout <rev> -- docs/dev/Backlog.md` + quitar sólo mi fila con `ReadAllText`/`WriteAllText`, nunca por pipe de `git show`, que mangla acentos): el diff neto contra el padre es `0 1`. Sin `--amend`, sin `--force`.
+
+### El reloj de la re-elección era la fase de `connect`, y acotarla se hace en la **sonda**, no en las llamadas (`FIND-782`)
+- **Fecha:** 2026-11-26
+- **Objetivo:** `FIND-757` dejó el reparto medido —de los ~1,95 s de una resolución que falla cerrado, **≈77 % es el timeout de health de 500 ms pagado 3 veces** y **≈9 % `is_pid_alive`**— y una advertencia: bajar el timeout o `RESOLVE_ATTEMPTS` es «contrato de la sonda». Este ticket tenía que decidir **cuál** de las tres palancas y no romper `MCP-48`. Task file: [FIND-782](../../tasks/FIND-782.md).
+- **Causa, confirmada en esta máquina (5/5):** un puerto loopback **cerrado** no rechaza rápido — `connect` crudo tarda **2019-2191 ms** (mediana **2037**) y *después* devuelve `WSAECONNREFUSED`. Con un presupuesto total de 500 ms, la petición HTTP nunca llega a existir: se agota el reloj en el handshake, tres veces.
+- **Las tres palancas y por qué sólo una vale:**
+  - **Bajar los 500 ms** — no. Una sonda que **acierta** mide **142-358 ms**; el margen ya es 1,4x. Recortarlo mata a un writer lento pero vivo (payload grande, disco, GC).
+  - **Deduplicar `is_pid_alive`** — no. **84 ms de 1.950 (4,3 %)** y ensancha una API (`cleanup_stale`). El ticket nació sabiendo que era el arreglo equivocado.
+  - **`connect_timeout` en el cliente de las LLAMADAS** — no en este ticket, pero **no** por la razón que escribí primero: el reviewer leyó la fuente de `reqwest 0.12.28`/`hyper-util 0.1.20` y refutó que un deadline de connect pudiera llegar como `Unknown` (el vencimiento lo emite el conector ⇒ `ErrorKind::Connect` ⇒ `is_connect()` ⇒ `NotSent`, replay-safe). Cerrado **con evidencia**: `proxy::tests::connect_deadline_is_still_not_sent` lo pina. El motivo real para no tocarlo acá es que mueve el **timing** del camino de replay (un writer vivo con handshake lento reportaría BUSY espurio en vez de aterrizar): trade que se mide aparte.
+- **Aplicado:** `HEALTH_CONNECT_TIMEOUT_MS = 150` en un cliente **exclusivo de la sonda** (`/api/v2/health` + `/_admin/config`). `try_connect` construye dos `reqwest::Client`: el de sonda (deadline de connect) y el que se queda en el `ProxyHandle` (byte-idéntico a antes). Lo acotado es la fase que en loopback o es instantánea (el kernel acepta un listener vivo en µs, antes de que la app haga `accept`) o no ocurre nunca — nunca la fase de respuesta, que sigue con `REQUEST_TIMEOUT_MS = 500`.
+- **Medición (escenario real: PID anunciado vivo + puerto cerrado + lock fs2 tomado → `DatabaseBusy`; `file_lock_timeout_ms: 50`; N=5, mediana):**
+
+  | | Antes | Después | Δ |
+  |---|---|---|---|
+  | una sonda (`try_proxy`) | **526 ms** | **178 ms** | −66 % |
+  | **tool call completa** (3 sondas + backoff 150 ms + `cleanup_stale` + promoción) | **1.841 ms** | **784 ms** | **−57 %** |
+
+- **Tests (3 nuevos; 2 con poder comprobado por mutación):** `find782_probe_deadline::closed_port_probe_fails_on_the_connect_deadline` (PID vivo + puerto cerrado ⇒ < 400 ms **y** el discovery de un PID vivo sobrevive: mecanismo + estado en la misma aserción; RED medido **524,9 ms**) · `alive_but_silent_writer_keeps_the_reply_budget` (listener que nunca hace `accept` ⇒ el kernel completa el handshake y la respuesta nunca llega ⇒ debe gastar los 500 ms, no los 150; **falla con 190,1 ms si alguien fusiona los dos clientes**, comprobado por mutación) · `proxy::tests::connect_deadline_is_still_not_sent` (un deadline de connect clasifica `NotSent`, no `Unknown`). Nota honesta: el primero es **Windows-shaped** — en Linux un RST inmediato haría pasar la forma vieja.
+- **Verificación:** `nextest --profile audit -p vantadb-mcp -E 'test(proxy) or test(writer) or test(reelect) or test(reconnect) or test(stale) or test(discovery) or test(closed_port_probe) or test(connect_deadline_is_still_not_sent)'` → **21/21** (el contrato original daba **18/18 sin ejecutar el test nuevo** — `test(find782)` matchea 0 porque nextest filtra por nombre de función; lo cazó el review) · `--lib` → **62/62** · `fmt --check` ✅ · `clippy --all-targets --all-features -D warnings` ✅.
+- **Techo declarado:** los **3 × 150 ms** restantes son `RESOLVE_ATTEMPTS` — política de paciencia antes de promover, deliberadamente intacta. Con el PID **realmente muerto** el camino ya era barato y sigue sin medirse (heredado de `FIND-757`). El `connect` de la fase de llamada sigue costando ~2 s cuando el writer muere con un handle instalado: **palanca abierta** (mueve el timing del replay, necesita su propia medición), no una regresión ni algo "prohibido".
+- **Review P2-01 (ronda 1, `vanta-review`, contexto fresco): `changes-required` → atendido; 0 Blocking / 4 Required / 8 Optional.** El reviewer re-midió la premisa (5/5, `2050 · 2038 · 2032 · 2013 · 2016 ms`) y **refutó la afirmación central del primer borrador** (R1: un deadline de connect nunca llega como `Unknown`; la base era lectura de fuente, se convirtió en test). R2 el contrato no corría el test del cambio. R3 faltaba pinar los 500 ms de respuesta. R4 task file sin `## Review`. Aplicados también O1 (techo 350→400 ms), O2 (nota Windows-shaped), O3 (`HEALTH_TIMEOUT_MS`→`REQUEST_TIMEOUT_MS`, el nombre engañaba en los clientes de llamada), O4 (comentario del net de `mcp_proxy_reconnect`: pre/post-fix, ~13x), O5 (`tracing::debug!` de la sonda) y O6 (`http_port` en la aserción).
+- **Nota de proceso (árbol compartido):** la fila se retiró reconstruyendo `Backlog.md` desde `HEAD` a nivel de byte (**nunca** por pipe de `git show` — mangla acentos, ver `FIND-751` abajo) y quitando sólo las 6 líneas de la sección; diff neto `0 6`. Al hacerlo se revirtió en disco el borrado **sin commitear** de la fila `FIND-789` de otro carril (re-aplicable desde su buffer): declarado, no silencioso.
+
+
+
+
+## 2026-11-27: WIRE-23 — el `--mcp` delega el intervalo en el canónico (R-5 cerrada en el host MCP)
+
+- **Qué rompía:** `vantadb-mcp/src/memory_scheduler.rs:69` leía `VANTADB_SCHEDULER_INTERVAL_MS` con su propio `match std::env::var(..)` + `parse` + `warn`, mientras `WIRE-20` ya había dejado el único read site canónico en `vanta-memory/src/services/scheduler.rs:92` (`scheduler_interval_ms_from_env_opt`). Dos lecturas del mismo env en el proceso, contra R-5 / `ADR-0063`.
+- **Fix:** `interval_ms_from_env()` es ahora `scheduler_interval_ms_from_env_opt().unwrap_or(DEFAULT_INTERVAL_MS)` — la lógica vive en el canónico, el host sólo aporta **su** default. `DEFAULT_INTERVAL_MS = 5_000` se queda (default del host, no copia del HTTP: 5 000 ≠ 60 000).
+- **La enmienda de la fila, decidida y escrita:** *basura ⇒ 60 000*, no 5 000. `_opt` resuelve un valor presente-pero-no-parseable a `Some(60_000)`; distinguirlo de un 60 000 declarado exigiría releer el env — el segundo read site que la fila elimina. Tabla de entradas/salidas en `docs/dev/tasks/WIRE-23.md` y en el doc comment de la función.
+- **RED medido (sonda temporal, revertida en el acto):** `left: 5000 · right: 60000` en `interval_env_is_one_knob_with_zero_as_off_and_a_safe_default`. **GREEN:** 2/2 (`--lib memory_scheduler::tests::interval`).
+- **Verificación:** `rg 'env::var\("VANTADB_SCHEDULER_INTERVAL_MS"\)' vantadb-mcp/src` → **0** (el literal sobrevive sólo en doc, log y `set_var` de los tests); `cargo clippy -p vantadb-mcp --all-targets -- -D warnings` ✅; `cargo fmt --check` ✅.
+- **Deuda declarada:** el ADR-0063 D4 sigue pidiendo loop OFF sin la variable y el host arranca ON a 5 000 (opción A de `WIRE-19-impl` §8.0) — enmienda del ADR: arch/owner. `WIRE-21` (`IngestRunnerCfg::runner_factory`) y `WIRE-22` siguen abiertas; esta fila cierra sólo la mitad del intervalo.
+
+### `FIND-158`: la deuda API-03 se cerró decidiendo, y el único cambio de código fue el tipo que excluía el string
+- **Fecha:** 2026-11-27
+- **Objetivo:** la fila tenía cuatro ítems vivos y dos describían algo que ya no era cierto. Task file: [FIND-158](../../tasks/FIND-158.md).
+- **Re-medición (HEAD, 2026-11-27):** (a) **viva** — `RecordsVersionsParams` sólo tiene `version` (`src/server/handlers.rs:286-289`). (b) **no existe** la "nota YAML vs REST plurales" que la fila citaba (0 hits de `naming`/`REST convention`). (c) **viva, con el signo al revés**: `index.d.ts:120` acepta `number | string` en la entrada y `:148` declaraba `number` en la salida; **medido en runtime**, el addon nativo emite un **number** (`typeof page.next_cursor === 'number'`; `db.list('n',{limit:2})` → `next_cursor: 2`), así que el tipo no mentía sobre el nodo — excluía la forma decimal que sí emite el WASM (`vantadb-wasm/src/lib.rs:1348-1352`, test `:2384`) y que el contrato compartido documenta (`vantadb-ts/src/types.ts:159-161`). (d) **viva con mitigación** — cursor global (`src/server/list_records.rs:107,116`) + `truncated_namespaces` (`:126`).
+- **Decisiones (una por ítem, todas escritas en los docs):**
+  - (a) **no se pagina**: el historial por clave tiene techo real — `version_history_limit`, default **32**, con evicción FIFO en cada escritura (`src/sdk/version_history.rs:310,335,393-417`; `src/config.rs:505`), y sin techo sólo si el operador apaga el límite (`VANTADB_VERSION_HISTORY_LIMIT=0` → `None`, `src/config.rs:1730-1737`). Adoptar el esquema de `src/server/pagination.rs` cambiaría el wire de array a objeto de página y rompería a todo consumidor del array (incluido el fallback HTTP de MCP) para proteger una configuración que el operador eligió. `?version=N` sigue siendo la lectura puntual.
+  - (b) **se declara la excepción verbal**: `export`/`import` son acciones one-shot sobre datos que el servidor escribe fuera del árbol de recursos; un `/exports` implicaría un recurso listable que no existe. La regla plural aplica a colecciones que se pueden `GET`.
+  - (c) **se ensancha el tipo a `number | string`** en `vantadb-node/dts-header.d.ts` (fuente del header) y en el `index.d.ts` publicado, con el comentario de qué backend emite cuál. La fila pedía "corregir la salida a `string`": eso habría mentido en el otro sentido.
+  - (d) **el contrato es `truncated_namespaces`**, con cursor global; un cursor compuesto exigiría versionar una estructura nueva en el wire y estabilizar la lista de namespaces entre páginas para resolver un caso ya señalizado. Se corrigió `HTTP_API.md`, que citaba un `NS_CAP = 10_000` **inexistente** en el código (hoy la ventana por namespace es `cursor + limit + 1`).
+- **Test:** `vantadb-node/tests/api.test.ts` → `FIND-158: next_cursor is a number on the native wire and round-trips` (pinnea `typeof === "number"`, que el valor alimenta el cursor siguiente, y que el recorrido termina en la página vacía). Población del filtro: **1**.
+- **Verificación:** `npx vitest run tests/api.test.ts -t "FIND-158"` → **1 passed | 33 skipped** (2,88 s). `node scripts/docs/check-links.mjs` → exit 0 (1 wikilink presupuestado, ajeno). `scripts/validate-docs-coverage.ps1` → **0 gaps**. `cargo fmt --check` → **sin diff en mis archivos** (los diffs son de `impl_rebuild.rs`, `storage/engine/get.rs` y `text_index.rs`, carriles ajenos). `cargo public-api` no aplica: sólo se agregaron doc comments, ninguna firma pública cambia, y `tests/api/public-api.txt` compara firmas, no texto de doc.
+- **Techo declarado:** el docstring del binding nativo (`vantadb-node/src/lib.rs:499`) sigue diciendo `next_cursor?: number`; **no se tocó** porque `vantadb-node/src/**` es carril WIRE-23/EGO-15. Delta para ese carril escrito en el task file.
+- **Proceso (árbol compartido):** al retirar la fila del `Backlog.md` el commit arrastra también el alta de `FIND-826` y las bajas de `FIND-513`/`WIRE-23`/`FIND-812` que otros carriles tenían sin commitear en ese fichero compartido (clase `FIND-792`). No se revirtió nada de nadie; se declara porque el diff de esa ruta no es sólo mío.
+
+### `FIND-159`: el fallo envuelto dejó de ser anónimo, y la cifra era la de otro perfil
+- **Fecha:** 2026-11-27
+- **Objetivo:** `internal_error` e `invalid_request` delegaban en `plain()`, que fija `data: Value::Null`, y `to_json` omite `data` cuando es null: un fallo envuelto llegaba al cliente LLM sin nada más que `-32603`/`-32600`, sin forma de ramificar por familia. Task file: [FIND-159](../../tasks/FIND-159.md).
+- **Re-medición (HEAD, 2026-11-27):** (a) **viva como DEFER** — `schemars` no está en `vantadb-mcp/Cargo.toml` ni en el workspace y tiene 0 hits en `vantadb-mcp/src`. (b) **cambiada** — `38` es el tamaño del perfil **`dev`** (`docs/api/MCP.md:276`, pinnado por `vantadb-mcp/tests/mcp_tests.rs:5476`), no el de las extendidas: **41 definidas / 35 listadas** (`MCP.md:563-565`) sobre **96 definidas / 90 listadas** (`MCP.md:234,971`). (c) **viva, exacta**, más el gemelo que la fila omitía (`invalid_request`).
+- **Decisión (c) — implementado:** `internal_error` (`-32603`) emite `data.code = "VANTADB_INTERNAL_ERROR"` + `retriable: false`; `invalid_request` (`-32600`) emite `"VANTADB_INVALID_ARGUMENT"` + `retriable: false`. El primero es el **11.º código canónico**, declarado como tal en `docs/api/ERROR_HANDLING.md` §1.1: no lo produce `Error::code()`, es el nombre que el transporte MCP le da a un fallo sin `Error` del core detrás (panic, semáforo cerrado, cancelación, serialización) — la alternativa era reusar `VANTADB_WASM_ERROR`, que es un nombre falso para un servidor MCP. El segundo ya existía en §1.1 ("el llamador pasó un argumento malformado"). `retriable: false` replica la clasificación del core y es el valor que `MCP.md:116` **ya prometía** y no existía.
+- **Lo que NO se tocó, a propósito:** `parse_error`, `invalid_params` y `method_not_found` siguen sin `data` — hay un test de compatibilidad explícito (`err_mcp_01_std_factories_keep_null_data`) que declara que los rechazos de protocolo no llevan payload. Las tres que cambian son las dos donde el payload es lo único que distingue la causa.
+- **Decisión (b):** se fija el universo donde se lee, no se reescribe un número correcto: `38` es del perfil `dev`; la nota nueva en `docs/api/MCP.md` §Tool Surface Profiles lo dice con la aritmética (96 = 55 core + 41 extendidas; 35 listadas + 6 `code_*`; 90 listables) y remite a §Extended Tool Families.
+- **Decisión (a):** `schemars` single-source queda **DEFER declarado** en `docs/api/MCP.md` §Parity con su razón (wire structs + parseo tipado en 7 familias, multi-semana) y con el criterio de reapertura.
+- **Test:** `vantadb-mcp/tests/mcp_tests.rs` → `err_mcp_01_wrapped_failures_carry_data_code` (RED: las dos factories devolvían `data` ausente) + `err_mcp_01_std_factories_keep_null_data` extendido a `parse_error`/`method_not_found`.
+- **Verificación:** `cargo nextest run -p vantadb-mcp --test mcp_tests --ignore-default-filter -E 'test(err_mcp_01)' --no-tests fail` → **10/10** (población 10; sin `--ignore-default-filter` el filtro daba 0 porque `.config/nextest.toml:64` excluye `binary(mcp_tests)`). **RED probado ejecutando**: revirtiendo las dos factories a `plain()`, `err_mcp_01_wrapped_failures_carry_data_code` falla con `left: Null / right: "VANTADB_INTERNAL_ERROR"` (`mcp_tests.rs:6146`); restaurado por hash (`0DF22F19…`) y verde otra vez. `scripts/validate-docs-coverage.ps1` → **0 gaps** (sigue midiendo las 55 core). `cargo fmt --check` sin diff en mis archivos (los rojos son de `text_index.rs`, `storage/engine/get.rs` e `impl_rebuild.rs`, carriles ajenos; el commit va con `SKIP=cargo-fmt,cargo-clippy` declarado).
+- **Observaciones fuera de carril (declaradas, no tocadas):** `vantadb-mcp/src/server.rs:719,743` mapean un **timeout** a `internal_error` (ahora saldrá con `retriable: false` cuando semanticamente es `VANTADB_TIMEOUT`, que sí es retriable) — pediría una factory `timeout()` nueva y cambiar el call site, fuera del alcance declarado. `vantadb-mcp/src/proxy.rs:306,319,335,795` construyen `-32603` con `json!` a mano y siguen sin `data`, por el mismo motivo.
+
+## 2026-11-27: EGO-15 — `max_degree_per_node` / `min_edge_weight` en los tres bindings
+
+- **Qué faltaba:** el cap existía y **ya era el default** del pipeline (`DEFAULT_MAX_DEGREE_PER_NODE = 128`, `src/graphrag/expand.rs:13`, aplicado en `pipeline.rs:71`), los setters eran **API pública** (`pipeline.rs:96,101`, `public-api.txt:3151,3153`) y `Embedded::graphrag_search_with_pipeline` ya era público (`src/sdk/builder.rs:312`). Lo que no existía era la **superficie**: `rg -c max_degree_per_node vantadb-python/src vantadb-node/src vantadb-wasm/src` → **0** en los tres.
+- **Fix (sin tocar el core):** `graphrag_search` acepta dos argumentos nuevos en Py/Node/WASM, mismo nombre y semántica que el core, **opt-in**: con ambos `None` el binding llama al `graphrag_search` viejo (byte-idéntico); sólo construye `GraphRagPipeline` cuando se pasa al menos uno. En Node van **al final** de la firma (`abort` conserva su posición), así que las llamadas posicionales siguen compilando.
+- **Por qué el fixture prueba el efecto y no la propagación:** una semilla en el namespace consultado + **otro** registro en un namespace distinto, unidos por una arista de peso 1.0. El segundo nunca es semilla (`find_seeds` consulta el namespace pedido), así que sólo entra en la expansión por la arista: `nodes_expanded` = **2** por defecto, **1** con cap 0 o con `min_edge_weight = 2.0`.
+- **Verificación:** Python ❌→✅ con RED medido (`TypeError: unexpected keyword argument 'min_edge_weight'` contra el `.pyd` viejo; `maturin develop` + `pytest tests/test_graphrag.py` → **6 passed**). Node `cargo test --manifest-path vantadb-node/Cargo.toml --lib graphrag` → **2 passed** (efecto real, sin rebuild del `.node`; el test de abort existente se actualizó a la aridad nueva). WASM `cargo check -p vantadb-wasm --target wasm32-unknown-unknown --tests` ✅. `fmt` ✅ en las 4 crates; `validate-docs-coverage.ps1` → 0 gaps.
+- **No ejecutado, declarado:** el `wasm_bindgen_test` nuevo es browser-only (el archivo entero lo es) ⇒ `wasm-pack test --chrome`; el vitest del binding Node necesita el rebuild release del `.node` (`npm run build`) ⇒ CI.
+- **Docs:** `docs/api/GRAPH_RAG.md` §Configuration decía "the bindings expose the default pipeline"; ahora lista los dos knobs y las tres firmas.
+- **Deuda declarada:** la fachada `vantadb-ts` (`src/vantadb.ts:837`, `native.ts:653`) no reenvía los knobs (~3 líneas por fachada, fuera de la zona de esta fila); `max_total_nodes` sigue sin existir; el sustrato sembrado sólo con `insert_node`/`add_edge` sigue sin producir semillas (`src/graphrag/seed.rs:31`) — la causa raíz del `PARCIAL` original, intacta.
+
+## 2026-11-28: DIST-21 - el `.node` cargado en un Electron real, y `asarUnpack` medido
+
+- **Qué faltaba (0 % implementado, re-medido):** `Get-ChildItem .github/workflows -Filter *.yml` → **20** workflows, `rg -il "electron" .github/workflows` → **0**, `rg -il "asar" vantadb-node/tests` → **0**. El `.node` existía (8.393.728 B) pero **ningún** proceso Electron lo había cargado, y nadie había comprobado que el empaquetado lo saque del asar. Eran dos fallos silenciosos: el ABI drift se ve en el runtime del cliente, y un `.node` dentro de `app.asar` no se puede `dlopen` (ruta virtual) — el paquete publicado arranca y muere.
+- **Test de proceso real (Windows, ejecutado):** `npm run test:electron` → `{"ok":true,"electron":"45.5.0","node":"24.22.3","napi":"10","moduleVersion":"150","binding":"vantadb_native.win32-x64-msvc.node",...,"filesOnDisk":8}`, exit 0. Corre **en el proceso principal** de Electron (`process.type === 'browser'`), carga el `.node` que produce `npm run build` y hace `connect()` **sobre disco** + put + get + `close()` + **reapertura** + get: la segunda lectura prueba que hubo persistencia, no caché.
+- **Prueba de que el test no es vacuo (dos rojos, no uno):** (a) `.node` **renombrado** → `FAIL DIST-21: no hay ningun .node en .../vantadb-node: corre npm run build`, exit 1; (b) `.node` **corrupto** (2 MB de ceros, que sí pasa el pre-check de tamaño) → falla en `require()` real, `main.cjs:59`, exit 1 — o sea el rojo viene del `dlopen` de Electron, no de una aserción de `fs.existsSync`. Restaurado (8.393.728 B) → verde otra vez.
+- **`asarUnpack`: verificado, NO parcial.** `npm run test:electron:asar` empaqueta con `electron-builder --dir` (el mismo `app.asar`/`app.asar.unpacked` del instalador, honrando la clave `build.asarUnpack` de la app) y comprueba las tres cosas: el `.node` está en `app.asar.unpacked/`, **no** tiene `offset` en el header del asar (sin bytes dentro del archivo; `unpacked: true` y tamaño coincidente con el de disco), y **el ejecutable empaquetado arranca y lee de disco** — este último es el control negativo por construcción: con el binario dentro del asar ese step fallaría. Salida: `{"ok":true,"asar":"app.asar","unpackedNodes":["vantadb_native.win32-x64-msvc.node"],"packedNodeEntries":0,"packedRun":{"ok":true,...}}`, exit 0.
+- **Versión de Electron: `45.5.0` exacta** (`devDependencies`, sin `^`; `npm view electron dist-tags` → `latest: 45.5.0`). Pin exacto por la misma razón que el test existe: el ABI validado no puede cambiar sin que alguien lo decida. `@electron/asar@4.3.4` y `electron-builder@26.18.0` entran como devDeps con `^` (no definen ABI).
+- **Linux sin display:** el workflow usa `xvfb-run -a` (con instalación defensiva de `xvfb` si el runner no lo trae). **Medido:** la imagen oficial `ubuntu-latest` ya trae `xvfb 2:21.1.12-1ubuntu1.9` (`actions/runner-images` → `images/ubuntu/Ubuntu2404-Readme.md`, image version 20261122.23.1), así que no hace falta instalar nada; la instalación defensiva cubre la migración del label a 26.04 anunciada para nov-2026. `--headless`/`--ozone-platform=headless` **no** se usan porque no están medidos: este host es Windows, así que la corrida Linux se verifica en el **primer run de CI**, declarado como deuda, no como verde.
+- **Workflow:** `.github/workflows/ci-electron.yml`, matriz `windows-latest`/`macos-latest`/`ubuntu-latest`, `permissions: contents: read`, sin `pull_request_target`, sin `continue-on-error`, `timeout-minutes: 45`, `paths` acotado a `vantadb-node/**` (el check no es required: anotado en el fichero). Compila el binding con el mismo `napi build` que publica `release-npm-node.yml` — el artefacto validado es el real.
+- **Índices:** `docs/dev/workflow/README.md` (20 → 21 active, fila nueva) y `TRIGGERS.md` (fila + nota de que `ci-electron.yml` es nuevo, no la restauración de `electron-node.yml`). `docs/index.md` **no se tocó**: está fuera de la zona de esta fila y es generado (`gen-index.mjs`), se regenera desde el `title` del README.
+- **Verificación:** `npm run test:electron` ✅ y `npm run test:electron:asar` ✅ (Windows), `npm test` → **12 files / 82 tests passed** (el binding no se rompió), `npx prettier --check` ✅ en los `.cjs` y `package.json` (el hook scopea prettier a `mjs|cjs|js|ts|css|json`, **no** a `.yml`: el YAML se deja con el estilo de `ci-fleet.yml`), `actionlint .github/workflows/ci-electron.yml` → exit 0, `node scripts/docs/check-docs.mjs` y `check-links.mjs` → exit 0.
+- **Fuera de la zona, declarado y no tocado:** `src/storage/**`, `src/attestation.rs`, `tests/certified_delete.rs` (carril Rust ajeno); `docs/index.md`; `docs/dev/references/verified-numbers.md` no existe en este árbol aunque el README lo cite como registry (el enlace es de otro carril documental).

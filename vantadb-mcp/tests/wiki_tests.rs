@@ -18,7 +18,7 @@ use vantadb::wiki::{WikiState, WikiStore};
 use vantadb_mcp::{handle_tools_call, handle_tools_list, McpConfig, McpProfile};
 
 /// WIRE-02: these tests exercise the extended surface; pin `full` explicitly
-/// (the production default is now `agent`).
+/// (the production default is now `brain`).
 fn full_config() -> McpConfig {
     McpConfig {
         profile: McpProfile::Full,
@@ -387,4 +387,131 @@ fn test_wiki_tools_are_read_only() {
         "lifecycle record untouched"
     );
     assert_eq!(wiki_after.state, WikiState::Ready, "state still ready");
+}
+
+// ── FIND-918: the creation surface ───────────────────────────────────────
+//
+// Antes de esto ninguna superficie creaba un wiki: `wiki_ingest` sobre una DB
+// limpia devolvía `wiki not found` y la oferta "indexar este repo" del wizard
+// tenía que rendirse. La creación es **opt-in** (`create: true`) para que el
+// default siga siendo estricto: sin el flag, un namespace equivocado sigue
+// fallando en vez de nacer vacío.
+
+/// Poll `ingest_status` until the build reaches a terminal state (10s cap,
+/// no fixed sleeps — MEM-50 lesson).
+fn poll_terminal(storage: &Arc<StorageEngine>, run_id: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Ok(v) = vantadb_mcp::ingest_status(storage, run_id) {
+            if v["state"] == "ready" || v["state"] == "failed" {
+                return v;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out polling ingest status for {run_id}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// FIND-918 contract: `wiki_ingest` with `create:true` on a clean DB boots the
+/// wiki and completes the build — the wizard's "indexar este repo" flow.
+#[test]
+fn test_wiki_ingest_create_flag_boots_a_missing_wiki() {
+    let src = tempdir().unwrap();
+    std::fs::write(
+        src.path().join("a.md"),
+        "# Alpha\n\nAlpha links [[Beta]].\n",
+    )
+    .unwrap();
+    std::fs::write(src.path().join("b.md"), "# Beta\n\nBeta body.\n").unwrap();
+
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+    assert!(
+        WikiStore::new(&storage)
+            .get("repo", "smoke")
+            .unwrap()
+            .is_none(),
+        "precondition: clean DB, no wiki at repo:smoke"
+    );
+
+    let text = msg(call(
+        "wiki_ingest",
+        json!({
+            "namespace": "repo",
+            "slug": "smoke",
+            "root": src.path().to_str().unwrap(),
+            "create": true,
+        }),
+        &storage,
+        &cfg,
+    ));
+    assert!(
+        !text.contains("wiki not found"),
+        "create:true must boot the wiki instead of refusing: {text}"
+    );
+    let v: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(v["created"], true, "creation is reported back: {text}");
+    assert_eq!(v["state"], "pending", "{text}");
+    let run_id = v["run_id"].as_str().expect("run_id").to_string();
+
+    let status = poll_terminal(&storage, &run_id);
+    assert_eq!(status["state"], "ready", "build completes: {status}");
+
+    // The wizard's next step: the wiki is now queryable (degraded, no LLM, so
+    // zero pages — the count is the honest one, not a fabricated number).
+    let listed = msg(call(
+        "wiki_list",
+        json!({"namespace": "repo", "slug": "smoke"}),
+        &storage,
+        &cfg,
+    ));
+    let lv: Value = serde_json::from_str(&listed).expect("json");
+    assert_eq!(
+        lv["count"], 0,
+        "LLM-free build writes no pages (P4 degraded): {listed}"
+    );
+    assert!(
+        WikiStore::new(&storage)
+            .get("repo", "smoke")
+            .unwrap()
+            .is_some(),
+        "the wiki exists after the run"
+    );
+}
+
+/// FIND-918 anti-masking: without `create` the typo channel stays intact —
+/// the call still fails and, crucially, the wiki is NOT created as a side
+/// effect. This is the test that would fail under `begin()`-creates-always.
+#[test]
+fn test_wiki_ingest_without_create_still_reports_missing_wiki() {
+    let src = tempdir().unwrap();
+    std::fs::write(src.path().join("a.md"), "# Alpha\n\nbody.\n").unwrap();
+
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    let text = msg(call(
+        "wiki_ingest",
+        json!({
+            "namespace": "repo",
+            "slug": "my-projet", // typo'd namespace: must not become a wiki
+            "root": src.path().to_str().unwrap(),
+        }),
+        &storage,
+        &cfg,
+    ));
+    assert!(
+        text.contains("wiki not found: repo:my-projet"),
+        "default stays strict: {text}"
+    );
+    assert!(
+        WikiStore::new(&storage)
+            .get("repo", "my-projet")
+            .unwrap()
+            .is_none(),
+        "a refused ingest must not create the wiki"
+    );
 }

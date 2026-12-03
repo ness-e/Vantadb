@@ -15,6 +15,7 @@
 //! - All `Error`s map to `napi::Error` with a `"{VANTADB_CODE}: {Display}"`
 //!   message so the TS wrapper can recover the stable error code (ERR-TS-01).
 
+use napi::bindgen_prelude::{Either, Float32Array};
 use napi::Error;
 use napi_derive::napi;
 use serde_json::{json, Map, Value};
@@ -25,6 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use vantadb::config::Config;
 use vantadb::graph::TraversalDirection;
+// EGO-15: `max_degree_per_node` / `min_edge_weight` are core pipeline settings.
+use vantadb::graphrag::pipeline::GraphRagPipeline;
 use vantadb::index::IndexType;
 use vantadb::node::DistanceMetric;
 use vantadb::sdk::{
@@ -34,7 +37,7 @@ use vantadb::sdk::{
 // FFI guards: single source of truth from core (WSM-09).
 use vantadb::{SparseVector, MAX_K, MAX_VEC_DIM};
 // Durability gate + ERR-022 clamp policy: shared std-only leaf (WIRE-07).
-use vantadb_ffi_core::{OpGate, OpGuard};
+use vantadb_ffi_core::{OpGate, OpGuard, VantaErrorCode};
 // DIST-19 S3: thin facade over vanta-memory (logic lives in the core/memory
 // crates — api-contract R-8; these imports are glue only).
 use vanta_memory::context_engine::{
@@ -218,6 +221,10 @@ impl napi::bindgen_prelude::ObjectFinalize for VantaDB {
                 }
                 Err(_) => return,
             };
+            // FIND-534: inline drain is correct here — the GC finalizer
+            // runs outside any tokio runtime (`drain_gate`'s no-runtime
+            // branch), so blocking this thread cannot starve the futures
+            // holding `OpGuard`s (they execute on the tokio workers).
             gate.drain();
             let _ = engine.close();
             if let Some(key) = slot {
@@ -235,7 +242,14 @@ impl VantaDB {
     /// `path` may be a filesystem directory (persistent, fjall backend) or
     /// `":memory:"` for a non-persistent in-memory database.
     ///
-    /// `options` (optional): `{ read_only?: boolean, memory_limit?: number }`.
+    /// `options` (optional): `{ read_only?: boolean, memory_limit?: number,
+    /// reserve_bytes?: number }`.
+    ///
+    /// `reserve_bytes` is the size of ONE pre-reserved LSM segment (a store
+    /// owns 4: L0..L3), so the store reserves `4 * reserve_bytes` up front.
+    /// Default: 1 MiB per segment (4 MiB per store). It is clamped so the
+    /// total never exceeds `memory_limit` (FIND-517: the reserve used to be
+    /// a hidden 64 MiB per level — 256 MiB per empty store).
     #[napi(factory)]
     pub async fn connect(
         path: String,
@@ -297,7 +311,9 @@ impl VantaDB {
                 inner.config.clone(),
             )
         };
-        gate.drain();
+        // FIND-534: runtime-aware drain — never blocks the only thread able
+        // to drive the guard-holding op futures (1-worker/current_thread).
+        drain_gate(gate).await;
         spawn_blocking(move || engine.close()).await?;
         if let Ok(mut inner) = self.inner.lock() {
             if let Some(key) = inner.slot.take() {
@@ -362,7 +378,9 @@ impl VantaDB {
     #[napi]
     pub async fn close(&self) -> napi::Result<()> {
         let (gate, engine) = self.snapshot();
-        gate.drain();
+        // FIND-534: runtime-aware drain — never blocks the only thread able
+        // to drive the guard-holding op futures (1-worker/current_thread).
+        drain_gate(gate).await;
         let out = spawn_blocking(move || engine.close()).await;
         // EGO-06: free the path reservation on a successful close. The slot
         // is taken (not copied) so a double-close can never release someone
@@ -380,34 +398,57 @@ impl VantaDB {
     /// Insert or update a persistent memory record.
     ///
     /// `record`: `{ namespace, key, payload, metadata?, vector?, ttl_ms? }`.
+    /// `vector` (EGO-13): optional `Float32Array` that **replaces**
+    /// `record.vector` when given — the typed array crosses the boundary
+    /// zero-copy instead of being boxed per element through serde.
     /// Returns the created/updated record with system timestamps and version.
     #[napi(ts_return_type = "Promise<MemoryRecord>")]
     pub async fn put(
         &self,
         #[napi(ts_arg_type = "MemoryInput")] record: Value,
+        #[napi(ts_arg_type = "Float32Array")] vector: Option<Float32Array>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
-        let input = parse_memory_input(&record)?;
+        let mut input = parse_memory_input(&record)?;
+        if let Some(buf) = vector.as_ref() {
+            input.vector = Some(typed_vector(buf, "vector")?);
+        }
         let out = spawn_blocking(move || engine.put(input)).await?;
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 
     /// Insert or update multiple records. Returns the resulting records.
+    ///
+    /// `vectors` (EGO-13): optional parallel array of `Float32Array`, one per
+    /// record (`vectors[i]` replaces `records[i].vector`). Lengths must match.
     #[napi(ts_return_type = "Promise<MemoryRecord[]>")]
     pub async fn put_batch(
         &self,
         #[napi(ts_arg_type = "MemoryInput[]")] records: Value,
+        #[napi(ts_arg_type = "Float32Array[]")] vectors: Option<Vec<Float32Array>>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
         let arr = records
             .as_array()
             .ok_or_else(|| Error::from_reason("records must be an array"))?;
-        let inputs = arr
+        let mut inputs = arr
             .iter()
             .map(parse_memory_input)
             .collect::<napi::Result<Vec<MemoryInput>>>()?;
+        if let Some(buffers) = vectors.as_ref() {
+            if buffers.len() != inputs.len() {
+                return Err(Error::from_reason(format!(
+                    "`vectors` must carry one Float32Array per record (got {} for {} records)",
+                    buffers.len(),
+                    inputs.len()
+                )));
+            }
+            for (input, buf) in inputs.iter_mut().zip(buffers.iter()) {
+                input.vector = Some(typed_vector(buf, "vector")?);
+            }
+        }
         let out = spawn_blocking(move || engine.put_batch(inputs)).await?;
         serde_json::to_value(&out).map_err(serde_map_err)
     }
@@ -431,6 +472,51 @@ impl VantaDB {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
         spawn_blocking(move || engine.delete(&namespace, &key)).await
+    }
+
+    /// Forget a memory record by namespace and key (TEC-03).
+    ///
+    /// Modes:
+    /// - `"soft"` (default): marks the record's validity window as invalid (`invalid_at_ms = now`). Returns `true` if modified, `false` if not found.
+    /// - `"hard"`: physical deletion. Returns `true` if deleted, `false` if not found.
+    /// - `"certified"`: deletion with cryptographic purge certificate. Returns `PurgeCertificate`.
+    #[napi(ts_return_type = "Promise<PurgeCertificate | boolean>")]
+    pub async fn forget(
+        &self,
+        namespace: String,
+        key: String,
+        mode: Option<String>,
+    ) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let forget_mode = match mode
+            .as_deref()
+            .unwrap_or("soft")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "soft" => vantadb::ForgetMode::Soft,
+            "hard" => vantadb::ForgetMode::Hard,
+            "certified" => vantadb::ForgetMode::Certified,
+            other => {
+                return Err(Error::from_reason(format!(
+                    "unknown forget mode '{other}', expected 'soft', 'hard', or 'certified'"
+                )))
+            }
+        };
+        let out = spawn_blocking(move || match forget_mode {
+            vantadb::ForgetMode::Certified => {
+                let cert = engine.delete_certified(&namespace, &key)?;
+                serde_json::to_value(&cert).map_err(vantadb::error::Error::serialization)
+            }
+            _ => {
+                let report =
+                    engine.forget(&namespace, vantadb::ForgetTarget::Key(key), forget_mode)?;
+                Ok(Value::Bool(report.forgotten_count > 0))
+            }
+        })
+        .await?;
+        Ok(out)
     }
 
     /// List records in a namespace with optional filters and cursor pagination.
@@ -477,19 +563,24 @@ impl VantaDB {
     ///
     /// This is the same convention as the Rust core (`MemorySearchHit.score`,
     /// pinned by `src/sdk/serialization/vector_types.rs::tests`) and the Python SDK.
-    /// It is **different** from the TypeScript wrapper `vantadb-ts`, which renames
-    /// the field to `distance` and inverts the semantics (lower = more similar) —
-    /// see `docs/api/TS_SDK.md` → "Distance vs Score (CODE-091)" for the full
-    /// cross-binding table.
+    /// `vantadb-ts` uses the same `score` convention (`SearchHit.score`,
+    /// W1/API-02 — the legacy `distance` field was removed); see
+    /// `docs/api/TS_SDK.md` → "Score, not distance" for the cross-binding table.
     #[napi(ts_return_type = "Promise<MemorySearchHit[]>")]
     pub async fn search(
         &self,
         #[napi(ts_arg_type = "SearchRequest")] request: Value,
         abort: Option<&AbortHandle>,
+        #[napi(ts_arg_type = "Float32Array")] query_vector: Option<Float32Array>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
-        let request = parse_search_request(&request)?;
+        let mut request = parse_search_request(&request)?;
+        // EGO-13: a typed array here replaces `request.query_vector`, skipping
+        // the per-element serde box for the whole vector.
+        if let Some(buf) = query_vector.as_ref() {
+            request.query_vector = typed_vector(buf, "query_vector")?;
+        }
         // The borrow ends here: only the cloned `Arc` (Send + Sync) crosses
         // the await below, so the future stays `Send`.
         let abort_notify: Option<Arc<Notify>> = abort.map(|h| h.notify.clone());
@@ -507,6 +598,7 @@ impl VantaDB {
         let out: Vec<vantadb::sdk::MemorySearchHit> = match abort_notify {
             Some(notify) => {
                 tokio::select! {
+                    biased;
                     _ = notify.notified() => {
                         return Err(napi::Error::new(
                             napi::Status::Cancelled,
@@ -949,17 +1041,31 @@ impl VantaDB {
     /// [{source, target, label}], context_text, stats}`. u128 ids travel as
     /// decimal strings (API-01). At least one of `query` / `queryVector`
     /// should be provided; both may be combined (hybrid seeds).
+    ///
+    /// `maxDegreePerNode` (EGO-15) caps the edges followed out of each visited
+    /// node — omitted ⇒ the core default (128), `0` ⇒ seeds only.
+    /// `minEdgeWeight` skips edges below that weight — omitted ⇒ no filter.
+    /// Both carry the same name and meaning as the core `GraphRagPipeline`
+    /// setters; passing neither is byte-identical to the pre-EGO-15 call.
     #[napi(ts_return_type = "Promise<GraphRagResult>")]
     pub async fn graphrag_search(
         &self,
         namespace: String,
         query: Option<String>,
-        query_vector: Option<Vec<f64>>,
+        #[napi(ts_arg_type = "number[] | Float32Array")] query_vector: Option<
+            Either<Vec<f64>, Float32Array>,
+        >,
+        abort: Option<&AbortHandle>,
+        max_degree_per_node: Option<u32>,
+        min_edge_weight: Option<f64>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
+        // EGO-13: a `Float32Array` crosses zero-copy; a plain `number[]` keeps
+        // the f64 → f32 narrowing with the range guard.
         let query_vector = match query_vector {
-            Some(v) => {
+            Some(Either::B(buf)) => Some(typed_vector(&buf, "query_vector")?),
+            Some(Either::A(v)) => {
                 if v.len() > MAX_VEC_DIM {
                     return Err(Error::from_reason(format!(
                         "`query_vector` exceeds max vector dimension {MAX_VEC_DIM}"
@@ -967,19 +1073,118 @@ impl VantaDB {
                 }
                 let mut owned = Vec::with_capacity(v.len());
                 for f in v {
-                    if !f.is_finite() {
+                    let f32_val = f as f32;
+                    if !f.is_finite() || !f32_val.is_finite() {
                         return Err(Error::from_reason("`query_vector` must be a number[]"));
                     }
-                    owned.push(f as f32);
+                    owned.push(f32_val);
                 }
                 Some(owned)
             }
             None => None,
         };
-        let out = spawn_blocking(move || {
-            engine.graphrag_search(&namespace, query.as_deref(), query_vector.as_deref())
-        })
-        .await?;
+        // EGO-15: opt-in knobs, same name and meaning as the core pipeline.
+        // With neither passed the call below is the pre-EGO-15 default.
+        let pipeline = (max_degree_per_node.is_some() || min_edge_weight.is_some()).then(|| {
+            let pipeline = GraphRagPipeline::new();
+            let pipeline = match max_degree_per_node {
+                Some(max_degree_per_node) => {
+                    pipeline.with_max_degree_per_node(max_degree_per_node as usize)
+                }
+                None => pipeline,
+            };
+            pipeline.with_min_edge_weight(min_edge_weight.map(|w| w as f32))
+        });
+        // The borrow ends here: only the cloned `Arc` (Send + Sync) crosses
+        // the await below, so the future stays `Send` (same as `search`).
+        let abort_notify: Option<Arc<Notify>> = abort.map(|h| h.notify.clone());
+        // DIST-20 (S4): cooperative abort, identical detach semantics to
+        // `search` — firing drops the `JoinHandle` (the blocking pipeline
+        // runs on, engine untouched) and releases the `OpGuard` so
+        // `close()` never blocks on a cancelled op.
+        let mut handle = tokio::task::spawn_blocking(move || match pipeline {
+            Some(pipeline) => engine.graphrag_search_with_pipeline(
+                &namespace,
+                query.as_deref(),
+                query_vector.as_deref(),
+                &pipeline,
+            ),
+            None => engine.graphrag_search(&namespace, query.as_deref(), query_vector.as_deref()),
+        });
+        let out = match abort_notify {
+            Some(notify) => {
+                tokio::select! {
+                    biased;
+                    _ = notify.notified() => {
+                        return Err(napi::Error::new(
+                            napi::Status::Cancelled,
+                            "graphrag_search aborted (op detached, engine untouched)".to_string(),
+                        ))
+                    }
+                    res = &mut handle => {
+                        res.map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                            .map_err(map_err)?
+                    }
+                }
+            }
+            None => handle
+                .await
+                .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                .map_err(map_err)?,
+        };
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Execute an IQL query string and return the structured result
+    /// (FIND-268).
+    ///
+    /// Same signature shape as `vantadb-wasm::Client::query` and
+    /// `vantadb-python::Client::query` for cross-binding parity. Returns the
+    /// core `QueryResult` enum, externally tagged (the exact wire shape the
+    /// `vantadb-ts` wrapper types): `{"Read": NodeRecord[]}` for SELECT-style
+    /// reads, `{"Write": {affected_nodes, message, node_id}}` for mutations,
+    /// `{"StaleContext": {node_id}}` when rehydration is required. All `u128`
+    /// node/edge ids serialize as **decimal strings** via `u128_serde`
+    /// (API-01 — a JS number can't hold a u128).
+    ///
+    /// `read_only` enforcement stays in the core engine (write queries on a
+    /// `read_only` handle are rejected there with the canonical
+    /// `VANTADB_*` error code, mapped by `map_err` like every other op).
+    /// `abort` (optional, last arg): `AbortHandle` — same cooperative
+    /// detach semantics as `search` (DIST-20 S4).
+    #[napi(ts_return_type = "Promise<QueryResult>")]
+    pub async fn query(&self, iql: String, abort: Option<&AbortHandle>) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        // The borrow ends here: only the cloned `Arc` (Send + Sync) crosses
+        // the await below, so the future stays `Send` (same as `search`).
+        let abort_notify: Option<Arc<Notify>> = abort.map(|h| h.notify.clone());
+        // DIST-20 (S4): cooperative abort — identical detach semantics to
+        // `search`: firing drops the `JoinHandle` (the query runs on,
+        // engine untouched) and releases the `OpGuard` so `close()` never
+        // blocks on a cancelled op.
+        let mut handle = tokio::task::spawn_blocking(move || engine.query(&iql));
+        let out = match abort_notify {
+            Some(notify) => {
+                tokio::select! {
+                    biased;
+                    _ = notify.notified() => {
+                        return Err(napi::Error::new(
+                            napi::Status::Cancelled,
+                            "query aborted (op detached, engine untouched)".to_string(),
+                        ))
+                    }
+                    res = &mut handle => {
+                        res.map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                            .map_err(map_err)?
+                    }
+                }
+            }
+            None => handle
+                .await
+                .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                .map_err(map_err)?,
+        };
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 }
@@ -1059,8 +1264,14 @@ impl VantaDB {
     /// `{messages: ChatMessage[], token_budget, protected_prefix?,
     /// compaction_ratio?, min_keep?}`. Uses the lean chars/3 heuristic
     /// (`TokenEstimator::default`; `precise-tokens` stays opt-in).
+    /// `abort` (optional, last arg): `AbortHandle` — same cooperative
+    /// detach semantics as `search` (DIST-20 S4).
     #[napi]
-    pub async fn context_assemble(&self, options: Value) -> napi::Result<Value> {
+    pub async fn context_assemble(
+        &self,
+        options: Value,
+        abort: Option<&AbortHandle>,
+    ) -> napi::Result<Value> {
         let opts = options.as_object().cloned().unwrap_or_default();
         let messages: Vec<ChatMessage> = opts
             .get("messages")
@@ -1082,7 +1293,13 @@ impl VantaDB {
         if let Some(min_keep) = opt_u64(&opts, "min_keep") {
             cfg.min_keep = min_keep as usize;
         }
-        let out = tokio::task::spawn_blocking(move || {
+        // The borrow ends here: only the cloned `Arc` (Send + Sync) crosses
+        // the await below, so the future stays `Send` (same as `search`).
+        let abort_notify: Option<Arc<Notify>> = abort.map(|h| h.notify.clone());
+        // DIST-20 (S4): cooperative abort — same detach semantics as
+        // `search`: firing drops the `JoinHandle` (the pure-CPU compaction
+        // runs on, engine untouched; this op holds no `OpGuard`).
+        let mut handle = tokio::task::spawn_blocking(move || {
             assemble_context(
                 messages,
                 token_budget,
@@ -1092,10 +1309,28 @@ impl VantaDB {
                 None,
             )
             .map_err(|e| format!("context_assemble failed: {e:?}"))
-        })
-        .await
-        .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
-        .map_err(Error::from_reason)?;
+        });
+        let out = match abort_notify {
+            Some(notify) => {
+                tokio::select! {
+                    biased;
+                    _ = notify.notified() => {
+                        return Err(napi::Error::new(
+                            napi::Status::Cancelled,
+                            "context_assemble aborted (op detached, engine untouched)".to_string(),
+                        ))
+                    }
+                    res = &mut handle => {
+                        res.map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                            .map_err(Error::from_reason)?
+                    }
+                }
+            }
+            None => handle
+                .await
+                .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                .map_err(Error::from_reason)?,
+        };
         // `AssembleOutput` has no `Serialize`; map the fields (`ChatMessage`
         // is `Serialize`, the report is scalars + a `Debug` mode name).
         Ok(json!({
@@ -1334,27 +1569,115 @@ fn runtime_profile_label(profile: vantadb::sdk::RuntimeProfile) -> &'static str 
     }
 }
 
+/// Canonical mapping from core `Error` to `VantaErrorCode`.
+///
+/// Ensures `Error::Serialization` is mapped to `VantaErrorCode::Serialization`
+/// and NEVER to `Corrupt`. Also classifies quota exceeded errors as `QuotaExceeded`.
+pub fn from_engine_error(err: &vantadb::error::Error) -> VantaErrorCode {
+    match err {
+        vantadb::error::Error::Serialization(_) => VantaErrorCode::Serialization,
+        vantadb::error::Error::DimensionMismatch { .. } => VantaErrorCode::DimensionMismatch,
+        vantadb::error::Error::NodeNotFound(_) | vantadb::error::Error::NotFound { .. } => {
+            VantaErrorCode::NotFound
+        }
+        vantadb::error::Error::Io(_) | vantadb::error::Error::Wal(_) => VantaErrorCode::Io,
+        vantadb::error::Error::DatabaseBusy(_) => VantaErrorCode::TransactionConflict,
+        vantadb::error::Error::WALVersionMismatch { .. }
+        | vantadb::error::Error::IncompatibleFormat { .. }
+        | vantadb::error::Error::Schema(_)
+        | vantadb::error::Error::Restore(_)
+        | vantadb::error::Error::Backup(_) => VantaErrorCode::Corrupt,
+        vantadb::error::Error::InvalidInput(_)
+        | vantadb::error::Error::Validation { .. }
+        | vantadb::error::Error::Iql(_)
+        | vantadb::error::Error::IqlParse { .. } => VantaErrorCode::InvalidInput,
+        _ => {
+            let msg = err.to_string().to_ascii_lowercase();
+            if msg.contains("quota exceeded") || msg.contains("quota_exceeded") {
+                VantaErrorCode::QuotaExceeded
+            } else if msg.contains("serialization") {
+                VantaErrorCode::Serialization
+            } else if msg.contains("dimension mismatch") {
+                VantaErrorCode::DimensionMismatch
+            } else if msg.contains("not found") {
+                VantaErrorCode::NotFound
+            } else if msg.contains("closed") || msg.contains("closing") {
+                VantaErrorCode::Closed
+            } else if msg.contains("corrupt") {
+                VantaErrorCode::Corrupt
+            } else {
+                VantaErrorCode::from_code(err.code())
+            }
+        }
+    }
+}
+
 /// Convert a core `Error` into a `napi::Error` whose message carries the
-/// stable machine-readable code as a `"{CODE}: {Display}"` prefix (ERR-TS-01).
-/// napi has no error-property channel, so the TS wrapper (`wrapNativeError`
-/// in `vantadb-ts/src/native.ts`) parses the prefix back into `err.code`;
-/// the codes are the canonical `VANTADB_*` set from `Error::code()`.
+/// canonical structured `[ERR_CODE:<code>]` prefix and stable `VANTADB_*` code.
 fn map_err(e: vantadb::error::Error) -> napi::Error {
-    // The Error code is inlined ahead of the napi GenericFailure status
-    // so the TS wrapper can recover `err.code` from the message alone.
+    let vanta_code = from_engine_error(&e);
     let code = e.code();
-    Error::new(napi::Status::GenericFailure, format!("{code}: {e}"))
+    Error::new(
+        napi::Status::GenericFailure,
+        format!("[ERR_CODE:{}] {code}: {e}", vanta_code.as_str()),
+    )
 }
 
 fn serde_map_err(e: serde_json::Error) -> napi::Error {
-    Error::from_reason(format!("serialization error: {e}"))
+    Error::new(
+        napi::Status::GenericFailure,
+        format!("[ERR_CODE:ERR_SERIALIZATION] VANTADB_SERIALIZATION: serialization error: {e}"),
+    )
 }
 
 /// Enter the gate for an engine operation, or fail with a descriptive error
 /// if the database is closing.
 fn enter(gate: &OpGate) -> napi::Result<OpGuard> {
-    gate.try_enter()
-        .ok_or_else(|| Error::from_reason("database is closing"))
+    gate.try_enter().ok_or_else(|| {
+        Error::new(
+            napi::Status::GenericFailure,
+            "[ERR_CODE:ERR_CLOSED] VANTADB_CLOSED: database is closing",
+        )
+    })
+}
+
+/// FIND-534: drain the durability gate without deadlocking small runtimes.
+///
+/// [`OpGate::drain`] parks the calling thread on a `Condvar` until every
+/// in-flight [`OpGuard`] drops. Called inline from an async `#[napi]`
+/// method it blocks a runtime worker — on a `current_thread` or 1-worker
+/// `multi_thread` runtime (CI containers, 1-vCPU VMs) that is the *only*
+/// thread able to poll the op futures holding those guards to completion:
+/// a total deadlock. The strategy depends on the ambient runtime:
+///
+/// - `MultiThread` flavor: `tokio::task::block_in_place` migrates this
+///   worker's other tasks to a fresh worker, so guard-holding futures keep
+///   making progress while the wait parks here.
+/// - Any other runtime flavor (`current_thread`; `block_in_place` would
+///   panic): the wait runs on the dedicated blocking pool via
+///   `spawn_blocking`, which exists on every flavor and frees the runtime
+///   thread entirely.
+/// - No ambient runtime (e.g. the GC finalizer thread): drain inline —
+///   blocking a non-runtime thread cannot starve the futures holding
+///   `OpGuard`s, which execute on the tokio workers.
+async fn drain_gate(gate: OpGate) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle)
+            if matches!(
+                handle.runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::MultiThread
+            ) =>
+        {
+            tokio::task::block_in_place(|| gate.drain());
+        }
+        Ok(_) => {
+            // JoinError can only mean the drain closure panicked; `drain`
+            // recovers poison internally and sets `closing` before waiting,
+            // so the barrier stays enforced either way.
+            let _ = tokio::task::spawn_blocking(move || gate.drain()).await;
+        }
+        Err(_) => gate.drain(),
+    }
 }
 
 /// Run a blocking engine operation on the tokio blocking threadpool.
@@ -1368,6 +1691,11 @@ where
         .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
         .map_err(map_err)
 }
+
+/// Number of LSM segments (levels L0..L3) a store owns. Each one is a
+/// separate file with its own pre-reserved address space, so the total
+/// reserve of a store is `LSM_SEGMENT_COUNT * reserve_bytes` (FIND-517).
+const LSM_SEGMENT_COUNT: u64 = 4;
 
 fn build_config(path: &str, options: Option<&Value>) -> napi::Result<Config> {
     let mut config = Config {
@@ -1394,6 +1722,38 @@ fn build_config(path: &str, options: Option<&Value>) -> napi::Result<Config> {
                 .as_u64()
                 .ok_or_else(|| Error::from_reason("memory_limit must be a number"))?;
             config.memory_limit = (value > 0).then_some(value);
+        }
+        // EGO-07: embed the payload on `put` when the host supplied no vector.
+        // Only meaningful in a build compiled with `--features embed-local`
+        // (the model files are NOT shipped in the npm package — the
+        // `setup-embeddings` wizard fetches them); without the feature a put
+        // that needs an embedding fails with an explicit error.
+        if let Some(embed) = obj.get("embed_on_put") {
+            config.embed_on_put = embed
+                .as_bool()
+                .ok_or_else(|| Error::from_reason("embed_on_put must be a boolean"))?;
+        }
+        // FIND-517: the pre-reserve of the LSM segments is now a knob
+        // instead of a hidden 64 MiB per level. `reserve_bytes` is the size
+        // of ONE segment (a store has 4), so the store reserves
+        // `4 * reserve_bytes` up front.
+        if let Some(reserve) = obj.get("reserve_bytes") {
+            let value = reserve
+                .as_u64()
+                .ok_or_else(|| Error::from_reason("reserve_bytes must be a number"))?;
+            if value == 0 {
+                return Err(Error::from_reason("reserve_bytes must be greater than 0"));
+            }
+            config.segment_optimizer.lsm.initial_segment_bytes = value;
+        }
+    }
+    // FIND-517: the reserve is covered by `memory_limit` — the user must
+    // never end up with a pre-reservation larger than the memory budget it
+    // declared. Clamp per segment so the total (`4 * per_segment`) fits.
+    if let Some(limit) = config.memory_limit {
+        let per_segment = limit / LSM_SEGMENT_COUNT;
+        if config.segment_optimizer.lsm.initial_segment_bytes > per_segment {
+            config.segment_optimizer.lsm.initial_segment_bytes = per_segment;
         }
     }
     Ok(config)
@@ -1460,6 +1820,7 @@ fn parse_list_options(value: Option<&Value>) -> napi::Result<MemoryListOptions> 
     let mut valid_window = None;
     let mut include_quarantined = false;
     let mut min_confidence = None;
+    let mut exclude_superseded = false;
     if let Some(opts) = value {
         let obj = opts
             .as_object()
@@ -1496,6 +1857,10 @@ fn parse_list_options(value: Option<&Value>) -> napi::Result<MemoryListOptions> 
         valid_window = get_opt_valid_window(obj, "valid_window")?;
         include_quarantined = get_opt_bool(obj, "include_quarantined")?;
         min_confidence = opt_min_confidence(obj, "min_confidence")?;
+        // FIND-412: ADR-028 flag — hide records replaced by a newer one.
+        // Same wire name/semantics as WASM (`ListOptions.exclude_superseded`,
+        // `#[serde(default)]` ⇒ false) and Python (`exclude_superseded=False`).
+        exclude_superseded = get_opt_bool(obj, "exclude_superseded")?;
     }
     Ok(MemoryListOptions {
         #[allow(deprecated)]
@@ -1503,7 +1868,7 @@ fn parse_list_options(value: Option<&Value>) -> napi::Result<MemoryListOptions> 
         filter_ops: None,
         limit,
         cursor,
-        exclude_superseded: false,
+        exclude_superseded,
         as_of_ms,
         valid_window,
         include_quarantined,
@@ -1530,7 +1895,10 @@ fn parse_search_request(value: &Value) -> napi::Result<MemorySearchRequest> {
             _ => DistanceMetric::Cosine,
         },
         explain: obj.get("explain").and_then(Value::as_bool).unwrap_or(false),
-        exclude_superseded: false,
+        // FIND-412: ADR-028 flag — hide records replaced by a newer one.
+        // Same wire name/semantics as WASM (`SearchRequest.exclude_superseded`,
+        // `#[serde(default)]` ⇒ false) and Python (`exclude_superseded=False`).
+        exclude_superseded: get_opt_bool(obj, "exclude_superseded")?,
         // SCH-04: opt-in confidence filter (ADR-046 §D2) — finiteness/range
         // validated at the core boundary (`min_confidence` in the error).
         min_confidence: opt_min_confidence(obj, "min_confidence")?,
@@ -1642,10 +2010,17 @@ fn get_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Vec<f32>> {
             items
                 .iter()
                 .map(|v| {
-                    v.as_f64()
+                    let f = v
+                        .as_f64()
                         .filter(|f| f.is_finite())
-                        .map(|f| f as f32)
-                        .ok_or_else(|| Error::from_reason(format!("`{key}` must be a number[]")))
+                        .ok_or_else(|| Error::from_reason(format!("`{key}` must be a number[]")))?;
+                    let f32_val = f as f32;
+                    if !f32_val.is_finite() {
+                        return Err(Error::from_reason(format!(
+                            "`{key}` must contain finite numbers"
+                        )));
+                    }
+                    Ok(f32_val)
                 })
                 .collect()
         }
@@ -1654,6 +2029,26 @@ fn get_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Vec<f32>> {
             "missing required field `{key}`"
         ))),
     }
+}
+
+/// EGO-13: zero-copy `Float32Array` → `Vec<f32>`.
+///
+/// The same guards the serde path applies (`MAX_VEC_DIM`, finiteness), applied
+/// to the borrowed slice: a `Float32Array` already holds `f32`, so nothing is
+/// narrowed or boxed per element — the whole point of the typed path.
+fn typed_vector(buf: &Float32Array, key: &str) -> napi::Result<Vec<f32>> {
+    let slice: &[f32] = buf.as_ref();
+    if slice.len() > MAX_VEC_DIM {
+        return Err(Error::from_reason(format!(
+            "`{key}` exceeds max vector dimension {MAX_VEC_DIM}"
+        )));
+    }
+    if let Some(pos) = slice.iter().position(|f| !f.is_finite()) {
+        return Err(Error::from_reason(format!(
+            "`{key}[{pos}]` must be a finite number"
+        )));
+    }
+    Ok(slice.to_vec())
 }
 
 fn get_opt_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Option<Vec<f32>>> {
@@ -1668,10 +2063,17 @@ fn get_opt_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Option<V
             items
                 .iter()
                 .map(|v| {
-                    v.as_f64()
+                    let f = v
+                        .as_f64()
                         .filter(|f| f.is_finite())
-                        .map(|f| f as f32)
-                        .ok_or_else(|| Error::from_reason(format!("`{key}` must be a number[]")))
+                        .ok_or_else(|| Error::from_reason(format!("`{key}` must be a number[]")))?;
+                    let f32_val = f as f32;
+                    if !f32_val.is_finite() {
+                        return Err(Error::from_reason(format!(
+                            "`{key}` must contain finite numbers"
+                        )));
+                    }
+                    Ok(f32_val)
                 })
                 .collect::<napi::Result<Vec<f32>>>()
                 .map(Some)
@@ -1894,6 +2296,90 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// FIND-517: `ConnectOptions.reserve_bytes` reaches the LSM segment
+    /// pre-reserve, and the reserve stays inside the caller's
+    /// `memory_limit` (the reserve is not "free" memory).
+    #[test]
+    fn build_config_maps_reserve_bytes_to_the_segment_pre_reserve() {
+        let opts = json!({ "reserve_bytes": 2 * 1024 * 1024 });
+        let Ok(config) = build_config("/tmp/find517", Some(&opts)) else {
+            panic!("config builds");
+        };
+        assert_eq!(
+            config.segment_optimizer.lsm.initial_segment_bytes,
+            2 * 1024 * 1024
+        );
+    }
+
+    /// FIND-517: the default pre-reserve is the low one (1 MiB per segment
+    /// => 4 MiB per store), not the historical 64 MiB per segment.
+    #[test]
+    fn build_config_defaults_to_a_low_pre_reserve() {
+        let Ok(config) = build_config("/tmp/find517", None) else {
+            panic!("config builds");
+        };
+        assert_eq!(
+            config.segment_optimizer.lsm.initial_segment_bytes,
+            1024 * 1024,
+            "an empty store must not reserve 64 MiB per segment"
+        );
+    }
+
+    /// FIND-517: the reserve is covered by `memory_limit` — 4 segments x
+    /// per-segment size must fit in the declared budget.
+    #[test]
+    fn build_config_clamps_the_reserve_to_the_memory_limit() {
+        let opts = json!({ "reserve_bytes": 64 * 1024 * 1024, "memory_limit": 8 * 1024 * 1024 });
+        let Ok(config) = build_config("/tmp/find517", Some(&opts)) else {
+            panic!("config builds");
+        };
+        let per_segment = config.segment_optimizer.lsm.initial_segment_bytes;
+        assert!(
+            per_segment * LSM_SEGMENT_COUNT <= 8 * 1024 * 1024,
+            "reserve {per_segment} x {LSM_SEGMENT_COUNT} exceeds the 8 MiB memory_limit"
+        );
+        assert_eq!(per_segment, 2 * 1024 * 1024);
+    }
+
+    /// FIND-517: the default reserve is clamped too — a small
+    /// `memory_limit` must not leave a 4 MiB reservation behind.
+    #[test]
+    fn build_config_clamps_the_default_reserve_to_the_memory_limit() {
+        let opts = json!({ "memory_limit": 1024 * 1024 });
+        let Ok(config) = build_config("/tmp/find517", Some(&opts)) else {
+            panic!("config builds");
+        };
+        let per_segment = config.segment_optimizer.lsm.initial_segment_bytes;
+        assert!(
+            per_segment * LSM_SEGMENT_COUNT <= 1024 * 1024,
+            "default reserve {per_segment} x {LSM_SEGMENT_COUNT} exceeds the 1 MiB memory_limit"
+        );
+    }
+
+    /// FIND-517: `reserve_bytes` is validated at the trust boundary.
+    #[test]
+    fn build_config_rejects_a_zero_reserve() {
+        let opts = json!({ "reserve_bytes": 0 });
+        let Err(err) = build_config("/tmp/find517", Some(&opts)) else {
+            panic!("zero reserve must be rejected");
+        };
+        assert!(err.reason.contains("greater than 0"), "got: {}", err.reason);
+    }
+
+    /// FIND-517: `reserve_bytes` must be an integer number of bytes.
+    #[test]
+    fn build_config_rejects_a_non_numeric_reserve() {
+        let opts = json!({ "reserve_bytes": "big" });
+        let Err(err) = build_config("/tmp/find517", Some(&opts)) else {
+            panic!("non-numeric reserve must be rejected");
+        };
+        assert!(
+            err.reason.contains("must be a number"),
+            "got: {}",
+            err.reason
+        );
+    }
+
     /// Mirrors the JSON shape the TypeScript side emits for `Value`. We
     /// don't load the `.node` binary in these tests — they exercise the pure
     /// serde_json -> MemoryFilterItem conversion path that napi-rs would
@@ -2053,18 +2539,422 @@ mod tests {
         assert!(parse_index_method("bogus").is_err());
     }
 
-    /// ERR-TS-01: `map_err` must carry the canonical `VANTADB_*` code as a
-    /// message prefix so `wrapNativeError` (vantadb-ts) can recover `err.code`
-    /// instead of collapsing every native failure into one bucket.
+    /// ERR-TS-01 / FFI-02: `map_err` must carry the structured `[ERR_CODE:<code>]`
+    /// and canonical `VANTADB_*` code so `wrapNativeError` (vantadb-ts) can recover
+    /// `err.code` instead of collapsing every native failure into one bucket.
     #[test]
     fn map_err_prefixes_canonical_vantadb_code() {
         let err = map_err(vantadb::error::Error::NodeNotFound(7));
         assert!(
-            err.reason.starts_with("VANTADB_NOT_FOUND: "),
-            "expected code prefix, got: {}",
+            err.reason.contains("[ERR_CODE:ERR_NOT_FOUND]"),
+            "expected structured code prefix, got: {}",
+            err.reason
+        );
+        assert!(
+            err.reason.contains("VANTADB_NOT_FOUND: "),
+            "expected canonical code, got: {}",
             err.reason
         );
         // Display text of the variant must survive after the prefix.
         assert!(err.reason.contains("not found"), "got: {}", err.reason);
+    }
+
+    #[test]
+    fn from_engine_error_classifies_serialization_and_quota_safely() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::Other, "test");
+        let ser_err = vantadb::error::Error::Serialization(Box::new(io_err));
+        assert_eq!(
+            from_engine_error(&ser_err),
+            VantaErrorCode::Serialization,
+            "Serialization must NEVER map to Corrupt"
+        );
+        let quota_err = vantadb::error::Error::Generic(vantadb::error::ChainedError::msg(
+            "storage quota exceeded for namespace",
+        ));
+        assert_eq!(from_engine_error(&quota_err), VantaErrorCode::QuotaExceeded);
+    }
+
+    fn poll_without_tokio_runtime<F: std::future::Future>(fut: F) -> F::Output {
+        struct NoopWake;
+        impl std::task::Wake for NoopWake {
+            fn wake(self: Arc<Self>) {}
+        }
+        let waker = std::task::Waker::from(Arc::new(NoopWake));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(out) => return out,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "vantadb-node-unit-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn drain_gate_drains_multi_thread_current_thread_and_no_runtime() {
+        // 1. Outside any tokio runtime (GC finalizer / plain OS thread).
+        let gate_no_rt = OpGate::new();
+        let Ok(guard_no_rt) = enter(&gate_no_rt) else {
+            panic!("gate should accept op before drain");
+        };
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            drop(guard_no_rt);
+        });
+        poll_without_tokio_runtime(drain_gate(gate_no_rt.clone()));
+        let Ok(()) = releaser.join() else {
+            panic!("releaser thread panicked");
+        };
+        assert!(
+            enter(&gate_no_rt).is_err(),
+            "gate must reject new ops after drain"
+        );
+
+        // 2. Inside a `current_thread` runtime (FIND-534: spawn_blocking prevents deadlock).
+        let Ok(ct_rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("current_thread runtime builds");
+        };
+        ct_rt.block_on(async {
+            let gate = OpGate::new();
+            let Ok(guard) = enter(&gate) else {
+                panic!("gate should accept op before drain");
+            };
+            let dropper = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                drop(guard);
+            });
+            drain_gate(gate.clone()).await;
+            let Ok(()) = dropper.await else {
+                panic!("dropper task panicked");
+            };
+            assert!(
+                enter(&gate).is_err(),
+                "current_thread gate must reject new ops after drain"
+            );
+        });
+
+        // 3. Inside a `multi_thread` runtime (`block_in_place` branch).
+        let Ok(mt_rt) = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        else {
+            panic!("multi_thread runtime builds");
+        };
+        mt_rt.block_on(async {
+            let gate = OpGate::new();
+            let Ok(guard) = enter(&gate) else {
+                panic!("gate should accept op before drain");
+            };
+            let dropper = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                drop(guard);
+            });
+            drain_gate(gate.clone()).await;
+            let Ok(()) = dropper.await else {
+                panic!("dropper task panicked");
+            };
+            assert!(
+                enter(&gate).is_err(),
+                "multi_thread gate must reject new ops after drain"
+            );
+        });
+    }
+
+    #[test]
+    fn query_iql_preserves_u128_above_2_53_as_decimal_string() {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("runtime builds");
+        };
+        rt.block_on(async {
+            let Ok(db) = VantaDB::connect(":memory:".to_string(), None).await else {
+                panic!("memory db connects");
+            };
+            let big_id = "9007199254740993"; // 2^53 + 1
+            let Ok(write_val) = db
+                .query(
+                    format!("INSERT NODE#{big_id} TYPE Person {{ name: \"Ada\" }}"),
+                    None,
+                )
+                .await
+            else {
+                panic!("IQL INSERT succeeds");
+            };
+            assert_eq!(
+                write_val["Write"]["node_id"].as_str(),
+                Some(big_id),
+                "u128 > 2^53 must serialize as exact decimal string, got: {write_val}"
+            );
+
+            let Ok(read_val) = db.query("SELECT * FROM Person".to_string(), None).await else {
+                panic!("IQL SELECT succeeds");
+            };
+            let Some(rows) = read_val["Read"].as_array() else {
+                panic!("expected Read array, got: {read_val}");
+            };
+            let Some(found) = rows.iter().find(|r| r["id"].as_str() == Some(big_id)) else {
+                panic!("expected node {big_id} in Read rows: {read_val}");
+            };
+            assert!(
+                found["last_accessed"].is_u64(),
+                "NodeRecord.last_accessed must be numeric u64, got: {}",
+                found["last_accessed"]
+            );
+
+            let Ok(()) = db.close().await else {
+                panic!("db closes cleanly");
+            };
+        });
+    }
+
+    /// EGO-15: the GraphRAG knobs (`max_degree_per_node` / `min_edge_weight`)
+    /// reach the core pipeline from this surface. The seed lives in the queried
+    /// namespace and the reachable record in another one, so the pipeline never
+    /// seeds it — it can only enter the expansion through the edge, which is
+    /// what the knobs gate: `nodes_expanded` is 2 with the defaults and 1 when
+    /// the edge is capped at 0 or filtered by a weight floor of 2.0.
+    #[test]
+    fn graphrag_search_forwards_the_pipeline_knobs() {
+        fn node_id(record: &Value) -> String {
+            record["node_id"]
+                .as_str()
+                .map_or_else(|| record["node_id"].to_string(), ToString::to_string)
+        }
+
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("runtime builds");
+        };
+        rt.block_on(async {
+            let Ok(db) = VantaDB::connect(":memory:".to_string(), None).await else {
+                panic!("memory db connects");
+            };
+            let seed = db
+                .put(json!({
+                    "namespace": "knobs",
+                    "key": "a",
+                    "payload": "vector database for agents",
+                    "vector": [0.1, 0.2, 0.3],
+                }))
+                .await
+                .expect("seed put");
+            let reachable = db
+                .put(json!({
+                    "namespace": "knobs-other",
+                    "key": "b",
+                    "payload": "graph expansion uses edges",
+                    "vector": [0.9, 0.9, 0.9],
+                }))
+                .await
+                .expect("reachable put");
+            db.add_edge(
+                node_id(&seed),
+                node_id(&reachable),
+                "uses".to_string(),
+                Some(1.0),
+                None,
+            )
+            .await
+            .expect("edge");
+
+            let expanded = |out: &Value| out["stats"]["nodes_expanded"].as_u64().expect("count");
+
+            let baseline = db
+                .graphrag_search(
+                    "knobs".to_string(),
+                    Some("vector database".to_string()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .expect("baseline search");
+            assert_eq!(baseline["stats"]["seeds_found"], json!(1));
+            assert_eq!(expanded(&baseline), 2, "the default cap follows the edge");
+
+            let capped = db
+                .graphrag_search(
+                    "knobs".to_string(),
+                    Some("vector database".to_string()),
+                    None,
+                    None,
+                    Some(0),
+                    None,
+                )
+                .await
+                .expect("capped search");
+            assert_eq!(expanded(&capped), 1, "a cap of 0 yields the seeds only");
+
+            let filtered = db
+                .graphrag_search(
+                    "knobs".to_string(),
+                    Some("vector database".to_string()),
+                    None,
+                    None,
+                    None,
+                    Some(2.0),
+                )
+                .await
+                .expect("filtered search");
+            assert_eq!(expanded(&filtered), 1, "an edge under the floor is skipped");
+
+            let kept = db
+                .graphrag_search(
+                    "knobs".to_string(),
+                    Some("vector database".to_string()),
+                    None,
+                    None,
+                    None,
+                    Some(0.5),
+                )
+                .await
+                .expect("kept search");
+            assert_eq!(expanded(&kept), 2, "an edge over the floor is followed");
+
+            db.close().await.expect("db closes");
+        });
+    }
+
+    #[test]
+    fn query_iql_rejects_writes_on_read_only_handle() {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("runtime builds");
+        };
+        let dir = unique_temp_dir("ro-query");
+        let path_str = dir.to_string_lossy().into_owned();
+        rt.block_on(async {
+            let Ok(rw) = VantaDB::connect(path_str.clone(), None).await else {
+                panic!("rw db connects");
+            };
+            let Ok(_) = rw
+                .query(
+                    "INSERT NODE#1 TYPE Person { name: \"Seed\" }".to_string(),
+                    None,
+                )
+                .await
+            else {
+                panic!("seed insert succeeds");
+            };
+            let Ok(()) = rw.close().await else {
+                panic!("rw db closes");
+            };
+
+            let Ok(ro) =
+                VantaDB::connect(path_str.clone(), Some(json!({ "read_only": true }))).await
+            else {
+                panic!("ro db connects");
+            };
+            let Err(err) = ro
+                .query("INSERT NODE#2 TYPE Person {}".to_string(), None)
+                .await
+            else {
+                panic!("write IQL query must be rejected on read_only handle");
+            };
+            assert!(
+                err.reason.to_ascii_lowercase().contains("read"),
+                "expected read-only rejection, got: {}",
+                err.reason
+            );
+            let Ok(read_val) = ro.query("SELECT * FROM Person".to_string(), None).await else {
+                panic!("read IQL query still works in read_only mode");
+            };
+            assert!(read_val["Read"].is_array());
+            let Ok(()) = ro.close().await else {
+                panic!("ro db closes");
+            };
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abort_handle_cancels_graphrag_search_and_context_assemble() {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("runtime builds");
+        };
+        rt.block_on(async {
+            let Ok(db) = VantaDB::connect(":memory:".to_string(), None).await else {
+                panic!("memory db connects");
+            };
+
+            let graphrag_abort = AbortHandle::new();
+            graphrag_abort.abort();
+            let Err(graphrag_err) = db
+                .graphrag_search(
+                    "ns".to_string(),
+                    Some("hello".to_string()),
+                    None,
+                    Some(&graphrag_abort),
+                    None,
+                    None,
+                )
+                .await
+            else {
+                panic!("aborted graphrag_search must return Cancelled");
+            };
+            assert_eq!(graphrag_err.status, napi::Status::Cancelled);
+            assert!(
+                graphrag_err.reason.contains("graphrag_search aborted"),
+                "got: {}",
+                graphrag_err.reason
+            );
+
+            let assemble_abort = AbortHandle::new();
+            assemble_abort.abort();
+            let assemble_opts = json!({
+                "messages": [
+                    { "role": "user", "content": "hello" },
+                    { "role": "assistant", "content": "world" }
+                ],
+                "token_budget": 100
+            });
+            let Err(assemble_err) = db
+                .context_assemble(assemble_opts.clone(), Some(&assemble_abort))
+                .await
+            else {
+                panic!("aborted context_assemble must return Cancelled");
+            };
+            assert_eq!(assemble_err.status, napi::Status::Cancelled);
+            assert!(
+                assemble_err.reason.contains("context_assemble aborted"),
+                "got: {}",
+                assemble_err.reason
+            );
+
+            // Non-aborted context_assemble continues working normally.
+            let Ok(out) = db.context_assemble(assemble_opts, None).await else {
+                panic!("non-aborted context_assemble succeeds");
+            };
+            assert!(out["messages"].is_array());
+
+            let Ok(()) = db.close().await else {
+                panic!("db closes cleanly");
+            };
+        });
     }
 }

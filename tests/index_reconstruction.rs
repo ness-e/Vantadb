@@ -59,13 +59,13 @@ fn test_index_persistence_roundtrip() {
         let mut query = vec![0.0; 32];
         query[0] = 50.0;
         query[1] = 50.0;
-        let results = engine.hnsw.load().search_nearest(
+        let results = engine.vec_index().search_nearest(
             &query,
             None,
             None,
             &vantadb::node::ALL_BITSET,
             5,
-            Some(&*engine.vector_store[0].read()),
+            Some(&*engine.vector_store_read(0)),
         );
 
         assert!(!results.is_empty(), "Search failed after reload!");
@@ -129,13 +129,13 @@ fn test_index_reconstruction_from_storage() {
         let mut query = vec![0.0; 32];
         query[0] = 50.0;
         query[1] = 50.0;
-        let results = engine.hnsw.load().search_nearest(
+        let results = engine.vec_index().search_nearest(
             &query,
             None,
             None,
             &vantadb::node::ALL_BITSET,
             5,
-            Some(&*engine.vector_store[0].read()),
+            Some(&*engine.vector_store_read(0)),
         );
 
         if results.is_empty() {

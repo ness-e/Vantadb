@@ -1,7 +1,7 @@
 //! Auto-recall hook (MEM-18): injects relevant L1 memories + persona + scene
 //! navigation into the agent context before it starts processing.
 //!
-//! Split (TDAM `auto-recall.ts` prompt-cache parity):
+//! Split (Vanta memory engine `auto-recall.ts` prompt-cache parity):
 //! - [`RecallResult::prepend_context`] — L1 relevant memories, dynamic
 //!   per-turn, prepended to the user prompt.
 //! - [`RecallResult::append_system_context`] — persona + scene navigation +
@@ -9,12 +9,12 @@
 //!   cache-friendly providers can reuse the region.
 //!
 //! Three recall modes ([`RecallMode`]): `keyword`, `embedding`, `hybrid`
-//! (TDAM strategy names). Since MEM-47 the embedding/hybrid modes actually
+//! (Vanta memory engine strategy names). Since MEM-47 the embedding/hybrid modes actually
 //! run when the caller passes an [`crate::core::record::l1_writer::EmbedFn`]
 //! hook AND the pool carries vectors (D38 dual-pool ranking): records with a
 //! usable vector rank by cosine similarity, records without one keep the
 //! keyword-overlap gate — a legacy record is never dropped. With the
-//! `embed-local` feature compiled and a working [`LocalOnnxProvider`]
+//! `embed-local` feature compiled and a working `LocalOnnxProvider`
 //! available, [`crate::core::record::L1DedupConfig::default`] now wires
 //! `local_embedding_hook()` automatically (MEM-63 auto-on), so callers no
 //! longer need to call `.with_local_provider()` explicitly. Without the
@@ -33,8 +33,9 @@ use crate::core::profile::profile_sync::{
     build_profile_isolation_scope, profile_namespace, read_scoped_persona, ProfileIsolation,
 };
 use crate::core::record::l1_reader::{
-    cosine_similarity, l1_namespace, overlap_score, read_namespace_records, read_session_records,
-    rrf_merge_scored, significant_terms, usable_vector_filter, MIN_COSINE_SIMILARITY,
+    cosine_similarity, is_active_record, l1_namespace, overlap_score,
+    read_active_namespace_records, read_active_session_records, rrf_merge_scored,
+    sdk_to_memory_record, significant_terms, usable_vector_filter, MIN_COSINE_SIMILARITY,
 };
 use crate::core::record::l1_writer::EmbedFn;
 use crate::core::record::scoring::{composite_rank, CompositeScoring};
@@ -47,7 +48,7 @@ use crate::core::scene::scene_navigation::{generate_scene_navigation, strip_scen
 pub struct RecalledMemory {
     pub content: String,
     pub score: usize,
-    /// Serialized [`MemoryType`] tag (`persona`, `episodic`, ...).
+    /// Serialized `MemoryType` tag (`persona`, `episodic`, ...).
     #[serde(rename = "type")]
     pub memory_type: String,
     /// VER-04: source namespace the memory was read from (`l1/<session>`),
@@ -245,7 +246,7 @@ pub struct RecallResult {
     pub governance: RecallGovernance,
 }
 
-/// Recall search mode. Names match TDAM `cfg.recall.strategy`.
+/// Recall search mode. Names match Vanta memory engine `cfg.recall.strategy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecallMode {
@@ -256,7 +257,7 @@ pub enum RecallMode {
     /// Without a hook, the call falls back to [`RecallMode::Keyword`] and a
     /// legacy record is never dropped (it still passes the keyword gate).
     /// With the `embed-local` feature compiled and a working
-    /// [`LocalOnnxProvider`] available, [`crate::core::record::L1DedupConfig::default`]
+    /// `LocalOnnxProvider` available, [`crate::core::record::L1DedupConfig::default`]
     /// wires `local_embedding_hook()` automatically (MEM-63 auto-on), so
     /// callers no longer need `.with_local_provider()` for the dual-pool path
     /// to engage.
@@ -288,7 +289,7 @@ pub enum RecallScope {
     /// Only the current session's L1 records.
     Session,
     /// Current session + other sessions of the same agent (default: memory
-    /// accumulates across sessions of one agent, TDAM de-facto behavior,
+    /// accumulates across sessions of one agent, Vanta memory engine de-facto behavior,
     /// without its cross-agent leak).
     #[default]
     Agent,
@@ -296,21 +297,21 @@ pub enum RecallScope {
     Team,
 }
 
-/// Configuration for the auto-recall hook (TDAM `cfg.recall` subset).
+/// Configuration for the auto-recall hook (Vanta memory engine `cfg.recall` subset).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecallConfig {
-    /// Search strategy (default: hybrid, TDAM default).
+    /// Search strategy (default: hybrid, Vanta memory engine default).
     pub mode: RecallMode,
     /// Cross-session scope of the L1 recall pool (default: agent, D22).
     pub scope: RecallScope,
-    /// Maximum memories injected per turn (TDAM `maxResults`, default 5).
+    /// Maximum memories injected per turn (Vanta memory engine `maxResults`, default 5).
     pub max_results: usize,
     /// Minimum shared-term score for a record to be recalled (analog of the
-    /// TDAM BM25 `scoreThreshold`; our scores are overlap counts).
+    /// Vanta memory engine BM25 `scoreThreshold`; our scores are overlap counts).
     pub min_overlap: usize,
-    /// Per-memory char budget before truncation (TDAM `maxCharsPerMemory`).
+    /// Per-memory char budget before truncation (Vanta memory engine `maxCharsPerMemory`).
     pub max_chars_per_memory: Option<usize>,
-    /// Total char budget across all recalled lines (TDAM
+    /// Total char budget across all recalled lines (Vanta memory engine
     /// `maxTotalRecallChars`).
     pub max_total_recall_chars: Option<usize>,
     /// MEMG-11: opt-in — rank the L1 pool with the core hybrid search
@@ -368,7 +369,7 @@ impl From<L1Error> for RecallError {
 
 /// Static guide appended to the stable context so the agent knows how to
 /// retrieve deeper information when the injected snippets are not enough
-/// (English rewrite of TDAM `MEMORY_TOOLS_GUIDE`; tool names land with the
+/// (English rewrite of Vanta memory engine `MEMORY_TOOLS_GUIDE`; tool names land with the
 /// MCP tools of MEM-19/20).
 pub const MEMORY_TOOLS_GUIDE: &str = "<memory-tools-guide>\n\
 When the memory snippets above are not enough to answer, actively search for more:\n\n\
@@ -382,7 +383,7 @@ searches, the information is not in memory — answer with what you have.\n\
 /// Run one auto-recall pass over an open embedded database.
 ///
 /// Empty `user_text` skips the memory search but still injects persona and
-/// scene navigation (TDAM parity). When neither memories nor persona nor
+/// scene navigation (engine parity). When neither memories nor persona nor
 /// scenes yield content, returns `Ok(None)` — never an empty block.
 ///
 /// Allow-all convenience wrapper over [`perform_auto_recall_governed`]
@@ -471,7 +472,9 @@ fn perform_auto_recall_inner(
             let mut records = Vec::new();
             let current_ns = l1_namespace(params.session_key);
             if policy.allows(&current_ns) {
-                records = read_session_records(db, params.session_key)?;
+                // FIND-277: recall only reads current records — superseded
+                // facts are audit lineage, never prompt context.
+                records = read_active_session_records(db, params.session_key)?;
                 if !records.is_empty() {
                     governance.source(&current_ns);
                 }
@@ -487,6 +490,28 @@ fn perform_auto_recall_inner(
                     policy,
                     &mut governance,
                 )?);
+            }
+            // PI-2 / MGR-23: Also include ADRs and conventions from dedicated namespaces
+            for adr_ns in ["adr", "conventions", "architecture"] {
+                if policy.allows(adr_ns) {
+                    if let Ok(page) = db.list(
+                        adr_ns,
+                        // FIND-277: governance docs injected into context are
+                        // current-only too (`is_adr_superseded` still covers
+                        // metadata-level supersession signals downstream).
+                        vantadb::sdk::MemoryListOptions {
+                            exclude_superseded: true,
+                            ..Default::default()
+                        },
+                    ) {
+                        for item in page.records {
+                            let mem_rec = sdk_to_memory_record(item);
+                            if !records.iter().any(|r| r.id == mem_rec.id) {
+                                records.push(mem_rec);
+                            }
+                        }
+                    }
+                }
             }
             let (hits, used_semantic) =
                 search_records(&records, params.user_text, &config, embed, composite);
@@ -648,7 +673,8 @@ fn read_scoped_records(
             continue;
         }
         let mut contributed = false;
-        for record in read_namespace_records(db, &ns)? {
+        // FIND-277: cross-session recall also reads current records only.
+        for record in read_active_namespace_records(db, &ns)? {
             let visible = match scope {
                 RecallScope::Session => true,
                 RecallScope::Agent => {
@@ -687,6 +713,47 @@ struct RecallHit {
     memory: RecalledMemory,
 }
 
+/// Whether the vector arm can contribute to this pool at all (FIND-928).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VectorArm {
+    /// At least one record carries a vector this recall could rank by cosine.
+    Available,
+    /// The pool has no records: nothing to rank, by either arm.
+    EmptyPool,
+    /// The pool has records, none of them carries a usable vector.
+    NoUsableVectors,
+}
+
+/// The recall's single "usable vector" predicate (D38), borrowed so the guard
+/// costs no allocation. Same rule as [`usable_vector_filter`] — the owning
+/// wrapper the read path uses — and `usable_vector_predicate_matches_filter`
+/// pins the two together so they cannot drift into two sources of truth.
+fn rankable_vector(record: &MemoryRecord) -> Option<&[f32]> {
+    let vector = record.vector.as_deref()?;
+    if vector.is_empty() || !vector.iter().any(|&x| x != 0.0) {
+        return None;
+    }
+    Some(vector)
+}
+
+/// One allocation-free pass over the pool (FIND-928).
+///
+/// `Available` is a **necessary** condition for `semantic_ran`: the vector pool
+/// is filled only from records that pass [`rankable_vector`], so an empty or
+/// vector-less pool can never produce a semantic hit. Skipping the embedding
+/// when it is not `Available` therefore cannot change the result — it only
+/// avoids building a provider whose vector would be discarded.
+fn vector_arm_state(records: &[MemoryRecord]) -> VectorArm {
+    if records.is_empty() {
+        return VectorArm::EmptyPool;
+    }
+    if records.iter().any(|r| rankable_vector(r).is_some()) {
+        VectorArm::Available
+    } else {
+        VectorArm::NoUsableVectors
+    }
+}
+
 /// D38 dual-pool search over L1 records (MEM-47): records WITH a usable
 /// vector rank by cosine similarity against the embedded query; records
 /// WITHOUT one keep the keyword-overlap gate — a legacy record is never
@@ -713,8 +780,27 @@ fn search_records(
     composite: Option<(&CompositeScoring, u64)>,
 ) -> (Vec<RecallHit>, bool) {
     let terms = significant_terms(query);
-    let query_vector = match (config.mode != RecallMode::Keyword, embed) {
-        (true, Some(hook)) => hook(query),
+    // FIND-928: do not construct the embedding provider when the pool cannot
+    // rank by cosine. On this path building the provider is the whole cost
+    // (measured: 1.9 s cold, 98.9 % of a cold recall) and the vector it
+    // produces would be discarded — `semantic_ran` needs a non-empty vector
+    // pool, which a pool without usable vectors can never fill.
+    let arm = vector_arm_state(records);
+    match arm {
+        VectorArm::Available => {}
+        // The two reasons are kept apart on purpose: an empty pool means
+        // "nothing to rank", not "this store has no vectors". A caller whose
+        // pool failed to load must not be able to hide behind the other line.
+        VectorArm::EmptyPool => {
+            tracing::debug!("recall: L1 pool is empty; embedding skipped (no records to rank)")
+        }
+        VectorArm::NoUsableVectors => tracing::debug!(
+            records = records.len(),
+            "recall: no record carries a usable vector; embedding skipped"
+        ),
+    }
+    let query_vector = match (config.mode != RecallMode::Keyword, embed, arm) {
+        (true, Some(hook), VectorArm::Available) => hook(query),
         _ => None,
     }
     .filter(|v| !v.is_empty() && v.iter().any(|&x| x != 0.0));
@@ -728,8 +814,28 @@ fn search_records(
     let min_overlap = config.min_overlap.max(1);
     let mut keyword_pool: Vec<(usize, &MemoryRecord)> = Vec::new();
     let mut vector_pool: Vec<(f32, &MemoryRecord)> = Vec::new();
+    let mut priority_adrs: Vec<&MemoryRecord> = Vec::new();
+
     for record in records {
-        let semantic_score = match (&record.vector, &query_vector) {
+        // FIND-277: a superseded record never ranks — defense in depth that
+        // also covers pools fed outside the active readers (e.g. the ADR
+        // namespace `db.list` above or a caller-built record pool).
+        if !is_active_record(record) {
+            continue;
+        }
+        // PI-2 / MGR-23: ADR and convention prioritization / superseded exclusion
+        if is_adr_record(record) {
+            if is_adr_superseded(record) {
+                // Superseded ADRs are never recalled into agent context
+                continue;
+            }
+            if adr_matches_query(record, query) {
+                priority_adrs.push(record);
+                continue;
+            }
+        }
+
+        let semantic_score = match (rankable_vector(record), &query_vector) {
             (Some(record_vector), Some(query_vec)) => cosine_similarity(record_vector, query_vec),
             _ => None,
         };
@@ -780,12 +886,16 @@ fn search_records(
             })
             .collect()
     };
-    let ordered: Vec<&MemoryRecord> = match composite {
-        None => candidates.into_iter().map(|(record, _)| record).collect(),
-        Some((scoring, now_ms)) => composite_rank(&candidates, scoring, now_ms)
-            .into_iter()
-            .map(|idx| candidates[idx].0)
-            .collect(),
+    let mut ordered: Vec<&MemoryRecord> = Vec::new();
+    ordered.extend(priority_adrs);
+    match composite {
+        None => ordered.extend(candidates.into_iter().map(|(record, _)| record)),
+        Some((scoring, now_ms)) => {
+            let ranked_indices = composite_rank(&candidates, scoring, now_ms);
+            for idx in ranked_indices {
+                ordered.push(candidates[idx].0);
+            }
+        }
     };
 
     let hits: Vec<RecallHit> = ordered
@@ -793,9 +903,13 @@ fn search_records(
         .take(config.max_results)
         .map(|record| {
             let line = format_memory_line(record);
-            let memory_type = serde_json::to_string(&record.memory_type)
-                .unwrap_or_else(|_| "\"unknown\"".to_string());
-            let memory_type = memory_type.trim_matches('"').to_string();
+            let memory_type = if is_adr_record(record) {
+                "adr".to_string()
+            } else {
+                let mt = serde_json::to_string(&record.memory_type)
+                    .unwrap_or_else(|_| "\"unknown\"".to_string());
+                mt.trim_matches('"').to_string()
+            };
             let content = line
                 .split_once("] ")
                 .map(|(_, rest)| rest.to_string())
@@ -807,7 +921,7 @@ fn search_records(
                     score: keyword_pool
                         .iter()
                         .find(|(_, r)| r.id == record.id)
-                        .map_or(0, |(score, _)| *score),
+                        .map_or(100, |(score, _)| *score),
                     memory_type,
                     // VER-04: source identity for the surface injection audit.
                     source_namespace: l1_namespace(&record.session_key),
@@ -833,6 +947,64 @@ fn search_records(
         })
         .collect();
     (budgeted, semantic_ran)
+}
+
+/// Helper to detect if a record represents an ADR or architecture convention.
+fn is_adr_record(r: &MemoryRecord) -> bool {
+    if let Some(cat) = r.metadata.get("category").and_then(|v| v.as_str()) {
+        if cat == "adr" || cat == "convention" {
+            return true;
+        }
+    }
+    r.content.starts_with("[ADR:") || r.metadata.get("decision_id").is_some()
+}
+
+/// Helper to detect if an ADR has been superseded.
+fn is_adr_superseded(r: &MemoryRecord) -> bool {
+    if r.superseded_by.is_some() {
+        return true;
+    }
+    if let Some(status) = r.metadata.get("status").and_then(|v| v.as_str()) {
+        if status.eq_ignore_ascii_case("superseded") {
+            return true;
+        }
+    }
+    if let Some(by) = r.metadata.get("superseded_by").and_then(|v| v.as_str()) {
+        if !by.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Helper to check if an ADR matches the query or touched modules.
+fn adr_matches_query(r: &MemoryRecord, query: &str) -> bool {
+    let q = query.to_lowercase();
+    if let Some(mods) = r.metadata.get("modules").and_then(|v| v.as_array()) {
+        for m in mods {
+            if let Some(m_str) = m.as_str() {
+                if !m_str.is_empty() && q.contains(&m_str.to_lowercase()) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(did) = r.metadata.get("decision_id").and_then(|v| v.as_str()) {
+        if !did.is_empty() && q.contains(&did.to_lowercase()) {
+            return true;
+        }
+    }
+    if let Some(ctx) = r.metadata.get("context").and_then(|v| v.as_str()) {
+        if !ctx.is_empty() && q.contains(&ctx.to_lowercase()) {
+            return true;
+        }
+    }
+    if let Some(dec) = r.metadata.get("decision").and_then(|v| v.as_str()) {
+        if !dec.is_empty() && q.contains(&dec.to_lowercase()) {
+            return true;
+        }
+    }
+    overlap_score(&r.content, query) > 0
 }
 
 /// MEMG-11: rank the L1 pool with the core hybrid search — BM25 text arm
@@ -872,6 +1044,12 @@ fn search_records_core(
 ) -> Result<(Vec<RecallHit>, bool), RecallError> {
     use vantadb::sdk::{MemorySearchRequest, SearchProfileConfig, SearchProfileMode};
 
+    // FIND-928: the guard `search_records` applies has no counterpart here on
+    // purpose. The core path's pool is the engine's index, not a slice the
+    // recall already holds, so "does any record carry a usable vector?" would
+    // cost a search per namespace — the very work this call is about to do.
+    // It stays unguarded (the MCP handler runs `core_search: false`, so the
+    // live recall takes the guarded path).
     let query_vector = match (config.mode != RecallMode::Keyword, embed) {
         (true, Some(hook)) => hook(user_text),
         _ => None,
@@ -917,6 +1095,11 @@ fn search_records_core(
                 ..Default::default()
             }),
             include_quarantined: false,
+            // FIND-277: engine-invalidated records never rank (node
+            // `superseded_by` + `invalid_at_ms <= now`). Payload-level
+            // supersession — how L1 marks contradicted facts — is checked
+            // after deserialization below.
+            exclude_superseded: true,
             ..Default::default()
         };
         let hits = db.search(request)?;
@@ -926,6 +1109,11 @@ fn search_records_core(
                 tracing::debug!(key = %hit.record.key, "l1 record failed to deserialize; skipped");
                 continue;
             };
+            // FIND-277: L1 supersession lives inside the payload — the engine
+            // never sees the pointer, so the decoded field gates here.
+            if !is_active_record(&record) {
+                continue;
+            }
             // Cross-session visibility (D22): own-session records are always
             // visible; other namespaces need the matching agent/team stamp.
             if ns != current_ns {
@@ -1017,7 +1205,7 @@ fn search_records_core(
     Ok((budgeted, semantic_ran))
 }
 
-/// Format one record as a rich natural-language line (TDAM
+/// Format one record as a rich natural-language line (Vanta memory engine
 /// `formatMemoryLine`): `- [type|scene] content (activity time: ...)`.
 fn format_memory_line(record: &MemoryRecord) -> String {
     let memory_type =
@@ -1058,10 +1246,10 @@ fn metadata_time(record: &MemoryRecord, key: &str) -> Option<String> {
 const MIN_TRUNCATED_LINE_CHARS: usize = 40;
 const TRUNCATION_SUFFIX: &str = "...";
 
-/// Apply the per-memory and total char budgets (TDAM `applyRecallBudget`):
+/// Apply the per-memory and total char budgets (Vanta memory engine `applyRecallBudget`):
 /// truncate lines to `max_chars_per_memory`, then drop/truncate to fit
 /// `max_total_recall_chars`. Char-boundary-safe (Rust `char`s are code
-/// points, matching TDAM's surrogate-pair-safe slicing).
+/// points, matching Vanta memory engine's surrogate-pair-safe slicing).
 fn apply_recall_budget(lines: Vec<String>, config: &RecallConfig) -> Vec<String> {
     let per_memory = normalize_budget(config.max_chars_per_memory);
     let total = normalize_budget(config.max_total_recall_chars);
@@ -1095,7 +1283,7 @@ fn apply_recall_budget(lines: Vec<String>, config: &RecallConfig) -> Vec<String>
     budgeted
 }
 
-/// `None` for missing/non-positive budgets (TDAM `normalizeBudgetLimit`).
+/// `None` for missing/non-positive budgets (Vanta memory engine `normalizeBudgetLimit`).
 fn normalize_budget(value: Option<usize>) -> Option<usize> {
     value.filter(|v| *v > 0)
 }
@@ -1111,6 +1299,7 @@ fn truncate_line(line: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::core::abstractions::{MemoryRecord, MemoryType};
+    use std::sync::Arc;
 
     fn record(id: &str, content: &str, updated: &str) -> MemoryRecord {
         MemoryRecord {
@@ -1370,5 +1559,190 @@ mod tests {
             Some((&scoring, NOW_MS)),
         );
         assert_eq!(hit_ids(&scored), vec!["r2", "r1", "r3", "r4"]);
+    }
+
+    // ── FIND-928: the guard that keeps the provider off the recall path ──
+
+    /// A record that carries `vector` (the payload vector is attached at read
+    /// time, so the field is the whole contract the recall sees).
+    fn with_vector(id: &str, content: &str, vector: Vec<f32>) -> MemoryRecord {
+        MemoryRecord {
+            vector: Some(vector),
+            ..record(id, content, "2026-01-01T00:00:00.000Z")
+        }
+    }
+
+    /// A hook that counts its own invocations: on this path every call is a
+    /// provider construction, so the count IS the thing the guard prevents.
+    fn counting_hook(calls: &Arc<std::sync::atomic::AtomicUsize>) -> EmbedFn {
+        let calls = Arc::clone(calls);
+        Arc::new(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(vec![0.25f32; 4])
+        })
+    }
+
+    /// The guard and the pool partition must share one notion of "usable
+    /// vector"; this pins the borrowed predicate to the owning filter the read
+    /// path applies, so the two cannot drift.
+    #[test]
+    fn usable_vector_predicate_matches_the_read_path_filter() {
+        let cases = [
+            None,
+            Some(Vec::new()),
+            Some(vec![0.0; 4]),
+            Some(vec![0.0, 1.0, 0.0, 0.0]),
+            Some(vec![0.25, -0.5, 0.75, 0.0]),
+        ];
+        for vector in cases {
+            let rec = MemoryRecord {
+                vector: vector.clone(),
+                ..record("x", "y", "2026-01-01T00:00:00.000Z")
+            };
+            assert_eq!(
+                rankable_vector(&rec).is_some(),
+                usable_vector_filter(vector.as_deref()).is_some(),
+                "predicate drifted from the read-path filter for {vector:?}"
+            );
+        }
+    }
+
+    /// The guard: no usable vector in the pool → the hook is never called, and
+    /// the answer is byte-identical to the hook-less run.
+    #[test]
+    fn guard_never_builds_the_provider_without_usable_vectors() {
+        let records = vec![
+            record("k1", "deploy pipeline postgres", "2026-01-01T00:00:00.000Z"),
+            // Present but unusable: an all-zero vector can never rank.
+            with_vector("k2", "deploy pipeline mysql", vec![0.0; 4]),
+        ];
+        let config = RecallConfig::default();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+        let (guarded, guarded_semantic) =
+            search_records(&records, "deploy pipeline", &config, Some(&hook), None);
+
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the provider must not be constructed when no record can rank by cosine"
+        );
+        assert!(!guarded_semantic, "semantic_ran must stay false");
+
+        // Equivalence: the same pool and query without a hook. Same ids, same
+        // lines, same order, same semantic flag — the guard cannot be observed.
+        let (baseline, baseline_semantic) =
+            search_records(&records, "deploy pipeline", &config, None, None);
+        assert_eq!(guarded_semantic, baseline_semantic);
+        assert_eq!(hit_ids(&guarded), hit_ids(&baseline));
+        let lines = |hits: &[RecallHit]| hits.iter().map(|h| h.line.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(&guarded), lines(&baseline));
+        let memories =
+            |hits: &[RecallHit]| hits.iter().map(|h| h.memory.clone()).collect::<Vec<_>>();
+        assert_eq!(memories(&guarded), memories(&baseline));
+    }
+
+    /// An empty pool is not "a store without vectors": both skip the provider,
+    /// but the reason stays distinguishable (and the guard reports it).
+    #[test]
+    fn guard_distinguishes_an_empty_pool_from_a_vectorless_one() {
+        let vectorless = vec![record("k1", "deploy pipeline", "2026-01-01T00:00:00.000Z")];
+        let with = vec![with_vector("k2", "deploy pipeline", vec![0.25; 4])];
+
+        assert_eq!(vector_arm_state(&[]), VectorArm::EmptyPool);
+        assert_eq!(vector_arm_state(&vectorless), VectorArm::NoUsableVectors);
+        assert_eq!(vector_arm_state(&with), VectorArm::Available);
+
+        // An empty pool skips the provider too (nothing to rank, by any arm).
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+        let (hits, semantic_ran) = search_records(
+            &[],
+            "deploy pipeline",
+            &RecallConfig::default(),
+            Some(&hook),
+            None,
+        );
+        assert!(hits.is_empty());
+        assert!(!semantic_ran);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// The other half of the contract: with a usable vector the arm engages
+    /// exactly as before (one construction, `semantic_ran` true).
+    #[test]
+    fn guard_still_builds_the_provider_when_a_vector_is_usable() {
+        let records = vec![with_vector("k1", "deploy pipeline", vec![0.25; 4])];
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+
+        let (hits, semantic_ran) = search_records(
+            &records,
+            "deploy pipeline",
+            &RecallConfig::default(),
+            Some(&hook),
+            None,
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a rankable vector must still reach the provider"
+        );
+        assert!(semantic_ran, "the vector arm must report that it ran");
+        assert_eq!(hit_ids(&hits), vec!["k1"]);
+    }
+
+    /// End-to-end equivalence (FIND-928): with a vector-less pool the whole
+    /// recall returns the **same** `RecallResult` whether or not a hook is
+    /// supplied, and the hook is never called. This is the observable the
+    /// guard's "does not change the result" claim rests on.
+    #[test]
+    fn guard_keeps_the_recall_result_identical_end_to_end() {
+        let db = vantadb::sdk::Embedded::in_memory().expect("in-memory store");
+        let ns = l1_namespace("guard-e2e");
+        for (id, content) in [
+            ("k1", "deploy pipeline postgres"),
+            ("k2", "deploy pipeline mysql"),
+        ] {
+            let payload =
+                serde_json::to_string(&record(id, content, "2026-01-01T00:00:00.000Z")).unwrap();
+            db.put(vantadb::sdk::MemoryInput::new(&ns, id, &payload))
+                .expect("put l1 record");
+        }
+        let params = || AutoRecallParams {
+            user_text: "deploy pipeline",
+            session_key: "guard-e2e",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig {
+                scope: RecallScope::Session,
+                ..RecallConfig::default()
+            },
+        };
+        let policy = InjectionPolicy::allow_all();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = counting_hook(&calls);
+        let with_hook = perform_auto_recall_governed(&db, params(), Some(&hook), &policy)
+            .expect("recall with a hook")
+            .expect("a result");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no usable vector in the pool: the provider must not be constructed"
+        );
+        assert_eq!(
+            with_hook.effective_mode,
+            RecallMode::Keyword,
+            "the mode the guard leaves in place"
+        );
+
+        let without_hook = perform_auto_recall_governed(&db, params(), None, &policy)
+            .expect("recall without a hook")
+            .expect("a result");
+        assert_eq!(
+            with_hook, without_hook,
+            "the guard must not change the answer, field by field"
+        );
     }
 }

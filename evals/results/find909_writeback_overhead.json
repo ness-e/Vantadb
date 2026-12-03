@@ -1,0 +1,116 @@
+{
+  "criterion": {
+    "evaluated_on": "worst unpaced rep (the criterion has no pace clause)",
+    "fixed_before_measurement": true,
+    "max_pct": 5.0,
+    "measured_pct": 181.23597115430533,
+    "name": "writeback_track_overhead_pct_of_p50_without_writeback",
+    "result": "VIOLATED"
+  },
+  "detached_job": {
+    "calls": 200,
+    "note": "the real job does 2 puts + serde; this is one put on a fresh engine",
+    "single_put_ms": 0.1464
+  },
+  "environment": {
+    "arch": "x86_64",
+    "engine": "InMemory",
+    "os": "windows",
+    "persist_path": null,
+    "tokio_workers": 12
+  },
+  "load_note": "Win32_Processor.LoadPercentage=48 before run on 12 logical CPUs (other lanes active)",
+  "micro_ns_per_call": {
+    "calls": 20000,
+    "critical_path_delta": 1317.38,
+    "track_disabled": 21.425,
+    "track_enabled": 1338.805
+  },
+  "paced": {
+    "gap_ms": 30,
+    "reps": [
+      {
+        "delta_ms": {
+          "capture_block": 0.2195999999999998,
+          "track_on_minus_off": 0.9444000000000004
+        },
+        "overhead_pct": {
+          "of_capture_block": 10.353606789250344,
+          "of_track_alone": 40.348628556780334
+        },
+        "p50_ms": {
+          "no_session": 2.121,
+          "track_off": 2.3406,
+          "track_on": 3.285
+        },
+        "samples_per_arm": 40
+      },
+      {
+        "delta_ms": {
+          "capture_block": 0.4726999999999997,
+          "track_on_minus_off": 1.4700000000000002
+        },
+        "overhead_pct": {
+          "of_capture_block": 20.852265207993277,
+          "of_track_alone": 53.657468243539206
+        },
+        "p50_ms": {
+          "no_session": 2.2669,
+          "track_off": 2.7396,
+          "track_on": 4.2096
+        },
+        "samples_per_arm": 40
+      }
+    ]
+  },
+  "poblacion": {
+    "arms": 3,
+    "errors": 0,
+    "reps": 2,
+    "requests_total": 1590,
+    "samples_per_arm_paced": 40,
+    "samples_per_arm_unpaced": 200,
+    "warmup_discarded_paced": 5,
+    "warmup_discarded_unpaced": 20
+  },
+  "positive_control": {
+    "namespace": "proxy-turns",
+    "ok": true,
+    "turns_captured_track_off": 0,
+    "turns_captured_track_on": 220
+  },
+  "unpaced": [
+    {
+      "delta_ms": {
+        "capture_block": 0.49219999999999975,
+        "track_on_minus_off": 3.6472
+      },
+      "overhead_pct": {
+        "of_capture_block": 30.676223122468045,
+        "of_track_alone": 173.94953975294513
+      },
+      "p50_ms": {
+        "no_session": 1.6045,
+        "track_off": 2.0967,
+        "track_on": 5.7439
+      },
+      "samples_per_arm": 200
+    },
+    {
+      "delta_ms": {
+        "capture_block": 0.44630000000000014,
+        "track_on_minus_off": 3.7948999999999997
+      },
+      "overhead_pct": {
+        "of_capture_block": 27.08788540907988,
+        "of_track_alone": 181.23597115430533
+      },
+      "p50_ms": {
+        "no_session": 1.6476,
+        "track_off": 2.0939,
+        "track_on": 5.8888
+      },
+      "samples_per_arm": 200
+    }
+  ]
+}

@@ -6,6 +6,12 @@
 //! `{"after_timestamp_ms": u64}` so replaying the same turn never duplicates
 //! records (MEM-09 contract, D19).
 //!
+//! FIND-745 adds a third namespace, `l0_consolidated/<session>`: the **durable
+//! consolidation marker**. It is the same `__cursor` shape as the capture
+//! cursor, but it records what L1 already extracted (write-after-pass, never
+//! before), which is what lets a restarted host re-enqueue only the turns that
+//! no pass ever reached. See [`L0Recorder::mark_consolidated`].
+//!
 //! The recorder is deliberately LLM-free (Principle 4): it never blocks and
 //! never loses data regardless of LLM availability.
 
@@ -132,9 +138,113 @@ const META_ROLE: &str = "role";
 const META_SESSION: &str = "session_id";
 const META_TS: &str = "timestamp_ms";
 const META_RECORDED_AT: &str = "recorded_at";
+const META_IS_TRIVIAL_NOISE: &str = "is_trivial_noise";
+
+/// Compute Shannon entropy of a text fragment based on character frequency (NOT-04).
+pub fn calculate_entropy(text: &str) -> f64 {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    let mut counts = std::collections::HashMap::new();
+    let mut total = 0usize;
+    for ch in trimmed.chars() {
+        *counts.entry(ch).or_insert(0usize) += 1;
+        total += 1;
+    }
+    let total_f = total as f64;
+    let mut entropy = 0.0;
+    for count in counts.values() {
+        let p = (*count as f64) / total_f;
+        entropy -= p * p.log2();
+    }
+    entropy
+}
+
+/// Detect whether text contains recognizable entities (numbers, capitalized proper nouns, symbols) (NOT-04).
+pub fn has_entities(text: &str) -> bool {
+    let trimmed = text.trim();
+    // Numbers/digits indicate entities or data (dates, amounts, ids)
+    if trimmed.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // Symbols like @, #, $, %, /, :, etc.
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '@' | '#' | '$' | '%' | '/' | ':' | '=' | '<' | '>'))
+    {
+        return true;
+    }
+    // Words starting with uppercase inside the phrase (proper nouns)
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() > 1
+        && words[1..]
+            .iter()
+            .any(|w| w.chars().next().is_some_and(|c| c.is_uppercase()))
+    {
+        return true;
+    }
+    false
+}
+
+/// Evaluate whether an L0 message is trivial noise that should be kept in volatile L0 buffer
+/// without being indexed into HNSW L1 (NOT-04).
+///
+/// If message length is < 15 chars and has no entities (e.g. "ok", "gracias", "vale", "bien", "thanks"),
+/// it returns `true`.
+pub fn is_trivial_noise(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() >= 15 {
+        return false;
+    }
+    if has_entities(trimmed) {
+        return false;
+    }
+    // Check known trivial conversational fillers
+    let lower = trimmed.to_lowercase();
+    let clean = lower.trim_matches(|c: char| c.is_ascii_punctuation());
+    matches!(
+        clean,
+        "" | "ok"
+            | "okay"
+            | "k"
+            | "gracias"
+            | "muchas gracias"
+            | "vale"
+            | "bien"
+            | "si"
+            | "sí"
+            | "no"
+            | "yes"
+            | "yeah"
+            | "yep"
+            | "nope"
+            | "thanks"
+            | "thx"
+            | "ty"
+            | "de nada"
+            | "perfecto"
+            | "entendido"
+            | "hola"
+            | "hello"
+            | "hi"
+            | "bye"
+            | "adiós"
+            | "adios"
+    ) || (trimmed.len() < 15 && calculate_entropy(trimmed) < 2.5)
+}
 
 /// Cursor record key and namespace prefix.
 const CURSOR_KEY: &str = "__cursor";
+
+/// `l0/<session>` — message records.
+pub(crate) const L0_NAMESPACE_PREFIX: &str = "l0/";
+/// `l0_cursor/<session>` — capture cursor (what has been recorded).
+pub(crate) const CAPTURE_CURSOR_NAMESPACE_PREFIX: &str = "l0_cursor/";
+/// `l0_consolidated/<session>` — consolidation marker (FIND-745): what L1 has
+/// already extracted. Separate from the capture cursor on purpose — "recorded"
+/// and "extracted" advance at different times and by different actors.
+pub(crate) const CONSOLIDATED_NAMESPACE_PREFIX: &str = "l0_consolidated/";
 
 /// Character set allowed in VantaDB namespaces: `[A-Za-z0-9._/-]`, ≤128 bytes.
 pub(crate) fn sanitize_component(s: &str, max_bytes: usize, allow_slash: bool) -> String {
@@ -225,6 +335,7 @@ impl L0Recorder {
         let recorded_at = now_ms();
         for (key, msg) in pending {
             let mut metadata = MemoryMetadata::new();
+            let is_noise = is_trivial_noise(&msg.content);
             metadata.insert(META_ROLE.into(), Value::String(msg.role.to_string()));
             metadata.insert(
                 META_SESSION.into(),
@@ -232,6 +343,22 @@ impl L0Recorder {
             );
             metadata.insert(META_TS.into(), Value::Int(msg.timestamp_ms as i64));
             metadata.insert(META_RECORDED_AT.into(), Value::Int(recorded_at as i64));
+            metadata.insert(META_IS_TRIVIAL_NOISE.into(), Value::Bool(is_noise));
+
+            // EU AI Act Art. 50 Provenance Metadata (TEC-12)
+            if msg.role == L0Role::Assistant {
+                metadata.insert("ai_generated".into(), Value::Bool(true));
+                metadata.insert(
+                    "synthesizer_model".into(),
+                    Value::String("assistant".into()),
+                );
+                metadata.insert("confidence_score".into(), Value::Float(1.0));
+                use sha2::Digest;
+                let hash = format!("{:x}", sha2::Sha256::digest(msg.content.as_bytes()));
+                metadata.insert("prompt_hash".into(), Value::String(hash));
+            } else {
+                metadata.insert("ai_generated".into(), Value::Bool(false));
+            }
 
             self.db.put(MemoryInput {
                 namespace: session_ns.clone(),
@@ -291,6 +418,71 @@ impl L0Recorder {
 
         messages.sort_by_key(|m| m.timestamp_ms);
         Ok(messages)
+    }
+
+    /// Read only non-trivial messages suitable for L1 extraction / HNSW indexing (NOT-04).
+    ///
+    /// Preserves trivial messages ("ok", "gracias") in the L0 persistent buffer, but filters
+    /// them out from downstream L1 extraction and vector indexing.
+    pub fn read_indexable_messages(&self, session_id: &str) -> Result<Vec<L0Message>, L0Error> {
+        let messages = self.read_messages(session_id)?;
+        Ok(messages
+            .into_iter()
+            .filter(|m| !is_trivial_noise(&m.content))
+            .collect())
+    }
+
+    // ── FIND-745: durable consolidation marker ────────────────────────────
+
+    /// Highest L0 timestamp a successful L1 pass has consolidated for this
+    /// session. `None` = no pass ever reached this session.
+    pub fn consolidated_ms(&self, session_id: &str) -> Result<Option<u64>, L0Error> {
+        match self
+            .db
+            .get(&consolidated_namespace(session_id), CURSOR_KEY)?
+        {
+            Some(record) => {
+                let value: serde_json::Value = serde_json::from_str(&record.payload)?;
+                Ok(value
+                    .get("after_timestamp_ms")
+                    .and_then(serde_json::Value::as_u64))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Advance the durable consolidation marker to `up_to_ms`.
+    ///
+    /// **Call this only after the pass persisted its result** (FIND-745
+    /// pre-mortem c): a marker written before consolidation makes the next boot
+    /// skip turns that were never extracted — losing them instead of
+    /// duplicating them. The read-compare-write is monotonic in practice
+    /// because passes are serialized per session (the worker's session lock);
+    /// two concurrent writers could at worst rewind it, which duplicates an
+    /// extraction — never loses a turn.
+    pub fn mark_consolidated(&self, session_id: &str, up_to_ms: u64) -> Result<(), L0Error> {
+        if self
+            .consolidated_ms(session_id)?
+            .is_some_and(|prev| prev >= up_to_ms)
+        {
+            return Ok(());
+        }
+        let payload = serde_json::json!({
+            "after_timestamp_ms": up_to_ms,
+            "at_ms": now_ms(),
+        })
+        .to_string();
+        self.db.put(MemoryInput {
+            namespace: consolidated_namespace(session_id),
+            key: CURSOR_KEY.into(),
+            payload,
+            metadata: MemoryMetadata::new(),
+            vector: None,
+            sparse_vector: None,
+            ttl_ms: None,
+            ..Default::default()
+        })?;
+        Ok(())
     }
 
     /// Read the persisted cursor for a session (if any).
@@ -362,12 +554,26 @@ impl L0Recorder {
 
 /// `l0/<sanitized-session>` — message records namespace.
 fn l0_namespace(session_id: &str) -> String {
-    format!("l0/{}", sanitize_component(session_id, 128, false))
+    format!(
+        "{L0_NAMESPACE_PREFIX}{}",
+        sanitize_component(session_id, 128, false)
+    )
 }
 
 /// `l0_cursor/<sanitized-session>` — cursor records namespace.
 fn cursor_namespace(session_id: &str) -> String {
-    format!("l0_cursor/{}", sanitize_component(session_id, 128, false))
+    format!(
+        "{CAPTURE_CURSOR_NAMESPACE_PREFIX}{}",
+        sanitize_component(session_id, 128, false)
+    )
+}
+
+/// `l0_consolidated/<sanitized-session>` — consolidation marker namespace.
+fn consolidated_namespace(session_id: &str) -> String {
+    format!(
+        "{CONSOLIDATED_NAMESPACE_PREFIX}{}",
+        sanitize_component(session_id, 128, false)
+    )
 }
 
 /// Rebuild an [`L0Message`] from a stored record. Records missing role or
@@ -403,4 +609,28 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_trivial_noise_entropy_detection() {
+        // Trivial noise without entities: len < 15
+        assert!(is_trivial_noise("ok"));
+        assert!(is_trivial_noise("gracias"));
+        assert!(is_trivial_noise("muchas gracias"));
+        assert!(is_trivial_noise("vale"));
+        assert!(is_trivial_noise("thanks"));
+        assert!(is_trivial_noise("sí"));
+        assert!(is_trivial_noise("no"));
+
+        // Non-trivial messages: len >= 15 or contains entities/numbers
+        assert!(!is_trivial_noise("ok, let's deploy v2 to production"));
+        assert!(!is_trivial_noise("call me at 555-1234")); // has digits
+        assert!(!is_trivial_noise("user is Alice")); // proper noun entity
+        assert!(!is_trivial_noise("port 8080")); // digits
+        assert!(!is_trivial_noise("I prefer dark mode in UI settings")); // len >= 15
+    }
 }

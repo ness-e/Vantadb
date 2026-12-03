@@ -154,6 +154,9 @@ Operational metrics remain diagnostic only:
 - `text_candidates_scored`
 - `text_consistency_audits`
 - `text_consistency_audit_failures`
+- `text_postings_cache_hits` — scored-postings cache probes that found a fresh list (`FIND-121`)
+- `text_postings_cache_misses` — probes that found nothing usable (absent, or stamped with a superseded generation)
+- `text_postings_cache_invalidations` — generation bumps, i.e. committed text-index writes that invalidated every cached list
 - `hybrid_query_ms`
 - `hybrid_candidates_fused`
 - `planner_hybrid_queries`

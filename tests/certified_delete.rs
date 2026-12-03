@@ -238,27 +238,32 @@ fn certified_delete_not_found_is_honest_not_silent() {
     db.close().expect("close");
 }
 
-/// H-1 (review VER-02): a **claimless** certificate — every surface claim
-/// omitted — with a **recomputed** integrity hash must still fail
-/// verification while residues are live. Verification is not claim-driven:
-/// the canonical surface inventory is validated before any verdict.
-/// EGO-16: auditoría de borrado físico — tras delete + vacuum + merge +
-/// WAL-compact + flush + close, ningún byte del payload puede seguir
+/// EGO-16 / FIND-343: auditoría de borrado físico — tras delete + vacuum +
+/// merge + WAL-compact + flush + close, ningún byte del payload puede seguir
 /// legible en el directorio de datos.
 ///
-/// Estado 2026-10-16: IGNORADO porque FALLA por diseño actual (evidencia
-/// abajo) — el fix exige rediseño Engine (el WAL es commit point + cadena
-/// VER-01; borrar historia rompe recovery) y sale del boundary worker.
-/// Corre en jobs de certificación/auditoría (`--ignored`), no en Fast Gate.
+/// Implementado en FIND-343 (2026-10-23): `FjallBackend` ahora implementa
+/// `Compactable` mediante reescritura atómica de keyspaces. `compact_wal()`
+/// delega en `Compactable::compact()` tras rotar el WAL, produciendo un
+/// journal fresco (`0.jnl`) sin rastro de los datos eliminados.
+/// El WAL rotado sigue siendo descartado por `rotate_all()`.
 ///
-/// Evidencia (FIND-343): payload legible en `data/vanta.shard0.wal`
-/// (`compact_wal` rota, no borra — `maintenance.rs:129`) y en `0.jnl`
-/// (journal Fjall conserva el KV hasta su propio GC). El certificado
-/// (`delete_certified`) sigue garantizando 0 residuos a nivel API.
+/// Corre en Fast Gate y en jobs de certificación/auditoría.
 #[test]
-#[ignore = "EGO-16: borrado físico pendiente de Engine (payload sobrevive en WAL rotado + journal Fjall); ver FIND en Backlog"]
 fn physical_erasure_no_payload_bytes_after_full_maintenance() {
     use vantadb::PipelineMode;
+
+    // P2-01 M4: with a key in the environment the database would be encrypted
+    // and the canary would be absent **because of the ciphertext**, not
+    // because of the erasure — a vacuous measurement. nextest runs one process
+    // per test, so clearing the key here is safe and makes the premise honest.
+    for var in [
+        "VANTADB_ENCRYPTION_KEY",
+        "VANTADB_ENCRYPTION_KEY_FILE",
+        "VANTADB_ENCRYPTION_KEY_CMD",
+    ] {
+        std::env::remove_var(var);
+    }
 
     // Marcador único e improbable: solo existe en el payload de este test.
     const MARKER: &str = "EGO16-PROBE-payload-debe-desaparecer-7f3a9c1e5b2d4860";
@@ -270,6 +275,25 @@ fn physical_erasure_no_payload_bytes_after_full_maintenance() {
     let mut input = certified_input("erase", "target");
     input.payload = PAYLOAD.to_string();
     db.put(input).expect("put");
+
+    // The measurement is only meaningful on a **plaintext** database: no key
+    // resolved means the engine never creates the key registry.
+    fn has_registry(path: &std::path::Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            let p = e.path();
+            p.is_dir() && has_registry(&p)
+                || p.file_name().is_some_and(|n| n == "encryption.registry")
+        })
+    }
+    assert!(
+        !has_registry(dir.path()),
+        "the canary must be measured on a plaintext database: a key in the \
+         environment would make 0 hits meaningless"
+    );
+
     db.delete("erase", "target").expect("delete");
 
     // Mantenimiento completo: purga HNSW, reescritura de segmentos,
@@ -308,6 +332,495 @@ fn physical_erasure_no_payload_bytes_after_full_maintenance() {
         "physical erasure failed: payload bytes still readable on disk in: {hits:?} \
          (API-level purge only — see EGO-16)"
     );
+}
+
+/// Raw recursive byte scan of the database directory (VER-02 / EGO-16 /
+/// FIND-343 / FIND-826): the only measurement that answers "is the payload still
+/// readable on disk".
+fn scan_bytes(dir: &std::path::Path, needle: &[u8]) -> Vec<String> {
+    fn visit(path: &std::path::Path, needle: &[u8], hits: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                visit(&p, needle, hits);
+            } else if let Ok(bytes) = std::fs::read(&p) {
+                if bytes.windows(needle.len()).any(|w| w == needle) {
+                    hits.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    visit(dir, needle, &mut hits);
+    hits
+}
+
+/// Names of the `vstore_L*.vanta` segments (under `<db>/data`) whose raw bytes
+/// contain `needle`. The segment names matter: a residue in `L1` is a different
+/// defect from a residue in `L0`, and the fix for each lives in a different
+/// pass.
+fn segments_holding(dir: &std::path::Path, needle: &[u8]) -> Vec<String> {
+    let data = dir.join("data");
+    let mut hits = Vec::new();
+    for level in 0..4 {
+        let name = format!("vstore_L{level}.vanta");
+        let Ok(bytes) = std::fs::read(data.join(&name)) else {
+            continue;
+        };
+        if bytes.windows(needle.len()).any(|w| w == needle) {
+            hits.push(name);
+        }
+    }
+    hits
+}
+
+/// FIND-904: the certified path rewrites **L0 only**, so a record the tier
+/// pipeline promoted to `L1` keeps its bytes there after `delete_certified`.
+/// `compact_level` (multi-level, the only pass that rewrites `L1+`) is called by
+/// `pipeline()`, never by the certified path — which calls `compact_layout`
+/// (`compact_layout_bfs`, L0).
+///
+/// The measurement is a raw scan of every `vstore_L*.vanta` for the node id and
+/// for the f32 vector **as stored** — the two needles
+/// `attestation::vector_store_surface` uses, so the certificate's `residues`
+/// and this test cannot disagree about what "erased" means.
+#[test]
+fn certified_delete_erases_a_record_the_pipeline_promoted_to_l1() {
+    use vantadb::PipelineMode;
+
+    for var in [
+        "VANTADB_ENCRYPTION_KEY",
+        "VANTADB_ENCRYPTION_KEY_FILE",
+        "VANTADB_ENCRYPTION_KEY_CMD",
+    ] {
+        std::env::remove_var(var);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // L0 is forced past its size threshold so one `CompactOnly` pipeline pass
+    // promotes the records into L1 (whose 512 MB threshold keeps them there).
+    let mut config = Config {
+        storage_path: dir.path().to_string_lossy().to_string(),
+        read_only: false,
+        ..Default::default()
+    };
+    config.segment_optimizer.lsm.l0_max_size = 8;
+    let db = Embedded::open_with_config(config).expect("open embedded");
+
+    let mut input = certified_input("erase", "promoted");
+    input.vector = Some(vec![0.137, -0.771, 0.413]);
+    let record = db.put(input).expect("put");
+    let id_needle = record.node_id.to_le_bytes();
+    let stored = db
+        .get("erase", "promoted")
+        .expect("get")
+        .expect("record present");
+    let vector_needle: Vec<u8> = stored
+        .vector
+        .as_ref()
+        .expect("stored vector")
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+
+    // A witness in L1 too: it exercises the **copy** path of the deeper tier
+    // rewrite (not only the reset-to-empty one), and it makes a "0 hits" that
+    // came from wiping the segment impossible.
+    let mut witness = certified_input("erase", "witness");
+    witness.vector = Some(vec![-0.482, 0.31, 0.819]);
+    let witness_record = db.put(witness).expect("put witness");
+
+    // Fixture: the record must really be in L1, or the measurement is vacuous.
+    let pipe = db
+        .pipeline(PipelineMode::CompactOnly)
+        .expect("compact-only pipeline");
+    assert!(pipe.success, "pipeline must succeed: {pipe:?}");
+    assert!(
+        segments_holding(dir.path(), &id_needle).contains(&"vstore_L1.vanta".to_string()),
+        "fixture: the pipeline must have promoted the record into L1, found in {:?}",
+        segments_holding(dir.path(), &id_needle)
+    );
+
+    let cert = db.delete_certified("erase", "promoted").expect("delete");
+
+    // The witness lives through the L1 rewrite with its vector intact — the
+    // rewrite moves live records within the segment, so a wrong local offset
+    // would be a data loss, not a cosmetic one.
+    let survivor = db
+        .get("erase", "witness")
+        .expect("get witness")
+        .expect("the witness record must survive the certified delete");
+    assert_eq!(survivor.node_id, witness_record.node_id);
+    assert!(
+        survivor.vector.as_ref().is_some_and(|v| v.len() == 3),
+        "the witness vector must survive the L1 rewrite: {survivor:?}"
+    );
+
+    db.flush().expect("flush");
+    db.close().expect("close");
+
+    let id_hits = segments_holding(dir.path(), &id_needle);
+    assert!(
+        id_hits.is_empty(),
+        "the promoted record's node id survived a certified delete in {id_hits:?} \
+         (FIND-904: the certified path rewrites L0 only)"
+    );
+    let vector_hits = segments_holding(dir.path(), &vector_needle);
+    assert!(
+        vector_hits.is_empty(),
+        "the promoted record's stored f32 payload survived a certified delete in \
+         {vector_hits:?} (FIND-904)"
+    );
+    assert!(
+        segments_holding(dir.path(), &witness_record.node_id.to_le_bytes())
+            .contains(&"vstore_L1.vanta".to_string()),
+        "the witness must still be in L1 after the rewrite (a wiped segment is not \
+         an erasure)"
+    );
+
+    // Only a measured zero may be attested as `purged`.
+    assert_eq!(cert.status, "purged", "all surfaces clean → purged");
+    let vector_surface = cert
+        .surfaces
+        .iter()
+        .find(|s| s.surface == "vector_store")
+        .expect("vector_store surface");
+    assert_eq!(
+        vector_surface.residues, 0,
+        "the vector_store surface must measure the same 0 the scan found: {vector_surface:?}"
+    );
+}
+
+/// An **updated** record keeps its previous copies as non-tombstoned rows: a
+/// `put` of an existing key appends a new copy and repoints the index, and the
+/// old row is left behind with its header intact. The delete retires only the
+/// indexed copy (`apply_delete_inner`), so the leftovers outlive it — and the
+/// node id is the same in every copy (it is the key's hash), so `vector_store`
+/// measures them forever: `residues: 1` and no `purged` receipt, however many
+/// times the erasure is retried.
+///
+/// Measured on HEAD before the fix: `status: residues`, `vector_store.residues:
+/// 1`, the id still in `vstore_L0.vanta`.
+#[test]
+fn certified_delete_erases_the_previous_copy_of_an_updated_record() {
+    for var in [
+        "VANTADB_ENCRYPTION_KEY",
+        "VANTADB_ENCRYPTION_KEY_FILE",
+        "VANTADB_ENCRYPTION_KEY_CMD",
+    ] {
+        std::env::remove_var(var);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let mut version = certified_input("erase", "updated");
+    version.vector = Some(vec![0.137, -0.771, 0.413]);
+    let first = db.put(version.clone()).expect("put v1");
+    version.vector = Some(vec![-0.482, 0.31, 0.819]);
+    let second = db.put(version).expect("put v2");
+    assert_eq!(
+        first.node_id, second.node_id,
+        "fixture: the same key is the same node"
+    );
+    let id_needle = first.node_id.to_le_bytes();
+
+    let cert = db.delete_certified("erase", "updated").expect("delete");
+    db.flush().expect("flush");
+    db.close().expect("close");
+
+    let hits = segments_holding(dir.path(), &id_needle);
+    assert!(
+        hits.is_empty(),
+        "the previous copy of an updated record survived a certified delete in \
+         {hits:?} — the node id is the same in every copy, so the certificate can \
+         never reach `purged`"
+    );
+    assert_eq!(cert.status, "purged", "{:?}", cert.surfaces);
+}
+
+/// FIND-826: `forget(mode = Certified)` must erase the **bytes**, not just the
+/// record. On HEAD the certified path is byte-identical to `hard`: the payload
+/// survives in the Fjall journal (`0.jnl`) and `data/vanta.shard0.wal`, and the
+/// vector in `vstore_L0.vanta`, until someone runs `compact_wal` +
+/// `compact_layout` by hand — while the receipt already says `purged`.
+///
+/// The witness record must survive, so a "0 hits" cannot come from wiping the
+/// database. Cheap enough for the Fast Gate: two records, one compaction.
+#[test]
+fn forget_certified_erases_payload_and_vector_bytes_with_witness_alive() {
+    use vantadb::{ForgetMode, ForgetTarget};
+
+    // P2-01 M4 (FIND-343): a key in the environment would encrypt the database
+    // and 0 hits would mean "ciphertext", not "erased" — a vacuous measurement.
+    for var in [
+        "VANTADB_ENCRYPTION_KEY",
+        "VANTADB_ENCRYPTION_KEY_FILE",
+        "VANTADB_ENCRYPTION_KEY_CMD",
+    ] {
+        std::env::remove_var(var);
+    }
+
+    const MARKER: &str = "FIND826-PROBE-certified-erasure-9b1d7e4a2c8f0356";
+    const WITNESS: &str = "FIND826-WITNESS-must-survive-every-forget-mode";
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let mut subject = certified_input("erase", "subject");
+    subject.payload = format!("GDPR subject record marker {MARKER} fin");
+    subject.vector = Some(vec![0.6, 0.8, 0.0]);
+    db.put(subject).expect("put subject");
+
+    let mut witness = certified_input("erase", "witness");
+    witness.payload = WITNESS.to_string();
+    // A different vector on purpose: a shared vector would make the vector-byte
+    // needle match the witness and the instrument would report its own fixture.
+    witness.vector = Some(vec![0.0, 0.28, 0.96]);
+    db.put(witness).expect("put witness");
+
+    // The needle is the vector **as stored** (normalization included), so the
+    // test measures the bytes on disk instead of the bytes it wrote.
+    let stored = db
+        .get("erase", "subject")
+        .expect("get")
+        .expect("subject present");
+    let vector_needle: Vec<u8> = stored
+        .vector
+        .as_ref()
+        .expect("stored vector")
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+
+    let report = db
+        .forget(
+            "erase",
+            ForgetTarget::Key("subject".to_string()),
+            ForgetMode::Certified,
+        )
+        .expect("certified forget");
+    assert_eq!(report.forgotten_count, 1, "the subject must be forgotten");
+    assert_eq!(
+        report.certificates.len(),
+        1,
+        "one certificate per purged key"
+    );
+
+    db.flush().expect("flush");
+    db.close().expect("close");
+
+    fn scan(path: &std::path::Path, needle: &[u8]) -> Vec<String> {
+        scan_bytes(path, needle)
+    }
+
+    let payload_hits = scan(dir.path(), MARKER.as_bytes());
+    let vector_hits = scan(dir.path(), &vector_needle);
+    let witness_hits = scan(dir.path(), WITNESS.as_bytes());
+
+    assert!(
+        payload_hits.is_empty(),
+        "certified forget left the payload on disk in {payload_hits:?}: the \
+         receipt claims `purged` while the bytes are recoverable until a manual \
+         `compact_wal` + `compact_layout` (FIND-826, GDPR Art. 17)"
+    );
+    assert!(
+        vector_hits.is_empty(),
+        "certified forget left the vector bytes on disk in {vector_hits:?}: the \
+         index still holds the embedding (FIND-826)"
+    );
+    assert!(
+        !witness_hits.is_empty(),
+        "the witness record must survive a certified forget — an empty database \
+         is not an erasure"
+    );
+}
+
+/// Same assertion for the single-key surface the CLI uses (`delete --attest`
+/// wraps `delete_certified`): the receipt is what a regulator reads, so it must
+/// not be emitted before the bytes are gone.
+#[test]
+fn delete_certified_erases_payload_bytes_too() {
+    const MARKER: &str = "FIND826-PROBE-delete-certified-4d2f8a1c60e93b57";
+
+    for var in [
+        "VANTADB_ENCRYPTION_KEY",
+        "VANTADB_ENCRYPTION_KEY_FILE",
+        "VANTADB_ENCRYPTION_KEY_CMD",
+    ] {
+        std::env::remove_var(var);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+    let mut input = certified_input("erase", "single");
+    input.payload = format!("single-key certified delete marker {MARKER} fin");
+    db.put(input).expect("put");
+
+    let cert = db.delete_certified("erase", "single").expect("delete");
+    assert_eq!(cert.status, "purged");
+    db.flush().expect("flush");
+    db.close().expect("close");
+
+    let hits = scan_bytes(dir.path(), MARKER.as_bytes());
+    assert!(
+        hits.is_empty(),
+        "delete_certified left the payload on disk in {hits:?} while attesting \
+         `purged` (FIND-826)"
+    );
+}
+
+/// FIND-903: the same measurement, on the **only** record of the database.
+///
+/// With a witness alive the vector store is rewritten by `compact_layout_bfs`;
+/// alone, the graph empties, `hnsw.entry_point()` is `None` and the rewrite
+/// returned early ("empty index, skipping") — so the payload and the stored f32
+/// vector stayed readable in `vstore_L0.vanta` while the certificate said
+/// `purged`. An empty graph is the *most* erased state there is: the segment
+/// must be rewritten empty, not skipped.
+///
+/// This is also the measurement the `vector_store` surface needs: with the
+/// single-record residue gone, `attestation::vector_store_surface` can report
+/// the count it measures (`scanned`) instead of `not-assessed`.
+#[test]
+fn certified_delete_of_the_only_record_leaves_no_vector_bytes() {
+    const MARKER: &str = "FIND903-PROBE-single-record-certified-5e7c1b9d2a4086f3";
+
+    // P2-01 M4: a key in the environment would make "0 hits" mean "ciphertext".
+    for var in [
+        "VANTADB_ENCRYPTION_KEY",
+        "VANTADB_ENCRYPTION_KEY_FILE",
+        "VANTADB_ENCRYPTION_KEY_CMD",
+    ] {
+        std::env::remove_var(var);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let mut input = certified_input("erase", "lonely");
+    input.payload = format!("sole record of the database {MARKER} fin");
+    input.vector = Some(vec![0.13, -0.77, 0.41]);
+    db.put(input).expect("put");
+
+    // The needle is the vector **as stored** (normalization included).
+    let stored = db
+        .get("erase", "lonely")
+        .expect("get")
+        .expect("record present");
+    let vector_needle: Vec<u8> = stored
+        .vector
+        .as_ref()
+        .expect("stored vector")
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+
+    let cert = db.delete_certified("erase", "lonely").expect("delete");
+    assert_eq!(cert.status, "purged", "all surfaces clean → purged");
+
+    db.flush().expect("flush");
+    db.close().expect("close");
+
+    let payload_hits = scan_bytes(dir.path(), MARKER.as_bytes());
+    assert!(
+        payload_hits.is_empty(),
+        "the sole record's payload survived a certified delete in {payload_hits:?} \
+         (FIND-903: the empty graph made the segment rewrite return early)"
+    );
+    let vector_hits = scan_bytes(dir.path(), &vector_needle);
+    assert!(
+        vector_hits.is_empty(),
+        "the sole record's vector bytes survived a certified delete in {vector_hits:?} \
+         (FIND-903)"
+    );
+
+    // Only after the bytes are provably gone can the surface claim a count.
+    let vector_surface = cert
+        .surfaces
+        .iter()
+        .find(|s| s.surface == "vector_store")
+        .expect("vector_store surface");
+    assert_eq!(
+        vector_surface.action, "scanned",
+        "the vector store surface must report the measured count, not a declared one: {vector_surface:?}"
+    );
+    assert_eq!(vector_surface.residues, 0, "{vector_surface:?}");
+}
+
+/// FIND-826 D1: the receipt IS the claim that the bytes are gone, so a
+/// certified path whose physical rewrite cannot run must **fail closed** —
+/// no certificate, an error that says the record is already erased logically.
+///
+/// The failure is forced deterministically: the backend compaction temp
+/// directory is occupied by a file, so `Compactable::compact()` fails at its
+/// stale-tmp cleanup (the same class of error that used to be swallowed as a
+/// `warn!` under 12 threads).
+#[test]
+fn certified_delete_fails_closed_when_the_journal_rewrite_cannot_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+    db.put(certified_input("erase", "blocked")).expect("put");
+
+    // `<parent>/.<db dir name>.fjall_compaction_tmp_<pid>` — per database since
+    // D1; a regular file there makes `remove_dir_all` fail.
+    let db_path = dir.path().to_path_buf();
+    let blocker = db_path.parent().expect("parent").join(format!(
+        ".{}.fjall_compaction_tmp_{}",
+        db_path.file_name().expect("file name").to_string_lossy(),
+        std::process::id()
+    ));
+    std::fs::write(&blocker, b"blocker").expect("write blocker");
+
+    let err = db
+        .delete_certified("erase", "blocked")
+        .expect_err("a certified delete without the physical rewrite must not sign a receipt");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("already erased logically"),
+        "the error must say the logical erase happened, got: {msg}"
+    );
+    assert!(
+        msg.contains("physical rewrite"),
+        "the error must name the physical rewrite as what failed, got: {msg}"
+    );
+    // …and it is true: the record is gone from the API even though the bytes
+    // are not provably gone from the journal.
+    assert!(db.get("erase", "blocked").expect("get").is_none());
+
+    let _ = std::fs::remove_file(&blocker);
+    db.close().expect("close");
+}
+
+/// The in-memory/WASM backend has no on-disk bytes to rewrite: a certified
+/// forget there must still succeed (the WASM binding maps `"certified"` to this
+/// same path) instead of failing on the compaction it does not need.
+#[test]
+fn forget_certified_on_in_memory_backend_still_succeeds() {
+    use vantadb::{BackendKind, ForgetMode, ForgetTarget};
+
+    let db = Embedded::open_with_config(Config {
+        storage_path: ":memory:".into(),
+        backend_kind: BackendKind::InMemory,
+        ..Default::default()
+    })
+    .expect("open in-memory");
+
+    db.put(certified_input("erase", "subject")).expect("put");
+    let report = db
+        .forget(
+            "erase",
+            ForgetTarget::Key("subject".to_string()),
+            ForgetMode::Certified,
+        )
+        .expect("certified forget on an in-memory database");
+    assert_eq!(report.forgotten_count, 1);
+    assert_eq!(report.certificates.len(), 1);
+    assert!(db.get("erase", "subject").expect("get").is_none());
+    db.close().expect("close");
 }
 
 #[test]

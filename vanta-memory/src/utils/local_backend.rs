@@ -1,7 +1,7 @@
-//! `LocalStateBackend` — in-process pipeline state backend (port of TDAM
+//! `LocalStateBackend` — in-process pipeline state backend (autonomous memory pipeline
 //! `MC/core/state/local-backend.ts`, reimplemented in Rust — MEM-16).
 //!
-//! Replaces the TDAM Redis backend with plain process-local maps (Principio 7:
+//! Replaces the Vanta memory engine Redis backend with plain process-local maps (Principio 7:
 //! no Redis). Buffers, session states, timers, the prioritized task queue and
 //! TTL locks all live behind one mutex; every deadline comparison goes through
 //! an injected [`Clock`] so tests are deterministic.
@@ -218,6 +218,17 @@ impl<C: Clock> LocalStateBackend<C> {
         let inner = self.lock();
         let high = inner.queue.iter().filter(|t| t.priority == 0).count();
         (high, inner.queue.len() - high)
+    }
+
+    /// `(queued, in_flight)` in ONE acquisition: the pair cannot tear, and it
+    /// cannot disagree with itself the way `queue_depth()` + `pending_count()`
+    /// can (two locks, two instants).
+    ///
+    /// ponytail: one lock, O(1) by `Vec::len`/`HashMap::len`; if a profile ever
+    /// shows it, this is already the cheap version.
+    pub fn queue_occupancy(&self) -> (usize, usize) {
+        let inner = self.lock();
+        (inner.queue.len(), inner.pending.len())
     }
 
     /// Snapshot of queued tasks (priority order).

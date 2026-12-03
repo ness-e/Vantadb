@@ -3,9 +3,12 @@
 /// Per-subsystem memory breakdown snapshot.
 ///
 /// These values are **observational**, not accounting-grade. RSS and virtual
-/// memory come from `sysinfo::Process` and represent the OS-reported values
-/// for the current process. HNSW node count and cache entries are logical
-/// counters maintained by the engine.
+/// memory are OS-reported values for the current process, sampled through the
+/// host's **native API first** (`GetProcessMemoryInfo` on Windows,
+/// `task_info` on macOS, `/proc/self` on Linux — see
+/// `core::_get_rss_virt`); `sysinfo::Process` is only the fallback when the
+/// native call fails. HNSW node count and cache entries are logical counters
+/// maintained by the engine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemoryBreakdownSnapshot {
     /// Process resident set size in bytes (OS-reported).
@@ -51,8 +54,20 @@ pub struct OperationalMetricsSnapshot {
     pub ann_rebuild_scanned_nodes: u64,
     /// Derived (namespace/payload) index rebuild duration in milliseconds.
     pub derived_rebuild_ms: u64,
+    /// Times the derived (namespace/payload) partition was re-materialized from
+    /// the row set (`FIND-920`). A counter, not a timestamp: rewriting the state
+    /// record alone does not bump it.
+    pub derived_index_rebuilds: u64,
     /// Text index rebuild duration in milliseconds.
     pub text_index_rebuild_ms: u64,
+    /// Times the text partition's postings were re-materialized from the row set
+    /// (`FIND-920`). A counter, not a timestamp: rewriting the state record
+    /// alone does not bump it.
+    pub text_index_rebuilds: u64,
+    /// Times the sparse partition was re-materialized from the row set
+    /// (`FIND-920`). A counter, not a timestamp: rewriting the state record
+    /// alone does not bump it.
+    pub sparse_index_rebuilds: u64,
     /// Total text index postings written.
     pub text_postings_written: u64,
     /// Total text index repairs triggered.
@@ -67,6 +82,17 @@ pub struct OperationalMetricsSnapshot {
     pub text_consistency_audits: u64,
     /// Total text index consistency audits that detected drift.
     pub text_consistency_audit_failures: u64,
+    /// Scored-postings cache probes that found a usable list (`FIND-121`/`FIND-668`).
+    ///
+    /// Hit-rate is `hits / (hits + misses)`: the only number that says whether
+    /// the cache pays for itself under the active workload.
+    pub text_postings_cache_hits: u64,
+    /// Scored-postings cache probes that found nothing usable — either absent or
+    /// stamped with a superseded generation (a write invalidates every list).
+    pub text_postings_cache_misses: u64,
+    /// Times a committed text-index write bumped the generation, invalidating
+    /// every cached posting list (`FIND-121`).
+    pub text_postings_cache_invalidations: u64,
     /// Cumulative time spent on hybrid queries in milliseconds.
     pub hybrid_query_ms: u64,
     /// Total unique candidates fused across all hybrid queries.
@@ -107,15 +133,15 @@ pub struct OperationalMetricsSnapshot {
     pub promoted_nodes_total: u64,
     /// Current number of SQ8-quantized nodes.
     pub current_quantized_nodes: u64,
-    /// L1 extraction latency in milliseconds (last observed; TDAM metric-tracking-l1).
+    /// L1 extraction latency in milliseconds (last observed; Vanta memory engine metric-tracking-l1).
     pub l1_extraction_latency_ms: u64,
     /// L1 dedup latency in milliseconds (last observed).
     pub l1_dedup_latency_ms: u64,
-    /// L2 extraction latency in milliseconds (last observed; TDAM metric-tracking-l2).
+    /// L2 extraction latency in milliseconds (last observed; Vanta memory engine metric-tracking-l2).
     pub l2_extraction_latency_ms: u64,
     /// L2 LLM call duration in milliseconds (last observed).
     pub l2_llm_duration_ms: u64,
-    /// L3 generation latency in milliseconds (last observed; TDAM metric-tracking-l3).
+    /// L3 generation latency in milliseconds (last observed; Vanta memory engine metric-tracking-l3).
     pub l3_generation_latency_ms: u64,
     /// Persona context length (in tokens/entries) before L3 update.
     pub persona_length_before: u64,
@@ -127,12 +153,29 @@ pub struct OperationalMetricsSnapshot {
     pub recall_hit_count: u64,
     /// Best recall hit score scaled by 10_000 (basis points; 10_000 == 1.0).
     pub recall_top_score: u64,
-    /// Recall query latency in milliseconds (last observed; TDAM metric-tracking-recall).
+    /// Recall query latency in milliseconds (last observed; Vanta memory engine metric-tracking-recall).
     pub recall_latency_ms: u64,
     /// Recall strategy code used by the last query: 0=skipped, 1=keyword, 2=embedding, 3=hybrid.
     pub recall_strategy: u64,
     /// Offload (memory compaction) latency in milliseconds (last observed).
     pub offload_latency_ms: u64,
+    /// Total filtered vector queries executed (TEC-04).
+    pub total_filtered_vector_queries: u64,
+    /// Total brute-force fallback queries executed when ANN yielded no matches (TEC-04).
+    pub brute_fallback_queries: u64,
+    /// Warm ids the co-access warmer handed to the read path (`FIND-939`).
+    ///
+    /// The denominator of `cache_warmer_prefetch_hits`: each attempt is one
+    /// `get()` materialization the warmer caused. A hit count with no
+    /// denominator cannot say whether the warmer pays — only that it landed.
+    pub cache_warmer_prefetch_attempts: u64,
+    /// Warm ids the read path materialized and inserted into the volatile cache
+    /// because the co-access warmer suggested them (`FIND-939`).
+    ///
+    /// A placement, not a re-read. `hits == attempts` is FIND-935's finding read
+    /// off production numbers: the warmer moves the work (+66.8% p50 with it on)
+    /// rather than removing it.
+    pub cache_warmer_prefetch_hits: u64,
     /// Per-subsystem memory breakdown at snapshot time.
     pub memory: MemoryBreakdownSnapshot,
 }

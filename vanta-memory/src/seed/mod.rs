@@ -7,10 +7,10 @@
 //! actually did (`created` / `updated` / `unchanged`).
 //!
 //! Persistence parity:
-//! - skills → `skills_extract/<sanitized scope>` with the exact [`StoredSkill`]
+//! - skills → `skills_extract/<sanitized scope>` with the exact `StoredSkill`
 //!   payload shape written by MEM-06's sink, so existing readers see them.
 //! - persona → `persona/<sanitized session_key>` / key `persona.md` as a
-//!   [`PersonaRecord`], readable by [`get_persona`].
+//!   `PersonaRecord`, readable by `get_persona`.
 //!
 //! Note: seeded persona content is operator-provided (trusted file), so it
 //! bypasses the LLM-output XML escaping of the generator.
@@ -121,14 +121,18 @@ pub fn test_render_md(record: &vantadb::sdk::MemoryRecord) -> String {
                 .map(serde_json::Value::Number)
                 .unwrap_or(serde_json::Value::Null),
             vantadb::sdk::Value::String(s) => serde_json::Value::String(s.clone()),
-            vantadb::sdk::Value::DateTime(dt) => serde_json::Value::String(dt.to_rfc3339()),
+            vantadb::sdk::Value::DateTime(dt) => {
+                serde_json::Value::String(vantadb::sdk::tsfmt::to_rfc3339(*dt))
+            }
             vantadb::sdk::Value::ListString(xs) => serde_json::Value::from(xs.clone()),
             vantadb::sdk::Value::ListInt(xs) => serde_json::Value::from(xs.clone()),
             vantadb::sdk::Value::ListFloat(xs) => serde_json::Value::from(xs.clone()),
             vantadb::sdk::Value::ListBool(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListDateTime(xs) => {
-                serde_json::Value::from(xs.iter().map(|dt| dt.to_rfc3339()).collect::<Vec<_>>())
-            }
+            vantadb::sdk::Value::ListDateTime(xs) => serde_json::Value::from(
+                xs.iter()
+                    .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
+                    .collect::<Vec<_>>(),
+            ),
         };
         meta_obj.insert(k.clone(), jv);
     }
@@ -273,6 +277,9 @@ fn apply_persona(
         },
         generated_at_ms: now,
         generated_at: epoch_ms_to_rfc3339(now),
+        scene_versions: None,
+        source_episode_ids: Vec::new(),
+        source_scene_names: Vec::new(),
     };
     let mut metadata = MemoryMetadata::new();
     metadata.insert("kind".into(), vantadb::sdk::Value::String("persona".into()));

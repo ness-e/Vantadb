@@ -2,13 +2,13 @@
 title: VantaDB 5-Minute Quickstart
 kind: howto
 status: active
-description: This quickstart validates the current v0.8.0 boundary from pre-built artifacts
+description: This quickstart validates the current v0.9.0 boundary from pre-built artifacts
 tags: [vantadb]
 ---
 
 # VantaDB 5-Minute Quickstart
 
-This quickstart validates the current v0.8.0 boundary from pre-built artifacts
+This quickstart validates the current v0.9.0 boundary from pre-built artifacts
 (no clone, no Rust toolchain required): install `vantadb-py` from PyPI /
 `vantadb` from npm, or use the embedded CLI. The from-source path for
 contributors is kept in §1–§4.
@@ -39,7 +39,9 @@ skip the wizard with `--no-wizard` / `-NoWizard`:
 
 Preview the installer→wizard chain without effects (or verify manually by
 downloading the script first and comparing its hash with the published
-`.sha256` release asset):
+`.sha256` release asset — the script itself verifies that asset **fail-closed**:
+missing, malformed or mismatched `.sha256` aborts the install with a non-zero
+exit, per `FIND-641`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ness-e/Vantadb/main/scripts/install.sh -o install.sh
@@ -51,8 +53,8 @@ irm https://raw.githubusercontent.com/ness-e/Vantadb/main/scripts/install.ps1 -O
 pwsh -NoProfile -File install.ps1 -DryRun
 ```
 
-> **Note**: the Python examples in §5 use `vantadb-py>=0.8.0` from PyPI
-> (`pip install vantadb-py==0.8.0` — verified 2026-10-06: vector/text/hybrid
+> **Note**: the Python examples in §5 use `vantadb-py==0.9.0` from PyPI
+> (`pip install vantadb-py==0.9.0` — verified 2026-10-20: vector/text/hybrid
 > search green in a clean venv, no Rust toolchain).
 > TypeScript examples live in [`vantadb-ts/examples/`](../../vantadb-ts/examples/)
 > (LangChain, LlamaIndex, Vercel AI SDK — indexed in [examples/README.md](../../examples/README.md)).
@@ -110,7 +112,7 @@ Expected result: `get` prints `local durable memory`, and `list` shows
 > python -m venv .venv
 > .\.venv\Scripts\Activate.ps1
 > python -m pip install --upgrade pip
-> pip install vantadb-py==0.8.0
+> pip install vantadb-py==0.9.0
 > ```
 >
 > From-source install (contributors):
@@ -140,7 +142,7 @@ GitHub Release, install it directly without needing the Rust toolchain:
 python -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip pytest
-pip install ./dist/vantadb_py-0.8.0-*.whl
+pip install ./dist/vantadb_py-0.9.0-*.whl
 ```
 
 Wheels are attached to each GitHub Release (`release-wheels.yml`) and built
@@ -158,9 +160,10 @@ pip install --upgrade pip
 pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ vantadb-py
 ```
 
-> **Note**: TestPyPI carries the same version (`0.8.0`). Both registries publish
-> via OIDC trusted publishing (no API tokens). Production PyPI is available
-> since 0.6.1 — prefer it over TestPyPI.
+> **Note**: production PyPI carries the current release (`0.9.0`, verified
+> 2026-10-20) — prefer it. TestPyPI is behind (latest `0.6.1`) and exists
+> only for pre-release testing. Both registries publish via OIDC trusted
+> publishing (no API tokens).
 
 ## 5. Search by Vector, Text, and Hybrid Retrieval
 
@@ -253,7 +256,7 @@ and re-run audit (verified 2026-09-15: `passed: true` after rebuild).
 VantaDB is BYO-vector by default — you pass `vector=[...]` as above. For fully offline use, enable the optional `embed-local` feature (no Ollama, no network):
 
 ```bash
-# 1. Download the default model (384d, 220 MB ONNX, 691 MB total)
+# 1. Download the default model (384d, 448 MB ONNX, 919 MB total)
 python embeddings/download.py --only multilingual-e5-small
 
 # 2. Run with embed-local (Rust + CLI + MCP + SQL)
@@ -261,7 +264,8 @@ cargo run --features embed-local --bin vanta-cli -- --help
 VANTADB_EMBEDDING_PROVIDER=local VANTADB_LOCAL_MODEL=embeddings/models/multilingual-e5-small/onnx \
   cargo run --features embed-local --bin vanta-cli -- put --db ./quickstart_data --namespace agent/main --key hello --payload "hola mundo"
 
-# 3. SQL auto-embed now works offline: VECTOR_SEARCH('hola mundo') → LocalOnnxProvider
+# 3. SQL auto-embed now works offline: IQL vector condition `<campo> ~ "hola mundo", min = 0.88` → LocalOnnxProvider
+#    (IQL no tiene `VECTOR_SEARCH(...)`: la condición vectorial es el operador `~` con umbral `min`)
 # 4. Verify without downloading (CI-friendly)
 python embeddings/verify.py --check
 ```
@@ -270,27 +274,27 @@ python embeddings/verify.py --check
 
 ### If ONNX Runtime or the model does not load
 
-VantaDB degrades gracefully instead of crashing: when local embeddings cannot
-load, all access keeps working with **deterministic dummy embeddings** — no
-panic, no abort — but similarity scores are **not semantic**, so vector recall
-quality is meaningless until the real model is restored. What you can observe:
+By default (`strict_embeddings = true`), VantaDB **fails closed** with `Error::Embedding`
+when local embeddings are selected (`VANTADB_EMBEDDING_PROVIDER=local`) and the ONNX
+Runtime library or model weights cannot be loaded — it does not silently invent
+synthetic vectors. (Operators who explicitly need non-semantic offline testing must
+opt out via `VANTADB_STRICT_EMBEDDINGS=false` / `VANTADB_ALLOW_DUMMY_EMBEDDINGS=true`.)
+What to check when local embeddings fail to load:
 
 - **ONNX Runtime missing or incompatible** (native ≥ 1.27 is required): the
-  provider logs a warning with `fallback=true` on stderr — e.g.
-  `ONNX Runtime dylib unusable; using deterministic dummy embeddings`
-  (`src/llm.rs`:341-419, regression-tested by
-  `f100_incompatible_dylib_never_panics`). `vanta-cli status` and the MCP
-  `capabilities` tool report the same state in their `embedding` object.
-- **Model files missing**: `put` / `get` / `search` still work; `vanta-cli
-  status` (and the MCP `capabilities` tool) reports `"fallback": true` with the
-  same notice — verify with the commands below.
+  provider logs an explicit `Error::Embedding` diagnostic on stderr
+  (`src/llm.rs`, regression-tested by `f100_incompatible_dylib_never_panics`).
+  `vanta-cli status` and the MCP `capabilities` tool report the exact embedding
+  health state in their `embedding` object.
+- **Model files missing**: `vanta-cli status` (and the MCP `capabilities` tool)
+  reports the missing model diagnostic — verify with the commands below.
 
 To fix it, re-run the wizard — it installs a native ONNX Runtime ≥1.27 into a
 persistent store and sets `ORT_DYLIB_PATH` for the current session (run it in
 the same terminal that launches your client or MCP):
 
 ```powershell
-pwsh setup-embeddings.ps1
+pwsh scripts/setup-embeddings.ps1
 ```
 
 Then verify the wiring offline (no download, no network; both commands must
@@ -308,9 +312,10 @@ wizard in that terminal, or export those variables yourself.
 
 ## Operational Notes & Troubleshooting
 
-- **Record Attributes (`record.key` & `record.payload`):** Returned records expose `.key` (string) and `.payload` (JSON/dict metadata or stored text string). To obtain the deterministic 128-bit graph node ID for `add_edge`, use `VantaDB.memory_node_id(namespace, key)` (or `db.memory_node_id(namespace, key)` / `vantadb.memory_node_id(namespace, key)`).
+- **Record Attributes (`record.key` & `record.payload`):** Returned records expose `.key` (string) and `.payload` (JSON/dict metadata or stored text string). To obtain the deterministic 128-bit graph node ID for `add_edge`, use `db.memory_node_id(namespace, key)` (a static method on `Client`) or the module-level `vantadb.memory_node_id(namespace, key)`.
 - **Path Security (`..` Traversal Rejection):** CLI and MCP file/export commands strictly reject relative paths containing `..` parent traversal components; pass canonical or clean forward relative paths (e.g. `./exports/backup.vanta`).
 - **Orphan Lock Recovery:** If a local server process was terminated abruptly and holds the storage lock, call `POST /api/shutdown` (when running) or ensure no stale `vantadb-server` process remains active before reopening the directory in embedded mode.
+- **Exclusive Process Lock (`.vanta.lock` vs. IDE MCP Server):** VantaDB acquires an exclusive OS-level file lock (`fs2::FileExt::try_lock_exclusive`, `src/storage/engine/init.rs:262-305`) on `<db_path>/.vanta.lock`. While the IDE MCP server (`vanta-cli server --mcp --db <path>`) is running, opening the same `<path>` in write mode from a local Python, Node.js, or CLI script fails immediately with `VANTADB_BUSY` (`DatabaseBusy`). To avoid lock collisions, point local test scripts at a separate `--db` directory, stop the IDE MCP server temporarily, or route operations through the active MCP server.
 - **Pre-allocated Storage Footprint:** VantaDB pre-allocates WAL and storage segments on initialization for zero-allocation write throughput, so a newly initialized database directory consumes several megabytes on disk even with few records.
 
 ## Current Boundary

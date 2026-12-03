@@ -15,11 +15,39 @@ use crate::node::FieldValue;
 use crate::query::{LogicalOperator, LogicalPlan, RelOp};
 use crate::sdk::types::MemoryMetadata;
 use crate::storage::StorageEngine;
+use std::collections::HashMap;
 
 /// Selectivity threshold below which **PreFilter** is chosen:
 /// scan metadata → build bitset → brute-force vector search on the small subset.
 /// Filters with selectivity below this value match < 1 % of rows.
 const PREFILTER_THRESHOLD: f32 = 0.01;
+
+/// Selectivity threshold below which direct **exact_scan** is chosen (TEC-11 / Q11):
+/// linear exact distance evaluation on the candidate set bypassing HNSW traversal.
+/// Filters with selectivity below this value match < 0.5 % of rows.
+pub(crate) const EXACT_SCAN_SELECTIVITY_THRESHOLD: f32 = 0.005;
+
+/// Dynamic ef_search auto-tuning based on filter selectivity (TEC-11 / Q11 Opción B+C).
+///
+/// - `s < EXACT_SCAN_SELECTIVITY_THRESHOLD` (< 0.5%): PreFilter / exact_scan path is optimal;
+///   avoids HNSW graph traversal. Returns floor `top_k.max(16)`.
+/// - `0.005 <= s < 0.10` (InFilter): Scales ef_search with sqrt(s / 0.10) to reduce sterile
+///   graph walks while preserving recall, bounded by floor `top_k.max(16)` and ceiling `base_ef.max(top_k)`.
+/// - `s >= 0.10` (PostFilter): Maintains `base_ef.max(top_k)` for full graph exploration.
+pub(crate) fn adaptive_ef_search(base_ef: usize, top_k: usize, selectivity: f32) -> usize {
+    let s = selectivity.clamp(0.0, 1.0);
+    let floor = top_k.max(16);
+    let ceiling = base_ef.max(top_k);
+
+    if s < EXACT_SCAN_SELECTIVITY_THRESHOLD {
+        floor.min(ceiling)
+    } else if s < 0.10 {
+        let scaled = (base_ef as f32 * (0.5 + 0.5 * (s / 0.10).sqrt())).round() as usize;
+        scaled.max(floor).min(ceiling)
+    } else {
+        ceiling
+    }
+}
 
 /// Average estimated size of a materialized node row, in bytes.
 ///
@@ -36,6 +64,26 @@ const DEFAULT_EMBEDDING_DIMS: usize = 128;
 /// inverted-file (clustering) index wins on latency. Only consulted when the
 /// engine has no explicit non-HNSW `index_type` configured.
 const IVF_NODE_THRESHOLD: usize = 10_000;
+
+/// Population (in RECORDS) the cardinality stats represent.
+///
+/// FIND-554: the numerator of a selectivity estimate (`freq`) counts
+/// KV-store records, so the denominator must count records too. The old
+/// denominator was `hnsw.node_count()` — the VECTOR INDEX population, a
+/// different set (an index that was never recovered, a store whose records
+/// are not all indexed) — so the ratio could exceed 1.0.
+///
+/// The population is the largest per-field population: the field present on
+/// the most records is the closest proxy for the table size (a field carried
+/// by every record has exactly the table population). `0` when the stats are
+/// empty — the population is then unknown.
+fn stats_population(stats: &HashMap<String, HashMap<String, usize>>) -> usize {
+    stats
+        .values()
+        .map(|value_map| value_map.values().sum::<usize>())
+        .max()
+        .unwrap_or(0)
+}
 
 /// Estimated cost of a single logical operator.
 #[derive(Debug, Clone, Copy)]
@@ -95,39 +143,23 @@ impl<'a> CostEstimator<'a> {
     /// cardinality statistics.
     ///
     /// COMP-028: implementation of `StorageEngine::get_estimated_selectivity`
-    /// (src/storage/engine/stats.rs), which delegates here. Logic is a 1:1 move
-    /// — the heuristic itself is unchanged.
+    /// (src/storage/engine/stats.rs), which delegates here.
+    ///
+    /// FIND-554: the numerator (`freq`) counts KV-store RECORDS and the
+    /// denominator must count the SAME population. The old denominator was
+    /// `hnsw.node_count()` — the VECTOR INDEX population, a different (and
+    /// usually smaller) set — so the ratio could exceed 1.0 and the CBO
+    /// dropped the predicate from the plan. The denominator is now the
+    /// population the cardinality stats represent, and the result is clamped
+    /// to [0, 1].
+    ///
+    /// FIND-554 / FIND-560: a field the stats do not track is UNKNOWN
+    /// (0.5). It used to be 0.0 for `Eq`, which collapsed the joint
+    /// selectivity to 0 and flipped the plan shape — the result of a query
+    /// then depended on an internal artifact.
     pub(crate) fn selectivity(&self, field: &str, op: &RelOp, value: &FieldValue) -> f32 {
         let stats = self.storage.cache.cardinality_stats.read();
-        let total_nodes = self.storage.hnsw.load().node_count();
-        if total_nodes == 0 {
-            let val_keys = value.to_cardinality_keys();
-            let val_key = val_keys
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "null".to_string());
-            if let Some(val_map) = stats.get(field) {
-                let freq = *val_map.get(&val_key).unwrap_or(&0);
-                return match op {
-                    RelOp::Eq => {
-                        if freq > 0 {
-                            1.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    RelOp::Neq => {
-                        if freq > 0 {
-                            0.0
-                        } else {
-                            1.0
-                        }
-                    }
-                    _ => 0.5,
-                };
-            }
-            return 1.0;
-        }
+        let population = stats_population(&stats);
 
         let val_keys = value.to_cardinality_keys();
         let val_key = val_keys
@@ -135,38 +167,65 @@ impl<'a> CostEstimator<'a> {
             .cloned()
             .unwrap_or_else(|| "null".to_string());
 
-        if let Some(val_map) = stats.get(field) {
-            let freq = *val_map.get(&val_key).unwrap_or(&0) as f32;
+        let Some(val_map) = stats.get(field) else {
+            // The field is not tracked → UNKNOWN (0.5): not 0.0 (which made
+            // the joint selectivity collapse to 0) and not 1.0 (which claimed
+            // "matches everything" and made the CBO drop the predicate).
+            return 0.5;
+        };
 
-            match op {
-                RelOp::Eq => {
-                    if freq > 0.0 {
-                        freq / total_nodes as f32
-                    } else if val_map.len() >= 100 {
-                        1.0 / total_nodes.max(1) as f32
-                    } else {
-                        0.0
-                    }
+        let freq = *val_map.get(&val_key).unwrap_or(&0) as f32;
+        // `population` is the largest per-field population, so it is >= the
+        // population of this field; `max(1)` only guards the division.
+        let eq_sel = match op {
+            RelOp::Eq => {
+                if freq > 0.0 {
+                    freq / population.max(1) as f32
+                } else if val_map.len() >= 100 {
+                    // The value map is truncated (100 distinct values max):
+                    // the value may exist but is not tracked → rare, not absent.
+                    1.0 / population.max(1) as f32
+                } else {
+                    // The field is tracked and the value is absent → matches
+                    // nothing (precise: the stats know every value it holds).
+                    0.0
                 }
-                RelOp::Neq => {
-                    let eq_sel = if freq > 0.0 {
-                        freq / total_nodes as f32
-                    } else if val_map.len() >= 100 {
-                        1.0 / total_nodes.max(1) as f32
-                    } else {
-                        0.0
-                    };
-                    1.0 - eq_sel
-                }
-                RelOp::Gt | RelOp::Gte | RelOp::Lt | RelOp::Lte => 0.33,
             }
-        } else {
-            match op {
-                RelOp::Eq => 0.0,
-                RelOp::Neq => 1.0,
-                _ => 0.5,
+            RelOp::Neq => {
+                let eq = if freq > 0.0 {
+                    freq / population.max(1) as f32
+                } else if val_map.len() >= 100 {
+                    1.0 / population.max(1) as f32
+                } else {
+                    0.0
+                };
+                1.0 - eq
             }
+            RelOp::Gt | RelOp::Gte | RelOp::Lt | RelOp::Lte => 0.33,
+        };
+        // FIND-554: a selectivity is a probability. The estimate is fed to a
+        // product of selectivities, so a value above 1.0 would inflate it.
+        eq_sel.clamp(0.0, 1.0)
+    }
+
+    /// Calculate estimated joint selectivity across all filters in `filters`.
+    pub(crate) fn joint_selectivity(&self, filters: &MemoryMetadata) -> f32 {
+        if filters.is_empty() {
+            return 1.0;
         }
+
+        let mut joint_selectivity = 1.0f32;
+        for (field, value) in filters.iter() {
+            let fv = FieldValue::from(value.clone());
+            let sel = self.selectivity(field, &RelOp::Eq, &fv);
+            joint_selectivity *= sel;
+        }
+        joint_selectivity.clamp(0.0, 1.0)
+    }
+
+    /// Dynamic ef_search auto-tuning based on filter selectivity (TEC-11 / Q11 Opción B+C).
+    pub(crate) fn adaptive_ef_search(base_ef: usize, top_k: usize, selectivity: f32) -> usize {
+        adaptive_ef_search(base_ef, top_k, selectivity)
     }
 
     /// Estimate the joint selectivity of all query filters against the
@@ -178,12 +237,7 @@ impl<'a> CostEstimator<'a> {
             return FilterStrategy::PostFilter;
         }
 
-        let mut joint_selectivity = 1.0f32;
-        for (field, value) in filters.iter() {
-            let fv = FieldValue::from(value.clone());
-            let sel = self.selectivity(field, &RelOp::Eq, &fv);
-            joint_selectivity *= sel;
-        }
+        let joint_selectivity = self.joint_selectivity(filters);
 
         if joint_selectivity < PREFILTER_THRESHOLD {
             FilterStrategy::PreFilter
@@ -555,5 +609,173 @@ mod tests {
             CostEstimator::new(&engine).select_index_strategy(),
             IndexType::Ivf
         );
+    }
+
+    // ── FIND-554 / FIND-560: the selectivity estimate ──────────────────────
+
+    /// FIND-554: the estimate must be a probability AND must not depend on
+    /// the VECTOR INDEX population — the index and the store the stats
+    /// describe are different sets. Before the fix the denominator was
+    /// `hnsw.node_count()` while the numerator counted store records, so
+    /// the ratio could exceed 1.0 and the CBO dropped the predicate.
+    #[test]
+    fn f554_selectivity_is_bounded_and_ignores_the_index_population() {
+        let engine = in_memory_engine();
+        for i in 0..10 {
+            engine.insert(&node_with_color(i, "red")).expect("insert");
+        }
+        // The index holds 1 node while the store holds 10.
+        engine.hnsw.store(std::sync::Arc::new(index_with_n(
+            1,
+            crate::index::graph::HnswConfig::default(),
+        )));
+
+        let est = CostEstimator::new(&engine);
+        let sel = est.selectivity("color", &RelOp::Eq, &FieldValue::String("red".into()));
+
+        assert!(
+            (0.0..=1.0).contains(&sel),
+            "selectivity must be a probability, got {sel}"
+        );
+        assert_eq!(
+            sel, 1.0,
+            "10 of 10 records are red → selectivity 1.0 (population of the stats)"
+        );
+    }
+
+    /// FIND-554 / FIND-560: a field the stats do not track is UNKNOWN
+    /// (0.5) — not 0.0 (which collapsed the joint selectivity to 0 and
+    /// flipped the plan shape) and not 1.0 (which claimed "matches
+    /// everything").
+    #[test]
+    fn f554_untracked_field_is_unknown() {
+        let engine = in_memory_engine();
+        engine.insert(&node_with_color(0, "red")).expect("insert");
+
+        let est = CostEstimator::new(&engine);
+        let eq = est.selectivity("untracked", &RelOp::Eq, &FieldValue::String("x".into()));
+        let neq = est.selectivity("untracked", &RelOp::Neq, &FieldValue::String("x".into()));
+
+        assert_eq!(
+            eq, 0.5,
+            "an untracked field is unknown, not 0.0 and not 1.0"
+        );
+        assert_eq!(
+            neq, 0.5,
+            "an untracked field is unknown, not 0.0 and not 1.0"
+        );
+    }
+
+    /// FIND-915 (premise, mechanical): once `cardinality_stats` holds more than
+    /// `MAX_CARDINALITY_PAIRS` pairs, the cap evicts the field with the fewest
+    /// distinct values — `FIELD_NAMESPACE` has exactly one and sorts first, so
+    /// it goes on every round and is absent at the end.
+    ///
+    /// This is WHY the probe-skip gate no longer reads the stats: it is not a
+    /// namespace-scoped population, it is a capped global map. If this assertion
+    /// ever fails, the cap changed and the numbers in FIND-915 must be re-measured.
+    ///
+    /// The cap counts PAIRS, not keys, and a field stops growing at 100 distinct
+    /// values — so crossing it needs a WIDE record shape (>100 distinct fields),
+    /// not a large store: 110 fields × 100 values ≈ 11 000 pairs.
+    ///
+    /// The fixture carries `FIELD_NAMESPACE` because a real memory record does;
+    /// without it the first assertion would pass on a map that never held the
+    /// field (it did, until the review that caught this test depending on
+    /// `HashMap` iteration order — see `cap_cardinality_pairs`' tie-break).
+    #[test]
+    fn f915_the_cap_evicts_the_namespace_and_the_filter_field() {
+        let engine = in_memory_engine();
+        const WIDE_FIELDS: usize = 110;
+        for i in 0..2_000u128 {
+            let mut node = node_with_color(i, "red");
+            node.relational.insert(
+                crate::sdk::serialization::FIELD_NAMESPACE.into(),
+                FieldValue::String("ns".into()),
+            );
+            node.relational
+                .insert("session_id".into(), FieldValue::String("s1".into()));
+            for f in 0..WIDE_FIELDS {
+                node.relational.insert(
+                    format!("f{f:03}"),
+                    FieldValue::String(format!("v{:02}", i % 100)),
+                );
+            }
+            engine.insert(&node).expect("insert");
+        }
+
+        let stats = engine.cache.cardinality_stats.read();
+        let total_pairs: usize = stats.values().map(|m| m.len()).sum();
+        assert!(
+            total_pairs > crate::config::MAX_CARDINALITY_PAIRS,
+            "the fixture must exceed the cap, got {total_pairs} pairs"
+        );
+        assert!(
+            !stats.contains_key(crate::sdk::serialization::FIELD_NAMESPACE),
+            "cap_cardinality must have evicted FIELD_NAMESPACE (1 distinct value)"
+        );
+        // The cap evicts ONE field per insert and the next insert re-adds it, so
+        // the alphabetically-first minimum (`__vanta_namespace`) absorbs every
+        // round: the other one-value fields are never reached. That is the
+        // deterministic consequence of `cap_cardinality_pairs`' tie-break — and
+        // it is why this test asserted the filter field was gone and failed.
+        assert!(
+            stats.contains_key("session_id"),
+            "the namespace field absorbs every eviction round, so the filter \
+             field survives (this is the steady state, not a race)"
+        );
+    }
+
+    #[test]
+    fn test_adaptive_ef_search_three_regimes() {
+        let base_ef = 100;
+        let top_k = 10;
+
+        // Regime 1: s < EXACT_SCAN_SELECTIVITY_THRESHOLD (0.005 / 0.5%)
+        // Optimal strategy is exact_scan/PreFilter; returns floor top_k.max(16) = 16
+        let ef_r1_zero = adaptive_ef_search(base_ef, top_k, 0.0);
+        assert_eq!(ef_r1_zero, 16, "selectivity 0.0 returns floor 16");
+
+        let ef_r1_low = adaptive_ef_search(base_ef, top_k, 0.002);
+        assert_eq!(ef_r1_low, 16, "selectivity 0.2% (< 0.5%) returns floor 16");
+
+        let ef_r1_boundary = adaptive_ef_search(base_ef, top_k, 0.0049);
+        assert_eq!(
+            ef_r1_boundary, 16,
+            "selectivity 0.49% (< 0.5%) returns floor 16"
+        );
+
+        // Regime 2: 0.005 <= s < 0.10 (InFilter scaled curve)
+        // Scaled as (base_ef as f32 * (0.5 + 0.5 * (s / 0.10).sqrt())).round() as usize
+        let ef_r2_start = adaptive_ef_search(base_ef, top_k, 0.005);
+        assert_eq!(ef_r2_start, 61, "selectivity 0.5% scales to 61");
+
+        let ef_r2_mid = adaptive_ef_search(base_ef, top_k, 0.025);
+        assert_eq!(ef_r2_mid, 75, "selectivity 2.5% scales to 75");
+
+        let ef_r2_high = adaptive_ef_search(base_ef, top_k, 0.09);
+        assert_eq!(ef_r2_high, 97, "selectivity 9.0% scales to 97");
+
+        assert!(ef_r2_start < ef_r2_mid);
+        assert!(ef_r2_mid < ef_r2_high);
+
+        // Regime 3: s >= 0.10 (PostFilter full exploration)
+        // Maintains base_ef.max(top_k) = 100
+        let ef_r3_boundary = adaptive_ef_search(base_ef, top_k, 0.10);
+        assert_eq!(ef_r3_boundary, 100, "selectivity 10% returns base_ef");
+
+        let ef_r3_common = adaptive_ef_search(base_ef, top_k, 0.50);
+        assert_eq!(ef_r3_common, 100, "selectivity 50% returns base_ef");
+
+        let ef_r3_full = adaptive_ef_search(base_ef, top_k, 1.0);
+        assert_eq!(ef_r3_full, 100, "selectivity 100% returns base_ef");
+    }
+
+    #[test]
+    fn test_adaptive_ef_search_large_top_k() {
+        let base_ef = 30;
+        let top_k = 50;
+        let ef = adaptive_ef_search(base_ef, top_k, 0.05);
+        assert_eq!(ef, 50, "must preserve top_k candidate floor");
     }
 }

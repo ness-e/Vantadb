@@ -1,16 +1,20 @@
 //! Persona generator: first/incremental L3 generation over the record store
 //! (MEM-15, F4).
 //!
-//! Port of TDAM `persona-generator.ts` (304) adapted to VantaDB (Principio
+//! Autonomous memory pipeline `persona-generator.ts` (304) adapted to VantaDB (Principio
 //! 2): there is no `persona.md` file — the persona lives as a JSON record
 //! under the `persona/<session>` namespace and the document body keeps the
-//! navigation appended exactly like the TDAM file did.
+//! navigation appended exactly like the Vanta memory engine file did.
 //!
 //! Flow (`generate_persona`, generic over `R: LlmRunner` because the trait
 //! is not dyn-compatible):
 //! 1. Read the existing persona (navigation stripped).
-//! 2. Detect scenes changed since the last generation (`updated` >
-//!    `generated_at`, RFC3339 fixed-width lexicographic compare).
+//! 2. Detect scenes changed since the last generation against the version
+//!    baseline stored in the record (`scene_versions`: filename → `updated`
+//!    stamp) — a scene counts as changed iff its current pair differs, so a
+//!    write landing in the same millisecond as the generation is still
+//!    detected. Legacy records without a baseline fall back to the
+//!    `updated` > `generated_at` RFC3339 compare.
 //! 3. No changes + existing persona → skip without an LLM call.
 //! 4. Mode: [`PersonaMode::First`] when no persona exists,
 //!    [`PersonaMode::Incremental`] otherwise.
@@ -23,10 +27,11 @@
 //! output returns `success: false` and writes NOTHING — a stored persona is
 //! never lost or corrupted by a bad LLM run.
 //!
-//! Source: `docs/dev/research/tdam/02-scene-persona.md` §26 + TDAM
+//! Source: `docs/api/VANTA_MEMORY.md02-scene-persona.md` §26 + Vanta memory engine
 //! `persona-generator.ts` + `utils/sanitize.ts:288-294`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::core::abstractions::{LlmRunParams, LlmRunner, PersonaMode, SceneIndexEntry};
@@ -44,7 +49,7 @@ use crate::core::scene::scene_navigation::{generate_scene_navigation, strip_scen
 pub const PERSONA_KEY: &str = "persona.md";
 
 /// XML section boundaries whose tags are escaped before persisting (port of
-/// TDAM `utils/sanitize.ts:288-294` — only injection boundaries, never all
+/// Vanta memory engine `utils/sanitize.ts:288-294` — only injection boundaries, never all
 /// angle brackets, so legitimate markdown survives).
 const INJECTION_BOUNDARIES: [&str; 7] = [
     "user-persona",
@@ -114,7 +119,7 @@ pub fn persona_namespace(session_key: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct PersonaRecord {
-    /// Full document: persona body + appended scene navigation (TDAM
+    /// Full document: persona body + appended scene navigation (Vanta memory engine
     /// `persona.md` parity).
     pub content: String,
     /// Mode of the generation that produced this record.
@@ -123,6 +128,19 @@ pub struct PersonaRecord {
     pub generated_at_ms: u64,
     /// Generation time (RFC3339, fixed-width — lexicographic == chrono).
     pub generated_at: String,
+    /// Scene version baseline consumed by this generation (filename →
+    /// `updated` stamp). A scene counts as changed iff its current pair is
+    /// absent or differs — deterministic, no wall-clock ordering. `None`
+    /// on legacy records: falls back to the timestamp compare, which can
+    /// miss a same-millisecond update.
+    #[serde(default)]
+    pub scene_versions: Option<BTreeMap<String, String>>,
+    /// Deterministic provenance: L1 source episode IDs (TEC-15).
+    #[serde(default)]
+    pub source_episode_ids: Vec<String>,
+    /// Deterministic provenance: L2 source scene names (TEC-15).
+    #[serde(default)]
+    pub source_scene_names: Vec<String>,
 }
 
 /// Errors surfaced by the persona layer.
@@ -230,6 +248,32 @@ pub fn generate_persona<R: LlmRunner>(
     result
 }
 
+/// Changed scenes since the last generation: every index entry whose
+/// (filename, `updated`) pair is absent from the stored baseline (or all
+/// live scenes on first run). The version baseline is deterministic — a
+/// scene written in the same millisecond as the previous generation is
+/// still detected. Records without a baseline (pre-versioning) fall back
+/// to the fixed-width RFC3339 timestamp compare (`updated` >
+/// `generated_at`), which can miss a same-millisecond update.
+fn changed_entries<'a>(
+    entries: &'a [SceneIndexEntry],
+    existing: Option<&PersonaRecord>,
+) -> Vec<&'a SceneIndexEntry> {
+    match existing {
+        Some(record) => match &record.scene_versions {
+            Some(baseline) => entries
+                .iter()
+                .filter(|e| baseline.get(&e.filename) != Some(&e.updated))
+                .collect(),
+            None => entries
+                .iter()
+                .filter(|e| e.updated.as_str() > record.generated_at.as_str())
+                .collect(),
+        },
+        None => entries.iter().collect(),
+    }
+}
+
 fn generate_persona_inner<R: LlmRunner>(
     db: &vantadb::sdk::Embedded,
     runner: &R,
@@ -252,16 +296,7 @@ fn generate_persona_inner<R: LlmRunner>(
         Err(err) => return fail(format!("failed to list scenes: {err}")),
     };
 
-    // Changed scenes: everything newer than the last generation (or all live
-    // scenes on first run). Unparseable timestamps cannot occur (fixed-width
-    // RFC3339), so plain string compare is exact.
-    let changed: Vec<&SceneIndexEntry> = match &existing {
-        Some(record) => entries
-            .iter()
-            .filter(|e| e.updated.as_str() > record.generated_at.as_str())
-            .collect(),
-        None => entries.iter().collect(),
-    };
+    let changed = changed_entries(&entries, existing.as_ref());
 
     // Mode is derived from the store: existing persona → incremental.
     let mode = if existing.is_some() {
@@ -270,7 +305,7 @@ fn generate_persona_inner<R: LlmRunner>(
         PersonaMode::First
     };
 
-    // Skip: no changes and a persona already exists (TDAM L143-146).
+    // Skip: no changes and a persona already exists (Vanta memory engine L143-146).
     if existing.is_some() && changed.is_empty() {
         return PersonaGenerationResult {
             success: true,
@@ -340,7 +375,7 @@ fn generate_persona_inner<R: LlmRunner>(
         ));
     }
 
-    // Append fresh navigation over the FULL live index (TDAM L249-250).
+    // Append fresh navigation over the FULL live index (Vanta memory engine L249-250).
     let nav = generate_scene_navigation(&entries);
     let content = if nav.is_empty() {
         body
@@ -348,11 +383,36 @@ fn generate_persona_inner<R: LlmRunner>(
         format!("{body}\n\n{nav}")
     };
 
+    let mut source_episode_ids: Vec<String> = Vec::new();
+    let mut source_scene_names: Vec<String> = Vec::new();
+    for entry in &entries {
+        source_scene_names.push(entry.filename.clone());
+        if let Ok(Some(block)) = get_scene(db, params.session_key, &entry.filename) {
+            for ep_id in block.source_episode_ids {
+                if !source_episode_ids.contains(&ep_id) {
+                    source_episode_ids.push(ep_id);
+                }
+            }
+        }
+    }
+    source_episode_ids.sort();
+    source_episode_ids.dedup();
+    source_scene_names.sort();
+    source_scene_names.dedup();
+
     let record = PersonaRecord {
         content,
         mode,
         generated_at_ms: now,
         generated_at: epoch_ms_to_rfc3339(now),
+        scene_versions: Some(
+            entries
+                .iter()
+                .map(|e| (e.filename.clone(), e.updated.clone()))
+                .collect(),
+        ),
+        source_episode_ids,
+        source_scene_names,
     };
     if let Err(err) = write_persona(db, params.session_key, &record) {
         return fail(format!("failed to persist persona: {err}"));
@@ -379,16 +439,65 @@ fn write_persona(
     let ns = persona_namespace(session_key);
     let key = crate::core::conversation::sanitize_key(PERSONA_KEY);
     let payload = serde_json::to_string(record)?;
+    let mut meta = MemoryMetadata::new();
+    meta.insert("ai_generated".into(), vantadb::sdk::Value::Bool(true));
+    meta.insert(
+        "synthesizer_model".into(),
+        vantadb::sdk::Value::String("persona_generator".into()),
+    );
+    meta.insert("confidence_score".into(), vantadb::sdk::Value::Float(1.0));
+    use sha2::Digest;
+    let hash = format!("{:x}", sha2::Sha256::digest(record.content.as_bytes()));
+    meta.insert("prompt_hash".into(), vantadb::sdk::Value::String(hash));
+    if !record.source_episode_ids.is_empty() {
+        meta.insert(
+            "source_episode_ids".into(),
+            vantadb::sdk::Value::ListString(record.source_episode_ids.clone()),
+        );
+        meta.insert(
+            "derived_from".into(),
+            vantadb::sdk::Value::ListString(record.source_episode_ids.clone()),
+        );
+    }
     db.put(MemoryInput {
         namespace: ns,
-        key,
+        key: key.clone(),
         payload,
-        metadata: MemoryMetadata::new(),
+        metadata: meta,
         vector: None,
         sparse_vector: None,
         ttl_ms: None,
         ..Default::default()
     })?;
+
+    // Lineage: register graph edges derived_from (TEC-15). Guarded: the ids
+    // name nodes nothing materializes today, so this is a declared skip
+    // logged at `debug!`, not an `ERROR` (FIND-747).
+    let now_ms = crate::core::conversation::now_ms();
+    let persona_node_id =
+        crate::core::ontology::entity_node_id(&format!("persona:{session_key}:{key}"));
+    for ep_id in &record.source_episode_ids {
+        let ep_node_id =
+            crate::core::ontology::entity_node_id(&format!("episode:{session_key}:{ep_id}"));
+        crate::core::ontology::ensure_lineage_edge(
+            db,
+            persona_node_id,
+            ep_node_id,
+            "derived_from",
+            now_ms,
+        );
+    }
+    for scene_name in &record.source_scene_names {
+        let scene_node_id =
+            crate::core::ontology::entity_node_id(&format!("scene:{session_key}:{scene_name}"));
+        crate::core::ontology::ensure_lineage_edge(
+            db,
+            persona_node_id,
+            scene_node_id,
+            "derived_from",
+            now_ms,
+        );
+    }
     Ok(())
 }
 
@@ -526,6 +635,64 @@ mod tests {
         assert!(result.updated);
         assert_eq!(result.mode, Some(PersonaMode::Incremental));
         assert_eq!(result.changed_scenes, 1);
+    }
+
+    #[test]
+    fn changed_entries_detects_same_millisecond_update() {
+        // Regression (coverage lane, 2026-11-17): a scene written in the same
+        // millisecond as the generation must still count as changed. The
+        // legacy `updated > generated_at` compare misses it; the version
+        // baseline does not.
+        let ts = "2026-11-17T00:00:01.000Z";
+        let entries = vec![
+            SceneIndexEntry {
+                filename: "s1.md".into(),
+                summary: String::new(),
+                heat: 1,
+                created: ts.into(),
+                updated: ts.into(),
+            },
+            SceneIndexEntry {
+                filename: "s2.md".into(),
+                summary: String::new(),
+                heat: 1,
+                created: ts.into(),
+                updated: ts.into(), // == generated_at: same millisecond
+            },
+        ];
+        let record = PersonaRecord {
+            content: "persona".into(),
+            mode: PersonaMode::Incremental,
+            generated_at_ms: 1_000,
+            generated_at: ts.into(),
+            scene_versions: Some(std::collections::BTreeMap::from([(
+                "s1.md".to_string(),
+                ts.to_string(),
+            )])),
+            source_episode_ids: vec![],
+            source_scene_names: vec![],
+        };
+        let changed = changed_entries(&entries, Some(&record));
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].filename, "s2.md");
+
+        // Same stamps as the baseline → nothing changed (skip path stays).
+        let record = PersonaRecord {
+            scene_versions: Some(std::collections::BTreeMap::from([
+                ("s1.md".to_string(), ts.to_string()),
+                ("s2.md".to_string(), ts.to_string()),
+            ])),
+            ..record
+        };
+        assert!(changed_entries(&entries, Some(&record)).is_empty());
+
+        // Legacy record without baseline: `updated` == `generated_at` misses
+        // the same-millisecond update (documented fallback behaviour).
+        let record = PersonaRecord {
+            scene_versions: None,
+            ..record
+        };
+        assert!(changed_entries(&entries, Some(&record)).is_empty());
     }
 
     #[test]

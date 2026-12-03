@@ -11,9 +11,9 @@ import { Client } from "../vantadb.js";
  * (serde_wasm_bindgen deserializes the HashMap that way).
  */
 
-/** Runtime metadata is a Map<string, Value> — convert for assertions. */
+/** Runtime metadata is a plain object or Map<string, Value> — convert for assertions. */
 function metaOf(m: unknown): Record<string, unknown> {
-  return Object.fromEntries(m as Map<string, unknown>);
+  return m instanceof Map ? Object.fromEntries(m) : (m as Record<string, unknown>);
 }
 
 describe("FIND-01: flat metadata input", () => {
@@ -128,9 +128,10 @@ describe("FIND-01: flat metadata input", () => {
   });
 
   it("deleteByFilter accepts plain values", async () => {
-    const deleted = db.deleteByFilter({ namespace: "flat_filter", filter: [
-      { field: "env", op: "Eq", value: "prod" },
-    ] });
+    const deleted = db.deleteByFilter({
+      namespace: "flat_filter",
+      filter: [{ field: "env", op: "Eq", value: "prod" }],
+    });
     expect(deleted).toBeGreaterThanOrEqual(1n);
     expect(await db.get({ namespace: "flat_filter", key: "x" })).toBeNull();
   });

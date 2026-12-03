@@ -65,11 +65,11 @@ pub(crate) fn py_any_to_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(boolean) = value.extract::<bool>() {
         return Ok(Value::Bool(boolean));
     }
-    if let Ok(dt) = value.extract::<chrono::DateTime<chrono::Utc>>() {
+    // jiff `Timestamp` extraction accepts any tz-aware datetime (fixed offset
+    // or named zone) and normalizes it to the UTC instant — covers both of the
+    // old chrono `Utc`/`FixedOffset` arms.
+    if let Ok(dt) = value.extract::<jiff::Timestamp>() {
         return Ok(Value::DateTime(dt));
-    }
-    if let Ok(dt) = value.extract::<chrono::DateTime<chrono::FixedOffset>>() {
-        return Ok(Value::DateTime(dt.with_timezone(&chrono::Utc)));
     }
     if let Ok(py_list) = value.cast::<pyo3::types::PyList>() {
         if py_list.is_empty() {
@@ -95,17 +95,11 @@ pub(crate) fn py_any_to_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
             }
             return Ok(Value::ListBool(vec));
         }
-        if first.extract::<chrono::DateTime<chrono::Utc>>().is_ok()
-            || first
-                .extract::<chrono::DateTime<chrono::FixedOffset>>()
-                .is_ok()
-        {
+        if first.extract::<jiff::Timestamp>().is_ok() {
             let mut vec = Vec::with_capacity(py_list.len());
             for item in py_list.iter() {
-                if let Ok(dt) = item.extract::<chrono::DateTime<chrono::Utc>>() {
+                if let Ok(dt) = item.extract::<jiff::Timestamp>() {
                     vec.push(dt);
-                } else if let Ok(dt) = item.extract::<chrono::DateTime<chrono::FixedOffset>>() {
-                    vec.push(dt.with_timezone(&chrono::Utc));
                 } else {
                     return Err(PyTypeError::new_err(
                         "List elements must be consistent datetime objects.",
@@ -209,7 +203,9 @@ pub(crate) fn extract_vector<'py>(obj: &Bound<'py, PyAny>, py: Python<'py>) -> P
         }
         let len = buf.item_count();
         if len > MAX_VEC_DIM {
-            return Err(VantaValueError::new_err(format!(
+            // FIND-578 contract: dimension overflow is a ValidationError
+            // (typed), same class the binding layer emits for the same check.
+            return Err(ValidationError::new_err(format!(
                 "vector dimension {len} exceeds maximum {MAX_VEC_DIM}"
             )));
         }
@@ -243,7 +239,9 @@ pub(crate) fn extract_vector<'py>(obj: &Bound<'py, PyAny>, py: Python<'py>) -> P
         }
         let len = buf.item_count();
         if len > MAX_VEC_DIM {
-            return Err(VantaValueError::new_err(format!(
+            // FIND-578 contract: dimension overflow is a ValidationError
+            // (typed), same class the binding layer emits for the same check.
+            return Err(ValidationError::new_err(format!(
                 "vector dimension {len} exceeds maximum {MAX_VEC_DIM}"
             )));
         }
@@ -282,7 +280,7 @@ pub(crate) fn extract_vector<'py>(obj: &Bound<'py, PyAny>, py: Python<'py>) -> P
     })?;
     let len = result.len();
     if len > MAX_VEC_DIM {
-        return Err(VantaValueError::new_err(format!(
+        return Err(ValidationError::new_err(format!(
             "vector dimension {len} exceeds maximum {MAX_VEC_DIM}"
         )));
     }
@@ -318,11 +316,13 @@ pub(crate) fn set_python_value(
     }
 }
 
+/// Stable label for the runtime profile — PascalCase, the same wire value
+/// the core serde emits and the WASM/TS/Node bindings expose (FIND-256).
 pub(crate) fn runtime_profile_label(profile: RuntimeProfile) -> &'static str {
     match profile {
-        RuntimeProfile::Enterprise => "ENTERPRISE",
-        RuntimeProfile::Performance => "PERFORMANCE",
-        RuntimeProfile::LowResource => "LOW_RESOURCE",
+        RuntimeProfile::Enterprise => "Enterprise",
+        RuntimeProfile::Performance => "Performance",
+        RuntimeProfile::LowResource => "LowResource",
     }
 }
 
@@ -392,10 +392,11 @@ pub(crate) fn format_query_result(result: &QueryResult) -> String {
             affected_nodes,
             message,
             node_id,
+            degraded,
         } => {
             format!(
-                "{{affected: {}, message: \"{}\", node_id: {:?}}}",
-                affected_nodes, message, node_id
+                "{{affected: {}, message: \"{}\", node_id: {:?}, degraded: {}}}",
+                affected_nodes, message, node_id, degraded
             )
         }
         QueryResult::StaleContext { node_id } => {
@@ -433,11 +434,13 @@ pub(crate) fn query_result_to_pydict(py: Python, result: &QueryResult) -> PyResu
             affected_nodes,
             message,
             node_id,
+            degraded,
         } => {
             dict.set_item("kind", "write")?;
             dict.set_item("affected_nodes", affected_nodes)?;
             dict.set_item("message", message)?;
             dict.set_item("node_id", node_id.map(|id| id.to_string()))?;
+            dict.set_item("degraded", degraded)?;
         }
         QueryResult::StaleContext { node_id } => {
             dict.set_item("kind", "stale_context")?;
@@ -452,10 +455,12 @@ pub(crate) fn capabilities_to_pydict(
     capabilities: &Capabilities,
 ) -> PyResult<Py<PyAny>> {
     let dict = PyDict::new(py);
-    dict.set_item(
-        "profile",
-        runtime_profile_label(capabilities.runtime_profile),
-    )?;
+    let profile = runtime_profile_label(capabilities.runtime_profile);
+    // FIND-256: `runtime_profile` is the canonical cross-binding key (WASM/TS/
+    // Node shape, PascalCase label); `profile` stays as a documented
+    // backward-compatible alias carrying the same value.
+    dict.set_item("runtime_profile", profile)?;
+    dict.set_item("profile", profile)?;
     dict.set_item("read_only", capabilities.read_only)?;
     dict.set_item("persistence", capabilities.persistence)?;
     dict.set_item("vector_search", capabilities.vector_search)?;
@@ -880,14 +885,14 @@ pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
         CoreError::Validation { .. }
         | CoreError::DuplicateNode(_)
         | CoreError::DimensionMismatch { .. }
-        | CoreError::Serialization(_)
         | CoreError::InvalidInput(_)
-        | CoreError::Schema(_)
         | CoreError::NodeIdCollision(_)
         | CoreError::IqlParse { .. }
         | CoreError::Iql(_) => ValidationError::new_err(err.to_string()),
         CoreError::IncompatibleFormat { .. }
         | CoreError::WALVersionMismatch { .. }
+        | CoreError::Serialization(_)
+        | CoreError::Schema(_)
         | CoreError::Wal(_) => CorruptError::new_err(err.to_string()),
         CoreError::Timeout { .. } => TimeoutError::new_err(err.to_string()),
         CoreError::ResourceLimit(_) => ResourceLimitError::new_err(err.to_string()),
@@ -912,6 +917,8 @@ pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
 /// - `code` — exact `VANTADB_*` wire value from `Error::code()` (cross-binding contract)
 /// - `retriable` — mirrors `is_retriable()`
 /// - `hint` — recovery hint from `recovery_hint()`, `None` when absent
+/// - `line`/`col` — 1-based IQL parse position (FIND-722), set only when the
+///   error is `IqlParse`
 ///
 /// `create_exception!` types cannot carry `#[pymethods]` (static C types), so
 /// `.to_dict()` is exposed as the module-level `error_to_dict()` helper in
@@ -921,14 +928,52 @@ pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
 /// (pyfunctions) and released (`py.detach` closures) — re-acquiring is a
 /// cheap no-op when the GIL is already ours. Attribute set on an exception
 /// instance cannot fail in practice (it has `__dict__`; values are
-/// str/bool/None), so setattr errors are deliberately swallowed.
-fn attach_err_meta(py_err: &PyErr, err: &vantadb::error::Error) {
+/// str/bool/None/int), so setattr errors are deliberately swallowed.
+fn attach_err_meta_parts(
+    py_err: &PyErr,
+    code: &str,
+    retriable: bool,
+    hint: Option<&str>,
+    iql_position: Option<(usize, usize)>,
+) {
     Python::attach(|py| {
         let obj = py_err.value(py);
-        let _ = obj.setattr("code", err.code());
-        let _ = obj.setattr("retriable", err.is_retriable());
-        let _ = obj.setattr("hint", err.recovery_hint());
+        let _ = obj.setattr("code", code);
+        let _ = obj.setattr("retriable", retriable);
+        let _ = obj.setattr("hint", hint);
+        if let Some((line, col)) = iql_position {
+            let _ = obj.setattr("line", line);
+            let _ = obj.setattr("col", col);
+        }
     });
+}
+
+fn attach_err_meta(py_err: &PyErr, err: &vantadb::error::Error) {
+    let position = match err {
+        vantadb::error::Error::IqlParse { line, col, .. } => Some((*line, *col)),
+        _ => None,
+    };
+    attach_err_meta_parts(
+        py_err,
+        err.code(),
+        err.is_retriable(),
+        err.recovery_hint(),
+        position,
+    );
+}
+
+/// Attach canonical ERR-PY-01 error metadata (`code`, `retriable`, `hint`) to a
+/// typed VantaDB exception created outside `map_vanta_error` (e.g. `L0Error`,
+/// `RecallError`), so `.code`/`.retriable`/`.hint` and `error_to_dict()` never
+/// fail with `AttributeError` or missing fields.
+pub(crate) fn with_err_meta(
+    py_err: PyErr,
+    code: &str,
+    retriable: bool,
+    hint: Option<&str>,
+) -> PyErr {
+    attach_err_meta_parts(&py_err, code, retriable, hint, None);
+    py_err
 }
 
 /// Parse a `TraversalDirection` from its Python string name.

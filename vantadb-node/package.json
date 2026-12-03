@@ -1,7 +1,29 @@
 {
   "name": "vantadb-node",
-  "version": "0.9.0",
-  "description": "VantaDB native Node.js bindings via napi-rs — persistent embedded memory & vector search (additional backend to WASM)",
+  "version": "0.10.0",
+  "description": "VantaDB native Node.js bindings via napi-rs - persistent embedded memory & vector search (additional backend to WASM)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ness-e/Vantadb.git",
+    "directory": "vantadb-node"
+  },
+  "homepage": "https://github.com/ness-e/Vantadb#readme",
+  "bugs": "https://github.com/ness-e/Vantadb/issues",
+  "keywords": [
+    "vector-database",
+    "memory",
+    "rag",
+    "embeddings",
+    "graph",
+    "ai",
+    "semantic-search",
+    "agent-memory",
+    "local-first",
+    "hybrid-search",
+    "nodejs",
+    "napi",
+    "native-addon"
+  ],
   "type": "module",
   "main": "./index.cjs",
   "module": "./index.js",
@@ -21,12 +43,17 @@
     "README.md"
   ],
   "scripts": {
-    "build": "napi build --platform --release --js index.cjs && napi build --platform --release --esm --js index.js",
+    "build": "napi build --platform --release --js index.cjs && napi build --platform --release --esm --js index.js && node scripts/patch-exports.mjs",
     "test": "vitest run",
+    "test:electron": "electron tests/electron/main.cjs",
+    "test:electron:asar": "node tests/electron/asar-check.cjs",
     "bench": "node bench/bench-abi.mjs"
   },
   "devDependencies": {
+    "@electron/asar": "^4.3.4",
     "@napi-rs/cli": "^3.8.2",
+    "electron": "45.5.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.0",
     "vitest": "^4.1.11"
   },

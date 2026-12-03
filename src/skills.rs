@@ -1,6 +1,6 @@
 //! Versioned skill store (agent skills / memory skills).
 //!
-//! Port of TDAM `skill-store.ts` + `skill-versioning.ts` onto the entity
+//! Port of specification `skill-store.ts` + `skill-versioning.ts` onto the entity
 //! pattern (D4, plan vanta-memory) — no new storage, no FTS/vec index.
 //!
 //! Layout (all in the `InternalMetadata` partition, `skills` namespace):
@@ -17,21 +17,41 @@
 //! same task and the batch commit is atomic, so a stale `expected_version`
 //! fails with [`Error::ExecutionConflict`] before any write lands.
 //!
-//! `content_hash` is FNV-1a 64-bit (hex) over the content only, mirroring TDAM
+//! `content_hash` is FNV-1a 64-bit (hex) over the content only, mirroring Vanta memory engine
 //! `computeContentHash` — deliberately non-cryptographic: it exists for
 //! idempotency detection, not integrity.
 
 use crate::backend::{BackendPartition, BackendWriteOp};
 use crate::entity::{generate_id, Entity, EntityStore};
 use crate::error::{ChainedError, Error, Result};
-use crate::node::FieldValue;
+use crate::node::{Edge, FieldValue, UnifiedNode};
 use crate::sdk::types::{
     SkillCreateInput, SkillListOptions, SkillListPage, SkillPatchInput, SkillRecord,
     SkillUpdateInput, SkillWriteResult,
 };
 use crate::storage::StorageEngine;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use web_time::{SystemTime, UNIX_EPOCH};
+
+/// Bug-to-Fix resolution pattern (PI-3 / MGR-24).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BugFixPattern {
+    /// Unique identifier for this bugfix pattern (e.g. "bf_123" or deterministic name).
+    pub id: String,
+    /// Symptom / error description observed.
+    pub symptom: String,
+    /// Diagnosed root cause of the failure.
+    pub root_cause: String,
+    /// Summary of the fix applied.
+    pub fix_summary: String,
+    /// List of file paths touched to resolve the bug.
+    pub files_touched: Vec<String>,
+    /// Regression test added or verified to prevent recurrence.
+    pub regression_test: String,
+}
 
 /// Namespace holding all skill entities (contract: "namespace `skills`").
 pub const SKILL_NS: &str = "skills";
@@ -39,6 +59,12 @@ pub const SKILL_NS: &str = "skills";
 pub const SKILL_COLLECTION: &str = "skill";
 /// Collection holding the unique partial index `(owner, name) WHERE is_head`.
 pub const SKILL_HEAD_COLLECTION: &str = "skill_head";
+/// Collection holding the per-skill head pointer (`skill_id` → head
+/// `version`), written atomically with every head change (SK-02 /
+/// FIND-607). Lets `get_head` resolve in O(1) instead of scanning every
+/// version row; skills written before this index existed fall back to the
+/// version scan.
+pub const SKILL_HEAD_ID_COLLECTION: &str = "skill_head_id";
 /// TTL cleanup keeps this many most-recent non-head versions per skill.
 pub const KEEP_RECENT: usize = 3;
 
@@ -46,14 +72,33 @@ pub const KEEP_RECENT: usize = 3;
 pub struct SkillStore<'a> {
     engine: &'a StorageEngine,
     entities: EntityStore<'a>,
+    /// Serializes skill write operations (check_version + commit_new_head)
+    /// to prevent TOCTOU races between concurrent writers (NOT-03 / FIND-605).
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl<'a> SkillStore<'a> {
     /// Wrap a storage engine reference.
+    ///
+    /// FIND-661: the store shares the **engine-owned** `sdk_skill_write_lock`,
+    /// so every store and every `Embedded` wrapper over this engine
+    /// serializes the check_version + commit_new_head pair against each
+    /// other — a per-store lock let direct `SkillStore::new` callers (the
+    /// MCP server path) race SDK callers on the same `(owner, name)` head.
     pub fn new(engine: &'a StorageEngine) -> Self {
         Self {
             engine,
             entities: EntityStore::new(engine),
+            write_lock: engine.sdk_skill_write_lock.clone(),
+        }
+    }
+
+    /// Wrap a storage engine reference sharing an existing write lock.
+    pub fn with_shared_lock(engine: &'a StorageEngine, write_lock: Arc<Mutex<()>>) -> Self {
+        Self {
+            engine,
+            entities: EntityStore::new(engine),
+            write_lock,
         }
     }
 
@@ -61,8 +106,25 @@ impl<'a> SkillStore<'a> {
 
     /// Resolve the current head of `skill_id`, or `None` when the skill
     /// does not exist.
+    ///
+    /// SK-02 / FIND-607: O(1) via the `skill_head_id` pointer written
+    /// atomically with every head change. The version scan remains only
+    /// as a clean fallback for rows written before the pointer existed
+    /// (legacy data) or when the pointer is stale.
     pub fn get_head(&self, skill_id: &str) -> Result<Option<SkillRecord>> {
         validate_skill_id(skill_id)?;
+        if let Some(index) = self
+            .entities
+            .get(SKILL_NS, SKILL_HEAD_ID_COLLECTION, skill_id)?
+        {
+            let version = int_field(&index, "version")? as u64;
+            if let Some(record) = self.get_version(skill_id, version)? {
+                if record.is_head {
+                    return Ok(Some(record));
+                }
+            }
+            // Stale pointer — fall through to the scan.
+        }
         for row in self.scan_versions(skill_id)? {
             if bool_field(&row, "is_head")? {
                 return Ok(Some(entity_to_record(row)?));
@@ -107,36 +169,87 @@ impl<'a> SkillStore<'a> {
 
     /// List skill heads (current versions) with optional owner / name-prefix
     /// filters, ordered by name.
+    ///
+    /// SK-03 / FIND-607: the `owner_agent` / `name_prefix` filters and the
+    /// `offset`/`limit` window are applied on the lightweight `skill_head`
+    /// index rows **before** any version row is read, and the page's rows
+    /// are fetched in a single `get_many` batch — no N+1 reads and the
+    /// resident set of full records is bounded to the requested page.
     pub fn list(&self, opts: SkillListOptions) -> Result<SkillListPage> {
         let page = self
             .entities
             .list(SKILL_NS, SKILL_HEAD_COLLECTION, usize::MAX, 0)?;
-        let mut records = Vec::with_capacity(page.items.len());
-        for index in page.items {
-            let skill_id = str_field(&index, "skill_id")?;
-            let version = int_field(&index, "version")? as u64;
-            let Some(head) = self.get_version(&skill_id, version)? else {
-                continue; // stale index row (should not happen under batch writes)
-            };
-            if let Some(owner) = &opts.owner_agent {
-                if head.owner_agent != *owner {
-                    continue;
-                }
-            }
-            if let Some(prefix) = &opts.name_prefix {
-                if !head.name.starts_with(prefix.as_str()) {
-                    continue;
-                }
-            }
-            records.push(head);
-        }
-        records.sort_by(|a, b| a.name.cmp(&b.name));
-        let total = records.len();
-        let items = records
+        let mut matched: Vec<&Entity> = page
+            .items
+            .iter()
+            .filter(|index| {
+                let owner_ok = match &opts.owner_agent {
+                    Some(owner) => {
+                        index.fields.get("owner_agent").and_then(FieldValue::as_str)
+                            == Some(owner.as_str())
+                    }
+                    None => true,
+                };
+                let prefix_ok = match &opts.name_prefix {
+                    Some(prefix) => index
+                        .fields
+                        .get("name")
+                        .and_then(FieldValue::as_str)
+                        .is_some_and(|n| n.starts_with(prefix.as_str())),
+                    None => true,
+                };
+                owner_ok && prefix_ok
+            })
+            .collect();
+        // Stable sort by `name` preserves the pre-change output order:
+        // `entities.list` already orders by id (`{owner}#{name}`), so
+        // equal names keep that relative order.
+        matched.sort_by(|a, b| {
+            let an = a
+                .fields
+                .get("name")
+                .and_then(FieldValue::as_str)
+                .unwrap_or_default();
+            let bn = b
+                .fields
+                .get("name")
+                .and_then(FieldValue::as_str)
+                .unwrap_or_default();
+            an.cmp(bn)
+        });
+        let total = matched.len();
+        let window: Vec<(String, u64)> = matched
             .into_iter()
             .skip(opts.offset)
             .take(opts.limit)
+            .map(|index| {
+                Ok((
+                    str_field(index, "skill_id")?,
+                    int_field(index, "version")? as u64,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        let keys: Vec<Vec<u8>> = window
+            .iter()
+            .map(|(skill_id, version)| version_key(skill_id, *version))
             .collect();
+        let key_refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+        let rows = self
+            .engine
+            .get_many_from_partition(BackendPartition::InternalMetadata, &key_refs)?;
+        let mut by_key: HashMap<Vec<u8>, Entity> = HashMap::with_capacity(rows.len());
+        for (key, bytes) in rows {
+            let entity: Entity = serde_json::from_slice(&bytes)
+                .map_err(|e| Error::serialization(ChainedError::with_source("skill version", e)))?;
+            by_key.insert(key, entity);
+        }
+        let mut items = Vec::with_capacity(window.len());
+        for key in &keys {
+            let Some(entity) = by_key.remove(key) else {
+                continue; // stale index row (should not happen under batch writes)
+            };
+            items.push(entity_to_record(entity)?);
+        }
         Ok(SkillListPage { items, total })
     }
 
@@ -149,6 +262,7 @@ impl<'a> SkillStore<'a> {
     /// `idempotent = true`. A different content under the same `(owner, name)`
     /// is rejected with `ExecutionConflict` (unique partial index).
     pub fn create(&self, input: SkillCreateInput) -> Result<SkillWriteResult> {
+        let _guard = self.write_lock.lock();
         validate_owner(&input.owner_agent)?;
         validate_name(&input.name)?;
         let content_hash = fnv1a_64(&input.content);
@@ -194,6 +308,11 @@ impl<'a> SkillStore<'a> {
                 key: head_index_key(&input.owner_agent, &input.name),
                 value: serialize_entity(&head_index_entity(&record))?,
             },
+            BackendWriteOp::Put {
+                partition: BackendPartition::InternalMetadata,
+                key: head_id_index_key(&record.skill_id),
+                value: serialize_entity(&head_id_index_entity(&record))?,
+            },
         ])?;
         Ok(SkillWriteResult {
             record,
@@ -212,6 +331,7 @@ impl<'a> SkillStore<'a> {
         expected_version: u64,
         input: SkillUpdateInput,
     ) -> Result<SkillWriteResult> {
+        let _guard = self.write_lock.lock();
         let head = self.require_head(skill_id)?;
         self.check_version(skill_id, &head, expected_version)?;
         let new_content_hash = fnv1a_64(&input.content);
@@ -250,6 +370,7 @@ impl<'a> SkillStore<'a> {
         expected_version: u64,
         input: SkillPatchInput,
     ) -> Result<SkillWriteResult> {
+        let _guard = self.write_lock.lock();
         let head = self.require_head(skill_id)?;
         self.check_version(skill_id, &head, expected_version)?;
         let new_content = input.content.unwrap_or_else(|| head.content.clone());
@@ -290,6 +411,7 @@ impl<'a> SkillStore<'a> {
     /// `expected_version` must match the current head (optimistic lock).
     /// Returns `true` when the skill existed.
     pub fn delete(&self, skill_id: &str, expected_version: u64) -> Result<bool> {
+        let _guard = self.write_lock.lock();
         let Some(head) = self.get_head(skill_id)? else {
             return Ok(false);
         };
@@ -309,15 +431,20 @@ impl<'a> SkillStore<'a> {
             partition: BackendPartition::InternalMetadata,
             key: head_index_key(&head.owner_agent, &head.name),
         });
+        ops.push(BackendWriteOp::Delete {
+            partition: BackendPartition::InternalMetadata,
+            key: head_id_index_key(&head.skill_id),
+        });
         self.write_batch(ops)?;
         Ok(true)
     }
 
     /// Delete expired non-head versions of a skill, keeping the
-    /// [`KEEP_RECENT`] most-recent non-head versions (port of TDAM
+    /// [`KEEP_RECENT`] most-recent non-head versions (port of specification
     /// `cleanupExpiredVersionsForSkill`). Returns the number of versions
     /// deleted. The head is never deleted by TTL.
     pub fn cleanup_expired_versions(&self, skill_id: &str, now: u64) -> Result<usize> {
+        let _guard = self.write_lock.lock();
         validate_skill_id(skill_id)?;
         let mut rows = self.scan_versions(skill_id)?;
         rows.sort_by_key(|e| e.fields.get("version").and_then(FieldValue::as_int));
@@ -351,6 +478,256 @@ impl<'a> SkillStore<'a> {
             self.write_batch(ops)?;
         }
         Ok(deleted)
+    }
+
+    /// Record a Bug->Fix resolution pattern (PI-3 / MGR-24).
+    /// Stores the pattern in the SkillStore and creates causal edges
+    /// (`caused_by` and `resolved_by`) in the graph.
+    pub fn record_bugfix(&self, pattern: BugFixPattern) -> Result<SkillWriteResult> {
+        let name = if pattern.id.starts_with("bugfix_") {
+            pattern.id.clone()
+        } else {
+            format!("bugfix_{}", pattern.id)
+        };
+        let files_list = if pattern.files_touched.is_empty() {
+            "none".to_string()
+        } else {
+            pattern
+                .files_touched
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let content = format!(
+            "# BugFix Pattern: {}\n\n## Symptom\n{}\n\n## Root Cause\n{}\n\n## Fix Summary\n{}\n\n## Files Touched\n{}\n\n## Regression Test\n{}\n",
+            pattern.id,
+            pattern.symptom,
+            pattern.root_cause,
+            pattern.fix_summary,
+            files_list,
+            pattern.regression_test
+        );
+
+        let mut metadata = std::collections::BTreeMap::new();
+        metadata.insert("category".into(), "bugfix".into());
+        metadata.insert("symptom".into(), pattern.symptom.clone());
+        metadata.insert("root_cause".into(), pattern.root_cause.clone());
+        metadata.insert("fix_summary".into(), pattern.fix_summary.clone());
+        metadata.insert(
+            "files_touched".into(),
+            serde_json::to_string(&pattern.files_touched).unwrap_or_default(),
+        );
+        metadata.insert("regression_test".into(), pattern.regression_test.clone());
+
+        let input = SkillCreateInput {
+            owner_agent: "bugfix".to_string(),
+            name,
+            description: format!("BugFix for: {}", pattern.symptom),
+            content,
+            metadata,
+            ttl_secs: None,
+        };
+
+        let result = self.create(input)?;
+
+        // Causal graph nodes and edges
+        let sym_id = rand::random::<u128>();
+        let root_id = rand::random::<u128>();
+        let fix_id = rand::random::<u128>();
+
+        let mut sym_node = UnifiedNode::new(sym_id);
+        sym_node.set_field("kind", FieldValue::String("symptom".into()));
+        sym_node.set_field("text", FieldValue::String(pattern.symptom.clone()));
+        sym_node.set_field("bug_id", FieldValue::String(pattern.id.clone()));
+
+        let mut root_node = UnifiedNode::new(root_id);
+        root_node.set_field("kind", FieldValue::String("root_cause".into()));
+        root_node.set_field("text", FieldValue::String(pattern.root_cause.clone()));
+        root_node.set_field("bug_id", FieldValue::String(pattern.id.clone()));
+
+        let mut fix_node = UnifiedNode::new(fix_id);
+        fix_node.set_field("kind", FieldValue::String("fix".into()));
+        fix_node.set_field("text", FieldValue::String(pattern.fix_summary.clone()));
+        fix_node.set_field("bug_id", FieldValue::String(pattern.id.clone()));
+
+        let caused_by_id = self.engine.intern_label("caused_by");
+        let resolved_by_id = self.engine.intern_label("resolved_by");
+        let now_ms = now_secs() * 1000;
+
+        // sym --caused_by--> root
+        sym_node.edges.push(Edge {
+            target: root_id,
+            label_id: caused_by_id,
+            weight: 1.0,
+            reverse: false,
+            created_at_ms: now_ms,
+        });
+        root_node.edges.push(Edge {
+            target: sym_id,
+            label_id: caused_by_id,
+            weight: 1.0,
+            reverse: true,
+            created_at_ms: now_ms,
+        });
+
+        // sym --resolved_by--> fix
+        sym_node.edges.push(Edge {
+            target: fix_id,
+            label_id: resolved_by_id,
+            weight: 1.0,
+            reverse: false,
+            created_at_ms: now_ms,
+        });
+        fix_node.edges.push(Edge {
+            target: sym_id,
+            label_id: resolved_by_id,
+            weight: 1.0,
+            reverse: true,
+            created_at_ms: now_ms,
+        });
+
+        self.engine.insert(&sym_node)?;
+        self.engine.insert(&root_node)?;
+        self.engine.insert(&fix_node)?;
+
+        Ok(result)
+    }
+
+    /// Query Bug->Fix patterns by symptom text or general query.
+    pub fn query_bugfix(&self, query: &str) -> Result<Vec<BugFixPattern>> {
+        let q_lower = query.to_lowercase();
+        let page = self.list(SkillListOptions {
+            owner_agent: Some("bugfix".into()),
+            limit: usize::MAX,
+            offset: 0,
+            name_prefix: None,
+        })?;
+
+        let mut matches = Vec::new();
+        for record in page.items {
+            let symptom = record.metadata.get("symptom").cloned().unwrap_or_default();
+            let root_cause = record
+                .metadata
+                .get("root_cause")
+                .cloned()
+                .unwrap_or_default();
+            let fix_summary = record
+                .metadata
+                .get("fix_summary")
+                .cloned()
+                .unwrap_or_default();
+            let regression_test = record
+                .metadata
+                .get("regression_test")
+                .cloned()
+                .unwrap_or_default();
+            let files_touched: Vec<String> = record
+                .metadata
+                .get("files_touched")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+
+            let id = record
+                .name
+                .strip_prefix("bugfix_")
+                .unwrap_or(&record.name)
+                .to_string();
+
+            let sym_l = symptom.to_lowercase();
+            let root_l = root_cause.to_lowercase();
+            let fix_l = fix_summary.to_lowercase();
+
+            let q_words: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 1).collect();
+            let all_words_match = !q_words.is_empty()
+                && q_words
+                    .iter()
+                    .all(|w| sym_l.contains(w) || root_l.contains(w) || fix_l.contains(w));
+
+            let matched = query.is_empty()
+                || sym_l.contains(&q_lower)
+                || root_l.contains(&q_lower)
+                || fix_l.contains(&q_lower)
+                || all_words_match
+                || files_touched
+                    .iter()
+                    .any(|f| f.to_lowercase().contains(&q_lower));
+
+            if matched {
+                matches.push(BugFixPattern {
+                    id,
+                    symptom,
+                    root_cause,
+                    fix_summary,
+                    files_touched,
+                    regression_test,
+                });
+            }
+        }
+
+        Ok(matches)
+    }
+
+    /// Query Bug->Fix patterns by affected file path.
+    pub fn query_bugfix_by_file(&self, file_path: &str) -> Result<Vec<BugFixPattern>> {
+        let normalized = file_path.replace('\\', "/").to_lowercase();
+        let page = self.list(SkillListOptions {
+            owner_agent: Some("bugfix".into()),
+            limit: usize::MAX,
+            offset: 0,
+            name_prefix: None,
+        })?;
+
+        let mut matches = Vec::new();
+        for record in page.items {
+            let files_touched: Vec<String> = record
+                .metadata
+                .get("files_touched")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+
+            let touches_file = files_touched.iter().any(|f| {
+                let f_norm = f.replace('\\', "/").to_lowercase();
+                f_norm == normalized
+                    || normalized.ends_with(&f_norm)
+                    || f_norm.ends_with(&normalized)
+            });
+
+            if touches_file {
+                let id = record
+                    .name
+                    .strip_prefix("bugfix_")
+                    .unwrap_or(&record.name)
+                    .to_string();
+                let symptom = record.metadata.get("symptom").cloned().unwrap_or_default();
+                let root_cause = record
+                    .metadata
+                    .get("root_cause")
+                    .cloned()
+                    .unwrap_or_default();
+                let fix_summary = record
+                    .metadata
+                    .get("fix_summary")
+                    .cloned()
+                    .unwrap_or_default();
+                let regression_test = record
+                    .metadata
+                    .get("regression_test")
+                    .cloned()
+                    .unwrap_or_default();
+
+                matches.push(BugFixPattern {
+                    id,
+                    symptom,
+                    root_cause,
+                    fix_summary,
+                    files_touched,
+                    regression_test,
+                });
+            }
+        }
+
+        Ok(matches)
     }
 
     // ── Internal helpers ──
@@ -411,6 +788,11 @@ impl<'a> SkillStore<'a> {
                 partition: BackendPartition::InternalMetadata,
                 key: head_index_key(&new_head.owner_agent, &new_head.name),
                 value: serialize_entity(&head_index_entity(new_head))?,
+            },
+            BackendWriteOp::Put {
+                partition: BackendPartition::InternalMetadata,
+                key: head_id_index_key(&new_head.skill_id),
+                value: serialize_entity(&head_id_index_entity(new_head))?,
             },
         ])?;
         Ok(SkillWriteResult {
@@ -542,6 +924,31 @@ fn head_index_entity(record: &SkillRecord) -> Entity {
     }
 }
 
+/// Head-id index entity: one row per `skill_id` pointing at the current
+/// head version (SK-02 / FIND-607). Written in the same atomic batch as
+/// the version row and the `(owner, name)` index.
+fn head_id_index_entity(record: &SkillRecord) -> Entity {
+    let mut fields = HashMap::new();
+    fields.insert("version".into(), FieldValue::Int(record.version as i64));
+    fields.insert(
+        "owner_agent".into(),
+        FieldValue::String(record.owner_agent.clone()),
+    );
+    fields.insert("name".into(), FieldValue::String(record.name.clone()));
+    fields.insert(
+        "updated_at".into(),
+        FieldValue::Int(record.updated_at as i64),
+    );
+    Entity {
+        namespace: SKILL_NS.into(),
+        collection: SKILL_HEAD_ID_COLLECTION.into(),
+        id: record.skill_id.clone(),
+        fields,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+    }
+}
+
 // ── Field accessors ──
 
 fn str_field(entity: &Entity, name: &str) -> Result<String> {
@@ -584,7 +991,7 @@ fn bool_field(entity: &Entity, name: &str) -> Result<bool> {
 ///
 /// Stable across runs and platforms (unlike `std::hash::DefaultHasher`),
 /// dependency-free, WASM-safe. Non-cryptographic by design — used only for
-/// idempotency detection, mirroring TDAM's MD5 role.
+/// idempotency detection, mirroring Vanta memory engine's MD5 role.
 fn fnv1a_64(input: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in input.as_bytes() {
@@ -630,6 +1037,10 @@ fn head_index_key(owner: &str, name: &str) -> Vec<u8> {
         SKILL_HEAD_COLLECTION,
         &head_entity_id(owner, name),
     )
+}
+
+fn head_id_index_key(skill_id: &str) -> Vec<u8> {
+    entity_key(SKILL_NS, SKILL_HEAD_ID_COLLECTION, skill_id)
 }
 
 fn entity_key(namespace: &str, collection: &str, entity_id: &str) -> Vec<u8> {

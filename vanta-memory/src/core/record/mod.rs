@@ -21,7 +21,7 @@ pub mod lifecycle;
 pub mod l1_reader;
 
 /// MEMG-17 (pieza a): semantic rollback to a retained version — append-only
-/// lineage over `versions` (snapshot restore stays data-only, FIND-287).
+/// lineage over `versions` (legacy snapshot restore stays data-only, FIND-287).
 pub mod rollback;
 
 /// MEMG-21: composite L1 scoring — recency + relevance + importance.
@@ -47,8 +47,15 @@ pub mod l1_batch;
 /// MEM-68: optional capture-approval gate (default off, never-block).
 pub mod approval;
 
+/// TEC-15 (Q4-C): GDPR Art. 17 Right to Erasure cascade from L1 to L2/L3.
+pub mod cascade_forget;
+
 pub use approval::{
     should_gate, ApprovalError, CaptureApprovalConfig, CaptureApprovalQueue, PendingCapture,
+};
+pub use cascade_forget::{
+    forget, put_l3_axiom, CascadeForgetError, CascadeForgetExt, CascadeForgetReceipt,
+    CascadedItemDetail, IntoForgetTarget,
 };
 pub use l1_batch::{extract_dedup_batch, EXTRACT_DEDUP_TASK_ID};
 pub use l1_dedup::{
@@ -57,7 +64,8 @@ pub use l1_dedup::{
 };
 pub use l1_extractor::{extract_l1_memories, extract_l1_segments, L1ExtractorConfig};
 pub use l1_reader::{
-    diff_records, l1_namespace, read_record, read_record_version, read_record_versions,
+    diff_records, is_active_record, l1_namespace, read_active_namespace_records,
+    read_active_session_records, read_record, read_record_version, read_record_versions,
     read_session_records, recall_candidates, run_decay_pass, RecordFieldChange, RecordVersion,
 };
 pub use l1_writer::{apply_dedup_batch, generate_memory_id, write_memory, EmbedFn, L1Error};
@@ -68,7 +76,7 @@ pub use scoring::{
 
 /// Canonical single-record L1 write (vector stripped, node vector separate).
 /// Shared with the dream promotion path (VER-07).
-pub(crate) use l1_writer::put_record;
+pub use l1_writer::put_record;
 
 #[cfg(feature = "embeddings")]
 pub use l1_writer::core_embedding_hook;

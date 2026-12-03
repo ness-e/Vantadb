@@ -49,12 +49,41 @@ VantaDB persists data across four distinct physical formats, each with its own m
 
 ### Format Inventory
 
-| Format | File(s) | Magic | Current Version | Version Type | Defined In |
-|---|---|---|---|---|---|
-| **VantaFile** | `vector_store.vanta` | `b"VFLE"` | `2` (const `VFILE_VERSION`) | `u16` format_version | `src/storage/vfile.rs` |
-| **Vector Index (HNSW)** | `index.bin` | `b"VNDX"` | `8` (const `VECTOR_INDEX_VERSION`) | `u16` format_version | `src/index/graph.rs` |
-| **WAL** | `wal.log`, segments | `b"VWAL"` | `1` | `u32` (cast from `u16`) | `src/wal.rs` (`WalHeader`) |
-| **Schema** | `.vanta.schema` | `b"VTDBv001"` | `1` | `u32` schema_version | `src/schema.rs` (`StorageHeader`) |
+> **Actualizado 2026-10-21 (ADR-0057, waves W2-W6).** El inventario de abajo
+> estaba obsoleto desde W2: las tres formatos de datos tienen ahora una
+> **variante cifrada** con su propio numero de version. La version
+> **plaintext no ha cambiado** (una base existente sigue siendo byte-identica),
+> pero la version maxima legible si.
+
+| Format | File(s) | Magic | Plaintext Version | Encrypted Version | Max Readable | Defined In |
+|---|---|---|---|---|---|---|
+| **VantaFile** | `data/vstore_L{0..3}.vanta`, `data/vector_store.vanta` | `b"VFLE"` | `2` (const `VFILE_VERSION`) | `3` (const `VFILE_ENCRYPTED_VERSION`) | `VFILE_MAX_READABLE_VERSION` | `src/storage/vfile.rs` |
+| **Vector Index (HNSW)** | `data/vector_index.bin` | `b"VNDX"` | `8` (const `VECTOR_INDEX_VERSION`) | `9` (const `VECTOR_INDEX_ENCRYPTED_VERSION`) | `VECTOR_INDEX_MAX_READABLE_VERSION` | `src/index/graph/types.rs` |
+| **WAL** | `data/vanta.wal`, `data/vanta.shard{N}.wal` | `b"VWAL"` | `3` (const `WAL_FORMAT_VERSION`) | `4` (const `WAL_ENCRYPTED_FORMAT_VERSION`) | `WAL_MAX_READABLE_VERSION` | `src/wal.rs` |
+| **Encryption registry** | `data/encryption.registry` | `b"VANTAREG"` | — (nunca en claro) | `1` (formato del registro) | — | `src/crypto/registry.rs` |
+| **Schema** | `.vanta.schema` | `b"VTDBv001"` | `1` | — | — | `src/schema.rs` (`StorageHeader`) |
+
+### Las variantes cifradas (ADR-0057)
+
+La version del **header** es el **marcador de modo**: el lector decide por
+los bytes del disco, nunca por la configuracion.
+
+| Artefacto | Version cifrada | Forma del envelope |
+|---|---|---|
+| WAL | `4` | `[u32 ct_len][u32 crc32c(ct)][12B nonce][ct ‖ 16B tag][32B prev_hash][32B record_hash]` — por frame; el CRC y la cadena de hashes cubren el **ciphertext**, asi que `vanta-cli verify` sigue funcionando **sin clave** |
+| VantaFile | `3` | `[u32 blob_len][12B nonce][ct ‖ 16B tag]` — por nodo; el AAD liga el blob a su offset |
+| HNSW image | `9` | `[12B nonce][ct ‖ 16B tag]` — un envelope por fichero; el AAD liga la imagen a su ruta relativa |
+| backend KV | (sin version propia) | `[12B nonce][ct ‖ 16B tag]` — por valor; el **registro** es el marcador de modo |
+
+Un build **sin** la feature `encryption` rechaza una base cifrada con un error
+explicito (`EncryptionKeyRequired` / `IncompatibleFormat` con el hint "the
+HNSW image is encrypted"), **nunca** con un error de corrupcion. Y un build
+**con** la feature lee las bases plaintext sin cambios.
+
+Las constantes publicas viven en `src/index/graph/types.rs`
+(`VECTOR_INDEX_ENCRYPTED_VERSION`, `VECTOR_INDEX_MAX_READABLE_VERSION`) y se
+documentan en [`docs/api/STORAGE_FORMATS.md`](../../api/STORAGE_FORMATS.md).
+
 
 ### Text Index (derived)
 
@@ -62,10 +91,93 @@ The text index uses a feature-gated versioning scheme:
 
 | Feature | Version | Const |
 |---|---|---|
-| Basic tokenizer | `3` | `TEXT_INDEX_SCHEMA_VERSION = 3` |
-| Advanced tokenizer (`advanced-tokenizer`) | `4` | `TEXT_INDEX_SCHEMA_VERSION = 4` |
+| Basic tokenizer | `4` | `TEXT_INDEX_SCHEMA_VERSION = 4` |
+| Advanced tokenizer (`advanced-tokenizer`) | `5` | `TEXT_INDEX_SCHEMA_VERSION = 5` |
 
-The text index is a derived materialization (rebuildable from canonical data) and uses an internal prefix `b"\xffvanta_text_v3\0"` for key namespacing rather than a magic-byte header.
+The text index is a derived materialization (rebuildable from canonical data) and uses an internal prefix `b"\xffvanta_text_v4\0"` for key namespacing rather than a magic-byte header.
+
+**v4 (`FIND-513`)** is the blind-key layout: the posting key is
+`namespace ‖ 0x00 ‖ tag8(token) tag8(record_key)` with
+`tag8(x) = SHA-256(domain ‖ x)[0..8]`, and the doc/term stats are keyed by tag
+too, so the token and the record key no longer appear in clear. An index written
+by the v3 (clear-key) layout reports an incompatible state (`KEY_FORMAT` +
+`schema_version`) and is **rebuilt on the next writable open**. A **read-only**
+open never rebuilds (it cannot write), so it does not silently answer zero: the
+query path refuses with `sparse_index_schema`-style validation before scanning —
+for text the same guard is `ensure_text_index_query_ready`, for sparse
+`ensure_sparse_index_query_ready`. The rule is "never read with the new lookups",
+and the rejection is what enforces it, not the rebuild.
+
+### Derived namespace/payload index and sparse postings (`FIND-830`)
+
+Same versioning mechanism, same rebuild rule — these partitions are also derived
+materializations, so there is no in-place migration:
+
+| Index | Marker | v1 (clear key) → v2 (blind key) |
+|---|---|---|
+| Derived namespace index | `DERIVED_INDEX_SCHEMA_VERSION` | `namespace ‖ 0x00 ‖ tag8(record_key)` |
+| Derived payload index | `DERIVED_INDEX_SCHEMA_VERSION` | `prefix(ns, field, value)` ‖ `tag8(record_key)` |
+| Sparse postings | `SPARSE_INDEX_SCHEMA_VERSION` + key prefix `v2` | `v2 ‖ namespace ‖ 0x00 ‖ dim ‖ 0x00 ‖ tag8(record_key)` |
+
+`tag8` is the same primitive as the text index (`crate::text_index::blind_tag`),
+with a per-family domain separator so the tags of one record cannot be joined
+across partitions. The **prefixes** are untouched: `namespace_index_prefix`
+(the namespace scan and `list_namespaces`), `payload_index_prefix` (the equality
+filter scan) and `sparse_posting_prefix` (the range scan in
+`src/sdk/search/sparse.rs`) still match their own keys as prefixes — the tag sits
+after them, exactly like `posting_prefix` after `FIND-513`.
+
+A v1 index reports a schema mismatch and is rebuilt (the partition is deleted and
+re-materialized from canonical records) on the next writable open. The sparse
+keys additionally moved to a `v2` key prefix, so a stale entry is not even in the
+same keyspace. Pinned by
+`impl_index::tests::f830_no_clear_record_key_in_derived_or_sparse_keys` and
+`impl_rebuild::tests::f830_clear_key_indexes_are_rejected_and_rebuilt`. Design and
+delta: [`FIND-830`](../tasks/FIND-830.md).
+
+### Keyed blind tags (`FIND-829`): the mode is the marker
+
+The tag stops being a bare `SHA-256` **only when the database is encrypted**. The
+mode is the version: there is no migration step for a plaintext database, because
+the plaintext layout **is** the byte-for-byte layout of today.
+
+| Keyspace | Plaintext (unchanged) | Encrypted (`TagKey::Blind`) |
+|---|---|---|
+| Text index | marker `\xffvanta_text_v4\0`, schema 5/4, `KEY_FORMAT = "namespace\0tag8(token)tag8(record_key)"` | `\xffvanta_text_v5\0`, schema **6/5**, `KEY_FORMAT = "namespace\0tag8k(token)tag8k(record_key)"` |
+| Derived | `DERIVED_INDEX_SCHEMA_VERSION = 2` | **3** |
+| Sparse | `SPARSE_INDEX_SCHEMA_VERSION = 2`, key prefix `v2` | **3**, key prefix `v3` |
+
+`tag8k(x) = HMAC-SHA256(k_blind(family), domain \u2016 x)[0..8]`, with
+`k_blind(family) = HKDF-SHA256(DEK(Artifact::BackendKv), db_salt,
+"vanta:index-blind:v1" \u2016 family)` resolved **once per open** in
+`src/storage/engine/init.rs` (`DbEncryption::tag_key`) and carried on
+`StorageEngine` as an explicit `TagKey` \u2014 never a `thread_local`, never a global:
+a missing key writes a keyless tag into a keyed index, and the only symptom is a
+query that returns nothing.
+
+**Rebuild cost.** Only an **encrypted** database pays it (one pass over all records
+\u00d7 3 keyspaces, on the next writable open or offline with
+`vanta-cli rebuild-index --db <path>`); encryption is opt-in twice and outside
+`default`, so the affected population is ~0. The derivation is a pure function of
+`(DEK, db_salt)` \u2014 invariant under a master-key rotation, which re-wraps the DEK
+without changing it \u2014 so an interrupted rebuild converges to the same result.
+
+**Read-only opens do not rebuild** (`src/sdk/builder.rs`), so the rejection belongs
+to the query path: `ensure_text_index_query_ready` and
+`ensure_sparse_index_query_ready` compare against `TagKey`-derived versions and
+return `Validation` ("reopen it writable or run rebuild_index") instead of an
+empty result set.
+
+The internal-key classifiers accept **both** markers: a stale `v4` entry has to be
+recognised (and counted as stale) instead of being read as a posting.
+
+Pinned by `text_index::tests::f829_unkeyed_tag_is_byte_identical_to_the_historical_tag`
+(no rebuild for the plaintext mode),
+`impl_index::tests::f829_keyed_tag_is_not_recovered_by_dictionary` (the measured
+attack: 40/40 \u2192 0/40) and
+`impl_index::tests::f829_two_databases_tag_the_same_token_differently`.
+Design, rotation contract and what the key does *not* cover:
+[`FIND-829`](../tasks/FIND-829.md).
 
 ### Unified Header (`Header`)
 

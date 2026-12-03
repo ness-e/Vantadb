@@ -48,7 +48,16 @@ import { performance } from "node:perf_hooks";
 process.env.RUST_LOG = process.env.RUST_LOG ?? "warn";
 
 import { VantaDb as NativeVantaDb } from "../index.js";
-import { VantaDB as WasmVantaDB } from "../../vantadb-ts/dist/vantadb.js";
+
+// FIND-668: the WASM/TS peer is loaded lazily, inside `benchWasm()`.
+//
+// It used to be a module-level `import { VantaDB } from
+// "../../vantadb-ts/dist/vantadb.js"`, which made the whole harness
+// unloadable — the native half never ran, which is why the `search_hybrid`
+// number in BENCHMARKS.md §10/§15/§16 went five months without being
+// reproduced. The TS SDK exports the class as `Client` (not `VantaDB`), and
+// the `dist/` directory only exists after building that workspace: the native
+// backend needs neither.
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -59,6 +68,9 @@ const DIM = Number(arg("dim", 64));
 const SEARCHES = Number(arg("searches", 100));
 const BACKENDS = arg("backend", "native,wasm").split(",");
 
+/// Cached WASM/TS backend class (`undefined` = not loaded yet, `null` = absent).
+let wasmBackend;
+
 const NS = "bench";
 
 // Deterministic seed (Regla 9 — dataset determinístico seed 42).
@@ -67,10 +79,7 @@ const VEC_SEED = 42;
 // Percentile — copiado de `.agents/skills/impeccable/scripts/detector/profile/profiler.mjs:95-102`
 const percentile = (sorted, pct) => {
   if (!sorted.length) return 0;
-  const idx = Math.min(
-    sorted.length - 1,
-    Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1),
-  );
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
   return sorted[idx];
 };
 
@@ -90,7 +99,7 @@ const summarize = (samples) => {
 
 // Deterministic pseudo-random vector in [0,1) so both backends see identical data.
 const vec = (seed) => {
-  let s = seed * 2654435761 % 4294967296;
+  let s = (seed * 2654435761) % 4294967296;
   const out = new Array(DIM);
   for (let i = 0; i < DIM; i++) {
     s = (s * 1664525 + 1013904223) % 4294967296;
@@ -154,7 +163,27 @@ async function benchNative() {
   return results;
 }
 
-function benchWasm() {
+/// Load the WASM/TS peer on demand. Returns `null` (and says why) when the
+/// `vantadb-ts` workspace has not been built — the native numbers are the
+/// contract here, and they must not depend on that build.
+async function loadWasm() {
+  if (wasmBackend !== undefined) return wasmBackend;
+  try {
+    const mod = await import("../../vantadb-ts/dist/vantadb.js");
+    wasmBackend = mod.Client ?? null;
+    if (!wasmBackend) {
+      console.log("SKIP wasm backend: vantadb-ts/dist exports no `Client`");
+    }
+  } catch (e) {
+    wasmBackend = null;
+    console.log(`SKIP wasm backend: ${e.message} (run: cd vantadb-ts && npm run build)`);
+  }
+  return wasmBackend;
+}
+
+async function benchWasm() {
+  const WasmVantaDB = await loadWasm();
+  if (!WasmVantaDB) return null;
   const db = WasmVantaDB.create();
   const results = {};
   try {
@@ -206,36 +235,60 @@ const fmt = (r) => {
   const searchVecTotal = (r.search_vector?.mean || 0) * (r.search_vector_ops || 0);
   const searchHybTotal = (r.search_hybrid?.mean || 0) * (r.search_hybrid_ops || 0);
   return [
-    ["insert p50/p95/p99 (ms)", `${fmtMs(r.insert?.p50)} / ${fmtMs(r.insert?.p95)} / ${fmtMs(r.insert?.p99)}`],
+    [
+      "insert p50/p95/p99 (ms)",
+      `${fmtMs(r.insert?.p50)} / ${fmtMs(r.insert?.p95)} / ${fmtMs(r.insert?.p99)}`,
+    ],
     ["insert mean (ms/op)", fmtMs(r.insert?.mean)],
     ["insert throughput (rec/s)", fmtRate(r.insert_ops || 0, insertTotal)],
-    ["search_vector p50/p95/p99 (ms)", `${fmtMs(r.search_vector?.p50)} / ${fmtMs(r.search_vector?.p95)} / ${fmtMs(r.search_vector?.p99)}`],
+    [
+      "search_vector p50/p95/p99 (ms)",
+      `${fmtMs(r.search_vector?.p50)} / ${fmtMs(r.search_vector?.p95)} / ${fmtMs(
+        r.search_vector?.p99,
+      )}`,
+    ],
     ["search_vector mean (ms/op)", fmtMs(r.search_vector?.mean)],
     ["search_vector throughput (ops/s)", fmtRate(r.search_vector_ops || 0, searchVecTotal)],
-    ["search_hybrid p50/p95/p99 (ms)", `${fmtMs(r.search_hybrid?.p50)} / ${fmtMs(r.search_hybrid?.p95)} / ${fmtMs(r.search_hybrid?.p99)}`],
+    [
+      "search_hybrid p50/p95/p99 (ms)",
+      `${fmtMs(r.search_hybrid?.p50)} / ${fmtMs(r.search_hybrid?.p95)} / ${fmtMs(
+        r.search_hybrid?.p99,
+      )}`,
+    ],
     ["search_hybrid mean (ms/op)", fmtMs(r.search_hybrid?.mean)],
     ["search_hybrid throughput (ops/s)", fmtRate(r.search_hybrid_ops || 0, searchHybTotal)],
   ];
 };
 
-console.log(`vantadb-node vs vantadb-ts A/B bench — records=${RECORDS} dim=${DIM} searches=${SEARCHES} vec_seed=${VEC_SEED}`);
-console.log(`note: native=persistent fjall (fsync), wasm=in-memory (no OPFS in Node). WASM init falls back to in-memory on Node.`);
+console.log(
+  `vantadb-node vs vantadb-ts A/B bench — records=${RECORDS} dim=${DIM} searches=${SEARCHES} vec_seed=${VEC_SEED}`,
+);
+console.log(
+  `note: native=persistent fjall (fsync), wasm=in-memory (no OPFS in Node). WASM init falls back to in-memory on Node.`,
+);
 console.log("");
 
 const rows = [];
 for (const backend of BACKENDS) {
-  const res = backend === "native" ? await benchNative() : backend === "wasm" ? benchWasm() : null;
-  if (!res) throw new Error(`unknown backend '${backend}' (use native|wasm|native,wasm)`);
+  const res =
+    backend === "native" ? await benchNative() : backend === "wasm" ? await benchWasm() : null;
+  if (backend !== "native" && backend !== "wasm") {
+    throw new Error(`unknown backend '${backend}' (use native|wasm|native,wasm)`);
+  }
+  if (!res) continue; // wasm skipped (see SKIP line above)
   rows.push({ backend, ...res });
   console.log(`── ${backend} ──`);
   for (const [label, value] of fmt(res)) console.log(`  ${label.padEnd(24)} ${value}`);
   console.log("");
 }
 
-console.log("JSON: " + JSON.stringify({
-  records: RECORDS,
-  dim: DIM,
-  searches: SEARCHES,
-  vec_seed: VEC_SEED,
-  rows,
-}));
+console.log(
+  "JSON: " +
+    JSON.stringify({
+      records: RECORDS,
+      dim: DIM,
+      searches: SEARCHES,
+      vec_seed: VEC_SEED,
+      rows,
+    }),
+);

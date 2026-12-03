@@ -5,6 +5,410 @@ use super::{in_memory_engine, in_memory_read_only, in_memory_tiered_engine, samp
 use crate::backend::BackendPartition;
 use crate::config::Config;
 use crate::node::{NodeTier, UnifiedNode};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[test]
+fn test_snapshot_name_validation_platform_specific() {
+    for bad in ["", ".", "..", "../x", "a/b", "a\\b", "a\nb"] {
+        assert!(
+            StorageEngine::validate_snapshot_name(bad).is_err(),
+            "{bad:?}"
+        );
+    }
+    #[cfg(windows)]
+    for bad in ["C:example", "file:stream", "name.", "name "] {
+        assert!(
+            StorageEngine::validate_snapshot_name(bad).is_err(),
+            "{bad:?}"
+        );
+    }
+    #[cfg(unix)]
+    for good in ["C:example", "file:stream", "name.", "name "] {
+        assert!(
+            StorageEngine::validate_snapshot_name(good).is_ok(),
+            "{good:?}"
+        );
+    }
+}
+
+#[test]
+fn test_snapshot_backend_mirror_excludes_unmanaged_root_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snap");
+    std::fs::create_dir_all(root.join("exports")).expect("exports");
+    std::fs::create_dir_all(&snap).expect("snapshot");
+    std::fs::write(root.join("notes.txt"), b"notes").expect("notes");
+    std::fs::write(root.join("exports/file.bin"), b"export").expect("export");
+    std::fs::write(root.join("9.jnl"), b"journal").expect("journal");
+    mirror_backend_to(&root, &snap, SnapshotBackendKind::Fjall).expect("mirror");
+    assert!(!snap.join("backend/notes.txt").exists());
+    assert!(!snap.join("backend/exports").exists());
+    assert!(snap.join("backend/9.jnl").is_file());
+}
+
+#[test]
+fn test_snapshot_backend_allowlist_requires_exact_numeric_patterns() {
+    use std::ffi::OsStr;
+    for (name, is_dir) in [
+        ("keyspaces", true),
+        ("version", false),
+        ("lock", false),
+        ("0.jnl", false),
+    ] {
+        let name = OsStr::new(name);
+        assert_eq!(
+            backend_entry_is_dir(name, SnapshotBackendKind::Fjall),
+            Some(is_dir)
+        );
+        assert!(!is_backend_entry(name, SnapshotBackendKind::RocksDb));
+    }
+    for (name, is_dir) in [
+        ("CURRENT", false),
+        ("LOCK", false),
+        ("IDENTITY", false),
+        ("LOG", false),
+        ("LOG.old.12", false),
+        ("MANIFEST-12", false),
+        ("OPTIONS-12", false),
+        ("OPTIONS-12.dbtmp", false),
+        ("12.log", false),
+        ("12.sst", false),
+        ("12.ldb", false),
+        ("12.blob", false),
+        ("12.dbtmp", false),
+        ("archive", true),
+    ] {
+        let name = OsStr::new(name);
+        assert_eq!(
+            backend_entry_is_dir(name, SnapshotBackendKind::RocksDb),
+            Some(is_dir)
+        );
+        assert!(!is_backend_entry(name, SnapshotBackendKind::Fjall));
+    }
+    for backend_kind in [SnapshotBackendKind::Fjall, SnapshotBackendKind::RocksDb] {
+        assert_eq!(
+            backend_entry_is_dir(OsStr::new(".vanta.schema"), backend_kind),
+            Some(false)
+        );
+        for name in [
+            "notes.txt",
+            "exports",
+            ".restore_pending",
+            ".restore_pending.lock",
+            ".restore_pending.1.2.3.tmp",
+            ".vanta.lock",
+            "data.pre_restore_1",
+            ".jnl",
+            "x.jnl",
+            "LOG.old.",
+            "LOG.old.x",
+            "MANIFEST-",
+            "MANIFEST-x",
+            "OPTIONS-.dbtmp",
+            "OPTIONS-1x.dbtmp",
+            ".sst",
+            "1a.log",
+            "١.jnl",
+        ] {
+            assert!(!is_backend_entry(OsStr::new(name), backend_kind), "{name}");
+        }
+    }
+    assert_eq!(
+        serde_json::to_string(&SnapshotBackendKind::Fjall).expect("serialize"),
+        "\"fjall\""
+    );
+    assert_eq!(
+        serde_json::to_string(&SnapshotBackendKind::RocksDb).expect("serialize"),
+        "\"rocksdb\""
+    );
+}
+
+#[test]
+fn test_snapshot_in_memory_rejected_before_creating_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut engine = in_memory_engine();
+    engine.data_dir = dir.path().to_path_buf();
+    let error = engine
+        .create_snapshot("memory")
+        .expect_err("in-memory snapshot");
+    assert!(matches!(error, crate::error::Error::InvalidInput(_)));
+    assert!(!dir.path().join("snapshots").exists());
+}
+
+#[test]
+fn test_snapshot_restore_staging_names_require_ascii_digits() {
+    use std::ffi::OsStr;
+    for name in ["data.pre_restore_0", "backend.pre_restore_123"] {
+        assert!(is_restore_staging(OsStr::new(name)), "{name}");
+    }
+    for name in [
+        "data.pre_restore_",
+        "data.pre_restore_backup",
+        "backend.pre_restore_notes",
+        "data.pre_restore_1x",
+        "backend.pre_restore_١",
+    ] {
+        assert!(!is_restore_staging(OsStr::new(name)), "{name}");
+    }
+}
+
+struct MockSnapshotable {
+    calls: AtomicUsize,
+    fail: bool,
+    native_table: PathBuf,
+}
+
+impl crate::backend::Snapshotable for MockSnapshotable {
+    fn checkpoint(&self, path: &std::path::Path) -> crate::error::Result<()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(!path.exists(), "checkpoint destination must not exist");
+        if self.fail {
+            return Err(crate::error::Error::backend_error(
+                "mock checkpoint failure",
+            ));
+        }
+        std::fs::create_dir(path)?;
+        std::fs::write(path.join("CURRENT"), b"native")?;
+        std::fs::write(path.join("MANIFEST-1"), b"native")?;
+        std::fs::hard_link(&self.native_table, path.join("1.sst"))?;
+        Ok(())
+    }
+}
+
+#[test]
+fn test_snapshot_rocksdb_checkpoint_copies_native_files_and_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snapshot");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::create_dir(&snap).expect("snapshot");
+    for name in ["CURRENT", "MANIFEST-1", "1.sst", "notes.txt"] {
+        std::fs::write(root.join(name), b"live").expect("live file");
+    }
+    std::fs::write(root.join(".vanta.schema"), b"schema").expect("schema");
+    let native_table = dir.path().join("native-table");
+    std::fs::write(&native_table, b"native").expect("native table");
+    let mock = MockSnapshotable {
+        calls: AtomicUsize::new(0),
+        fail: false,
+        native_table: native_table.clone(),
+    };
+
+    mirror_rocksdb_checkpoint(&mock, &root, &snap).expect("checkpoint mirror");
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+    for name in ["CURRENT", "MANIFEST-1", "1.sst"] {
+        assert_eq!(
+            std::fs::read(snap.join("backend").join(name)).expect("snapshot file"),
+            b"native"
+        );
+        assert_eq!(std::fs::read(root.join(name)).expect("live file"), b"live");
+    }
+    assert_eq!(
+        std::fs::read(snap.join("backend/.vanta.schema")).expect("schema"),
+        b"schema"
+    );
+    assert!(!snap.join("backend/notes.txt").exists());
+    assert!(!snap.join(".backend_checkpoint").exists());
+    std::fs::write(native_table, b"changed").expect("mutate checkpoint source");
+    assert_eq!(
+        std::fs::read(snap.join("backend/1.sst")).expect("snapshot table"),
+        b"native",
+        "final snapshot must not retain the checkpoint hard link"
+    );
+}
+
+#[test]
+fn test_snapshot_rocksdb_checkpoint_failure_never_copies_live_backend() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snapshot");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::create_dir(&snap).expect("snapshot");
+    std::fs::write(root.join("CURRENT"), b"live").expect("live current");
+    let mock = MockSnapshotable {
+        calls: AtomicUsize::new(0),
+        fail: true,
+        native_table: dir.path().join("unused"),
+    };
+
+    let error = mirror_rocksdb_checkpoint(&mock, &root, &snap).expect_err("checkpoint failure");
+    assert!(matches!(error, crate::error::Error::Backend(_)));
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+    assert!(!snap.join("backend").exists());
+    assert_eq!(std::fs::read(root.join("CURRENT")).expect("live"), b"live");
+}
+
+#[test]
+fn test_snapshot_rocksdb_checkpoint_allows_missing_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snapshot");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::create_dir(&snap).expect("snapshot");
+    let native_table = dir.path().join("native-table");
+    std::fs::write(&native_table, b"native").expect("native table");
+    let mock = MockSnapshotable {
+        calls: AtomicUsize::new(0),
+        fail: false,
+        native_table,
+    };
+    mirror_rocksdb_checkpoint(&mock, &root, &snap).expect("checkpoint without schema");
+    assert!(!snap.join("backend/.vanta.schema").exists());
+    assert!(!snap.join(".backend_checkpoint").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_snapshot_rocksdb_checkpoint_rejects_symlink_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snapshot");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::create_dir(&snap).expect("snapshot");
+    let native_table = dir.path().join("native-table");
+    let target = dir.path().join("external-schema");
+    std::fs::write(&native_table, b"native").expect("native table");
+    std::fs::write(&target, b"outside").expect("external schema");
+    std::os::unix::fs::symlink(&target, root.join(".vanta.schema")).expect("symlink");
+    let mock = MockSnapshotable {
+        calls: AtomicUsize::new(0),
+        fail: false,
+        native_table,
+    };
+    assert!(mirror_rocksdb_checkpoint(&mock, &root, &snap).is_err());
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+    assert!(!snap.join("backend").exists());
+    assert_eq!(std::fs::read(target).expect("external schema"), b"outside");
+}
+
+#[test]
+fn test_snapshot_rocksdb_missing_checkpoint_capability_is_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = in_memory_engine();
+    assert!(engine.backend.as_snapshotable().is_none());
+    let error = engine
+        .capture_rocksdb_backend(dir.path(), dir.path())
+        .expect_err("missing checkpoint capability");
+    assert!(matches!(error, crate::error::Error::Backend(_)));
+    assert!(!dir.path().join("backend").exists());
+    assert!(!dir.path().join(".backend_checkpoint").exists());
+}
+
+#[test]
+fn test_snapshot_backend_current_requires_referenced_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snap");
+    for base in [&root, &snap] {
+        std::fs::create_dir_all(base.join("keyspaces/1")).expect("keyspace");
+        std::fs::write(base.join("keyspaces/1/current"), 2u64.to_le_bytes()).expect("current");
+        std::fs::write(base.join("keyspaces/1/v1"), b"old version").expect("old version");
+    }
+    assert!(!backend_currents_match(&root, &snap).expect("compare currents"));
+    std::fs::write(snap.join("keyspaces/1/v2"), b"new version").expect("version");
+    assert!(backend_currents_match(&root, &snap).expect("compare currents"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_snapshot_mirror_rejects_symlinks_inside_managed_trees() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snap = dir.path().join("snap");
+    std::fs::create_dir_all(root.join("keyspaces/1/tables")).expect("tables");
+    std::fs::create_dir_all(&snap).expect("snapshot");
+    symlink(
+        dir.path().join("outside"),
+        root.join("keyspaces/1/tables/1"),
+    )
+    .expect("symlink");
+    assert!(mirror_backend_to(&root, &snap, SnapshotBackendKind::Fjall).is_err());
+
+    let data = dir.path().join("data");
+    let copy = dir.path().join("copy");
+    std::fs::create_dir_all(&data).expect("data");
+    std::fs::create_dir_all(&copy).expect("copy");
+    symlink(dir.path().join("outside"), data.join("link")).expect("symlink");
+    assert!(mirror_data_dir(&data, &copy).is_err());
+
+    let other_root = dir.path().join("other-root");
+    let other_snap = dir.path().join("other-snap");
+    std::fs::create_dir_all(&other_root).expect("other root");
+    std::fs::create_dir_all(&other_snap).expect("other snapshot");
+    symlink(
+        dir.path().join("outside"),
+        other_root.join("unmanaged-link"),
+    )
+    .expect("symlink");
+    assert!(mirror_backend_to(&other_root, &other_snap, SnapshotBackendKind::Fjall).is_err());
+}
+
+#[test]
+fn test_snapshot_backend_mirror_links_only_immutable_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    let snapshot = dir.path().join("snapshot");
+    let keyspace = root.join("keyspaces/1");
+    std::fs::create_dir_all(keyspace.join("tables")).expect("tables");
+    std::fs::create_dir_all(keyspace.join("blobs")).expect("blobs");
+    std::fs::create_dir_all(&snapshot).expect("snapshot");
+    for (name, contents) in [
+        ("1.jnl", "sealed"),
+        ("2.jnl", "active"),
+        ("keyspaces/1/v1", "version"),
+        ("keyspaces/1/tables/10", "table"),
+        ("keyspaces/1/blobs/11", "blob"),
+        (".restore_pending.2.3.4.tmp", "partial"),
+    ] {
+        std::fs::write(root.join(name), contents).expect("write fixture");
+    }
+    std::fs::write(keyspace.join("current"), 1u64.to_le_bytes()).expect("current");
+    mirror_backend_to(&root, &snapshot, SnapshotBackendKind::Fjall).expect("mirror");
+    let mirrored = snapshot.join("backend");
+    assert!(!mirrored.join(".restore_pending.2.3.4.tmp").exists());
+    for name in [
+        "1.jnl",
+        "2.jnl",
+        "keyspaces/1/current",
+        "keyspaces/1/v1",
+        "keyspaces/1/tables/10",
+        "keyspaces/1/blobs/11",
+    ] {
+        assert_eq!(
+            std::fs::read(root.join(name)).expect("live"),
+            std::fs::read(mirrored.join(name)).expect("snapshot"),
+        );
+    }
+    std::fs::write(root.join("2.jnl"), "changed").expect("change active journal");
+    assert_eq!(
+        std::fs::read(mirrored.join("2.jnl")).expect("snapshot"),
+        b"active"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for name in ["1.jnl", "keyspaces/1/tables/10", "keyspaces/1/blobs/11"] {
+            assert_eq!(
+                std::fs::metadata(root.join(name)).expect("live").ino(),
+                std::fs::metadata(mirrored.join(name))
+                    .expect("snapshot")
+                    .ino(),
+                "{name} must be linked"
+            );
+        }
+        for name in ["2.jnl", "keyspaces/1/current", "keyspaces/1/v1"] {
+            assert_ne!(
+                std::fs::metadata(root.join(name)).expect("live").ino(),
+                std::fs::metadata(mirrored.join(name))
+                    .expect("snapshot")
+                    .ino(),
+                "{name} must be copied"
+            );
+        }
+    }
+}
 
 // ─── Eviction ─────────────────────────────────────────────────
 
@@ -520,8 +924,163 @@ fn test_compact_layout_bfs_twice_idempotent() {
     assert!(engine.get(1).expect("get").is_some());
 }
 
-// ─── Quantization maintenance ─────────────────────────────────
+// ─── FIND-905: the rewrite is licensed by the SEGMENT, not the graph ───
 
+/// A record written with `vector: None` lives in the segment and is registered
+/// in the index, but it can never be the HNSW entry point (`validate_node`
+/// inserts it without touching the graph). `vanta-memory` writes every L1
+/// episode that way, so "the graph has no entry point" is the *normal* state of
+/// a memory database — and it used to license a full segment wipe.
+#[test]
+fn compact_layout_bfs_keeps_vectorless_records() {
+    let engine = in_memory_engine();
+    for id in [41u128, 42] {
+        let mut node = UnifiedNode::new(id);
+        node.vector = crate::node::VectorRepresentations::None;
+        engine.insert(&node).expect("insert vectorless");
+    }
+    assert_eq!(
+        engine.hnsw.load().entry_point(),
+        None,
+        "fixture: a graph of vector-less records has no entry point"
+    );
+
+    let compacted = engine.compact_layout_bfs().expect("compact");
+
+    assert_eq!(
+        compacted, 2,
+        "both live records must be rewritten in the segment's own order"
+    );
+    for id in [41u128, 42] {
+        assert!(
+            engine.get(id).expect("get").is_some(),
+            "record {id} was destroyed by the segment rewrite"
+        );
+    }
+}
+
+/// The FIND-903 shape plus a sibling: delete the only **indexed** record and
+/// the record that had no embedding must still be there afterwards.
+#[test]
+fn compact_layout_bfs_keeps_vectorless_record_after_deleting_the_indexed_one() {
+    let engine = in_memory_engine();
+    engine.insert(&sample_node(1)).expect("insert indexed");
+    let mut plain = UnifiedNode::new(2);
+    plain.vector = crate::node::VectorRepresentations::None;
+    engine.insert(&plain).expect("insert vectorless");
+
+    engine.delete(1, "test").expect("delete indexed");
+    engine.compact_layout_bfs().expect("compact");
+
+    let live = crate::storage::archive::live_record_ids(&engine.vector_store[0].read());
+    assert!(
+        !live.contains(&1),
+        "the purged record must not stay live after the rewrite: {live:?}"
+    );
+    assert!(
+        live.contains(&2),
+        "the vector-less record must stay: {live:?}"
+    );
+    assert!(
+        engine.get(2).expect("get").is_some(),
+        "the vector-less record was destroyed by another record's deletion"
+    );
+}
+
+/// The same predicate in the tier-promotion path: a live record that the graph
+/// never promoted (`nodes_promoted == live_ids.len()` is vacuously true over
+/// it) must not be rewritten away with the promoted ones.
+#[test]
+fn compact_level_keeps_live_records_the_graph_does_not_promote() {
+    let engine = in_memory_tiered_engine();
+    let mut unindexed = UnifiedNode::new(900);
+    unindexed.vector = crate::node::VectorRepresentations::None;
+    let offset = {
+        let mut l0 = engine.vector_store[0].write();
+        crate::storage::ops::write_node_to_vstore(&mut l0, &unindexed).expect("write unindexed")
+    };
+    engine.insert(&sample_node(901)).expect("insert indexed");
+
+    let report = engine.compact_level(0).expect("compact L0");
+
+    let header_id = engine.vector_store[0]
+        .read()
+        .read_header(offset)
+        .map(|h| h.id);
+    assert_eq!(
+        header_id,
+        Some(900),
+        "compact_level wiped a live record it never promoted (report: {report:?})"
+    );
+    assert_eq!(
+        report.reclaimed_bytes, 0,
+        "nothing was reclaimed: the source segment still holds a live record"
+    );
+}
+
+// ─── FIND-904: only the copy the index points at is live in a segment ───
+
+/// A segment keeps **non-tombstoned leftovers** of records that no longer live
+/// there: the tier pipeline copies a record into the next tier and repoints the
+/// index without retiring the source row. When the source segment cannot be
+/// reset (it still holds a live record the pipeline would not promote), the copy
+/// path of the rewrite used to carry the leftover forward — so a record promoted
+/// to `L1` and then purged kept a copy in `L0` **forever**, `vector_store`
+/// reported the residue and no `purged` receipt was possible.
+///
+/// File-backed on purpose: the in-memory segment does not rewrite (CODE-010), so
+/// the drop is not observable there.
+#[test]
+fn compact_layout_bfs_drops_leftovers_of_records_that_live_in_another_segment() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = StorageEngine::open_with_config(
+        dir.path().to_str().expect("utf8 path"),
+        Some(Config::default()),
+    )
+    .expect("open disk engine");
+
+    // A live record the graph does not know — `vector: None`, written through
+    // `insert` (so it exists: it has its KV row) and then dropped from the index,
+    // which is the state the pipeline cannot promote.
+    let mut unindexed = UnifiedNode::new(900);
+    unindexed.vector = crate::node::VectorRepresentations::None;
+    engine.insert(&unindexed).expect("insert vectorless");
+    {
+        let hnsw = engine.hnsw.load();
+        assert!(hnsw.remove_node(900), "fixture: node 900 leaves the graph");
+    }
+    engine.insert(&sample_node(901)).expect("insert indexed");
+
+    // Promote 901 into L1. L0 keeps its row (never tombstoned) and is left
+    // untouched because it still holds the live, unpromoted 900.
+    let report = engine.compact_level(0).expect("compact L0");
+    assert_eq!(report.nodes_promoted, 1, "{report:?}");
+    assert_eq!(
+        report.reclaimed_bytes, 0,
+        "the source segment still holds a live record: {report:?}"
+    );
+
+    engine.compact_layout_bfs().expect("rewrite segments");
+
+    let l0 = engine.vector_store[0].read();
+    let live = crate::storage::archive::live_record_ids(&l0);
+    assert!(
+        live.contains(&900),
+        "a live record the graph does not know must survive the rewrite (FIND-905): {live:?}"
+    );
+    assert!(
+        !live.contains(&901),
+        "the promoted record's leftover in L0 must be dropped, not copied forward: {live:?}"
+    );
+    drop(l0);
+
+    assert!(
+        engine.get(901).expect("get promoted").is_some(),
+        "the authoritative copy in L1 must be intact after the rewrite"
+    );
+}
+
+// ─── Quantization maintenance ─────────────────────────────────
 #[test]
 fn test_run_quantization_maintenance_empty() {
     let engine = in_memory_engine();
@@ -641,15 +1200,14 @@ fn test_rebuild_vector_index_twice_idempotent() {
 // ─── save_vector_index (mmap round-trip persistence) ─────────
 //
 // AUDREP-18: `save_vector_index` must survive a cold-start round trip. It
-// writes the serialized index to a `.bin.tmp` file under a live `MmapMut`,
-// then calls `std::fs::rename` into `vector_index.bin`. On Windows, rename
-// fails while ANY handle (including the memory map) is still open on the
-// source file, so the temp mapping must be dropped before the rename — the
-// same ordering `CPIndex::sync_to_mmap` already uses. This test runs the full
-// mmap flavor of `flush() -> save_vector_index` and then reopens the engine
-// to prove the index round-trips. Linux/macOS tolerates the open-handle
-// rename, so CI-Linux passes even vs the buggy ordering; on Windows the test
-// is the regression gate for the mapping-before-rename strictness.
+// writes the serialized index to a `.bin.tmp` file through `utils::fs::write_atomic`,
+// which syncs the file and drops its handle before renaming to `vector_index.bin`.
+// On Windows, rename fails while ANY handle (including a memory map) is still
+// open on the source file, so the temp handle must be dropped before the rename.
+// This test runs the full mmap flavor of `flush() -> save_vector_index` and then
+// reopens the engine to prove the index round-trips. Linux/macOS tolerates the
+// open-handle rename, so CI-Linux passes even vs the buggy ordering; on Windows
+// the test is the regression gate for the handle-before-rename strictness.
 #[cfg(any(feature = "fjall", feature = "rocksdb"))]
 #[test]
 fn test_save_vector_index_mmap_roundtrip() {
@@ -693,6 +1251,39 @@ fn test_save_vector_index_mmap_roundtrip() {
     assert_eq!(engine2.get(1).expect("get 1").unwrap().id, 1);
     assert_eq!(engine2.get(2).expect("get 2").unwrap().id, 2);
     assert_eq!(engine2.get(3).expect("get 3").unwrap().id, 3);
+}
+
+#[cfg(all(feature = "failpoints", feature = "fjall"))]
+#[test]
+fn flush_does_not_advance_checkpoint_when_index_rename_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().to_str().expect("path");
+    let config = Config {
+        backend_kind: BackendKind::Fjall,
+        mmap_hnsw: false,
+        wal_shards: 1,
+        ..Config::default()
+    };
+    let engine = StorageEngine::open_with_config(path, Some(config)).expect("open");
+    engine.insert(&sample_node(1)).expect("insert first");
+    engine.flush().expect("initial flush");
+    let checkpoint = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("initial checkpoint");
+    assert!(checkpoint > 0);
+    engine.insert(&sample_node(2)).expect("insert second");
+    fail::cfg("atomic_write_before_rename", "return").expect("enable failpoint");
+    let result = engine.flush();
+    fail::remove("atomic_write_before_rename");
+    assert!(result.is_err());
+    assert_eq!(
+        engine
+            .wal_coordinator()
+            .read_checkpoint_seq(&*engine.backend)
+            .expect("checkpoint after failed flush"),
+        checkpoint
+    );
 }
 
 // ─── Recover archived nodes ───────────────────────────────────

@@ -78,8 +78,8 @@ describe("Client WASM Integration", () => {
   });
 
   it("graph operations", async () => {
-    await db.insertNode(1, "root", [0.1, 0.2]);
-    await db.insertNode(2, "child", [0.3, 0.4]);
+    await db.insertNode(1, "root", [0.1, 0.2, 0.0, 0.0]);
+    await db.insertNode(2, "child", [0.3, 0.4, 0.0, 0.0]);
     await db.addEdge(1, 2, "knows", 0.8);
 
     const node = await db.getNode(1);
@@ -116,7 +116,7 @@ describe("Client WASM Integration", () => {
     const snippet = await db.generateSnippet(
       "VantaDB is a vector database for AI agents",
       "vector database",
-      true
+      true,
     );
     expect(snippet).toBeDefined();
     expect(snippet).toContain("vector");
@@ -132,15 +132,16 @@ describe("Client WASM Integration", () => {
     await db.put({ namespace: "ts04", key: "c", payload: "gamma" });
     const total = db.count({ namespace: "ts04" });
     expect(total).toBeGreaterThanOrEqual(3n);
-    const onlyA = db.count({ namespace: "ts04", filters: [
-      { field: "tier", op: "Eq", value: "one" },
-    ] });
+    const onlyA = db.count({
+      namespace: "ts04",
+      filters: [{ field: "tier", op: "Eq", value: "one" }],
+    });
     expect(onlyA).toBe(1n);
   });
 
   it("removeEdge removes a directed edge", async () => {
-    await db.insertNode(101, "u", [0.1]);
-    await db.insertNode(102, "v", [0.2]);
+    await db.insertNode(101, "u", [0.1, 0.0, 0.0, 0.0]);
+    await db.insertNode(102, "v", [0.2, 0.0, 0.0, 0.0]);
     await db.addEdge(101, 102, "links", 0.5);
     const before = db.getNode(101);
     expect(before).not.toBeNull();
@@ -160,6 +161,7 @@ describe("Client WASM Integration", () => {
     const oldRec = db.get({ namespace: "ts04sup", key: "old" });
     expect(oldRec).not.toBeNull();
     expect(Number(oldRec!.version)).toBeGreaterThan(1);
+    expect(oldRec!.superseded_by).toBe("new");
   });
 
   it("similarToKey returns related records", async () => {
@@ -167,19 +169,19 @@ describe("Client WASM Integration", () => {
       namespace: "ts04sim",
       key: "src",
       payload: "x",
-      vector: [1.0, 0.0, 0.0],
+      vector: [0.0, 0.0, 1.0, 0.0],
     });
     await db.put({
       namespace: "ts04sim",
       key: "near",
       payload: "y",
-      vector: [0.99, 0.01, 0.0],
+      vector: [0.0, 0.0, 0.99, 0.01],
     });
     await db.put({
       namespace: "ts04sim",
       key: "far",
       payload: "z",
-      vector: [-1.0, 0.0, 0.0],
+      vector: [0.0, 0.0, -1.0, 0.0],
     });
     const hits = db.similarToKey({ namespace: "ts04sim", key: "src", topK: 2 });
     expect(hits.length).toBeGreaterThan(0);
@@ -192,16 +194,17 @@ describe("Client WASM Integration", () => {
       namespace: "ts04m1",
       key: "k1",
       payload: "x",
-      vector: [1.0, 0.0, 0.0],
+      vector: [1.0, 0.0, 0.0, 0.0],
     });
     await db.put({
       namespace: "ts04m2",
       key: "k2",
       payload: "y",
-      vector: [0.99, 0.01, 0.0],
+      vector: [0.99, 0.01, 0.0, 0.0],
     });
-    const hits = db.searchMulti({ namespaces: ["ts04m1", "ts04m2"],
-      query_vector: [1.0, 0.0, 0.0],
+    const hits = db.searchMulti({
+      namespaces: ["ts04m1", "ts04m2"],
+      query_vector: [1.0, 0.0, 0.0, 0.0],
       top_k: 5,
     });
     expect(hits.length).toBeGreaterThanOrEqual(1);
@@ -219,5 +222,56 @@ describe("Client WASM Integration", () => {
     const got = db.get({ namespace: "ts04sp", key: "s" });
     expect(got).not.toBeNull();
     expect(got!.payload).toBe("sparse test");
+  });
+
+  it("FIND-532: metadata is a plain JS object, not an ES Map", async () => {
+    await db.put({
+      namespace: "meta_test",
+      key: "m1",
+      payload: "meta payload",
+      metadata: { tag: "test", count: 42 },
+    });
+    const got = db.get({ namespace: "meta_test", key: "m1" });
+    expect(got).not.toBeNull();
+    expect(got!.metadata).toBeDefined();
+    expect(got!.metadata instanceof Map).toBe(false);
+    expect(got!.metadata.tag).toEqual({ String: "test" });
+    expect(got!.metadata.count).toEqual({ Int: 42 });
+  });
+
+  it("TEC-03: forget supports soft, hard, and certified modes", async () => {
+    await db.put({ namespace: "f_test", key: "soft_k", payload: "soft_val" });
+    await db.put({ namespace: "f_test", key: "hard_k", payload: "hard_val" });
+    await db.put({ namespace: "f_test", key: "cert_k", payload: "cert_val" });
+
+    // Soft mode
+    const softRes = db.forget({ namespace: "f_test", key: "soft_k", mode: "soft" });
+    expect(softRes).toBe(true);
+    const softRec = db.get({ namespace: "f_test", key: "soft_k" });
+    expect(softRec).not.toBeNull();
+    expect(softRec?.invalid_at_ms).toBeDefined();
+
+    // Hard mode
+    const hardRes = db.forget({ namespace: "f_test", key: "hard_k", mode: "hard" });
+    expect(hardRes).toBe(true);
+    const hardRec = db.get({ namespace: "f_test", key: "hard_k" });
+    expect(hardRec).toBeNull();
+
+    // Certified mode
+    const certRes = db.forget({ namespace: "f_test", key: "cert_k", mode: "certified" }) as any;
+    expect(certRes).toBeDefined();
+    expect(certRes.status).toBe("purged");
+    expect(certRes.namespace).toBe("f_test");
+    expect(certRes.key).toBe("cert_k");
+    expect(certRes.integrity?.sha256).toBeDefined();
+    expect(Array.isArray(certRes.surfaces)).toBe(true);
+    const certRec = db.get({ namespace: "f_test", key: "cert_k" });
+    expect(certRec).toBeNull();
+
+    // Subclient memory.forget delegation
+    await db.put({ namespace: "f_test", key: "sub_k", payload: "sub_val" });
+    const subRes = db.memory.forget({ namespace: "f_test", key: "sub_k", mode: "hard" });
+    expect(subRes).toBe(true);
+    expect(db.get({ namespace: "f_test", key: "sub_k" })).toBeNull();
   });
 });

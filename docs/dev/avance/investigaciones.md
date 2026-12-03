@@ -132,7 +132,7 @@ tags: [vantadb, avance, investigacion, research]
 - **Resultado:** **0 evidencia de usuarios reales — todo hipótesis** (4 perfiles ICP, 10 JTBD) + plan de validación accionable post-Show HN. Regla de la tarea: no inventar evidencia. Doc: `docs/dev/research/FND-24-icp-jtbd.md`.
 - **Ids:** `FND-24`### INV-vantadb-server-01: Investigación profunda `vantadb-server` vs estado del arte (2026-08-25)
 - **Fuente:** `/research vantadb-server` (registro fila 18)
-- **Resultado:** Score **8.0/10** (previo review 2026-08-23: 7.5; MOD-12/13/14 cerradas desde entonces). Matriz competidores (qdrant · weaviate · milvus lite/standalone · marqo) verificada contra docs oficiales: somos **únicos con rate-limit nativo fail-closed + refuse-to-start guard**; brechas: multi-key, RBAC scoping por namespace, OIDC/JWT, Docker. 14 hallazgos H-01..H-14 → P40 (`SRV-01..08`) + wontfix ×2 + referencias AUD-043/MOD-15/REVIEW-10/FIND-24. Doc: `docs/dev/reviews/research-vantadb-server-20260825.md`
+- **Resultado:** Score **8.0/10** (previo review 2026-08-23: 7.5; MOD-12/13/14 cerradas desde entonces). Matriz competidores (qdrant · weaviate · milvus lite/standalone · marqo) verificada contra docs oficiales: somos **únicos con rate-limit nativo fail-closed + refuse-to-start guard**; brechas: multi-key, RBAC scoping por namespace, OIDC/JWT, Docker. 14 hallazgos H-01..H-14 → P40 (`SRV-01..08`) + wontfix ×2 + referencias AUD-043/MOD-15/REVIEW-10/FIND-24. Doc: `Notion/Reviews 2026/research-vantadb-server-20260825.md`
 - **Ids:** `INV-vantadb-server-01`
 
 ### INV-vantadb-wasm-01: Investigación profunda `vantadb-wasm` vs estado del arte browser (2026-08-25)
@@ -142,9 +142,9 @@ tags: [vantadb, avance, investigacion, research]
 
 ### INV-vantadb-ts-01 — Investigación profunda SDK TypeScript/WASM (2026-08-25)
 - **Origen:** `/research vantadb-ts`
-- **Informe:** `docs/dev/reviews/research-vantadb-ts-20260825.md` (score global 7.2/10)
+- **Informe:** `Notion/Reviews 2026/research-vantadb-ts-20260825.md` (score global 7.2/10)
 - **Resultado:** 14 hallazgos (H-01..H-14) · decisiones HITL: 4 APLICAR · 4 MEJORAR · 2 AGREGAR+1 AGREGAR-estrategia · 1 OPTIMIZAR · 2 ESTRATEGIA · 0 DESCARTAR
-- **Materialización:** filas `TS-01..TS-13` en Backlog P41 + MOD-22/23/24 restauradas en P32 + plan quick wins `docs/dev/plans/2026-08-25-research-vantadb-ts-quickwins.md` (TS-02/05/06/07/08)
+- **Materialización:** filas `TS-01..TS-13` en Backlog P41 + MOD-22/23/24 restauradas en P32 + plan quick wins `2026-08-25-research-vantadb-ts-quickwins` (TS-02/05/06/07/08)
 
 ### INV-web-01 — Investigación profunda producto web (2026-08-25)
 - **Origen:** `/research web` (registro fila 23, plantilla producto)
@@ -154,14 +154,14 @@ tags: [vantadb, avance, investigacion, research]
 
 ### INV-integrations-01 — Investigación profunda adapters de frameworks (2026-08-25)
 - **Origen:** `/research integrations` (registro fila 22)
-- **Informe:** `docs/dev/reviews/research-integrations-20260825.md` (score global 6.3/10; review previo módulos 6.5)
+- **Informe:** `Notion/Reviews 2026/research-integrations-20260825.md` (score global 6.3/10; review previo módulos 6.5)
 - **Resultado:** 11 hallazgos (H-01..H-11) → decisiones HITL: 9 APLICAR → plan quick wins + 2 ESTRATEGIA Backlog P44 + 0 DESCARTAR. Hallazgo de proceso: MOD-46..50 huérfanas (removidas del Backlog sin completar ni archivar) — absorbidas por el plan. Convención ecosistema verificada: paquete PyPI separado por framework (dominante); MKT-20 (ex MKT-18f) ampliada 5→9 paquetes.
 - **Materialización:** plan `docs/dev/plans/2026-08-25-integrations-research-wins.md` (QW-1..9) + filas `INTG-01/02` en Backlog P44
 - **Ids:** `INV-integrations-01`, `INTG-01/02`, QW-1..9
 
 ### INV-providers-01 - Investigacion profunda adapters inference (2026-08-25)
 - **Origen:** `/research providers` (registro fila 21)
-- **Informe:** `docs/dev/reviews/research-providers-20260825.md` (score global 4.0/10 - regresion vs review 2026-08-23: openai ya no compila contra core actual, E0063 exclude_superseded)
+- **Informe:** `Notion/Reviews 2026/research-providers-20260825.md` (score global 4.0/10 - regresion vs review 2026-08-23: openai ya no compila contra core actual, E0063 exclude_superseded)
 - **Resultado:** 14 hallazgos (H-01..H-14) -> decisiones HITL: 4 APLICAR - 6 MEJORAR - 1 AGREGAR - 1 OPTIMIZAR - 2 ESTRATEGIA - 0 DESCARTAR
 - **Materializacion:** filas `PROV-01..PROV-12` en Backlog P45 + MOD-41..45 archivadas como superadas en historial + plan quick wins `docs/dev/plans/2026-08-25-research-providers-quickwins.md` (wave1: PROV-01/06/03/07/08; wave2: PROV-02/09). Estrategia H-04 = publicar wheels PyPI (PROV-12); H-14 = ADR pendiente (superficies Rust vs Python providers).
 - **Ids:** `INV-providers-01`, filas `PROV-01..12`
@@ -169,7 +169,7 @@ tags: [vantadb, avance, investigacion, research]
 ### INV-DECIDE — Sala de decisión global síntesis INV-* (2026-08-26)
 - **Fuente:** `/research synthesis` · 9 reportes `research-*-20260825.md` (121 hallazgos, todos materializados previamente por módulo en P40-P46/wontfix/plans)
 - **Resultado:** Veredicto global 6.6/10 promedio: capacidad ≥7.0 en 5/9 superficies; brecha #1 transversal = distribución (node 404 npm, ts 12 dl/sem, wasm 187/mes); patrón sistémico pérdida de trazabilidad ×4 → regla derivación atómica (meta.md). Decisiones HITL Q1-Q9: apuesta = **paridad de bindings c/excepciones documentadas** (BINDINGS_NAMESPACES.md matriz canónica); inaceptables = providers roto + npm node 404 + trazabilidad + CSP desktop; roadmap sin contradicción; ejecución aprobada de los 7 planes quickwins (waves por directorios disjuntos, tests pesados serializados); PY H-09 → consolidar import en `vantadb` (fila PY-03); síntesis formal generada.
-- **Materialización:** `docs/dev/reviews/research-bindings-synthesis-20260825.md` + INDEX + PY-03 (Backlog) + regla meta.md + memory decisions ×4
+- **Materialización:** `Notion/Reviews 2026/research-bindings-synthesis-20260825.md` + INDEX + PY-03 (Backlog) + regla meta.md + memory decisions ×4
 - **Ids:** `INV-DECIDE`
 
 ### RES-02: sync 2026-09-01 (drift backlog)
@@ -219,4 +219,25 @@ tags: [vantadb, avance, investigacion, research]
 - **Objetivo:** benchmark multi-fuente (rustup/ollama/Docker/VS Code/uv/cargo-dist/brew/winget…) + recomendación de arquitectura para la instalación interactiva (selector de módulos) — alimenta DX-12.
 - **Resultado:** ✅ `docs/dev/research/installer-personalizado/RESEARCH.md` (194 líneas; 31 URLs verificadas por fetch; recomendación: wizard nativo `vanta-cli setup` + `installer/modules.toml` + perfiles minimal/default/full/custom + sha256 obligatorio; roadmap F1-F4).
 - **Commit:** 974be898
+- **Dominio:** investigaciones
+
+### agent-memory-2026-11-07: Evaluación comparativa de memoria/contexto para agentes
+- **Fecha:** 2026-11-07
+- **Objetivo:** evaluación estática de memoria/contexto/almacenamiento para agentes: 37 repositorios originales por umbral de estrellas (`>=30000`) + 5 excepciones expresas del propietario (Weaviate, pgvector, Letta, LanceDB, Chroma) → 42 informes ampliados. [OpenViking](../extraccion/OpenViking/OPENVIKING.md) sigue siendo la referencia central separada, no un informe adicional de los 42.
+- **Resultado histórico (entrega inicial):** se registraron como completadas 37 fichas, `CONSOLIDATED.md`, `README.md`, `METHOD.md`, `BENCHMARK-NOTES.md` y los JSONs de inventario congelado, además del informe central OpenViking (F1–F10). Ese cierre inicial quedó **superado por la ampliación**: el propietario rechazó su profundidad; no se presenta como aceptación de los informes ampliados.
+- **Nota histórica de incorporación:** la entrada previa registró 43 archivos incorporados selectivamente con force-add y `.gitignore` preservado. No acredita el versionado de todos los entregables actuales ni un worktree limpio.
+- **Cierre documental de la ampliación (autoridad fija del lead):** **42 informes con autoría y revisión independiente**; **41 aceptados con límites** + **Meilisearch entregado con restricción expresa**. En Meilisearch, **E3 incidencias NO acreditado por prohibición de forge del usuario**: sin lectura de cuerpos ni fallbacks. No equivale a cumplimiento universal de las diez partes/ejes ni elimina las limitaciones de los otros informes.
+- **Síntesis:** [CONSOLIDATED](../extraccion/transversal/CONSOLIDATED.md) conserva **16 candidatos C1–C16 propuestos**; no son features implementadas, specs listas ni tareas aprobadas automáticamente en Backlog. Este registro no autoriza implementar ni afirma bugs de VantaDB corregidos.
+- **Índice y cobertura por proyecto:** [README](../extraccion/agent-memory-2026-11-07/README.md) y [REVIEW-COVERAGE](../extraccion/agent-memory-2026-11-07/REVIEW-COVERAGE.md) enlazan los informes, autorías, revisiones y dictámenes, sin duplicar aquí 42 filas.
+- **Closures documentales T7:** [memoria y código](../extraccion/agent-memory-2026-11-07/reviews/corrections-memory-closure.md), [motores y RAG](../extraccion/agent-memory-2026-11-07/reviews/corrections-engines-closure.md), [plataformas y frameworks](../extraccion/agent-memory-2026-11-07/reviews/corrections-platforms-closure.md). Son reconfirmaciones documentales independientes, no certificaciones de runtime; la aceptación corresponde al lead.
+- **Referencia VantaDB:** [VANTA-REFERENCE](../extraccion/agent-memory-2026-11-07/VANTA-REFERENCE.md), motor `97c9623c8ef5a70fdb51aff215bfbb3b05b15612`; Studio `0ad38c542b39a589035b0e17fdedb4c09dca24b9`, rutas `feature-freez/desktop/...`. La lectura del worktree separado `develop-desktop` con estados `AM`/`??` no se atribuye a esos bytes/rangos del commit; no se declara `clean`.
+- **Límites:** integración E de codebase-memory-mcp (caller code-index/ACK/recovery) y hydrate principal→policy→resolver de Quivr siguen no acreditados; los jobs de Studio no comparten el pin citado. Sin ejecución de aplicaciones, tests, builds, benchmarks, instalaciones ni servicios; sin certificación de seguridad, crash, rendimiento o comportamiento visual. Las restricciones de licencia requieren revisión propia; reimplementar no concede una exención legal.
+- **Validación documental:** auditorías acotadas sin hallazgos y checks documentales conformes; resultados y límites en [README](../extraccion/agent-memory-2026-11-07/README.md#notas-de-integridad). Entrega incorporada mediante commits locales selectivos en `develop`, sin push; sin tests, apps, builds ni benchmarks.
+- **Dominio:** investigaciones
+
+### FIND-690: Auditoría W1–W5 del corpus `docs/dev/extraccion/` (`LICENSES.md`, `AUDIT-REPO.md`, trazabilidad 43 backlogs y `AUDIT-REPORT.md`)
+- **Fecha:** 2026-11-23
+- **Objetivo:** Dotar a los 43 backlogs (`265` filas `X-*`) de `docs/dev/extraccion/` de (1) matriz legal consolidada `backlogs/LICENSES.md` que aísle las fuentes copyleft/source-available confirmadas en disco (`OpenViking` AGPL-3.0, `Khoj` AGPL-3.0, `SurrealDB` BSL-1.1, `Redis` RSALv2/SSPL/AGPLv3 y `NOASSERTION` en Dify/Flowise/Weaviate/TencentDB), (2) `AUDIT-REPO.md`, (3) verificación de citas `archivo:línea` contra clones y (4) `AUDIT-REPORT.md` + sincronización `42/42` en `README.md`/`EXPANSION-STATUS.md`.
+- **Resultado:** ✅ — `LICENSES.md`, `AUDIT-REPO.md` y `AUDIT-REPORT.md` generados; 0 links rotos; índices regenerados. La matriz legal es el gate previo declarado para las épicas diferidas `FIND-691` (`v0.11.0+`).
+- **Commit:** `600650381`
 - **Dominio:** investigaciones

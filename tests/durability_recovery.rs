@@ -144,8 +144,8 @@ fn test_vector_index_cold_recovery() {
         // Al abrir, el HNSW leerá el archivo con los offsets correctos
         let engine = open_fjall(db_path);
 
-        let hnsw = engine.hnsw.load();
-        let vs = engine.vector_store[0].read();
+        let hnsw = engine.vec_index();
+        let vs = engine.vector_store_read(0);
 
         // Hacemos una búsqueda directamente contra el índice y File
         let results = hnsw.search_nearest(
@@ -326,8 +326,8 @@ fn test_checkpoint_snapshot_interleave_not_lost_or_duplicated() {
 
     session.step("Phase 2: Reopen and assert exact index recovery");
     let engine = open_fjall(db_path);
-    let hnsw = engine.hnsw.load();
-    let vs = engine.vector_store[0].read();
+    let hnsw = engine.vec_index();
+    let vs = engine.vector_store_read(0);
 
     let indexed_len = hnsw.node_count() as u64;
     assert!(
@@ -423,7 +423,7 @@ fn test_checkpoint_not_advanced_on_snapshot_failure() {
     session.step("Phase 2: Reopen — every node must be recoverable via WAL replay");
     {
         let engine = open_fjall(db_path);
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.vec_index();
         for i in 0..NODES {
             assert!(
                 engine.get(i as u128).unwrap().is_some(),
@@ -446,8 +446,189 @@ fn test_checkpoint_not_advanced_on_snapshot_failure() {
     session.finish(true);
 }
 
-// ─── SUMMARY ──────────────────────────────────────────────────
+#[cfg(feature = "failpoints")]
+fn assert_index_persist_failure_keeps_previous_image(use_mmap: bool, encrypted: bool) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let config = Config {
+        backend_kind: BackendKind::Fjall,
+        mmap_hnsw: use_mmap,
+        force_mmap: use_mmap,
+        wal_shards: 1,
+        encryption_key: encrypted.then(|| "31".repeat(32)),
+        ..Default::default()
+    };
+    let image_path = dir.path().join("data").join("vector_index.bin");
+    let tmp_path = dir.path().join("data").join("vector_index.bin.tmp");
+    let engine = StorageEngine::open_with_config(path, Some(config.clone())).unwrap();
+    assert_eq!(engine.vec_index().is_mmap(), use_mmap);
 
+    for id in 0..8 {
+        let mut node = UnifiedNode::new(id);
+        node.vector = vantadb::node::VectorRepresentations::Full(vec![id as f32, 0.25, 0.5, 1.0]);
+        node.flags.set(vantadb::node::NodeFlags::HAS_VECTOR);
+        engine.insert(&node).unwrap();
+    }
+    engine.flush().unwrap();
+    let old_image = std::fs::read(&image_path).unwrap();
+
+    for id in 8..13 {
+        let mut node = UnifiedNode::new(id);
+        node.vector = vantadb::node::VectorRepresentations::Full(vec![id as f32, 0.25, 0.5, 1.0]);
+        node.flags.set(vantadb::node::NodeFlags::HAS_VECTOR);
+        engine.insert(&node).unwrap();
+    }
+    fail::cfg("atomic_write_before_rename", "return").unwrap();
+    let result = engine.flush();
+    fail::remove("atomic_write_before_rename");
+    assert!(
+        result.is_err(),
+        "injected index write failure must propagate"
+    );
+    assert!(
+        std::fs::read(&image_path).unwrap() == old_image,
+        "failed index write changed the live image"
+    );
+    assert!(!tmp_path.exists(), "temporary index image was not removed");
+    drop(engine);
+
+    let reopened = StorageEngine::open_with_config(path, Some(config)).unwrap();
+    for id in 0..13 {
+        assert!(reopened.get(id).unwrap().is_some(), "node {id} was lost");
+        assert!(
+            reopened.vec_index().contains_node(id),
+            "node {id} is invisible in the vector index"
+        );
+    }
+}
+
+#[cfg(feature = "failpoints")]
+#[test]
+fn test_index_persist_failure_keeps_previous_image_and_checkpoint() {
+    assert_index_persist_failure_keeps_previous_image(false, false);
+}
+
+#[cfg(feature = "failpoints")]
+#[test]
+fn test_index_persist_failure_keeps_previous_image_mmap() {
+    assert_index_persist_failure_keeps_previous_image(true, false);
+}
+
+#[cfg(all(feature = "failpoints", feature = "encryption"))]
+#[test]
+fn test_index_persist_failure_keeps_previous_encrypted_image() {
+    assert_index_persist_failure_keeps_previous_image(false, true);
+}
+
+#[cfg(all(feature = "failpoints", feature = "encryption"))]
+#[test]
+fn test_index_persist_failure_keeps_previous_encrypted_image_mmap() {
+    assert_index_persist_failure_keeps_previous_image(true, true);
+}
+
+#[test]
+fn test_stale_index_tmp_removed_on_writable_open() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let config = Config {
+        backend_kind: BackendKind::Fjall,
+        mmap_hnsw: false,
+        wal_shards: 1,
+        ..Default::default()
+    };
+    let tmp_path = dir.path().join("data").join("vector_index.bin.tmp");
+    {
+        let engine = StorageEngine::open_with_config(path, Some(config.clone())).unwrap();
+        engine.insert(&UnifiedNode::new(42)).unwrap();
+        engine.flush().unwrap();
+    }
+    std::fs::write(&tmp_path, b"stale index").unwrap();
+    {
+        let read_only = Config {
+            read_only: true,
+            ..config.clone()
+        };
+        let engine = StorageEngine::open_with_config(path, Some(read_only)).unwrap();
+        assert!(engine.get(42).unwrap().is_some());
+        assert_eq!(std::fs::read(&tmp_path).unwrap(), b"stale index");
+    }
+    {
+        let engine = StorageEngine::open_with_config(path, Some(config)).unwrap();
+        assert!(!tmp_path.exists(), "stale index tmp survived writable open");
+        assert!(engine.get(42).unwrap().is_some());
+    }
+}
+
+/// A **compacted** segment must be a valid segment: `compact_layout` used to
+/// write it **without its header**.
+///
+/// The tmp file is created zeroed, the records are copied from
+/// `STORAGE_ALIGNMENT` and the file is renamed — and nothing ever wrote bytes
+/// `0..16` (magic `VFLE` + version) or `16..24` (write cursor). The encrypted
+/// branch writes both; the plaintext one never did.
+///
+/// The defect is old and was masked: a **writable** reopen repairs the header in
+/// place (`vfile.rs` opens with `!read_only` and writes it when the magic is
+/// absent), so only a **read-only** reopen sees it — which is exactly what
+/// `vanta-cli certificate verify` does (`open_embedded(db, true)`). Measured in
+/// CI (`Demo acceptance`, Privacy chain E2E, `[2/4] certificate verify`):
+///
+/// ```text
+/// Incompatible binary format: expected magic [86, 70, 76, 69], version 2,
+/// found magic [0, 0, 0, 0], version 0.
+/// ```
+///
+/// It surfaced while closing `FIND-905`: a record with `vector: None` has no
+/// entry point but **is** a live record of the segment, so the compaction
+/// stopped taking the "empty segment" branch (`reset_empty_segment`, which does
+/// write a header) and started rewriting the segment the long way.
+#[test]
+fn compacted_segment_reopens_read_only() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let config = Config {
+        backend_kind: BackendKind::Fjall,
+        mmap_hnsw: false,
+        wal_shards: 1,
+        ..Default::default()
+    };
+    let id = 0xEF01u128;
+    {
+        let engine = StorageEngine::open_with_config(path, Some(config.clone())).unwrap();
+        // No embeddings, like the demo that failed: no entry point, but a live
+        // record of the segment — the rewrite (not the empty reset) runs.
+        let mut node = UnifiedNode::new(id);
+        node.vector = vantadb::node::VectorRepresentations::None;
+        engine.insert(&node).unwrap();
+        assert!(
+            engine.compact_layout_bfs().unwrap() > 0,
+            "fixture: the segment must take the rewrite path, not the empty reset"
+        );
+        engine.flush().unwrap();
+    }
+
+    // …and the path that failed: a read-only reopen, as the certificate does.
+    let read_only = Config {
+        read_only: true,
+        ..config
+    };
+    let engine = StorageEngine::open_with_config(path, Some(read_only))
+        .expect("a compacted segment must reopen read-only (the certificate path)");
+    assert!(engine.get(id).unwrap().is_some());
+
+    // The direct instrument: the segment's own bytes on disk.
+    let segment = dir.path().join("data").join("vstore_L0.vanta");
+    let bytes = std::fs::read(&segment).unwrap();
+    assert_eq!(
+        &bytes[0..4],
+        b"VFLE",
+        "the compacted segment has no magic (found {:?}): a read-only open cannot \
+         repair it",
+        &bytes[0..8]
+    );
+}
+
+// ─── SUMMARY ──────────────────────────────────────────────────
 #[test]
 fn zzz_print_summary() {
     TerminalReporter::print_certification_summary();

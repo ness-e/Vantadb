@@ -2,10 +2,10 @@
 //! turns, applied through the existing L2 strategy — no LLM key required.
 //!
 //! This closes the mem0/graphiti gap at the `extract` link: `consolidate`
-//! ([`decide_strategy`]/[`apply_strategy`]/[`extract_scenes`], MEM-14) and
+//! (`decide_strategy`/`apply_strategy`/[`extract_scenes`], MEM-14) and
 //! `recall` (`scene_list`/`scene_query` keyword mode, MEM-21) were already
 //! LLM-free. Only the turn→[`SceneExtraction`] mapping needed an LLM
-//! ([`extract_scenes_with_llm`]); [`extract_local`] replaces it with a
+//! (`extract_scenes_with_llm`); [`extract_local`] replaces it with a
 //! deterministic heuristic, and [`auto_consolidate`] is the one-shot
 //! extract→store entry point. Recall stays where it is (gateway + MCP
 //! `scene_*` tools) by design.
@@ -14,7 +14,7 @@
 //! one live scene per non-empty turn, named after its top significant terms
 //! (sorted for determinism; `significant_terms` iterates a `HashSet`) with a
 //! `turn-{index}` fallback. Same turns re-consolidated hit UPDATE (heat +1,
-//! TDAM parity: prefer UPDATE over CREATE). No `merge_sources` are ever
+//! engine parity: prefer UPDATE over CREATE). No `merge_sources` are ever
 //! emitted — overlap judgement needs an LLM (follow-up: MCP `scene_consolidate`
 //! design in ADR-040).
 
@@ -81,6 +81,7 @@ pub fn extract_local(turns: &[LocalTurn]) -> Vec<SceneExtraction> {
                 summary,
                 content,
                 merge_sources: Vec::new(),
+                source_episode_ids: Vec::new(),
             })
         })
         .collect()

@@ -16,13 +16,14 @@ Most embedded vector databases (e.g. ChromaDB) index vectors and stop there. Van
 ## 📦 Installation
 
 ### From PyPI (Recommended)
+
 ```bash
 pip install vantadb-py
 ```
 
 > **Note:** The distribution name is `vantadb-py` and the canonical import is `import vantadb` (same as the Rust crate and the npm package). `import vantadb_py` remains available and is not broken.
 >
-> **Naming (ADR-041 anti-stutter):** the canonical client name is `Client`
+> **Naming (ADR-0047 anti-stutter):** the canonical client name is `Client`
 > (`VantaDB` was removed — use `Client`); canonical type names are `Record`,
 > `SearchHit`/`Hit`, `ListResult`, `Vector`. Memory methods live under
 > `db.memory` (`get` / `list` / `search` / `delete`); the flat `Client`
@@ -30,12 +31,14 @@ pip install vantadb-py
 > the same operations — `db.search(...)` ≡ `db.memory.search(...)`.
 
 ### From TestPyPI (Pre-release testing)
+
 ```bash
 pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ vantadb-py
 ```
 
 ### From Source (Development)
 Requires [Rust](https://rustup.rs/) and [Maturin](https://github.com/PyO3/maturin).
+
 ```bash
 # Clone the repository
 git clone https://github.com/ness-e/Vantadb.git
@@ -60,7 +63,7 @@ db.put(
     key="fact_001",
     payload="The user prefers direct, technical answers.",
     metadata={"source": "chat", "priority": "high"},
-    vector=[0.1, 0.2, 0.3, 0.4]  # Dense vector (e.g. embedding from a local model)
+    vector=[0.1, 0.2, 0.3, 0.4],  # Dense vector (e.g. embedding from a local model)
 )
 
 # 3. Retrieve the exact record
@@ -74,7 +77,7 @@ results = db.search(
     namespace="agent/session_1",
     query_vector=query_vector,
     text_query="user preferences",
-    top_k=5
+    top_k=5,
 )
 
 for hit in results:
@@ -98,6 +101,7 @@ vector but does not generate embeddings — bring your own client (local
 ```python
 import json, urllib.request
 
+
 def embed(text: str) -> list[float]:
     req = urllib.request.Request(
         "http://localhost:11434/api/embed",
@@ -105,6 +109,7 @@ def embed(text: str) -> list[float]:
         headers={"Content-Type": "application/json"},
     )
     return json.load(urllib.request.urlopen(req))["embeddings"][0]
+
 
 db.put(
     namespace="agent/session_1",
@@ -117,7 +122,7 @@ db.put(
 
 Use **one embedding model per namespace** — stored and query vectors must
 share the same dimensionality. Full walkthrough:
-[QUICKSTART → Real Embeddings](../docs/user/QUICKSTART.md#4-real-embeddings-optional).
+[QUICKSTART → Local Embeddings](../docs/user/QUICKSTART.md#7-optional-local-embeddings-embed-local).
 
 ## Cross-SDK Search Parity
 
@@ -162,7 +167,7 @@ VantaDB is optimized to act as **long-term memory** for local autonomous agents 
 pytest tests/test_sdk.py -v
 
 # Format Python code
-black tests/ vantadb_python/
+black tests/ vantadb_py/
 ```
 
 ## 📜 License

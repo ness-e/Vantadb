@@ -13,21 +13,21 @@
 //! ## Invariants (Regla 0 + Pre-mortem)
 //!
 //! 1. **The consolidation path never mutates `l1/<session>`.** Reads via
-//!    [`scan_session_records`], [`consolidate_session`] and [`plan_promotion`]
+//!    `scan_session_records`, `consolidate_session` and `plan_promotion`
 //!    are strictly read-only. The integration test `tests/dreaming.rs`
 //!    verifies L1 byte-identity for both consolidation and dry-run.
 //! 2. **All consolidation writes go to `dream/<session>/<run_id>`.** The
 //!    `run_id` is a unique 16-char hex (uuid-v7 truncated, deterministic in
 //!    tests).
-//! 3. **LLM tiering is opt-in via the [`Dreamer`] trait.** With no runner
+//! 3. **LLM tiering is opt-in via the `Dreamer` trait.** With no runner
 //!    configured the module degrades to LLM-free operations (hash dedup,
 //!    relative-date table, deterministic contradiction resolution via
 //!    priority+timestamp). Nothing blocks.
-//! 4. **Promotion is the only mutating entry point.** [`promote_dream_run`]
+//! 4. **Promotion is the only mutating entry point.** `promote_dream_run`
 //!    applies a run's consolidated view to `l1/<session>` after a dry-run
-//!    ([`plan_promotion`]; the MCP tool defaults to `dry_run: true`), is
+//!    (`plan_promotion`; the MCP tool defaults to `dry_run: true`), is
 //!    idempotent (re-promote → all NOOP) and fails closed behind a quality
-//!    gate on supersedes. [`discard_dream_run`] is a real store delete of the
+//!    gate on supersedes. `discard_dream_run` is a real store delete of the
 //!    run namespace.
 //!
 //! ## Pipeline integration
@@ -46,8 +46,10 @@ use thiserror::Error;
 
 use crate::core::abstractions::{MemoryRecord, MemoryType};
 use crate::core::conversation::{sanitize_component, sanitize_key};
+use crate::core::record::l1_writer::{preserved_confidence, put_record_with_options};
 use crate::core::record::lifecycle::mark_contradiction;
-use crate::core::record::{l1_namespace, put_record, read_session_records, L1Error};
+use crate::core::record::{l1_namespace, read_session_records, L1Error};
+use vantadb::sdk::DedupPolicy;
 
 // Re-export the canonical contradiction provenance type so dream consumers
 // don't have to reach into MEM-60's lifecycle module.
@@ -73,8 +75,8 @@ fn memory_type_key(mt: MemoryType) -> &'static str {
 /// Configuration of a dreaming consolidation pass.
 ///
 /// Ponytail: plain struct with builder-style overrides, no env vars.
-/// Hosts construct one explicitly and hand it to [`consolidate_session`].
-/// `Debug` is intentionally hand-rolled — [`Dreamer`] is a trait object
+/// Hosts construct one explicitly and hand it to `consolidate_session`.
+/// `Debug` is intentionally hand-rolled — `Dreamer` is a trait object
 /// (no auto `Debug`); `Clone` requires manual implementation (we just share
 /// `Arc<dyn Dreamer>` semantics — see [`DreamConfig::with_dreamer`]).
 pub struct DreamConfig {
@@ -90,6 +92,9 @@ pub struct DreamConfig {
     pub dreaming_runner: Option<Box<dyn Dreamer>>,
     /// Salt for run-id generation (tests use a fixed string for determinism).
     pub run_id_salt: String,
+    /// Mode for autonomous safe promotion (TEC-18): executes promote_dream_run
+    /// and triggers skill extraction when confidence >= 0.85 and 0 contradictions.
+    pub auto_promote_safe: bool,
 }
 
 impl std::fmt::Debug for DreamConfig {
@@ -101,6 +106,7 @@ impl std::fmt::Debug for DreamConfig {
                 &self.dreaming_runner.as_ref().map(|r| r.label()),
             )
             .field("run_id_salt", &self.run_id_salt)
+            .field("auto_promote_safe", &self.auto_promote_safe)
             .finish()
     }
 }
@@ -116,6 +122,7 @@ impl Clone for DreamConfig {
             idle_threshold_ms: self.idle_threshold_ms,
             dreaming_runner: None, // explicit choice: don't share trait objects
             run_id_salt: self.run_id_salt.clone(),
+            auto_promote_safe: self.auto_promote_safe,
         }
     }
 }
@@ -126,6 +133,7 @@ impl Default for DreamConfig {
             idle_threshold_ms: 600_000, // 10 minutes
             dreaming_runner: None,
             run_id_salt: String::new(),
+            auto_promote_safe: false,
         }
     }
 }
@@ -147,6 +155,24 @@ impl DreamConfig {
     pub fn with_run_id_salt(mut self, salt: impl Into<String>) -> Self {
         self.run_id_salt = salt.into();
         self
+    }
+
+    /// Builder-style override: auto_promote_safe mode (TEC-18).
+    pub fn with_auto_promote_safe(mut self, auto: bool) -> Self {
+        self.auto_promote_safe = auto;
+        self
+    }
+}
+
+/// TrustGuard (NOT-05): Validate that an L3 axiom candidate has >= 2 corroborating episodes or verified provenance.
+pub fn validate_axiom_trust_guard(
+    corroboration_count: usize,
+    verified_provenance: bool,
+) -> Result<(), &'static str> {
+    if corroboration_count >= 2 || verified_provenance {
+        Ok(())
+    } else {
+        Err("TrustGuard: L3 axiom requires >= 2 corroborating episodes or verified provenance before promotion")
     }
 }
 
@@ -220,7 +246,7 @@ pub struct NormalizedDate {
     pub absolute: String,
 }
 
-/// Context handed to the [`Dreamer`] trait when the host runs an LLM-driven
+/// Context handed to the `Dreamer` trait when the host runs an LLM-driven
 /// consolidation pass.
 #[derive(Debug, Clone)]
 pub struct DreamContext {
@@ -247,7 +273,7 @@ pub enum ConsolidationError {
 // ── Public trait (LLM extension point) ────────────────────────────────
 
 /// Host-extensible consolidation runner. Default implementations live in
-/// [`consolidate_session`] (LLM-free path). Hosts that want sleep-time tiering
+/// `consolidate_session` (LLM-free path). Hosts that want sleep-time tiering
 /// inject a runner via [`DreamConfig::with_dreamer`] — `MockDreamer` is
 /// available under `cfg(test)` for deterministic testing.
 pub trait Dreamer: Send + Sync {
@@ -322,14 +348,14 @@ fn bucket_key(scene: &str, content: &str) -> String {
 ///      meaningfully-different `priority` *and* the newer record wins the
 ///      "current truth" test (priority > loser's, or equal priority + newer
 ///      `created_at`), mark the loser as superseded via MEM-60's
-///      [`mark_contradiction`]. **We never mutate the caller's `Vec`; we
+///      `mark_contradiction`. **We never mutate the caller's `Vec`; we
 ///      emit provenance records.** The caller persists the loser's updated
 ///      `superseded_by` field, NOT this function.
 ///
-/// Why pass-through provenance only: [`mark_contradiction`] is applied to a
-/// transient clone here. [`consolidate_session`] then stamps the dream-side
+/// Why pass-through provenance only: `mark_contradiction` is applied to a
+/// transient clone here. `consolidate_session` then stamps the dream-side
 /// copies (see its "contradiction stamping" step) — `run.json` is the target
-/// state, so [`promote_dream_run`] can apply it verbatim (idempotent). The
+/// state, so `promote_dream_run` can apply it verbatim (idempotent). The
 /// originals in `l1/<s>` keep `superseded_by = None` until an explicit
 /// promotion.
 pub fn resolve_contradictions(
@@ -494,7 +520,7 @@ fn millis_to_iso8601(ms: u64) -> String {
 /// affect the store. This is the only function in the dream module that
 /// *reads* `l1/<session>` (via the canonical [`read_session_records`] reader,
 /// MEM-11; paged + skips corrupt records); the only *writer* is
-/// [`promote_dream_run`], behind an explicit plan + quality gate.
+/// `promote_dream_run`, behind an explicit plan + quality gate.
 pub fn scan_session_records(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
@@ -545,7 +571,7 @@ pub fn write_dream_run(
 /// demand via [`load_dream_run`]).
 ///
 /// Each run lives in its own namespace `dream/<session>/<run_id>`. We
-/// enumerate via [`Embedded::list_namespaces`] (canonical scanner) and
+/// enumerate via `Embedded::list_namespaces` (canonical scanner) and
 /// load each `run.json` key. Corrupt entries are skipped (best-effort,
 /// mirrors `load_active` from context_engine).
 pub fn list_dream_runs(
@@ -684,8 +710,8 @@ impl PromotionCounts {
 }
 
 /// Deterministic, record-level diff between a dream run and the current
-/// `l1/<session>` state. Produced by [`plan_promotion`] (dry-run) and applied
-/// by [`promote_dream_run`].
+/// `l1/<session>` state. Produced by `plan_promotion` (dry-run) and applied
+/// by `promote_dream_run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromotionPlan {
     pub session_id: String,
@@ -812,6 +838,29 @@ fn build_promotion(
         }
     }
 
+    // TrustGuard defense (NOT-05): L3 axioms require >= 2 corroborating episodes or verified provenance
+    for record in &run.consolidated {
+        if record.memory_type == MemoryType::Persona {
+            let verified = record
+                .metadata
+                .get("verified_provenance")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if record.source_message_ids.len() < 2 && !verified {
+                let is_new_or_changed = match l1_by_id.get(record.id.as_str()) {
+                    None => true,
+                    Some(current) => canonical_payload(record)? != canonical_payload(current)?,
+                };
+                if is_new_or_changed && !record.source_message_ids.is_empty() {
+                    return Err(ConsolidationError::QualityGate(format!(
+                        "TrustGuard: L3 axiom/persona {} requires >= 2 corroborating episodes (found {}) or verified provenance before promotion",
+                        record.id, record.source_message_ids.len()
+                    )));
+                }
+            }
+        }
+    }
+
     Ok((
         PromotionPlan {
             session_id: session_id.to_string(),
@@ -830,6 +879,15 @@ fn build_promotion(
 fn canonical_payload(record: &MemoryRecord) -> Result<String, ConsolidationError> {
     let mut stripped = record.clone();
     stripped.vector = None;
+    if let serde_json::Value::Object(map) = &mut stripped.metadata {
+        map.remove("ai_generated");
+        map.remove("synthesizer_model");
+        map.remove("confidence_score");
+        map.remove("prompt_hash");
+        if map.is_empty() {
+            stripped.metadata = serde_json::Value::Null;
+        }
+    }
     serde_json::to_string(&stripped)
         .map_err(|e| ConsolidationError::Store(format!("serialize record {}: {e}", record.id)))
 }
@@ -857,7 +915,7 @@ fn classify_update(
 
 /// Apply a run's consolidated view to `l1/<session>` — the real promotion.
 ///
-/// Computes the same plan as [`plan_promotion`] (quality gate included), then
+/// Computes the same plan as `plan_promotion` (quality gate included), then
 /// applies it op by op: `ADD`/`UPDATE` are upserts by key (the record is
 /// written verbatim — `run.json` is the target state; an `UPDATE` keeps the
 /// node's current vector when the run copy carries none), `DELETE` removes
@@ -881,6 +939,7 @@ pub fn promote_dream_run(
     let current: HashMap<&str, &MemoryRecord> = l1.iter().map(|r| (r.id.as_str(), r)).collect();
 
     let mut written = 0usize;
+    let mut written_keys: HashSet<String> = HashSet::new();
     for op in &plan.ops {
         match op.action {
             PromotionAction::Add | PromotionAction::Update => {
@@ -895,30 +954,59 @@ pub fn promote_dream_run(
                 if op.action == PromotionAction::Update && vector.is_none() {
                     // The dream copy carries no vector (e.g. the node gained one
                     // after the run): keep the node's current vector instead of
-                    // dropping it with the delete+put rewrite. Payload equality
-                    // ignores vectors, so this is the only place one could be
-                    // silently lost during promotion.
+                    // dropping it during promotion. Payload equality ignores
+                    // vectors, so this is the only place one could be silently
+                    // lost during promotion.
                     vector = current.get(op.key.as_str()).and_then(|r| r.vector.clone());
                 }
-                // UPDATE = delete + put, not a bare overwrite: the engine's
-                // volatile node cache is only refreshed by inserts of `Hot`
-                // nodes, while a cached `Cold` node (memory records are Cold;
-                // the read path can cache them via prefetch) would otherwise
-                // keep serving the pre-promotion payload. `delete` evicts the
-                // cache entry. Mirrors the canonical `l1_writer` update path
-                // (delete targets first, then put the merged record).
-                if op.action == PromotionAction::Update {
-                    db.delete(&namespace, &sanitize_key(&op.key))
-                        .map_err(|e| ConsolidationError::Store(format!("promote delete: {e}")))?;
-                }
-                put_record(db, &namespace, &stripped, vector)
-                    .map_err(|e| ConsolidationError::Store(format!("promote upsert: {e}")))?;
+                let storage_key = sanitize_key(&op.key);
+                // FIND-658 (sibling of FIND-281): on `Update`, read the engine
+                // record first so we preserve its stored `confidence`,
+                // `confidence_class`, and `derived_from` lineage instead of
+                // resetting to `Asserted` / `default_confidence()`.
+                let confidence_override = if op.action == PromotionAction::Update {
+                    match db.get(&namespace, &storage_key) {
+                        Ok(Some(stored)) => Some(preserved_confidence(db, &namespace, &stored)),
+                        Ok(None) => None,
+                        Err(e) => {
+                            tracing::debug!(
+                                record_id = %op.key,
+                                error = %e,
+                                "dream promotion target confidence unreadable; using default"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                // FIND-658 (sibling of MEMG-27): write-first UPSERT with
+                // `DedupPolicy::Off` — never `db.delete` before `put_record`.
+                // `FIND-190` (`src/storage/engine/insert.rs`) already invalidates
+                // cached `Cold` nodes on overwrite, so an in-place upsert preserves
+                // the pre-existing record on write failure and keeps version
+                // lineage intact. `DedupPolicy::Off` prevents FastGate
+                // `NoopReinforce` from silently swallowing promoted records
+                // whose embeddings are >= 0.92 cosine to live targets.
+                put_record_with_options(
+                    db,
+                    &namespace,
+                    &stripped,
+                    vector,
+                    confidence_override,
+                    Some(DedupPolicy::Off),
+                )
+                .map_err(|e| ConsolidationError::Store(format!("promote upsert: {e}")))?;
+                written_keys.insert(storage_key);
                 written += 1;
             }
             PromotionAction::Delete => {
-                db.delete(&namespace, &sanitize_key(&op.key))
-                    .map_err(|e| ConsolidationError::Store(format!("promote delete: {e}")))?;
-                written += 1;
+                let storage_key = sanitize_key(&op.key);
+                if !written_keys.contains(&storage_key) {
+                    db.delete(&namespace, &storage_key)
+                        .map_err(|e| ConsolidationError::Store(format!("promote delete: {e}")))?;
+                    written += 1;
+                }
             }
             PromotionAction::Noop => {}
         }
@@ -942,7 +1030,7 @@ pub fn promote_dream_run(
 /// returned run is the promotion target: relative dates are normalized and
 /// contradiction losers are stamped with `superseded_by` **on the dream-side
 /// copies only** — `l1/<session>` stays byte-identical until an explicit
-/// [`promote_dream_run`].
+/// `promote_dream_run`.
 pub fn consolidate_session(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
@@ -1023,6 +1111,34 @@ pub fn consolidate_session(
         .map(|r| r.label().to_string())
         .unwrap_or_else(|| "none".into());
 
+    let synthesizer_name = if let Some(r) = &config.dreaming_runner {
+        r.label().to_string()
+    } else {
+        "heuristic:vanta-dream-v1".to_string()
+    };
+
+    for r in consolidated.iter_mut() {
+        if !r.metadata.is_object() {
+            r.metadata = serde_json::Value::Object(serde_json::Map::new());
+        }
+        if let serde_json::Value::Object(map) = &mut r.metadata {
+            map.entry("ai_generated".to_string())
+                .or_insert(serde_json::Value::Bool(true));
+            map.entry("synthesizer_model".to_string())
+                .or_insert(serde_json::Value::String(synthesizer_name.clone()));
+            let conf = (r.priority as f32 / 100.0).clamp(0.0, 1.0);
+            map.entry("confidence_score".to_string())
+                .or_insert(serde_json::json!(conf));
+            use sha2::Digest;
+            let p_hash = format!(
+                "{:x}",
+                sha2::Sha256::digest(format!("{}:{}", session_id, r.content).as_bytes())
+            );
+            map.entry("prompt_hash".to_string())
+                .or_insert(serde_json::Value::String(p_hash));
+        }
+    }
+
     let run = DreamRun {
         run_id: run_id.clone(),
         session_id: session_id.to_string(),
@@ -1037,7 +1153,47 @@ pub fn consolidate_session(
         consolidated,
     };
     write_dream_run(db, &run)?;
+
+    // TEC-18: Continuous autonomous cascade (Dream -> Skill)
+    // When auto_promote_safe is enabled, 0 contradictions, and confidence >= 0.85,
+    // automatically promote the dream run and trigger skill extraction.
+    if config.auto_promote_safe && run.contradicted_ids.is_empty() && inputs_scanned > 0 {
+        let avg_confidence = if run.consolidated.is_empty() {
+            1.0
+        } else {
+            let sum_priority: i64 = run.consolidated.iter().map(|r| r.priority as i64).sum();
+            (sum_priority as f64) / (run.consolidated.len() as f64 * 100.0)
+        };
+
+        if avg_confidence >= 0.85 && promote_dream_run(db, session_id, &run.run_id).is_ok() {
+            trigger_skill_extraction_cascade(db, session_id);
+        }
+    }
+
     Ok(run)
+}
+
+fn trigger_skill_extraction_cascade(db: &vantadb::sdk::Embedded, session_id: &str) {
+    let recorder = crate::core::conversation::L0Recorder::new(db.clone());
+    if let Ok(messages) = recorder.read_messages(session_id) {
+        let skill_messages: Vec<crate::core::skill::conversation_add::compressor::SkillMessage> =
+            messages
+                .into_iter()
+                .map(|m| {
+                    crate::core::skill::conversation_add::compressor::SkillMessage::new(
+                        m.role.to_string(),
+                        m.content,
+                    )
+                })
+                .collect();
+        if !skill_messages.is_empty() {
+            let _ = crate::core::skill::conversation_add::trigger_archive_now(
+                db,
+                session_id,
+                &skill_messages,
+            );
+        }
+    }
 }
 
 fn apply_normalized_meta(meta: &serde_json::Value, absolute: &str) -> serde_json::Value {

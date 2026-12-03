@@ -10,7 +10,7 @@
 //! - `message` — human-readable `Display` output; may change without a major
 //!   bump.
 //! - `context` — whatever the variant carries: typed fields, the
-//!   [`ChainedError`] `.source()` chain, plus [`Error::is_retriable`] and
+//!   [`ChainedError`](crate::error::ChainedError) `.source()` chain, plus [`Error::is_retriable`] and
 //!   [`Error::recovery_hint`] as recovery metadata.
 //!
 //! No binding maps an error to a panic; a panic is a bug, not an error path.
@@ -360,9 +360,61 @@ pub enum Error {
         limit: u16,
     },
 
+    /// Namespace storage or record quota exceeded (TEC-14 / TEC-14b).
+    #[error("quota exceeded: {0}")]
+    QuotaExceeded(String),
+
     /// Embedding generation failed or strict mode violated.
     #[error("Embedding error: {0}")]
     Embedding(String),
+
+    /// An encrypted artefact was found but no encryption key resolved.
+    ///
+    /// Requires the `encryption` feature (ADR-0057 D6/D7). The artefact is
+    /// **not** corrupt: the database is encrypted and the operator has to
+    /// supply a key (`VANTADB_ENCRYPTION_KEY`, `…_KEY_FILE` or `…_KEY_CMD`).
+    #[cfg(feature = "encryption")]
+    #[error("Encryption key required for {artifact}")]
+    EncryptionKeyRequired {
+        /// The artefact that needs the key (`"wal"`, `"vfile"`, …).
+        artifact: String,
+    },
+
+    /// The AEAD tag did not authenticate: wrong key **or** tampered data.
+    ///
+    /// Requires the `encryption` feature (ADR-0057 D6). A single AEAD tag
+    /// cannot tell the two apart, so the message says "wrong key or tampered
+    /// data" — claiming more would be a false statement.
+    #[cfg(feature = "encryption")]
+    #[error("Encryption key rejected for {artifact} (wrong key or tampered data)")]
+    EncryptionKeyRejected {
+        /// The artefact that failed to authenticate.
+        artifact: String,
+    },
+
+    /// The structural check of an encrypted artefact failed (CRC, length, magic).
+    ///
+    /// Requires the `encryption` feature (ADR-0057 D6).
+    #[cfg(feature = "encryption")]
+    #[error("Encrypted artefact corrupt: {artifact}: {detail}")]
+    EncryptionCorrupt {
+        /// The artefact that failed the structural check.
+        artifact: String,
+        /// What exactly failed.
+        detail: String,
+    },
+
+    /// The artefact's format version is newer than this build understands.
+    ///
+    /// Requires the `encryption` feature (ADR-0057 D6).
+    #[cfg(feature = "encryption")]
+    #[error("Encrypted artefact {artifact} uses format version {found_version}, unsupported by this build")]
+    EncryptionUnsupported {
+        /// The artefact with the unsupported version.
+        artifact: String,
+        /// The version found on disk.
+        found_version: u16,
+    },
 }
 
 impl Error {
@@ -382,7 +434,8 @@ impl Error {
             Error::DatabaseBusy(_) | Error::NotInitialized => "VANTADB_BUSY",
             Error::ResourceLimit(_)
             | Error::VectorLenOverflow { .. }
-            | Error::EdgeCountOverflow { .. } => "VANTADB_RESOURCE_LIMIT",
+            | Error::EdgeCountOverflow { .. }
+            | Error::QuotaExceeded(_) => "VANTADB_RESOURCE_LIMIT",
             Error::WALVersionMismatch { .. }
             | Error::IncompatibleFormat { .. }
             | Error::Serialization(_)
@@ -408,6 +461,15 @@ impl Error {
             | Error::InvalidInput(_)
             | Error::Embedding(_)
             | Error::NoVectorForKey(_) => "VANTADB_VALIDATION_ERROR",
+            // ADR-0057 D6: the four encryption variants reuse the canonical
+            // code set — the wire contract (10 codes, docs/api/ERROR_HANDLING.md
+            // §1.1) does not grow, so no binding has to learn a new code.
+            #[cfg(feature = "encryption")]
+            Error::EncryptionKeyRequired { .. }
+            | Error::EncryptionKeyRejected { .. }
+            | Error::EncryptionUnsupported { .. } => "VANTADB_VALIDATION_ERROR",
+            #[cfg(feature = "encryption")]
+            Error::EncryptionCorrupt { .. } => "VANTADB_CORRUPT",
         }
     }
 
@@ -451,6 +513,9 @@ impl Error {
             Error::EdgeCountOverflow { .. } => {
                 Some("Reduce the node's outgoing edge fan-out below the persisted header limit")
             }
+            Error::QuotaExceeded(_) => {
+                Some("Delete records or increase the namespace quota limit")
+            }
             // FIND-109: truncated-shard abort (ERR-011) is fail-closed by
             // design; point the operator at the explicit opt-in repair path.
             // `code()` stays VANTADB_IO_ERROR (no wire compat change).
@@ -479,6 +544,17 @@ impl Error {
     /// Create a serialization error from an underlying error.
     pub fn serialization(e: impl StdError + Send + Sync + 'static) -> Self {
         Error::Serialization(Box::new(e))
+    }
+
+    /// Create a vector-dimension mismatch error.
+    ///
+    /// FIND-411: a vector index holds vectors of one dimension. A vector
+    /// (or a query vector) of a different length is rejected with this
+    /// error instead of being scored as a *perfect* match — the distance
+    /// kernels used to return `0.0` for two vectors of different lengths,
+    /// which is the best possible Euclidean score.
+    pub fn dimension_mismatch(expected: usize, got: usize) -> Self {
+        Error::DimensionMismatch { expected, got }
     }
 
     /// Create a generic error — **last resort** (see [`Error::Generic`]).
@@ -525,6 +601,11 @@ impl Error {
         source: impl StdError + Send + Sync + 'static,
     ) -> Self {
         Error::Backup(ChainedError::with_source(ctx, source))
+    }
+
+    /// Create a quota exceeded error (TEC-14b).
+    pub fn quota_exceeded(msg: impl Into<String>) -> Self {
+        Error::QuotaExceeded(msg.into())
     }
 }
 
@@ -1300,6 +1381,10 @@ mod tests {
                 },
                 "VANTADB_RESOURCE_LIMIT",
             ),
+            (
+                QuotaExceeded("namespace 'test' storage quota exceeded".to_string()),
+                "VANTADB_RESOURCE_LIMIT",
+            ),
         ]
     }
 
@@ -1390,6 +1475,18 @@ mod tests {
             e.to_string().contains("65535"),
             "display must name the u16 limit, got: {e}"
         );
+        assert!(e.recovery_hint().is_some());
+    }
+
+    #[test]
+    fn display_quota_exceeded() {
+        let e = Error::quota_exceeded("namespace 'test' record quota exceeded: limit is 10");
+        assert_eq!(
+            e.to_string(),
+            "quota exceeded: namespace 'test' record quota exceeded: limit is 10"
+        );
+        assert_eq!(e.code(), "VANTADB_RESOURCE_LIMIT");
+        assert!(!e.is_retriable());
         assert!(e.recovery_hint().is_some());
     }
 }

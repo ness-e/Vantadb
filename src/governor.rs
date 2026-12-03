@@ -68,8 +68,18 @@ impl ResourceGovernor {
     }
 
     /// Free allocation
+    ///
+    /// **Saturating** (FIND-572): a free that exceeds what is reserved leaves
+    /// the counter at zero instead of wrapping `usize` around. A wrapped
+    /// counter is astronomically large, so every later `request_allocation` is
+    /// rejected with `Error::ResourceLimit` — the engine would refuse every
+    /// query, including writes, until it was restarted. That made any
+    /// imbalance between a reserve and its free (a double free, a free without
+    /// a reserve) a permanent DoS.
     pub fn free_allocation(&self, bytes: usize) {
-        ALLOCATED_BYTES.fetch_sub(bytes, Ordering::SeqCst);
+        let _ = ALLOCATED_BYTES.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            Some(current.saturating_sub(bytes))
+        });
     }
 
     /// Adapts the query plan based on TEMPERATURE
@@ -89,7 +99,8 @@ impl ResourceGovernor {
     /// Estimate the peak memory cost of a logical plan (COMP-028).
     ///
     /// Delegates to the unified semantic cost estimator. Consumed by
-    /// [`Executor::execute_plan`] to budget query admission (OLD-21).
+    /// [`Executor::execute_plan`](crate::executor::Executor::execute_plan) to
+    /// budget query admission (OLD-21).
     pub(crate) fn estimate_plan_cost(
         &self,
         storage: &StorageEngine,
@@ -105,6 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
     fn test_request_allocation_granted() {
         let gov = ResourceGovernor::new(1000, 5000);
         ALLOCATED_BYTES.store(0, Ordering::SeqCst);
@@ -113,6 +125,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_request_allocation_pressure() {
         let gov = ResourceGovernor::new(1000, 5000);
         ALLOCATED_BYTES.store(850, Ordering::SeqCst);
@@ -121,6 +134,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_request_allocation_oom() {
         let gov = ResourceGovernor::new(1000, 5000);
         ALLOCATED_BYTES.store(950, Ordering::SeqCst);
@@ -129,6 +143,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_free_allocation_decrements() {
         let gov = ResourceGovernor::new(1000, 5000);
         ALLOCATED_BYTES.store(500, Ordering::SeqCst);
@@ -137,6 +152,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_request_free_cycle() {
         let gov = ResourceGovernor::new(1000, 5000);
         ALLOCATED_BYTES.store(0, Ordering::SeqCst);

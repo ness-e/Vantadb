@@ -31,6 +31,7 @@ tags: [vantadb, avance, index, progreso]
 | Dependencias (cargo-deny, dependabot, advisories) | `auditoria/dependencias.md` |
 | WONTFIX / decisiones (RELEASE-DEFERRED) | `decisiones/wontfix.md` |
 | No-ops / SKIPs / overwrite-ya-existente | `historial/no-ops.md` |
+| Exclusiones verificadas (`SKIP` / cerradas 2026-11-22) | [`activo/wontfix-archive.md`](activo/wontfix-archive.md) |
 | Cambios de proceso y obediencia | `meta.md` |
 
 ## El contenido — Bloque 2 (histórico)

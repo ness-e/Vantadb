@@ -50,7 +50,7 @@ jobs:
 
       - name: Run tests (Audit profile, core)
         timeout-minutes: 25
-        run: cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
+        run: cargo nextest run --locked --profile audit --features "cli,arrow,tls,opentelemetry"
 
   build:
     name: Build ${{ matrix.target }}
@@ -61,30 +61,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # 5 targets: los 4 que la fórmula Homebrew pinea (apple-darwin x2,
+        # linux-gnu x2) + windows. El recorte a linux-x64 era PRE-PUB y dejaba
+        # `brew install vantadb` en 404 fuera de linux-x64 (FIND-709).
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+          # macos-latest es arm64: el binario Intel se cross-compila desde ahí.
           - target: x86_64-apple-darwin
             os: macos-latest
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
-        with:
-          target: ${{ matrix.target }}
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@7e35be21c2b94d972b1143087fabc27d7dc881ef # v2.9.1
+        uses: ./.github/actions/rust-setup
         with:
           shared-key: release-${{ matrix.target }}
+
+      # FIND-701/FIND-709: the composite exports RUSTUP_TOOLCHAIN, so the
+      # `targets` list in rust-toolchain.toml no longer applies; the cross
+      # target has to be installed explicitly or `cargo build --target` fails.
+      - name: Install the requested target
+        run: rustup target add ${{ matrix.target }}
 
       - name: Install system deps (Linux)
         if: runner.os == 'Linux'
@@ -118,8 +123,8 @@ jobs:
           fi
           # AUD-047: published vanta-cli must include the HTTP server (server feature).
           # default features stay lean; release binary is the one place users get server.
-          cargo build --release --target ${{ matrix.target }} --features "server,$ALLOC_FEATURES" --package vantadb --bin vanta-cli
-          cargo build --release --target ${{ matrix.target }} --features "$ALLOC_FEATURES" --package vantadb-server
+          cargo build --release --locked --target ${{ matrix.target }} --features "server,embed-local,$ALLOC_FEATURES" --package vantadb --bin vanta-cli
+          cargo build --release --locked --target ${{ matrix.target }} --features "embed-local,$ALLOC_FEATURES" --package vantadb-server
 
       - name: Package binaries (Unix)
         if: runner.os != 'Windows'
@@ -142,6 +147,19 @@ jobs:
           $hash = (Get-FileHash "vantadb-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  vantadb-${{ matrix.target }}.zip" | Out-File -Encoding ASCII "vantadb-${{ matrix.target }}.zip.sha256"
 
+      - name: Install cargo-cyclonedx
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Generate SBOM (Rust + Python, ex release-sbom.yml fusionado aqui)
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        run: |
+          cargo cyclonedx --format json --override-filename sbom
+          python3 -m pip install --user --quiet cyclonedx-bom
+          python3 -m cyclonedx_py requirements --pyproject vantadb-python/pyproject.toml --output-file sbom-python.json
+
       - name: Upload release asset
         if: github.event_name == 'release' || inputs.release_tag != ''
         env:
@@ -153,5 +171,7 @@ jobs:
           gh release upload "${{ inputs.release_tag || github.ref_name }}" \
             "vantadb-${TARGET}${ext}" \
             "vantadb-${TARGET}${ext}.sha256" \
+            sbom.json \
+            sbom-python.json \
             --repo "${{ github.repository }}" \
             --clobber

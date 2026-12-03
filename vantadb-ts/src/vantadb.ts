@@ -7,6 +7,7 @@ import { _mapRecord, buildSearchRequestBase } from "./guards.js";
 import { normalizeMetadata, normalizeValue, toFilterItems } from "./metadata.js";
 
 import type {
+  AstJson,
   BatchSearchRequest,
   Capabilities,
   Config,
@@ -16,6 +17,7 @@ import type {
   ExportReport,
   FilterSpec,
   FlatValue,
+  ForgetOptions,
   GetInput,
   GraphBfsResult,
   GraphDegreeEntry,
@@ -32,6 +34,7 @@ import type {
   NodeId,
   NodeRecord,
   OperationalMetrics,
+  PurgeCertificate,
   QueryResult,
   ScanInput,
   SearchHit,
@@ -54,6 +57,7 @@ export interface MemoryClient {
   putBatch(inputs: MemoryInput[]): MemoryRecord[];
   get(input: GetInput): MemoryRecord | null;
   delete(input: DeleteInput): boolean;
+  forget(options: ForgetOptions): PurgeCertificate | boolean;
   deleteByFilter(input: DeleteByFilterInput): bigint;
   list(input: ListInput): MemoryListPage;
   scan(input: ScanInput): MemoryListPage;
@@ -65,11 +69,7 @@ export interface MemoryClient {
   searchVector(input: SearchVectorInput): { node_id: string; distance: number }[];
   similarToKey(input: SimilarToKeyInput): SearchHit[];
   explainSearch(request: SearchRequest): Record<string, unknown>;
-  generateSnippet(
-    payload: string,
-    query: string,
-    withHighlighting?: boolean,
-  ): string | undefined;
+  generateSnippet(payload: string, query: string, withHighlighting?: boolean): string | undefined;
   purgeExpired(): bigint;
 }
 
@@ -124,6 +124,7 @@ export interface WikiClient {
 
 export interface SystemClient {
   close(): void;
+  closeAsync(): Promise<void>;
   capabilities(): Capabilities;
   operationalMetrics(): OperationalMetrics;
   query(query: string): QueryResult;
@@ -136,11 +137,7 @@ export interface SystemClient {
   auditTextIndex(namespace?: string): unknown;
   auditTextIndexDeep(namespace?: string): unknown;
   exportAll(path: string): ExportReport;
-  exportNamespace(
-    path: string,
-    namespace: string,
-    filter?: FilterSpec,
-  ): ExportReport;
+  exportNamespace(path: string, namespace: string, filter?: FilterSpec): ExportReport;
   importRecords(records: MemoryInput[]): ImportReport;
   importFile(path: string): ImportReport;
 }
@@ -172,10 +169,7 @@ function toWireString(value: unknown, field: string): string {
   }
   if (typeof value === "bigint") return String(value);
   const got = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
-  throw new DbError(
-    ERROR_CODES.INVALID_ARGUMENT,
-    `${field} must be a string (got ${got})`,
-  );
+  throw new DbError(ERROR_CODES.INVALID_ARGUMENT, `${field} must be a string (got ${got})`);
 }
 
 export class Client {
@@ -215,9 +209,8 @@ export class Client {
       // Preserve the pre-DX-01 falsy semantics (`connect(null)`/`connect("")`/
       // `connect(0)` → in-memory); only truthy values hit the string guard.
       const target = path ? toWireString(path, "connect: path") : undefined;
-      const inner = target && target !== ":memory:"
-        ? WasmClient.open(target)
-        : new WasmClient(null);
+      const inner =
+        target && target !== ":memory:" ? WasmClient.open(target) : new WasmClient(null);
       return new Client(inner);
     } catch (e) {
       throw wrapWasmError(e, "connect");
@@ -319,6 +312,7 @@ export class Client {
       putBatch: (inputs: MemoryInput[]) => this.putBatch(inputs),
       get: (input: GetInput) => this.get(input),
       delete: (input: DeleteInput) => this.delete(input),
+      forget: (options: ForgetOptions) => this.forget(options),
       deleteByFilter: (input: DeleteByFilterInput) => this.deleteByFilter(input),
       list: (input: ListInput) => this.list(input),
       scan: (input: ScanInput) => this.scan(input),
@@ -347,8 +341,7 @@ export class Client {
         fields?: Record<string, Value>,
       ) => this.insertNode(id, content, vector, fields),
       getNode: (id: NodeId) => this.getNode(id),
-      deleteNode: (id: NodeId, reason?: string) =>
-        this.deleteNode(id, reason),
+      deleteNode: (id: NodeId, reason?: string) => this.deleteNode(id, reason),
       addEdge: (
         source: NodeId,
         target: NodeId,
@@ -362,8 +355,7 @@ export class Client {
         this.graphBfs(roots, maxDepth, direction),
       dfs: (roots: NodeId[], maxDepth?: number, direction?: "Forward" | "Reverse" | "Both") =>
         this.graphDfs(roots, maxDepth, direction),
-      topologicalSort: (roots: NodeId[]) =>
-        this.graphTopologicalSort(roots),
+      topologicalSort: (roots: NodeId[]) => this.graphTopologicalSort(roots),
       isDag: (roots: NodeId[]) => this.graphIsDag(roots),
       filteredTraversal: (
         roots: NodeId[],
@@ -384,8 +376,7 @@ export class Client {
    */
   get wiki(): Readonly<WikiClient> {
     return (this._wiki ??= Object.freeze({
-      recoverArchivedNodes: (summaryId: NodeId) =>
-        this.recoverArchivedNodes(summaryId),
+      recoverArchivedNodes: (summaryId: NodeId) => this.recoverArchivedNodes(summaryId),
     }));
   }
   private _wiki?: Readonly<WikiClient>;
@@ -394,6 +385,7 @@ export class Client {
   get system(): Readonly<SystemClient> {
     return (this._system ??= Object.freeze({
       close: () => this.close(),
+      closeAsync: () => this.closeAsync(),
       capabilities: () => this.capabilities(),
       operationalMetrics: () => this.operationalMetrics(),
       query: (query: string) => this.query(query),
@@ -405,8 +397,7 @@ export class Client {
         this.reindexHnswFromText(namespace, pageSize),
       repairTextIndex: () => this.repairTextIndex(),
       auditTextIndex: (namespace?: string) => this.auditTextIndex(namespace),
-      auditTextIndexDeep: (namespace?: string) =>
-        this.auditTextIndexDeep(namespace),
+      auditTextIndexDeep: (namespace?: string) => this.auditTextIndexDeep(namespace),
       exportAll: (path: string) => this.exportAll(path),
       exportNamespace: (path: string, namespace: string, filter?: FilterSpec) =>
         this.exportNamespace(path, namespace, filter),
@@ -419,7 +410,9 @@ export class Client {
   /**
    * Close the database and release underlying WASM engine resources.
    *
-   * After close(), all public methods throw DbError with code "VANTADB_CLOSED".
+   * After close(), every method that touches the engine throws DbError with code
+   * "VANTADB_CLOSED". The pure `parse()` is the exception: it never touches the
+   * engine, so it keeps working on a closed handle.
    * Calling close() multiple times is safe (no-op on subsequent calls).
    *
    * @throws {DbError} If the WASM engine fails during close.
@@ -435,6 +428,31 @@ export class Client {
       this.inner.close();
     } catch (e) {
       throw wrapWasmError(e, "close");
+    } finally {
+      this._closed = true;
+    }
+  }
+
+  /**
+   * Asynchronously close the database, flushing any pending state to OPFS / IndexedDB
+   * and draining in-flight operations before releasing the engine.
+   *
+   * Calling closeAsync() multiple times is safe (no-op on subsequent calls).
+   *
+   * @throws {DbError} If the WASM engine fails during close.
+   */
+  async closeAsync(): Promise<void> {
+    if (this._closed) return;
+    try {
+      // The guard stays for an older `vantadb-wasm` pkg, which shipped
+      // without `closeAsync`; the declared type has it (vantadb_wasm.d.ts).
+      if (typeof this.inner.closeAsync === "function") {
+        await this.inner.closeAsync();
+      } else {
+        this.inner.close();
+      }
+    } catch (e) {
+      throw wrapWasmError(e, "closeAsync");
     } finally {
       this._closed = true;
     }
@@ -476,19 +494,19 @@ export class Client {
    * @returns The stored record with system-generated fields populated.
    * @throws {DbError} If the namespace or key is empty, or if the instance is closed.
    *
-    * @example
-    * ```ts
-    * // Plain JS values (preferred) — normalized internally to the wire form.
-    * const record = db.put({
-    *   namespace: "docs",
-    *   key: "welcome",
-    *   payload: "Hello, world!",
-    *   metadata: { source: "manual" },
-    *   vector: [0.1, 0.2, 0.3],
-    * });
-    * console.log(record.version); // "1"
-    * ```
-    */
+   * @example
+   * ```ts
+   * // Plain JS values (preferred) — normalized internally to the wire form.
+   * const record = db.put({
+   *   namespace: "docs",
+   *   key: "welcome",
+   *   payload: "Hello, world!",
+   *   metadata: { source: "manual" },
+   *   vector: [0.1, 0.2, 0.3],
+   * });
+   * console.log(record.version); // "1"
+   * ```
+   */
   put(input: MemoryInput): MemoryRecord {
     this._assertOpen();
     return this._wasm("put", () => {
@@ -585,6 +603,43 @@ export class Client {
         toWireString(input.namespace, "delete: namespace"),
         toWireString(input.key, "delete: key"),
       ),
+    );
+  }
+
+  /**
+   * Unified memory forgetting API (TEC-03).
+   *
+   * Supports:
+   * - `"soft"` (default): marks `invalid_at_ms = now`. Returns `true` if modified, `false` if not found.
+   * - `"hard"`: physical deletion. Returns `true` if deleted, `false` if not found.
+   * - `"certified"`: deletion with cryptographic purge certificate. Returns `PurgeCertificate`.
+   *
+   * @param options - `{ namespace, key, mode }`.
+   * @returns `PurgeCertificate` if mode is `"certified"`, or `boolean` for `"soft"` / `"hard"`.
+   * @throws {DbError} If closed or on invalid arguments.
+   *
+   * @example
+   * ```ts
+   * const cert = db.forget({ namespace: "docs", key: "old_policy", mode: "certified" });
+   * ```
+   */
+  forget(options: ForgetOptions): PurgeCertificate | boolean {
+    this._assertOpen();
+    if (!options || typeof options !== "object") {
+      throw new DbError(ERROR_CODES.VALIDATION_ERROR, "forget: options must be an object");
+    }
+    const namespace = toWireString(options.namespace, "forget: namespace");
+    const key = toWireString(options.key, "forget: key");
+    const mode = options.mode ?? "soft";
+    if (mode !== "soft" && mode !== "hard" && mode !== "certified") {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `forget: unknown mode '${mode}', expected 'soft', 'hard', or 'certified'`,
+      );
+    }
+    return this._wasm(
+      "forget",
+      () => this.inner.forget(namespace, key, mode) as PurgeCertificate | boolean,
     );
   }
 
@@ -954,9 +1009,7 @@ export class Client {
    * }
    * ```
    */
-  searchVector(
-    input: SearchVectorInput,
-  ): { node_id: string; distance: number }[] {
+  searchVector(input: SearchVectorInput): { node_id: string; distance: number }[] {
     this._assertOpen();
     return this._wasm("searchVector", () => {
       const { vector, topK = 10 } = input;
@@ -990,8 +1043,12 @@ export class Client {
    */
   explainSearch(request: SearchRequest): Record<string, unknown> {
     this._assertOpen();
-    return this._wasm("explainSearch", () =>
-      this.inner.explain_memory_search(this._buildSearchRequest(request, true)) as unknown as Record<string, unknown>,
+    return this._wasm(
+      "explainSearch",
+      () =>
+        this.inner.explain_memory_search(
+          this._buildSearchRequest(request, true),
+        ) as unknown as Record<string, unknown>,
     );
   }
 
@@ -1014,11 +1071,7 @@ export class Client {
    * ]);
    * ```
    */
-  exportNamespace(
-    path: string,
-    namespace: string,
-    filter?: FilterSpec,
-  ): ExportReport {
+  exportNamespace(path: string, namespace: string, filter?: FilterSpec): ExportReport {
     this._assertOpen();
     return this._wasm("exportNamespace", () => {
       // WIRE-03: accept the canonical `$op` DSL at the boundary too; an
@@ -1072,7 +1125,10 @@ export class Client {
    */
   exportAll(path: string): ExportReport {
     this._assertOpen();
-    return this._wasm("exportAll", () => this.inner.export_all(toWireString(path, "exportAll: path")) as unknown as ExportReport);
+    return this._wasm(
+      "exportAll",
+      () => this.inner.export_all(toWireString(path, "exportAll: path")) as unknown as ExportReport,
+    );
   }
 
   /**
@@ -1145,7 +1201,11 @@ export class Client {
    */
   importFile(path: string): ImportReport {
     this._assertOpen();
-    return this._wasm("importFile", () => this.inner.import_file(toWireString(path, "importFile: path")) as unknown as ImportReport);
+    return this._wasm(
+      "importFile",
+      () =>
+        this.inner.import_file(toWireString(path, "importFile: path")) as unknown as ImportReport,
+    );
   }
 
   /**
@@ -1328,10 +1388,36 @@ export class Client {
    */
   query(query: string): QueryResult {
     this._assertOpen();
-    // FIND-125: runtime is the core `QueryResult` enum, externally tagged
-    // (`src/sdk/types/graph.rs:14-32`); the wasm `.d.ts` `IqlResult {kind…}`
-    // shape is drifted. Erased cast: zero runtime change.
-    return this._wasm("query", () => this.inner.query(toWireString(query, "query: iql")) as unknown as QueryResult);
+    return this._wasm("query", () => this.inner.query(toWireString(query, "query: iql")));
+  }
+
+  /**
+   * Parse an IQL statement into its canonical AST JSON, without executing it.
+   *
+   * The projection is the Rust core's own (docs/api/IQL.md §AST JSON, pinned
+   * by `test_ast_json_projection_shape`): externally tagged enums
+   * (`{ Query: { ... } }`), tuple variants as arrays
+   * (`{ Relational: ["edad", "Eq", { Int: 28 }] }`), and additive `null`
+   * fields (`limit`, `offset`, `as_of_ms`, ...) when absent.
+   *
+   * Parsing never touches the engine or the graph, so it cannot consume a
+   * write or affect durability, and it is safe on a closed client (it does not
+   * go through the WASM op-gate, unlike `query()`).
+   *
+   * @param query - IQL statement to parse.
+   * @returns The AST as JSON-compatible data.
+   * @throws {DbError} If the statement is invalid. `details.line` and
+   * `details.col` carry the 1-based position of the rejected token (FIND-722),
+   * and the message is the same positioned text `query()` produces.
+   *
+   * @example
+   * ```ts
+   * const ast = db.parse("FROM Person p WHERE edad == 28 FETCH name");
+   * console.log((ast.Query as Record<string, unknown>).from_entity); // "Person"
+   * ```
+   */
+  parse(query: string): AstJson {
+    return this._wasm("parse", () => this.inner.parse(toWireString(query, "parse: iql")));
   }
 
   /**
@@ -1404,11 +1490,14 @@ export class Client {
     return this._wasm("getNode", () => {
       const raw = this.inner.get_node(String(id));
       if (raw == null) return null;
-      // FIND-125: runtime is `JsNodeRecord` (`vantadb-wasm/src/lib.rs:234-247`
-      // — tagged `Value` fields, `target` edges, `Hot|Cold` only); the wasm
-      // `.d.ts` (`target_id`, `Warm`) is drifted. Erased cast: zero runtime
-      // change — the `target→BigInt` mapping below is untouched.
+      // FIND-125: runtime is `JsNodeRecord` (`vantadb-wasm/src/lib.rs:293-325`
+      // — tagged `Value` fields, `target` edges, `Hot|Cold` only, string `last_accessed`).
+      // Normalize `last_accessed` to number and edge targets to bigint to match `NodeRecord`.
       const node = raw as unknown as NodeRecord;
+      node.last_accessed =
+        typeof (node as { last_accessed: unknown }).last_accessed === "string"
+          ? Number(node.last_accessed)
+          : node.last_accessed;
       // WASM serializes u128 edge targets as strings; expose them as bigint
       // (the SDK contract — see integration.test.ts "graph operations").
       node.edges = node.edges.map((e) => ({
@@ -1442,7 +1531,9 @@ export class Client {
         `deleteNode: id ${id} is not a safe integer — JavaScript numbers lose precision above 2^53. Use bigint for large IDs.`,
       );
     }
-    this._wasm("deleteNode", () => this.inner.delete_node(String(id), toWireString(reason, "deleteNode: reason")));
+    this._wasm("deleteNode", () =>
+      this.inner.delete_node(String(id), toWireString(reason, "deleteNode: reason")),
+    );
   }
 
   /**
@@ -1473,13 +1564,15 @@ export class Client {
       );
     }
     return this._wasm("recoverArchivedNodes", () => {
-      const raw = this.inner.recover_archived_nodes(
-        String(summaryId),
-      ) as unknown as NodeRecord[];
+      const raw = this.inner.recover_archived_nodes(String(summaryId)) as unknown as NodeRecord[];
       // WASM serializes u128 edge targets as strings; expose them as bigint
       // (same SDK contract as getNode).
       return raw.map((node) => ({
         ...node,
+        last_accessed:
+          typeof (node as { last_accessed: unknown }).last_accessed === "string"
+            ? Number(node.last_accessed)
+            : node.last_accessed,
         edges: node.edges.map((e) => ({
           ...e,
           target: typeof e.target === "string" ? BigInt(e.target) : e.target,
@@ -1568,7 +1661,11 @@ export class Client {
       );
     }
     this._wasm("removeEdge", () =>
-      this.inner.remove_edge(String(source), String(target), toWireString(label, "removeEdge: label")),
+      this.inner.remove_edge(
+        String(source),
+        String(target),
+        toWireString(label, "removeEdge: label"),
+      ),
     );
   }
 
@@ -1592,12 +1689,14 @@ export class Client {
     direction: "Forward" | "Reverse" | "Both" = "Forward",
   ): GraphBfsResult {
     this._assertOpen();
-    return this._wasm("graphBfs", () =>
-      this.inner.graph_bfs(
-        this._rootsToWire(roots),
-        maxDepth,
-        toWireString(direction, "graphBfs: direction") as typeof direction,
-      ) as unknown as GraphBfsResult,
+    return this._wasm(
+      "graphBfs",
+      () =>
+        this.inner.graph_bfs(
+          this._rootsToWire(roots),
+          maxDepth,
+          toWireString(direction, "graphBfs: direction") as typeof direction,
+        ) as unknown as GraphBfsResult,
     );
   }
 
@@ -1620,12 +1719,14 @@ export class Client {
     direction: "Forward" | "Reverse" | "Both" = "Forward",
   ): GraphDfsResult {
     this._assertOpen();
-    return this._wasm("graphDfs", () =>
-      this.inner.graph_dfs(
-        this._rootsToWire(roots),
-        maxDepth,
-        toWireString(direction, "graphDfs: direction") as typeof direction,
-      ) as unknown as GraphDfsResult,
+    return this._wasm(
+      "graphDfs",
+      () =>
+        this.inner.graph_dfs(
+          this._rootsToWire(roots),
+          maxDepth,
+          toWireString(direction, "graphDfs: direction") as typeof direction,
+        ) as unknown as GraphDfsResult,
     );
   }
 
@@ -1644,8 +1745,12 @@ export class Client {
    */
   graphTopologicalSort(roots: NodeId[]): GraphTopologicalSortResult {
     this._assertOpen();
-    return this._wasm("graphTopologicalSort", () =>
-      this.inner.graph_topological_sort(this._rootsToWire(roots)) as unknown as GraphTopologicalSortResult,
+    return this._wasm(
+      "graphTopologicalSort",
+      () =>
+        this.inner.graph_topological_sort(
+          this._rootsToWire(roots),
+        ) as unknown as GraphTopologicalSortResult,
     );
   }
 
@@ -1663,9 +1768,7 @@ export class Client {
    */
   graphIsDag(roots: NodeId[]): boolean {
     this._assertOpen();
-    return this._wasm("graphIsDag", () =>
-      this.inner.graph_is_dag(this._rootsToWire(roots)),
-    );
+    return this._wasm("graphIsDag", () => this.inner.graph_is_dag(this._rootsToWire(roots)));
   }
 
   /**
@@ -1691,20 +1794,22 @@ export class Client {
     filter?: GraphTraversalFilter | null,
   ): GraphBfsResult {
     this._assertOpen();
-    return this._wasm("graphFilteredTraversal", () =>
-      // FIND-125 (graph ×4): the wire is `Vec<u128>` → `bigint[]`
-      // (`to_js`, proven by `tests/graph.test.ts` TS-01); the wasm `.d.ts`
-      // `string[]` is drifted. Erased casts: zero runtime change.
-      this.inner.graph_filtered_traversal(
-        this._rootsToWire(roots),
-        maxDepth,
-        toWireString(direction, "graphFilteredTraversal: direction") as typeof direction,
-        // Public input allows `time_range: null`; the wasm binding models
-        // absence as `undefined`. Normalize at the boundary.
-        filter === null || filter === undefined
-          ? null
-          : { ...filter, time_range: filter.time_range ?? undefined },
-      ) as unknown as GraphBfsResult,
+    return this._wasm(
+      "graphFilteredTraversal",
+      () =>
+        // FIND-125 (graph ×4): the wire is `Vec<u128>` → `bigint[]`
+        // (`to_js`, proven by `tests/graph.test.ts` TS-01); the wasm `.d.ts`
+        // `string[]` is drifted. Erased casts: zero runtime change.
+        this.inner.graph_filtered_traversal(
+          this._rootsToWire(roots),
+          maxDepth,
+          toWireString(direction, "graphFilteredTraversal: direction") as typeof direction,
+          // Public input allows `time_range: null`; the wasm binding models
+          // absence as `undefined`. Normalize at the boundary.
+          filter === null || filter === undefined
+            ? null
+            : { ...filter, time_range: filter.time_range ?? undefined },
+        ) as unknown as GraphBfsResult,
     );
   }
 
@@ -1723,8 +1828,9 @@ export class Client {
    */
   graphDegree(roots: NodeId[]): GraphDegreeEntry[] {
     this._assertOpen();
-    return this._wasm("graphDegree", () =>
-      this.inner.graph_degree(this._rootsToWire(roots)) as GraphDegreeEntry[],
+    return this._wasm(
+      "graphDegree",
+      () => this.inner.graph_degree(this._rootsToWire(roots)) as GraphDegreeEntry[],
     );
   }
 
@@ -1752,17 +1858,19 @@ export class Client {
     withHighlighting: boolean = false,
   ): string | undefined {
     this._assertOpen();
-    return this._wasm("generateSnippet", () =>
-      this.inner.generate_snippet(
-        toWireString(payload, "generateSnippet: payload"),
-        toWireString(query, "generateSnippet: query"),
-        withHighlighting,
-      ) ?? undefined,
+    return this._wasm(
+      "generateSnippet",
+      () =>
+        this.inner.generate_snippet(
+          toWireString(payload, "generateSnippet: payload"),
+          toWireString(query, "generateSnippet: query"),
+          withHighlighting,
+        ) ?? undefined,
     );
   }
 }
 
-export { DbError, ERROR_CODES } from "./errors.js";
+export { DbError, ERROR_CODES, VantaErrorCode, fromNativeError, wrapWasmError } from "./errors.js";
 export {
   isMemoryRecord,
   isSearchHit,
@@ -1772,4 +1880,13 @@ export {
   isValidVector,
   validateVector,
 } from "./guards.js";
+export type {
+  AstJson,
+  ForgetMode,
+  ForgetOptions,
+  PurgeCertificate,
+  SurfaceReport,
+  ChainEvidence,
+  CertificateIntegrity,
+} from "./types.js";
 export * from "./native.js";

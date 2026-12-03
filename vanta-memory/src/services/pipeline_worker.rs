@@ -1,21 +1,21 @@
-//! Pipeline worker (port of TDAM `MC/services/pipeline-worker.ts`, single
+//! Pipeline worker (autonomous memory pipeline `MC/services/pipeline-worker.ts`, single
 //! process — MEM-16).
 //!
 //! Consumes prioritized tasks from the state backend, serializes per-session
 //! work through TTL locks, retries failures and dead-letters exhausted tasks.
-//! [`MemoryTaskHandler`] wires the task kinds to the existing pipeline
+//! `MemoryTaskHandler` wires the task kinds to the existing pipeline
 //! modules: L0 capture (`l0_recorder`) → L1 extraction + dedup
 //! (`l1_extractor`/`l1_dedup`, or the fused single-call `l1_batch` when the
-//! handler opts in via [`MemoryTaskHandler::with_use_batch`]) → L2 scenes
+//! handler opts in via `MemoryTaskHandler::with_use_batch`) → L2 scenes
 //! (`scene_extractor`) → L3 persona (`persona_trigger`/`persona_generator`)
 //! → idle consolidation (`dream::consolidate_session` on `TaskKind::Dream`),
 //! with counters tracked in the
 //! [`Checkpoint`](crate::utils::checkpoint::Checkpoint).
 //!
-//! Not ported from TDAM: Prometheus metrics (single-process scope).
+//! Not ported from Vanta memory engine: Prometheus metrics (single-process scope).
 //! Multi-worker pending recovery (`claimStaleTasks`) IS ported (MEM-66):
-//! see [`PipelineWorker::reclaim_stale`] and the claim API on
-//! [`LocalStateBackend`](crate::utils::local_backend::LocalStateBackend).
+//! see `PipelineWorker::reclaim_stale` and the claim API on
+//! `LocalStateBackend`.
 
 use std::time::Instant;
 
@@ -33,8 +33,8 @@ use crate::core::persona::{
 };
 use crate::core::prompts::l1_extraction::{epoch_ms_to_rfc3339, PromptMode};
 use crate::core::record::{
-    apply_dedup_batch, extract_dedup_batch, extract_l1_segments, read_session_records,
-    run_l1_dedup, L1DedupConfig, L1ExtractorConfig,
+    apply_dedup_batch, extract_dedup_batch, extract_l1_segments, read_active_session_records,
+    read_session_records, run_l1_dedup, L1DedupConfig, L1ExtractorConfig,
 };
 use crate::core::scene::{extract_scenes_with_llm, list_scenes, SceneMemoryInput};
 use crate::core::state::{TaskKind, TaskPayload};
@@ -87,7 +87,7 @@ pub struct RunStats {
     pub skipped_locked: usize,
 }
 
-/// Per-layer latency telemetry snapshot emitted by [`MemoryTaskHandler`].
+/// Per-layer latency telemetry snapshot emitted by `MemoryTaskHandler`.
 ///
 /// `MEM-65`: `MEM-34` covered only the core count metrics; per-layer wall-clock
 /// latency (L1 extraction, L2 scene grouping, L3 persona generation, post-L3
@@ -209,7 +209,7 @@ impl Default for ContextAssemblyConfig {
     }
 }
 
-/// Task consumer over a [`LocalStateBackend`].
+/// Task consumer over a `LocalStateBackend`.
 pub struct PipelineWorker<'a, C: Clock> {
     backend: &'a LocalStateBackend<C>,
     config: WorkerConfig,
@@ -370,6 +370,11 @@ pub struct MemoryTaskHandler<'a, R: LlmRunner> {
     use_batch: bool,
     /// Per-layer latency accumulator (MEM-65). Read with [`Self::telemetry`].
     telemetry: LayerTelemetry,
+    /// Threshold of stored memories to trigger auto-L2 cascade (default: 5, TEC-18).
+    pub auto_l2_threshold: usize,
+    /// Queue callback for cascading autonomous tasks (L0 -> L1 -> L2 -> L3).
+    #[allow(clippy::type_complexity)]
+    enqueue_task_fn: Option<Box<dyn Fn(TaskPayload) + 'a>>,
 }
 
 impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
@@ -389,7 +394,39 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
             context_config: ContextAssemblyConfig::default(),
             use_batch: false,
             telemetry: LayerTelemetry::default(),
+            auto_l2_threshold: 5,
+            enqueue_task_fn: None,
         }
+    }
+
+    /// Provide a queue callback for cascading tasks (TEC-18).
+    pub fn with_enqueue_task<F>(mut self, f: F) -> Self
+    where
+        F: Fn(TaskPayload) + 'a,
+    {
+        self.enqueue_task_fn = Some(Box::new(f));
+        self
+    }
+
+    /// Connect a `LocalStateBackend` to automatically enqueue cascading tasks.
+    pub fn with_queue<C: Clock>(mut self, queue: &'a LocalStateBackend<C>) -> Self {
+        self.enqueue_task_fn = Some(Box::new(move |task| {
+            queue.enqueue_task(task);
+        }));
+        self
+    }
+
+    /// Enqueue a task if a callback is registered.
+    pub fn enqueue_task(&self, task: TaskPayload) {
+        if let Some(ref f) = self.enqueue_task_fn {
+            f(task);
+        }
+    }
+
+    /// Set the threshold for auto-L2 enqueue (default: 5).
+    pub fn with_auto_l2_threshold(mut self, threshold: usize) -> Self {
+        self.auto_l2_threshold = threshold;
+        self
     }
 
     /// Opt-in MEM-69 fused extract+dedup (builder-style): one
@@ -445,8 +482,19 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
     fn run_l1_inner(&mut self, session_id: &str) -> Result<(), String> {
         let recorder = L0Recorder::new(self.db.clone());
         let messages = recorder
-            .read_messages(session_id)
+            .read_indexable_messages(session_id)
             .map_err(|e| format!("L0 read failed: {e}"))?;
+        if messages.is_empty() {
+            return Ok(());
+        }
+        // FIND-745: the pass's high-water mark. Written to the durable
+        // consolidation marker only once the pass persisted its result, so a
+        // restart re-enqueues what no pass reached and nothing else.
+        let up_to_ms = messages
+            .iter()
+            .map(|m| m.timestamp_ms)
+            .max()
+            .unwrap_or_default();
 
         let checkpoints = CheckpointManager::new(&self.db);
         let checkpoint = checkpoints.read().map_err(|e| e.to_string())?;
@@ -461,7 +509,15 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
         let (stored_count, last_scene_name) = if self.use_batch {
             match self.run_l1_batch(session_id, &messages, previous_scene.as_deref())? {
                 Some(out) => out,
-                None => return Ok(()), // nothing passed the quality gate — no-op
+                None => {
+                    // The LLM call succeeded and nothing was worth storing —
+                    // consolidated (FIND-745). An unparsable response is
+                    // indistinguishable from "nothing storable" here (the
+                    // extractor reports `success: true` after parsing), so the
+                    // marker advances; §Deuda of FIND-745 names that ceiling.
+                    mark_l0_consolidated(&recorder, session_id, up_to_ms)?;
+                    return Ok(());
+                }
             }
         } else {
             let (result, memories) = extract_l1_segments(
@@ -474,7 +530,10 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
                 return Err("L1 extraction failed".to_string());
             }
             if memories.is_empty() {
-                return Ok(()); // nothing passed the quality gate — no-op
+                // The LLM call succeeded and nothing was worth storing —
+                // consolidated (FIND-745). Same parse caveat as the batch path.
+                mark_l0_consolidated(&recorder, session_id, up_to_ms)?;
+                return Ok(());
             }
 
             let records = run_l1_dedup(
@@ -493,12 +552,30 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
             .add_memories_extracted(stored_count as u64)
             .map_err(|e| e.to_string())?;
         if let Some(scene) = last_scene_name.as_deref() {
-            update_runner_state(&checkpoints, session_id, |state| {
-                state.last_scene_name = scene.to_string();
-                state.last_l1_cursor = messages.last().map(|m| m.timestamp_ms).unwrap_or(0);
-            })
-            .map_err(|e| e.to_string())?;
+            checkpoints
+                .update_runner_state(session_id, |state| {
+                    state.last_scene_name = scene.to_string();
+                    state.last_l1_cursor = messages.last().map(|m| m.timestamp_ms).unwrap_or(0);
+                })
+                .map_err(|e| e.to_string())?;
         }
+
+        // TEC-18: Auto-cascade L1 -> L2 when memories extracted reach threshold
+        if stored_count >= self.auto_l2_threshold {
+            self.enqueue_task(TaskPayload {
+                id: String::new(),
+                kind: TaskKind::L2,
+                session_id: session_id.to_string(),
+                priority: 1,
+                created_at_ms: crate::core::conversation::now_ms(),
+                attempts: 0,
+            });
+        }
+
+        // FIND-745: last write of a successful pass — the marker can only move
+        // forward over turns this pass already consolidated.
+        mark_l0_consolidated(&recorder, session_id, up_to_ms)?;
+
         Ok(())
     }
 
@@ -547,8 +624,9 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
         Ok(Some((records.len(), last_scene_name)))
     }
 
-    /// Idle consolidation wired to MEM-61 [`consolidate_session`] (FIND-86
-    /// D1). `last_active` comes from the checkpoint's [`PipelineSessionState`]
+    /// Idle consolidation wired to MEM-61 `consolidate_session` (FIND-86
+    /// D1). `last_active` comes from the checkpoint's
+    /// [`PipelineSessionState`](crate::core::state::PipelineSessionState)
     /// (missing session → 0 = unknown → treated as idle; fail-open is safe
     /// because dream writes go to `dream/<s>/<run_id>` and L1 is never
     /// mutated). A premature Dream task (not idle yet) is a quiet `Ok` skip —
@@ -584,7 +662,9 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
     }
 
     fn run_l2_inner(&mut self, session_id: &str) -> Result<(), String> {
-        let records = read_session_records(&self.db, session_id)
+        // FIND-277: scene extraction feeds L2 scenes that surface in prompts —
+        // superseded facts are lineage, not summary material; read actives only.
+        let records = read_active_session_records(&self.db, session_id)
             .map_err(|e| format!("L1 record read failed: {e}"))?;
         if records.is_empty() {
             return Ok(());
@@ -626,7 +706,35 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
                 state.l2_last_extraction_time =
                     epoch_ms_to_rfc3339(crate::core::conversation::now_ms());
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+
+        // MEM0-04: extract and update bitemporal triplets into graph.
+        // FIND-747: the result used to be dropped with `let _ =` — an error
+        // here was invisible (the pass still succeeded). A named `debug!` keeps
+        // the healthy path silent for the client and leaves a trace when
+        // triplet extraction genuinely fails.
+        let now_ms = crate::core::conversation::now_ms();
+        if let Err(e) = crate::core::ontology::extract_and_apply_bitemporal_triplets(
+            &self.db, session_id, &records, now_ms,
+        ) {
+            tracing::debug!(
+                session = %session_id,
+                error = %e,
+                "bitemporal triplet apply failed; L2 scene extraction is unaffected"
+            );
+        }
+
+        // TEC-18: Auto-cascade L2 -> L3 (which executes L3 persona and triggers context assembly)
+        self.enqueue_task(TaskPayload {
+            id: String::new(),
+            kind: TaskKind::L3,
+            session_id: session_id.to_string(),
+            priority: 1,
+            created_at_ms: now_ms,
+            attempts: 0,
+        });
+
+        Ok(())
     }
 
     fn run_l3(&mut self, session_id: &str) -> Result<(), String> {
@@ -845,6 +953,22 @@ impl<'a, R: LlmRunner> TaskHandler for MemoryTaskHandler<'a, R> {
     }
 }
 
+/// FIND-745: advance the durable L0 consolidation marker for `session_id`.
+///
+/// Only ever called **after** the pass persisted its result (records, or a
+/// deliberate "the LLM judged nothing worth storing"). A marker that moves
+/// ahead of consolidation makes the next boot skip turns that were never
+/// extracted — losing them instead of duplicating them (pre-mortem c).
+fn mark_l0_consolidated(
+    recorder: &L0Recorder,
+    session_id: &str,
+    up_to_ms: u64,
+) -> Result<(), String> {
+    recorder
+        .mark_consolidated(session_id, up_to_ms)
+        .map_err(|e| format!("L0 consolidation marker write failed: {e}"))
+}
+
 /// Assembled-context record key inside `context/<session>`.
 const ASSEMBLED_KEY: &str = "__assembled";
 
@@ -880,18 +1004,7 @@ pub fn load_assembled_context(
     }
 }
 
-/// Patch one session's runner state inside the checkpoint.
-fn update_runner_state(
-    checkpoints: &CheckpointManager<'_>,
-    session_id: &str,
-    f: impl FnOnce(&mut crate::utils::checkpoint::RunnerSessionState),
-) -> Result<(), crate::utils::checkpoint::CheckpointError> {
-    let checkpoint = checkpoints.read()?;
-    let mut state = checkpoints.get_runner_state(&checkpoint, session_id);
-    f(&mut state);
-    let mut checkpoint = checkpoint;
-    checkpoint
-        .runner_states
-        .insert(session_id.to_string(), state);
-    checkpoints.write(&checkpoint)
-}
+// `update_runner_state` moved to [`CheckpointManager::update_runner_state`]
+// (MEMG-28): as a free function it ran its own bare read→write outside the
+// serialized `mutate`, so two concurrent patches to `runner_states` could
+// still lose each other.

@@ -1,6 +1,6 @@
 //! MCP tool handlers for the `skill_*` tools (MEM-07).
 //!
-//! Six review-agent tools ported from TDAM's `skill-tools.ts` (referencia
+//! Six review-agent tools ported from Vanta memory engine's `skill-tools.ts` (referencia
 //! 97f9465): `skill_list`, `skill_view`, `skill_create`, `skill_update`,
 //! `skill_patch`, `skill_files_write`. All persistence goes through the core
 //! [`vantadb::skills::SkillStore`] (D13 — the MCP layer is a thin wrapper, no
@@ -12,7 +12,7 @@
 //! Security model (FASE SECURITY): the embedded stdio server has no HTTP auth
 //! layer, so the caller declares its identity via the `owner_agent` argument.
 //! Ownership is enforced on every read/write; a mismatch responds *identically*
-//! to a missing skill (not-found), never leaking existence — mirroring TDAM's
+//! to a missing skill (not-found), never leaking existence — mirroring Vanta memory engine's
 //! `assertTeamMatch` → `SKILL_NOT_FOUND` behavior.
 
 use crate::config::McpConfig;
@@ -134,7 +134,7 @@ pub(crate) fn skill_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "skill_patch",
-            "description": "Substring replacement in a skill's content (TDAM-compatible). Requires expected_version; use replace_all when the string occurs more than once.",
+            "description": "Substring replacement in a skill's content (standard specification). Requires expected_version; use replace_all when the string occurs more than once.",
             "annotations": {
                 "title": "Skill Patch",
                 "readOnlyHint": false,
@@ -199,6 +199,52 @@ pub(crate) fn skill_tool_definitions() -> Vec<Value> {
                 "required": ["messages"]
             }
         }),
+        json!({
+            "name": "bugfix_record",
+            "description": "Records a structured bugfix pattern (symptom, root cause, fix summary, files touched, regression test) into the skill store.",
+            "annotations": {
+                "title": "Bugfix Record",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional bugfix pattern identifier (auto-generated if omitted)" },
+                    "symptom": { "type": "string", "description": "Observed symptom or error message" },
+                    "root_cause": { "type": "string", "description": "Root cause analysis" },
+                    "fix_summary": { "type": "string", "description": "Summary of the fix" },
+                    "files_touched": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "List of modified file paths"
+                    },
+                    "regression_test": { "type": "string", "description": "Regression test name or command verifying the fix" }
+                },
+                "required": ["symptom", "root_cause", "fix_summary"]
+            }
+        }),
+        json!({
+            "name": "bugfix_query",
+            "description": "Queries previously recorded bugfix patterns by keyword/symptom or touched file path.",
+            "annotations": {
+                "title": "Bugfix Query",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query matching against symptom, root cause, or fix summary" },
+                    "symptom": { "type": "string", "description": "Alias for query (matches symptom, root cause, or fix summary)" },
+                    "file": { "type": "string", "description": "Filter bugfix patterns by touched file path" }
+                }
+            }
+        }),
     ]
 }
 
@@ -222,8 +268,74 @@ pub(crate) fn handle_skill_tool(
         "skill_patch" => skill_patch(args, &store, config),
         "skill_files_write" => skill_files_write(args, &store, config),
         "skill_extract" => skill_extract(args, config),
+        "bugfix_record" => bugfix_record(args, &store, config),
+        "bugfix_query" => bugfix_query(args, &store, config),
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
     }
+}
+
+fn bugfix_record(args: &Value, store: &SkillStore, _config: &McpConfig) -> Result<Value, Value> {
+    let symptom = require_str(args, "symptom")?;
+    let root_cause = require_str(args, "root_cause")?;
+    let fix_summary = require_str(args, "fix_summary")?;
+    let regression_test = opt_str(args, "regression_test").unwrap_or_default();
+    let files_touched: Vec<String> = args
+        .get("files_touched")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let id = opt_str(args, "id").unwrap_or_else(|| {
+        format!(
+            "bf_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        )
+    });
+
+    let pattern = vantadb::skills::BugFixPattern {
+        id,
+        symptom,
+        root_cause,
+        fix_summary,
+        files_touched,
+        regression_test,
+    };
+
+    let res = store
+        .record_bugfix(pattern)
+        .map_err(|e| McpError::internal_error(e.to_string()).to_json())?;
+
+    Ok(text_content(serialize_content(&json!({
+        "status": "recorded",
+        "skill_id": res.record.skill_id,
+        "name": res.record.name,
+        "version": res.record.version,
+    }))))
+}
+
+fn bugfix_query(args: &Value, store: &SkillStore, _config: &McpConfig) -> Result<Value, Value> {
+    let matches = if let Some(file) = args.get("file").and_then(Value::as_str) {
+        store.query_bugfix_by_file(file)
+    } else {
+        let q = args
+            .get("query")
+            .or_else(|| args.get("symptom"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        store.query_bugfix(q)
+    }
+    .map_err(|e| McpError::internal_error(e.to_string()).to_json())?;
+
+    Ok(text_content(serialize_content(&json!({
+        "matches": matches,
+        "count": matches.len(),
+    }))))
 }
 
 // ── Shared helpers ──────────────────────────────────────────────────────────
@@ -664,7 +776,7 @@ fn skill_files_write(
 }
 
 /// Reject resource paths that could escape the skill's file namespace: empty,
-/// absolute (`/`, `C:\`), null bytes, or `..` segments — port of TDAM
+/// absolute (`/`, `C:\`), null bytes, or `..` segments — port of specification
 /// `assertPath`.
 fn assert_file_path(path: &str) -> Result<(), Value> {
     if path.is_empty() {

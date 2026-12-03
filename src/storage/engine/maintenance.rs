@@ -1,5 +1,6 @@
 //! Maintenance operations: refresh, consolidate, evict, rebuild, compact, flush, WAL.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -34,18 +35,26 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "info", err)]
     pub fn flush(&self) -> Result<()> {
         self.ensure_writable()?;
+        {
+            let _guard =
+                self.acquire_insert_lock("acquire insert_lock in flush (ERR-010 checkpoint)")?;
+            self.flush_locked()?;
+        }
+        // The checkpoint is durable before any new mutation can be counted —
+        // the epilogue runs lock-free so `run_quantization_maintenance` can
+        // acquire `insert_lock` itself (it is non-reentrant; holding the guard
+        // across it made every pending action stall `insert_lock_timeout_ms`
+        // and then no-op).
+        self.flush_epilogue();
+        Ok(())
+    }
 
-        // ERR-010: hold insert_lock across [drain → serialize → count → write].
-        // Every mutating path (insert/delete/batch) appends its WAL record and
-        // queues its HNSW mutation under the same guard, so while this critical
-        // section runs no record can be counted by total_record_count() whose
-        // mutation is not already drained into the index. The snapshot is the
-        // exact, quiescent set of WAL records <= checkpoint_seq: replay skips
-        // nothing it needs (no invisible records) and re-applies nothing it
-        // already has (no duplicates).
-        let _guard =
-            self.acquire_insert_lock("acquire insert_lock in flush (ERR-010 checkpoint)")?;
-
+    /// ERR-010 checkpoint critical section: drain → serialize → count → write.
+    ///
+    /// Caller MUST already hold `insert_lock` (`flush()`, `compact_wal()`, and
+    /// the `create_snapshot` quiesce acquire it first — the lock is
+    /// non-reentrant).
+    pub(crate) fn flush_locked(&self) -> Result<()> {
         // Drain pending HNSW mutations before checkpointing (lock already held).
         self.drain_hnsw_batch_locked()?;
         self.backend.flush()?;
@@ -88,9 +97,13 @@ impl StorageEngine {
             )?;
             self.backend.flush()?;
         }
-        // _guard drops here — the checkpoint is durable before any new
-        // mutation can be counted.
+        Ok(())
+    }
 
+    /// Lock-free flush epilogue: quantization auto-transition (PERF-09) and the
+    /// memory-breakdown metric. Runs AFTER the ERR-010 guard is released —
+    /// `run_quantization_maintenance` acquires `insert_lock` per action.
+    fn flush_epilogue(&self) {
         // PERF-09: Run quantization auto-transition during flush
         if let Ok(report) = self.run_quantization_maintenance() {
             if report.quantized > 0 || report.promoted > 0 {
@@ -120,25 +133,94 @@ impl StorageEngine {
             self.cache.volatile.read().len() as u64,
             0,
         );
-        Ok(())
     }
 
-    /// Compact the WAL: flush all data, archive the current WAL file
-    /// and start a fresh WAL.
+    /// Compact the WAL: flush all data, archive the current WAL file,
+    /// start a fresh WAL, and (FIND-343) trigger backend physical erasure
+    /// if the backend implements the `Compactable` role.
+    ///
+    /// # Return value (FIND-826 D1)
+    ///
+    /// `Ok(true)` = no backend journal is left to rewrite: either the backend
+    /// has no `Compactable` role (in-memory — there are no on-disk bytes) or
+    /// the atomic keyspace rewrite completed. `Ok(false)` = the rewrite was
+    /// **attempted and did not happen** (the failure is logged as a warning;
+    /// the flush, the rotation and the checkpoint above already committed).
+    ///
+    /// The rewrite stays **non-fatal** for the durability contract: a plain
+    /// `flush`/`delete` caller may ignore the flag. A caller that **attests**
+    /// erasure must fail closed on `false` — a receipt signed while the bytes
+    /// are still in the journal is a lie (FIND-826).
+    ///
+    /// # Availability (FIND-651)
+    ///
+    /// The whole pipeline — checkpoint, WAL rotation, and the backend
+    /// compaction — runs as ONE `insert_lock` critical section so
+    /// `create_snapshot` never mirrors a rotated/rewritten file set mid-step.
+    /// While it runs, concurrent writers that cannot enter the critical
+    /// section within `insert_lock_timeout_ms` fail with the typed,
+    /// retriable [`crate::error::Error::Timeout`]. On large datasets the
+    /// Fjall journal rewrite can hold writers off for longer than a plain
+    /// flush; callers should treat `compact_wal` as a maintenance window.
     #[tracing::instrument(skip(self), level = "info", err)]
-    pub fn compact_wal(&self) -> Result<()> {
-        self.flush()?;
+    pub fn compact_wal(&self) -> Result<bool> {
+        self.ensure_writable()?;
+        let backend_compacted;
+        {
+            // FIND-651: the whole [flush → rotate → backend compact → checkpoint
+            // reset] is ONE quiesce critical section. create_snapshot holds
+            // `insert_lock` across its data+backend mirror, so a compaction that
+            // ran after flush() released the guard could truncate the live WAL
+            // (`rotate_all`) or rewrite rotated archives (`redact_erased`)
+            // mid-copy — a torn segment in the snapshot. Holding the lock
+            // across the rotation closes that channel; lock order matches the
+            // append path (`insert_lock` → per-shard lock).
+            let _guard =
+                self.acquire_insert_lock("acquire insert_lock in compact_wal (FIND-651 quiesce)")?;
+            self.flush_locked()?;
 
-        if let Some(ref sharded) = self.wal {
-            sharded.rotate_all()?;
+            if let Some(ref sharded) = self.wal {
+                sharded.rotate_all()?;
+            }
+
+            // FIND-343: Physical erasure — purge backend journal (best-effort).
+            // Fjall retains deleted KV bytes in its internal journal (`0.jnl`)
+            // until its own GC runs. We cannot force that GC, so we trigger an
+            // atomic keyspace rewrite via the `Compactable` role which produces a
+            // fresh journal containing only live data. A compaction failure does
+            // NOT abort compact_wal (privacy improvement, not a durability gate),
+            // but it IS reported (FIND-826 D1): the certified path must not sign
+            // a receipt for a rewrite that never ran.
+            backend_compacted = match self.backend.as_compactable() {
+                Some(compactable) => match compactable.compact() {
+                    Ok(compacted) => {
+                        tracing::info!(compacted, "compact_wal: backend compaction complete");
+                        compacted
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "compact_wal: backend compaction failed (non-fatal)"
+                        );
+                        false
+                    }
+                },
+                // No `Compactable` role: nothing on disk to rewrite.
+                None => true,
+            };
+
+            let zero: [u8; 8] = 0u64.to_le_bytes();
+            self.backend
+                .put(BackendPartition::InternalMetadata, b"checkpoint_seq", &zero)?;
+            self.backend.flush()?;
         }
 
-        let zero: [u8; 8] = 0u64.to_le_bytes();
-        self.backend
-            .put(BackendPartition::InternalMetadata, b"checkpoint_seq", &zero)?;
-        self.backend.flush()?;
-
-        Ok(())
+        // Preserve the previous `self.flush()` side effects (quantization
+        // maintenance + memory metric) — they run lock-free, and
+        // `run_quantization_maintenance` takes `insert_lock` itself (the guard
+        // is non-reentrant), so the epilogue must stay outside the section.
+        self.flush_epilogue();
+        Ok(backend_compacted)
     }
 
     fn save_vector_index(&self) -> Result<()> {
@@ -175,7 +257,11 @@ impl StorageEngine {
     /// `MmapFull`→`Full` copy below is load-bearing: `consolidate_node_inner`
     /// releases the mmap pages right after this runs, so the entry must hold an
     /// owned vector before the release happens.
-    fn apply_index_entry_unlocked(&self, node: &UnifiedNode, storage_offset: u64) -> Result<()> {
+    pub(crate) fn apply_index_entry_unlocked(
+        &self,
+        node: &UnifiedNode,
+        storage_offset: u64,
+    ) -> Result<()> {
         if !storage_offset.is_multiple_of(STORAGE_ALIGNMENT) {
             return Ok(());
         }
@@ -271,30 +357,44 @@ impl StorageEngine {
 
         if offset > 0 {
             let (seg_id, local_off) = crate::lsm::unpack_offset(offset);
-            let vstore = self.vector_store[seg_id as usize].read();
-            let mmap = vstore.mmap_bytes();
-            let vector_size = match &persisted.vector {
-                VectorRepresentations::Full(v) => v.len() * 4,
-                VectorRepresentations::MmapFull(mmap_opt) => {
-                    mmap_opt.as_ref().map_or(0, |m| m.len() / 4)
-                }
-                VectorRepresentations::Binary(b) => b.len() * 8,
-                VectorRepresentations::Turbo(t) => t.len(),
-                VectorRepresentations::SQ8(d, _) => d.len() + 4,
-                VectorRepresentations::None => 0,
-            };
-            let vector_size_aligned = (vector_size + 63) & !63;
-            let offset_usize = local_off as usize;
-            if offset_usize + vector_size_aligned <= mmap.len() && vector_size_aligned > 0 {
-                // SAFETY: the bounds check above guarantees the range is within
-                // the mmap region. `release_mmap_vector` expects the caller to
-                // ensure this (per its own `# Safety` doc).
-                unsafe {
-                    crate::storage::vfile::release_mmap_vector(
-                        mmap.as_ptr(),
-                        offset_usize,
-                        vector_size_aligned,
-                    );
+            let vstore = self
+                .vector_store
+                .get(seg_id as usize)
+                .ok_or_else(|| {
+                    crate::error::Error::generic_error(format!(
+                        "corrupt storage: packed offset references segment {seg_id}                          but vector_store has {} segments",
+                        self.vector_store.len()
+                    ))
+                })?
+                .read();
+            // ADR-0057 W3: in an encrypted segment the payload is not at
+            // `local_off` in the mapping (it lives inside the AEAD
+            // envelope), so the page-release hint does not apply.
+            if !vstore.is_encrypted() {
+                let mmap = vstore.mmap_bytes();
+                let vector_size = match &persisted.vector {
+                    VectorRepresentations::Full(v) => v.len() * 4,
+                    VectorRepresentations::MmapFull(mmap_opt) => {
+                        mmap_opt.as_ref().map_or(0, |m| m.len() / 4)
+                    }
+                    VectorRepresentations::Binary(b) => b.len() * 8,
+                    VectorRepresentations::Turbo(t) => t.len(),
+                    VectorRepresentations::SQ8(d, _) => d.len() + 4,
+                    VectorRepresentations::None => 0,
+                };
+                let vector_size_aligned = (vector_size + 63) & !63;
+                let offset_usize = local_off as usize;
+                if offset_usize + vector_size_aligned <= mmap.len() && vector_size_aligned > 0 {
+                    // SAFETY: the bounds check above guarantees the range is within
+                    // the mmap region. `release_mmap_vector` expects the caller to
+                    // ensure this (per its own `# Safety` doc).
+                    unsafe {
+                        crate::storage::vfile::release_mmap_vector(
+                            mmap.as_ptr(),
+                            offset_usize,
+                            vector_size_aligned,
+                        );
+                    }
                 }
             }
         }
@@ -453,7 +553,7 @@ impl StorageEngine {
         let report = {
             // Rebuild from L0 (primary segment). For L1+ data, the offsets
             // will be updated when the HNSW is populated from all levels.
-            let vstore = self.vector_store[0].read();
+            let vstore = self.vstore0_read()?;
             crate::storage::archive::rebuild_hnsw_from_vstore_with_segment(
                 &mut *rebuilt,
                 &vstore,
@@ -462,16 +562,26 @@ impl StorageEngine {
             )?
         };
 
-        if rebuilt.is_mmap() {
-            rebuilt.sync_to_mmap().map_err(Error::Io)?;
-        } else {
-            rebuilt
-                .persist_to_file(
-                    rebuilt
-                        .mmap_path()
-                        .unwrap_or(&self.data_dir.join("vector_index.bin")),
-                )
-                .map_err(Error::Io)?;
+        // Ephemeral in-memory mode: data_dir is empty (init.rs returns
+        // `PathBuf::new()` — "nothing at rest"), so persisting would write
+        // `vector_index.bin` into the process CWD — a path shared with every
+        // other in-memory engine. Two parallel writers then race on the same
+        // `vector_index.bin.tmp` rename (NotFound). The rebuilt index still
+        // goes live below; nothing at rest means nothing to persist. A disk
+        // engine with `wal_shards = 0` still persists here — empty data_dir,
+        // not the WAL, is the ephemerality signal.
+        if !self.data_dir.as_os_str().is_empty() {
+            if rebuilt.is_mmap() {
+                rebuilt.sync_to_mmap().map_err(Error::Io)?;
+            } else {
+                rebuilt
+                    .persist_to_file(
+                        rebuilt
+                            .mmap_path()
+                            .unwrap_or(&self.data_dir.join("vector_index.bin")),
+                    )
+                    .map_err(Error::Io)?;
+            }
         }
 
         self.hnsw.store(Arc::new(rebuilt));
@@ -481,7 +591,18 @@ impl StorageEngine {
         Ok(report)
     }
 
-    /// Compacts the File by rewriting nodes in BFS order of the HNSW graph.
+    /// Rewrites every vector-store segment, keeping each segment's **live**
+    /// records and dropping the rest.
+    ///
+    /// `L0` is ordered by the HNSW graph (locality for the hot tier); deeper
+    /// tiers keep the segment's own order — a cold tier is append-ordered, and
+    /// `traverse_graph` would sweep every indexed id to order a handful.
+    ///
+    /// `FIND-904`: this used to rewrite `L0` only. `compact_level` is the other
+    /// pass that rewrites a segment, and only `pipeline()` calls it — so the
+    /// certified delete path (`compact_wal` + `compact_layout`) left a record the
+    /// pipeline had promoted to `L1+` with its bytes intact there while the
+    /// receipt said `purged`.
     pub fn compact_layout_bfs(&self) -> Result<u64> {
         self.ensure_writable()?;
 
@@ -497,55 +618,187 @@ impl StorageEngine {
 
         let started = Instant::now();
 
-        // ponytail: compact_layout_bfs compacts L0 only. Multi-level BFS
-        // compaction is handled by compact_level().
-        let mut vstore = self.vector_store[0].write();
-        let hnsw = self.hnsw.load();
+        let mut nodes_compacted = 0u64;
+        for level in 0..self.vector_store.len() {
+            nodes_compacted += self.rewrite_segment(level as u8)?;
+        }
 
-        let entry_point_id = match hnsw.entry_point() {
-            Some(ep) => ep,
-            None => {
-                tracing::info!("compact_layout_bfs: empty index, skipping");
-                return Ok(0);
-            }
-        };
-
-        let header_size = std::mem::size_of::<crate::node::DiskNodeHeader>() as u64;
-
-        // &***: Guard → Arc → Box → dyn (one deref per wrapper).
-        let bfs_order = crate::storage::archive::traverse_graph(&***hnsw, entry_point_id);
-
-        let (new_offset_map, new_file_size) = crate::storage::archive::compact_layout(
-            &mut vstore,
-            // &***: Guard → Arc → Box → dyn (one deref per wrapper).
-            &***hnsw,
-            &bfs_order,
-            header_size,
-        )?;
-        let nodes_compacted = new_offset_map.len() as u64;
-
-        // &***: Guard → Arc → Box → dyn (one deref per wrapper).
-        crate::storage::archive::reindex_nodes(&***hnsw, &new_offset_map);
-
-        drop(hnsw);
-
-        let elapsed_ms = started.elapsed().as_millis() as u64;
         tracing::info!(
-            nodes_compacted = nodes_compacted,
-            new_file_size = new_file_size,
-            elapsed_ms = elapsed_ms,
-            "compact_layout_bfs: File compactado en orden BFS"
+            nodes_compacted,
+            segments = self.vector_store.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "compact_layout_bfs: vector store rewritten"
         );
-
-        drop(vstore);
-        self.save_vector_index()?;
 
         Ok(nodes_compacted)
     }
 
+    /// Rewrite one segment keeping its live records; returns how many were
+    /// rewritten (0 when the segment had none).
+    ///
+    /// The predicate that licenses the rewrite is the **segment's own
+    /// accounting**, not the graph's (`FIND-905`): "no entry point" is not
+    /// "nothing to keep". A record with `vector: None` is not an HNSW entry
+    /// point but is a live record here — measured, the graph-derived predicate
+    /// destroyed `ep_general_002` while `scan_entries` still held it.
+    ///
+    /// The offsets come from that same walk, which is what makes `L1+`
+    /// rewritable at all: a packed offset carries the segment id in its low 6
+    /// bits, so it is not a byte offset of the segment's file.
+    fn rewrite_segment(&self, level: u8) -> Result<u64> {
+        let started = Instant::now();
+        let mut vstore = match self.vector_store.get(level as usize) {
+            Some(segment) => segment.write(),
+            None => return Ok(0),
+        };
+        let records = self.authoritative_records(level, &vstore)?;
+
+        if records.is_empty() {
+            // FIND-903: no live record — the segment only holds the **purged**
+            // payloads, so it is rewritten empty. `compact_segment` refuses an
+            // empty set on purpose (it cannot tell "empty segment" from
+            // "traversal failed"); here the emptiness is measured, so the
+            // rewrite is explicit and the log names it.
+            //
+            // An already-empty cursor has nothing past the header to erase: the
+            // rewrite would produce the same 4096-byte layout.
+            if vstore.write_cursor == STORAGE_ALIGNMENT {
+                return Ok(0);
+            }
+            let reclaimed_bytes = crate::storage::archive::reset_empty_segment(&mut vstore)?;
+            drop(vstore);
+            // No-op without a WAL (in-memory/WASM): nothing to persist.
+            self.save_vector_index()?;
+            tracing::info!(
+                level,
+                reclaimed_bytes,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "compact_layout_bfs: no live record in the segment, rewritten empty"
+            );
+            return Ok(0);
+        }
+
+        let order = self.segment_order(level, records);
+        let header_size = std::mem::size_of::<crate::node::DiskNodeHeader>() as u64;
+        let (new_offset_map, new_file_size) =
+            crate::storage::archive::compact_segment(&mut vstore, &order, header_size)?;
+        drop(vstore);
+
+        {
+            // `pack_offset(level, …)` is the index's own convention (segment id
+            // in the low 6 bits); for L0 it is the identity.
+            let hnsw = self.hnsw.load();
+            for (&node_id, &new_local_offset) in &new_offset_map {
+                hnsw.set_storage_offset(node_id, crate::lsm::pack_offset(level, new_local_offset));
+            }
+        }
+
+        // The offsets just changed on every rewritten record: persist before
+        // the next segment, so a failure mid-loop never leaves the on-disk
+        // index pointing into a file that no longer holds those bytes.
+        self.save_vector_index()?;
+
+        tracing::info!(
+            level,
+            nodes_compacted = new_offset_map.len(),
+            new_file_size,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "compact_layout_bfs: segment rewritten"
+        );
+
+        Ok(new_offset_map.len() as u64)
+    }
+
+    /// The rows of `segment` that are the **authoritative** copy of a live
+    /// record: the segment's own walk (`archive::live_records`) filtered by what
+    /// the index points at.
+    ///
+    /// The walk alone is not enough, and the gap is measurable: a segment keeps
+    /// non-tombstoned leftovers of records that no longer live there — the tier
+    /// pipeline **copies** a record into the next tier and repoints the index
+    /// without retiring the source row, and a re-written record (`put` of an
+    /// existing key) appends a newer copy while the old row keeps its header.
+    /// Rewriting those forward makes the leftover permanent, and for a purged
+    /// record it is a residue the certificate reports forever (no `purged`
+    /// receipt is possible). The index offset is the authority:
+    ///
+    /// - points at this very row → authoritative, keep it;
+    /// - points anywhere else (another tier, or a newer row in this one) → a
+    ///   leftover, drop it;
+    /// - no entry at all → ambiguous, and the KV row decides: a purged record
+    ///   has neither (the delete removes the entry **and** the KV row), while a
+    ///   record that was never indexed (`vector: None`, `FIND-905`) still exists
+    ///   there and must not be destroyed.
+    fn authoritative_records(
+        &self,
+        level: u8,
+        vstore: &crate::storage::vfile::File,
+    ) -> Result<Vec<(u128, u64)>> {
+        let walked = crate::storage::archive::live_records(vstore);
+        let hnsw = self.hnsw.load();
+        let mut records = Vec::with_capacity(walked.len());
+        for (id, local_offset) in walked {
+            match hnsw.storage_offset_of(id) {
+                // Authoritative copy: the index points at this very row.
+                Some(packed) => {
+                    if crate::lsm::unpack_offset(packed) == (level, local_offset) {
+                        records.push((id, local_offset));
+                    }
+                }
+                // Never indexed, or purged: only the record's own existence
+                // (its KV row) can tell those apart.
+                None => {
+                    if self
+                        .backend
+                        .get(BackendPartition::Default, &id.to_le_bytes())?
+                        .is_some()
+                    {
+                        records.push((id, local_offset));
+                    }
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    /// Order for one segment's rewrite: `L0` follows the graph (locality where
+    /// searches read), deeper tiers follow the segment's own order.
+    fn segment_order(&self, level: u8, records: Vec<(u128, u64)>) -> Vec<(u128, u64)> {
+        if level != 0 {
+            return records;
+        }
+        let hnsw = self.hnsw.load();
+        // Graph order first (locality) when there is a graph to order by; an
+        // empty graph still has the segment's own order.
+        let graph_order = match hnsw.entry_point() {
+            // &***: Guard → Arc → Box → dyn (one deref per wrapper).
+            Some(ep) => crate::storage::archive::traverse_graph(&***hnsw, ep),
+            None => Vec::new(),
+        };
+        let offsets: std::collections::HashMap<u128, u64> = records.iter().copied().collect();
+        let mut ordered: Vec<(u128, u64)> = Vec::with_capacity(records.len());
+        let mut seen: HashSet<u128> = HashSet::with_capacity(records.len());
+        for id in graph_order {
+            // Only records that actually live in THIS segment: `traverse_graph`
+            // sweeps every indexed id (other tiers included).
+            if let Some(&offset) = offsets.get(&id) {
+                if seen.insert(id) {
+                    ordered.push((id, offset));
+                }
+            }
+        }
+        for (id, offset) in records {
+            // The records the graph cannot order, appended verbatim.
+            if seen.insert(id) {
+                ordered.push((id, offset));
+            }
+        }
+        ordered
+    }
+
     /// Create a checkpoint (live snapshot) of the backend for backup purposes.
     ///
-    /// Only backends implementing the [`Snapshotable`](crate::backend::Snapshotable) role support this.
+    /// Only backends implementing the `Snapshotable` role support this.
     /// Others get the same honest `backend_error` as before — non-support
     /// is declared in the type (`as_snapshotable() == None`), not
     /// discovered at runtime.
@@ -574,6 +827,7 @@ impl StorageEngine {
     ///
     /// Scans tracked nodes and auto-transitions cold f32 → SQ8 and hot SQ8 → f32.
     pub fn run_quantization_maintenance(&self) -> Result<QuantizationMaintenanceReport> {
+        self.ensure_writable()?;
         let mut quantized = 0u64;
         let mut promoted = 0u64;
         let mut scanned = 0u64;
@@ -669,30 +923,81 @@ impl StorageEngine {
         self.ensure_writable()?;
 
         let started = Instant::now();
-        // ponytail: vacuum scans L0 headers. Multi-level vacuum is handled
-        // by the compact_level path.
-        let vstore = self.vector_store[0].read();
         let hnsw = self.hnsw.load();
 
         let entries = hnsw.scan_entries();
-        let tombstone_ids: Vec<u128> = entries
-            .iter()
-            .filter_map(|(id, storage_offset, _)| {
-                let header = vstore.read_header(*storage_offset)?;
-                if (header.flags & FLAG_TOMBSTONE) != 0 {
-                    Some(*id)
-                } else {
-                    None
-                }
-            })
-            .collect();
-
         let scanned = entries.len() as u64;
+
+        let mut tombstone_ids: Vec<u128> = Vec::new();
+        for (id, storage_offset, flags) in &entries {
+            // 1. Check tombstone flag in HNSW node entry itself
+            if (flags & FLAG_TOMBSTONE) != 0 {
+                tombstone_ids.push(*id);
+                continue;
+            }
+
+            // 2. Check tombstone flag in backing segment header
+            let (seg_id, local_off) = crate::lsm::unpack_offset(*storage_offset);
+            if let Some(vs) = self.vector_store.get(seg_id as usize) {
+                let guard = vs.read();
+                if let Some(header) = guard.read_header(local_off) {
+                    if (header.flags & FLAG_TOMBSTONE) != 0 {
+                        tombstone_ids.push(*id);
+                        continue;
+                    }
+                }
+            }
+
+            // 3. Check if node was removed from backend or marked deleted by txn
+            let in_volatile = self.cache.volatile.read().contains_key(id);
+            if !in_volatile {
+                let key = id.to_le_bytes();
+                match self.backend.get(BackendPartition::Default, &key) {
+                    Ok(Some(raw)) => {
+                        if let Ok(meta) = crate::storage::ops::deserialize_node_payload::<
+                            NodeMetadata,
+                        >(&raw, "node metadata")
+                        {
+                            if meta.deleted_by_txn.is_some() {
+                                tombstone_ids.push(*id);
+                                continue;
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        // Node is missing from backend and not in volatile cache -> deleted
+                        tombstone_ids.push(*id);
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+
         let removed_count = tombstone_ids.len() as u64;
 
         if removed_count == 0 {
+            // FIND-653: repair_orphan_links mutates the HNSW neighbor index,
+            // so it runs under `insert_lock` like every other graph mutation —
+            // a create_snapshot quiesce section must never serialize or mirror
+            // the graph mid-repair (torn vector_index.bin). The handle is
+            // reloaded inside the guard: save_vector_index may have swapped in
+            // an mmap-backed index before we acquired the lock.
+            let _guard =
+                self.acquire_insert_lock("acquire insert_lock in vacuum (orphan repair)")?;
+            // FIND-655 (NIT): log the repair pass like `fresh_hnsw` does —
+            // the report was previously discarded, hiding how much orphan
+            // cleanup the early-return path actually performed.
+            let report = self.hnsw.load().repair_orphan_links();
             let elapsed_ms = started.elapsed().as_millis() as u64;
-            tracing::info!(scanned, "vacuum: no tombstones found");
+            tracing::info!(
+                scanned,
+                repair_scanned = report.scanned_nodes,
+                repair_layers = report.total_layers,
+                repaired = report.repaired_links,
+                elapsed_ms,
+                "vacuum: no tombstones found"
+            );
             return Ok(VacuumReport {
                 scanned_nodes: scanned,
                 removed_nodes: 0,
@@ -703,6 +1008,11 @@ impl StorageEngine {
         }
 
         {
+            let _guard = self.acquire_insert_lock("acquire insert_lock in vacuum")?;
+            // FIND-653 (P2-01): reload inside the guard — the `hnsw` handle
+            // captured before the lock may be a stale Arc if save_vector_index
+            // swapped in an mmap-backed index between load and acquisition.
+            let hnsw = self.hnsw.load();
             for id in &tombstone_ids {
                 hnsw.remove_node(*id);
                 hnsw.decrement_total_nodes(1);
@@ -719,13 +1029,14 @@ impl StorageEngine {
                     }
                 }
             }
+
+            // Repair orphan neighbor links in HNSW
+            let _fresh_report = hnsw.repair_orphan_links();
         }
 
         // ponytail: estimate reclaimed bytes — HnswNode overhead + vec + neighbor edges.
         // This is an upper bound; actual mmap pages won't be freed until compaction.
-        let reclaimed_bytes = tombstone_ids.len() as u64 * 512;
-
-        drop(vstore);
+        let reclaimed_bytes = removed_count * 512;
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
         tracing::info!(
@@ -808,7 +1119,7 @@ impl StorageEngine {
 
         let file_size_before = {
             // ponytail: compact L0 only
-            let vs = self.vector_store[0].read();
+            let vs = self.vstore0_read()?;
             vs.mmap_bytes().len() as u64
         };
 
@@ -817,7 +1128,7 @@ impl StorageEngine {
 
         let file_size_after = {
             // ponytail: compact L0 only
-            let vs = self.vector_store[0].read();
+            let vs = self.vstore0_read()?;
             vs.mmap_bytes().len() as u64
         };
 
@@ -847,10 +1158,25 @@ impl StorageEngine {
     /// This repairs the graph after delete operations, which remove a node
     /// from `self.nodes` but leave references in the neighbor lists of
     /// surviving nodes. Over time, orphan links degrade search quality.
+    ///
+    /// # Availability (FIND-653)
+    ///
+    /// `repair_orphan_links` mutates the HNSW neighbor index, so it runs
+    /// under `insert_lock` like every other graph mutation — a
+    /// `create_snapshot` quiesce section must never serialize or mirror the
+    /// graph mid-repair (torn `vector_index.bin`). A caller that cannot
+    /// enter the critical section within `insert_lock_timeout_ms` fails
+    /// with the typed, retriable [`crate::error::Error::Timeout`]. The lock
+    /// is non-reentrant; all callers (pipeline step, SDK, bindings) are
+    /// top-level entry points that never hold it.
     #[tracing::instrument(skip(self), level = "info", err)]
     pub fn fresh_hnsw(&self) -> Result<FreshHnswReport> {
         self.ensure_writable()?;
 
+        // The handle is loaded inside the guard so the repair lands on the
+        // live index even if a concurrent flush swapped in an mmap-backed
+        // index before we acquired the lock.
+        let _guard = self.acquire_insert_lock("acquire insert_lock in fresh_hnsw")?;
         let hnsw = self.hnsw.load();
         let report = hnsw.repair_orphan_links();
 
@@ -921,10 +1247,20 @@ impl StorageEngine {
     ///
     /// Chain: L0(hot) -> L1(warm) -> L2(cold) -> L3(archive). L3 participates
     /// only when `LsmConfig::tier.archive` is enabled (see STORAGE-TIERS.md).
+    ///
+    /// FIND-651: the whole promotion pass (vstore writes → HNSW offset
+    /// updates → source truncate) runs under `insert_lock`. A concurrent
+    /// `create_snapshot` holds that lock across its mirror; an unlocked
+    /// promotion could move nodes between `vstore_L*.vanta` files (and
+    /// truncate the source) while the snapshot copied them — the captured
+    /// `vector_index.bin` offsets would then point into stale segments.
     #[tracing::instrument(skip(self), level = "info", err)]
     pub fn compact_level(&self, level: u8) -> Result<LsmReport> {
+        self.ensure_writable()?;
+        let _guard = self.acquire_insert_lock("acquire insert_lock in compact_level")?;
+
         let started = Instant::now();
-        let target_level = level + 1;
+        let target_level = level.saturating_add(1);
 
         // L3 is the terminal tier — there is no L4 to promote into. A direct
         // compact_level(3) call (or a single-segment store) is a no-op, never
@@ -993,13 +1329,39 @@ impl StorageEngine {
             }
         }
 
-        // Truncate source segment: reset write cursor past alignment header
+        // Truncate source segment: rewrite it to a valid empty layout.
         let reclaimed_bytes = {
             let mut src = self.vector_store[level as usize].write();
             let size_before = src.write_cursor;
-            src.write_cursor = STORAGE_ALIGNMENT;
-            src.flush()?;
-            size_before
+            // FIND-905: the wipe is licensed by the **segment's** own accounting
+            // — every live record it holds must have been promoted. Graph-derived
+            // `live_ids` cannot answer that: `nodes_promoted == live_ids.len()`
+            // is vacuously true over the records the graph does not know (never
+            // indexed, or skipped below), and those were rewritten away alive.
+            let all_promoted = crate::storage::archive::live_record_ids(&src)
+                .iter()
+                .all(|id| new_offsets.contains_key(id));
+            if nodes_promoted as usize == live_ids.len() && all_promoted {
+                // FIND-903: resetting `write_cursor` alone reclaims the *space*
+                // but leaves `[STORAGE_ALIGNMENT, write_cursor)` readable on
+                // disk — a promoted record that is later deleted kept an orphan
+                // copy in its old segment (the certified path truncates the WAL
+                // and compacts L0, never this range). Rewrite the segment empty
+                // with the same primitive the empty-graph path uses.
+                crate::storage::archive::reset_empty_segment(&mut src)?;
+                size_before
+            } else {
+                // Something the segment holds is still live: reclaim nothing.
+                // Rewinding `write_cursor` (what this branch used to do) hands
+                // the live records' bytes to the next append — the payloads stay
+                // readable *and* get overwritten, which is the worst of both.
+                tracing::warn!(
+                    level,
+                    promoted = nodes_promoted,
+                    "compact_level: source segment still holds live records; left untouched"
+                );
+                0
+            }
         };
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1231,5 +1593,42 @@ impl StorageEngine {
             }
         }
         Ok(recovered)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use crate::config::Config;
+    use crate::node::{NodeTier, UnifiedNode};
+    use crate::storage::{BackendKind, StorageEngine};
+
+    #[test]
+    fn consolidate_node_rejects_out_of_bounds_segment_without_panic() {
+        let engine = StorageEngine::open_with_config(
+            ":memory:",
+            Some(Config {
+                backend_kind: BackendKind::InMemory,
+                ..Config::default()
+            }),
+        )
+        .expect("open in-memory engine");
+
+        let mut node = UnifiedNode::new(42);
+        node.tier = NodeTier::Hot;
+        engine.insert(&node).expect("insert hot node");
+
+        // Corrupt the HNSW storage offset to point at a segment that packs
+        // (6-bit field, <63) but does not exist in vector_store.
+        let corrupt_offset = crate::lsm::pack_offset(62, 64);
+        engine.hnsw.load().set_storage_offset(42, corrupt_offset);
+
+        let err = engine
+            .consolidate_node(&node)
+            .expect_err("corrupt seg_id out of bounds must return Err instead of panicking");
+        assert!(
+            err.to_string().contains("segment 62") || err.to_string().contains("out of"),
+            "unexpected error message: {err}"
+        );
     }
 }

@@ -6,7 +6,7 @@ description: "Status: ✅ Active"
 aliases: [GTM, Ecosystem, Marketing, Distribution, Pricing]
 tags: [vantadb, gtm, marketing, distribution, integrations, community, devrel, pricing]
 type: strategy
-last_reviewed: "2026-08-02"
+last_reviewed: "2026-11-19"
 ---
 
 # VantaDB Go-to-Market Strategy
@@ -17,6 +17,8 @@ last_reviewed: "2026-08-02"
 > **Nota de vigencia 2026-09-14:** los IDs de ejecución viejos citados abajo (INT-01/02, MKT-05/13/17, REL-01/02, TSK-*, DEVOPS-*, SEC-13/14, DRV-*, VFY-*, COMP-*, WEB-02/03, TEST-11/12, DOC-20, BIZ-02/03) se completaron y archivaron en `docs/dev/avance/historial/backlog-history.md` — no buscarlos en `docs/dev/Backlog.md`. El trabajo pendiente vive en: adapters PyPI → MKT-20 (ex MKT-18f) · wheels ARM64/Homebrew → MKT-18h · gate Fase A + Show HN → EXE-03 · Reddit → MKT-04 (negocio) · posts 6-7 → BLOG-CTA · demos → EXE-01 · benchmarks externos → EXE-02.
 >
 > **Nota 2026-09-24 (post-investigación integral):** (a) la comparativa de wallet real es contra **memoria-as-a-service** (Mem0/Zep/Letta), no solo vector DBs → capa pendiente en `docs/user/COMPARISON.md` (P54 ICP-01..03 + VER-09 head-to-head); (b) cobro fase 1 con el stack real del owner (PayPal + Binance operativos; Payoneer próxima) → `Backlog-negocio.md` BIZ-10..12, bloqueado por BIZ-04 (ToS); (c) táctica Show HN (día/hora, primer comentario técnico, rotación de respuestas) → `SHOW_HN_PREP.md` + validación externa §4; (d) el ICP ya no bloquea: 3 tracks aprobados (BIZ-08 resuelta → P54); (e) Sync de Notion: `docs/dev/strategy/NOTION-SYNC-2026-09-24.md` (N-17).
+>
+> **Nota 2026-11-19 (reconciliación DOC-24, cierre de campaña pre-`v0.10.0`):** (a) la versión publicada actual es **`v0.9.0`** en crates.io/npm/PyPI; la campaña de consolidación dejó las 63 tareas con código en `develop` y el próximo release determinista es **`v0.10.0`** (release-plz, bump minor por breaking changes — nunca `v1.0.0`); (b) la pausa de publicación/anuncios queda anclada al **release `v0.10.0`** (ventana objetivo `2026-12-01`), no solo a la fecha: el anuncio (Show HN, posts §4 de `DISTRIBUTION.md`) se desbloquea cuando `v0.10.0` esté publicado **y** el gate humano `FASE-A`/SLO de instalación pase; (c) el servidor MCP es **stdio JSON-RPC** (`vanta-cli server --mcp --db <ruta absoluta>`) — no HTTP `:3000`; la referencia canónica de configuración por IDE es `docs/api/MCP.md` y `vanta-cli mcp init`; (d) el cifrado en reposo AES-256-GCM y el log de auditoría Merkle (`TEC-05`, `TEC-13`) ya están implementados en `develop` para `v0.10.0`.
 
 ---
 
@@ -36,8 +38,8 @@ pip install vantadb-py
 **Features:**
 - Precompiled wheels for Linux, macOS, Windows
 - Python 3.11+ support
-- Automatic publishing via GitHub Actions + [OIDC](../../user/glosario/oidc.md)
-- Signed with [Sigstore](../../user/glosario/sigstore.md)
+- Automatic publishing via GitHub Actions + OIDC
+- Signed with Sigstore
 
 **Target Metrics:**
 - 10,000+ downloads/month (6 months)
@@ -45,19 +47,19 @@ pip install vantadb-py
 
 #### 2. crates.io (Rust Package Registry)
 
-**Status:** ✅ Active (v0.7.0)
+**Status:** ✅ Active (v0.9.0 publicada; `v0.10.0` en ventana de lanzamiento `2026-12-01`)
 **URL:** https://crates.io/crates/vantadb
 
 ```toml
 [dependencies]
-vantadb = "0.7.0"
+vantadb = "0.9"
 ```
 
 **Features:**
 - Core crate + optional features
 - docs.rs documentation
-- MSRV 1.70
-- [SLSA](../../user/glosario/slsa.md) audit
+- MSRV 1.94.1
+- SLSA audit
 
 #### 3. GitHub Releases
 
@@ -82,7 +84,7 @@ npm install vantadb
 
 | Runtime | Status |
 |---------|--------|
-| Node.js ≥22 (--experimental-wasm-modules) | ✅ Tested (26 tests) |
+| Node.js ≥22.19 (`--experimental-wasm-modules`) | ✅ Tested (26 tests) |
 | Bun | ✅ Expected |
 | Deno | ✅ Expected |
 | Browser (Vite/webpack) | ⏳ Pending bundler plugin |
@@ -95,32 +97,38 @@ npm install vantadb
 
 | Integration | Status | Repository |
 |------------|--------|------------|
-| **LangChain** 🔴 | `VantaDBVectorStore` implemented. Pending: PyPI + PR to langchain-community | `langchain-vantadb` |
-| **LlamaIndex** 🔴 | `VantaDBVectorStore` implemented. Pending: PyPI + PR to llama-index | `llama-index-vector-stores-vantadb` |
-| **MCP Server** 🔴 | Implemented (experimental). Pending: stabilization, per-IDE docs | `vantadb-server --mcp` |
+| **LangChain** 🔴 | `VantaDBVectorStore` implemented. Package: `vantadb-langchain` | `integrations/langchain` |
+| **LlamaIndex** 🔴 | `VantaDBVectorStore` implemented. Package: `vantadb-llamaindex` | `integrations/llamaindex` |
+| **MCP Server** 🔴 | Implemented — stdio JSON-RPC server, 90 unique listed tools (`84` in `full`, `16` in `Brain` default, `96` defined); per-IDE docs in `docs/api/MCP.md` + `vanta-cli mcp init` auto-config | `vanta-cli server --mcp` |
 
 #### LangChain Example
 ```python
-from langchain_vantadb import VantaDBVectorStore
+from vantadb_langchain import VantaDBVectorStore
 vectorstore = VantaDBVectorStore(path="./langchain_memory", embedding_function=embeddings)
 docs = vectorstore.similarity_search("query", k=10)
 ```
 
 #### LlamaIndex Example
 ```python
-from llama_index.vector_stores.vantadb import VantaDBVectorStore
+from vantadb_llamaindex import VantaDBVectorStore
 vector_store = VantaDBVectorStore(path="./llamaindex_memory")
 index = VectorStoreIndex.from_vector_store(vector_store)
 ```
 
 #### MCP Server Configuration
+
+The MCP server is a **stdio JSON-RPC 2.0** process spawned by the client — no HTTP port, no daemon. Reference: `docs/api/MCP.md`.
+
 ```bash
-vantadb-server --mcp --port 3000
+vanta-cli server --mcp --db C:/Users/<you>/.vantadb
 ```
 ```json
 {
   "mcpServers": {
-    "vantadb": { "url": "http://localhost:3000" }
+    "vantadb": {
+      "command": "vanta-cli",
+      "args": ["server", "--mcp", "--db", "C:/Users/<you>/.vantadb"]
+    }
   }
 }
 ```
@@ -155,12 +163,12 @@ Based on "Context Engineering" analysis (term coined by Shopify CEO Tobi Lutke, 
 |--------|-------------|
 | **ICP** | Developers and AI enthusiasts running LLMs locally |
 | **Typical Stack** | Ollama (inference) + AnythingLLM (frontend) + vector database (memory) |
-| **Current Pain** | AnythingLLM defaults to LanceDB. LanceDB lacks [bm25](../../user/glosario/bm25.md) and graphs. No native hybrid search. |
-| **VantaDB Value Prop** | Drop-in LanceDB replacement with hybrid search ([hnsw](../../user/glosario/hnsw.md) + [bm25](../../user/glosario/bm25.md) + RRF) — no architecture changes |
+| **Current Pain** | AnythingLLM defaults to LanceDB. LanceDB lacks bm25 and graphs. No native hybrid search. |
+| **VantaDB Value Prop** | Drop-in LanceDB replacement with hybrid search (hnsw + bm25 + RRF) — no architecture changes |
 | **Immediate Action** | LanceDB → VantaDB migration guide (stack local, sin containers). |
 | **Priority** | 🟠 HIGH |
 
-**Research Finding:** AnythingLLM uses LanceDB for vector ingestion with minimal VRAM overhead. LanceDB has no [BM25](../../user/glosario/bm25.md) or graph. VantaDB provides a drop-in replacement with superior capabilities.
+**Research Finding:** AnythingLLM uses LanceDB for vector ingestion with minimal VRAM overhead. LanceDB has no BM25 or graph. VantaDB provides a drop-in replacement with superior capabilities.
 
 ### Vertical 2: The Agentic Frameworks 🤖
 
@@ -186,7 +194,7 @@ Based on "Context Engineering" analysis (term coined by Shopify CEO Tobi Lutke, 
 | **ICP** | Developers using AI IDEs who lose context between sessions |
 | **Typical Stack** | CLAUDE.md (plain text) + claude-mem (SQLite, 89K★ on GitHub) |
 | **Current Pain** | Claude Code has no persistent memory between sessions. CLAUDE.md helps but doesn't solve history, search, or isolation. |
-| **VantaDB Value Prop** | Semantic upgrade to claude-mem: hybrid search, [graphrag](../../user/glosario/graphrag.md), per-project isolation. |
+| **VantaDB Value Prop** | Semantic upgrade to claude-mem: hybrid search, graphrag, per-project isolation. |
 | **Immediate Action** | MCP server already implemented. Setup docs for each IDE. Blog post: "VantaDB as Claude Code memory." |
 | **Priority** | 🟠 HIGH |
 
@@ -222,8 +230,8 @@ Based on "Context Engineering" analysis (term coined by Shopify CEO Tobi Lutke, 
 
 **Paid Offering (Enterprise):**
 - VantaDB Cloud (managed service)
-- [Multi-tenancy](../../user/glosario/multi-tenancy.md)
-- [RBAC](../../user/glosario/rbac.md) + audit logs
+- Multi-tenancy
+- RBAC + audit logs
 - Replication + backups
 - Priority support (SLA)
 - Consulting
@@ -331,10 +339,10 @@ Based on "Context Engineering" analysis (term coined by Shopify CEO Tobi Lutke, 
 
 **Frequency:** 2 posts/month
 **Topics:**
-- "How we implemented [HNSW](../../user/glosario/hnsw.md) in Rust"
-- "[GraphRAG](../../user/glosario/graphrag.md): Reducing tokens by 60%"
+- "How we implemented HNSW in Rust"
+- "GraphRAG: Reducing tokens by 60%"
 - "Benchmarking VantaDB vs Pinecone vs ChromaDB"
-- "[WAL](../../user/glosario/wal.md) and durability: Lessons learned"
+- "WAL and durability: Lessons learned"
 
 **Channels:** vantadb.dev/blog, Dev.to, Medium (Towards Data Science), Hacker News (Show HN)
 
@@ -373,7 +381,7 @@ docs/
 - [ ] langchain-vantadb on PyPI *(código existe en `integrations/langchain/`, NO publicado → MKT-20 (ex MKT-18f))*
 - [ ] llama-index-vector-stores-vantadb on PyPI *(código existe, NO publicado → MKT-20 (ex MKT-18f))*
 - [ ] Mem0 integration (VantaDB as VectorStoreBackend) *(código existe en `integrations/mem0/`, NO publicado → MKT-20 (ex MKT-18f))*
-- [ ] Blog: "[GraphRAG](../../user/glosario/graphrag.md) with VantaDB — Reducing tokens 40-60%"
+- [ ] Blog: "GraphRAG with VantaDB — Reducing tokens 40-60%"
 
 **AI-IDE Tooling:**
 - [x] MCP server docs for Cursor, Claude Code, Windsurf *(✅ existe: `docs/api/MCP.md:129-215` — Cursor/Claude Code/Windsurf/OpenCode/Cline)*
@@ -403,14 +411,14 @@ docs/
 ### Q1 2027: Scale + Pre-Seed Prep
 
 **Objectives:**
-- 🔄 Enterprise readiness (encryption, audit logs, [WAL](../../user/glosario/wal.md) shipping)
+- 🔄 Enterprise readiness (encryption, audit logs, WAL shipping)
 - 🔄 First enterprise pilots
 - 🔄 Complete pitch deck
 
 **Deliverables:**
-- [ ] AES-256 at-rest encryption (TSK-72)
-- [ ] Audit logging (TSK-107b)
-- [ ] Async [WAL](../../user/glosario/wal.md) shipping (BIZ-02)
+- [x] AES-256 at-rest encryption (TSK-72) *(✅ shipped in repo for `v0.10.0` — `TEC-05` + campaña de cifrado en reposo; pendiente solo el publish del release)*
+- [x] Audit logging (TSK-107b) *(✅ `audit.jsonl` con Merkle trail SHA-256 implementado — `TEC-13`, 2026-11-07)*
+- [ ] Async WAL shipping (BIZ-02)
 - [ ] Pitch deck + one-pager (CLD-02 → `docs/dev/Backlog-negocio.md`)
 - [ ] Case study #1 (CLD-04 → `docs/dev/Backlog-negocio.md`)
 - [ ] Enterprise pilot #1
@@ -464,6 +472,6 @@ docs/
 ## See Also
 
 - [Master Index](../master-index.md) — Parent document
-- [VISION.md](../vision/VISION.md) — ICP and UVP
+- VISION.md — ICP and UVP
 - [ROADMAP.md](ROADMAP.md) — Technical timeline
 - [Backlog](../Backlog.md) — Detailed tasks (INT-01, INT-02, INT-03, TSK-90, etc.)

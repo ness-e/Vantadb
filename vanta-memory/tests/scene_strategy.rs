@@ -35,6 +35,7 @@ fn extraction(scene_name: &str, content: &str, merge_sources: &[&str]) -> SceneE
         summary: "summary".into(),
         content: content.into(),
         merge_sources: merge_sources.iter().map(|s| s.to_string()).collect(),
+        source_episode_ids: vec![],
     }
 }
 
@@ -46,7 +47,7 @@ fn live_names(db: &Embedded) -> Vec<String> {
         .collect()
 }
 
-// ── emptyExtraction (TDAM scene-extractor.ts:509-516) ──
+// ── emptyExtraction (Vanta memory engine scene-extractor.ts:509-516) ──
 
 #[test]
 fn empty_batch_never_touches_store() {

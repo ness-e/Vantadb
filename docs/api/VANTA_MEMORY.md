@@ -20,22 +20,26 @@ the runner fails or is not configured.
 
 ## Scope & stability (Gate P — 2026-09-24)
 
-- **Core-only by decision (TS/Node/WASM)** (`API-STD-15`, Gate P): `vanta-memory` is an internal workspace
+- **Core-only by decision (TS/WASM; Node carries the DIST-19 S3 facade)** (`API-STD-15`, Gate P): `vanta-memory` is an internal workspace
   member consumed in-process by `vantadb-mcp`, `vanta-proxy` and `desktop/src-tauri`.
-  Exposing it requires new Rust bindings plus demonstrated demand (post-release, D42/D43).
-- **Binding scope (DIST-03, 2026-10-04):** **TS/Node/WASM: not exposed** — declared core-only,
+  Exposing it further requires new Rust bindings plus demonstrated demand (post-release, D42/D43).
+- **Binding scope (DIST-03, 2026-10-04):** **TS/WASM: not exposed** — declared core-only,
   with the WASM viability evidence in
   [`BINDINGS_NAMESPACES.md` §Cognitive layer scope](./BINDINGS_NAMESPACES.md#cognitive-layer-vanta-memory-scope-per-binding-dist-03-2026-10-04);
   a **minimal Python surface** (`memory_recall`/`memory_capture`) **landed** for the 0.9.0
-  train (DIST-02, 2026-10-04 — smoke e2e with local wheel). This page and that matrix are
+  train (DIST-02, 2026-10-04 — smoke e2e with local wheel), and the **DIST-19 S3
+  `VantaCognitiveAPI` facade** (`memoryRecall`, `contextAssemble`,
+  `memoryConsolidate`, `memoryReinforce`) **landed on `vantadb-node`**. This page and that matrix are
   reconciled to the landed surface (DIST-04, 2026-10-04).
 - **Crate distribution (DIST-01, 2026-10-04):** `vanta-memory` is **publishable**
   (`publish = false` removed; `cargo publish --dry-run` green + external smoke) with an
   explicit **hold** in `release-plz.toml` until the owner bootstraps crates.io Trusted
   Publishing (the first publish requires an API token — bootstrap checklist in the `release-plz.toml` hold entry; rationale in `docs/dev/tasks/DIST-01.md` §Decision).
 - **Stable Rust API:** the public surface documented here is the stable contract for in-repo
-  consumers. Binding re-export: **none for TS/Node/WASM** — `0` symbols by design (checked
-  with `rg "vanta[_-]memory" vantadb-ts vantadb-node vantadb-wasm` → 0 matches).
+  consumers. Binding re-export: **none for TS/WASM** — `0` symbols by design (checked
+  with `rg "vanta[_-]memory" vantadb-ts vantadb-wasm` → 0 matches); `vantadb-node`
+  deliberately depends on `vanta-memory` for the DIST-19 S3 facade and is excluded
+  from the sweep.
 
 ## Facade — capture / recall / seed / ingest
 
@@ -43,8 +47,10 @@ the runner fails or is not configured.
 > Conceptual signatures for the four host-facing operations in-repo consumers
 > build against today. They summarize the stable Rust surface (§Scope & stability)
 > as a reading aid. Re-export today: **Python** exposes `capture`/`recall` as
-> `memory_capture`/`memory_recall` (DIST-02); `seed`/`ingest` are **not**
-> re-exported by any binding; TS/Node/WASM expose nothing (§Exposure triggers).
+> `memory_capture`/`memory_recall` (DIST-02); **Node** exposes the DIST-19 S3
+> facade (`memoryRecall`, `contextAssemble`, `memoryConsolidate`,
+> `memoryReinforce`); `seed`/`ingest` are **not**
+> re-exported by any binding; TS/WASM expose nothing (§Exposure triggers).
 > Further exposure still requires new bindings and a fired trigger.
 
 | Operation | Conceptual signature | Degradation (see §Degradation contract) |
@@ -160,19 +166,21 @@ constraints, and a re-run of the Gate P HITL decision (post-release, D42/D43).
 |---|---|---|---|---|
 | **T1** | External demand | ≥5 exposure requests from distinct non-maintainers | Issue tracker: issues/discussions opened by non-maintainers asking for the memory surface through a binding (count distinct requesters) | Lead |
 | **T2** | ICP-03 adapter blocked | 1 frameworks-track adapter blocked because it needs the memory surface and no binding exists | ICP-03 registry (master roadmap Task 44 / frameworks one-pager): blocker recorded with task ref | Lead |
-| **T3** | Stability proven | 2 release trains with 0 breaking changes to the documented Rust surface | `git log -p -- docs/api/VANTA_MEMORY.md` since 2026-09-27 (adoption) + `docs/CHANGELOG.md` | Release process |
+| **T3** | Stability proven | 2 release trains with 0 breaking changes to the documented Rust surface | `git log -p -- docs/api/VANTA_MEMORY.md` since 2026-09-27 (adoption) + `CHANGELOG.md` | Release process |
 | **T4** | Stranger-tests | FASE-A stranger-tests (2–3 unaided testers) confirm local-first demand that only a published memory surface satisfies | `docs/dev/FASE-A.md` kit + EXE-03 report | Research / owner |
 
 Rules:
 
 - One trigger fires → open the exposure design task (post-release only, D42/D43).
-- Zero triggers fired → this page stays the manual reference; **TS/Node/WASM
-  binding symbols stay at 0** (`rg vanta[_-]memory vantadb-ts vantadb-node vantadb-wasm`).
+- Zero triggers fired → this page stays the manual reference; **TS/WASM
+  binding symbols stay at 0** (`rg vanta[_-]memory vantadb-ts vantadb-wasm`;
+  `vantadb-node` is excluded — it carries the DIST-19 S3 facade).
   The Python minimal surface **landed** for the 0.9.0 train (DIST-02) is scoped in
   [`BINDINGS_NAMESPACES.md` §Cognitive layer scope](./BINDINGS_NAMESPACES.md#cognitive-layer-vanta-memory-scope-per-binding-dist-03-2026-10-04).
 - **DIST-03 (2026-10-04):** TS/WASM exposure was evaluated (compile checks +
-  official docs); outcome: per-binding scope declared (TS/Node/WASM core-only)
-  and the WASM port gap list captured as `FIND-255`.
+  official docs); outcome: per-binding scope declared (TS/WASM core-only)
+  and the WASM port gap list captured as `FIND-255`. (Later, DIST-19 S3 added
+  the Node facade — Node is no longer "core-only".)
 - Triggers are reviewed at release-train time, not continuously.
 
 ## Consumer status (host-gated primitives — 2026-10-08)
@@ -184,7 +192,8 @@ is a host agent runtime via `DIST-19` (`VantaCognitiveAPI`) — e.g. Ego.
 
 | Primitive | Status | Tracked in | Consumer / trigger |
 |---|---|---|---|
-| Composite scoring + reflection (`perform_auto_recall_scored`, `reflect_session`) | Opt-in, byte-identical by default | `FIND-290` | Host config + scheduler (`WIRE-15`); lesson promotion with quality gate |
+| Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb-node/src/lib.rs:48,1227`) — the knob is the host's |
+| Reflection (`reflect_session`, `load_reflection_run`) | **Host API by decision** (2026-12-01): no in-repo caller, retained on purpose | `FIND-290` | A host calls it and owns retention of `reflection/` + promotion to L1 (`WIRE-15`) |
 | L1 decay pass + prune gate (`run_decay_pass`, `is_prune_eligible`) | Read-only pass delivered; auto-prune out of contract | `FIND-289` | Maintenance cycle of the host/scheduler |
 | Task checkpoints (`begin`/`advance`/`load`) | API + resume test delivered | `FIND-288` | Host wires `begin`/`advance`/`load` per task |
 | Tool-call offload hook (`AfterToolCallHook`) | Storage + cursor + reclaimer delivered | `FIND-295` | Host post-tool-call capture, or declared host-API |
@@ -235,7 +244,7 @@ with `llm-driver` on: failures are loud, never a silent `NotConfigured`
 
 | Capa | Módulo | Qué hace |
 |---|---|---|
-| L0 | `core::conversation::l0_recorder`, `core::hooks::auto_capture` | Captura idempotente de turnos (cursor `l0_cursor/<session>`) |
+| L0 | `core::conversation::{l0_recorder, consolidation}`, `core::hooks::auto_capture` | Captura idempotente de turnos (cursor `l0_cursor/<session>`), marcador durable de consolidación (`l0_consolidated/<session>`) y barrido de arranque que re-encola sólo lo no consolidado (`backfill_unconsolidated`, FIND-745) |
 | L1 | `core::record::{l1_extractor,l1_dedup,l1_reader,l1_writer}` | Extracción 1-call LLM JSON con parse reparado; dedup 2 fases store/update/merge/skip; contradicción explícita en el juicio (`contradicts`) → flag `superseded_by` (MEMG-01, nunca delete) |
 | L2 | `core::scene::{scene_index,scene_format,scene_extractor,scene_tools}` | Escenas con META {created,updated,summary,heat}, strategy UPDATE>MERGE>CREATE, soft-delete, tools sandboxed |
 | L3 | `core::persona::{persona_generator,persona_trigger}` | Persona first/incremental con triggers P1-P4 y escape XML |
@@ -273,8 +282,9 @@ skip; never a silent loss.
 | `core::memory_generation_log` | Per-session generation provenance at L1/L2/L3 (MEM-41) under `genlog/<session>`; best-effort, capped keep-recent | `core/memory_generation_log/store.rs:17,35,51` |
 | `gateway::approval_handlers` | Typed handlers behind the MCP `capture_list_pending` / `capture_approve` / `capture_reject` tools (MEM-68) — boundary validation, no transport | `gateway/approval_handlers.rs:90-117` |
 | `ingest::auto_sync` | Pull-based scheduled wiki re-ingest (MEM-45): per-file FNV-1a change detection, disabled by default, interval ≥ 60 s | `ingest/auto_sync.rs:108` (`tick`), `:33-36` |
-| `services::conversation_hook` | `HttpCaptureBridge` — implements the core's `ConversationTrigger` for `POST /api/v2/conversations` (MEM-55): L0 capture + L1 task enqueue; **wired by `vantadb-server` HTTP mode** (WIRE-16) | `services/conversation_hook.rs:36-45,93-107` · `vantadb-server/src/scheduler.rs:124-146` |
-| `services::scheduler` | Pull-based pass (`run_pass` = expired timers + one worker pass + stale-claim reclaim) + feature-gated loop helper (`spawn_memory_scheduler`, `http-server`); host-driven with graceful join (WIRE-15/16) | `services/scheduler.rs:80` (`run_pass`), `:198` (`spawn_memory_scheduler`) |
+| `services::conversation_hook` | `HttpCaptureBridge` — implements the core's `ConversationTrigger` for `POST /api/v2/conversations` (MEM-55): L0 capture + L1 task enqueue; **wired by `vantadb-server` HTTP mode** (WIRE-16). `run_bridge_pass` is one pass of the same L0→L3 planner (MEM-71) | `services/conversation_hook.rs:46-55,122-128` · `vantadb-server/src/scheduler.rs:124-146` |
+| `services::scheduler` | Pull-based pass (`run_pass` = expired timers + one worker pass + stale-claim reclaim, L3 persona at `PERSONA_TRIGGER_EVERY_N`) + feature-gated loop helper (`spawn_memory_scheduler`, `http-server`); host-driven with graceful join (WIRE-15/16) | `services/scheduler.rs:58` (cadence), `:87` (`run_pass`), `:284` (`spawn_memory_scheduler`) |
+| `ingest::observability` | Process-wide ingest status (MEM-72, ADR-0065): runner in use, last pass (with the queue sample it took), **live** queue occupancy read by the caller, derived `health`/`drain_path`; warns once per degraded episode | `ingest/observability.rs` (`status`, `status_with_queue`, `note_runner`, `note_pass`, `note_skipped_pass`, `note_backlog`, `note_scheduler_started/stopped`) |
 
 **`core::dream`** — `consolidate_session` requires the idle window (`detect_idle`,
 default 10 min) and degrades without a runner to LLM-free primitives: hash-bucket
@@ -319,8 +329,16 @@ files (`// ponytail` note in source).
 (cycle), so the hook point is the additive
 `vantadb::cli_server::ConversationTrigger` trait and the impl lives here.
 `trigger` captures the saved turn into L0 (LLM-free — data is never lost) and
-enqueues an L1 task; `run_bridge_pass` drains the queue through the MEM-16
-worker (`trigger_every_n = usize::MAX`, so this path never regenerates persona).
+enqueues an L1 task; `run_bridge_pass` drives **one pass of the same L0→L3
+planner** `run_pass` exposes (MEM-71): expired timers, one worker batch — whose
+L1 → L2 → L3 cascade is enqueued through this queue — and stale-claim reclaim.
+The L3 persona regenerates at
+`services::scheduler::PERSONA_TRIGGER_EVERY_N` (50) memories, plus the cold
+start / recovery / first-scene triggers. Before MEM-71 this
+pass built a bare handler with `trigger_every_n = usize::MAX` and no queue
+wiring, so a host following these docs reached L1 only: L2 was never enqueued
+and L3 could never run. One pass per process: a host that already runs
+`spawn_memory_scheduler` must not also call this.
 **Wiring status (WIRE-16):** wired in production by `vantadb-server` in HTTP
 mode (writable servers — read-only skips the wiring, mirroring the TTL sweeper
 guard) — the host attaches `HttpCaptureBridge` through the additive
@@ -329,8 +347,9 @@ guard) — the host attaches `HttpCaptureBridge` through the additive
 second open fails with `DatabaseBusy`). The trigger reaches `ServerState`
 (field `src/server/state.rs:143`, call site `src/server/handlers.rs:1414`).
 Defaults stay inert — `ServerHooks::default()` (hence `run(config)`) passes
-`None` — and the MCP mode of the same binary does not host the scheduler
-(ADR-0054: second host deferred).
+`None` — and the MCP mode of the same binary wires the **scheduler** instead of
+this bridge (MCP-43): `--mcp` has its own capture path (`thread_send`, MCP-44),
+so it does not need `HttpCaptureBridge`.
 
 **`services::scheduler`** — the reusable pass of the L0→L3 planner (WIRE-15):
 `run_pass` dispatches expired `l1_idle:<session>` timers as L1 tasks, runs one
@@ -344,9 +363,88 @@ server's HTTP loop returns. The host owns the driver: `vantadb-server`
 `VANTADB_SCHEDULER_INTERVAL_MS > 0` (default `60000`; `0` = off — captures
 keep flowing into L0). Each pass builds its runner from the FIND-112 surface
 (`VANTADB_INGEST_CONFIG` or `<storage>/data/vanta-ingest.toml`; secrets
-env-only, R-5); no real engine → the pass skips observably and the queue is
-untouched (P4). One loop per process — the scheduler runs in the writer
-(ADR-0054).
+env-only, R-5); no real engine → the pass skips and the queue is untouched
+(P4). One loop per process — the scheduler runs in the writer (ADR-0054).
+
+**Two hosts today (ADR-0054):** `vantadb-server` in HTTP mode (WIRE-16, bridge
+through `ServerHooks::on_storage_ready`) and `vantadb-server --mcp` in writer
+mode (MCP-43). The MCP host wires the loop over **its own** queue
+(`threads::memory_queue`, filled by `thread_send`) with interval default
+`5000` (an agent needs the previous turn recallable on the next one), starts it
+when the process owns the storage (a read-only writer starts none — it never
+captures a turn), restarts it if the process is promoted into the writer role by
+writer re-election (MCP-48), and stops + joins it before the storage flush and
+before the discovery file drops. A plain MCP proxy starts **no** loop — the
+queue belongs to the writer — and declares it in its startup log instead of
+staying silent.
+
+**`ingest::observability`** (MEM-72, ADR-0065) — a runner-less pipeline is a
+legitimate state (the default `Local` provider builds `ConcreteRunner::None`),
+and that is precisely why it must be *visible*: from the outside, "running and
+extracting nothing" and "running with no engine" used to look identical. The
+module keeps one process-wide record and publishes it through
+`status_with_queue(queue)` (or `status()`, which has no queue read and therefore
+reports `queue: null`):
+
+| Field | Meaning |
+|---|---|
+| `runner` | `unknown` (no runner built yet) · `none` (no engine: extraction never runs) · `ollama` · `openai` |
+| `degraded` | `runner == none` |
+| `scheduler_running` | a loop is alive in this process (`--http`, and `--mcp` writer mode since MCP-43) |
+| `scheduler_ever_started` | a loop ran here at least once: separates "never hosted" from "hosted and died" |
+| `queue.depth` / `queue.claimed` | waiting tasks / live leases, **read when the answer is built**; `null` = this process cannot see a queue |
+| `last_pass.queue` | occupancy **sampled by that pass** (`at_ms` dates it): history, never "now" |
+| `last_pass.skipped` | `true` = the pass never ran (no runner); `false` = it ran, with `processed`/`failed`/`timers_fired` |
+| `health` | `unknown` · `idle` · `draining` · `broken`, derived at publish time |
+| `drain_path` | `none` · `loop` · `on_demand`: who can drain here |
+| `degraded_warnings` | warnings emitted for degraded-with-backlog (proof of "once") |
+| `backfill` | last startup recovery sweep (FIND-745): `{at_ms, sessions, requeued, messages, reason}` with `reason` = `nothing` · `requeued` · `marker` · `failed`; `null` = no sweep ran here |
+| `notice` | human-readable diagnosis, `null` when healthy |
+
+The queue is the in-process `LocalStateBackend` (ADR-0054), so the whole
+snapshot describes **one** process: whichever one answered. A process that never
+hosts the pipeline derives `health: "unknown"` when it samples its own status —
+a read-only writer, or a writer whose loop is disabled before the first pass.
+Such a process never *answers* `capabilities` when it is in proxy mode: it
+forwards the call, so the answer is the writer's own queue and health (never a
+merged view). `queue: null` is reserved for a caller that has no queue to read at
+all — `status()` on the library surface; the MCP `capabilities` handler always
+reads its process's queue, so on that wire the field is an object. Another
+process's queue depth is not observable through this surface — by design, not by
+omission.
+
+The distinction operators need is `health`, which is derived from the live queue
+plus the evidence of hosting the pipeline, in this order: `unknown` when the
+queue cannot be read or there is no evidence of hosting; `broken` when there is
+queued work and no drainer; `draining` when there is queued work and a drainer;
+`idle` otherwise. `degraded` stays orthogonal: `runner: none` with `depth: 0` is
+`idle` with a loud `notice`, not `broken`. In a degraded episode with backlog a
+`warn!` is emitted **once per episode** (a new episode starts when the queue
+drains and grows again, or the runner changes), never once per pass — a per-pass
+warning would flood the log of every host running without an engine. An enqueue
+feeds
+only the warn latch (`note_backlog`); it never fabricates a `last_pass`. The MCP
+`capabilities` tool embeds this snapshot under `ingest`.
+
+**Restart recovery (FIND-745).** The queue is process-local
+(ADR-0054), so a captured turn whose process died before a pass had nothing left
+to drain it — `MCP-43` declared that ceiling. The durable fix lives on the L0
+path: `L0Recorder::mark_consolidated` writes `l0_consolidated/<session>` with the
+highest L0 timestamp the **last successful pass** consolidated
+(records persisted, or a deliberate "nothing worth storing"). It is written
+*after* the result, never before: a marker ahead of consolidation loses turns
+instead of duplicating them, and it is monotonic, so a stale pass finishing late
+cannot rewind it. `core::conversation::consolidation::backfill_unconsolidated`
+then sweeps at host startup: it enumerates the captured sessions, compares each
+session's indexable L0 turns against its marker and enqueues **one** L1 task per
+session with pending turns — never a blanket re-queue, which is the duplicate-LLM
+pre-mortem. Today the sweep is driven only by the `--mcp` host (`memory_scheduler`,
+MCP-43), on a blocking thread (R-7/INV-003), and published as `ingest.backfill`
+(`note_backfill`, `note_backfill_failed`); the HTTP host has no sweep yet, and a
+plain (unpromoted) proxy runs none — it says `backfill: "skipped (proxy)"` in its
+startup log. A promoted proxy sweeps, because it then owns both storage and
+queue.
+
 
 ## Audit & backup (MEMG-13)
 
@@ -371,12 +469,22 @@ let db = restore_snapshot(config, "mem-2026-10-05")?;  // reopened over restored
 ```
 
 Thin delegation to the core (`Embedded::create_snapshot`/`list_snapshots`/`restore_from`);
-the core owns quiesce/mirror/rollback and validates the snapshot name (anti
+the core owns flush/mirror/rollback and validates the snapshot name (anti
 path-traversal — the wrapper never relaxes it). Requires an on-disk store
-(Fjall); `InMemory` keeps no files. Restore scope (core contract): only
-`<storage_path>/data` is swapped back — post-snapshot additions disappear,
-while post-snapshot deletions/supersessions keep their live backend-KV
-tombstones and are **not** rolled back (FIND-287).
+(Fjall or RocksDB with its core feature); `InMemory` keeps no files. In-process writers need not be quiesced:
+the capture holds the engine's `insert_lock` barrier across the mirror, so
+concurrent SDK writes are serialized to a commit boundary (writers block up to
+`insert_lock_timeout_ms`, then fail retriable `Timeout`) — snapshots taken while
+this engine's writers are active are coherent (FIND-651). Only out-of-process
+writers / raw file mutation must stay quiesced. Complete snapshots with a format marker and backend inventory
+restore both data and backend; legacy snapshots without either marker restore
+only data, retaining live backend tombstones and supersessions (FIND-287).
+RocksDB captures a native checkpoint. The inventory records its backend kind;
+the SDK rejects a mismatch with the configured backend before staging and does
+not migrate between backends. Legacy snapshots have no kind to compare.
+Restore stages both trees and rolls back I/O errors, but is not crash-atomic.
+If staging directories remain after interruption, opening fails until manual
+recovery.
 
 **Evaluated, not consumed:** the recall cursor is already consumed
 (`read_namespace_records` pages via `MemoryListOptions.cursor`);
@@ -394,7 +502,7 @@ DEK destruction and verifiable erasure receipts (VER-02 certificate contract).
 | Function | Contract |
 |---|---|
 | `rollback_record(db, session_key, record_id, target_version, now_ms) -> RollbackReport` | Restores the target version's payload as a **new** version (append-only lineage: nothing is rewritten or dropped). Bookkeeping advances to the rollback write (`version`/`updated_at`/`timestamps`); the report carries `from_version`/`to_version`/`new_version`, the store delta (`changes = diff_records(live, restored)`, name-ordered) and the declared `out_of_scope` (supersession restored verbatim, no cross-record cascade, deletes not resurrected, audit surfaces append-only). `NotFound` when the record or version is absent — a deleted record's history is purged, it is not resurrectable from versions |
-| `rollback_snapshot(config, name) -> (Embedded, SnapshotRollbackReport)` | `restore_snapshot` plus the explicit declared scope: `reverted` (the `data/` swap + index rebuild) vs `not_reverted` (live backend KV: post-snapshot deletes/supersessions keep their tombstones/metadata — FIND-287) and the flow `caveats`. Same flow as `restore_snapshot`: close → rollback → reopened `Embedded` |
+| `rollback_snapshot(config, name) -> (Embedded, SnapshotRollbackReport)` | `restore_snapshot` plus explicit restored scope and flow `caveats`. Backend and retained versions are restored when a complete format marker and inventory are present; legacy restores leave live backend KV in place (FIND-287). Same flow: close → rollback → reopened `Embedded` |
 
 **Cryptographic erasure** (feature `erasure`) — per-scope random DEK registry
 under `erasure/dek`, wrapped with the core master `Cipher`
@@ -583,7 +691,12 @@ metric on the fixture improves the fresh+important record's rank 2 → 1
 (before `[r1,r2,r3,r4]` → after `[r2,r1,r3,r4]`); uniform signals preserve the
 legacy order; the existing entry points keep the legacy ordering
 **byte-identical** (opt-in by construction — no caller changes behavior).
-In-repo consumers today: **none** — activation is a host decision (FIND-290).
+**In-repo consumer** (measured 2026-12-01): `vantadb-node` imports it
+(`vantadb-node/src/lib.rs:48`) and calls it with `CompositeScoring::default()` when
+`memoryRecall` receives `trust_aware: true` (`:1227`, landed by FIND-320 S8). Every
+other caller stays on the legacy ordering — that is the opt-in contract, not an
+unfinished wiring. Host contract and the cost of it: [Host API for composite scoring
+and reflection](#host-api-for-composite-scoring-and-reflection-find-290).
 
 ## Reflection (MEMG-21)
 
@@ -622,26 +735,101 @@ let run = reflect_session(&db, "sess-1", now_ms, &ReflectionConfig::default())?;
 **byte-identical** (payload comparison, all records still present); same
 salt + `now_ms` → identical run (deterministic lessons); the persona type is
 ignored; a configured runner overrides the digest and its label is persisted.
-In-repo consumers today: **none** — promotion of lessons to L1 and its wiring
-into the scheduler are deferred → FIND-290 (Backlog).
+In-repo consumers today: **none** — `reflect_session` is a host API by decision
+(2026-12-01); promotion of lessons to L1 and its wiring into the scheduler are
+deferred → [Host API for composite scoring and
+reflection](#host-api-for-composite-scoring-and-reflection-find-290) (`WIRE-15`).
+
+## Host API for composite scoring and reflection (FIND-290)
+
+**Decision (2026-12-01):** neither primitive gets a new in-repo caller. Composite
+scoring already has one (the `vantadb-node` recall knob, above); the reflection pass is
+published here as a **host API** and is deliberately not connected to any scheduler or
+maintenance cycle inside this repo. This section is the contract, so the question is
+not reopened without new evidence.
+
+Measurement it rests on (`HEAD` 2026-12-01, `rg` over `*.rs`):
+
+| Symbol | Production callers | Everything else |
+|---|---|---|
+| `perform_auto_recall_scored` | **1** — `vantadb-node/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134`, re-export in `core/hooks/mod.rs:11` |
+| `reflect_session` | **0** | definition `reflection/mod.rs:351` + 9 call sites in `vanta-memory/tests/reflection.rs` |
+| `load_reflection_run` | **0** | definition `reflection/mod.rs:322` + 1 call site in the same test file |
+
+### What each one does
+
+| Primitive | One line | Contract |
+|---|---|---|
+| Composite scoring | Re-ranks recall candidates by `w_rel` · relevance + `w_rec` · recency + `w_imp` · importance (defaults 0.5/0.3/0.2) instead of relevance alone | [Composite scoring](#composite-scoring-memg-21) |
+| Reflection | Turns a session's **episodic** records into `WorkMethod` lessons that cite their source ids, in a separate namespace | [Reflection](#reflection-memg-21) |
+
+### Who it is for
+
+Hosts that already own the policy. `vanta-memory` is an internal workspace member
+consumed in-process by `vantadb-mcp`, `vanta-proxy` and `desktop/src-tauri`, and it is
+publishable (DIST-01, held in `release-plz.toml`) — so the audience is the `DIST-19`
+`VantaCognitiveAPI` façade that `vantadb-node` exposes plus any host that links the
+crate directly.
+
+The host decides the weights, whether the composite runs at all, the reflection cadence,
+and — the part that makes the pass useful — what happens to the lessons afterwards.
+
+### What it does NOT promise
+
+| Not promised | Consequence for the caller |
+|---|---|
+| Accuracy. The weights are declared policy (CrewAI defaults, cited in the module doc), not a calibration for this engine | Do not read `0.5/0.3/0.2` as tuned |
+| A behavior change for existing callers | Every entry point except the opt-in one keeps the legacy ordering byte-identical (pinned by `tests/composite_scoring.rs`) |
+| A schedule | `reflect_session` is pull-based. Nothing in this repo runs it; that is a host decision, not a missing line |
+| Mutation of `l1/` | The pass leaves `l1/<session>` byte-identical. **Promotion of lessons into L1 is unimplemented and out of scope** (`reflection/mod.rs:6`, `:245`) |
+| Retention of `reflection/` | Each pass mints `reflection/<session>/<run_id>` (`generate_run_id` hashes `now_ms`) and **nothing prunes it**: the decay/prune pass filters `l1/` only (`vanta-memory/src/services/scheduler.rs:229`). The caller owns cleanup |
+| A stability promise for external crates | The stable contract here is scoped to **in-repo** consumers; publishing the crate does not extend it |
+
+### Cost of this decision, stated once
+
+**What is lost by documenting instead of wiring.** A working, tested pass that no
+product path exercises: `reflect_session` and `load_reflection_run` are reachable only
+from tests, so a user of the default product cannot tell reflection exists, and the
+path rots against future changes to `read_active_session_records`, `MemoryRecord` or
+`sanitize_component` at the speed of its test maintenance — no faster, no slower.
+Pretending otherwise (a `main`, a bench, a scheduler tick) would convert "no consumer"
+into "a consumer that serves nobody", plus a measurable leak.
+
+**Who pays if it is wired.** Not this crate. The order is fixed by the measurement
+above:
+
+1. **Promotion first** — port `promote_dream_run` (`core/dream/mod.rs:927`, already
+   consumed by `vantadb-mcp/src/dreams.rs:275`) over `reflection/<s>/<run_id>`, with a
+   quality gate and the provenance already written at `reflection/mod.rs:254-260`.
+   Without it, lessons are bytes nobody reads.
+2. **Retention second** — a rule for `reflection/`; today there is none, and the
+   namespace count grows with `sessions × passes`, not with usage.
+3. **The wiring third** — the scheduler tick or the host call (`WIRE-15`).
+
+Steps 1–2 are the memory lane; step 3 belongs to whoever owns the host. Inverting the
+order is the speculative wiring MEMG-21 pre-mortem #2 rejects, with a leak attached.
 
 ## Contratos clave
 
 ### Trait `LlmRunner` (host-neutral, sync)
+
 ```rust
 pub trait LlmRunner {
     fn run(&self, params: &LlmRunParams) -> Result<String, LlmError>;
     // complete_json<T>: helper genérico — NO dyn-compatible; usar <R: LlmRunner>
 }
 ```
+
 Los extractores/generadores son funciones genéricas `<R: LlmRunner>`; el fallo del runner
 degrada a `success: false` / skip documentado — jamás bloquea ni corrompe estado previo.
 
 ### Context engine
+
 ```rust
 assemble(messages, budget, estimator, protected_prefix, cfg) -> AssembleOutput
 assemble_with_recall(..., spill: Option<&mut dyn SpillSink>)  // coordinator único: assemble → inject_mmd → recall, un solo budget (+ spill opt-in MEMG-06)
 ```
+
 - Ratio < 0.5 → skip sin tocar mensajes.
 - Mild cascade (MIN=10/INITIAL=7/FLOOR=1) → aggressive one-shot (fingerprint boundary
   `role + primeros 200 chars`, idempotente) → emergency prefix-aware (~2000 chars).
@@ -650,11 +838,13 @@ assemble_with_recall(..., spill: Option<&mut dyn SpillSink>)  // coordinator ún
 - `inject_mmd` agrega `<current_task_context>` tras el prefijo System con dedup fingerprint.
 
 ### Spill to disk + recall (MEMG-06, opt-in)
+
 ```rust
 pub trait SpillSink { fn spill(&mut self, message: &ChatMessage, original: &str); }
 SpillStorage::{spill, recall(session, id), recall_session(session), reclaim, reclaim_as_of}
 ContextAssemblyConfig { spill_enabled: bool /* default false */, .. }
 ```
+
 - With `spill_enabled: true`, every message replaced by a `[compacted N chars]` stub
   persists its full payload under `spill/<session>` **before** the replacement lands
   (get-before-put dedup, D19; key = sanitized message id, or `anon-<fnv1a64>` for
@@ -668,11 +858,60 @@ ContextAssemblyConfig { spill_enabled: bool /* default false */, .. }
   definition).
 - Default `false`: no extra writes, byte-identical assembly semantics.
 
+### L1 payload `type` and decode diagnostics (FIND-259)
+
+The L1 wire contract (`MemoryRecord`, `vanta-memory/src/core/abstractions/types.rs`) requires a
+`type` field whose value is exactly one of **seven**:
+
+| `type` | Meaning |
+|---|---|
+| `persona` | stable traits / preferences of the user |
+| `episodic` | one-off event the user lived through |
+| `instruction` | instruction to follow (global when `priority = -1`) |
+| `work_fact` | fact about the user's work / team |
+| `work_task` | open or completed work task |
+| `work_method` | method or procedure used at work |
+| `work_artifact` | work artifact (file, doc, code) |
+
+Anything else (`fact`, `Persona`, `work-fact`, `preference`, …) is not a memory type: the record
+fails `MemoryRecord` deserialization and the reader falls back to `sdk_to_memory_record`. The
+record survives the read, but as an episodic record whose `content` is the **raw payload**, so
+`memory_recall` never returns it as written — the silent-data-loss shape of FIND-699. The
+fallback is unchanged by design; what changed is that the failure is countable:
+
+```rust
+use vanta_memory::core::record::l1_reader::{decode_stats, reset_decode_stats, L1DecodeStats};
+
+let stats: L1DecodeStats = decode_stats(); // { invalid_type, unparseable }
+reset_decode_stats();                      // tests / per-window numbers
+```
+
+- `invalid_type` — the payload is a JSON object that declares a `type` outside the seven above
+  (`"fact"`, but also a present-but-wrong `null`, `""` or `5`). This is a **write** bug: fix the
+  writer, the stored record is already degraded.
+- `unparseable` — everything else the `MemoryRecord` decode rejected: plain text, a document
+  with no `type` (the documented ADR/wiki fallback), truncated JSON, or an envelope missing a
+  required field. Expected traffic on namespaces that mix envelopes and plain payloads.
+
+Counting is **additive**: the reader returns exactly the records it returned before. The
+counters are process-wide (`AtomicU64` pair) and count **decode attempts**, not records — one
+namespace read re-classifies its payloads, so the numbers measure traffic, not distinct broken
+rows. They cover every reader path (recall *and* the raw reads used by dedup, dream
+consolidation, decay and cascade-forget), and say *how many* payloads degraded, not *which
+namespace*; per-namespace attribution is not tracked. Verified by
+`vanta-memory/tests/l1_type_diagnostics.rs`.
+
+Ceiling: the opt-in `core_search: true` route (`auto_recall::search_records_core`) decodes its
+hits directly and does not feed these counters — it drops undecodable hits with `tracing::debug!`
+only. It is off by default and no MCP tool adopts it.
+
 ### Recall
+
 ```rust
 RecallConfig { scope: RecallScope, .. }   // Session | Agent | Team — default Agent
 perform_auto_recall(db, params) -> RecallResult { prepend_context, append_system_context, .. }
 ```
+
 Prepend = dynamic per-turn memories; Append = stable persona/scenes (prompt-cache friendly).
 Embedding/Hybrid actually run when an embedding hook is attached **and** the pool carries
 vectors (MEM-47 dual-pool: cosine ranking + keyword gate, fused with RRF via `rrf_merge`) —
@@ -694,11 +933,13 @@ reports the embedding arm *executed* (non-empty query vector). Default `false` k
 legacy path byte-identical — flip the flag to roll forward or back during the migration.
 
 ### Wiki ingest (F7)
+
 ```rust
 worker::run(store, sources_root, runner_opt, cfg) -> IngestReport
 worker::run_with_progress(..., Option<&ProgressTracker>)   // throttle 500ms
 progress_tracker.wiki_status(run_id) -> Option<IngestProgress>
 ```
+
 Serial por página; fallo de página no bloquea las siguientes; STRUCTURAL_FILES protegidos;
 `ensure_sources` fuerza frontmatter. Fallback P4 sin runner: páginas nuevas verbatim,
 merges requeridos se registran como skipped.
@@ -708,6 +949,7 @@ merges requeridos se registran como skipped.
 | Namespace | Contenido |
 |---|---|
 | `l0/<session>` · `l0_cursor/<session>` | turnos crudos · cursor de captura |
+| `l0_consolidated/<session>` | marcador durable de consolidación: `{"after_timestamp_ms", "at_ms"}` — qué turno ya extrajo L1 (FIND-745) |
 | `l1/<session>` | memories extraídas (+ dedup state) |
 | `scene/<session>` · `mmd/<session>/{active,history}` | escenas · memoria de tarea |
 | `persona/<session>` · `profile/{scope}` | persona · perfil sincronizado |

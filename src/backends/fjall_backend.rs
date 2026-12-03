@@ -19,21 +19,38 @@
 //! - **No checkpoint**: Fjall does not expose a point-in-time snapshot-to-disk
 //!   API, so it does NOT implement the `Snapshotable` role
 //!   (`as_snapshotable() == None`, `supports_checkpoint == false`).
-//! - **No manual compaction**: Fjall manages compaction internally via its
-//!   LSM background threads, so it does NOT implement the `Compactable`
-//!   role (`as_compactable() == None`).
+//! - **Compaction via keyspace rewrite**: Fjall manages LSM compaction
+//!   internally but its WAL/journal (`0.jnl`) retains all key-value history
+//!   (including tombstoned entries) until Fjall's own GC runs. For physical
+//!   erasure (FIND-343 / EGO-16), `FjallBackend` implements `Compactable`
+//!   via an **atomic keyspace rewrite**: it copies only live key-value pairs
+//!   to a fresh `Database` at a temp path, drops all file handles (required
+//!   on Windows), replaces the data directory, and reopens — producing a
+//!   journal that contains no trace of previously deleted data.
+//!
+//! ## Thread safety
+//!
+//! All mutable state (the `Database` handle and all `Keyspace` handles) lives
+//! inside a `parking_lot::RwLock<FjallInner>`. Normal read-path operations
+//! take a read lock; `compact()` takes an exclusive write lock, performs the
+//! full rewrite, and replaces `inner` with the fresh handles before releasing.
 
-use crate::backend::{BackendPartition, BackendWriteOp, Scannable, StorageBackend};
+use std::path::PathBuf;
+
+use crate::backend::{BackendPartition, BackendWriteOp, Compactable, Scannable, StorageBackend};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
+use parking_lot::RwLock;
 use tracing::info;
 
-/// Fjall-backed implementation of `StorageBackend`.
+// ─── Inner state ──────────────────────────────────────────────────────────────
+
+/// All mutable Fjall handles owned by `FjallBackend`.
 ///
-/// Owns a `fjall::Database` and nine `Keyspace` handles corresponding to
-/// the `BackendPartition` variants. Created through `FjallBackend::open`.
-pub(crate) struct FjallBackend {
+/// Bundled together so they can be atomically replaced during compaction
+/// (`compact()` takes `RwLock::write()`, swaps the struct, and releases).
+struct FjallInner {
     db: Database,
     default: Keyspace,
     tombstone_storage: Keyspace,
@@ -47,60 +64,28 @@ pub(crate) struct FjallBackend {
     versions: Keyspace,
 }
 
-impl FjallBackend {
-    /// Open a Fjall database at `path`.
-    ///
-    /// Creates the database directory if it does not exist.
-    /// Opens (or creates) one keyspace per `BackendPartition` using the
-    /// same names as the RocksDB column families for semantic continuity.
-    pub(crate) fn open(path: &str, _config: &Config) -> Result<Self> {
-        let db = Database::builder(path)
-            .open()
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+impl FjallInner {
+    /// Open (or create) all keyspaces in `db`. Takes ownership of `db`.
+    fn open_keyspaces(db: Database) -> Result<Self> {
+        macro_rules! ks {
+            ($db:expr, $name:expr) => {
+                $db.keyspace($name, KeyspaceCreateOptions::default)
+                    .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?
+            };
+        }
 
-        let default = db
-            .keyspace("default", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+        let default = ks!(db, "default");
+        let tombstone_storage = ks!(db, "tombstone_storage");
+        let compressed_archive = ks!(db, "compressed_archive");
+        let tombstones = ks!(db, "tombstones");
+        let namespace_index = ks!(db, "namespace_index");
+        let payload_index = ks!(db, "payload_index");
+        let text_index = ks!(db, "text_index");
+        let sparse_index = ks!(db, "sparse_index");
+        let internal_metadata = ks!(db, "internal_metadata");
+        let versions = ks!(db, "versions");
 
-        let tombstone_storage = db
-            .keyspace("tombstone_storage", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let compressed_archive = db
-            .keyspace("compressed_archive", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let tombstones = db
-            .keyspace("tombstones", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let namespace_index = db
-            .keyspace("namespace_index", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let payload_index = db
-            .keyspace("payload_index", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let text_index = db
-            .keyspace("text_index", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let sparse_index = db
-            .keyspace("sparse_index", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let internal_metadata = db
-            .keyspace("internal_metadata", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        let versions = db
-            .keyspace("versions", KeyspaceCreateOptions::default)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        info!("Fjall database opened at '{}'", path);
-
-        Ok(Self {
+        Ok(FjallInner {
             db,
             default,
             tombstone_storage,
@@ -130,17 +115,174 @@ impl FjallBackend {
             BackendPartition::Versions => &self.versions,
         }
     }
+
+    /// Collect all live (non-tombstoned) KV pairs for every partition.
+    fn collect_live_pairs(&self) -> Result<Vec<(BackendPartition, Vec<u8>, Vec<u8>)>> {
+        let all_partitions = [
+            BackendPartition::Default,
+            BackendPartition::TombstoneStorage,
+            BackendPartition::CompressedArchive,
+            BackendPartition::Tombstones,
+            BackendPartition::NamespaceIndex,
+            BackendPartition::PayloadIndex,
+            BackendPartition::TextIndex,
+            BackendPartition::SparseIndex,
+            BackendPartition::InternalMetadata,
+            BackendPartition::Versions,
+        ];
+
+        let mut pairs: Vec<(BackendPartition, Vec<u8>, Vec<u8>)> = Vec::new();
+        for partition in all_partitions {
+            let ks = self.keyspace(partition);
+            for item in ks.iter() {
+                let kv = item
+                    .into_inner()
+                    .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+                pairs.push((partition, kv.0.to_vec(), kv.1.to_vec()));
+            }
+        }
+        Ok(pairs)
+    }
 }
+
+// ─── FjallBackend ─────────────────────────────────────────────────────────────
+
+/// Fjall-backed implementation of `StorageBackend`.
+///
+/// Owns a `fjall::Database` and nine `Keyspace` handles corresponding to
+/// the `BackendPartition` variants. Created through `FjallBackend::open`.
+///
+/// All mutable state is guarded by a `parking_lot::RwLock` so that
+/// `compact()` can safely replace the inner `Database` and `Keyspace`
+/// handles in-place without exposing a data race.
+pub(crate) struct FjallBackend {
+    /// Path to the data directory (kept for reopening after compaction).
+    path: PathBuf,
+    /// FIND-632 / ADR-0001 (logical read-only barrier): when the engine is
+    /// opened with `config.read_only`, every mutating `StorageBackend` call
+    /// (`put`, `delete`, `write_batch`, `flush`, `compact`) is rejected with a
+    /// typed error. Fjall exposes no physical read-only open (fjall#313): it
+    /// always takes an exclusive `.lock` and replays/persists its journal, so
+    /// the barrier here is *logical* — the engine's metadata, registry and
+    /// data are never written, while Fjall's own open-time metadata (the
+    /// allowlist pinned by `fjall_read_only_open_never_mutates_files`) may
+    /// still change on disk.
+    read_only: bool,
+    /// Guarded handles. Every read-path operation takes `RwLock::read()`.
+    /// `compact()` takes `RwLock::write()` for the full atomic rewrite.
+    inner: RwLock<FjallInner>,
+}
+
+impl FjallBackend {
+    /// Open a Fjall database at `path`.
+    ///
+    /// Creates the database directory if it does not exist.
+    /// Opens (or creates) one keyspace per `BackendPartition` using the
+    /// same names as the RocksDB column families for semantic continuity.
+    ///
+    /// When `config.read_only` is set the open still succeeds (Fjall has no
+    /// physical read-only mode) but the backend enforces a logical barrier:
+    /// no `StorageBackend` mutation is performed afterwards. Two failure
+    /// modes are mapped to typed errors (see [`Self::map_open_error`]).
+    pub(crate) fn open(path: &str, config: &Config) -> Result<Self> {
+        let db = Database::builder(path)
+            .open()
+            .map_err(|e| Self::map_open_error(e, path, config.read_only))?;
+
+        let inner = FjallInner::open_keyspaces(db)?;
+
+        info!("Fjall database opened at '{}'", path);
+
+        Ok(Self {
+            path: PathBuf::from(path),
+            read_only: config.read_only,
+            inner: RwLock::new(inner),
+        })
+    }
+
+    /// Map a `fjall::Error` from `Database::open` to a typed `Error`.
+    ///
+    /// - `Locked` → [`Error::DatabaseBusy`]: another handle or process holds
+    ///   the exclusive `.lock` (fjall-3.1.12 `src/locked_file.rs:55-77` —
+    ///   `try_acquire` retries 3×100ms then returns `Error::Locked`).
+    /// - `Io(PermissionDenied | ReadOnlyFilesystem)` on a `read_only` open →
+    ///   [`Error::Io`] with an actionable message: Fjall writes its lock and
+    ///   journal even on read-only opens (fjall-3.1.12 `src/db.rs:585` opens
+    ///   `.lock` with `write(true)`; `src/db.rs:597` persists the journal
+    ///   with `SyncAll`), so it cannot run on a non-writable filesystem.
+    ///   Physical read-only requires the RocksDB backend.
+    fn map_open_error(error: fjall::Error, path: &str, read_only: bool) -> Error {
+        match error {
+            fjall::Error::Locked => Error::DatabaseBusy(format!(
+                "the Fjall backend at '{path}' is already locked by another handle or \
+                 process: Fjall takes an exclusive `.lock` file lock on every open — \
+                 read_only opens included (fjall-3.1.12 src/locked_file.rs:55-77). \
+                 Close the other handle/process and retry."
+            )),
+            fjall::Error::Io(inner)
+                if read_only
+                    && matches!(
+                        inner.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+            {
+                Error::Io(std::io::Error::new(
+                    inner.kind(),
+                    format!(
+                        "the Fjall backend cannot open '{path}' on a non-writable \
+                         filesystem: Fjall needs write access for its `.lock` file and \
+                         journal recovery even on a read_only open (fjall-3.1.12 \
+                         src/db.rs:585 opens `.lock` with write(true); src/db.rs:597 \
+                         persists the journal with SyncAll). A physical read-only open \
+                         requires the RocksDB backend (backend_kind = \"rocksdb\"). \
+                         Cause: {inner}"
+                    ),
+                ))
+            }
+            other => Error::Io(std::io::Error::other(other.to_string())),
+        }
+    }
+
+    /// FIND-632 / ADR-0001: reject every mutating call on a `read_only` open
+    /// with a typed error — never silently write, never panic.
+    ///
+    /// Same `Validation { field: "read_only" }` contract as
+    /// `StorageEngine::guard_write_allowed` (`storage/engine/stats.rs:16`),
+    /// so callers observe one uniform error shape at both barriers.
+    #[inline]
+    fn ensure_writable(&self, op: &str) -> Result<()> {
+        if self.read_only {
+            return Err(Error::Validation {
+                field: "read_only".into(),
+                reason: format!(
+                    "the Fjall backend at '{}' was opened read_only; `{op}` rejected \
+                     (ADR-0001 logical barrier — Fjall has no physical read-only mode, \
+                     see fjall#313)",
+                    self.path.display()
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+// ─── StorageBackend ───────────────────────────────────────────────────────────
 
 impl StorageBackend for FjallBackend {
     fn put(&self, partition: BackendPartition, key: &[u8], value: &[u8]) -> Result<()> {
-        self.keyspace(partition)
+        self.ensure_writable("put")?;
+        self.inner
+            .read()
+            .keyspace(partition)
             .insert(key, value)
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
     }
 
     fn get(&self, partition: BackendPartition, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.keyspace(partition)
+        self.inner
+            .read()
+            .keyspace(partition)
             .get(key)
             .map(|opt| opt.map(|slice| slice.to_vec()))
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
@@ -151,7 +293,8 @@ impl StorageBackend for FjallBackend {
         partition: BackendPartition,
         keys: &[&[u8]],
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let ks = self.keyspace(partition);
+        let guard = self.inner.read();
+        let ks = guard.keyspace(partition);
         keys.iter()
             .filter_map(|k| match ks.get(k) {
                 Ok(Some(val)) => Some(Ok((k.to_vec(), val.to_vec()))),
@@ -162,16 +305,21 @@ impl StorageBackend for FjallBackend {
     }
 
     fn delete(&self, partition: BackendPartition, key: &[u8]) -> Result<()> {
-        self.keyspace(partition)
+        self.ensure_writable("delete")?;
+        self.inner
+            .read()
+            .keyspace(partition)
             .remove(key)
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
     }
 
     fn write_batch(&self, ops: Vec<BackendWriteOp>) -> Result<()> {
+        self.ensure_writable("write_batch")?;
         // OwnedWriteBatch (type-aliased as WriteBatch) provides native atomic
         // writes across multiple Keyspaces within the same Database.
         // All operations are committed atomically via the shared journal.
-        let mut batch = self.db.batch();
+        let guard = self.inner.read();
+        let mut batch = guard.db.batch();
         for op in ops {
             match op {
                 BackendWriteOp::Put {
@@ -179,10 +327,10 @@ impl StorageBackend for FjallBackend {
                     key,
                     value,
                 } => {
-                    batch.insert(self.keyspace(partition), key, value);
+                    batch.insert(guard.keyspace(partition), key, value);
                 }
                 BackendWriteOp::Delete { partition, key } => {
-                    batch.remove(self.keyspace(partition), key);
+                    batch.remove(guard.keyspace(partition), key);
                 }
             }
         }
@@ -201,7 +349,10 @@ impl StorageBackend for FjallBackend {
     /// provides crash consistency regardless; this call ensures data survives
     /// power loss.
     fn flush(&self) -> Result<()> {
-        self.db
+        self.ensure_writable("flush")?;
+        self.inner
+            .read()
+            .db
             .persist(PersistMode::SyncAll)
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
     }
@@ -209,18 +360,61 @@ impl StorageBackend for FjallBackend {
     fn capabilities(&self) -> crate::backend::BackendCapabilities {
         crate::backend::BackendCapabilities {
             supports_checkpoint: false,
-            supports_manual_compaction: false,
+            // FIND-343: physical erasure via atomic keyspace rewrite.
+            supports_manual_compaction: true,
             kind: crate::backend::BackendKind::Fjall,
         }
     }
+
+    /// Whether the store holds no data at all.
+    ///
+    /// Cheap: every keyspace answers "is it empty?" without materialising
+    /// its entries. Used by the at-rest encryption wiring to tell a
+    /// brand-new database from an existing plaintext one.
+    #[cfg(feature = "encryption")]
+    fn is_empty(&self) -> Result<bool> {
+        let guard = self.inner.read();
+        for keyspace in [
+            &guard.default,
+            &guard.tombstone_storage,
+            &guard.compressed_archive,
+            &guard.tombstones,
+            &guard.namespace_index,
+            &guard.payload_index,
+            &guard.text_index,
+            &guard.sparse_index,
+            &guard.internal_metadata,
+            &guard.versions,
+        ] {
+            let empty = keyspace
+                .is_empty()
+                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+            if !empty {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Expose the `Compactable` role.
+    ///
+    /// `FjallBackend` implements physical erasure via atomic keyspace rewrite
+    /// (FIND-343): see [`FjallBackend`] module-level docs and
+    /// [`Compactable::compact`] below.
+    fn as_compactable(&self) -> Option<&dyn Compactable> {
+        Some(self)
+    }
 }
 
-/// Fjall serves the scan role. Snapshot and compaction roles are NOT
-/// implemented (Fjall exposes no point-in-time snapshot or manual
-/// compaction API): callers see `as_*() == None` + `capabilities()`.
+// ─── Scannable ────────────────────────────────────────────────────────────────
+
+/// Fjall serves the scan role. The snapshot role is NOT implemented
+/// (Fjall exposes no point-in-time snapshot API): callers see
+/// `as_snapshotable() == None` + `capabilities().supports_checkpoint == false`.
 impl Scannable for FjallBackend {
     fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let ks = self.keyspace(partition);
+        let guard = self.inner.read();
+        let ks = guard.keyspace(partition);
         let mut result = Vec::new();
         for item in ks.iter() {
             let kv = item
@@ -236,24 +430,304 @@ impl Scannable for FjallBackend {
         partition: BackendPartition,
         prefix: &'a [u8],
     ) -> Result<Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a>> {
-        let ks = self.keyspace(partition);
-        let prefix = prefix.to_vec();
-        let mut range = ks.range(prefix.as_slice()..);
-        Ok(Box::new(std::iter::from_fn(move || {
-            let guard = range.next()?;
-            let (key, value) = match guard.into_inner() {
+        // Eagerly collect all matching KV pairs under the read lock, then
+        // return an infallible iterator over the owned Vec. This sidesteps
+        // the lifetime challenge of holding a `parking_lot::RwLockReadGuard`
+        // across the returned iterator boundary, and is equivalent in
+        // correctness to the original lazy implementation because:
+        //   1. `scan_prefix` callers iterate fully in the same logical step.
+        //   2. `compact()` holds a *write* lock, so no scan is in progress
+        //      concurrently — the data is not mutated mid-scan.
+        let guard = self.inner.read();
+        let ks = guard.keyspace(partition);
+        let mut results: Vec<Result<(Vec<u8>, Vec<u8>)>> = Vec::new();
+        for item in ks.range(prefix..) {
+            let (key, value) = match item.into_inner() {
                 Ok(kv) => kv,
                 Err(e) => {
-                    return Some(Err(Error::Io(std::io::Error::other(e.to_string()))));
+                    results.push(Err(Error::Io(std::io::Error::other(e.to_string()))));
+                    break;
                 }
             };
-            if !key.starts_with(&prefix) {
-                return None;
+            if !key.starts_with(prefix) {
+                break;
             }
-            Some(Ok((key.to_vec(), value.to_vec())))
-        })))
+            results.push(Ok((key.to_vec(), value.to_vec())));
+        }
+        Ok(Box::new(results.into_iter()))
     }
 }
+
+// ─── Compactable (FIND-343: physical erasure) ─────────────────────────────────
+
+/// Physical erasure via **atomic keyspace rewrite**.
+///
+/// # Why this is necessary
+///
+/// Fjall's `0.jnl` journal is pre-allocated to 64 MiB and is only rotated /
+/// purged when Fjall's own GC decides to (based on `max_journaling_size_in_bytes`,
+/// default 512 MiB, AND all memtables flushed to SST). VantaDB has no way to
+/// force-rotate the journal via Fjall's public API. After a `delete()` followed
+/// by `flush()` + WAL rotation, the payload bytes still reside in `0.jnl`.
+///
+/// # Strategy
+///
+/// 1. Acquire exclusive write lock — no reads or writes proceed during compaction.
+/// 2. Flush current state to durable storage (`SyncAll`).
+/// 3. Collect all live (non-tombstoned) KV pairs from every partition.
+/// 4. Open a brand-new `Database` at `.<db>_fjall_compaction_tmp_<pid>` (sibling
+///    of the data dir, per database — FIND-826).
+/// 5. Write all live KV pairs to the new `Database`, flush, then drop it.
+/// 6. Drop the old `Database` handle (releases all file locks — critical on Windows).
+/// 7. Delete old data directory, rename temp dir into its place.
+/// 8. Reopen `Database` at the original path and update `inner`.
+///
+/// # Windows constraints
+///
+/// On Windows, `std::fs::rename` fails with `os error 5` (Access Denied) if
+/// **any** process has an open handle to a file inside the source or target
+/// directory. Steps 5 and 6 ensure all Fjall file handles are closed before
+/// the filesystem operations.
+impl Compactable for FjallBackend {
+    fn compact(&self) -> Result<bool> {
+        // FIND-632 / ADR-0001: compaction rewrites the whole data directory —
+        // it is a mutating operation and is rejected on a read_only open.
+        self.ensure_writable("compact")?;
+        // ── 1. Acquire exclusive write lock ──────────────────────────────────
+        let mut guard = self.inner.write();
+
+        // ── 2. Flush current state to SST segments ───────────────────────────
+        guard
+            .db
+            .persist(PersistMode::SyncAll)
+            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+
+        // ── 3. Collect all live KV pairs ─────────────────────────────────────
+        let live_pairs = guard.collect_live_pairs()?;
+        tracing::info!(
+            live_kv_pairs = live_pairs.len(),
+            "compact(Fjall): collected live pairs; starting atomic keyspace rewrite"
+        );
+
+        // ── 4. Compute temporary path ─────────────────────────────────────────
+        // FIND-826 D1: the temp directory must be **per database**, not per
+        // process. Keyed by pid alone, every database opened under the same
+        // parent (`%TEMP%/a`, `%TEMP%/b` — or N databases in one process, as
+        // the test harness does) wrote into the *same*
+        // `.fjall_compaction_tmp_<pid>`, so concurrent compactions raced each
+        // other: "remove stale tmp: Acceso denegado (os error 5)",
+        // "directorio no está vacío (os error 145)", "open tmp db: NotFound".
+        // `compact_wal` downgraded those to a `warn!`, and the purge receipt
+        // was signed with the payload still in `0.jnl` — measured: 10/13 at
+        // 12 threads, including the FIND-343 canary. Naming it after the data
+        // directory keeps it a sibling (Windows rename needs that) while making
+        // it unique; the stale-tmp cleanup below stays safe because no other
+        // database ever points at this path.
+        let tmp_path: PathBuf = {
+            let parent = self
+                .path
+                .parent()
+                .ok_or_else(|| {
+                    Error::Io(std::io::Error::other(
+                        "FjallBackend::compact: data path has no parent directory",
+                    ))
+                })?
+                .to_path_buf();
+            let db_name = self
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            parent.join(format!(
+                ".{db_name}.fjall_compaction_tmp_{}",
+                std::process::id()
+            ))
+        };
+
+        // Remove stale temp dir if present (e.g. previous failed compaction).
+        if tmp_path.exists() {
+            std::fs::remove_dir_all(&tmp_path).map_err(|e| {
+                Error::Io(std::io::Error::other(format!(
+                    "compact: remove stale tmp: {e}"
+                )))
+            })?;
+        }
+
+        // ── 5. Write live data to new Database and flush it ───────────────────
+        // All handles to tmp_path are dropped at the end of this block.
+        {
+            let tmp_db = Database::builder(&tmp_path).open().map_err(|e| {
+                Error::Io(std::io::Error::other(format!("compact: open tmp db: {e}")))
+            })?;
+
+            let tmp_inner = FjallInner::open_keyspaces(tmp_db)?;
+
+            for (partition, key, value) in &live_pairs {
+                tmp_inner
+                    .keyspace(*partition)
+                    .insert(key, value)
+                    .map_err(|e| {
+                        Error::Io(std::io::Error::other(format!(
+                            "compact: insert to tmp: {e}"
+                        )))
+                    })?;
+            }
+
+            tmp_inner.db.persist(PersistMode::SyncAll).map_err(|e| {
+                Error::Io(std::io::Error::other(format!("compact: flush tmp db: {e}")))
+            })?;
+
+            // tmp_inner (db + all keyspace handles) dropped here →
+            // ALL file locks on tmp_path are released.
+        }
+
+        tracing::info!("compact(Fjall): temp database written and closed");
+
+        // ── 6–8. Atomic swap under the write lock (Windows-safe) ─────────────
+        //
+        // Windows constraint: rename(src, dst) returns os error 5 (Access
+        // Denied) if any process has open handles inside src OR dst.
+        //
+        // We need to:
+        //   (a) close all handles on self.path  (old FjallInner)
+        //   (b) close all handles on tmp_path   (done: step 5 closed them)
+        //   (c) rename tmp_path → self.path
+        //   (d) open new handles at self.path   (final FjallInner)
+        //
+        // To achieve (a)+(c)+(d) while holding the exclusive write lock
+        // (so no reader ever observes an invalid state), we use
+        // `ptr::read` / `ptr::write` to move the old FjallInner out,
+        // drop it, perform the rename, and then write the new FjallInner
+        // back — all with the lock held and with no intermediate "empty"
+        // state visible to any other thread.
+        //
+        // SAFETY invariants:
+        //   1. We hold `guard` (exclusive write lock) throughout this block.
+        //      No other thread can access `*guard`.
+        //   2. `ptr::read` bitwise-copies the value out, leaving the storage
+        //      logically uninitialized. We MUST call `ptr::write` before
+        //      `guard` is dropped, otherwise the lock storage is freed with
+        //      an invalid value (double-free or similar UB on drop).
+        //   3. Every error arm calls `ptr::write` to restore a valid value
+        //      before returning, ensuring invariant 2 is upheld.
+        let result: Result<()> = unsafe {
+            // (a) Move the old FjallInner out — releases all handles on self.path.
+            let old_inner = std::ptr::read(&*guard as *const FjallInner);
+            drop(old_inner);
+
+            // Helper: write a recovery FjallInner to restore lock validity
+            // after an error. Tries tmp_path (may still exist after failure).
+            macro_rules! restore_or_panic {
+                ($path:expr) => {
+                    match Database::builder($path).open().and_then(|db| {
+                        // Re-use open_keyspaces by converting its Result.
+                        FjallInner::open_keyspaces(db)
+                            .map_err(|e| fjall::Error::Io(std::io::Error::other(e.to_string())))
+                    }) {
+                        Ok(recovery) => {
+                            std::ptr::write(&mut *guard as *mut FjallInner, recovery);
+                        }
+                        Err(_) => {
+                            // Cannot restore — process is in an unrecoverable state.
+                            // Abort to avoid UB from the uninitialized storage being
+                            // dropped by the guard.
+                            std::process::abort();
+                        }
+                    }
+                };
+            }
+
+            // (c) Surgical filesystem swap — only touch Fjall-owned entries.
+            //
+            // Rather than hard-coding Fjall's internal filenames (which differ
+            // across minor versions: v3.1.x puts *.jnl directly in root while
+            // older versions used a journals/ subdirectory), we discover the
+            // Fjall-owned entries by reading the compacted tmp database's root.
+            // Every entry that exists in tmp_path was created by Fjall and must
+            // replace the corresponding stale entry in self.path.
+            // Entries owned by StorageEngine (data/, .vanta.lock, etc.) live
+            // only in self.path and are NEVER touched by this loop.
+            let tmp_entries: Vec<std::ffi::OsString> = match std::fs::read_dir(&tmp_path) {
+                Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect(),
+                Err(e) => {
+                    restore_or_panic!(&self.path);
+                    return Err(Error::Io(std::io::Error::other(format!(
+                        "compact: read tmp dir: {e}"
+                    ))));
+                }
+            };
+
+            // Remove stale Fjall entries from self.path (those that the fresh
+            // compact database also has, so we know they're Fjall-owned).
+            for entry_name in &tmp_entries {
+                let old_entry = self.path.join(entry_name);
+                if !old_entry.exists() {
+                    continue;
+                }
+                let r = if old_entry.is_dir() {
+                    std::fs::remove_dir_all(&old_entry)
+                } else {
+                    std::fs::remove_file(&old_entry)
+                };
+                if let Err(e) = r {
+                    restore_or_panic!(&self.path);
+                    return Err(Error::Io(std::io::Error::other(format!(
+                        "compact: remove old entry {:?}: {e}",
+                        entry_name
+                    ))));
+                }
+            }
+
+            // Move compacted entries from tmp_path into self.path.
+            for entry_name in &tmp_entries {
+                let src = tmp_path.join(entry_name);
+                let dst = self.path.join(entry_name);
+                if let Err(e) = std::fs::rename(&src, &dst) {
+                    restore_or_panic!(&self.path);
+                    return Err(Error::Io(std::io::Error::other(format!(
+                        "compact: move entry {:?}: {e}",
+                        entry_name
+                    ))));
+                }
+            }
+
+            // Clean up the (now-empty) temp directory.
+            let _ = std::fs::remove_dir_all(&tmp_path);
+
+            // (d) Open final handles at the canonical path and restore lock.
+            match Database::builder(&self.path)
+                .open()
+                .map_err(|e| {
+                    Error::Io(std::io::Error::other(format!(
+                        "compact: reopen final db: {e}"
+                    )))
+                })
+                .and_then(FjallInner::open_keyspaces)
+            {
+                Ok(final_inner) => {
+                    std::ptr::write(&mut *guard as *mut FjallInner, final_inner);
+                    Ok(())
+                }
+                Err(e) => {
+                    // self.path exists (rename succeeded) — try to restore from it.
+                    restore_or_panic!(&self.path);
+                    Err(e)
+                }
+            }
+        };
+
+        result?;
+
+        tracing::info!(
+            live_kv_pairs = live_pairs.len(),
+            "compact(Fjall): atomic keyspace rewrite complete — journal purged"
+        );
+
+        Ok(true)
+    }
+}
+
+// ─── Unit tests ───────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 #[allow(missing_docs)]
@@ -261,6 +735,7 @@ mod tests {
     use super::*;
     use crate::backend::BackendWriteOp;
     use crate::config::Config;
+    use std::path::Path;
     use tempfile::tempdir;
 
     fn open_fjall() -> (FjallBackend, tempfile::TempDir) {
@@ -430,11 +905,11 @@ mod tests {
     }
 
     #[test]
-    fn test_fjall_compact_role_absent() {
+    fn test_fjall_compact_role_present() {
         let (b, _dir) = open_fjall();
-        // Fjall manages LSM compaction internally: no Compactable role.
-        assert!(b.as_compactable().is_none());
-        assert!(!b.capabilities().supports_manual_compaction);
+        // FIND-343: FjallBackend now implements Compactable via keyspace rewrite.
+        assert!(b.as_compactable().is_some());
+        assert!(b.capabilities().supports_manual_compaction);
     }
 
     #[test]
@@ -442,7 +917,71 @@ mod tests {
         let (b, _dir) = open_fjall();
         let caps = b.capabilities();
         assert!(!caps.supports_checkpoint);
-        assert!(!caps.supports_manual_compaction);
+        assert!(caps.supports_manual_compaction);
         assert_eq!(caps.kind, crate::backend::BackendKind::Fjall);
+    }
+
+    /// FIND-343: verify that compact() physically purges deleted data from
+    /// the Fjall journal. After put → delete → compact, the marker bytes
+    /// must not appear in any file under the data directory.
+    #[test]
+    fn test_fjall_compact_purges_deleted_bytes() {
+        const MARKER: &[u8] = b"FIND343-COMPACT-PURGE-MARKER-deadbeef";
+
+        let dir = tempdir().unwrap();
+        let config = Config::default();
+        let path = dir.path().to_str().unwrap();
+        let backend = FjallBackend::open(path, &config).unwrap();
+
+        // Write a value containing the marker, then delete it.
+        backend
+            .put(BackendPartition::Default, b"probe_key", MARKER)
+            .unwrap();
+        backend
+            .delete(BackendPartition::Default, b"probe_key")
+            .unwrap();
+        backend.flush().unwrap();
+
+        // Compact: atomic keyspace rewrite should eliminate the marker from disk.
+        let ran = backend
+            .as_compactable()
+            .unwrap()
+            .compact()
+            .expect("compact must succeed");
+        assert!(ran, "compact() must return true");
+
+        // Verify the marker is absent from every byte of every file.
+        fn scan_for_marker(root: &Path, needle: &[u8]) -> Vec<String> {
+            let mut hits = Vec::new();
+            let Ok(entries) = std::fs::read_dir(root) else {
+                return hits;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    hits.extend(scan_for_marker(&p, needle));
+                } else if let Ok(bytes) = std::fs::read(&p) {
+                    if bytes.windows(needle.len()).any(|w| w == needle) {
+                        hits.push(p.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            hits
+        }
+
+        let hits = scan_for_marker(dir.path(), MARKER);
+        assert!(
+            hits.is_empty(),
+            "compact() failed to purge marker from disk: {hits:?}"
+        );
+
+        // Live data written after the delete must survive compaction.
+        backend
+            .put(BackendPartition::Default, b"survivor", b"live_value")
+            .unwrap();
+        let compactable = backend.as_compactable().unwrap();
+        compactable.compact().expect("second compact must succeed");
+        let val = backend.get(BackendPartition::Default, b"survivor").unwrap();
+        assert_eq!(val.as_deref(), Some(b"live_value" as &[u8]));
     }
 }

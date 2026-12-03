@@ -14,12 +14,13 @@
 //! mode). The host cannot open the DB itself — a second
 //! `StorageEngine::open_with_config` on the same path fails with
 //! `DatabaseBusy` — so the wiring is attached through
-//! [`ServerHooks::on_storage_ready`], which hands the host a clone of the
+//! [`ServerHooks::on_storage_ready`](vantadb::cli_server::ServerHooks::on_storage_ready), which hands the host a clone of the
 //! server's `Embedded` handle once storage is open.
 //!
 //! # Configuration (env, R-5)
 //!
-//! - `VANTADB_SCHEDULER_INTERVAL_MS`: scheduler pass interval in ms.
+//! - `VANTADB_SCHEDULER_INTERVAL_MS`: scheduler pass interval in ms, resolved
+//!   by its owner (`vanta_memory::services::scheduler`, re-exported below).
 //!   Default `60000` (mirrors `VANTADB_TTL_SWEEP_INTERVAL_MS`); `0` disables
 //!   the loop (the conversation bridge stays wired — captures are never
 //!   lost).
@@ -29,89 +30,55 @@
 //!   never carries a key. No real engine configured → the pass skips
 //!   observably (P4: nothing lost, nothing burns).
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use vanta_memory::core::abstractions::LlmRunner;
-use vanta_memory::ingest::runner_config::{build_ingest_runner, ConcreteRunner, IngestRunnerCfg};
+use vanta_memory::ingest::runner_config::{ConcreteRunner, IngestRunnerCfg};
 use vanta_memory::services::conversation_hook::HttpCaptureBridge;
 use vanta_memory::services::scheduler::spawn_memory_scheduler;
 use vanta_memory::utils::{LocalStateBackend, SystemClock};
 use vantadb::cli_server::ServerHooks;
 use vantadb::sdk::Embedded;
 
-/// Default scheduler interval (ms): mirrors `VANTADB_TTL_SWEEP_INTERVAL_MS`
-/// (`src/config.rs`). `0` disables the loop.
-pub const DEFAULT_INTERVAL_MS: u64 = 60_000;
-
-/// Parse the `VANTADB_SCHEDULER_INTERVAL_MS` value (R-5: warn + safe default,
-/// never panic). `0` is a valid value (disables the loop).
-pub fn parse_interval_ms(raw: Option<&str>) -> u64 {
-    match raw {
-        None => DEFAULT_INTERVAL_MS,
-        Some(s) => match s.trim().parse::<u64>() {
-            Ok(v) => v,
-            Err(_) => {
-                tracing::warn!(
-                    value = %s,
-                    default = DEFAULT_INTERVAL_MS,
-                    "invalid VANTADB_SCHEDULER_INTERVAL_MS, using default"
-                );
-                DEFAULT_INTERVAL_MS
-            }
-        },
-    }
-}
-
-/// Scheduler interval from the process environment.
-pub fn scheduler_interval_ms_from_env() -> u64 {
-    parse_interval_ms(
-        std::env::var("VANTADB_SCHEDULER_INTERVAL_MS")
-            .ok()
-            .as_deref(),
-    )
-}
+/// Interval resolution moved to its owner crate (ADR-0063 D1): the parser, the
+/// default and the single `VANTADB_SCHEDULER_INTERVAL_MS` read site live in
+/// `vanta_memory::services::scheduler`.
+///
+/// WIRE-20: re-exported so `vantadb-pro` and this crate's own callers keep the
+/// `vantadb_server::scheduler::<name>` paths they import. Do not rebuild the
+/// rule here.
+pub use vanta_memory::services::scheduler::{
+    parse_interval_ms, scheduler_interval_ms_from_env, scheduler_interval_ms_from_env_opt,
+    DEFAULT_INTERVAL_MS,
+};
 
 /// Pure path resolution (testable, no env): an explicit non-empty override
 /// wins; else `<storage_path>/data/vanta-ingest.toml`.
-fn resolve_ingest_toml_path(override_path: Option<&str>, storage_path: &str) -> PathBuf {
-    match override_path.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p) => PathBuf::from(p),
-        None => Path::new(storage_path)
-            .join("data")
-            .join("vanta-ingest.toml"),
-    }
-}
-
-/// Resolve the ingest runner TOML path the way `vantadb-mcp` does:
-/// `VANTADB_INGEST_CONFIG` wins, else `<storage_path>/data/vanta-ingest.toml`
-/// (the engine's `data_dir`; see `StorageEngine::init_storage`). An absent
-/// file is not an error — defaults mean "no runner".
-pub fn ingest_toml_path(storage_path: &str) -> PathBuf {
-    resolve_ingest_toml_path(
-        std::env::var("VANTADB_INGEST_CONFIG").ok().as_deref(),
-        storage_path,
-    )
-}
+///
+/// FIND-783: the rule and its test moved to
+/// `vanta_memory::ingest::runner_config` (ADR-0063 — the host wiring lives in
+/// `vanta-memory`); this module re-exports it so `vantadb-pro` keeps the names
+/// it consumes. Do not rebuild the path here.
+pub use vanta_memory::ingest::runner_config::ingest_toml_path;
 
 /// Load the runner config from env + TOML (FIND-112 surface).
 pub fn ingest_runner_cfg(storage_path: &str) -> IngestRunnerCfg {
-    IngestRunnerCfg::from_env_toml(&ingest_toml_path(storage_path))
+    IngestRunnerCfg::from_storage_path(storage_path)
 }
 
 /// Production runner factory (built once, called once per pass — FIND-112):
-/// maps the concrete runner from the config. A degraded config (no real
-/// engine: local provider, or OpenAI without a key) maps to `None`, so the
-/// pass skips observably instead of burning tasks through retry/dead-letter
-/// (P4; WIRE-15 contract).
+/// delegates to [`IngestRunnerCfg::runner_factory`], the single owner of the
+/// P4 degradation (no real engine → `None`, so the pass skips observably
+/// instead of burning tasks through retry/dead-letter; WIRE-15 contract).
+///
+/// WIRE-19/WIRE-21: this is a shim, not a second rule — it keeps the
+/// `vantadb_server::scheduler::ingest_runner_factory` path `vantadb-pro`
+/// imports.
 pub fn ingest_runner_factory(
     cfg: IngestRunnerCfg,
 ) -> impl Fn() -> Option<ConcreteRunner> + Send + Sync + 'static {
-    move || match build_ingest_runner(&cfg) {
-        Some(ConcreteRunner::None) => None,
-        other => other,
-    }
+    cfg.runner_factory()
 }
 
 /// Wire the conversation bridge + scheduler into `hooks` using the server's
@@ -148,6 +115,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn parse_interval_ms_defaults_and_validates() {
@@ -177,16 +145,19 @@ mod tests {
         );
     }
 
+    /// FIND-783 / ADR-0063 D3: the six FIND-112 names survive the move of the
+    /// TOML rule to `vanta-memory`. This is a **surface** check, not a value
+    /// check — it reads no env, and deleting a re-export stops it compiling
+    /// (`WIRE-19-impl` §4.1).
     #[test]
-    fn resolve_ingest_toml_path_prefers_override_and_falls_back_to_storage() {
-        let fallback = resolve_ingest_toml_path(None, "/tmp/vanta-x");
-        assert!(fallback.ends_with(Path::new("data").join("vanta-ingest.toml")));
-        let overridden = resolve_ingest_toml_path(Some("  /custom/ingest.toml  "), "/tmp/vanta-x");
-        assert_eq!(overridden, PathBuf::from("/custom/ingest.toml"));
-        let blank = resolve_ingest_toml_path(Some("   "), "/tmp/vanta-x");
-        assert!(
-            blank.ends_with(Path::new("data").join("vanta-ingest.toml")),
-            "blank override must fall back to the storage path"
+    fn find112_surface_survives_the_toml_rule_move() {
+        let _toml_path: fn(&str) -> PathBuf = ingest_toml_path;
+        let _cfg: fn(&str) -> IngestRunnerCfg = ingest_runner_cfg;
+        let _ = (
+            DEFAULT_INTERVAL_MS,
+            parse_interval_ms(None),
+            scheduler_interval_ms_from_env(),
+            ingest_runner_factory(IngestRunnerCfg::defaults()),
         );
     }
 }

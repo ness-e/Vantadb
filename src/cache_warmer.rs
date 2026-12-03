@@ -32,7 +32,7 @@ pub const MAX_CO_ACCESS_PAIRS: usize = 1_000_000;
 
 /// Tracks co-access patterns and predicts which nodes to prefetch.
 pub(crate) struct CacheWarmer {
-    /// co_access[A][B] = number of times B was accessed together with A.
+    /// `co_access[A][B]` = number of times B was accessed together with A.
     co_access: RwLock<HashMap<u128, HashMap<u128, u32>>>,
     /// Minimum co-access count before prefetch is triggered.
     min_accesses: u32,
@@ -42,7 +42,10 @@ pub(crate) struct CacheWarmer {
     max_pairs: usize,
     /// Total number of co-access recording events.
     total_events: AtomicU64,
-    /// Number of times a prefetched node was actually accessed later.
+    /// Warm ids handed to the read path by `suggest_warm_ids` — the denominator
+    /// of `prefetch_hits` (`FIND-939`).
+    prefetch_attempts: AtomicU64,
+    /// Warm ids the read path materialized and inserted into the volatile cache.
     prefetch_hits: AtomicU64,
     /// Number of distinct (A,B) pairs currently in the table.
     pair_count: AtomicUsize,
@@ -52,9 +55,15 @@ pub(crate) struct CacheWarmer {
     saturated: AtomicBool,
 }
 
-/// Snapshot of cache warmer metrics for telemetry.
+/// Bundle of cache warmer metrics, read all at once.
+///
+/// `FIND-939`: the production surface is `OperationalMetricsSnapshot`
+/// (`cache_warmer_prefetch_hits` / `cache_warmer_prefetch_attempts`), fed at the
+/// event itself. This bundle is only for tests that want the five numbers
+/// together, so it is `cfg(test)` — not `#[allow(dead_code)]` papering over a
+/// function nothing calls.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
-#[cfg_attr(not(feature = "prometheus"), allow(dead_code))]
 pub(crate) struct CacheWarmerMetrics {
     /// Number of distinct nodes in the co-access table.
     pub tracked_nodes: usize,
@@ -62,6 +71,8 @@ pub(crate) struct CacheWarmerMetrics {
     pub total_pairs: usize,
     /// Total co-access recording events.
     pub total_events: u64,
+    /// Warm ids handed to the read path (the denominator of `prefetch_hits`).
+    pub prefetch_attempts: u64,
     /// Number of successful prefetch predictions (prefetch → subsequent access).
     pub prefetch_hits: u64,
 }
@@ -75,6 +86,7 @@ impl CacheWarmer {
             max_prefetch: 8,
             max_pairs: MAX_CO_ACCESS_PAIRS,
             total_events: AtomicU64::new(0),
+            prefetch_attempts: AtomicU64::new(0),
             prefetch_hits: AtomicU64::new(0),
             pair_count: AtomicUsize::new(0),
             saturated: AtomicBool::new(false),
@@ -93,6 +105,7 @@ impl CacheWarmer {
             max_prefetch,
             max_pairs: MAX_CO_ACCESS_PAIRS,
             total_events: AtomicU64::new(0),
+            prefetch_attempts: AtomicU64::new(0),
             prefetch_hits: AtomicU64::new(0),
             pair_count: AtomicUsize::new(0),
             saturated: AtomicBool::new(false),
@@ -111,6 +124,7 @@ impl CacheWarmer {
             max_prefetch,
             max_pairs,
             total_events: AtomicU64::new(0),
+            prefetch_attempts: AtomicU64::new(0),
             prefetch_hits: AtomicU64::new(0),
             pair_count: AtomicUsize::new(0),
             saturated: AtomicBool::new(false),
@@ -175,6 +189,11 @@ impl CacheWarmer {
     /// `cache_contains` is called for each candidate to avoid re-fetching
     /// nodes already in the volatile cache. Only IDs whose co-access count
     /// >= `min_accesses` are returned.
+    ///
+    /// `FIND-939`: every id handed out here is one materialization the read
+    /// path is about to pay for, so it is counted as a prefetch *attempt*.
+    /// That is the denominator `prefetch_hits` needs: a hit count alone cannot
+    /// say whether the warmer pays, only how often it landed.
     pub fn suggest_warm_ids(&self, id: u128, cache_contains: impl Fn(u128) -> bool) -> Vec<u128> {
         let table = self.co_access.read();
         let Some(related) = table.get(&id) else {
@@ -194,17 +213,50 @@ impl CacheWarmer {
 
         // Sort by co-access count descending, take top N
         candidates.sort_unstable_by_key(|b| std::cmp::Reverse(b.1));
-        candidates
+        let handed_out: Vec<u128> = candidates
             .into_iter()
             .take(self.max_prefetch)
             .filter(|(id, _)| !cache_contains(*id))
             .map(|(id, _)| id)
-            .collect()
+            .collect();
+        if !handed_out.is_empty() {
+            let n = handed_out.len() as u64;
+            self.prefetch_attempts.fetch_add(n, Ordering::Relaxed);
+            crate::metrics::record_cache_warmer_prefetch_attempts(n);
+        }
+        handed_out
     }
 
     /// Record that a prefetched node was subsequently accessed (a hit).
     pub fn record_prefetch_hit(&self) {
         self.prefetch_hits.fetch_add(1, Ordering::Relaxed);
+        // FIND-939: the snapshot counter moves at the event, never from a
+        // sampler — the same lesson as FIND-920: a number that only moves when
+        // someone remembers to sample is not evidence of anything.
+        crate::metrics::record_cache_warmer_prefetch_hit();
+    }
+
+    /// Co-access pairs currently tracked — the table's size, not its events.
+    ///
+    /// `FIND-935`: read by the probe that decides whether the write on the read
+    /// path has a consumer, so the answer is a number and not an opinion.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pair_count(&self) -> usize {
+        self.pair_count.load(Ordering::Relaxed)
+    }
+
+    /// Prefetch hits so far (`FIND-935`): the only evidence that anything ever
+    /// reads the co-access table on a real workload.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn prefetch_hits_snapshot(&self) -> u64 {
+        self.prefetch_hits.load(Ordering::Relaxed)
+    }
+
+    /// Prefetch attempts so far (`FIND-939`): warm ids this instance handed to
+    /// the read path, i.e. the work it caused.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn prefetch_attempts_snapshot(&self) -> u64 {
+        self.prefetch_attempts.load(Ordering::Relaxed)
     }
 
     /// Decay old co-access patterns by halving all counts.
@@ -257,9 +309,11 @@ impl CacheWarmer {
     }
 
     /// Read current metrics and update Prometheus gauges.
-    /// ponytail: `#[allow(dead_code)]` — only called from tests; a periodic
-    /// metrics sampler should call this from the engine's tick loop.
-    #[allow(dead_code)]
+    ///
+    /// `FIND-939`: test-only. The production numbers come from
+    /// `OperationalMetricsSnapshot::cache_warmer_prefetch_hits` /
+    /// `cache_warmer_prefetch_attempts`, incremented where the events happen.
+    #[cfg(test)]
     pub fn metrics(&self) -> CacheWarmerMetrics {
         let table = self.co_access.read();
         let total_pairs: usize = table.values().map(|m| m.len()).sum();
@@ -267,6 +321,7 @@ impl CacheWarmer {
             tracked_nodes: table.len(),
             total_pairs,
             total_events: self.total_events.load(Ordering::Relaxed),
+            prefetch_attempts: self.prefetch_attempts.load(Ordering::Relaxed),
             prefetch_hits: self.prefetch_hits.load(Ordering::Relaxed),
         };
         crate::metrics::record_cache_warmer_metrics(m);
@@ -280,6 +335,7 @@ impl CacheWarmer {
     pub fn clear(&self) {
         self.co_access.write().clear();
         self.total_events.store(0, Ordering::Relaxed);
+        self.prefetch_attempts.store(0, Ordering::Relaxed);
         self.prefetch_hits.store(0, Ordering::Relaxed);
         self.pair_count.store(0, Ordering::Relaxed);
         self.saturated.store(false, Ordering::Relaxed);
@@ -392,6 +448,10 @@ mod tests {
         assert_eq!(m.total_events, 2);
         assert!(m.tracked_nodes > 0);
         assert!(m.total_pairs > 0);
+        // FIND-939: recording co-access is not prefetching. Nothing was handed
+        // to the read path, so both halves of the pair must still be zero.
+        assert_eq!(m.prefetch_attempts, 0);
+        assert_eq!(m.prefetch_hits, 0);
     }
 
     #[test]
@@ -504,5 +564,118 @@ mod tests {
         let hnsw = crate::index::CPIndex::new();
         let ids = CacheWarmer::hnsw_top_layer_ids(&hnsw);
         assert!(ids.is_empty(), "empty HNSW should return empty");
+    }
+
+    // ── FIND-939: the pair that makes "does the warmer pay?" answerable ──
+
+    /// A hit has to be visible as a hit: one id handed out, one materialized.
+    ///
+    /// The sequence below is the production one — `suggest_warm_ids` hands the
+    /// id to `prefetch_related`, which materializes it and calls
+    /// `record_prefetch_hit()`. The precondition assert is not decoration: the
+    /// FIND-935 lane wrote a probe that read `prefetch_hits 0 -> 0` because the
+    /// *all-hits* branch returned before the mechanism was ever touched, so
+    /// "the counter did not move" and "the subject was never reachable" looked
+    /// identical. If the warmer ever stops handing this id out, this test must
+    /// fail at the precondition, not pass by counting nothing.
+    #[test]
+    fn test_prefetch_hit_moves_the_pair() {
+        let warmer = CacheWarmer::with_config(1, 8);
+        for _ in 0..2 {
+            warmer.record_co_access(&[1, 2]);
+        }
+
+        let before = crate::metrics::operational_metrics_snapshot();
+        let attempts_before = warmer.prefetch_attempts_snapshot();
+        let hits_before = warmer.prefetch_hits_snapshot();
+
+        let handed_out = warmer.suggest_warm_ids(1, |_| false);
+        assert_eq!(
+            handed_out,
+            vec![2u128],
+            "precondition: the warmer must hand out id 2, or nothing below can move"
+        );
+        warmer.record_prefetch_hit();
+
+        assert_eq!(
+            warmer.prefetch_attempts_snapshot() - attempts_before,
+            1,
+            "one id handed out must be one attempt"
+        );
+        assert_eq!(
+            warmer.prefetch_hits_snapshot() - hits_before,
+            1,
+            "one recorded hit must be one hit"
+        );
+
+        let after = crate::metrics::operational_metrics_snapshot();
+        assert!(
+            after.cache_warmer_prefetch_attempts > before.cache_warmer_prefetch_attempts,
+            "attempts must be visible on the snapshot, not just on the warmer"
+        );
+        assert!(
+            after.cache_warmer_prefetch_hits > before.cache_warmer_prefetch_hits,
+            "hits must be visible on the snapshot, not just on the warmer"
+        );
+    }
+
+    /// The miss: the warmer is consulted, the table has the pair, and it still
+    /// hands out nothing (below `min_accesses`). Neither counter may move.
+    ///
+    /// `assert!(pair_count() > 0)` is the reachability precondition — the empty
+    /// result has to come from the threshold, not from an empty table, or this
+    /// test would prove nothing (the FIND-935 trap again).
+    #[test]
+    fn test_prefetch_miss_moves_neither_counter() {
+        let warmer = CacheWarmer::with_config(3, 8);
+        for _ in 0..2 {
+            warmer.record_co_access(&[1, 2]);
+        }
+        assert!(
+            warmer.pair_count() > 0,
+            "precondition: the pair must exist, or the miss is unreachable"
+        );
+
+        let attempts_before = warmer.prefetch_attempts_snapshot();
+        let hits_before = warmer.prefetch_hits_snapshot();
+
+        let handed_out = warmer.suggest_warm_ids(1, |_| false);
+        assert!(
+            handed_out.is_empty(),
+            "precondition: 2 records < min_accesses 3, the warmer must keep quiet"
+        );
+
+        assert_eq!(
+            warmer.prefetch_attempts_snapshot(),
+            attempts_before,
+            "a consult that hands out nothing must not count as work caused"
+        );
+        assert_eq!(
+            warmer.prefetch_hits_snapshot(),
+            hits_before,
+            "nothing was handed out, so nothing can have landed"
+        );
+    }
+
+    /// A consult that only finds ids already in the cache hands out nothing and
+    /// must not be counted as an attempt either: no materialization is coming.
+    #[test]
+    fn test_prefetch_attempts_skip_already_cached_ids() {
+        let warmer = CacheWarmer::with_config(1, 8);
+        for _ in 0..2 {
+            warmer.record_co_access(&[1, 2]);
+        }
+        let attempts_before = warmer.prefetch_attempts_snapshot();
+
+        let handed_out = warmer.suggest_warm_ids(1, |id| id == 2);
+        assert!(
+            handed_out.is_empty(),
+            "precondition: id 2 is cached, so there is nothing to prefetch"
+        );
+        assert_eq!(
+            warmer.prefetch_attempts_snapshot(),
+            attempts_before,
+            "a filtered-out candidate costs no materialization, so it is no attempt"
+        );
     }
 }

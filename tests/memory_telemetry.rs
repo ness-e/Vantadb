@@ -148,13 +148,13 @@ fn memory_telemetry_contract() {
 
     harness.execute("Restart: Index reload remains queryable", || {
         let reopened = open_fjall(db_path);
-        let results = reopened.hnsw.load().search_nearest(
+        let results = reopened.vec_index().search_nearest(
             &[1.0, 1.0, 2.0, 3.0],
             None,
             None,
             &vantadb::node::ALL_BITSET,
             5,
-            Some(&*reopened.vector_store[0].read()),
+            Some(&*reopened.vector_store_read(0)),
         );
 
         assert!(!results.is_empty(), "Reopened index must remain queryable");

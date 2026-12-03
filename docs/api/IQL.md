@@ -77,6 +77,17 @@ same condition grammar.
 
 ## Query (`FROM` / `MATCH`)
 
+### Strict Statement Parsing (FIND-518)
+
+An IQL statement does not allow trailing garbage: if any tokens remain after the statement,
+parsing fails with an explicit **parse error** instead of silently discarding them. A single
+trailing `;` is tolerated (emitted by the REPL and CLI). A malformed `WHERE` clause is also
+rejected with an error — it never degrades to an unfiltered scan.
+
+This contract is enforced consistently across HTTP, MCP, and CLI: queries that previously
+executed partially now fail explicitly with a parse error (`malformed WHERE clause` or
+`unexpected trailing input after the statement`).
+
 ### Syntax
 
 ```
@@ -96,19 +107,25 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
 | Clause | Description |
 |--------|-------------|
 | `FROM <entity>` / `MATCH <entity>` | Entity type to search. `FROM` and `MATCH` are interchangeable. |
-| `SIGUE <min>..<max> "<label>"` | Graph traversal: follow edges with the given label, between `min` and `max` hops. |
+| `SIGUE <min>..<max> "<label>"` | Graph traversal: follow edges with the given label, between `min` and `max` hops. Strict: `min > max` is a parse error (FIND-525), and a `SIGUE` clause that fails to parse is a loud error — never a silent "no traversal" downgrade. |
 | `TYPE <type>` | Optional target type filter for traversal. |
 | `AS <alias>` | Alias for traversed nodes. |
 | `<alias>` | Target alias for result nodes (defaults to `"target"`). |
 | `AS OF <unix-ms>` | Valid-time point (SCH-03, ADR-0046 §D3, minimum `IQL_VERSION_MIN_AS_OF` = 2): keep only records valid at that instant (`valid_at_ms <= T < invalid_at_ms`). Accepted after the table spec, before pagination, and at the end of the statement; repeating the clause is a parse error (`AS OF specified more than once`). Graph nodes without validity metadata are never excluded by it. |
 | `WHERE <cond> AND <cond>...` | Filter conditions (see [Conditions](#conditions)). |
-| `FETCH <field1>, <field2>` | Projection: return only these fields. |
+| `FETCH <field1>, <field2>` | Projection: return these fields. The **system metadata** the engine filters on (`__vanta_valid_at_ms`, `__vanta_invalid_at_ms`, `__vanta_created_at_ms`, `type`, `_owner_role`) is kept: it is what `AS OF`, the confidence filter and `ROLE` read, so dropping it would silently disable those filters. |
 | `RANK BY <field> [DESC]` | Sort results by a field (applied before `LIMIT`/`OFFSET`). |
 | `WITH TEMPERATURE <float>` | Query temperature (0.0 = deterministic/exhaustive). |
-| `ROLE "<role>"` | RBAC owner role filter. |
+| `ROLE "<role>"` | RBAC owner role filter. The record must carry an `_owner_role` field equal to the role. A record **without** that field is **pruned**: the filter is **fail-closed**, so it never widens the visible set. A database whose records were never tagged with a role therefore returns **no rows** for any `ROLE` clause except `"admin"` — this is the intended behaviour, not an error. When the clause prunes **every** scanned record, the engine emits a diagnostic naming the missing `_owner_role` field; tag the records (it is part of the record's `metadata`) or drop the clause. The field survives `FETCH` projection. |
 | `PROFILE keyword\|vector\|hybrid [rrf_k <n>] [candidate_k <n>]` | Search profile: fusion mode + RRF k + candidate budget (MEM-01). `rrf_k` / `candidate_k` default to the core constants when omitted. |
 | `LIMIT <n>` | Result cap (minimum `IQL_VERSION_MIN_PAGINATION` = 3): keep at most `n` rows after filters/ranking. `LIMIT 0` returns an empty result. See [Pagination](#pagination-limit--offset). |
 | `OFFSET <m>` | Skip the first `m` rows of the result (minimum `IQL_VERSION_MIN_PAGINATION` = 3). Must follow `LIMIT` when both are present — the reversed order (`OFFSET` then `LIMIT`) is a parse error. See [Pagination](#pagination-limit--offset). |
+
+> **`ROLE` is fail-closed.** A record that does not carry `_owner_role` is
+> **pruned** for every role except `"admin"`. On a database whose records were
+> never tagged, `ROLE "user"` returns **no rows** — the filter is a gate, not
+> a filter. Tag the records with `_owner_role` in their `metadata`, or drop the
+> clause.
 
 > **`AS OF` is valid time, not transaction time.** It answers "what did the
 > record say was true at T" (the valid-time axis). Transaction-time travel is
@@ -135,7 +152,7 @@ SELECT <field>, ... | <aggregate>, ... | * FROM <entity> [<alias>] [AS OF <unix-
 | `GROUP BY <field>` | Single group key for aggregation (minimum `IQL_VERSION_MIN_AGGREGATION` = 4): one output row per distinct value, first-seen order. Requires at least one aggregate in the projection. |
 | `FROM <entity> [<alias>]` | Same scan surface as `FROM`/`MATCH`; alias defaults to `target`. |
 | `AS OF <unix-ms>` | Valid-time point (SCH-03): same semantics as in `FROM`/`MATCH`. A subquery containing `AS OF` is a parse error — the clause is top-level only (no silent scoping). |
-| `JOIN <entity> <alias> ON <left> = <right>` | Chained joins; `ON` fields are alias-qualified (`p.addr_id = a.id`). |
+| `JOIN <entity> <alias> ON <left> = <right>` | Chained joins; `ON` fields are alias-qualified (`p.addr_id = a.id`). Field merge on a name collision: the **left** field wins under the bare name, and the losing right-side field stays reachable under the qualified key `<alias>.<field>` (`a.name` — the qualifier is the prefix of the `ON` right field; FIND-657). A genuinely stored dotted key still wins over the synthesized alias. |
 | `WHERE` | Mixes regular conditions and scalar subqueries: `<field> <op> (SELECT ...)`. |
 | `WITH TEMPERATURE <float>` | Query temperature (0.0 = deterministic/exhaustive). |
 | `LIMIT <n> [OFFSET <m>]` | Pagination: same semantics as in `FROM`/`MATCH` (see [Pagination](#pagination-limit--offset)). |
@@ -239,8 +256,11 @@ Semantics:
   (same rule as `AS OF`).
 - **Vector searches:** the cap applies to the stream produced by the search
   operators. The vector candidate window of the IQL execution path is
-  currently fixed at 5 (`PhysicalVectorSearch`), so a vector-only query yields
-  at most 5 rows regardless of a larger `LIMIT` (tracked as FIND-313).
+  derived from `LIMIT` — `4 × LIMIT` clamped to `[16, 4096]`, or 64 when
+  the plan carries no `LIMIT` (FIND-313). The oversampling keeps
+  post-filters (entity scope, tombstones, relational predicates, additional
+  `~` conditions) from starving the page; `LIMIT` still caps the final
+  stream.
 - **Interaction with `AS OF` and `ROLE`:** the valid-time filter and RBAC role
   pruning run after plan execution, so a `LIMIT` page can shrink below `n` when
   those filters drop rows — the short page is the end of the walk (same
@@ -269,13 +289,42 @@ Conditions appear inside `WHERE` clauses, separated by `AND`.
 Values are strings, integers, floats, `true`, `false`, or `null` (see
 [Lexical Rules](#lexical-rules)).
 
-### Vector Similarity
+### `~` — Vector Similarity vs Lexical Match (FIND-520)
+
+The `~` operator has **two different semantics** depending on the `min`
+clause — they are not interchangeable:
 
 ```
-<field> ~ "<text_query>", min = <score>
+<field> ~ "<text_query>", min = <score>   -- vector similarity (HNSW ANN)
+<field> ~ "<text_query>"                  -- lexical text match (no embedding)
 ```
 
-Performs semantic vector search. The `~` operator triggers embedding-based similarity matching with a minimum score threshold.
+**With `min = <score>`** the condition is an embedding-based vector search:
+the query text is embedded and matched by cosine similarity against the
+field's stored vectors. `min` must be a finite float in `[0, 1]` —
+non-finite (`nan`, `inf`, `1e400`) or out-of-range literals are a **parse
+error** (FIND-522), never a silent zero-hit query.
+
+**Without `min`** the condition is a **lexical** match (`PhysicalTextFilter`,
+`text_contains_query`): no embedding is computed and the field's stored
+vector is irrelevant. The predicate is an **AND of every term AND every
+phrase** in the query (FIND-564): phrase tokens must all be present, and each
+quoted phrase must also match with exact adjacency. Matching is
+whitespace-tokenized and case-insensitive; an empty query matches
+everything.
+
+**Several `~` conditions compose with AND semantics** (FIND-563). For the
+vector form the **first** `~` predicate drives the ANN search (scoped to the
+queried entity, candidate window per [Pagination](#pagination-limit--offset))
+and every later `~` predicate wraps the stream in a `PhysicalVectorRefine`
+operator — brute-force cosine rescoring over the flowing rows, so the result
+is the intersection of all `~` conditions with recall bounded by a single
+candidate window. (When the CBO pushes selective relational filters first,
+**every** `~` predicate becomes a `PhysicalVectorRefine` over the filtered
+scan — same AND semantics.) A **failed** embedding is a query error, not 0
+hits (FIND-413); only a build compiled without any embedding feature passes
+`~` rows through unfiltered, with a loud one-shot notice. `PROFILE keyword`
+drops the vector arm entirely; `PROFILE vector` drops the lexical arm.
 
 ---
 
@@ -289,6 +338,48 @@ INSERT NODE#<id> TYPE <type> { <field>: <value>, ... } [VECTOR [x, y, z, ...]]
 
 Creates a new node with the given type, fields, and optional embedding vector.
 
+**Auto-embedding.** Without `VECTOR`, a non-empty `text` field is embedded with
+the provider selected by `VANTADB_EMBEDDING_PROVIDER` (requires the
+`remote-inference` feature). The insert **never fails** because of the provider:
+it degrades. A degraded node is stored *without* a vector and carries the
+relational field `__vanta_embed_status`:
+
+| Value | Meaning |
+|-------|---------|
+| `failed` | the provider returned an error (unreachable, missing key, strict mode) |
+| `synthetic` | the provider has no real model session, so the synthetic vector was dropped instead of polluting the index with false neighbours |
+| `unavailable` | the build has no `remote-inference` feature: there is no provider at all |
+
+The field is **absent** when auto-embedding did not run (explicit `VECTOR`, no
+`text`, empty `text`, or a build where the provider was never consulted for a
+blank field) or when it succeeded. Any surface that returns **raw relational
+fields** shows it: `vanta-cli query … --json` prints all of them:
+
+```json
+{"id":"1","fields":{"__vanta_embed_status":"failed","text":"hola mundo","type":"Note"}}
+```
+
+The key and its three values are `FIELD_EMBED_STATUS` / `EMBED_STATUS_FAILED` /
+`EMBED_STATUS_SYNTHETIC` / `EMBED_STATUS_UNAVAILABLE` in
+`src/sdk/serialization/mod.rs`; the write paths that set them are
+`auto_embed_insert` and `auto_embed_message` in `src/executor.rs`. The provider's
+error text goes to the log (`tracing::warn!`), not to the record.
+
+Two limits, by design: the key is `__vanta_`-prefixed, so it is **not** accepted
+as a filter key by the SDK search/page filters (`src/sdk/search/page.rs`) —
+enumerate degraded nodes by reading the field (full scan) rather than filtering;
+and it is listed in `RESERVED_FIELDS`, so the SDK memory API keeps it out of
+`MemoryRecord.metadata`.
+
+`INSERT MESSAGE` follows the same rule for the message node it creates — same
+values, same policy, no divergence: a synthetic vector is dropped there too
+(FIND-710), because one event must not get two answers depending on the syntax.
+
+Every write result also reports the outcome mechanically: `ExecutionResult::Write`
+(and the SDK's `QueryResult::Write`, the CLI's `query --json`, the MCP write
+tools) carries `degraded: bool` — `true` exactly when a mark was written,
+`false` when a vector was produced (FIND-712).
+
 ### UPDATE
 
 ```
@@ -297,6 +388,10 @@ UPDATE NODE#<id> SET VECTOR [x, y, z, ...]
 ```
 
 Updates fields or the embedding vector of an existing node.
+
+Applying an explicit vector **clears** `__vanta_embed_status` (FIND-711): the
+node now has a real vector, so a stale `failed`/`synthetic` mark would make the
+record lie about its own data.
 
 ### DELETE
 
@@ -325,6 +420,10 @@ INSERT MESSAGE <SYSTEM|USER|ASSISTANT> "<content>" TO THREAD#<id>
 ```
 
 Inserts a message into a conversation thread. Roles: `SYSTEM`, `USER`, `ASSISTANT`.
+The message node is auto-embedded; if that fails it is stored without a vector and
+marked with `__vanta_embed_status`, and a synthetic (non-semantic) vector is also
+dropped and marked `synthetic` — the same policy as `INSERT` (FIND-710). See
+§INSERT for the values.
 
 ---
 
@@ -421,12 +520,25 @@ tagged enums with `snake_case` fields, the same convention as the SDK
   `{"Select": {...}}`, …;
 - tuple variants become arrays: `Condition::Relational(field, op, value)` →
   `{"Relational": ["edad", "Eq", {"Int": 28}]}`;
-- `Int` literals serialize as `{"Int": 28}` (i64, exact), floats as
-  `{"Float": 1.5}`.
+- **ids serialize as decimal strings** (ADR-0062). The six id fields —
+  `Insert.node_id`, `Update.node_id`, `Delete.node_id`, `Relate.source_id`,
+  `Relate.target_id`, `InsertMessage.thread_id` — are `u128`, so they always
+  cross the wire as a decimal string, never as a JSON number:
+  `{"Delete": {"node_id": "123456789012345678901234"}}`. A JSON number is an
+  IEEE-754 double in most decoders, and an id must be bit-exact to be usable —
+  it is fed back to `delete`/`relate`, so a truncated id silently addresses the
+  wrong node. Keep ids as strings (`BigInt`/decimal parser if you need
+  arithmetic); do not `parseInt`/`Number()` them;
+- `Int` literals serialize as `{"Int": 28}` (i64): exact in Rust and Python,
+  **lossy through JavaScript decoders above `2^53`**
+  (`Number.MAX_SAFE_INTEGER`) because `JSON.parse` yields doubles — the same
+  limit `TS_SDK.md` documents. Floats serialize as `{"Float": 1.5}`.
 
 Rust consumers serialize the `Statement` returned by
-`vantadb::parser::parse_statement` with `serde_json`. The shape is pinned by
-`src/parser/mod.rs::tests::test_ast_json_projection_shape`.
+`vantadb::parser::parse_statement` with `serde_json`. The general shape is
+pinned by `src/parser/mod.rs::tests::test_ast_json_projection_shape`; the
+decimal-string ids by its sibling
+`test_ast_json_projection_ids_are_decimal_strings`.
 
 Example — `FROM Person p WHERE edad == 28 FETCH name`:
 
@@ -454,6 +566,23 @@ Example — `FROM Person p WHERE edad == 28 FETCH name`:
 `LIMIT`/`OFFSET` serialize as `limit`/`offset` (`null` when absent), e.g.
 `FROM Doc LIMIT 5 OFFSET 2` → `"limit": 5, "offset": 2`.
 
+Example — ids travel as decimal strings (ADR-0062), for
+`INSERT NODE#123456789012345678901234 TYPE Person { name: "Ada" }`:
+
+```json
+{
+  "Insert": {
+    "node_id": "123456789012345678901234",
+    "node_type": "Person",
+    "fields": { "name": { "String": "Ada" } },
+    "vector": null
+  }
+}
+```
+
+`DELETE NODE#123456789012345678901234` →
+`{"Delete": {"node_id": "123456789012345678901234"}}`.
+
 Aggregation fields serialize additively on `SELECT`
 (`SELECT COUNT(*), SUM(amount) FROM Invoice GROUP BY category` →
 `"aggregates": ["Count", {"Sum": "amount"}], "group_by": "category"`;
@@ -461,11 +590,38 @@ Aggregation fields serialize additively on `SELECT`
 
 ## Error Handling
 
-Parse errors return an IQL-specific error format:
+Parse errors return an IQL-specific error format, in **both** paths — the
+execution path (`query()` in every binding) and the pure `parse()` method:
 
 ```
 IQL parse error at line <line>, col <col>: <message>
 ```
+
+`line` and `col` are **1-based**; `col` counts **characters**, not bytes, so a
+non-ASCII identifier or string literal before the rejected token does not shift
+it. `col` points at the first character of the token the parser could not
+accept (the position is measured after the statement's leading whitespace,
+exactly as the execution path trims).
+
+A *soft* failure (`Err::Error`) is reported at the statement start — line 1,
+column 1 — because `parse_statement` resolves its alternatives with `alt`, which
+propagates only the last alternative's error and that error begins at offset 0
+(`INSERT INTO`, a known keyword with an incomplete statement, reports 1:1).
+Committed failures (`Failure`: a malformed `LIMIT`/`AS OF`/`WHERE`/`SIGUE`
+clause, an invalid literal, leftover input) keep their real position, and that is
+where `col` is informative. The message is the parser's own text, bounded to a
+snippet of the offending input.
+
+Both paths share one formatter in the core — `vantadb::executor::parse_iql`
+(FIND-722) — so a statement that fails to parse reports the same message and
+position whether the caller executes it or only projects its AST. The bindings
+surface the position structurally as well: `line`/`col` attributes on the
+Python exception and `details.line`/`details.col` on the TypeScript `DbError`.
+
+One deliberate asymmetry: `(`-prefixed LISP input is rejected by `query()` as
+`IQL error: LISP query execution is not supported …` (an archived-surface
+decision, not a parse), while `parse()` reports it as a positioned parse error
+like any other unparseable statement.
 
 Execution errors during query processing return:
 

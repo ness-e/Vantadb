@@ -1,7 +1,7 @@
 #![cfg_attr(target_arch = "wasm32", no_main)]
 #![warn(missing_docs)]
 // ERR-CORE-02: keep clippy deny on prod code; tests may `unwrap`/`expect`
-// freely (same pattern as vantadb/src/lib.rs).
+// freely (same pattern as the root crate's `src/lib.rs`).
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 //! WASM bindings for the VantaDB embedded vector database.
 //!
@@ -49,10 +49,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use vantadb::config::Config;
 use vantadb::graph::TraversalDirection;
+// EGO-15: `max_degree_per_node` / `min_edge_weight` are core pipeline settings.
+use vantadb::graphrag::pipeline::GraphRagPipeline;
 use vantadb::sdk::*;
 use vantadb::{BackendKind, Error, SparseVector, MAX_BATCH_SIZE, MAX_F32_VEC_LEN, MAX_K};
 // Durability gate + ERR-022 clamp policy: shared std-only leaf (WIRE-07).
-use vantadb_ffi_core::{OpGate, OpGuard};
+use vantadb_ffi_core::{OpGate, OpGuard, VantaErrorCode};
 use wasm_bindgen::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
@@ -489,8 +491,18 @@ impl PersistCache {
 /// Enter the gate for an engine operation, or fail with a descriptive error
 /// if the database is closing.
 fn enter(gate: &OpGate) -> Result<OpGuard, JsValue> {
-    gate.try_enter()
-        .ok_or_else(|| JsValue::from_str("database is closing"))
+    gate.try_enter().ok_or_else(|| {
+        let msg = "[ERR_CODE:ERR_CLOSED] database is closing";
+        let err = js_sys::Error::new(msg);
+        let _ = js_sys::Reflect::set(&err, &"code".into(), &JsValue::from_str("ERR_CLOSED"));
+        let _ = js_sys::Reflect::set(
+            &err,
+            &"vanta_code".into(),
+            &JsValue::from_f64(VantaErrorCode::Closed.as_u32() as f64),
+        );
+        let _ = js_sys::Reflect::set(&err, &"message".into(), &JsValue::from_str(msg));
+        JsValue::from(err)
+    })
 }
 
 /// Emit `console.warn(msg)` when a console exists (best-effort, never throws).
@@ -503,6 +515,18 @@ fn console_warn(msg: &str) {
     if let Some(w) = warn.and_then(|w| w.dyn_into::<js_sys::Function>().ok()) {
         let _ = w.call1(&JsValue::undefined(), &JsValue::from_str(msg));
     }
+}
+
+#[inline]
+fn validate_vector_finitude(v: &[f32]) -> Result<(), Error> {
+    for f in v {
+        if !f.is_finite() {
+            return Err(Error::InvalidInput(
+                "vector elements must be finite numbers (no NaN or Infinity)".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 const MAX_RECORDS: usize = 1_000_000;
@@ -1102,6 +1126,21 @@ impl Client {
         self.inner.close().map_err(to_js_err)
     }
 
+    /// Asynchronously close the database, flushing any pending state to OPFS / IndexedDB
+    /// and draining in-flight operations before releasing the engine.
+    #[wasm_bindgen(js_name = closeAsync)]
+    pub async fn close_async(&self) -> Result<(), JsValue> {
+        // Drain any pending flush / persist to OPFS / IndexedDB
+        if self.opfs.is_some() {
+            let _ = self.save().await;
+        } else if self.persistence {
+            let _ = self.save_idb().await;
+        }
+        self.op_gate.drain();
+        let _ = self.inner.flush();
+        self.inner.close().map_err(to_js_err)
+    }
+
     /// Return the capabilities object describing supported features.
     ///
     /// WSM-01: the core SDK always reports `persistence:true` (Fjall default),
@@ -1127,6 +1166,7 @@ impl Client {
                     MAX_F32_VEC_LEN
                 ))));
             }
+            validate_vector_finitude(v).map_err(to_js_err)?;
         }
         let vanta_input = vantadb::MemoryInput {
             namespace: input.namespace.clone(),
@@ -1163,6 +1203,7 @@ impl Client {
                         MAX_F32_VEC_LEN
                     ))));
                 }
+                validate_vector_finitude(v).map_err(to_js_err)?;
             }
         }
         for input in &inputs {
@@ -1207,6 +1248,71 @@ impl Client {
             self.mark_deleted(namespace, key);
         }
         Ok(deleted)
+    }
+
+    /// Unified memory forgetting API (TEC-03).
+    ///
+    /// Supports:
+    /// - `"soft"` (default): marks the record's validity window as invalid (`invalid_at_ms = now`). Returns `true` if modified, `false` if not found.
+    /// - `"hard"`: physical deletion. Returns `true` if deleted, `false` if not found.
+    /// - `"certified"`: deletion with cryptographic purge certificate. Returns `PurgeCertificate`.
+    pub fn forget(
+        &self,
+        namespace: &str,
+        key: &str,
+        mode: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let _g = enter(&self.op_gate)?;
+        let forget_mode = match mode
+            .as_deref()
+            .unwrap_or("soft")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "soft" => vantadb::ForgetMode::Soft,
+            "hard" => vantadb::ForgetMode::Hard,
+            "certified" => vantadb::ForgetMode::Certified,
+            other => {
+                return Err(to_js_err(Error::InvalidInput(format!(
+                    "unknown forget mode '{other}', expected 'soft', 'hard', or 'certified'"
+                ))))
+            }
+        };
+
+        match forget_mode {
+            vantadb::ForgetMode::Certified => {
+                let cert = self
+                    .inner
+                    .delete_certified(namespace, key)
+                    .map_err(to_js_err)?;
+                if cert.status != "not_found" {
+                    self.mark_deleted(namespace, key);
+                }
+                let js_val = cert
+                    .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+                    .map_err(|e| js_sys::Error::new(&e.to_string()))?;
+                Ok(js_val)
+            }
+            _ => {
+                let report = self
+                    .inner
+                    .forget(
+                        namespace,
+                        vantadb::ForgetTarget::Key(key.to_string()),
+                        forget_mode,
+                    )
+                    .map_err(to_js_err)?;
+                let modified = report.forgotten_count > 0;
+                if modified {
+                    if forget_mode == vantadb::ForgetMode::Soft {
+                        self.mark_dirty(namespace, key);
+                    } else {
+                        self.mark_deleted(namespace, key);
+                    }
+                }
+                Ok(JsValue::from_bool(modified))
+            }
+        }
     }
 
     /// Return all namespaces as a JS array of strings.
@@ -1287,6 +1393,7 @@ impl Client {
                 MAX_F32_VEC_LEN
             ))));
         }
+        validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
         let distance = match req.distance_metric.as_str() {
             "Euclidean" => vantadb::DistanceMetric::Euclidean,
             _ => vantadb::DistanceMetric::Cosine,
@@ -1329,11 +1436,19 @@ impl Client {
     /// [{source, target, label}], context_text, stats}`. u128 ids travel as
     /// decimal strings (API-01). At least one of `query` / `query_vector`
     /// should be provided; both may be combined (hybrid seeds).
+    ///
+    /// `max_degree_per_node` (EGO-15) caps the edges followed out of each
+    /// visited node — omitted ⇒ the core default (128), `0` ⇒ seeds only.
+    /// `min_edge_weight` skips edges below that weight — omitted ⇒ no filter.
+    /// Both carry the same name and meaning as `GraphRagPipeline`'s setters;
+    /// passing neither is byte-identical to the pre-EGO-15 call.
     pub fn graphrag_search(
         &self,
         namespace: &str,
         query: Option<String>,
         query_vector: Option<Vec<f32>>,
+        max_degree_per_node: Option<usize>,
+        min_edge_weight: Option<f32>,
     ) -> Result<JsValue, JsValue> {
         let _g = enter(&self.op_gate)?;
         if let Some(v) = &query_vector {
@@ -1344,11 +1459,31 @@ impl Client {
                     MAX_F32_VEC_LEN
                 ))));
             }
+            validate_vector_finitude(v).map_err(to_js_err)?;
         }
-        let result = self
-            .inner
-            .graphrag_search(namespace, query.as_deref(), query_vector.as_deref())
-            .map_err(to_js_err)?;
+        // EGO-15: opt-in knobs. With neither passed the branch below is the
+        // pre-EGO-15 call (default pipeline).
+        let pipeline = (max_degree_per_node.is_some() || min_edge_weight.is_some()).then(|| {
+            let pipeline = GraphRagPipeline::new();
+            let pipeline = match max_degree_per_node {
+                Some(max_degree_per_node) => pipeline.with_max_degree_per_node(max_degree_per_node),
+                None => pipeline,
+            };
+            pipeline.with_min_edge_weight(min_edge_weight)
+        });
+        let result = match pipeline {
+            Some(pipeline) => self.inner.graphrag_search_with_pipeline(
+                namespace,
+                query.as_deref(),
+                query_vector.as_deref(),
+                &pipeline,
+            ),
+            None => {
+                self.inner
+                    .graphrag_search(namespace, query.as_deref(), query_vector.as_deref())
+            }
+        }
+        .map_err(to_js_err)?;
         serde_wasm_bindgen::to_value(&result)
             .map_err(|e| JsValue::from_str(&format!("graphrag_search serialization error: {e}")))
     }
@@ -1368,6 +1503,7 @@ impl Client {
                 MAX_F32_VEC_LEN
             ))));
         }
+        validate_vector_finitude(&vector).map_err(to_js_err)?;
         let hits = self
             .inner
             .search_vector(&vector, clamp_top_k_warn(top_k))
@@ -1393,6 +1529,7 @@ impl Client {
                 MAX_F32_VEC_LEN
             ))));
         }
+        validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
         let distance = match req.distance_metric.as_str() {
             "Euclidean" => vantadb::DistanceMetric::Euclidean,
             _ => vantadb::DistanceMetric::Cosine,
@@ -1538,6 +1675,7 @@ impl Client {
                 MAX_F32_VEC_LEN
             ))));
         }
+        validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
         let distance = match req.distance_metric.as_str() {
             "Euclidean" => vantadb::DistanceMetric::Euclidean,
             _ => vantadb::DistanceMetric::Cosine,
@@ -1739,6 +1877,36 @@ impl Client {
         to_js(&result)
     }
 
+    /// Parse an IQL statement into its canonical AST JSON, without executing it.
+    ///
+    /// Same projection the Rust core produces (`docs/api/IQL.md` §AST JSON,
+    /// pinned by `src/parser/mod.rs::tests::test_ast_json_projection_shape`).
+    /// The JS object is built by parsing the core's own JSON text, so the
+    /// *shape* matches exactly — enum tagging (`{"Query": {...}}`), tuple
+    /// variants as arrays and the additive `null` fields — with no hand-written
+    /// projection here.
+    ///
+    /// **Ids are exact:** the six `u128` id fields (`node_id`, `source_id`,
+    /// `target_id`, `thread_id`) serialize as decimal strings (ADR-0062), so
+    /// they survive `JSON.parse` bit-exact — keep them as strings.
+    ///
+    /// **`Int` literals are not:** a JSON *number* becomes an IEEE-754 double,
+    /// so `Int` values above 2^53 lose precision (`AstJson` in
+    /// `vantadb_wasm.d.ts`).
+    ///
+    /// Pure: never touches the engine, so it works on a closed client.
+    pub fn parse(&self, query: &str) -> Result<JsValue, JsValue> {
+        // FIND-722: the core owns the parse-error formatter, so this surface
+        // reports the same positioned `Error::IqlParse` as `query()`.
+        let statement = vantadb::executor::parse_iql(query.trim_start()).map_err(to_js_err)?;
+        let json = serde_json::to_string(&statement).map_err(|e| {
+            to_js_err(Error::InvalidInput(format!(
+                "AST JSON serialization failed: {e}"
+            )))
+        })?;
+        js_sys::JSON::parse(&json)
+    }
+
     /// Insert a graph node with optional content, vector, and fields.
     pub fn insert_node(
         &self,
@@ -1755,6 +1923,7 @@ impl Client {
                     MAX_F32_VEC_LEN
                 ))));
             }
+            validate_vector_finitude(v).map_err(to_js_err)?;
         }
         let fields: Fields = if fields.is_undefined() || fields.is_null() {
             Fields::new()
@@ -2054,28 +2223,69 @@ struct GraphDegreeEntry {
     out_degree: usize,
 }
 
-/// Map a `Error` to a JS error carrying the `{code, message}` shape
-/// shared across the TS/node/Python bindings (MOD-20 Python parity). The
-/// standard `error.message` and a `code` property are attached via
-/// `Reflect::set`; both reflect the underlying variant so consumers can
-/// classify errors without parsing the message string. Backward-compatible:
-/// `wrapWasmError` in `vantadb-ts/src/errors.ts` keeps reading `e.message`
-/// and `(e as WasmErrorLike).code` exactly as before.
+/// Canonical mapping from core `Error` to `VantaErrorCode`.
 ///
-/// ERR-TS-01: the code comes straight from the core's `Error::code()`
-/// (single source of truth) — the old 30→8 lookup table was removed once
-/// `code()` became `pub`, so WASM now emits the canonical `VANTADB_*` codes.
+/// Ensures `Error::Serialization` is mapped to `VantaErrorCode::Serialization`
+/// and NEVER to `Corrupt`. Also classifies quota exceeded errors as `QuotaExceeded`.
+pub fn from_engine_error(err: &Error) -> VantaErrorCode {
+    match err {
+        Error::Serialization(_) => VantaErrorCode::Serialization,
+        Error::DimensionMismatch { .. } => VantaErrorCode::DimensionMismatch,
+        Error::NodeNotFound(_) | Error::NotFound { .. } => VantaErrorCode::NotFound,
+        Error::Io(_) | Error::Wal(_) => VantaErrorCode::Io,
+        Error::DatabaseBusy(_) => VantaErrorCode::TransactionConflict,
+        Error::WALVersionMismatch { .. }
+        | Error::IncompatibleFormat { .. }
+        | Error::Schema(_)
+        | Error::Restore(_)
+        | Error::Backup(_) => VantaErrorCode::Corrupt,
+        Error::InvalidInput(_)
+        | Error::Validation { .. }
+        | Error::Iql(_)
+        | Error::IqlParse { .. } => VantaErrorCode::InvalidInput,
+        _ => {
+            let msg = err.to_string().to_ascii_lowercase();
+            if msg.contains("quota exceeded") || msg.contains("quota_exceeded") {
+                VantaErrorCode::QuotaExceeded
+            } else if msg.contains("serialization") {
+                VantaErrorCode::Serialization
+            } else if msg.contains("dimension mismatch") {
+                VantaErrorCode::DimensionMismatch
+            } else if msg.contains("not found") {
+                VantaErrorCode::NotFound
+            } else if msg.contains("closed") || msg.contains("closing") {
+                VantaErrorCode::Closed
+            } else if msg.contains("corrupt") {
+                VantaErrorCode::Corrupt
+            } else {
+                VantaErrorCode::from_code(err.code())
+            }
+        }
+    }
+}
+
+/// Map an `Error` to a JS error carrying the structured canonical `[ERR_CODE:<code>]`
+/// prefix and `.code` property.
 fn to_js_err(e: Error) -> JsValue {
     let message = e.to_string();
-    let err = js_sys::Error::new(&message);
-    // Attach a structured code so TS consumers can classify errors without
-    // parsing messages. Reflect::set on a fresh Error cannot fail in practice;
-    // on failure we degrade gracefully to message-only classification.
-    let _ = js_sys::Reflect::set(&err, &"code".into(), &JsValue::from_str(e.code()));
-    // Mirror `message` as an own property so the JS-side shape is the symmetric
-    // `{code, message}` documented for cross-SDK taxonomy. The standard
-    // `error.message` remains the canonical source of truth.
-    let _ = js_sys::Reflect::set(&err, &"message".into(), &JsValue::from_str(&message));
+    let vanta_code = from_engine_error(&e);
+    let code_str = vanta_code.as_str();
+    let formatted = format!("[ERR_CODE:{code_str}] {message}");
+    let err = js_sys::Error::new(&formatted);
+    let _ = js_sys::Reflect::set(&err, &"code".into(), &JsValue::from_str(code_str));
+    let _ = js_sys::Reflect::set(
+        &err,
+        &"vanta_code".into(),
+        &JsValue::from_f64(vanta_code.as_u32() as f64),
+    );
+    let _ = js_sys::Reflect::set(&err, &"raw_code".into(), &JsValue::from_str(e.code()));
+    // FIND-722: an IQL parse error also carries its position as structured
+    // fields (`line`/`col`, both 1-based) so TS callers never parse the message.
+    if let Error::IqlParse { line, col, .. } = &e {
+        let _ = js_sys::Reflect::set(&err, &"line".into(), &JsValue::from_f64(*line as f64));
+        let _ = js_sys::Reflect::set(&err, &"col".into(), &JsValue::from_f64(*col as f64));
+    }
+    let _ = js_sys::Reflect::set(&err, &"message".into(), &JsValue::from_str(&formatted));
     err.into()
 }
 
@@ -2512,7 +2722,18 @@ fn memory_record_to_js(rec: MemoryRecord) -> JsValue {
         )
         .ok();
     }
-    if let Ok(meta) = serde_wasm_bindgen::to_value(&rec.metadata) {
+    // FIND-482: emit superseded_by and superseded_at_ms (ADR-028)
+    if let Some(by) = &rec.superseded_by {
+        js_sys::Reflect::set(&obj, &"superseded_by".into(), &by.as_str().into()).ok();
+    }
+    if let Some(at) = rec.superseded_at_ms {
+        js_sys::Reflect::set(&obj, &"superseded_at_ms".into(), &at.to_string().into()).ok();
+    }
+    // FIND-532: use Serializer::json_compatible() for plain JS object parity with Node
+    if let Ok(meta) = rec
+        .metadata
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+    {
         js_sys::Reflect::set(&obj, &"metadata".into(), &meta).ok();
     } else {
         // WSM-11: silent metadata error (serialization failure) was a
@@ -2792,6 +3013,15 @@ mod tests {
     }
 
     // ── WSM-11: metadata drop counter ──
+
+    #[test]
+    fn test_validate_vector_finitude() {
+        assert!(validate_vector_finitude(&[0.1, 0.2, 0.3]).is_ok());
+        assert!(validate_vector_finitude(&[0.0, -100.5, 999.0]).is_ok());
+        assert!(validate_vector_finitude(&[f32::NAN]).is_err());
+        assert!(validate_vector_finitude(&[1.0, f32::INFINITY]).is_err());
+        assert!(validate_vector_finitude(&[f32::NEG_INFINITY, 0.0]).is_err());
+    }
 
     #[test]
     fn test_metadata_drop_counter_accumulates() {

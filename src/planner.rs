@@ -19,6 +19,38 @@
 use crate::node::{FieldValue, UnifiedNode};
 use crate::query::RelOp;
 use crate::search_profile::SearchProfileMode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// ── RRF arm health (FIND-490) ─────────────────────────────────────────────
+// A hybrid query degrades — it does not fail — when ONE arm dies: the other
+// arms still answer. The degradation is never silent (a fusion missing an arm
+// returns worse results and the caller must be able to tell): every failed
+// arm logs a WARN with its name and reason, and bumps this counter.
+
+static RRF_ARM_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Number of hybrid arms that failed and were degraded away (FIND-490).
+///
+/// Process-wide, monotonic; [`reset_rrf_arm_failure_stats`] clears it (tests).
+pub fn rrf_arm_failure_stats() -> u64 {
+    RRF_ARM_FAILURES.load(Ordering::Relaxed)
+}
+
+/// Clear [`rrf_arm_failure_stats`] (tests).
+pub fn reset_rrf_arm_failure_stats() {
+    RRF_ARM_FAILURES.store(0, Ordering::Relaxed);
+}
+
+/// Publish one degraded arm: WARN with arm + reason, plus the counter.
+fn note_arm_failure(arm: &str, error: &crate::error::Error) {
+    RRF_ARM_FAILURES.fetch_add(1, Ordering::Relaxed);
+    tracing::warn!(
+        op = "rrf_fusion",
+        arm,
+        error = %error,
+        "hybrid arm failed; fusing the remaining arms (FIND-490)"
+    );
+}
 
 // ── Planner constants ─────────────────────────────────────────────────────
 // RRF / candidate-budget consts live in the neutral `crate::search_profile`
@@ -26,11 +58,32 @@ use crate::search_profile::SearchProfileMode;
 
 /// Selectivity threshold below which filters are considered highly selective.
 ///
-/// When joint selectivity falls below this value, the optimizer prefers
-/// applying filters before vector search (scan→filter→refine) over the
-/// default vector-search→filter order. A filter with selectivity 0.1 means
-/// it prunes ~90 % of rows.
+/// Consumed by the SDK's filter strategy
+/// (`CostEstimator::select_filter_strategy`, in the `pub(crate)` module
+/// `crate::cost_estimator`):
+/// below it the vector search prefilters instead of post-filtering. A filter
+/// with selectivity 0.1 means it prunes ~90 % of rows.
+///
+/// It no longer shapes the IQL physical plan: `FIND-521` showed that choosing
+/// the vector order from an estimate made the ROWS depend on the estimate, so
+/// filtered vector queries take one order (scan → filter → refine) and
+/// unfiltered ones take the other (ANN → filter).
 pub const HIGH_SELECTIVITY_THRESHOLD: f32 = 0.1;
+
+/// ANN candidate window for the IQL vector arm (FIND-313).
+///
+/// `PhysicalVectorSearch` used to ask the index for a hardcoded 5
+/// candidates, so `LIMIT 10` on a vector-only query could never return more
+/// than 5 rows — and post-filters (the entity scope, tombstones, relational
+/// predicates, the later `~` conditions of FIND-563) starved it further.
+/// The window now oversamples the plan's `LIMIT` (×4, clamped to
+/// `[16, 4096]`) and defaults to 64 when the plan carries no `LIMIT`.
+///
+/// `pub(crate)`: the planner contract the tests pin — a pure derivation,
+/// not an operator, so it stays out of the public API surface.
+pub(crate) fn vector_candidate_window(limit: Option<usize>) -> usize {
+    limit.map_or(64, |k| k.saturating_mul(4).clamp(16, 4096))
+}
 
 // ── Route enum ────────────────────────────────────────────────────────────
 
@@ -92,8 +145,16 @@ pub fn classify(text_query: Option<&str>, has_vector: bool) -> SearchRoute {
 /// ponytail: arms are drained eagerly into memory at `open()` (rank fusion
 /// needs complete ranked lists). Streaming fusion with bounded windows is a
 /// later optimization if profiles ever show it as a bottleneck.
+///
+/// FIND-490: an arm that fails to open (dead provider, missing index) is
+/// DEGRADED, not fatal — the remaining arms still fuse and the failure is
+/// published (WARN with arm + reason, `rrf_arm_failure_stats`). Degrading is
+/// only allowed while at least one arm survives: with every arm down the
+/// query fails with the arm's own error instead of returning a silent zero.
 struct PhysicalRrfFusion<'a> {
     arms: Vec<Box<dyn crate::query::PhysicalOperator + 'a>>,
+    /// Position-matched arm names used by the degradation log (FIND-490).
+    labels: Vec<&'static str>,
     rrf_k: f32,
     fused: Vec<UnifiedNode>,
     cursor: usize,
@@ -103,10 +164,18 @@ impl<'a> PhysicalRrfFusion<'a> {
     fn new(arms: Vec<Box<dyn crate::query::PhysicalOperator + 'a>>, rrf_k: f32) -> Self {
         Self {
             arms,
+            labels: Vec::new(),
             rrf_k,
             fused: Vec::new(),
             cursor: 0,
         }
+    }
+
+    /// Name the arms so a degraded one is identifiable in the log (FIND-490).
+    /// Unnamed positions fall back to `"arm"`.
+    fn with_arm_labels(mut self, labels: &[&'static str]) -> Self {
+        self.labels = labels.to_vec();
+        self
     }
 }
 
@@ -117,8 +186,17 @@ impl crate::query::PhysicalOperator for PhysicalRrfFusion<'_> {
         self.cursor = 0;
         let mut scores: BTreeMap<u128, f32> = BTreeMap::new();
         let mut nodes: BTreeMap<u128, UnifiedNode> = BTreeMap::new();
-        for arm in &mut self.arms {
-            arm.open()?;
+        let mut failures = 0usize;
+        let mut first_failure: Option<crate::error::Error> = None;
+        for (index, arm) in self.arms.iter_mut().enumerate() {
+            // FIND-490: one dead arm must not drop the query (nor stay
+            // silent). The error is published and the arm contributes nothing.
+            if let Err(error) = arm.open() {
+                note_arm_failure(self.labels.get(index).copied().unwrap_or("arm"), &error);
+                failures += 1;
+                first_failure.get_or_insert(error);
+                continue;
+            }
             let mut rank = 0usize;
             while let Some(node) = arm.next()? {
                 let contribution = 1.0 / (self.rrf_k + rank as f32 + 1.0);
@@ -127,6 +205,13 @@ impl crate::query::PhysicalOperator for PhysicalRrfFusion<'_> {
                 rank += 1;
             }
             arm.close()?;
+        }
+        // No surviving arm ⇒ nothing to fuse: fail with the arm's own reason
+        // rather than returning rows for a query that never ran.
+        if failures == self.arms.len() {
+            if let Some(error) = first_failure {
+                return Err(error);
+            }
         }
         let mut ids: Vec<u128> = scores.keys().copied().collect();
         ids.sort_by(|a, b| {
@@ -166,10 +251,81 @@ pub fn optimize_and_compile<'a>(
     plan: &crate::query::LogicalPlan,
     storage: &'a crate::storage::StorageEngine,
 ) -> crate::error::Result<Box<dyn crate::query::PhysicalOperator + 'a>> {
+    optimize_and_compile_with(plan, storage, None)
+}
+
+/// Compile the `~` predicates of a plan into a vector operator chain
+/// (FIND-563).
+///
+/// The FIRST predicate drives the ANN search ([`PhysicalVectorSearch`],
+/// scoped by `entity` — FIND-553 — and widened by `candidate_k` — FIND-313);
+/// every later predicate wraps the chain in a
+/// [`PhysicalVectorRefine`](crate::physical_plan::PhysicalVectorRefine)
+/// (brute-force cosine over the stream). The row set is the INTERSECTION of
+/// the conditions — the AND semantics of `WHERE p ~ "x" AND q ~ "y"` — and
+/// each operator embeds its own query text via `embedder` (`None` → the
+/// env-selected provider).
+///
+/// Series composition was chosen over running N independent ANN searches
+/// and intersecting the hit lists: the refinement predicates are exact
+/// (brute-force cosine on every streamed node), so recall is bounded by ONE
+/// candidate window instead of the overlap of N windows.
+///
+/// [`PhysicalVectorSearch`]: crate::physical_plan::PhysicalVectorSearch
+fn compile_vector_chain<'a>(
+    vector_searches: &[(String, String, f32)],
+    storage: &'a crate::storage::StorageEngine,
+    entity: &str,
+    candidate_k: usize,
+    embedder: &Option<crate::physical_plan::QueryEmbedder>,
+) -> crate::error::Result<Box<dyn crate::query::PhysicalOperator + 'a>> {
+    let mut iter = vector_searches.iter();
+    let Some((_field, query_text, min_score)) = iter.next() else {
+        // INVARIANT (B2b pattern): callers only invoke this on a non-empty
+        // list (`else if !vector_searches.is_empty()`); `Err` keeps a
+        // hypothetical inconsistency loud instead of panicking.
+        return Err(crate::error::Error::Schema(
+            "vector operator chain requires at least one predicate".into(),
+        ));
+    };
+    let mut search =
+        crate::physical_plan::PhysicalVectorSearch::new(storage, query_text.clone(), *min_score)
+            .with_entity(Some(entity.to_string()))
+            .with_top_k(candidate_k);
+    if let Some(e) = embedder {
+        search = search.with_embedder(e.clone());
+    }
+    let mut chain: Box<dyn crate::query::PhysicalOperator + 'a> = Box::new(search);
+    for (_field, query_text, min_score) in iter {
+        let mut refine =
+            crate::physical_plan::PhysicalVectorRefine::new(chain, query_text.clone(), *min_score);
+        if let Some(e) = embedder {
+            refine = refine.with_embedder(e.clone());
+        }
+        chain = Box::new(refine);
+    }
+    Ok(chain)
+}
+
+/// Compile a plan with an explicit query embedder (FIND-413 test seam).
+///
+/// `embedder = None` → every vector operator resolves the env-selected
+/// provider (production). `Some(e)` → `e` embeds the query text of every
+/// vector operator in the plan (join sides and subqueries included), so a test
+/// can reproduce "this build has no embedding capability" (`Ok(None)`)
+/// without a live provider.
+fn optimize_and_compile_with<'a>(
+    plan: &crate::query::LogicalPlan,
+    storage: &'a crate::storage::StorageEngine,
+    embedder: Option<crate::physical_plan::QueryEmbedder>,
+) -> crate::error::Result<Box<dyn crate::query::PhysicalOperator + 'a>> {
     // ---- First pass: collect metadata and detect plan shape ----
     let mut entity = "*".to_string();
     let mut relational_filters = Vec::new();
-    let mut vector_search = None;
+    // FIND-563: collect EVERY `~` predicate — the `Option` slot used to
+    // overwrite on each `VectorSearch`, so only the LAST condition survived
+    // the plan and the earlier ones silently vanished from the `WHERE`.
+    let mut vector_searches: Vec<(String, String, f32)> = Vec::new();
     let mut limit = None;
     let mut project = None;
     let mut sort = None;
@@ -226,7 +382,7 @@ pub fn optimize_and_compile<'a>(
                 query_vec,
                 min_score,
             } => {
-                vector_search = Some((field.clone(), query_vec.clone(), *min_score));
+                vector_searches.push((field.clone(), query_vec.clone(), *min_score));
             }
             crate::query::LogicalOperator::TextFilter { field, query } => {
                 text_matches.push((field.clone(), query.clone()));
@@ -262,13 +418,20 @@ pub fn optimize_and_compile<'a>(
     // presupuestos de candidatos por brazo).
     if let Some(profile) = plan.search_profile {
         match profile.mode {
-            SearchProfileMode::Keyword => vector_search = None,
+            SearchProfileMode::Keyword => vector_searches.clear(),
             SearchProfileMode::Vector => text_matches.clear(),
             SearchProfileMode::Hybrid => {}
         }
     }
 
-    // ---- CBO filter reordering and elimination ----
+    // ---- CBO filter reordering (FIND-554) ----
+    //
+    // The ESTIMATE never removes a predicate from the plan. The estimate
+    // comes from internal statistics — a different population than the rows
+    // the query scans — so "sel >= 1.0" is an estimate, not a proof: a
+    // filter whose value was present in the data used to vanish from the
+    // plan, and the result of the query then depended on an internal
+    // artifact (FIND-554).
     let mut with_sel: Vec<(f32, String, RelOp, FieldValue)> = relational_filters
         .drain(..)
         .map(|(f, op, v)| {
@@ -278,14 +441,17 @@ pub fn optimize_and_compile<'a>(
         .collect();
     with_sel.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut joint_selectivity = 1.0f32;
+    // A predicate the entity scope already implies is a NO-OP: it must not
+    // shape the plan (the same query with and without it must return the
+    // same rows — FIND-553) and it must not be applied either (applying it
+    // would drop the typeless nodes the scope admits).
     let mut sorted_filters = Vec::with_capacity(with_sel.len());
-    for (sel, field, rel_op, value) in with_sel {
-        if sel >= 1.0 {
-            tracing::debug!("CBO: eliminated identity filter on {}", field);
-            continue;
-        }
-        joint_selectivity *= sel;
+    for (_sel, field, rel_op, value) in with_sel {
+        // FIND-554 (revision P2-01, R2): the CBO **never** drops a predicate.
+        // `type = <entity>` looked "implied" by the scope, but the entity can
+        // also be a **namespace table** (MCP-29), whose records carry no
+        // `type` at all: dropping the user's predicate there returned **more**
+        // rows than the query asked for.
         sorted_filters.push((field, rel_op, value));
     }
 
@@ -297,14 +463,19 @@ pub fn optimize_and_compile<'a>(
     // Determine the base operator (scan or join) and apply sorted_filters
     let mut rrf_fused = false;
     let mut current_operator: Box<dyn crate::query::PhysicalOperator + 'a> = if has_join {
+        if !vector_searches.is_empty() {
+            return Err(crate::error::Error::Iql(crate::error::ChainedError::msg(
+                "vector similarity (~) predicates cannot be combined with JOIN at the top level",
+            )));
+        }
         // INVARIANT (B2b): `has_join` is set true only in the `Join` arm above,
         // which always sets `join_spec` in the same statement — `None` here is
         // unreachable via the public API. `ok_or_else` keeps E1 green and turns
         // a hypothetical inconsistency into `Schema` instead of a panic.
         let (left_plan, right_plan, left_field, right_field) = join_spec
             .ok_or_else(|| crate::error::Error::Schema("JOIN operator without join spec".into()))?;
-        let left_op = optimize_and_compile(&left_plan, storage)?;
-        let right_op = optimize_and_compile(&right_plan, storage)?;
+        let left_op = optimize_and_compile_with(&left_plan, storage, embedder.clone())?;
+        let right_op = optimize_and_compile_with(&right_plan, storage, embedder.clone())?;
         let mut join_op: Box<dyn crate::query::PhysicalOperator + 'a> =
             Box::new(crate::physical_plan::PhysicalNestedLoopJoin::new(
                 left_op,
@@ -319,16 +490,23 @@ pub fn optimize_and_compile<'a>(
             ));
         }
         join_op
-    } else if let Some((_field, query_text, min_score)) = vector_search {
+    } else if !vector_searches.is_empty() {
         // WIRE-08: RRF fusion operator — opt-in via `search_profile`. With a
         // profile, the vector arm and the lexical arm are fused (union
         // semantics, same shape as the SDK hybrid path); without one, the
         // proven vector-then-filter path below is byte-identical.
         let fuse_rrf = plan.search_profile.is_some() && !text_matches.is_empty();
+        // FIND-313: the ANN candidate window oversamples the plan's LIMIT so
+        // the entity scope, tombstones and downstream filters cannot starve
+        // the page (the window used to be a hardcoded 5).
+        let candidate_k = vector_candidate_window(limit);
         if fuse_rrf {
-            let vector_arm: Box<dyn crate::query::PhysicalOperator + 'a> = Box::new(
-                crate::physical_plan::PhysicalVectorSearch::new(storage, query_text, min_score),
-            );
+            // FIND-553: the vector arm is scoped by the queried entity too —
+            // the fusion is a UNION, an out-of-scope node would leak into it.
+            // FIND-563: with several `~` predicates the arm is their
+            // intersection (see `compile_vector_chain`).
+            let vector_arm =
+                compile_vector_chain(&vector_searches, storage, &entity, candidate_k, &embedder)?;
             let mut lexical_arm: Box<dyn crate::query::PhysicalOperator + 'a> =
                 Box::new(crate::physical_plan::PhysicalScan::new(storage, entity));
             for (field, query) in &text_matches {
@@ -343,8 +521,10 @@ pub fn optimize_and_compile<'a>(
                 .and_then(|profile| profile.rrf_k)
                 .map(|k| k as f32)
                 .unwrap_or(crate::search_profile::RRF_K);
-            let mut fused: Box<dyn crate::query::PhysicalOperator + 'a> =
-                Box::new(PhysicalRrfFusion::new(vec![vector_arm, lexical_arm], rrf_k));
+            let mut fused: Box<dyn crate::query::PhysicalOperator + 'a> = Box::new(
+                PhysicalRrfFusion::new(vec![vector_arm, lexical_arm], rrf_k)
+                    .with_arm_labels(&["vector", "lexical"]),
+            );
             for (field, rel_op, value) in sorted_filters {
                 fused = Box::new(crate::physical_plan::PhysicalFilter::new(
                     fused, field, rel_op, value,
@@ -352,22 +532,48 @@ pub fn optimize_and_compile<'a>(
             }
             rrf_fused = true;
             fused
-        } else if joint_selectivity < HIGH_SELECTIVITY_THRESHOLD && !sorted_filters.is_empty() {
-            // CBO: filter-before-vector vs vector-before-filter
-            let mut scan_op: Box<dyn crate::query::PhysicalOperator + 'a> =
+        } else if !sorted_filters.is_empty() {
+            // FIND-521: a relational filter forces the EXHAUSTIVE order
+            // (scan → filter → refine over the full stream). The ANN order
+            // (top-k → post-filter) starves the page whenever a matching row
+            // ranks below a non-matching one, so choosing between the two by
+            // an estimate — which moves with the store's population — made the
+            // ROWS a function of the estimate instead of the data. One order
+            // for filtered vector queries: the plan decides HOW, never WHAT.
+            //
+            // ponytail: filtered vector queries lose the ANN shortcut (they
+            // scan the entity). Ceiling + upgrade path: filtered ANN once the
+            // index carries per-node label bitsets, so the predicates ride
+            // `query_mask` instead of post-filtering.
+            let mut chain: Box<dyn crate::query::PhysicalOperator + 'a> =
                 Box::new(crate::physical_plan::PhysicalScan::new(storage, entity));
             for (field, rel_op, value) in sorted_filters {
-                scan_op = Box::new(crate::physical_plan::PhysicalFilter::new(
-                    scan_op, field, rel_op, value,
+                chain = Box::new(crate::physical_plan::PhysicalFilter::new(
+                    chain, field, rel_op, value,
                 ));
             }
-            Box::new(crate::physical_plan::PhysicalVectorRefine::new(
-                scan_op, query_text, min_score,
-            ))
+            // FIND-563: EVERY `~` predicate refines the filtered stream —
+            // the AND must apply all of them, not just the last one.
+            for (_field, query_text, min_score) in &vector_searches {
+                let mut refine_op = crate::physical_plan::PhysicalVectorRefine::new(
+                    chain,
+                    query_text.clone(),
+                    *min_score,
+                );
+                if let Some(e) = &embedder {
+                    refine_op = refine_op.with_embedder(e.clone());
+                }
+                chain = Box::new(refine_op);
+            }
+            chain
         } else {
-            let mut vs_op: Box<dyn crate::query::PhysicalOperator + 'a> = Box::new(
-                crate::physical_plan::PhysicalVectorSearch::new(storage, query_text, min_score),
-            );
+            // FIND-553: the vector arm is scoped by the queried entity — the
+            // search runs over the whole index, so without the scope it
+            // returned the neighbours of the ENTIRE store.
+            // FIND-563: with several `~` predicates the chain is their
+            // intersection (see `compile_vector_chain`).
+            let mut vs_op =
+                compile_vector_chain(&vector_searches, storage, &entity, candidate_k, &embedder)?;
             for (field, rel_op, value) in sorted_filters {
                 vs_op = Box::new(crate::physical_plan::PhysicalFilter::new(
                     vs_op, field, rel_op, value,
@@ -388,13 +594,19 @@ pub fn optimize_and_compile<'a>(
 
     // Apply SubqueryFilter operators on top of the chain
     for (field, op, subq_plan) in subquery_filters {
-        let subq_op = optimize_and_compile(&subq_plan, storage)?;
-        current_operator = Box::new(crate::physical_plan::PhysicalSubqueryFilter::new(
-            current_operator,
-            subq_op,
-            field,
-            op,
-        ));
+        // FIND-558: the scalar is the first field the subplan projects
+        // (`SELECT price, name` ⇒ `price`), not the alphabetically-first
+        // stored key. No `Project` op (e.g. `SELECT *`) ⇒ the operator
+        // keeps its legacy fallback.
+        let scalar_field = subq_plan.operators.iter().find_map(|lop| match lop {
+            crate::query::LogicalOperator::Project { fields } => fields.first().cloned(),
+            _ => None,
+        });
+        let subq_op = optimize_and_compile_with(&subq_plan, storage, embedder.clone())?;
+        current_operator = Box::new(
+            crate::physical_plan::PhysicalSubqueryFilter::new(current_operator, subq_op, field, op)
+                .with_scalar_field(scalar_field),
+        );
     }
 
     // Apply lexical text filters (phrase-aware) on top of the chain. With RRF
@@ -603,10 +815,11 @@ mod tests {
     }
 
     #[test]
-    fn optimize_and_compile_eliminates_identity_filter() {
-        // CBO Rule 2: a filter with selectivity ≈ 1.0 should be skipped.
-        // Insert one node; a filter on `type = doc` matches all rows
-        // (selectivity = 1/1 = 1.0) → the optimizer should eliminate it.
+    fn optimize_and_compile_keeps_identity_filter() {
+        // FIND-554: the CBO no longer eliminates a predicate because its
+        // ESTIMATED selectivity is ≈ 1.0 — the estimate is not a proof. The
+        // filter is kept in the plan; the row set is unchanged (the single
+        // node matches it).
         use crate::config::Config;
         use crate::node::{FieldValue, UnifiedNode};
         use crate::query::RelOp;
@@ -646,12 +859,672 @@ mod tests {
         let result = op.next().unwrap();
         assert!(
             result.is_some(),
-            "identity filter eliminated: node should still be returned"
+            "the kept identity filter still matches: the node must be returned"
         );
         assert_eq!(result.unwrap().id, 42);
         // No more rows
         assert!(op.next().unwrap().is_none());
         op.close().unwrap();
+    }
+
+    /// FIND-553 / FIND-554 / FIND-560 — the CBO and the vector-path scope.
+    ///
+    /// The invariant under test: the row set of a query must not depend on
+    /// an internal artifact (the vector index population, the cardinality
+    /// stats) and must not depend on whether a REDUNDANT predicate is
+    /// present.
+    mod find553 {
+        use super::*;
+        use crate::config::Config;
+        use crate::node::{FieldValue, NodeFlags, UnifiedNode, VectorRepresentations};
+        use crate::query::{LogicalOperator, LogicalPlan, RelOp};
+        use crate::storage::{BackendKind, StorageEngine};
+        use std::sync::Arc;
+        use tempfile::tempdir;
+
+        fn in_memory_storage() -> (StorageEngine, tempfile::TempDir) {
+            let dir = tempdir().unwrap();
+            let config = Config {
+                backend_kind: BackendKind::InMemory,
+                ..Default::default()
+            };
+            let storage =
+                StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+                    .expect("Failed to open StorageEngine");
+            (storage, dir)
+        }
+
+        /// Embedder seam: every query text maps to the same unit vector, so
+        /// the HNSW ranks the candidates by their type, not by their vector.
+        fn fixed_embedder() -> crate::physical_plan::QueryEmbedder {
+            Arc::new(|_text: &str| -> crate::error::Result<Option<Vec<f32>>> {
+                Ok(Some(vec![1.0, 0.0]))
+            })
+        }
+
+        /// A node with a `type`, a `content` and a `tier`, plus a vector so
+        /// the HNSW can find it.
+        fn node_with_type(id: u128, type_name: &str) -> UnifiedNode {
+            let mut node = UnifiedNode::new(id);
+            node.relational
+                .insert("type".into(), FieldValue::String(type_name.into()));
+            node.relational
+                .insert("content".into(), FieldValue::String("hello".into()));
+            node.relational
+                .insert("tier".into(), FieldValue::String("hot".into()));
+            node.vector = VectorRepresentations::Full(vec![1.0, 0.0]);
+            node.flags.set(NodeFlags::HAS_VECTOR);
+            node
+        }
+
+        /// A node with NO `type` field and no namespace.
+        ///
+        /// The scope is an **OR** (type **or** namespace) exactly as the
+        /// scan's is, so a node with neither is **out of every scope** — the
+        /// same fallback as `scan.rs:94` (revision P2-01, R1).
+        fn typeless_node(id: u128) -> UnifiedNode {
+            let mut node = UnifiedNode::new(id);
+            node.relational
+                .insert("content".into(), FieldValue::String("hello".into()));
+            node.vector = VectorRepresentations::Full(vec![1.0, 0.0]);
+            node.flags.set(NodeFlags::HAS_VECTOR);
+            node
+        }
+
+        /// An EMPTY vector index: the index population and the store
+        /// population are different sets (FIND-554) — a store opened without
+        /// its vector index, for instance.
+        fn empty_index() -> Box<dyn crate::index_port::IndexPort> {
+            Box::new(crate::index::graph::CPIndex::new_with_config(
+                crate::index::graph::HnswConfig::default(),
+            ))
+        }
+
+        fn drain(op: &mut dyn crate::query::PhysicalOperator) -> Vec<u128> {
+            let mut ids = Vec::new();
+            while let Some(node) = op.next().unwrap() {
+                ids.push(node.id);
+            }
+            ids
+        }
+
+        fn plan_of(operators: Vec<LogicalOperator>) -> LogicalPlan {
+            LogicalPlan {
+                operators,
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: None,
+            }
+        }
+
+        fn run(storage: &StorageEngine, operators: Vec<LogicalOperator>) -> Vec<u128> {
+            let plan = plan_of(operators);
+            let mut op =
+                optimize_and_compile_with(&plan, storage, Some(fixed_embedder())).expect("compile");
+            op.open().expect("open");
+            let ids = drain(op.as_mut());
+            op.close().expect("close");
+            ids
+        }
+
+        fn vector_search() -> LogicalOperator {
+            LogicalOperator::VectorSearch {
+                field: "content".into(),
+                query_vec: "x".into(),
+                min_score: -10.0,
+            }
+        }
+
+        /// FIND-553: the vector path must return ONLY the nodes of the
+        /// queried entity. Before the fix the search ran with `ALL_BITSET`
+        /// over the whole index, so `FROM Doc` returned the neighbours of the
+        /// ENTIRE store.
+        #[test]
+        fn f553_vector_path_is_scoped_by_the_entity() {
+            let (storage, _dir) = in_memory_storage();
+            storage.insert(&node_with_type(1, "Doc")).unwrap();
+            storage.insert(&node_with_type(2, "Note")).unwrap();
+
+            let ids = run(
+                &storage,
+                vec![
+                    LogicalOperator::Scan {
+                        entity: "Doc".into(),
+                    },
+                    vector_search(),
+                    LogicalOperator::Limit { top_k: 5 },
+                ],
+            );
+
+            assert_eq!(
+                ids,
+                vec![1],
+                "the vector path must not return a node of another type"
+            );
+        }
+
+        /// FIND-553: adding a relational filter that matches the scope must
+        /// not change the row set. `FROM Doc WHERE content ~ "x"` and
+        /// `FROM Doc WHERE content ~ "x", type = "Doc"` return the same rows.
+        ///
+        /// The filter is **applied** (the CBO never drops a predicate —
+        /// revision P2-01, R2); it just does not remove anything here,
+        /// because the node it matches is the one the scope already admits.
+        #[test]
+        fn f553_redundant_type_filter_returns_the_same_rows() {
+            let (storage, _dir) = in_memory_storage();
+            storage.insert(&node_with_type(1, "Doc")).unwrap();
+            storage.insert(&node_with_type(2, "Note")).unwrap();
+
+            let without = run(
+                &storage,
+                vec![
+                    LogicalOperator::Scan {
+                        entity: "Doc".into(),
+                    },
+                    vector_search(),
+                    LogicalOperator::Limit { top_k: 5 },
+                ],
+            );
+            let with = run(
+                &storage,
+                vec![
+                    LogicalOperator::Scan {
+                        entity: "Doc".into(),
+                    },
+                    LogicalOperator::FilterRelational {
+                        field: "type".into(),
+                        op: RelOp::Eq,
+                        value: FieldValue::String("Doc".into()),
+                    },
+                    vector_search(),
+                    LogicalOperator::Limit { top_k: 5 },
+                ],
+            );
+
+            // Sorted: the ANN tie order is not part of the contract.
+            let mut without = without;
+            let mut with = with;
+            without.sort_unstable();
+            with.sort_unstable();
+            assert_eq!(
+                without, with,
+                "a redundant predicate must not change the row set"
+            );
+        }
+
+        /// FIND-553 (revision P2-01, R1): the vector scope must **replicate**
+        /// the scan's: an **OR** of `type` and namespace, and a node with
+        /// neither is **out of the scope** (the scan excludes it too).
+        #[test]
+        fn f553_typeless_node_is_out_of_scope() {
+            let (storage, _dir) = in_memory_storage();
+            storage.insert(&typeless_node(1)).unwrap();
+            storage.insert(&node_with_type(2, "Note")).unwrap();
+
+            let ids = run(
+                &storage,
+                vec![
+                    LogicalOperator::Scan {
+                        entity: "Doc".into(),
+                    },
+                    vector_search(),
+                    LogicalOperator::Limit { top_k: 5 },
+                ],
+            );
+
+            assert_eq!(
+                ids,
+                Vec::<u128>::new(),
+                "a node with neither a type nor a namespace is out of every scope (the scan excludes it too)"
+            );
+        }
+
+        /// FIND-553 (revision P2-01, R1): a node whose `type` does **not**
+        /// match the entity but whose **namespace** does must be admitted —
+        /// the scan admits it (the scope is an OR), so the vector path has to
+        /// agree. Checking the type first and excluding on a mismatch made
+        /// the two paths of the same query return different rows.
+        #[test]
+        fn f553_namespace_match_admits_a_node_with_another_type() {
+            let (storage, _dir) = in_memory_storage();
+            let mut node = node_with_type(1, "Note");
+            node.relational.insert(
+                crate::sdk::serialization::FIELD_NAMESPACE.into(),
+                FieldValue::String("doc".into()),
+            );
+            storage.insert(&node).unwrap();
+
+            let ids = run(
+                &storage,
+                vec![
+                    LogicalOperator::Scan {
+                        entity: "doc".into(),
+                    },
+                    vector_search(),
+                    LogicalOperator::Limit { top_k: 5 },
+                ],
+            );
+
+            assert_eq!(
+                ids,
+                vec![1],
+                "a node whose namespace maps to the entity's table must be in scope, exactly as in the scan path"
+            );
+        }
+
+        /// FIND-554: the CBO must not drop a predicate because its ESTIMATED
+        /// selectivity is >= 1.0. The estimate comes from internal
+        /// statistics — a different population than the rows the query scans
+        /// — so "sel == 1.0" is an estimate, not a proof.
+        #[test]
+        fn f554_cbo_keeps_a_filter_whose_estimate_is_one() {
+            let (storage, _dir) = in_memory_storage();
+            for i in 0..10u128 {
+                let type_name = if i == 0 { "doc" } else { "note" };
+                let mut node = node_with_type(i + 1, type_name);
+                // Hot tier → the record is served from the volatile cache, so
+                // it stays readable even with an empty vector index.
+                node.tier = crate::node::NodeTier::Hot;
+                storage.insert(&node).unwrap();
+            }
+            // The vector index is a DIFFERENT population than the store: it
+            // holds no node while the store holds ten (an index that was
+            // never recovered, for instance).
+            storage.hnsw.store(Arc::new(empty_index()));
+
+            let ids = run(
+                &storage,
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    LogicalOperator::FilterRelational {
+                        field: "type".into(),
+                        op: RelOp::Eq,
+                        value: FieldValue::String("doc".into()),
+                    },
+                ],
+            );
+
+            assert_eq!(
+                ids,
+                vec![1],
+                "the predicate must survive the CBO: only the `doc` row matches"
+            );
+        }
+
+        /// FIND-560: the result of a query must not depend on an internal
+        /// statistics artifact. The same query, run with and without the
+        /// cardinality stats, returns the SAME rows.
+        #[test]
+        fn f560_result_does_not_depend_on_the_cardinality_stats() {
+            let (storage, _dir) = in_memory_storage();
+            for i in 0..8u128 {
+                storage.insert(&node_with_type(i + 1, "Doc")).unwrap();
+            }
+            let operators = vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::FilterRelational {
+                    field: "tier".into(),
+                    op: RelOp::Eq,
+                    value: FieldValue::String("hot".into()),
+                },
+                vector_search(),
+                LogicalOperator::Limit { top_k: 5 },
+            ];
+
+            let with_stats = run(&storage, operators.clone());
+
+            // Drop the internal artifact: the field is no longer tracked.
+            storage.cache.cardinality_stats.write().clear();
+
+            let without_stats = run(&storage, operators);
+
+            // Sorted: the ANN tie order is not part of the contract.
+            let mut with_stats = with_stats;
+            let mut without_stats = without_stats;
+            with_stats.sort_unstable();
+            without_stats.sort_unstable();
+            assert_eq!(
+                with_stats, without_stats,
+                "the row set must not depend on the cardinality stats"
+            );
+        }
+    }
+
+    /// FIND-563 / FIND-313 — multiple `~` predicates and the candidate window.
+    ///
+    /// The invariant under test: every vector predicate the user wrote is
+    /// part of the plan (the `WHERE` is an AND, so the row set is the
+    /// INTERSECTION of the conditions), and the ANN candidate window is
+    /// derived from the plan's `LIMIT`, not clamped to a hardcoded 5.
+    mod find563 {
+        use super::*;
+        use crate::config::Config;
+        use crate::node::{FieldValue, NodeFlags, UnifiedNode, VectorRepresentations};
+        use crate::query::{LogicalOperator, LogicalPlan, RelOp};
+        use crate::storage::{BackendKind, StorageEngine};
+        use std::sync::Arc;
+        use tempfile::tempdir;
+
+        fn in_memory_storage() -> (StorageEngine, tempfile::TempDir) {
+            let dir = tempdir().unwrap();
+            let config = Config {
+                backend_kind: BackendKind::InMemory,
+                ..Default::default()
+            };
+            let storage =
+                StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+                    .expect("Failed to open StorageEngine");
+            (storage, dir)
+        }
+
+        /// Embedder seam that maps each query text to a DIFFERENT vector, so
+        /// the two `~` predicates discriminate (a single fixed vector would
+        /// make them indistinguishable and the tests vacuous).
+        fn text_map_embedder() -> crate::physical_plan::QueryEmbedder {
+            Arc::new(|text: &str| -> crate::error::Result<Option<Vec<f32>>> {
+                Ok(Some(match text {
+                    "y" => vec![0.0, 1.0],
+                    _ => vec![1.0, 0.0], // "x" and anything else
+                }))
+            })
+        }
+
+        /// Fixed embedder: every query text embeds to the same unit vector.
+        fn fixed_embedder() -> crate::physical_plan::QueryEmbedder {
+            Arc::new(|_text: &str| -> crate::error::Result<Option<Vec<f32>>> {
+                Ok(Some(vec![1.0, 0.0]))
+            })
+        }
+
+        fn node_with_vec(id: u128, vec: Vec<f32>) -> UnifiedNode {
+            let mut node = UnifiedNode::new(id);
+            node.vector = VectorRepresentations::Full(vec);
+            node.flags.set(NodeFlags::HAS_VECTOR);
+            node
+        }
+
+        fn drain(op: &mut dyn crate::query::PhysicalOperator) -> Vec<u128> {
+            let mut ids = Vec::new();
+            while let Some(node) = op.next().unwrap() {
+                ids.push(node.id);
+            }
+            ids
+        }
+
+        fn run_with(
+            storage: &StorageEngine,
+            operators: Vec<LogicalOperator>,
+            embedder: crate::physical_plan::QueryEmbedder,
+        ) -> Vec<u128> {
+            let plan = LogicalPlan {
+                operators,
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: None,
+            };
+            let mut op =
+                optimize_and_compile_with(&plan, storage, Some(embedder)).expect("compile");
+            op.open().expect("open");
+            let ids = drain(op.as_mut());
+            op.close().expect("close");
+            ids
+        }
+
+        fn vector_sim(text: &str, min_score: f32) -> LogicalOperator {
+            LogicalOperator::VectorSearch {
+                field: "content".into(),
+                query_vec: text.into(),
+                min_score,
+            }
+        }
+
+        /// FIND-563: the `WHERE` is an AND — two `~` predicates must yield the
+        /// INTERSECTION of the conditions. Before the fix the planner kept
+        /// only the LAST `VectorSearch` in an `Option` slot, so the first
+        /// condition silently vanished (this test then returned `{2, 3}`).
+        #[test]
+        fn f563_two_vector_predicates_intersect() {
+            let (storage, _dir) = in_memory_storage();
+            // Near "x" only (cos 1.0 / 0.0).
+            storage.insert(&node_with_vec(1, vec![1.0, 0.0])).unwrap();
+            // Near "y" only (cos 0.0 / 1.0).
+            storage.insert(&node_with_vec(2, vec![0.0, 1.0])).unwrap();
+            // Near both (cos ≈ 0.707 to each).
+            storage.insert(&node_with_vec(3, vec![0.8, 0.8])).unwrap();
+
+            let ids = run_with(
+                &storage,
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    vector_sim("x", 0.6),
+                    vector_sim("y", 0.6),
+                    LogicalOperator::Limit { top_k: 10 },
+                ],
+                text_map_embedder(),
+            );
+
+            assert_eq!(
+                ids,
+                vec![3],
+                "WHERE ~x AND ~y must keep only the node satisfying BOTH predicates"
+            );
+        }
+
+        /// FIND-563: a disjoint intersection is empty — with the bug only the
+        /// last predicate survived and the query returned `{2}`.
+        #[test]
+        fn f563_disjoint_vector_predicates_yield_no_rows() {
+            let (storage, _dir) = in_memory_storage();
+            storage.insert(&node_with_vec(1, vec![1.0, 0.0])).unwrap();
+            storage.insert(&node_with_vec(2, vec![0.0, 1.0])).unwrap();
+
+            let ids = run_with(
+                &storage,
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    vector_sim("x", 0.9),
+                    vector_sim("y", 0.9),
+                    LogicalOperator::Limit { top_k: 10 },
+                ],
+                text_map_embedder(),
+            );
+
+            assert!(
+                ids.is_empty(),
+                "no node is within 0.9 of BOTH query vectors — the AND must be empty, got {ids:?}"
+            );
+        }
+
+        /// FIND-563: the intersection also holds on the CBO's
+        /// filter-before-vector path (high selectivity → scan → filter →
+        /// refines). A predicate that survives only the last arm must not
+        /// decide the row set.
+        #[test]
+        fn f563_intersection_holds_on_the_selective_path() {
+            let (storage, _dir) = in_memory_storage();
+            // Skew the `type` stats so `type = "doc"` estimates < 0.1.
+            for i in 0..30u128 {
+                let mut node = node_with_vec(100 + i, vec![0.0, 1.0]);
+                node.relational
+                    .insert("type".into(), FieldValue::String("note".into()));
+                storage.insert(&node).unwrap();
+            }
+            for (id, vec) in [
+                (1u128, vec![0.8, 0.8]), // doc near both
+                (2u128, vec![1.0, 0.0]), // doc near "x" only
+                (3u128, vec![0.0, 1.0]), // doc near "y" only
+            ] {
+                let mut node = node_with_vec(id, vec);
+                node.relational
+                    .insert("type".into(), FieldValue::String("doc".into()));
+                storage.insert(&node).unwrap();
+            }
+
+            let ids = run_with(
+                &storage,
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    LogicalOperator::FilterRelational {
+                        field: "type".into(),
+                        op: RelOp::Eq,
+                        value: FieldValue::String("doc".into()),
+                    },
+                    vector_sim("x", 0.6),
+                    vector_sim("y", 0.6),
+                    LogicalOperator::Limit { top_k: 10 },
+                ],
+                text_map_embedder(),
+            );
+
+            assert_eq!(
+                ids,
+                vec![1],
+                "the selective path must apply BOTH vector predicates, not just the last"
+            );
+        }
+
+        /// FIND-521: the SAME predicate over the SAME rows must return the SAME
+        /// rows, whatever the CBO's selectivity estimate decides about HOW to
+        /// fetch them (index vs scan). The estimate is derived from the
+        /// population, so a store that grew unrelated rows used to change the
+        /// answer: ANN top-k → post-filter starves the page, while the
+        /// scan → filter → refine path is exhaustive.
+        #[test]
+        fn f521_selectivity_estimate_does_not_change_the_rows() {
+            /// The three rows the query is about (cosine to `[1, 0]`: .8/.7/.6).
+            fn matching_rows() -> [(u128, Vec<f32>); 3] {
+                [
+                    (1, vec![0.8, 0.6]),
+                    (2, vec![0.7, 0.714]),
+                    (3, vec![0.6, 0.8]),
+                ]
+            }
+
+            fn run(extra_rows: usize) -> Vec<u128> {
+                let (storage, _dir) = in_memory_storage();
+                for (id, vec) in matching_rows() {
+                    let mut node = node_with_vec(id, vec);
+                    node.relational
+                        .insert("type".into(), FieldValue::String("doc".into()));
+                    storage.insert(&node).unwrap();
+                }
+                // Unrelated rows that carry NO `type` (they must not move the
+                // cardinality estimate) but DO outrank the matches in the ANN:
+                // they are the exact rows a post-filter throws away.
+                for i in 0..extra_rows as u128 {
+                    let mut node = node_with_vec(100 + i, vec![1.0, 0.0]);
+                    node.flags.set(NodeFlags::HAS_VECTOR);
+                    storage.insert(&node).unwrap();
+                }
+
+                run_with(
+                    &storage,
+                    vec![
+                        LogicalOperator::Scan { entity: "*".into() },
+                        LogicalOperator::FilterRelational {
+                            field: "type".into(),
+                            op: RelOp::Eq,
+                            value: FieldValue::String("doc".into()),
+                        },
+                        vector_sim("x", 0.5),
+                        LogicalOperator::Limit { top_k: 4 },
+                    ],
+                    text_map_embedder(),
+                )
+            }
+
+            let mut only_matches = run(0);
+            let mut crowded = run(30);
+            only_matches.sort_unstable();
+            crowded.sort_unstable();
+
+            assert_eq!(only_matches, vec![1, 2, 3], "setup: all three rows match");
+            assert_eq!(
+                crowded, only_matches,
+                "the same query over the same matching rows must not change because \
+                 unrelated rows were added (the plan chooses HOW, never WHAT)"
+            );
+        }
+
+        /// FIND-313: the ANN candidate window is derived from the plan's
+        /// `LIMIT` (×4, clamped to [16, 4096]; 64 without a LIMIT).
+        #[test]
+        fn f313_candidate_window_is_limit_derived() {
+            assert_eq!(crate::planner::vector_candidate_window(None), 64);
+            assert_eq!(crate::planner::vector_candidate_window(Some(0)), 16);
+            assert_eq!(crate::planner::vector_candidate_window(Some(3)), 16);
+            assert_eq!(crate::planner::vector_candidate_window(Some(16)), 64);
+            assert_eq!(crate::planner::vector_candidate_window(Some(100)), 400);
+            assert_eq!(
+                crate::planner::vector_candidate_window(Some(usize::MAX)),
+                4096
+            );
+        }
+
+        /// FIND-313: `LIMIT 10` on a vector-only query used to return at most
+        /// 5 rows — the candidate window was a hardcoded 5 applied BEFORE the
+        /// plan's `Limit`. The window now oversamples the limit.
+        #[test]
+        fn f313_limit_larger_than_five_is_honored() {
+            let (storage, _dir) = in_memory_storage();
+            for i in 1..=10u128 {
+                storage.insert(&node_with_vec(i, vec![1.0, 0.0])).unwrap();
+            }
+
+            let ids = run_with(
+                &storage,
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    vector_sim("x", -10.0),
+                    LogicalOperator::Limit { top_k: 10 },
+                ],
+                fixed_embedder(),
+            );
+
+            assert_eq!(
+                ids.len(),
+                10,
+                "the vector arm must feed the LIMIT, not starve it at 5 rows"
+            );
+        }
+
+        /// FIND-313: oversampling exists because post-filters remove hits —
+        /// a relational filter after the vector search must still see enough
+        /// candidates to fill the requested page.
+        #[test]
+        fn f313_oversampling_survives_post_filters() {
+            let (storage, _dir) = in_memory_storage();
+            // 10 candidates; only 8 carry `tier = hot`.
+            for i in 1..=10u128 {
+                let mut node = node_with_vec(i, vec![1.0, 0.0]);
+                let tier = if i <= 8 { "hot" } else { "cold" };
+                node.relational
+                    .insert("tier".into(), FieldValue::String(tier.into()));
+                storage.insert(&node).unwrap();
+            }
+
+            let ids = run_with(
+                &storage,
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    LogicalOperator::FilterRelational {
+                        field: "tier".into(),
+                        op: RelOp::Eq,
+                        value: FieldValue::String("hot".into()),
+                    },
+                    vector_sim("x", -10.0),
+                    LogicalOperator::Limit { top_k: 8 },
+                ],
+                fixed_embedder(),
+            );
+
+            assert_eq!(
+                ids.len(),
+                8,
+                "the window must oversample so post-filters do not starve the page"
+            );
+        }
     }
 
     #[test]
@@ -759,6 +1632,45 @@ mod wire08_rrf_tests {
         ids
     }
 
+    /// Embedding seam standing in for "this build has no embedding capability"
+    /// (neither `remote-inference` nor `embed-local`): the vector arm stays
+    /// empty — a build-time fact, not a provider failure.
+    ///
+    /// Injecting it keeps the premise of the `rrf_cbo_*` tests true in EVERY
+    /// feature combination: without it, a build with `remote-inference` would
+    /// embed the query (and fail, or filter) instead of leaving the arm empty.
+    fn no_embedding_capability() -> crate::physical_plan::QueryEmbedder {
+        std::sync::Arc::new(|_text: &str| -> crate::error::Result<Option<Vec<f32>>> { Ok(None) })
+    }
+
+    /// Embedding seam standing in for a provider OUTAGE (FIND-490): the vector
+    /// arm cannot even open. Distinct from [`no_embedding_capability`], which
+    /// is a build-time fact and leaves the arm empty instead of failing.
+    fn failing_embedder() -> crate::physical_plan::QueryEmbedder {
+        std::sync::Arc::new(|_text: &str| -> crate::error::Result<Option<Vec<f32>>> {
+            Err(crate::error::Error::generic_error(
+                "embedding provider down (FIND-490 test)".to_string(),
+            ))
+        })
+    }
+
+    /// An arm that cannot even `open` — stands in for a dead provider/index.
+    struct FailingRrfArm;
+
+    impl crate::query::PhysicalOperator for FailingRrfArm {
+        fn open(&mut self) -> crate::error::Result<()> {
+            Err(crate::error::Error::generic_error(
+                "arm unavailable (FIND-490 test)".to_string(),
+            ))
+        }
+        fn next(&mut self) -> crate::error::Result<Option<UnifiedNode>> {
+            Ok(None)
+        }
+        fn close(&mut self) -> crate::error::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn rrf_fusion_scores_by_rank_and_dedups_overlap() {
         // arm1 = [1, 2], arm2 = [2, 3] with rrf_k = 60:
@@ -837,14 +1749,16 @@ mod wire08_rrf_tests {
         ];
 
         // Without a profile: proven intersection path — the (empty, no embedding
-        // feature) vector arm is post-filtered by text → zero rows.
+        // capability) vector arm is post-filtered by text → zero rows.
         let plan_no_profile = LogicalPlan {
             operators: operators.clone(),
             temperature: 0.0,
             enforce_role: None,
             search_profile: None,
         };
-        let mut op = optimize_and_compile(&plan_no_profile, &storage).unwrap();
+        let mut op =
+            optimize_and_compile_with(&plan_no_profile, &storage, Some(no_embedding_capability()))
+                .unwrap();
         op.open().unwrap();
         assert!(
             op.next().unwrap().is_none(),
@@ -853,7 +1767,8 @@ mod wire08_rrf_tests {
         op.close().unwrap();
 
         // With a Hybrid profile: RRF operator fuses the text arm (vector arm is
-        // empty without embedding features) → the text-only match survives.
+        // empty without embedding capability) → the text-only match survives.
+        reset_rrf_arm_failure_stats();
         let plan_profile = LogicalPlan {
             operators,
             temperature: 0.0,
@@ -862,14 +1777,109 @@ mod wire08_rrf_tests {
                 mode: SearchProfileMode::Hybrid,
                 rrf_k: Some(60),
                 candidate_k: None,
+                ..Default::default()
             }),
         };
-        let mut op = optimize_and_compile(&plan_profile, &storage).unwrap();
+        let mut op =
+            optimize_and_compile_with(&plan_profile, &storage, Some(no_embedding_capability()))
+                .unwrap();
         op.open().unwrap();
         let row = op.next().unwrap().expect("fused row");
         assert_eq!(row.id, 1, "lexical arm match is returned by the fusion");
         assert!(op.next().unwrap().is_none());
         op.close().unwrap();
+        assert_eq!(
+            rrf_arm_failure_stats(),
+            0,
+            "healthy arms must never be counted as degraded (FIND-490 no-regression)"
+        );
+    }
+
+    /// FIND-490: a dead vector arm must not take the hybrid query down. The
+    /// lexical arm still answers, and the degradation is published — one WARN
+    /// per failed arm plus the `rrf_arm_failure_stats` counter (a silent
+    /// degrade would be the "0 hits" lie FIND-413 removed).
+    #[test]
+    fn f490_vector_arm_failure_degrades_to_the_lexical_arm() {
+        use crate::config::Config;
+        use crate::node::{FieldValue, UnifiedNode};
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let mut alpha = UnifiedNode::new(1);
+        alpha
+            .relational
+            .insert("content".into(), FieldValue::String("alpha beta".into()));
+        storage.insert(&alpha).unwrap();
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::VectorSearch {
+                    field: "content".into(),
+                    query_vec: "alpha".into(),
+                    min_score: 0.0,
+                },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "alpha".into(),
+                },
+                LogicalOperator::Limit { top_k: 5 },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Hybrid,
+                rrf_k: Some(60),
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        reset_rrf_arm_failure_stats();
+        let mut op = optimize_and_compile_with(&plan, &storage, Some(failing_embedder()))
+            .expect("compile with a dead embedding provider");
+        op.open()
+            .expect("a dead vector arm must not fail the hybrid query (FIND-490)");
+        let mut ids = drain(op.as_mut());
+        op.close().unwrap();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec![1],
+            "the lexical arm must still answer when the vector arm is down"
+        );
+        assert_eq!(
+            rrf_arm_failure_stats(),
+            1,
+            "the degraded arm must be observable (metric), not silent"
+        );
+    }
+
+    /// FIND-490: with NO surviving arm the query must fail loudly. Degrading
+    /// to an empty fusion would be the silent "0 hits" lie the finding bans.
+    #[test]
+    fn f490_all_arms_failing_stays_an_error() {
+        reset_rrf_arm_failure_stats();
+        let a: Box<dyn crate::query::PhysicalOperator> = Box::new(FailingRrfArm);
+        let b: Box<dyn crate::query::PhysicalOperator> = Box::new(FailingRrfArm);
+        let mut fused = PhysicalRrfFusion::new(vec![a, b], 60.0);
+        let error = fused
+            .open()
+            .expect_err("no surviving arm must surface an error, never zero rows");
+        assert!(
+            error.to_string().contains("arm unavailable"),
+            "the arm's own reason must reach the caller, got: {error}"
+        );
     }
 
     #[test]
@@ -927,9 +1937,11 @@ mod wire08_rrf_tests {
                 mode: SearchProfileMode::Hybrid,
                 rrf_k: None,
                 candidate_k: None,
+                ..Default::default()
             }),
         };
-        let mut op = optimize_and_compile(&plan, &storage).unwrap();
+        let mut op =
+            optimize_and_compile_with(&plan, &storage, Some(no_embedding_capability())).unwrap();
         op.open().unwrap();
         let rows = drain(op.as_mut());
         op.close().unwrap();
@@ -978,6 +1990,7 @@ mod wire08_rrf_tests {
                 mode: SearchProfileMode::Keyword,
                 rrf_k: None,
                 candidate_k: None,
+                ..Default::default()
             }),
         };
         let mut op = optimize_and_compile(&plan, &storage).unwrap();
@@ -985,5 +1998,64 @@ mod wire08_rrf_tests {
         let rows = drain(op.as_mut());
         op.close().unwrap();
         assert_eq!(rows, vec![1], "keyword mode keeps the text filter path");
+    }
+
+    #[test]
+    fn join_combined_with_vector_search_returns_explicit_error() {
+        use crate::config::Config;
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Join {
+                    left_plan: Box::new(LogicalPlan {
+                        operators: vec![LogicalOperator::Scan {
+                            entity: "Person".into(),
+                        }],
+                        temperature: 0.0,
+                        enforce_role: None,
+                        search_profile: None,
+                    }),
+                    right_plan: Box::new(LogicalPlan {
+                        operators: vec![LogicalOperator::Scan {
+                            entity: "Address".into(),
+                        }],
+                        temperature: 0.0,
+                        enforce_role: None,
+                        search_profile: None,
+                    }),
+                    left_field: "p.addr_id".into(),
+                    right_field: "a.id".into(),
+                },
+                LogicalOperator::VectorSearch {
+                    field: "bio".into(),
+                    query_vec: "engineer".into(),
+                    min_score: 0.5,
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: None,
+        };
+
+        let err = match optimize_and_compile(&plan, &storage) {
+            Err(e) => e,
+            Ok(_) => {
+                panic!("JOIN + VectorSearch must fail loudly rather than dropping vector search")
+            }
+        };
+        assert!(
+            matches!(err, crate::error::Error::Iql(_)),
+            "expected Error::Iql, got {err:?}"
+        );
     }
 }

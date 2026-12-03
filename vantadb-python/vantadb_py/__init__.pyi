@@ -10,26 +10,24 @@ re-declaring native classes.
 ``__all__`` transitively, so it needs no stub of its own.
 """
 
-from __future__ import annotations
-
-from typing import Any
+from typing import Any, Self
 
 from .vantadb_py import (
     BusyError,
     Client,
     ConflictError,
     CorruptError,
+    Error,
+    ListResult,
     NotFoundError,
     NoVectorError,
+    Record,
     ResourceLimitError,
+    SearchHit,
     StorageError,
     TimeoutError,
     UnsupportedError,
-    Error,
     ValidationError,
-    ListResult,
-    Record,
-    SearchHit,
     Vector,
     __version__,
     connect,
@@ -39,33 +37,33 @@ from .vantadb_py import (
 # AST-010: rename nativo completo — sin puentes legacy.
 
 __all__ = [
-    "Client",
     "AsyncClient",
-    "ListResult",
-    "Record",
-    "SearchHit",
-    "Vector",
-    "SearchRequest",
-    "Error",
-    "NotFoundError",
-    "ValidationError",
-    "CorruptError",
-    "StorageError",
-    "ConflictError",
-    "UnsupportedError",
-    "ResourceLimitError",
     "BusyError",
+    "Client",
+    "ConflictError",
+    "CorruptError",
+    "Error",
+    "ListResult",
     "NoVectorError",
+    "NotFoundError",
+    "Record",
+    "ResourceLimitError",
+    "SearchHit",
+    "SearchRequest",
+    "StorageError",
     "TimeoutError",
+    "UnsupportedError",
+    "ValidationError",
+    "Vector",
     "__version__",
     "connect",
     "error_to_dict",
+    "memory_node_id",
 ]
 
 def error_to_dict(exc: BaseException) -> dict[str, Any]:
     """Serialize a VantaDB error to a plain dict mirroring TS ``toJSON()``
     (``docs/api/ERROR_HANDLING.md`` §5.2): name/code/message/retriable/hint."""
-    ...
 
 class SearchRequest:
     """Full search request for batch searches.
@@ -83,6 +81,12 @@ class SearchRequest:
     method: str | None
     explain: bool
     query_sparse: dict | None
+    exclude_superseded: bool
+    min_confidence: float | None
+    as_of_ms: int | None
+    valid_window: dict | None
+    include_quarantined: bool
+    search_profile: dict | None
 
     def __init__(
         self,
@@ -95,10 +99,15 @@ class SearchRequest:
         method: str | None = None,
         explain: bool = False,
         query_sparse: dict | None = None,
+        exclude_superseded: bool = False,
+        min_confidence: float | None = None,
+        as_of_ms: int | None = None,
+        valid_window: dict | None = None,
+        include_quarantined: bool = False,
+        search_profile: dict | None = None,
     ) -> None: ...
     def asdict(self) -> dict:
         """Return this request as a plain dict (for non-dataclass callers)."""
-        ...
 
 class AsyncMemoryClient:
     """Async view over ``db.memory`` (AST-012: short names, no surname)."""
@@ -119,7 +128,6 @@ class AsyncMemoryClient:
         min_confidence: float | None = None,
     ) -> ListResult: ...
     async def delete(self, namespace: str, key: str) -> bool: ...
-    def __repr__(self) -> str: ...
 
 class AsyncClient:
     """Async wrapper around ``Client``.
@@ -129,8 +137,8 @@ class AsyncClient:
     """
 
     def __init__(self, *args: Any, max_concurrency: int = 4, **kwargs: Any) -> None: ...
-    async def __aenter__(self) -> AsyncClient: ...
-    async def __aexit__(self, *exc: Any) -> None: ...
+    async def __aenter__(self) -> Self: ...
+    async def __aexit__(self, *exc: object) -> None: ...
     async def search(
         self,
         namespace: str,
@@ -199,6 +207,7 @@ class AsyncClient:
         vector: list[float] | None = None,
         ttl_ms: int | None = None,
         sparse_vector: dict | None = None,
+        confidence: float | None = None,
     ) -> Record: ...
     async def delete_by_filter(self, namespace: str, filters: dict) -> int: ...
     async def count(self, namespace: str, filters: dict | None = None) -> int: ...
@@ -213,7 +222,9 @@ class AsyncClient:
     async def insert_node(
         self, id: int, content: str, vector: Any, fields: dict | None = None
     ) -> None: ...
-    async def put_batch(self, records: list[dict]) -> list[Record]: ...
+    async def put_batch(
+        self, records: list[dict], *, confidence: float | None = None
+    ) -> list[Record]: ...
     async def put_batch_raw(
         self,
         vectors: Any,
@@ -303,4 +314,3 @@ class AsyncClient:
         distance_metric: str | None = None,
         query_sparse: dict | None = None,
     ) -> dict: ...
-    def __repr__(self) -> str: ...

@@ -1,5 +1,5 @@
 // ERR-CORE-02: keep clippy deny on prod code; tests may `unwrap`/`expect`
-// freely (same pattern as vantadb/src/lib.rs).
+// freely (same pattern as the root crate's `src/lib.rs`).
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 //! VantaDB Memory Engine — four-layer (L0-L3) memory pipeline.
 //!
@@ -7,7 +7,7 @@
 //! assert_eq!(vanta_memory::name(), "vanta-memory");
 //! ```
 //!
-//! Port of the TDAM memory architecture (`docs/dev/research/tdam/`) reimplemented
+//! Port of the Vanta memory engine memory architecture (`docs/api/VANTA_MEMORY.md`) reimplemented
 //! in Rust over the existing VantaDB stack. All persistence lives in the
 //! VantaDB store (nodes, `InternalMetadata` partitions, text index, HNSW,
 //! core graph) — never external storage.
@@ -62,6 +62,11 @@ pub mod seed;
 
 /// Wiki ingest: scan/chunk → extract candidates → serial merge (MEM-30).
 pub mod ingest;
+
+pub use core::{
+    forget, put_l3_axiom, CascadeForgetError, CascadeForgetExt, CascadeForgetReceipt,
+    CascadedItemDetail, IntoForgetTarget,
+};
 
 /// Crate name (used by smoke test; kept trivial on purpose).
 pub fn name() -> &'static str {

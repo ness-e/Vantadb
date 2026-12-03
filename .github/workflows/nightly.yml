@@ -1,7 +1,7 @@
 # Nightly - heavy certification subset (HARD-02, owner decision (c) 2026-09-26).
 #
 # Why a separate file (decision + evidence: CI_POLICY.md "Nightly Certification Subset"):
-# - heavy-certification.yml stays the WEEKLY full suite (stress_protocol ~2h,
+# - certification.yml stays the WEEKLY full suite (stress_protocol ~2h,
 #   memory_brutality, mutation_test, other_heavy - deliberately heavy, weekly).
 # - This lane is the DAILY safety net on the failure-critical certification
 #   subset (crash recovery / durability / HNSW correctness / text-index
@@ -10,7 +10,7 @@
 #   gate (HARD-01 coordination, plan 2026-09-26 stop condition).
 # - Schedules deconflicted (FIND-141): bench nightly 02:00, full cert Sun 03:00,
 #   OCR 04:00 - this lane 05:00 UTC daily.
-# - Job commands are IDENTICAL to their heavy-certification.yml counterparts
+# - Job commands are IDENTICAL to their certification.yml counterparts
 #   (copy, not re-derive). When a test-binary list changes, change both files
 #   together - same rule as .config/nextest.toml structural exclusions.
 # - Since owner decision (c) 2026-09-27, this lane also carries the coverage
@@ -25,12 +25,19 @@
 # - Failure notification: auto-issue (deduped) so a red run never becomes
 #   chronic silence (F2 pre-mortem of HARD-02). Minimal permission: the
 #   `issues: write` grant lives ONLY on the notify job (RULES.md §4).
+# - MEM-73-NIGHTLY (2026-11-25): job `memory-cycle-e2e` runs the composed
+#   L0 -> L3 memory cycle e2e (`vantadb-mcp/tests/l0_l3_cycle_e2e.rs`) through
+#   its one entry point, `dev-tools/e2e-memory-cycle.ps1` (build -> FIND-741 SHA
+#   gate -> nextest `--run-ignored`). Until now that e2e was `#[ignore]` plus a
+#   manual lane: an e2e that only runs when somebody remembers it rots in
+#   silence. It stays OUT of push/PR on purpose (it spawns a child process and
+#   a scripted LLM endpoint - the FIND-727/739 class); the schedule is where it
+#   gets a signal without poisoning the fast gate.
 #
 # CI-08 Step 3 (SRV-10, 2026-10-15): this file absorbs the 4 informational
 # workflows as jobs. Origin -> job table (no job lost, none killed):
 #   arch-metrics-informational.yml        -> arch-metrics
 #   bench-canonical-p99-informational.yml -> toolchain-check + bench-informational
-#   lurkr-informational.yml               -> lurkr
 #   ocr-delegate.yml                      -> ocr-delegate
 # Event gating (Fast Gate / Heavy split preserved):
 # - Heavy jobs (ci-gate call + 7 certification jobs) run ONLY on
@@ -38,6 +45,13 @@
 #   matches the informational paths must NOT trigger 120-min HNSW runs.
 # - Informational jobs run ONLY on `pull_request`/`workflow_dispatch`
 #   (their original triggers) — they never run on the daily schedule.
+#   EXCEPTION (FIND-317, 2026-11-24): `bench-informational` now runs on
+#   `schedule`/`workflow_dispatch` ONLY. It measured 145-160 min per run on a
+#   4-core runner (insert 698 s/iter x 10 Criterion samples) and its published
+#   numbers are not comparable at PR time (`stable_count: 0` - see
+#   CI_POLICY.md §6 "FIND-317"), so it is a slow gate, not a PR signal. It is
+#   not lost: `workflow_dispatch` covers on-demand PR triage, and its
+#   compile-gate half (`toolchain-check`, 9 min) stays on the PR lane.
 # - `notify-failure` intentionally does NOT list informational jobs in `needs`:
 #   informational findings open their own issues; they never page nightly.
 # Trigger narrowing (documented, accepted): `ocr-delegate.yml` used to run on
@@ -64,7 +78,6 @@ on:
       - 'Cargo.lock'
       - '.opencode/**'
       - 'evals/agent/**'
-      - '.lurkr-baseline.json'
       - '.github/workflows/nightly.yml'
   workflow_dispatch:
 
@@ -77,7 +90,9 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
+  # Heavies de schedule llevan override cancel:false en su propio bloque
+  # (un push no debe matar una cert de horas ya en curso).
 
 jobs:
   ci-gate:
@@ -86,14 +101,26 @@ jobs:
     uses: ./.github/workflows/ci-gate.yml
     permissions:
       checks: read
-    with:
-      event_name: ${{ github.event_name }}
+
+  agent-eval:
+    # FIND-151 contract: agent-eval regression = NO-GO. --offline is stdlib-only
+    # (seconds, no network, no builds) so it runs on PR too, unlike heavy jobs.
+    name: "Nightly: agent-eval (offline)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run agent golden-case eval (offline, 0 tokens)
+        run: python3 evals/agent/run_eval.py --offline
 
   failpoint-tests:
     name: "Nightly: failpoint_injections"
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -115,6 +142,9 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -152,6 +182,9 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -168,6 +201,9 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -184,6 +220,9 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -195,11 +234,63 @@ jobs:
         timeout-minutes: 45
         run: cargo test --release --test text_index_recovery -- --test-threads=1 --nocapture
 
+  memory-cycle-e2e:
+    name: "Nightly: memory L0 -> L3 e2e (shipped binary)"
+    # MEM-73-NIGHTLY (recommendation from the MEM-73 review): the composed
+    # cycle L0 -> L1 -> L2 -> L3 is proven in a real process, but until now it
+    # ran only when somebody remembered `dev-tools/e2e-memory-cycle.ps1`.
+    #
+    # Why NOT push/PR: it spawns `vantadb-server --mcp` plus a scripted LLM
+    # endpoint on an ephemeral port - processes and sockets, the exact class
+    # that poisons a fast gate when it flakes (FIND-727/739). Note this file's
+    # `pull_request:` trigger matches `src/**`, so without the `if:` below the
+    # job would run on every source PR.
+    #
+    # Why it reuses the script instead of inlining commands: build + SHA gate
+    # (FIND-741) + e2e live in ONE place. A copy here is a second
+    # implementation that drifts - and without the SHA gate the job would
+    # happily verify a stale binary. PowerShell 7 ships on ubuntu-latest and
+    # this workflow already relies on it (coverage-budget, check_completions).
+    #
+    # No continue-on-error, deliberately (Regla 2): if this fails, the composed
+    # cycle is broken. Fix the test, do not mask the job.
+    if: github.event_name != 'pull_request'
+    needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    # 30 min. The e2e is measured (1.45 s local; MEM-73 recorded 3.5-4.2 s wall
+    # for the whole test binary). The build is NOT: 525 s is a local WARM run of
+    # this exact command (2026-11-25, Windows/MSVC) - a floor, not the CI figure.
+    # A cold checkout adds a dependency compile, so the CI number stays an
+    # estimate until the first run records it. The build half is bigger than one
+    # binary because nextest builds EVERY test target of the package before
+    # filtering: `vantadb-server` plus the 27 `vantadb-mcp/tests/*.rs` targets.
+    # 30 min is ~3.4x that floor and matches this file's ceiling for
+    # compile-heavy jobs (`failpoint-tests`: 30 min, with fewer target
+    # binaries than this one). Tighten this after the first scheduled run.
+    timeout-minutes: 30
+    steps:
+      # fetch-depth 1 (default) is enough: the SHA gate compares the binary's
+      # `--version` against `git rev-parse --short HEAD`, never against history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-setup
+        with:
+          install-nextest: true
+      - name: Build + FIND-741 SHA gate + L0 -> L3 e2e
+        # The script fails closed: build error, stale binary (the message names
+        # both SHAs) or e2e failure all exit non-zero.
+        run: pwsh -NoProfile -File dev-tools/e2e-memory-cycle.ps1
+
   coverage-budget:
     name: "Nightly: coverage report + per-directory budget"
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -221,7 +312,7 @@ jobs:
         run: pwsh -NoProfile -File dev-tools/coverage-budget.ps1
       - name: Upload coverage report JSON
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: target/coverage-report.json
@@ -232,6 +323,9 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -272,8 +366,8 @@ jobs:
         # CATEGORY: INFORMATIONAL
         continue-on-error: true # CATEGORY: INFORMATIONAL
         run: |
-          cargo install cargo-modules --version 0.27.0
-          cargo install cargo-coupling --version 0.4.0
+          cargo install cargo-modules --version 0.27.0 --locked
+          cargo install cargo-coupling --version 0.4.0 --locked
 
       - name: ADP acyclic check (-p vantadb --lib, default features)
         # CATEGORY: INFORMATIONAL
@@ -294,7 +388,7 @@ jobs:
       - name: Upload reports
         # CATEGORY: INFORMATIONAL
         continue-on-error: true # CATEGORY: INFORMATIONAL
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: arch-metrics
           path: |
@@ -324,8 +418,21 @@ jobs:
           swap-mb: 6144
           free-disk: true
 
+      - name: Perf-path gate (skip unless perf sources changed)
+        id: perf
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch origin "${{ github.base_ref }}" --depth=1 2>/dev/null || true
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -Eq '^(src/index/|src/storage/|benches/canonical_p99|benchmarks/)'; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Perf sources untouched — skipping toolchain compile, keeping fast signals."
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Compile canonical_p99 in release (no run)
         id: compile
+        if: steps.perf.outputs.hit != 'false'
         continue-on-error: true # CATEGORY: INFORMATIONAL
         run: cargo bench -p vantadb --bench canonical_p99 --no-run 2>&1 | tee toolchain-check.log
 
@@ -375,34 +482,68 @@ jobs:
       - name: Upload toolchain log
         if: always()
         continue-on-error: true # CATEGORY: INFORMATIONAL
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canonical-p99-toolchain-check
           path: toolchain-check.log
           retention-days: 14
 
-  # Origin: bench-canonical-p99-informational.yml (job 2 of 2). Runs ONLY
-  # canonical_p99 (perf-source paths src/index + src/storage; bench-file PRs
-  # stay owned by heavy-bench-nightly — strictly disjoint triggers, see
-  # original header). Regression policy (>10% p99 vs baseline needs
-  # ADR-or-revert) is EVALUATED here but never enforced: regressions open an
-  # issue, the PR stays green (Q5 informativo primero).
+  # NOTE (FIND-317): this block documents `bench-informational` (origin: job 2
+  # of 2 of the retired bench-canonical-p99-informational.yml) and is kept next
+  # to its sibling `toolchain-check` for history; it is not the description of
+  # the next job. Regression policy (>10% p99 vs baseline needs ADR-or-revert)
+  # is EVALUATED in `bench-informational` but never enforced: regressions open
+  # an issue, the run stays green (Q5 informativo primero).
+  completions-freshness:
+    name: "Nightly: completions snapshot freshness"
+    # PR/dispatch only, never the daily schedule (FIND-317 moved only
+    # bench-informational to the scheduled lane; this one stays on PR).
+    # Runs dev-tools/check_completions.ps1: rebuilds vanta-cli and fails closed if
+    # completions/ drifts from src/cli.rs (no --no-verify escape: CI re-checks).
+    if: github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-setup
+      - name: Verify completions/ matches src/cli.rs
+        shell: pwsh
+        run: pwsh -NoProfile -File dev-tools/check_completions.ps1
+
   bench-informational:
     name: Run canonical_p99 vs baseline (informational)
-    # CI-08: PR/dispatch only — never on the daily schedule (see header).
-    if: github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
-    needs: toolchain-check
+    # FIND-317 (2026-11-24): schedule/dispatch only. This job was on the PR lane
+    # (inherited trigger from the retired bench-canonical-p99-informational.yml)
+    # and measured 159m39s (run 44228761011) and 145m02s (run 44228771621) on a
+    # 4-core runner for a run that publishes `stable_count: 0` - no comparable
+    # baseline at PR time, so no PR-time signal. A slow gate belongs in this
+    # lane (CI_POLICY.md §2b reception point >5min); dispatch keeps on-demand
+    # triage available on a perf PR.
+    if: github.event_name != 'pull_request'
+    # Run-only concurrency (same form as failpoint-tests / hnsw-validation):
+    # a merge to main must not kill a 2h30 bench mid-flight. Distinct group,
+    # never the workflow-level group (that collision is FIND-716).
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    # FIND-317 (2026-10-07): 90 -> 240 min (criterion estimate ~128 min for the
-    # insert bench alone on the runner). If this still times out, next step:
-    # split insert/search into parallel jobs.
+    # FIND-317 budget (measured, not estimated): max observed 159m39s
+    # (2026-11-18, run 44228761011; main's 1536d bench: insert 698.16 s/iter x
+    # 10 samples = 7030 s structural + 86 s compile + 40 s search). 240 min
+    # keeps 1.5x headroom. Do NOT raise this without a new measurement; on
+    # develop the GloVe-100d bench needs ~29 min of sampling.
     timeout-minutes: 240
     permissions:
       contents: read
       issues: write # regression finding issue (RULES.md §4: least privilege, job-level)
-    # CATEGORY: INFORMATIONAL - numbers are published for Regla 9 decisions;
-    # regressions open issues, they never fail the PR (Q5 informativo primero).
-    continue-on-error: true # CATEGORY: INFORMATIONAL
+    # FIND-664: the job-level `continue-on-error: true` that used to sit here
+    # swallowed EVERYTHING, including the provisioning gate — which is how a
+    # missing `data/benchmark/glove-100/` produced a green run that measured
+    # nothing. The measurement steps keep their own CATEGORY: INFORMATIONAL
+    # markers (a perf regression still opens an issue, never a red PR); what is
+    # blocking now is only "can the number be produced at all".
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -411,21 +552,78 @@ jobs:
           swap-mb: 6144
           free-disk: true
 
+      # FIND-720: this job needs its OWN baseline. `benchmarks/criterion_baseline.json`
+      # (the path `scripts/bench_regression.py` hardcodes, no --baseline flag) is
+      # written by certification.yml job `analyze`, which promotes the
+      # hnsw_pure/hybrid_queries family - disjoint from the canonical_p99 labels
+      # this job measures. Measured on runs 44228761011 / 44228771621 (2026-11-18):
+      # `.stable_count: 0`, `.new_benchmarks: [2]`, `.has_regression: false`, with
+      # `baseline_commit: "TBH-02-initial-seed"` proving the file WAS read and had
+      # 0 of 2 matching labels. `has_regression` was structurally unreachable.
+      #
+      # Rolling cache, not an artifact: cache restore matches by key prefix (the
+      # newest cache wins) and caches are branch-scoped, so `main`'s 1536d lineage
+      # and `develop`'s GloVe-100d lineage can never be compared against each
+      # other. The artifact lookup used by `critcmp-regression` would need
+      # pagination here (the newest 100 repo artifacts contain none of ours).
+      # The baseline actually used is still uploaded for audit (Regla 11).
+      - name: Restore canonical_p99 baseline (branch-scoped rolling cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: metricas/benchmarks/baseline
+          key: bench-p99-baseline-${{ github.run_id }}
+          restore-keys: bench-p99-baseline-
+
+      # FIND-317: the perf-path gate (skip unless src/index|src/storage|benches
+      # changed) was removed with the PR trigger it guarded - it is unreachable
+      # on schedule/dispatch and would silently lie about what runs. A dispatch
+      # on a perf PR means the author wants the number: run it.
+      # FIND-664(a): `canonical_p99` calls load_standard_dataset("glove-100")
+      # and `param_sweep` calls load_dataset("sift-128"); both directories are
+      # produced by scripts/download_ground_truth.py and are gitignored, and
+      # this job never provisioned them. Both steps below carried
+      # `continue-on-error`, so the panic surfaced as `::error::` between two
+      # green steps and the run published no numbers.
+      - name: Set up Python (dataset provisioning)
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dataset provisioning deps
+        run: python -m pip install --disable-pip-version-check numpy requests h5py
+
+      - name: Cache raw GloVe-100 (input for the glove-100 subset)
+        id: cache-glove
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/benchmark/glove.6B.100d.txt
+          key: glove-100d-${{ hashFiles('scripts/download_benchmark_datasets.sh') }}
+
+      # Blocking on purpose: if the corpora cannot be provisioned, the number
+      # cannot exist, and a green run that says otherwise is the defect this
+      # row is about. Around 1.6 GiB of cache+output on disk (sift-128 ~500 MiB
+      # HDF5 + 5 MiB subset; glove-100 100k x 100d = 40 MiB).
+      - name: Provision bench datasets (glove-100 + sift-128)
+        run: |
+          set -euo pipefail
+          if [ ! -s data/benchmark/glove.6B.100d.txt ]; then
+            bash scripts/download_benchmark_datasets.sh
+          fi
+          python scripts/download_ground_truth.py --datasets glove-100 sift-128
+
+      - name: Verify bench datasets (TBH-01, fail-loud)
+        run: python scripts/download_ground_truth.py --datasets glove-100 sift-128 --check
+
       - name: Run canonical_p99
         id: bench
         continue-on-error: true # CATEGORY: INFORMATIONAL
-        run: cargo bench -p vantadb --bench canonical_p99 -- --nocapture 2>&1 | tee canonical_p99_results.txt
-
-      - name: Publish p50/p95/p99 vs baseline to summary
-        if: always()
-        continue-on-error: true # CATEGORY: INFORMATIONAL
         run: |
-          echo "## canonical_p99 (informational)" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Baseline: docs/user/operations/BENCHMARKS.md §11 (consumo guard) + §1." >> "$GITHUB_STEP_SUMMARY"
-          echo "Regression policy: p99 >10% vs baseline needs ADR-or-revert - evaluated here, never enforced (Q5)." >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          grep -E "canonical_p99 search" canonical_p99_results.txt >> "$GITHUB_STEP_SUMMARY" || echo "(p50/p95/p99 line not found - see artifact)" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p metricas/benchmarks
+          cargo bench -p vantadb --bench canonical_p99 -- --nocapture 2>&1 | tee metricas/benchmarks/canonical_p99_results.txt
+
+      - name: Run param_sweep (sift-128 recall-QPS curve)
+        continue-on-error: true # CATEGORY: INFORMATIONAL
+        run: cargo bench -p vantadb --bench param_sweep -- --nocapture 2>&1 | tee -a metricas/benchmarks/canonical_p99_results.txt
 
       - name: Extract criterion estimates
         if: always()
@@ -433,7 +631,23 @@ jobs:
         run: |
           python scripts/bench_regression.py extract \
             --criterion-root target/criterion \
-            --output benchmark_report_canonical_p99.json
+            --output metricas/benchmarks/benchmark_report_canonical_p99.json
+
+      # FIND-720: `scripts/bench_regression.py` resolves the baseline from its own
+      # location (BASELINE_PATH, no flag), so the restored baseline is adopted at
+      # that path for the compare step only. Nothing is written back to git: this
+      # job holds `contents: read`. The versioned file keeps belonging to
+      # certification.yml `analyze`.
+      - name: Adopt persisted baseline
+        if: always()
+        continue-on-error: true # CATEGORY: INFORMATIONAL
+        run: |
+          if [ -f metricas/benchmarks/baseline/criterion_baseline.json ]; then
+            cp metricas/benchmarks/baseline/criterion_baseline.json benchmarks/criterion_baseline.json
+            python -c "import json;b=json.load(open('benchmarks/criterion_baseline.json'));print('persisted baseline: commit=%s run=%s labels=%d' % (b['metadata'].get('commit'), b['metadata'].get('run_id'), len(b['benchmarks'])))"
+          else
+            echo "::notice::No persisted canonical_p99 baseline yet (cold cache) - this run seeds it."
+          fi
 
       # CATEGORY: INFORMATIONAL - compare may fail with no baseline or format
       # drift. Non-blocking by design.
@@ -443,12 +657,78 @@ jobs:
         continue-on-error: true # CATEGORY: INFORMATIONAL
         run: |
           python scripts/bench_regression.py compare \
-            benchmark_report_canonical_p99.json \
+            metricas/benchmarks/benchmark_report_canonical_p99.json \
             --format json \
-            --output bench_comparison_canonical_p99.json \
+            --output metricas/benchmarks/bench_comparison_canonical_p99.json \
             --fail-on-regression
         env:
           GITHUB_SHA: ${{ github.sha }}
+
+      # FIND-720: seed/promote ONLY when nothing was comparable (every label new).
+      # A run that did compare never overwrites the baseline - adopting every run
+      # would make a slow regression invisible by definition. Same rule as AUD-030
+      # ("a bad run is never baked in"), narrowed to the bootstrap case.
+      # `total > 0` keeps an empty/failed extract from wiping a good baseline.
+      - name: Seed baseline when nothing was comparable
+        if: always()
+        continue-on-error: true # CATEGORY: INFORMATIONAL
+        run: |
+          CMP=metricas/benchmarks/bench_comparison_canonical_p99.json
+          if [ ! -f "$CMP" ]; then echo "no comparison report - nothing to seed"; exit 0; fi
+          total=$(python -c "import json;print(json.load(open('$CMP'))['total'])")
+          comparable=$(python -c "import json;d=json.load(open('$CMP'));print(d['stable_count']+len(d['regressions'])+len(d['improvements']))")
+          echo "comparable=$comparable of total=$total"
+          if [ "$total" -gt 0 ] && [ "$comparable" -eq 0 ]; then
+            python scripts/bench_regression.py update-baseline metricas/benchmarks/benchmark_report_canonical_p99.json
+            mkdir -p metricas/benchmarks/baseline
+            cp benchmarks/criterion_baseline.json metricas/benchmarks/baseline/criterion_baseline.json
+            echo "::notice::Baseline seeded from this run; comparability starts on the next one."
+          else
+            echo "baseline kept: nothing to adopt (total=$total comparable=$comparable)."
+          fi
+
+      - name: Publish numbers, comparability and corpus to summary
+        if: always()
+        continue-on-error: true # CATEGORY: INFORMATIONAL
+        run: |
+          REPORT=metricas/benchmarks/benchmark_report_canonical_p99.json
+          CMP=metricas/benchmarks/bench_comparison_canonical_p99.json
+          # The label carries the corpus (`_glove100d` on develop, `_1536d` on main
+          # until the next develop->main merge). A mismatch is announced, never
+          # compared: 1536d vs 100d is a different measurement, not a regression.
+          CORPUS=""
+          if [ -f "$REPORT" ]; then
+            CORPUS=$(python -c "import json;d=json.load(open('$REPORT'));print(', '.join(sorted({k.rsplit('_',1)[-1] for k in d['benchmarks']})))")
+          fi
+          HASREG=false
+          CERT=""
+          if [ -f "$CMP" ]; then
+            HASREG=$(python -c "import json;print(str(json.load(open('$CMP'))['has_regression']).lower())")
+            CERT=$(python -c "import json;d=json.load(open('$CMP'));print('%d of %d' % (d['stable_count']+len(d['regressions'])+len(d['improvements']), d['total']))")
+            CERT="$CERT | stable $(python -c "import json;print(json.load(open('$CMP'))['stable_count'])") | regressions $(python -c "import json;print(len(json.load(open('$CMP'))['regressions']))") | new $(python -c "import json;print(len(json.load(open('$CMP'))['new_benchmarks']))") | has_regression $HASREG"
+          fi
+          {
+            echo "## canonical_p99 (informational)"
+            echo ""
+            echo "Measured corpus (from the labels): \`${CORPUS:-unknown}\` - canonical is \`glove100d\` (BENCHMARKS.md §11)."
+            echo "Baseline: this job's own persisted baseline (branch-scoped cache), seeded from a measured run - never from a dev box."
+            echo "Regression policy: p99 >10% vs baseline needs ADR-or-revert - evaluated here, never enforced (Q5)."
+            echo ""
+            grep -E "canonical_p99 search" metricas/benchmarks/canonical_p99_results.txt || echo "(p50/p95/p99 line not found - see artifact)"
+            if [ -n "$CERT" ]; then
+              echo ""
+              echo "Comparable: **$CERT**"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$CMP" ]; then
+            NEW=$(python -c "import json;print(len(json.load(open('$CMP'))['new_benchmarks']))")
+            if [ "$NEW" -gt 0 ]; then
+              echo "::warning::Nothing was comparable this run ($NEW labels landed in new_benchmarks) - the regression gate cannot fire for this corpus until a baseline is seeded."
+            fi
+          fi
+          if [ -n "$CORPUS" ] && [ "$CORPUS" != "glove100d" ]; then
+            echo "::warning::Measured corpus is '$CORPUS', not the canonical 'glove100d' (BENCHMARKS.md §11). The numbers are valid for that corpus only and are never compared across corpora."
+          fi
 
       - name: Open regression finding (never blocks merge)
         if: always()
@@ -458,12 +738,12 @@ jobs:
           script: |
             const fs = require('fs');
             let cmp = null;
-            try { cmp = JSON.parse(fs.readFileSync('bench_comparison_canonical_p99.json', 'utf8')); }
+            try { cmp = JSON.parse(fs.readFileSync('metricas/benchmarks/bench_comparison_canonical_p99.json', 'utf8')); }
             catch (e) { console.log('No comparison report - skipping finding.'); return; }
             if (!cmp.has_regression) { console.log('No regression - nothing to file.'); return; }
             let numbers = '';
             try {
-              const txt = fs.readFileSync('canonical_p99_results.txt', 'utf8');
+              const txt = fs.readFileSync('metricas/benchmarks/canonical_p99_results.txt', 'utf8');
               const m = txt.match(/canonical_p99 search.*/);
               numbers = m ? m[0] : '(numbers line not found)';
             } catch (e) { numbers = '(results file missing)'; }
@@ -471,7 +751,7 @@ jobs:
               `**Commit:** \`${context.sha}\`\n` +
               `**Workflow:** [${context.workflow}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})\n` +
               `**Numbers:** \`${numbers}\`\n` +
-              `**Baseline:** docs/user/operations/BENCHMARKS.md §11 + benchmarks/criterion_baseline.json\n` +
+              `**Baseline:** this job's own branch-scoped persisted baseline (measured on a CI runner, seeded by the first run - see BENCHMARKS.md §11)\n` +
               `**Policy:** p99 >10% vs baseline needs ADR-or-revert (Regla 9). This issue is the finding; the PR stays green (Q5).\n\n` +
               `### Regressions\n\n| Benchmark | Before (ms) | After (ms) | Change | Severity |\n|---|---|---|---|---|\n`;
             for (const r of cmp.regressions || []) {
@@ -507,59 +787,15 @@ jobs:
       - name: Upload bench results
         if: always()
         continue-on-error: true # CATEGORY: INFORMATIONAL
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canonical-p99-results
           path: |
-            canonical_p99_results.txt
-            benchmark_report_canonical_p99.json
-            bench_comparison_canonical_p99.json
+            metricas/benchmarks/canonical_p99_results.txt
+            metricas/benchmarks/benchmark_report_canonical_p99.json
+            metricas/benchmarks/bench_comparison_canonical_p99.json
+            metricas/benchmarks/baseline/
           retention-days: 30
-
-  # Origin: lurkr-informational.yml. Lurkr agent-capability scan -
-  # INFORMATIONAL ONLY (FIND-151, Rule 17 ratchet). Never blocks:
-  # continue-on-error + NO --fail-on (review-only mode). Baseline:
-  # `.lurkr-baseline.json` (1 FP grandfathered). Pins: lurkr 0.4.0 (PyPI).
-  # NOTE (stale policy, NOT changed here): header says promotion to mandatory
-  # gate (`--fail-on high`) on 2026-10-08 if 0 new false positives — that date
-  # passed; the promotion decision belongs to the owner, not this consolidation.
-  lurkr:
-    name: Lurkr capability scan
-    # CI-08: PR/dispatch only — never on the daily schedule (see header).
-    if: github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    continue-on-error: true # CATEGORY: INFORMATIONAL (hasta 2026-10-08, ver header)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.12"
-
-      - name: Install lurkr (pinned)
-        run: pip install "lurkr==0.4.0"
-
-      - name: Scan .opencode (review-only, baseline)
-        run: |
-          if [ ! -d .opencode ]; then
-            echo ".opencode ausente en este checkout (repo separado configOpencode, ignorado en VantaDB) - scan omitido"
-            exit 0
-          fi
-          cp .lurkr-baseline.json .opencode/.lurkr-baseline.json
-          lurkr scan --path .opencode \
-            --baseline .lurkr-baseline.json \
-            --output lurkr-report.json
-          python3 -c "import json;d=json.load(open('lurkr-report.json'));print('new findings:',d['summary']['total'])"
-
-      - name: Agent eval (10 golden cases, offline)
-        run: python3 evals/agent/run_eval.py --offline
-
-      - name: Upload reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: lurkr-eval
-          path: lurkr-report.json
 
   # Origin: ocr-delegate.yml. OCR Delegation Spec - INFORMATIONAL ONLY.
   # Never blocks: every step carries continue-on-error (tagged CATEGORY). Publishes
@@ -585,7 +821,7 @@ jobs:
         continue-on-error: true # CATEGORY: INFORMATIONAL
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install OCR CLI
         # CATEGORY: INFORMATIONAL
@@ -618,7 +854,7 @@ jobs:
       - name: Upload OCR spec
         # CATEGORY: INFORMATIONAL
         continue-on-error: true # CATEGORY: INFORMATIONAL
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ocr-delegate-spec
           path: |
@@ -629,7 +865,7 @@ jobs:
     name: "Notify failure (auto-issue)"
     # CI-08: informational jobs intentionally NOT in `needs` — their findings
     # open their own issues; they never page the nightly notify (see header).
-    needs: [failpoint-tests, storage-persistence, hnsw-validation, hnsw-recall, text-index, coverage-budget, release-dry-run]
+    needs: [ci-gate, failpoint-tests, storage-persistence, hnsw-validation, hnsw-recall, text-index, memory-cycle-e2e, coverage-budget, release-dry-run]
     if: github.actor != 'dependabot[bot]' && (failure())
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -655,7 +891,7 @@ jobs:
               .join('\n');
 
             const title = '[Nightly] Heavy certification subset failed';
-            const body = `## Nightly heavy-certification subset failed\n\n` +
+            const body = `## Nightly certification subset failed\n\n` +
               `**Commit:** \`${context.sha}\`\n` +
               `**Run:** [${context.workflow}](${runUrl})\n\n` +
               `### Failed jobs\n\n${failed || '- (see run log)'}\n`;

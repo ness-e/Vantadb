@@ -13,6 +13,11 @@ use crate::query::{
 use crate::storage::StorageEngine;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(feature = "remote-inference")]
+use crate::sdk::serialization::{EMBED_STATUS_FAILED, EMBED_STATUS_SYNTHETIC, FIELD_EMBED_STATUS};
+#[cfg(not(feature = "remote-inference"))]
+use crate::sdk::serialization::{EMBED_STATUS_UNAVAILABLE, FIELD_EMBED_STATUS};
+
 const GIB: usize = 1024 * 1024 * 1024;
 
 /// Result of executing a statement against the storage engine.
@@ -28,6 +33,11 @@ pub enum ExecutionResult {
         message: String,
         /// Optional primary node ID involved.
         node_id: Option<u128>,
+        /// FIND-712: `true` when the write succeeded but the automatic
+        /// embedding degraded, so the record was stored without a semantic
+        /// vector (the record itself carries `__vanta_embed_status` saying
+        /// why). `false` for explicit `VECTOR`, no `text`, or a real embed.
+        degraded: bool,
     },
     /// Signal that a context requires rehydration (low confidence score).
     StaleContext(u128),
@@ -66,19 +76,29 @@ impl CertitudeMode {
     }
 }
 
-/// Extract line/col from a nom parse error by measuring how much input was consumed.
+/// Extract the 1-based line/column of the first character the parser did not
+/// accept, by measuring how much input it consumed.
+///
+/// Both values are **1-based** (FIND-722): `line` 1 is the first line, `col` 1
+/// the first character of a line, and for a failure on a token `col` points at
+/// that token's first character — the parser stops *before* it, not at the
+/// whitespace it already consumed. `col` counts **characters**, never bytes, so
+/// an accented identifier or a non-ASCII string literal before the rejected
+/// token does not shift the column. (Before FIND-722 `col` was the 0-based byte
+/// index of the rejected token while `line` was 1-based; every offset moved by
+/// +1 except position 0, which was already clamped.)
 fn iql_error_position(input: &str, err: &nom::Err<nom::error::Error<&str>>) -> (usize, usize) {
     let consumed = match err {
         nom::Err::Incomplete(_) => input.len(),
-        nom::Err::Error(e) | nom::Err::Failure(e) => input.len() - e.input.len(),
+        // `e.input` is a suffix of `input` (borrowck guarantees it); `saturating_sub`
+        // makes that explicit instead of relying on it silently.
+        nom::Err::Error(e) | nom::Err::Failure(e) => input.len().saturating_sub(e.input.len()),
     };
-    let line = input[..consumed].matches('\n').count() + 1;
-    let col = consumed
-        - input[..consumed]
-            .rfind('\n')
-            .map(|pos| pos + 1)
-            .unwrap_or(0);
-    (line.max(1), col.max(1))
+    let consumed_text = &input[..consumed];
+    let line = consumed_text.matches('\n').count() + 1;
+    let line_start = consumed_text.rfind('\n').map(|pos| pos + 1).unwrap_or(0);
+    let col = input[line_start..consumed].chars().count() + 1;
+    (line, col)
 }
 
 /// Human-readable message for an IQL parse failure.
@@ -99,6 +119,12 @@ fn iql_error_position(input: &str, err: &nom::Err<nom::error::Error<&str>>) -> (
 /// falls back to a generic message — never a misleading specific one.
 fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
     if let nom::Err::Failure(inner) = err {
+        // FIND-518/FIND-519: leftover input after a parsed statement is
+        // rejected by the parser (nom's "there is leftover input" kind).
+        if inner.code == nom::error::ErrorKind::Eof {
+            let trailing: String = inner.input.trim().chars().take(80).collect();
+            return format!("unexpected trailing input after the statement: `{trailing}`");
+        }
         if inner.code == nom::error::ErrorKind::Verify {
             let head = inner.input.trim_start();
             if head.starts_with("AS OF") {
@@ -108,6 +134,31 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
                 return "malformed LIMIT/OFFSET clause: expected `LIMIT <n> [OFFSET <m>]`"
                     .to_string();
             }
+            // FIND-518: the `WHERE` keyword was consumed but the clause does
+            // not parse — the filter is never silently dropped.
+            if head.starts_with("WHERE") {
+                return "malformed WHERE clause: expected at least one condition (`WHERE <cond> [AND <cond>...]`)".to_string();
+            }
+            // FIND-525: a present `SIGUE` keyword commits — an out-of-range
+            // or malformed traversal is reported, never silently dropped.
+            if head.starts_with("SIGUE") {
+                return "malformed SIGUE traversal clause: expected `SIGUE <min>..<max> \"<label>\"` with min <= max and both depths in range".to_string();
+            }
+            // FIND-522: `min` is a cosine-similarity threshold — outside
+            // [0, 1] it can never (or always) match, silently.
+            if head.starts_with("min") {
+                return "invalid min score: expected `min = <score>` with score in [0.0, 1.0]"
+                    .to_string();
+            }
+        }
+        // FIND-522: a non-finite float literal (`nan`/`inf`/`infinity` or an
+        // overflowing literal like `1e400`) is a committed Failure.
+        if inner.code == nom::error::ErrorKind::Float {
+            return "invalid numeric literal: NaN and infinity are not allowed".to_string();
+        }
+        // FIND-523: `(SELECT ...)` nesting exceeded MAX_SUBQUERY_DEPTH.
+        if inner.code == nom::error::ErrorKind::TooLarge {
+            return "query exceeds the maximum subquery nesting depth".to_string();
         }
         if inner.code == nom::error::ErrorKind::Fail {
             let head = inner.input.trim_start();
@@ -133,7 +184,103 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
             return "invalid aggregation syntax".to_string();
         }
     }
-    err.to_string()
+    // FIND-528: never embed the raw remaining input — the nom `Display`
+    // rendered the whole rest of the query, so a 1 MiB query produced a
+    // ~1 MiB error payload to the HTTP/MCP client. Report the kind plus a
+    // bounded snippet; the truncation walks `chars`, never byte offsets, so
+    // multi-byte UTF-8 can't panic (pre-mortem of the FIND-522 task plan).
+    match err {
+        nom::Err::Incomplete(_) => "incomplete input".to_string(),
+        nom::Err::Error(inner) | nom::Err::Failure(inner) => {
+            let snippet: String = inner.input.trim_start().chars().take(120).collect();
+            if snippet.is_empty() {
+                format!("parse error ({:?})", inner.code)
+            } else {
+                format!("parse error ({:?}) near `{snippet}`", inner.code)
+            }
+        }
+    }
+}
+
+/// Parse an IQL statement, reporting failures as the canonical positioned error.
+///
+/// This is the **single** formatter for IQL parse failures (api-contract R-8):
+/// [`Executor::execute_hybrid`] and every binding's pure `parse()` method route
+/// through it, so a syntax error reads the same everywhere — the parser's own
+/// message plus the position of the token it rejected. Bindings must not
+/// re-derive `line`/`col` from the `nom` error themselves.
+///
+/// `line` and `col` in the returned [`Error::IqlParse`] are **1-based** and
+/// measured on `input` after its leading whitespace; callers trim exactly like
+/// [`Executor::execute_hybrid`] does, so `parse()` and `query()` report the
+/// same position for the same string.
+pub fn parse_iql(input: &str) -> Result<Statement> {
+    parse_statement(input)
+        .map(|(_, statement)| statement)
+        .map_err(|err| iql_parse_error(input, &err))
+}
+
+/// Positioned [`Error::IqlParse`] for a `nom` failure — the one formatter
+/// behind [`parse_iql`], shared by the execution path and the bindings.
+fn iql_parse_error(input: &str, err: &nom::Err<nom::error::Error<&str>>) -> Error {
+    let (line, col) = iql_error_position(input, err);
+    Error::IqlParse {
+        msg: iql_parse_error_message(err),
+        line,
+        col,
+    }
+}
+
+/// RAII guard that returns the governor's admission reservation on **every**
+/// exit path (FIND-555).
+///
+/// The reservation lives in a **global** counter (`governor::ALLOCATED_BYTES`),
+/// so an early `?` used to leak it: every failed query left its reservation
+/// charged forever. After ~20 failures the counter passed the 2 GiB soft limit
+/// and `check_memory_pressure` rejected **every** subsequent query with
+/// `Error::ResourceLimit` — including writes — leaving the engine unusable
+/// until it was restarted. The old code only freed the budget on the happy
+/// path (and on one explicit early return), which is why the leak survived a
+/// test that only exercised that single early return.
+struct AllocationGuard<'a> {
+    governor: &'a crate::governor::ResourceGovernor,
+    bytes: usize,
+}
+
+impl Drop for AllocationGuard<'_> {
+    fn drop(&mut self) {
+        self.governor.free_allocation(self.bytes);
+    }
+}
+
+/// The diagnostic the `ROLE` prune emits when it prunes **every** record the
+/// plan produced (FIND-559).
+///
+/// `None` when the prune was partial, and `None` when the plan produced
+/// nothing at all: a partial prune is ordinary filtering, and an empty plan
+/// says nothing about the prune — that is a **different** case (the `AS OF`
+/// filter, which runs *after* the plan, emptying the result).
+///
+/// Informative only: the caller logs it. It never becomes an `Error` and it
+/// never changes the result set.
+fn role_prune_notice(
+    required_role: &str,
+    scanned: usize,
+    pruned: usize,
+    untagged: usize,
+) -> Option<String> {
+    if scanned == 0 || pruned < scanned {
+        return None;
+    }
+    let cause = if untagged == pruned {
+        "none of them carries the '_owner_role' field".to_string()
+    } else {
+        format!("none of them carries the role '{required_role}'")
+    };
+    Some(format!(
+        "ROLE '{required_role}' pruned {pruned} of {scanned} scanned records: {cause}. \
+         Tag the records with '_owner_role' in their metadata or drop the clause."
+    ))
 }
 
 /// Query executor that evaluates logical plans against the storage engine.
@@ -214,17 +361,9 @@ impl<'a> Executor<'a> {
                 "LISP query execution is not supported (archived 2024-06). Use IQL syntax instead - see docs/api/IQL.md.",
             )))
         } else {
-            match parse_statement(trimmed) {
-                Ok((_, stmt)) => self.execute_statement(stmt),
-                Err(e) => {
-                    let (line, col) = iql_error_position(trimmed, &e);
-                    Err(Error::IqlParse {
-                        msg: iql_parse_error_message(&e),
-                        line,
-                        col,
-                    })
-                }
-            }
+            // FIND-722: one formatter for both paths — this used to build the
+            // `IqlParse` inline, so a binding's `parse()` had no way to reuse it.
+            self.execute_statement(parse_iql(trimmed)?)
         }
     }
 
@@ -252,7 +391,6 @@ impl<'a> Executor<'a> {
         governor.request_allocation(probe_cost)?;
         Ok(())
     }
-
     /// SELECT path: logical plan → Volcano execution → valid-time filter.
     fn execute_select(&self, select: SelectStatement) -> Result<ExecutionResult> {
         let as_of_ms = select.as_of_ms;
@@ -283,7 +421,7 @@ impl<'a> Executor<'a> {
         for node in nodes {
             let is_low_confidence_summary =
                 if let Some(crate::node::FieldValue::String(node_type)) =
-                    node.relational.get("type")
+                    node.relational.get(crate::physical_plan::FIELD_TYPE)
                 {
                     node_type == "SemanticSummary" && node.confidence_score() < 0.4
                 } else {
@@ -339,6 +477,7 @@ impl<'a> Executor<'a> {
 
     /// INSERT path: builds a Hot node from fields + vector/embed logic, then stores it.
     fn execute_insert(&self, insert: InsertStatement) -> Result<ExecutionResult> {
+        StorageEngine::guard_write_allowed(&self.storage.config)?;
         let InsertStatement {
             node_id,
             node_type,
@@ -351,19 +490,28 @@ impl<'a> Executor<'a> {
         node.tier = crate::node::NodeTier::Hot;
         node.set_field("type", crate::node::FieldValue::String(node_type));
 
-        // Copy all provided fields
+        // Copy all provided fields. `__vanta_embed_status` is executor-owned:
+        // a caller that supplies it (an export→re-INSERT replay, say) must not
+        // be able to manufacture — or erase — a degradation (FIND-710 M-06).
         for (k, v) in fields.clone() {
+            if k == FIELD_EMBED_STATUS {
+                continue;
+            }
             node.set_field(&k, v);
         }
 
         self.auto_embed_insert(&mut node, &vector, &fields, node_id);
         Self::apply_explicit_vector(&mut node, vector);
+        // FIND-712: the mark is the single source of truth for "this write
+        // degraded" — absent means a vector was produced (or never attempted).
+        let degraded = node.get_field(FIELD_EMBED_STATUS).is_some();
 
         self.storage.insert(&node)?;
         Ok(ExecutionResult::Write {
             affected_nodes: 1,
             message: format!("Node {node_id} inserted."),
             node_id: Some(node_id),
+            degraded,
         })
     }
 
@@ -381,13 +529,37 @@ impl<'a> Executor<'a> {
             if let Some(crate::node::FieldValue::String(text)) = fields.get("text") {
                 if !text.trim().is_empty() {
                     let provider = crate::llm::get_embedding_provider();
+                    let provider_is_synthetic = provider.is_synthetic();
                     match provider.embed(text) {
                         Ok(vec) => {
-                            node.vector = VectorRepresentations::Full(vec);
-                            node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+                            // FIND-703: ask the provider, don't re-derive the
+                            // answer from a second config read. `is_synthetic()`
+                            // is exactly `!is_real()` (session + tokenizer), so
+                            // the old `is_synthetic_local_fallback` OR-branch was
+                            // both redundant and wrong when the provider was
+                            // built with an explicit dir the env does not reflect.
+                            if provider_is_synthetic {
+                                // Fallback avisado, nunca silencioso (FIND-485 / FIND-681):
+                                // un vector sintético persistido ensucia el índice
+                                // con vecinos falsos — peor que un nodo sin vector.
+                                tracing::warn!(
+                                    "Auto-embedding for INSERT node {node_id} produced a synthetic \
+                                     vector (local ONNX session unavailable): the node is stored \
+                                     WITHOUT a vector — a synthetic vector would pollute the index \
+                                     with false neighbours"
+                                );
+                                Self::mark_embed_status(node, EMBED_STATUS_SYNTHETIC);
+                            } else {
+                                node.vector = VectorRepresentations::Full(vec);
+                                node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+                            }
                         }
                         Err(e) => {
-                            tracing::warn!("Auto-embedding failed for INSERT node {node_id}: {e}")
+                            tracing::warn!(
+                                "Auto-embedding failed for INSERT node {node_id}: {e} — the node is \
+                                 stored WITHOUT a vector ({FIELD_EMBED_STATUS} is set)"
+                            );
+                            Self::mark_embed_status(node, EMBED_STATUS_FAILED);
                         }
                     }
                 }
@@ -399,14 +571,36 @@ impl<'a> Executor<'a> {
     #[cfg(not(feature = "remote-inference"))]
     fn auto_embed_insert(
         &self,
-        _node: &mut UnifiedNode,
+        node: &mut UnifiedNode,
         vector: &Option<Vec<f32>>,
         fields: &std::collections::BTreeMap<String, crate::node::FieldValue>,
         _node_id: u128,
     ) {
-        if vector.is_none() && fields.contains_key("text") {
-            tracing::warn!("LLM feature disabled: skipping automatic embedding generation");
+        if vector.is_none() {
+            // Same "is there text at all" predicate as the provider variant: an
+            // empty/blank `text` never triggers auto-embedding, so it must not be
+            // marked either (FIND-485 review #2).
+            if let Some(crate::node::FieldValue::String(text)) = fields.get("text") {
+                if !text.trim().is_empty() {
+                    tracing::warn!(
+                        "LLM feature disabled: skipping automatic embedding generation \
+                         ({FIELD_EMBED_STATUS}={EMBED_STATUS_UNAVAILABLE} is set)"
+                    );
+                    Self::mark_embed_status(node, EMBED_STATUS_UNAVAILABLE);
+                }
+            }
         }
+    }
+
+    /// FIND-485: record on the node itself why it was stored **without** a
+    /// vector. The `warn!` alone is invisible from the data: the caller cannot
+    /// tell "explicit vector", "no text" and "provider failed" apart. Absent
+    /// field = auto-embedding never ran or succeeded.
+    fn mark_embed_status(node: &mut UnifiedNode, status: &str) {
+        node.set_field(
+            crate::sdk::serialization::FIELD_EMBED_STATUS,
+            crate::node::FieldValue::String(status.to_string()),
+        );
     }
 
     /// Applies an explicit VECTOR when present (shared by INSERT/UPDATE paths).
@@ -414,11 +608,16 @@ impl<'a> Executor<'a> {
         if let Some(vec) = vector {
             node.vector = VectorRepresentations::Full(vec);
             node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+            // FIND-711: a valid explicit vector supersedes an earlier
+            // degradation. Keeping `failed`/`synthetic` on a node that now has
+            // a vector makes the diagnosis lie about the data.
+            node.relational.remove(FIELD_EMBED_STATUS);
         }
     }
 
     /// UPDATE path: merges fields (+ optional vector) into the stored node.
     fn execute_update(&self, update: UpdateStatement) -> Result<ExecutionResult> {
+        StorageEngine::guard_write_allowed(&self.storage.config)?;
         let mut node = match self.storage.get(update.node_id)? {
             Some(n) => n,
             None => {
@@ -429,6 +628,11 @@ impl<'a> Executor<'a> {
             }
         };
         for (k, v) in update.fields {
+            // Same ownership rule as INSERT: the degradation mark describes
+            // what the executor did, never what the caller claims.
+            if k == FIELD_EMBED_STATUS {
+                continue;
+            }
             node.set_field(k, v);
         }
         Self::apply_explicit_vector(&mut node, update.vector);
@@ -438,21 +642,25 @@ impl<'a> Executor<'a> {
             affected_nodes: 1,
             message: format!("Node {} updated.", node.id),
             node_id: Some(node.id),
+            degraded: false,
         })
     }
 
     /// DELETE path: tombstones the node with an audit reason.
     fn execute_delete(&self, delete: DeleteStatement) -> Result<ExecutionResult> {
+        StorageEngine::guard_write_allowed(&self.storage.config)?;
         self.storage.delete(delete.node_id, "IQL Manual Deletion")?;
         Ok(ExecutionResult::Write {
             affected_nodes: 1,
             message: format!("Node {} deleted.", delete.node_id),
             node_id: Some(delete.node_id),
+            degraded: false,
         })
     }
 
     /// RELATE path: attaches a (weighted) edge after topological-consistency checks.
     fn execute_relate(&self, relate: RelateStatement) -> Result<ExecutionResult> {
+        StorageEngine::guard_write_allowed(&self.storage.config)?;
         let mut node = match self.storage.get(relate.source_id)? {
             Some(n) => n,
             None => {
@@ -492,11 +700,13 @@ impl<'a> Executor<'a> {
                 relate.source_id, relate.target_id
             ),
             node_id: Some(relate.source_id),
+            degraded: false,
         })
     }
 
     /// INSERT-MESSAGE path: syntactic sugar for chat threads (message node + belongs_to edge).
     fn execute_insert_message(&self, msg: InsertMessageStatement) -> Result<ExecutionResult> {
+        StorageEngine::guard_write_allowed(&self.storage.config)?;
         // Normally we'd use a UUID generator, but for MVP we use a timestamp-based ID or random
         let msg_id = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
@@ -532,6 +742,7 @@ impl<'a> Executor<'a> {
                 msg.thread_id
             ),
             node_id: Some(msg_id),
+            degraded: node.get_field(FIELD_EMBED_STATUS).is_some(),
         })
     }
 
@@ -540,19 +751,45 @@ impl<'a> Executor<'a> {
     fn auto_embed_message(&self, node: &mut UnifiedNode, content: &str, node_id: u128) {
         if !content.trim().is_empty() {
             let provider = crate::llm::get_embedding_provider();
+            let provider_is_synthetic = provider.is_synthetic();
             match provider.embed(content) {
                 Ok(vec) => {
-                    node.vector = VectorRepresentations::Full(vec);
-                    node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+                    if provider_is_synthetic {
+                        // FIND-710: one policy for both write paths — a synthetic
+                        // vector would pollute the index with false neighbours, so
+                        // it is DROPPED (as `auto_embed_insert` does) and the record
+                        // says why. The previous divergence (keep + mark) gave the
+                        // same event two different answers depending on the syntax.
+                        tracing::warn!(
+                            "Auto-embedding for InsertMessage {node_id} produced a synthetic \
+                             vector (local ONNX session unavailable): the message is stored \
+                             WITHOUT a vector ({FIELD_EMBED_STATUS}={EMBED_STATUS_SYNTHETIC}) — \
+                             a synthetic vector would pollute the index with false neighbours"
+                        );
+                        Self::mark_embed_status(node, EMBED_STATUS_SYNTHETIC);
+                    } else {
+                        node.vector = VectorRepresentations::Full(vec);
+                        node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+                    }
                 }
-                Err(e) => tracing::warn!("Auto-embedding failed for InsertMessage {node_id}: {e}"),
+                Err(e) => {
+                    tracing::warn!(
+                        "Auto-embedding failed for InsertMessage {node_id}: {e} — the message is \
+                         stored WITHOUT a vector ({FIELD_EMBED_STATUS} is set)"
+                    );
+                    Self::mark_embed_status(node, EMBED_STATUS_FAILED);
+                }
             }
         }
     }
 
     /// Without `remote-inference` there is no provider: insert the message without a vector.
     #[cfg(not(feature = "remote-inference"))]
-    fn auto_embed_message(&self, _node: &mut UnifiedNode, _content: &str, _node_id: u128) {}
+    fn auto_embed_message(&self, node: &mut UnifiedNode, content: &str, _node_id: u128) {
+        if !content.trim().is_empty() {
+            Self::mark_embed_status(node, EMBED_STATUS_UNAVAILABLE);
+        }
+    }
 
     /// Evaluates the Logical Plan over the underlying storage engine
     #[tracing::instrument(skip(self), err)]
@@ -569,12 +806,18 @@ impl<'a> Executor<'a> {
             .estimate_plan_cost(self.storage, &plan)
             .estimated_bytes;
         governor.request_allocation(estimated_mem_cost)?;
+        // FIND-555: the reservation is global, so it must be returned on
+        // EVERY exit path — the guard does it on drop, including the `?`
+        // early returns below.
+        let _reservation = AllocationGuard {
+            governor: &governor,
+            bytes: estimated_mem_cost,
+        };
 
         // Intercept Conflict# entity scans (governance framework was archived 2024-06)
         for op in &plan.operators {
             if let LogicalOperator::Scan { entity } = op {
                 if entity.starts_with("Conflict#") {
-                    governor.free_allocation(estimated_mem_cost);
                     return Err(Error::Iql(ChainedError::msg(
                         "Conflict# entity scans are not supported (governance framework archived 2024-06).",
                     )));
@@ -586,6 +829,11 @@ impl<'a> Executor<'a> {
         let mut physical_op = crate::planner::optimize_and_compile(&plan, self.storage)?;
 
         let mut results = Vec::new();
+        // FIND-559: bookkeeping of the `ROLE` prune. The prune keeps its
+        // fail-closed semantics (a record without `_owner_role` is discarded);
+        // these counters only exist so the executor can explain an empty
+        // result. Zero cost when the plan carries no `ROLE`.
+        let (mut role_scanned, mut role_pruned, mut role_untagged) = (0usize, 0usize, 0usize);
         physical_op.open()?;
 
         while let Some(node) = physical_op.next()? {
@@ -593,15 +841,19 @@ impl<'a> Executor<'a> {
 
             // Agented RBAC (Role-Based Access Control) Graph pruning
             if let Some(required_role) = &plan.enforce_role {
-                let mut role_match = false;
-                if let Some(crate::node::FieldValue::String(node_role)) =
-                    node.relational.get("_owner_role")
-                {
-                    if node_role == required_role {
-                        role_match = true;
-                    }
-                }
+                role_scanned += 1;
+                let owner_role = node.relational.get(crate::physical_plan::FIELD_OWNER_ROLE);
+                let role_match = matches!(
+                    owner_role,
+                    Some(crate::node::FieldValue::String(node_role)) if node_role == required_role
+                );
                 if !role_match && required_role != "admin" {
+                    // FIND-559: count what the prune discards (once per
+                    // query, never once per record).
+                    role_pruned += 1;
+                    if owner_role.is_none() {
+                        role_untagged += 1;
+                    }
                     continue; // Prune branch (Sub-graph isolation enforced)
                 }
             }
@@ -610,7 +862,21 @@ impl<'a> Executor<'a> {
         }
 
         physical_op.close()?;
-        governor.free_allocation(estimated_mem_cost);
+
+        // FIND-559: **one** notice per query, and only when the `ROLE` prune
+        // ate every record the plan produced — the case that used to return
+        // zero rows with no hint of why. Informative: it is not an `Error`
+        // and it does not change the result. A plan that produced nothing
+        // says nothing about the prune (that is the `AS OF` case, which runs
+        // after the plan).
+        if let Some(required_role) = &plan.enforce_role {
+            if let Some(notice) =
+                role_prune_notice(required_role, role_scanned, role_pruned, role_untagged)
+            {
+                tracing::warn!("{notice}");
+            }
+        }
+
         Ok(results)
     }
 }
@@ -746,6 +1012,119 @@ mod tests {
         assert!(matches!(err, Error::IqlParse { .. }));
     }
 
+    /// FIND-722: `parse_iql` is the single formatter — it returns exactly the
+    /// positioned error `execute_hybrid` returns, so a binding's `parse()` and
+    /// the execution path cannot diverge in message or position.
+    ///
+    /// A *soft* (`Err::Error`) failure collapses to the statement start: `alt`
+    /// in `parse_statement` only propagates the last alternative's error, which
+    /// starts at offset 0 — so `INSERT INTO` (known keyword, incomplete
+    /// statement) reports (1, 1). Committed failures (`Failure`: `Verify`,
+    /// `Fail`, `Eof`) keep their real position.
+    #[test]
+    fn parse_iql_matches_execute_hybrid_iql_error() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        let query = "INSERT INTO";
+        let from_parse = parse_iql(query).unwrap_err();
+        let from_exec = ex.execute_hybrid(query).unwrap_err();
+        match (from_parse, from_exec) {
+            (
+                Error::IqlParse {
+                    msg: a,
+                    line: la,
+                    col: ca,
+                },
+                Error::IqlParse {
+                    msg: b,
+                    line: lb,
+                    col: cb,
+                },
+            ) => {
+                assert_eq!(a, b, "one formatter: same message on both paths");
+                assert_eq!((la, ca), (lb, cb), "one formatter: same position");
+                assert_eq!((la, ca), (1, 1), "1-based: statement start, never 0");
+            }
+            other => panic!("expected IqlParse on both paths, got {other:?}"),
+        }
+    }
+
+    /// FIND-722: `line` counts real lines (1-based) and `col` is 1-based — a
+    /// malformed clause on the second line is reported at line 2, column 1.
+    #[test]
+    fn parse_iql_reports_line_and_col_for_multiline_parse_error() {
+        match parse_iql("FROM Doc\nLIMIT abc") {
+            Err(Error::IqlParse { msg, line, col }) => {
+                assert_eq!(
+                    msg,
+                    "malformed LIMIT/OFFSET clause: expected `LIMIT <n> [OFFSET <m>]`"
+                );
+                assert_eq!((line, col), (2, 1), "second line, first column");
+            }
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+    }
+
+    /// FIND-722: the position of a *structured* failure points at the rejected
+    /// clause, 1-based (it used to be the 0-based index of that clause), and
+    /// `col` counts characters — a multi-byte prefix must not shift it.
+    #[test]
+    fn iql_error_col_is_one_based_for_a_structured_failure() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        // Trailing input: `extra_stuff` starts at 1-based column 15.
+        match ex.execute_hybrid("FROM Person p extra_stuff").unwrap_err() {
+            Error::IqlParse { line, col, .. } => assert_eq!((line, col), (1, 15)),
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+        // Multi-byte prefix (`José` is 5 bytes): characters say 35, bytes say 36.
+        // This is the assert that keeps the column unit honest.
+        match ex
+            .execute_hybrid("FROM Doc p WHERE nombre == \"José\" extra_stuff")
+            .unwrap_err()
+        {
+            Error::IqlParse { line, col, .. } => assert_eq!((line, col), (1, 35)),
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+    }
+
+    /// FIND-528: el fallback del mensaje de parseo embebía el input crudo —
+    /// una query de 1 MiB devolvía un error de ~1 MiB (amplificación de
+    /// payload en la ruta de error). El mensaje queda acotado.
+    #[test]
+    fn test_parse_error_message_is_bounded_for_huge_input() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        let huge = "x".repeat(1 << 20);
+        let err = ex.execute_hybrid(&huge).unwrap_err();
+        match err {
+            Error::IqlParse { msg, .. } => assert!(
+                msg.len() <= 256,
+                "error message must be bounded, got {} bytes",
+                msg.len()
+            ),
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+    }
+
+    /// FIND-528 (pre-mortem del plan): el truncado es char-boundary safe —
+    /// input multi-byte (tildes/emoji) cerca del punto de error no panics.
+    #[test]
+    fn test_parse_error_message_truncation_is_utf8_safe() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        let unicode = format!("SELECT * FROM {}", "é🚀".repeat(500));
+        let err = ex.execute_hybrid(&unicode).unwrap_err();
+        match err {
+            Error::IqlParse { msg, .. } => assert!(
+                msg.len() <= 1024,
+                "error message must be bounded, got {} bytes",
+                msg.len()
+            ),
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+    }
+
     // ── execute_hybrid: AS OF / valid-time (SCH-03) ──
 
     /// Node shaped like a time-scoped record: `type` + optional validity
@@ -850,6 +1229,288 @@ mod tests {
         assert_eq!(read_ids(&ex, "SELECT * FROM Ns"), vec![7]);
     }
 
+    // ── execute_hybrid: FIND-552 — la proyeccion no puede anular los
+    // post-filtros (valid-time, confianza, ROLE) ─────────────────────────
+
+    /// FIND-552: `AS OF` debe filtrar aunque la query proyecte campos
+    /// (`FETCH`). La proyeccion borraba `__vanta_valid_at_ms` /
+    /// `__vanta_created_at_ms` y el predicado temporal se degradaba a
+    /// "siempre valido" para todas las filas.
+    #[test]
+    fn as_of_still_filters_when_the_query_projects_fields() {
+        let (storage, _dir) = setup_storage();
+        insert_validity_node(&storage, 1, "Doc", Some(1000), Some(2000));
+        insert_validity_node(&storage, 2, "Doc", Some(3000), None);
+        // Nodo sin metadatos de validez: no esta acotado en el tiempo ⇒
+        // siempre pasa (no se inventa la semantica de un nodo legacy).
+        let mut unscoped = UnifiedNode::new(9);
+        unscoped.set_field("type", FieldValue::String("Doc".to_string()));
+        unscoped.set_field("name", FieldValue::String("legacy".to_string()));
+        storage.insert(&unscoped).expect("insert unscoped node");
+        let ex = Executor::new(&storage);
+
+        // Control: sin proyeccion el filtro temporal ya funciona.
+        assert_eq!(read_ids(&ex, "FROM Doc AS OF 1000"), vec![1, 9]);
+        // Con proyeccion: el filtro temporal debe seguir aplicando.
+        assert_eq!(read_ids(&ex, "FROM Doc AS OF 1000 FETCH name"), vec![1, 9]);
+    }
+
+    /// FIND-552: el filtro arqueologico de confianza (`SemanticSummary` con
+    /// `confidence_score < 0.4`) debe seguir aplicando con proyeccion: la
+    /// proyeccion borraba `type` y el filtro dejasaba de detectar nada.
+    #[test]
+    fn low_confidence_summaries_are_filtered_when_the_query_projects_fields() {
+        let (storage, _dir) = setup_storage();
+        let mut summary = UnifiedNode::new(1);
+        summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+        summary.set_field("name", FieldValue::String("resumen".to_string()));
+        summary.confidence_score = 0.1;
+        storage
+            .insert(&summary)
+            .expect("insert low-confidence summary");
+
+        let mut healthy = UnifiedNode::new(2);
+        healthy.set_field("type", FieldValue::String("Doc".to_string()));
+        healthy.set_field("name", FieldValue::String("doc".to_string()));
+        storage.insert(&healthy).expect("insert healthy doc");
+
+        let ex = Executor::new(&storage);
+
+        // Control: sin proyeccion el resumen de baja confianza ya se descarta.
+        assert_eq!(read_ids(&ex, "FROM SemanticSummary"), Vec::<u128>::new());
+        // Con proyeccion: debe seguir descartandose.
+        assert_eq!(
+            read_ids(&ex, "FROM SemanticSummary FETCH name"),
+            Vec::<u128>::new()
+        );
+        // Y el nodo sano no se ve afectado por la proyeccion.
+        assert_eq!(read_ids(&ex, "FROM Doc FETCH name"), vec![2]);
+    }
+
+    /// FIND-552 / FIND-559: la poda por `ROLE` lee `_owner_role`, que la
+    /// proyeccion tambien borraba ⇒ con proyeccion `ROLE` devolvia 0 filas.
+    #[test]
+    fn role_prune_still_applies_when_the_query_projects_fields() {
+        let (storage, _dir) = setup_storage();
+        let mut editor = UnifiedNode::new(1);
+        editor.set_field("type", FieldValue::String("Doc".to_string()));
+        editor.set_field("name", FieldValue::String("a".to_string()));
+        editor.set_field("_owner_role", FieldValue::String("editor".to_string()));
+        storage.insert(&editor).expect("insert editor node");
+
+        let mut viewer = UnifiedNode::new(2);
+        viewer.set_field("type", FieldValue::String("Doc".to_string()));
+        viewer.set_field("name", FieldValue::String("b".to_string()));
+        viewer.set_field("_owner_role", FieldValue::String("viewer".to_string()));
+        storage.insert(&viewer).expect("insert viewer node");
+
+        let ex = Executor::new(&storage);
+
+        // Control: sin proyeccion la poda por rol deja solo al editor.
+        assert_eq!(read_ids(&ex, r#"FROM Doc ROLE "editor""#), vec![1]);
+        // Con proyeccion: la poda debe seguir aplicando.
+        assert_eq!(
+            read_ids(&ex, r#"FROM Doc FETCH name ROLE "editor""#),
+            vec![1]
+        );
+    }
+
+    // ── FIND-559: la poda de `ROLE` es fail-closed, pero avisa ──
+
+    /// Captures the WARN-level tracing output produced by `f`.
+    ///
+    /// The `ROLE` prune reports through `tracing::warn!` (informative: never
+    /// an `Error`, never a change of the result), so the notice is only
+    /// observable in the log.
+    fn capture_warnings<F: FnOnce()>(f: F) -> String {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("capture buffer")
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let sink = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(sink.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = sink.0.lock().expect("capture buffer").clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// FIND-559: a record without `_owner_role` is **pruned** (fail-closed) —
+    /// the owner's decision of 2026-10-21 keeps that semantics. What changes
+    /// is only the silence around it, never the rows.
+    #[test]
+    fn role_prune_keeps_the_fail_closed_result() {
+        let (storage, _dir) = setup_storage();
+        let mut tagged = UnifiedNode::new(1);
+        tagged.set_field("type", FieldValue::String("Doc".to_string()));
+        tagged.set_field("_owner_role", FieldValue::String("user".to_string()));
+        storage.insert(&tagged).expect("insert tagged node");
+
+        let mut untagged = UnifiedNode::new(2);
+        untagged.set_field("type", FieldValue::String("Doc".to_string()));
+        storage.insert(&untagged).expect("insert untagged node");
+
+        let ex = Executor::new(&storage);
+
+        // The tagged record is visible; the untagged one is pruned.
+        assert_eq!(read_ids(&ex, r#"FROM Doc ROLE "user""#), vec![1]);
+    }
+
+    /// FIND-559: when the `ROLE` prune eats **every** scanned record the
+    /// executor says so — once per query, with the counts and the field that
+    /// is missing. Without the notice, `ROLE "user"` over an untagged
+    /// database returned zero rows with no hint of why.
+    #[test]
+    fn role_prune_warns_once_when_it_prunes_every_scanned_record() {
+        let (storage, _dir) = setup_storage();
+        for id in 1..=3u128 {
+            let mut node = UnifiedNode::new(id);
+            node.set_field("type", FieldValue::String("Doc".to_string()));
+            storage.insert(&node).expect("insert untagged node");
+        }
+
+        let ex = Executor::new(&storage);
+        let warnings = capture_warnings(|| {
+            let ids = read_ids(&ex, r#"FROM Doc ROLE "user""#);
+            assert!(ids.is_empty(), "the fail-closed prune still holds");
+        });
+
+        assert!(
+            warnings.contains("_owner_role"),
+            "the notice must name the missing field: {warnings}"
+        );
+        assert!(
+            warnings.contains("pruned 3 of 3"),
+            "the notice must carry the counts: {warnings}"
+        );
+        assert_eq!(
+            warnings.matches("pruned").count(),
+            1,
+            "the notice is emitted once per query, not once per record: {warnings}"
+        );
+    }
+
+    /// FIND-559: a **partial** prune is ordinary filtering, not a diagnostic —
+    /// no notice.
+    #[test]
+    fn role_prune_does_not_warn_when_it_prunes_only_part_of_the_records() {
+        let (storage, _dir) = setup_storage();
+        let mut tagged = UnifiedNode::new(1);
+        tagged.set_field("type", FieldValue::String("Doc".to_string()));
+        tagged.set_field("_owner_role", FieldValue::String("user".to_string()));
+        storage.insert(&tagged).expect("insert tagged node");
+
+        let mut untagged = UnifiedNode::new(2);
+        untagged.set_field("type", FieldValue::String("Doc".to_string()));
+        storage.insert(&untagged).expect("insert untagged node");
+
+        let ex = Executor::new(&storage);
+        let warnings = capture_warnings(|| {
+            let ids = read_ids(&ex, r#"FROM Doc ROLE "user""#);
+            assert_eq!(ids, vec![1]);
+        });
+
+        assert!(
+            !warnings.contains("_owner_role"),
+            "a partial prune is not a diagnostic: {warnings}"
+        );
+    }
+
+    /// FIND-559: a query **without** `ROLE` never prunes ⇒ no notice (and no
+    /// overhead on that path).
+    #[test]
+    fn role_prune_does_not_warn_without_a_role_clause() {
+        let (storage, _dir) = setup_storage();
+        let mut node = UnifiedNode::new(1);
+        node.set_field("type", FieldValue::String("Doc".to_string()));
+        storage.insert(&node).expect("insert untagged node");
+
+        let ex = Executor::new(&storage);
+        let warnings = capture_warnings(|| {
+            let ids = read_ids(&ex, "FROM Doc");
+            assert_eq!(ids, vec![1]);
+        });
+
+        assert!(
+            !warnings.contains("_owner_role"),
+            "no ROLE clause ⇒ no prune ⇒ no notice: {warnings}"
+        );
+    }
+
+    /// FIND-559: the notice policy itself — the notice exists **only** when
+    /// the prune ate 100 % of the records the plan produced.
+    ///
+    /// `scanned == 0` is the case where the plan produced nothing (an empty
+    /// scan, a `WHERE` that matched nothing): there is nothing to say about
+    /// the `ROLE` prune, and it is a different case from the `AS OF` filter
+    /// emptying the result (that one runs *after* the plan).
+    #[test]
+    fn role_prune_notice_policy() {
+        // 100 % pruned ⇒ notice.
+        let notice = super::role_prune_notice("user", 3, 3, 3)
+            .expect("a prune that ate everything must be reported");
+        assert!(notice.contains("_owner_role"), "notice: {notice}");
+        // Partial prune ⇒ no notice.
+        assert!(
+            super::role_prune_notice("user", 3, 1, 1).is_none(),
+            "a partial prune is not a diagnostic"
+        );
+        // Nothing scanned ⇒ no notice.
+        assert!(
+            super::role_prune_notice("user", 0, 0, 0).is_none(),
+            "an empty plan says nothing about the prune"
+        );
+    }
+
+    /// FIND-552 invariant: a query **without** projection is untouched by the
+    /// allowlist — it returns every field, exactly as before the fix.
+    #[test]
+    fn query_without_projection_still_returns_every_field() {
+        let (storage, _dir) = setup_storage();
+        let mut node = UnifiedNode::new(1);
+        node.set_field("type", FieldValue::String("Doc".to_string()));
+        node.set_field("name", FieldValue::String("n".to_string()));
+        node.set_field("secret", FieldValue::String("s".to_string()));
+        storage.insert(&node).expect("insert node");
+        let ex = Executor::new(&storage);
+
+        let rows = match ex.execute_hybrid("FROM Doc").expect("execute") {
+            ExecutionResult::Read(rows) => rows,
+            other => panic!("expected Read, got {other:?}"),
+        };
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].relational.contains_key("secret"),
+            "no projection ⇒ no field is dropped"
+        );
+        assert!(rows[0].relational.contains_key("name"));
+    }
+
     /// SCH-03 review Optional-2: a duplicated `AS OF` is rejected at parse
     /// time with a stable message and a position pointing at the duplicate.
     #[test]
@@ -861,7 +1522,7 @@ mod tests {
             Error::IqlParse { msg, line, col } => {
                 assert_eq!(msg, "AS OF specified more than once");
                 assert_eq!(line, 1);
-                assert_eq!(col, 17, "position must point at the duplicate clause");
+                assert_eq!(col, 18, "1-based: points at the duplicate clause");
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -881,7 +1542,7 @@ mod tests {
                     "malformed LIMIT/OFFSET clause: expected `LIMIT <n> [OFFSET <m>]`"
                 );
                 assert_eq!(line, 1);
-                assert_eq!(col, 9, "position must point at the malformed clause");
+                assert_eq!(col, 10, "1-based: points at the malformed clause");
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -1061,6 +1722,7 @@ mod tests {
                 affected_nodes,
                 message,
                 node_id,
+                ..
             } => {
                 assert_eq!(affected_nodes, 1);
                 assert_eq!(node_id, Some(10));
@@ -1102,6 +1764,385 @@ mod tests {
 
         let node = storage.get(20).unwrap().unwrap();
         assert!(node.vector.is_none());
+    }
+
+    // ── FIND-485: la degradación del auto-embedding deja una marca consultable ──
+
+    /// FIND-485: guarda/restaura env vars del provider (el entorno es global;
+    /// mismo patrón que `src/llm.rs:1689`).
+    #[cfg(feature = "remote-inference")]
+    struct ProviderEnvGuard {
+        key: &'static str,
+        saved: Option<String>,
+    }
+
+    #[cfg(feature = "remote-inference")]
+    impl ProviderEnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let saved = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, saved }
+        }
+    }
+
+    #[cfg(feature = "remote-inference")]
+    impl Drop for ProviderEnvGuard {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    /// FIND-485: un INSERT con `text` cuyo provider falla persiste el nodo SIN
+    /// vector, pero **nunca en silencio**: queda
+    /// `__vanta_embed_status = "failed"` y sobrevive el round-trip por storage.
+    #[test]
+    #[cfg(feature = "remote-inference")]
+    #[serial_test::serial]
+    fn auto_embed_insert_marks_node_when_provider_fails() {
+        // Arrange: provider que falla por construcción, sin red y sin depender
+        // de que Ollama esté (o no) escuchando en localhost.
+        let dir = tempdir().unwrap();
+        let no_model = dir.path().join("no-such-model");
+        let no_model = no_model.to_str().expect("temp dir path is utf-8");
+        let _p = ProviderEnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "bogus-find485");
+        let _m = ProviderEnvGuard::set("VANTADB_LOCAL_MODEL", no_model);
+        let _o = ProviderEnvGuard::set("ORT_DYLIB_PATH", no_model);
+        let _s = ProviderEnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "1");
+
+        // Backend de disco (default): el round-trip pasa por serialización.
+        let storage =
+            StorageEngine::open(dir.path().join("db").to_str().unwrap()).expect("open storage");
+        let ex = Executor::new(&storage);
+
+        let mut fields = BTreeMap::new();
+        fields.insert("text".into(), FieldValue::String("hola mundo".into()));
+        let stmt = Statement::Insert(InsertStatement {
+            node_id: 485,
+            node_type: "Note".into(),
+            fields,
+            vector: None,
+        });
+
+        // Act: el INSERT degrada, no falla (FIND-485: disponibilidad > vector).
+        ex.execute_statement(stmt)
+            .expect("INSERT must degrade, not fail, when the provider is down");
+
+        // Assert: sin vector + con marca, ambos leídos de storage.
+        let node = storage.get(485).unwrap().expect("node persisted");
+        assert!(
+            !node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR),
+            "no vector was produced, so HAS_VECTOR must stay clear"
+        );
+        assert!(node.vector.is_none(), "a failed provider invents no vector");
+        assert_eq!(
+            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            Some(&FieldValue::String("failed".into())),
+            "the degraded write must be marked, not just logged"
+        );
+    }
+
+    /// FIND-485: sin `remote-inference` no hay provider — el INSERT también
+    /// deja marca (`unavailable`), no solo un log.
+    #[test]
+    #[cfg(not(feature = "remote-inference"))]
+    fn auto_embed_insert_marks_unavailable_without_provider() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        let mut fields = BTreeMap::new();
+        fields.insert("text".into(), FieldValue::String("hola mundo".into()));
+        ex.execute_statement(Statement::Insert(InsertStatement {
+            node_id: 486,
+            node_type: "Note".into(),
+            fields,
+            vector: None,
+        }))
+        .expect("INSERT must not fail when no provider is compiled in");
+
+        let node = storage.get(486).unwrap().expect("node persisted");
+        assert!(!node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
+        assert_eq!(
+            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            Some(&FieldValue::String("unavailable".into())),
+            "a build without a provider must still say so on the record"
+        );
+    }
+
+    /// FIND-485 (review #4): the `INSERT MESSAGE` failure arm must mark the
+    /// message node too — same silence, same owner.
+    #[test]
+    #[cfg(feature = "remote-inference")]
+    #[serial_test::serial]
+    fn auto_embed_message_marks_failed_when_provider_fails() {
+        let dir = tempdir().unwrap();
+        let no_model = dir.path().join("no-such-model");
+        let no_model = no_model.to_str().expect("temp dir path is utf-8");
+        let _p = ProviderEnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "bogus-find485");
+        let _m = ProviderEnvGuard::set("VANTADB_LOCAL_MODEL", no_model);
+        let _o = ProviderEnvGuard::set("ORT_DYLIB_PATH", no_model);
+        let _s = ProviderEnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "1");
+
+        let storage =
+            StorageEngine::open(dir.path().join("db").to_str().unwrap()).expect("open storage");
+        let ex = Executor::new(&storage);
+
+        let result = ex
+            .execute_statement(Statement::InsertMessage(InsertMessageStatement {
+                thread_id: 485,
+                msg_role: "user".into(),
+                content: "hola mundo".into(),
+            }))
+            .expect("INSERT MESSAGE must degrade, not fail, when the provider is down");
+        // `INSERT MESSAGE` assigns the id itself (timestamp-based), so read it
+        // back from the result rather than assuming the thread id.
+        let ExecutionResult::Write {
+            node_id: Some(msg_id),
+            ..
+        } = result
+        else {
+            panic!("expected a Write result with the message id");
+        };
+
+        let node = storage.get(msg_id).unwrap().expect("message persisted");
+        assert!(!node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
+        assert_eq!(
+            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            Some(&FieldValue::String("failed".into())),
+            "the message must say it was stored without a vector"
+        );
+    }
+
+    /// FIND-710: **one** policy for both write paths. Under the same synthetic
+    /// provider, `INSERT` and `INSERT MESSAGE` must agree on both halves of the
+    /// event: no vector (`HAS_VECTOR` clear) and the same mark (`synthetic`).
+    /// The previous split (INSERT drops / INSERT MESSAGE keeps) answered the
+    /// same question two ways depending on the syntax, and the kept vector sat
+    /// in the index as a false neighbour.
+    #[test]
+    #[cfg(all(feature = "remote-inference", feature = "embed-local"))]
+    #[serial_test::serial]
+    fn synthetic_vector_policy_is_uniform_across_write_paths() {
+        let dir = tempdir().unwrap();
+        let no_model = dir.path().join("no-such-model");
+        let no_model = no_model.to_str().expect("temp dir path is utf-8");
+        let _p = ProviderEnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "local");
+        let _m = ProviderEnvGuard::set("VANTADB_LOCAL_MODEL", no_model);
+        let _o = ProviderEnvGuard::set("ORT_DYLIB_PATH", no_model);
+        // strict OFF: the fallback provider may answer with the deterministic
+        // (non-semantic) vector - the case under test.
+        let _s = ProviderEnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "0");
+
+        let storage =
+            StorageEngine::open(dir.path().join("db").to_str().unwrap()).expect("open storage");
+        let ex = Executor::new(&storage);
+
+        // Act 1: INSERT with `text` and no VECTOR.
+        let mut fields = BTreeMap::new();
+        fields.insert("text".into(), FieldValue::String("hola mundo".into()));
+        let insert = ex
+            .execute_statement(Statement::Insert(InsertStatement {
+                node_id: 710,
+                node_type: "Note".into(),
+                fields,
+                vector: None,
+            }))
+            .expect("INSERT must not fail when a synthetic provider answers");
+
+        // Act 2: INSERT MESSAGE, same provider, same sentence.
+        let message = ex
+            .execute_statement(Statement::InsertMessage(InsertMessageStatement {
+                thread_id: 710,
+                msg_role: "user".into(),
+                content: "hola mundo".into(),
+            }))
+            .expect("INSERT MESSAGE must not fail when a synthetic provider answers");
+
+        let ExecutionResult::Write {
+            degraded: insert_degraded,
+            ..
+        } = insert
+        else {
+            panic!("expected a Write result from INSERT");
+        };
+        let ExecutionResult::Write {
+            node_id: Some(msg_id),
+            degraded: message_degraded,
+            ..
+        } = message
+        else {
+            panic!("expected a Write result with the message id");
+        };
+
+        let inserted = storage.get(710).unwrap().expect("insert persisted");
+        let msg_node = storage.get(msg_id).unwrap().expect("message persisted");
+
+        for (label, node, degraded) in [
+            ("INSERT", &inserted, insert_degraded),
+            ("INSERT MESSAGE", &msg_node, message_degraded),
+        ] {
+            assert!(
+                !node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR),
+                "{label}: a synthetic vector must not enter the index"
+            );
+            assert!(
+                node.vector.is_none(),
+                "{label}: no vector may be stored for a synthetic embed"
+            );
+            assert_eq!(
+                node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+                Some(&FieldValue::String("synthetic".into())),
+                "{label}: the record must say why it has no vector"
+            );
+            assert!(degraded, "{label}: the write must report degraded");
+        }
+    }
+
+    /// FIND-711: a node stored with `__vanta_embed_status = "failed"` that later
+    /// receives an explicit vector must lose the mark. Keeping it would make the
+    /// record claim "no vector" while a valid one is stored.
+    #[test]
+    #[cfg(feature = "remote-inference")]
+    #[serial_test::serial]
+    fn explicit_vector_clears_stale_embed_status() {
+        // Arrange: a provider that fails by construction, so the first write
+        // degrades and gets marked `failed`.
+        let dir = tempdir().unwrap();
+        let no_model = dir.path().join("no-such-model");
+        let no_model = no_model.to_str().expect("temp dir path is utf-8");
+        let _p = ProviderEnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "bogus-find485");
+        let _m = ProviderEnvGuard::set("VANTADB_LOCAL_MODEL", no_model);
+        let _o = ProviderEnvGuard::set("ORT_DYLIB_PATH", no_model);
+        let _s = ProviderEnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "1");
+
+        let storage =
+            StorageEngine::open(dir.path().join("db").to_str().unwrap()).expect("open storage");
+        let ex = Executor::new(&storage);
+
+        let mut fields = BTreeMap::new();
+        fields.insert("text".into(), FieldValue::String("hola mundo".into()));
+        ex.execute_statement(Statement::Insert(InsertStatement {
+            node_id: 711,
+            node_type: "Note".into(),
+            fields,
+            vector: None,
+        }))
+        .expect("INSERT must degrade, not fail");
+        assert_eq!(
+            storage
+                .get(711)
+                .unwrap()
+                .expect("node persisted")
+                .get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            Some(&FieldValue::String("failed".into())),
+            "precondition: the degraded write is marked"
+        );
+
+        // Act: give it a real vector.
+        ex.execute_statement(Statement::Update(UpdateStatement {
+            node_id: 711,
+            fields: BTreeMap::new(),
+            vector: Some(vec![0.5, 0.25, 0.125]),
+        }))
+        .expect("UPDATE SET VECTOR must succeed");
+
+        // Assert: vector present, mark gone.
+        let node = storage.get(711).unwrap().expect("node persisted");
+        assert!(node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
+        assert_eq!(node.vector.dimensions(), 3);
+        assert!(
+            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+                .is_none(),
+            "a valid vector invalidates a stale degradation mark"
+        );
+    }
+
+    /// FIND-712: `Write.degraded` is the machine-readable surface of the same
+    /// fact the field records - `true` when auto-embedding degraded, `false`
+    /// when a vector was produced (here: provided explicitly).
+    #[test]
+    #[cfg(feature = "remote-inference")]
+    #[serial_test::serial]
+    fn write_result_reports_degraded() {
+        let dir = tempdir().unwrap();
+        let no_model = dir.path().join("no-such-model");
+        let no_model = no_model.to_str().expect("temp dir path is utf-8");
+        let _p = ProviderEnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "bogus-find485");
+        let _m = ProviderEnvGuard::set("VANTADB_LOCAL_MODEL", no_model);
+        let _o = ProviderEnvGuard::set("ORT_DYLIB_PATH", no_model);
+        let _s = ProviderEnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "1");
+
+        let storage =
+            StorageEngine::open(dir.path().join("db").to_str().unwrap()).expect("open storage");
+        let ex = Executor::new(&storage);
+
+        // Degraded: `text`, no vector, provider down.
+        let mut fields = BTreeMap::new();
+        fields.insert("text".into(), FieldValue::String("hola mundo".into()));
+        let degraded = ex
+            .execute_statement(Statement::Insert(InsertStatement {
+                node_id: 712,
+                node_type: "Note".into(),
+                fields,
+                vector: None,
+            }))
+            .expect("INSERT must degrade, not fail");
+        let ExecutionResult::Write { degraded: d, .. } = degraded else {
+            panic!("expected Write");
+        };
+        assert!(d, "a degraded embed must be reported as degraded");
+
+        // Not degraded: explicit vector, provider never consulted.
+        let mut fields = BTreeMap::new();
+        fields.insert("text".into(), FieldValue::String("hola mundo".into()));
+        let explicit = ex
+            .execute_statement(Statement::Insert(InsertStatement {
+                node_id: 713,
+                node_type: "Note".into(),
+                fields,
+                vector: Some(vec![0.1, 0.2]),
+            }))
+            .expect("explicit-vector INSERT");
+        let ExecutionResult::Write { degraded: d, .. } = explicit else {
+            panic!("expected Write");
+        };
+        assert!(!d, "an explicit vector is not a degradation");
+    }
+
+    /// FIND-710 (review M-06): the reserved key is executor-owned. A caller
+    /// that replays an exported record (`__vanta_embed_status: "failed"`) must
+    /// not be able to manufacture a degradation the executor never hit.
+    #[test]
+    fn caller_supplied_embed_status_is_ignored() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            crate::sdk::serialization::FIELD_EMBED_STATUS.into(),
+            FieldValue::String("failed".into()),
+        );
+        let result = ex
+            .execute_statement(Statement::Insert(InsertStatement {
+                node_id: 714,
+                node_type: "Note".into(),
+                fields,
+                vector: None,
+            }))
+            .expect("INSERT");
+        let ExecutionResult::Write { degraded, .. } = result else {
+            panic!("expected Write");
+        };
+        assert!(!degraded, "a caller-supplied mark is not a degradation");
+
+        let node = storage.get(714).unwrap().expect("node persisted");
+        assert!(
+            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+                .is_none(),
+            "the reserved mark must never come from caller fields"
+        );
     }
 
     // ── execute_statement: Update ──
@@ -1365,6 +2406,13 @@ mod tests {
         let node = storage.get(101).unwrap().unwrap();
         assert!(!node.vector.is_none());
         assert!(node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
+        // FIND-485 (review #5): an explicit VECTOR must never carry the
+        // degraded-write mark — absence is the documented "auto-embed skipped".
+        assert!(
+            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+                .is_none(),
+            "explicit-VECTOR inserts must not be marked"
+        );
     }
 
     #[cfg(feature = "remote-inference")]
@@ -1551,6 +2599,7 @@ mod tests {
                 affected_nodes,
                 message,
                 node_id,
+                ..
             } => {
                 assert_eq!(affected_nodes, 2);
                 assert!(message.contains("inserted"));
@@ -1604,6 +2653,50 @@ mod tests {
             "admission budget must be freed on the error path"
         );
         ALLOCATED_BYTES.store(0, Ordering::SeqCst);
+    }
+
+    // ── Admission guard (FIND-555): the budget must be returned on EVERY path ──
+
+    /// The reservation lives in a **global** counter, so a failing query that
+    /// does not return it grows the counter until the engine rejects every
+    /// subsequent query — including writes — with `Error::ResourceLimit`.
+    /// The RAII guard is what makes that impossible; this pins its contract.
+    #[test]
+    #[serial_test::serial]
+    fn test_allocation_guard_frees_on_every_exit() {
+        use crate::governor::{ResourceGovernor, ALLOCATED_BYTES};
+        use std::sync::atomic::Ordering as AtomicOrdering;
+
+        let gov = ResourceGovernor::new(2 * GIB, 50);
+        ALLOCATED_BYTES.store(0, AtomicOrdering::SeqCst);
+        gov.request_allocation(4096)
+            .expect("the reservation must be granted");
+
+        {
+            let _reservation = AllocationGuard {
+                governor: &gov,
+                bytes: 4096,
+            };
+            assert!(
+                ALLOCATED_BYTES.load(AtomicOrdering::SeqCst) >= 4096,
+                "the guard must hold the reservation while it is alive"
+            );
+        }
+        assert_eq!(
+            ALLOCATED_BYTES.load(AtomicOrdering::SeqCst),
+            0,
+            "the reservation must be freed when the guard is dropped"
+        );
+
+        // FIND-572: freeing more than was reserved must not wrap the counter
+        // (a wrapped counter rejects every later query with ResourceLimit).
+        gov.free_allocation(4096);
+        assert_eq!(
+            ALLOCATED_BYTES.load(AtomicOrdering::SeqCst),
+            0,
+            "an over-free must saturate at zero, never wrap"
+        );
+        ALLOCATED_BYTES.store(0, AtomicOrdering::SeqCst);
     }
 
     // ── execute_hybrid: aggregations (WIRE-13) ──
@@ -1780,7 +2873,7 @@ mod tests {
                     "LIMIT/OFFSET are not supported with aggregation queries"
                 );
                 assert_eq!(line, 1);
-                assert_eq!(col, 29, "position must point at the LIMIT clause");
+                assert_eq!(col, 30, "1-based: points at the LIMIT clause");
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -1793,7 +2886,7 @@ mod tests {
             Error::IqlParse { msg, line, col } => {
                 assert_eq!(msg, "AS OF is not supported with aggregation queries");
                 assert_eq!(line, 1);
-                assert_eq!(col, 29, "position must point at the AS OF clause");
+                assert_eq!(col, 30, "1-based: points at the AS OF clause");
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -1823,7 +2916,7 @@ mod tests {
                     msg,
                     "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM) and a group field that does not collide with an aggregate output name"
                 );
-                assert_eq!((line, col), (1, 22));
+                assert_eq!((line, col), (1, 23));
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -1841,5 +2934,112 @@ mod tests {
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
+    }
+
+    // ── execute_hybrid: FIND-518 / FIND-519 strictness ─────────────
+
+    /// FIND-518: un `WHERE` mal formado es un error de parseo — la query NO
+    /// puede ejecutarse como un escaneo sin filtro (que materializaba todos
+    /// los nodos en RAM antes de filtrar).
+    #[test]
+    fn malformed_where_is_a_parse_error_not_an_unfiltered_scan() {
+        let (storage, _dir) = setup_storage();
+        insert_ranked_node(&storage, 1, 1);
+        let ex = Executor::new(&storage);
+        let err = ex.execute_hybrid("FROM Doc WHERE n =").unwrap_err();
+        match err {
+            Error::IqlParse { msg, line, col } => {
+                assert!(msg.contains("WHERE"), "message must mention WHERE: {msg}");
+                assert_eq!((line, col), (1, 10), "1-based: points at the WHERE clause");
+            }
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+    }
+
+    /// FIND-519: el trailing input es un error de parseo, no un descarte
+    /// silencioso.
+    #[test]
+    fn trailing_input_is_a_parse_error() {
+        let (storage, _dir) = setup_storage();
+        insert_ranked_node(&storage, 1, 1);
+        let ex = Executor::new(&storage);
+        let err = ex.execute_hybrid("FROM Doc p garbage").unwrap_err();
+        match err {
+            Error::IqlParse { msg, line, col } => {
+                assert!(
+                    msg.contains("trailing"),
+                    "message must mention the trailing input: {msg}"
+                );
+                assert_eq!((line, col), (1, 12), "1-based: points at the trailing text");
+            }
+            other => panic!("expected IqlParse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_only_write_statements_fail_before_in_memory_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        {
+            let writable = StorageEngine::open_with_config(
+                path,
+                Some(Config {
+                    backend_kind: BackendKind::InMemory,
+                    ..Default::default()
+                }),
+            )
+            .expect("open writable");
+            let mut n1 = UnifiedNode::new(1);
+            n1.set_field("type", FieldValue::String("Doc".into()));
+            let mut n2 = UnifiedNode::new(2);
+            n2.set_field("type", FieldValue::String("Doc".into()));
+            writable.insert(&n1).unwrap();
+            writable.insert(&n2).unwrap();
+        }
+
+        let ro_storage = StorageEngine::open_with_config(
+            path,
+            Some(Config {
+                backend_kind: BackendKind::InMemory,
+                read_only: true,
+                ..Default::default()
+            }),
+        )
+        .expect("open read-only");
+        let ex = Executor::new(&ro_storage);
+
+        let before_labels = ro_storage.label_intern.lock().len();
+
+        let err_insert = ex
+            .execute_statement(Statement::Insert(InsertStatement {
+                node_id: 3,
+                node_type: "Doc".into(),
+                fields: BTreeMap::new(),
+                vector: None,
+            }))
+            .expect_err("INSERT must fail in read-only mode");
+        assert!(
+            matches!(err_insert, Error::Validation { .. }),
+            "{err_insert:?}"
+        );
+
+        let err_relate = ex
+            .execute_statement(Statement::Relate(RelateStatement {
+                source_id: 1,
+                target_id: 2,
+                label: "SHOULD_NOT_INTERN".into(),
+                weight: None,
+            }))
+            .expect_err("RELATE must fail before interning labels");
+        assert!(
+            matches!(err_relate, Error::Validation { .. }),
+            "{err_relate:?}"
+        );
+
+        assert_eq!(
+            ro_storage.label_intern.lock().len(),
+            before_labels,
+            "read-only RELATE must not mutate label_intern in memory"
+        );
     }
 }

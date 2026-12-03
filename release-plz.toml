@@ -4,7 +4,6 @@
 [workspace]
 # Publish all workspace crates in dependency order
 publish = true
-# Don't publish these crates (no public API)
 publish_allow_dirty = false
 
 # Release only when the Release PR is merged (not on every main push):
@@ -47,7 +46,7 @@ changelog_update = true
 
 [[package]]
 name = "vantadb"
-changelog_path = "docs/CHANGELOG.md"
+changelog_path = "CHANGELOG.md"
 
 [[package]]
 name = "vantadb-wasm"
@@ -85,7 +84,7 @@ release = false
 # Changelog header — must stay byte-compatible with the docs frontmatter
 # (scripts/docs/check-docs.mjs gates on title+kind): release-plz rewrites
 # everything above `## [Unreleased]`, so the frontmatter must live here
-# (otherwise the next release strips it from docs/CHANGELOG.md).
+# (otherwise the next release strips it from CHANGELOG.md).
 [changelog]
 header = """---
 title: Changelog

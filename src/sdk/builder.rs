@@ -19,7 +19,9 @@ pub struct Embedded {
     /// Serializes `supersede()`'s read-modify-write (REVIEW-13): the engine's
     /// `insert_lock` only covers the individual write, not the SDK-level
     /// read + idempotency check, so two concurrent supersedes could both pass
-    /// the guard and double-mark the record. Shared across clones via `Arc`.
+    /// the guard and double-mark the record. Shared across clones via `Arc` —
+    /// and, since FIND-661, across `Embedded` wrappers over the same engine:
+    /// the `Arc` is the engine-owned `sdk_supersede_lock`.
     /// ponytail: global supersede lock - rare admin op; per-namespace striping
     /// if contention ever matters.
     pub(crate) supersede_lock: Arc<Mutex<()>>,
@@ -28,7 +30,8 @@ pub struct Embedded {
     /// only covers the individual insert, not the SDK-level read + decision,
     /// so two concurrent merges could both decide against the same `existing`
     /// and persist the loser (arrival-order nondeterminism). Shared across
-    /// clones via `Arc`.
+    /// clones via `Arc` — and, since FIND-661, across `Embedded` wrappers
+    /// over the same engine (`sdk_merge_lock`).
     /// ponytail: global merge lock - merges are a sync/import path, not a hot
     /// path; per-key striped locks only if merge throughput ever matters.
     pub(crate) merge_lock: Arc<Mutex<()>>,
@@ -40,10 +43,44 @@ pub struct Embedded {
     /// writers can apply the same generation's text-index decrement twice
     /// (a second decrement would drive the term df negative).
     /// `resolve_existing_for_write` keeps a read guard for decision-only
-    /// callers (`merge_record_inner`). Shared across clones via `Arc`.
+    /// callers (`merge_record_inner`). Shared across clones via `Arc` — and,
+    /// since FIND-651 (breach 2), across `Embedded` wrappers over the same
+    /// engine: the `Arc` is the engine-owned `sdk_purge_lock`, so a second
+    /// `from_engine` handle cannot run a concurrent purge on the same data.
     /// ponytail: global write serialization per handle - correctness first
     /// (DUR-03 r3); per-key striped locks only if write throughput demands it.
     pub(crate) purge_lock: Arc<RwLock<()>>,
+    /// Serializes the thread message read-modify-write (FIND-599): the
+    /// engine's `insert_lock` only covers the individual write, not the read +
+    /// append, so two concurrent `send_message` calls read the same message
+    /// list and the second insert drops the first message. Shared across
+    /// clones via `Arc` (same rationale as `merge_lock`) — and, since
+    /// FIND-661, across `Embedded` wrappers over the same engine
+    /// (`sdk_thread_message_lock`).
+    /// ponytail: one lock per area (messages / thread index) - thread writes
+    /// are not a hot path; striped locks only if contention ever matters.
+    pub(crate) thread_message_lock: Arc<Mutex<()>>,
+    /// Serializes the thread-index read-modify-write (FIND-600): the index is
+    /// a single JSON blob in `InternalMetadata`, so two concurrent
+    /// `create_thread` calls read the same id list and the second save drops
+    /// the first thread id (the thread then disappears from `list_threads`
+    /// and the purge never reaches it). Shared across clones via `Arc` — and,
+    /// since FIND-661, across `Embedded` wrappers over the same engine
+    /// (`sdk_thread_index_lock`).
+    pub(crate) thread_index_lock: Arc<Mutex<()>>,
+    /// Serializes skill optimistic lock check and commit (FIND-605): prevents
+    /// TOCTOU races between concurrent `update`/`patch` calls with the same
+    /// `expected_version`. Shared across clones via `Arc` — and, since
+    /// FIND-661, across `Embedded` wrappers over the same engine
+    /// (`sdk_skill_write_lock`).
+    pub(crate) skill_write_lock: Arc<Mutex<()>>,
+    /// FastGate deduplication filter instance shared across clones — and,
+    /// since FIND-661, across `Embedded` wrappers over the same engine: the
+    /// `Arc` is the engine-owned `sdk_dedup_filter` (dedup marks describe
+    /// the engine's data, so a per-wrapper filter let duplicates written
+    /// through a second handle evade detection).
+    /// `with_dedup_filter` still overrides per handle.
+    pub(crate) dedup_filter: Arc<crate::utils::duplicate_prevention::DuplicatePreventionFilter>,
 }
 
 impl std::fmt::Debug for Embedded {
@@ -62,13 +99,29 @@ impl Embedded {
     #[tracing::instrument(skip(engine))]
     pub fn from_engine(engine: Arc<StorageEngine>) -> Self {
         let config = engine.config.clone();
+        // FIND-651 (breach 2) / FIND-661: share the engine-owned SDK locks
+        // so every `Embedded` wrapper over this engine serializes its
+        // read-modify-writes against the others — fresh locks per wrapper
+        // let two handles purge (DUR-03 r3), supersede, merge, thread-write
+        // and skill-write the same data concurrently.
+        let purge_lock = engine.sdk_purge_lock.clone();
+        let supersede_lock = engine.sdk_supersede_lock.clone();
+        let merge_lock = engine.sdk_merge_lock.clone();
+        let thread_message_lock = engine.sdk_thread_message_lock.clone();
+        let thread_index_lock = engine.sdk_thread_index_lock.clone();
+        let skill_write_lock = engine.sdk_skill_write_lock.clone();
+        let dedup_filter = engine.sdk_dedup_filter.clone();
         Self {
             engine: Arc::new(RwLock::new(Some(engine))),
             audit: init_audit(&config),
             config,
-            supersede_lock: Arc::new(Mutex::new(())),
-            merge_lock: Arc::new(Mutex::new(())),
-            purge_lock: Arc::new(RwLock::new(())),
+            supersede_lock,
+            merge_lock,
+            purge_lock,
+            thread_message_lock,
+            thread_index_lock,
+            skill_write_lock,
+            dedup_filter,
         }
     }
 
@@ -77,18 +130,16 @@ impl Embedded {
     /// # Examples
     ///
     /// Opens a persistent database in a temporary directory. The directory is
-    /// removed after the engine is closed so the example leaves no files behind.
+    /// owned by a `TempDir`, so it is removed when the example ends — even if an
+    /// assertion panics (FIND-750). The `#`-prefixed lines are hidden from the
+    /// rendered docs.
     ///
     /// ```rust
     /// use vantadb::Embedded;
-    ///
-    /// let path = std::env::temp_dir().join(format!(
-    ///     "vantadb-open-example-{}",
-    ///     std::process::id()
-    /// ));
+    /// # let tmp = tempfile::tempdir().expect("tempdir");
+    /// let path = tmp.path().join("db");
     /// let db = Embedded::open(&path).expect("open database");
     /// db.close().expect("close database");
-    /// let _ = std::fs::remove_dir_all(&path);
     /// ```
     #[tracing::instrument(skip(path), err)]
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -167,13 +218,28 @@ impl Embedded {
             &final_config.storage_path,
             Some(final_config.clone()),
         )?;
+        // FIND-651 (breach 2) / FIND-661: same engine-owned SDK locks as
+        // `from_engine` — any later `Embedded::from_engine(db.engine_handle()?)`
+        // wrapper then shares these exact `Arc`s instead of getting
+        // independent ones.
+        let purge_lock = engine.sdk_purge_lock.clone();
+        let supersede_lock = engine.sdk_supersede_lock.clone();
+        let merge_lock = engine.sdk_merge_lock.clone();
+        let thread_message_lock = engine.sdk_thread_message_lock.clone();
+        let thread_index_lock = engine.sdk_thread_index_lock.clone();
+        let skill_write_lock = engine.sdk_skill_write_lock.clone();
+        let dedup_filter = engine.sdk_dedup_filter.clone();
         let embedded = Self {
             engine: Arc::new(RwLock::new(Some(Arc::new(engine)))),
             audit: init_audit(&final_config),
             config: final_config,
-            supersede_lock: Arc::new(Mutex::new(())),
-            merge_lock: Arc::new(Mutex::new(())),
-            purge_lock: Arc::new(RwLock::new(())),
+            supersede_lock,
+            merge_lock,
+            purge_lock,
+            thread_message_lock,
+            thread_index_lock,
+            skill_write_lock,
+            dedup_filter,
         };
         if !embedded.config.read_only {
             embedded.ensure_indexes_current()?;
@@ -181,7 +247,9 @@ impl Embedded {
         Ok(embedded)
     }
 
-    pub(crate) fn engine_handle(&self) -> Result<Arc<StorageEngine>> {
+    /// Returns the underlying storage engine handle for testing and low-level engine operations.
+    #[doc(hidden)]
+    pub fn engine_handle(&self) -> Result<Arc<StorageEngine>> {
         self.engine.read().clone().ok_or(Error::NotInitialized)
     }
 
@@ -210,9 +278,19 @@ impl Embedded {
             engine: Arc::new(RwLock::new(None)),
             audit: init_audit(&config),
             config,
+            // No engine → no shared data to serialize; fresh locks and a
+            // fresh dedup filter are correct and INTENTIONALLY per-handle
+            // (engine-dependent ops fail `NotInitialized` before reaching
+            // them — there is no `sdk_*` state to clone).
             supersede_lock: Arc::new(Mutex::new(())),
             merge_lock: Arc::new(Mutex::new(())),
             purge_lock: Arc::new(RwLock::new(())),
+            thread_message_lock: Arc::new(Mutex::new(())),
+            thread_index_lock: Arc::new(Mutex::new(())),
+            skill_write_lock: Arc::new(Mutex::new(())),
+            dedup_filter: Arc::new(
+                crate::utils::duplicate_prevention::DuplicatePreventionFilter::default(),
+            ),
         }
     }
 
@@ -230,14 +308,63 @@ impl Embedded {
         pipeline.search(self, namespace, query, query_vector)
     }
 
+    /// Run the GraphRAG pipeline with a custom pipeline configuration.
+    pub fn graphrag_search_with_pipeline(
+        &self,
+        namespace: &str,
+        query: Option<&str>,
+        query_vector: Option<&[f32]>,
+        pipeline: &GraphRagPipeline,
+    ) -> Result<GraphRagResult> {
+        pipeline.search(self, namespace, query, query_vector)
+    }
+
+    /// Builds a [`SkillStore`](crate::skills::SkillStore) that shares this handle's skill write lock (FIND-605).
+    pub fn skill_store<'e>(&self, engine: &'e StorageEngine) -> crate::skills::SkillStore<'e> {
+        crate::skills::SkillStore::with_shared_lock(engine, self.skill_write_lock.clone())
+    }
+
+    /// Override the deduplication filter (useful for tests or custom sizing).
+    pub fn with_dedup_filter(
+        mut self,
+        filter: Arc<crate::utils::duplicate_prevention::DuplicatePreventionFilter>,
+    ) -> Self {
+        self.dedup_filter = filter;
+        self
+    }
+
+    /// Access the active deduplication filter.
+    pub fn dedup_filter(
+        &self,
+    ) -> Arc<crate::utils::duplicate_prevention::DuplicatePreventionFilter> {
+        Arc::clone(&self.dedup_filter)
+    }
+
     // ── Agentic Threads ──
+
+    /// Builds a [`ThreadStore`] that shares this handle's thread locks.
+    ///
+    /// The SDK builds one store per call, so a store's own locks would not
+    /// serialize anything: sharing them makes concurrent callers (the MCP
+    /// server serves requests in parallel) serialize their read-modify-write
+    /// instead of losing updates (FIND-599/FIND-600).
+    fn thread_store<'e>(&self, engine: &'e StorageEngine) -> ThreadStore<'e> {
+        ThreadStore::with_shared_locks(
+            engine,
+            self.thread_message_lock.clone(),
+            self.thread_index_lock.clone(),
+        )
+    }
 
     /// Create a new conversation thread.
     ///
-    /// Returns the thread's numeric ID. Pass `ttl_secs` for auto-expiry.
+    /// Returns the thread's numeric ID. Pass `ttl_secs` for a TTL window of
+    /// that many seconds of **inactivity** — each `send_message` re-arms it —
+    /// which is evaluated by [`Self::purge_expired_threads`]: there is no
+    /// background expiry (FIND-800).
     pub fn create_thread(&self, title: &str, ttl_secs: Option<u64>) -> Result<u128> {
         let engine = self.engine_handle()?;
-        let store = ThreadStore::new(&engine);
+        let store = self.thread_store(&engine);
         store.create(
             CreateThread {
                 title,
@@ -251,14 +378,14 @@ impl Embedded {
     /// Append a message to a thread.
     pub fn send_message(&self, thread_id: u128, role: &str, content: &str) -> Result<()> {
         let engine = self.engine_handle()?;
-        let store = ThreadStore::new(&engine);
+        let store = self.thread_store(&engine);
         store.send_message(thread_id, role, content, HashMap::new(), None)
     }
 
     /// Retrieve a thread by its ID.
     pub fn get_thread(&self, thread_id: u128) -> Result<Option<crate::agentic::MessageThread>> {
         let engine = self.engine_handle()?;
-        let store = ThreadStore::new(&engine);
+        let store = self.thread_store(&engine);
         store.get(thread_id)
     }
 
@@ -269,14 +396,14 @@ impl Embedded {
         offset: usize,
     ) -> Result<Vec<crate::agentic::MessageThread>> {
         let engine = self.engine_handle()?;
-        let store = ThreadStore::new(&engine);
+        let store = self.thread_store(&engine);
         store.list(limit, offset)
     }
 
     /// Delete a thread by its ID.
     pub fn delete_thread(&self, thread_id: u128) -> Result<()> {
         let engine = self.engine_handle()?;
-        let store = ThreadStore::new(&engine);
+        let store = self.thread_store(&engine);
         store.delete(thread_id)
     }
 
@@ -285,7 +412,7 @@ impl Embedded {
     /// Returns the number of threads removed.
     pub fn purge_expired_threads(&self) -> Result<usize> {
         let engine = self.engine_handle()?;
-        let store = ThreadStore::new(&engine);
+        let store = self.thread_store(&engine);
         store.purge_expired_threads()
     }
 
@@ -317,10 +444,16 @@ impl Embedded {
 
     // ── Filesystem Snapshots ──
 
-    /// Create an instant filesystem snapshot via hard links (Unix) or copy (Windows).
+    /// Create a filesystem snapshot via hard links for immutable files and copies
+    /// for mutable files (Unix), or copies on Windows.
     ///
-    /// All data files in the storage directory are hard-linked into
-    /// `<data_dir>/snapshots/<name>`, giving an O(1) point-in-time image.
+    /// Data and backend files are captured under `<data_dir>/snapshots/<name>`.
+    /// RocksDB uses a native checkpoint before its files are copied.
+    /// The capture holds the engine's write quiesce lock across the whole
+    /// mirror (FIND-651): concurrent writers block up to
+    /// `insert_lock_timeout_ms` and then fail with a retriable
+    /// [`crate::error::Error::Timeout`]; the snapshot always observes a file
+    /// set frozen at a commit boundary.
     pub fn create_snapshot(&self, name: &str) -> Result<crate::storage::FsSnapshot> {
         let engine = self.engine_handle()?;
         engine.create_snapshot(name)
@@ -347,11 +480,26 @@ impl Embedded {
     /// with `NotFound` if the snapshot does not exist, stages the live data
     /// directory aside with rollback-on-failure, copies the snapshot contents
     /// back, and reopens a fresh engine over the restored directory (indexes
-    /// rebuild from storage on open). See
+    /// rebuild from storage on open). Complete snapshots must match
+    /// `config.backend_kind`; restore does not migrate backends. See
     /// [`StorageEngine::snapshot_restore`] for the full safety contract.
     pub fn restore_from(config: Config, name: &str) -> Result<Self> {
-        StorageEngine::snapshot_restore(Path::new(&config.storage_path), name)?;
+        StorageEngine::snapshot_restore_for_backend(
+            Path::new(&config.storage_path),
+            name,
+            config.backend_kind,
+        )?;
         Self::open_with_config(config)
+    }
+
+    /// Restore and reopen, reporting whether the snapshot included backend state.
+    pub fn restore_from_with_backend(config: Config, name: &str) -> Result<(Self, bool)> {
+        let (_, backend_restored) = StorageEngine::snapshot_restore_for_backend(
+            Path::new(&config.storage_path),
+            name,
+            config.backend_kind,
+        )?;
+        Ok((Self::open_with_config(config)?, backend_restored))
     }
 }
 
@@ -488,5 +636,67 @@ mod tests {
         let nodes = embedded.recover_archived_nodes(1).unwrap();
         assert_eq!(nodes.len(), 1, "should recover 1 node");
         assert_eq!(nodes[0].id, 100, "recovered node id should match");
+    }
+
+    #[test]
+    fn test_from_engine_shares_purge_lock_across_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Embedded::open(dir.path()).unwrap();
+        let engine = db.engine_handle().unwrap();
+
+        let w1 = Embedded::from_engine(engine.clone());
+        let w2 = Embedded::from_engine(engine);
+
+        assert!(
+            Arc::ptr_eq(&db.purge_lock, &w1.purge_lock),
+            "Embedded::from_engine must share purge_lock with original Embedded handle"
+        );
+        assert!(
+            Arc::ptr_eq(&w1.purge_lock, &w2.purge_lock),
+            "multiple Embedded::from_engine wrappers on the same StorageEngine must share purge_lock"
+        );
+
+        let guard = w1.purge_lock.write();
+        assert!(
+            w2.purge_lock.try_write().is_none(),
+            "sibling wrapper must contend on the same purge_lock"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn test_from_engine_shares_sdk_locks_across_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Embedded::open(dir.path()).unwrap();
+        let engine = db.engine_handle().unwrap();
+
+        let w1 = Embedded::from_engine(engine.clone());
+        let w2 = Embedded::from_engine(engine);
+
+        assert!(Arc::ptr_eq(&db.supersede_lock, &w1.supersede_lock));
+        assert!(Arc::ptr_eq(&w1.supersede_lock, &w2.supersede_lock));
+        assert!(Arc::ptr_eq(&db.merge_lock, &w1.merge_lock));
+        assert!(Arc::ptr_eq(&w1.merge_lock, &w2.merge_lock));
+        assert!(Arc::ptr_eq(
+            &w1.thread_message_lock,
+            &w2.thread_message_lock
+        ));
+        assert!(Arc::ptr_eq(&w1.thread_index_lock, &w2.thread_index_lock));
+        assert!(Arc::ptr_eq(&w1.skill_write_lock, &w2.skill_write_lock));
+        assert!(Arc::ptr_eq(&w1.dedup_filter, &w2.dedup_filter));
+
+        let g1 = w1.supersede_lock.lock();
+        assert!(
+            w2.supersede_lock.try_lock().is_none(),
+            "sibling wrapper must contend on shared supersede_lock (FIND-661)"
+        );
+        drop(g1);
+
+        let g2 = w1.merge_lock.lock();
+        assert!(
+            w2.merge_lock.try_lock().is_none(),
+            "sibling wrapper must contend on shared merge_lock (FIND-661)"
+        );
+        drop(g2);
     }
 }

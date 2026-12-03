@@ -7,8 +7,9 @@ use vantadb::storage::StorageEngine;
 /// which names `tools/call` may dispatch (WIRE-02 enforces both symmetrically).
 ///
 /// Profiles are selected via the `VANTADB_MCP_PROFILE` environment variable:
-/// - `agent` (39 tools, default): Memory CRUD + search + IQL + threads + scenes + context engine + wiki read.
-/// - `full` (82 listed tools): everything listed, including code intelligence, skills, wiki write, dreams. Opt-in for compat.
+/// - `brain` (16 tools, default): Compact cognitive lifecycle surface (L0-L3) + `query_iql` + meta-tools + bugfix; dispatches every known tool.
+/// - `agent` (39 tools): Memory CRUD + search + IQL + threads + scenes + context engine + wiki read.
+/// - `full` (84 listed tools): everything listed, including code intelligence, skills, wiki write, dreams. Opt-in for compat.
 /// - `dev` (38 tools): Memory + graph + collections + maintenance + introspection. Recommended for Cursor (cap ~40).
 /// - `memory` (22 tools): Core memory CRUD + search + list only. For memory-only agents.
 ///
@@ -20,11 +21,14 @@ use vantadb::storage::StorageEngine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum McpProfile {
     /// Agent profile (39 tools) — memory + threads + scenes + context + wiki-read.
-    /// Default since WIRE-02 (previously `full`); opt back into the whole
+    /// Previous default since WIRE-02 (replaced by `brain`); opt back into the whole
     /// surface with `VANTADB_MCP_PROFILE=full`.
-    #[default]
     Agent,
-    /// Full profile (82 listed tools) — all listed base + extended families.
+    /// Brain profile (16 listed tools) — compact cognitive surface (L0-L3 + `query_iql` + meta-tools + bugfix).
+    /// Lists 16 tools while allowing execution of every known tool.
+    #[default]
+    Brain,
+    /// Full profile (84 listed tools) — all listed base + extended families.
     /// The 6 absorbed `code_*` projections stay dispatch-only (WIRE-02).
     Full,
     /// Developer profile (38 tools) — memory, graph, collections, key maintenance, axioms.
@@ -39,6 +43,7 @@ impl McpProfile {
     pub const fn as_str(self) -> &'static str {
         match self {
             McpProfile::Agent => "agent",
+            McpProfile::Brain => "brain",
             McpProfile::Full => "full",
             McpProfile::Dev => "dev",
             McpProfile::Memory => "memory",
@@ -52,12 +57,45 @@ impl std::str::FromStr for McpProfile {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
             "agent" => Ok(McpProfile::Agent),
+            "brain" => Ok(McpProfile::Brain),
             "full" => Ok(McpProfile::Full),
             "dev" => Ok(McpProfile::Dev),
             "memory" => Ok(McpProfile::Memory),
             other => Err(format!(
-                "Invalid VANTADB_MCP_PROFILE: '{other}'. Valid values: agent, full, dev, memory"
+                "Invalid VANTADB_MCP_PROFILE: '{other}'. Valid values: agent, brain, full, dev, memory"
             )),
+        }
+    }
+}
+
+/// First `vanta-cli` release that ships the `brain` profile (FIND-626).
+const MIN_BRAIN_PROFILE_VERSION: &str = "0.10.0";
+
+/// Resolves `VANTADB_MCP_PROFILE`, warning (never failing the server) on a value
+/// this build does not know.
+///
+/// Silently defaulting used to serve a different tool surface than the operator
+/// asked for: `VANTADB_MCP_PROFILE=fll` served 16 listed tools instead of 84 with
+/// no message at all, and a pre-`brain` build turned `brain` into `agent`
+/// unnoticed. The parse error already names the value and lists the valid ones.
+fn resolve_profile(raw: &str) -> McpProfile {
+    let value = raw.trim();
+    match value.parse::<McpProfile>() {
+        Ok(profile) => profile,
+        Err(reason) => {
+            // Unreachable while this build ships `brain`; kept so an older build
+            // says *why* the name it accepts is not honoured here.
+            let hint = if value.eq_ignore_ascii_case("brain") {
+                format!(" 'brain' requires vanta-cli >= {MIN_BRAIN_PROFILE_VERSION}.")
+            } else {
+                String::new()
+            };
+            tracing::warn!(
+                "{};{hint} falling back to '{}'.",
+                reason,
+                McpProfile::default().as_str()
+            );
+            McpProfile::default()
         }
     }
 }
@@ -95,7 +133,7 @@ pub struct McpConfig {
     pub max_skill_resource_bytes: usize,
     /// Max total bytes for a skill — content plus all resource files (default: 50 MB).
     pub max_skill_total_bytes: usize,
-    /// Tool surface profile (default: Agent, WIRE-02). Set via VANTADB_MCP_PROFILE env var.
+    /// Tool surface profile (default: Brain). Set via VANTADB_MCP_PROFILE env var.
     pub profile: McpProfile,
     /// Max tokens per embed_texts call (heuristic len/4, default 25k). Tunable to force truncation in tests.
     pub max_embed_tokens: usize,
@@ -129,6 +167,15 @@ pub struct McpConfig {
     /// VER-04: injection-audit sink (append-only JSONL + rotation). `None`
     /// (default) disables audit. Set via `VANTADB_MCP_AUDIT_LOG`.
     pub audit: Option<std::sync::Arc<vantadb::audit::AuditLogger>>,
+    /// FIND-684 (VB-3/VB-22): opt-in strict enforcement for `Brain` so
+    /// `tools/call` only dispatches the 16 listed tools instead of every known tool.
+    /// Set via `VANTADB_MCP_STRICT_PROFILE` (`1`/`true`/`yes`). Default `false`.
+    pub strict_profile: bool,
+    /// FIND-684 (VB-3/VB-22): optional explicit tool allowlist (comma-separated
+    /// tool names via `VANTADB_MCP_ALLOW_TOOLS`). Empty = no extra allowlist;
+    /// non-empty = both `tools/list` and `tools/call` reject any tool outside
+    /// this set before side effects run.
+    pub allow_tools: std::collections::HashSet<String>,
 }
 
 impl Default for McpConfig {
@@ -159,6 +206,8 @@ impl Default for McpConfig {
             injection_tainted: Vec::new(),
             injection_include_tainted: false,
             audit: None,
+            strict_profile: false,
+            allow_tools: std::collections::HashSet::new(),
         }
     }
 }
@@ -169,12 +218,12 @@ impl McpConfig {
     /// Reads `VANTADB_MCP_BYTE_BUDGET` env var, clamped to
     /// `[min_byte_budget, max_byte_budget]`.
     pub fn from_storage(storage: &StorageEngine) -> Self {
-        let profile = std::env::var("VANTADB_MCP_PROFILE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_default();
+        let profile = match std::env::var("VANTADB_MCP_PROFILE") {
+            Ok(raw) => resolve_profile(&raw),
+            Err(_) => McpProfile::default(),
+        };
         let mut config = Self {
-            max_concurrency: storage.config.max_blocking_threads,
+            max_concurrency: storage.config().max_blocking_threads,
             profile,
             ..Default::default()
         };
@@ -209,6 +258,19 @@ impl McpConfig {
         if let Ok(path) = std::env::var("VANTADB_MCP_AUDIT_LOG") {
             config.audit = crate::governance::open_audit(&path);
         }
+        if let Ok(raw) = std::env::var("VANTADB_MCP_STRICT_PROFILE") {
+            config.strict_profile = matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            );
+        }
+        if let Ok(raw) = std::env::var("VANTADB_MCP_ALLOW_TOOLS") {
+            config.allow_tools = raw
+                .split(',')
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+        }
         config
     }
 
@@ -228,6 +290,26 @@ impl McpConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_brain_parse_and_str() {
+        use std::str::FromStr;
+        assert_eq!(McpProfile::from_str("brain").unwrap(), McpProfile::Brain);
+        assert_eq!(McpProfile::from_str("Brain").unwrap(), McpProfile::Brain);
+        assert_eq!(McpProfile::Brain.as_str(), "brain");
+    }
+
+    #[test]
+    fn unknown_profile_falls_back_to_default_instead_of_silently_differing() {
+        // The env var is process-global and racy under nextest, so the pure
+        // resolver is what gets pinned: a typo must land on the default, and a
+        // valid (even padded/cased) value must be honoured exactly.
+        assert_eq!(resolve_profile("fll"), McpProfile::default());
+        assert_eq!(resolve_profile(""), McpProfile::default());
+        assert_eq!(resolve_profile(" brain "), McpProfile::Brain);
+        assert_eq!(resolve_profile("FULL"), McpProfile::Full);
+        assert_eq!(resolve_profile("memory"), McpProfile::Memory);
+    }
 
     #[test]
     fn injection_policy_composes_acl_and_trust() {

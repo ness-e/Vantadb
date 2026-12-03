@@ -3,17 +3,18 @@
 //! Contract: `docs/dev/strategy/DISTRIBUTION.md` §7 and `docs/specs/SPEC.md` L74 —
 //! "fallback avisado (`fallback: true`), nunca silencioso". This module is the
 //! single probe behind every *status* surface (CLI `status`, MCP
-//! `capabilities`, the `setup-embeddings.ps1` live test) so the notice text is
+//! `capabilities`, the `scripts/setup-embeddings.ps1` live test) so the notice text is
 //! never duplicated per binding.
 //!
 //! Both documented triggers are covered:
 //!
-//! - **(a) ONNX Runtime unusable** — [`ort::init_from`] loads the dylib and
+//! - **(a) ONNX Runtime unusable** — `ort::init_from` loads the dylib and
 //!   checks its version, returning `Err` instead of panicking: the exact
 //!   pre-check `src/llm.rs:341-419` runs before building a session (FIND-100).
-//! - **(b) model files missing** (`model.onnx` + `tokenizer.json`) — today the
-//!   provider degrades to deterministic dummy vectors in silence
-//!   (`src/llm.rs:206`, `src/llm.rs:526-531`).
+//! - **(b) model files missing** (`model.onnx` + `tokenizer.json`) — the
+//!   provider has no real session: strict mode fails closed
+//!   (`Error::Embedding`) and non-strict inserts are stored WITHOUT a vector
+//!   (`src/executor.rs` FIND-485) — synthetic vectors are never persisted.
 //!
 //! Approximation (deliberate, documented): files present ⇒ assumed real. A
 //! present-but-corrupt model still degrades silently inside the provider;
@@ -31,16 +32,20 @@ use crate::config::Config;
 
 /// Remedy printed with every degraded notice (DISTRIBUTION §7).
 pub const REMEDY: &str =
-    "pwsh setup-embeddings.ps1, then verify: python embeddings/verify.py --check";
+    "pwsh scripts/setup-embeddings.ps1, then verify: python embeddings/verify.py --check";
 
 /// Snapshot of the local-embedding setup, shaped for status surfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingHealth {
     /// Effective provider (`VANTADB_EMBEDDING_PROVIDER`; default `ollama`).
     pub provider: String,
-    /// `true` = deterministic dummy embeddings confirmed; `false` = local setup
-    /// verified; `null` = not applicable (remote provider, or this build has no
-    /// `embed-local` feature) — remote degradation is reported per call (EMB-13).
+    /// `true` = local embedding setup degraded (model files missing or ONNX
+    /// Runtime unusable): embedding calls fail closed in strict mode and
+    /// non-strict inserts are stored without a vector — no synthetic
+    /// embeddings are ever served or persisted (FIND-484); `false` = local
+    /// setup verified; `null` = not applicable (remote provider, or this build
+    /// has no `embed-local` feature) — remote degradation is reported per call
+    /// (EMB-13).
     pub fallback: Option<bool>,
     /// Degradation trigger, from the DISTRIBUTION §6 vocabulary: `"model"` or
     /// `"dylib"`. `null` when not degraded / not applicable.
@@ -53,6 +58,30 @@ pub struct EmbeddingHealth {
     pub model_present: Option<bool>,
     /// User-facing notice — present only when `fallback == true`.
     pub notice: Option<String>,
+    /// Diagnostic status: "Ready" (model loaded/verified), "StrictUnavailable" (model missing in strict mode),
+    /// "DegradedDummy" (model missing, non-strict — historical wire name kept
+    /// for compatibility; the engine still serves no synthetic embeddings:
+    /// nodes are stored without a vector), "NotApplicable" (no embed-local
+    /// feature or remote provider).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+impl EmbeddingHealth {
+    /// Returns true if the embedding provider is fully loaded and ready for inference.
+    pub fn is_ready(&self) -> bool {
+        self.status.as_deref() == Some("Ready")
+    }
+
+    /// Returns true if this build lacks local ONNX embedding capabilities or is using a remote provider.
+    pub fn is_not_applicable(&self) -> bool {
+        self.status.as_deref() == Some("NotApplicable")
+    }
+
+    /// Returns true if local embeddings are missing and strict mode is active (fail-closed).
+    pub fn is_strict_unavailable(&self) -> bool {
+        self.status.as_deref() == Some("StrictUnavailable")
+    }
 }
 
 /// Probe the effective embedding setup (env-aware, cheap, never panics).
@@ -60,7 +89,14 @@ pub fn embedding_health() -> EmbeddingHealth {
     let cfg = Config::default().llm_cfg();
     #[cfg(feature = "embed-local")]
     {
-        health_for(&cfg.embedding_provider, &cfg.local_model_path)
+        // FIND-697: same resolution the provider uses, so `capabilities`
+        // reports the model the session would actually load.
+        let model_dir = crate::config::resolve_local_model_path(&cfg.local_model_path);
+        health_for(
+            &cfg.embedding_provider,
+            &model_dir.to_string_lossy(),
+            cfg.strict_embeddings,
+        )
     }
     #[cfg(not(feature = "embed-local"))]
     {
@@ -75,15 +111,16 @@ pub fn embedding_health() -> EmbeddingHealth {
 
 /// Build the health snapshot for a given provider/model dir (pure routing).
 #[cfg(feature = "embed-local")]
-fn health_for(provider: &str, model_dir: &str) -> EmbeddingHealth {
+fn health_for(provider: &str, model_dir: &str, strict_embeddings: bool) -> EmbeddingHealth {
     // Mirrors `get_embedding_provider()` feature routing: with `remote-inference`
     // only `openai`/`ollama` are remote; without it, everything routes local.
     if routes_to_local(provider) {
-        return local_health(
+        return local_health_with_strict(
             provider,
             model_dir,
             model_files_present(model_dir),
             ort_load_error(),
+            strict_embeddings,
         );
     }
     not_applicable(
@@ -96,8 +133,11 @@ fn health_for(provider: &str, model_dir: &str) -> EmbeddingHealth {
 }
 
 /// Routing mirror of `get_embedding_provider()` (src/llm.rs:57-111).
+///
+/// `pub(crate)`: the INSERT path (`src/executor.rs`) routes the same way to
+/// decide whether a provider vector is real or synthetic (FIND-485).
 #[cfg(feature = "embed-local")]
-fn routes_to_local(provider: &str) -> bool {
+pub(crate) fn routes_to_local(provider: &str) -> bool {
     #[cfg(feature = "remote-inference")]
     {
         !matches!(provider, "openai" | "ollama")
@@ -111,12 +151,23 @@ fn routes_to_local(provider: &str) -> bool {
 
 /// Verdict for the local ONNX path from already-probed facts (pure — testable
 /// without touching the environment).
-#[cfg(feature = "embed-local")]
+#[cfg(all(test, feature = "embed-local"))]
 fn local_health(
     provider: &str,
     model_dir: &str,
     model_present: bool,
     ort_err: Option<String>,
+) -> EmbeddingHealth {
+    local_health_with_strict(provider, model_dir, model_present, ort_err, false)
+}
+
+#[cfg(feature = "embed-local")]
+fn local_health_with_strict(
+    provider: &str,
+    model_dir: &str,
+    model_present: bool,
+    ort_err: Option<String>,
+    strict_embeddings: bool,
 ) -> EmbeddingHealth {
     let mut problems = Vec::new();
     if !model_present {
@@ -128,6 +179,13 @@ fn local_health(
         problems.push(format!("ONNX Runtime unusable: {err}"));
     }
     let degraded = !problems.is_empty();
+    let status = if !degraded {
+        Some("Ready".to_string())
+    } else if strict_embeddings {
+        Some("StrictUnavailable".to_string())
+    } else {
+        Some("DegradedDummy".to_string())
+    };
     let reason = if degraded {
         // Closed vocabulary (DISTRIBUTION §6): prefer the actionable trigger.
         Some(if model_present { "dylib" } else { "model" }.to_string())
@@ -135,7 +193,14 @@ fn local_health(
         None
     };
     let detail = if degraded {
-        Some(problems.join("; "))
+        let base = problems.join("; ");
+        if strict_embeddings {
+            Some(format!(
+                "{base}; strict mode active (operations fail closed)"
+            ))
+        } else {
+            Some(base)
+        }
     } else {
         None
     };
@@ -146,18 +211,25 @@ fn local_health(
         detail: detail.clone(),
         model_dir: Some(model_dir.to_string()),
         model_present: Some(model_present),
-        notice: detail.map(|d| build_notice(&d)),
+        notice: detail.as_ref().map(|d| build_notice(d)),
+        status,
     }
 }
 
 /// The notice contract (DISTRIBUTION §7): machine-readable flag + consequence
 /// + remedy, in one line.
+///
+/// FIND-484: the text must describe the fail-closed reality — the engine
+/// never serves or persists synthetic embeddings (strict mode returns
+/// `Error::Embedding`; non-strict inserts are stored without a vector), so
+/// the old "serves deterministic dummy embeddings" claim was simply false.
 #[cfg(feature = "embed-local")]
 fn build_notice(detail: &str) -> String {
     format!(
         "[vantadb] Local embeddings degraded (fallback: true): {detail}. \
-         VantaDB serves deterministic dummy embeddings — recall is NOT semantic \
-         until restored. Fix: {REMEDY}"
+         Recall is NOT semantic until restored — the engine fails closed \
+         (strict mode) or stores nodes without a vector; it never serves \
+         synthetic embeddings. Fix: {REMEDY}"
     )
 }
 
@@ -171,6 +243,7 @@ fn not_applicable(provider: &str, detail: &str) -> EmbeddingHealth {
         model_dir: None,
         model_present: None,
         notice: None,
+        status: Some("NotApplicable".to_string()),
     }
 }
 
@@ -179,23 +252,17 @@ fn not_applicable(provider: &str, detail: &str) -> EmbeddingHealth {
 /// Mirrors the candidate lists of `try_load_tokenizer` / `load_session_inner`
 /// (`src/llm.rs:272-304`, `src/llm.rs:421-466`), including their one-level scan
 /// over the model dir.
+///
+/// `pub(crate)`: the INSERT path (`src/executor.rs`) uses the same predicate to
+/// decide whether a provider vector is real or synthetic (FIND-485).
 #[cfg(feature = "embed-local")]
-fn model_files_present(dir: &str) -> bool {
-    use std::path::{Path, PathBuf};
-
-    let base = Path::new(dir);
-    let onnx_candidates = [
-        base.join("model.onnx"),
-        base.join("onnx/model.onnx"),
-        base.join("model_int8.onnx"),
-        PathBuf::from("embeddings/models/multilingual-e5-small/onnx/model.onnx"),
-    ];
-    let tokenizer_candidates = [
-        base.join("tokenizer.json"),
-        base.join("../tokenizer.json"),
-        base.join("../../tokenizer.json"),
-        PathBuf::from("embeddings/models/multilingual-e5-small/tokenizer.json"),
-    ];
+pub(crate) fn model_files_present(dir: &str) -> bool {
+    // FIND-703: reuse the provider's own candidate lists instead of keeping a
+    // second copy with a different policy. A health probe that disagrees with
+    // the loader is worse than no probe (it reported Ready while strict mode
+    // failed closed).
+    let onnx_candidates = crate::llm::LocalOnnxProvider::model_path_candidates(dir);
+    let tokenizer_candidates = crate::llm::LocalOnnxProvider::tokenizer_candidates(dir);
     let entries = entries_one_level(dir);
     let has_onnx = onnx_candidates.iter().any(|p| p.exists())
         || entries.iter().any(|p| {
@@ -290,6 +357,16 @@ fn resolve_ort_dylib_path() -> std::path::PathBuf {
 /// panic `ort::api()` would raise (FIND-100).
 #[cfg(feature = "embed-local")]
 fn ort_load_error_at(path: &std::path::Path) -> Option<String> {
+    // FIND-643: on a CPU below the ISA the official dylib needs, `init_from`
+    // cannot return an `Err` — the process dies on SIGILL before that. Gate on
+    // CPU features first and surface a typed reason through the same
+    // "dylib unusable" health path.
+    if let Err(missing) = crate::llm::ort_cpu_gate() {
+        return Some(format!(
+            "CPU does not satisfy the ONNX Runtime ISA requirement (missing `{missing}`); \
+             the official binary would terminate the process with SIGILL"
+        ));
+    }
     ort::init_from(path).err().map(|e| e.to_string())
 }
 
@@ -320,12 +397,22 @@ mod tests {
         assert_eq!(health.model_present, Some(false));
         let notice = health.notice.expect("degraded status must carry a notice");
         assert!(notice.contains("fallback: true"), "notice: {notice}");
+        // FIND-484: fail-closed guidance — the engine no longer claims to
+        // serve dummy embeddings; the notice must say what actually happens.
+        assert!(notice.contains("fails closed"), "notice: {notice}");
         assert!(
-            notice.contains("deterministic dummy embeddings"),
+            notice.contains("stores nodes without a vector"),
+            "notice: {notice}"
+        );
+        assert!(
+            notice.contains("never serves synthetic embeddings"),
             "notice: {notice}"
         );
         assert!(notice.contains("NOT semantic"), "notice: {notice}");
-        assert!(notice.contains("setup-embeddings.ps1"), "notice: {notice}");
+        assert!(
+            notice.contains("scripts/setup-embeddings.ps1"),
+            "notice: {notice}"
+        );
         assert!(
             notice.contains("embeddings/verify.py --check"),
             "notice: {notice}"
@@ -346,7 +433,10 @@ mod tests {
         let notice = health.notice.expect("degraded status must carry a notice");
         assert!(notice.contains("fallback: true"), "notice: {notice}");
         assert!(notice.contains("ONNX Runtime unusable"), "notice: {notice}");
-        assert!(notice.contains("setup-embeddings.ps1"), "notice: {notice}");
+        assert!(
+            notice.contains("scripts/setup-embeddings.ps1"),
+            "notice: {notice}"
+        );
     }
 
     // Setup sano → sin aviso (no false alarms).
@@ -377,5 +467,35 @@ mod tests {
         let health = not_applicable("ollama", "remote provider");
         assert_eq!(health.fallback, None);
         assert!(health.notice.is_none());
+        assert_eq!(health.status.as_deref(), Some("NotApplicable"));
+        assert!(health.is_not_applicable());
+    }
+
+    #[test]
+    fn def08_diagnostic_status_distinguishes_modes() {
+        // 1. Ready
+        let ready = local_health_with_strict("local", "anywhere", true, None, true);
+        assert_eq!(ready.status.as_deref(), Some("Ready"));
+        assert!(ready.is_ready());
+
+        // 2. StrictUnavailable (model missing + strict mode active)
+        let strict = local_health_with_strict("local", &no_such_dir(), false, None, true);
+        assert_eq!(strict.status.as_deref(), Some("StrictUnavailable"));
+        assert!(strict.is_strict_unavailable());
+        assert!(strict
+            .detail
+            .as_ref()
+            .unwrap()
+            .contains("strict mode active"));
+
+        // 3. DegradedDummy (model missing + non-strict dummy allowed)
+        let dummy = local_health_with_strict("local", &no_such_dir(), false, None, false);
+        assert_eq!(dummy.status.as_deref(), Some("DegradedDummy"));
+        assert_eq!(dummy.fallback, Some(true));
+
+        // 4. NotApplicable
+        let na = not_applicable("openai", "remote");
+        assert_eq!(na.status.as_deref(), Some("NotApplicable"));
+        assert!(na.is_not_applicable());
     }
 }

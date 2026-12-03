@@ -1,0 +1,180 @@
+{
+  "benchmark": "encrypted_p99",
+  "finding": "FIND-670",
+  "timestamp": "2026-11-29T00:51:25-0400",
+  "command": {
+    "plaintext": "cargo bench -p vantadb --bench encrypted_p99 -j 2",
+    "encrypted": "cargo bench -p vantadb --bench encrypted_p99 -j 2 --features encryption",
+    "env": {
+      "ENCRYPTED_P99_SCALE": "25000",
+      "ENCRYPTED_P99_RUNS": "1",
+      "protocol": "3+3 interleaved (P1,E1,P2,E2,P3,E3); one invocation = one run"
+    }
+  },
+  "bench_source": "benches/encrypted_p99.rs",
+  "dataset": "GloVe-100 (data/benchmark/glove-100), 25000 x 100d, 1000 queries, top_k=10",
+  "dataset_note": "BENCHMARKS 22.4 measured the synthetic 1536d dataset this bench used in 2026-10; the bench now loads GloVe-100d, so the two series are NOT comparable",
+  "criterion_fixed_before": "gate A (budget violated) if max(plaintext) * 1.15 < min(encrypted); gate B (budget met) if max(encrypted) < min(plaintext) * 1.15",
+  "runs": [
+    {
+      "mode": "plaintext",
+      "wal": "3",
+      "n": 25000,
+      "runs": "1",
+      "insert": 176.435,
+      "p50": 4.3636,
+      "p95": 7.5554,
+      "p99": 47.3191,
+      "flush": 0.32,
+      "cold": 1.439,
+      "hits": "10",
+      "ram": "ok",
+      "tag": "P1"
+    },
+    {
+      "mode": "encrypted",
+      "wal": "5",
+      "n": 25000,
+      "runs": "1",
+      "insert": 136.528,
+      "p50": 4.6154,
+      "p95": 7.324,
+      "p99": 37.145,
+      "flush": 0.26,
+      "cold": 1.295,
+      "hits": "10",
+      "ram": "ok",
+      "tag": "E1"
+    },
+    {
+      "mode": "plaintext",
+      "wal": "3",
+      "n": 25000,
+      "runs": "1",
+      "insert": 131.321,
+      "p50": 3.5047,
+      "p95": 4.1066,
+      "p99": 4.5452,
+      "flush": 1.603,
+      "cold": 0.924,
+      "hits": "10",
+      "ram": "ok",
+      "tag": "P2"
+    },
+    {
+      "mode": "encrypted",
+      "wal": "5",
+      "n": 25000,
+      "runs": "1",
+      "insert": 136.932,
+      "p50": 4.7466,
+      "p95": 6.1574,
+      "p99": 8.7401,
+      "flush": 0.305,
+      "cold": 1.4,
+      "hits": "10",
+      "ram": "ok",
+      "tag": "E2"
+    },
+    {
+      "mode": "plaintext",
+      "wal": "3",
+      "n": 25000,
+      "runs": "1",
+      "insert": 137.76,
+      "p50": 3.3841,
+      "p95": 4.232,
+      "p99": 4.8816,
+      "flush": 1.617,
+      "cold": 0.935,
+      "hits": "10",
+      "ram": "ok",
+      "tag": "P3"
+    },
+    {
+      "mode": "encrypted",
+      "wal": "5",
+      "n": 25000,
+      "runs": "1",
+      "insert": 124.648,
+      "p50": 4.4374,
+      "p95": 6.3901,
+      "p99": 28.835,
+      "flush": 0.283,
+      "cold": 1.228,
+      "hits": "10",
+      "ram": "ok",
+      "tag": "E3"
+    }
+  ],
+  "bands": {
+    "p50": {
+      "plaintext_min": 3.3841,
+      "plaintext_max": 4.3636,
+      "encrypted_min": 4.4374,
+      "encrypted_max": 4.7466,
+      "gate_a_budget_violated": false,
+      "gate_b_budget_met": false
+    },
+    "p95": {
+      "plaintext_min": 4.1066,
+      "plaintext_max": 7.5554,
+      "encrypted_min": 6.1574,
+      "encrypted_max": 7.324,
+      "gate_a_budget_violated": false,
+      "gate_b_budget_met": false
+    },
+    "p99": {
+      "plaintext_min": 4.5452,
+      "plaintext_max": 47.3191,
+      "encrypted_min": 8.7401,
+      "encrypted_max": 37.145,
+      "gate_a_budget_violated": false,
+      "gate_b_budget_met": false
+    }
+  },
+  "paired_deltas_pct": {
+    "p50": [5.77, 35.44, 31.12],
+    "p95": [-3.06, 49.94, 50.99],
+    "p99": [-21.5, 92.29, 490.69],
+    "insert": [-22.62, 4.27, -9.52],
+    "flush": [-18.75, -80.97, -82.5],
+    "cold": [-10.01, 51.52, 31.34]
+  },
+  "paired_delta_median_pct": {
+    "p50": 31.12,
+    "p95": 49.94,
+    "p99": 92.29,
+    "insert": -9.52,
+    "flush": -80.97,
+    "cold": 31.34
+  },
+  "medians": {
+    "plaintext": {
+      "p50": 3.5047,
+      "p95": 4.232,
+      "p99": 4.8816,
+      "insert": 137.76,
+      "flush": 1.603,
+      "cold": 0.935
+    },
+    "encrypted": {
+      "p50": 4.6154,
+      "p95": 6.3901,
+      "p99": 28.835,
+      "insert": 136.528,
+      "flush": 0.283,
+      "cold": 1.295
+    }
+  },
+  "environment": {
+    "os": "Windows 11 AMD64",
+    "noise": "another lane ran cargo nextest / cargo test on the same target dir during the whole sequence (5-8 cargo/rustc processes); P1's p99 tail (47.3 ms vs 4.5-4.9 ms in P2/P3) is that noise, not the AEAD",
+    "interrupted": "E3's criterion group was cut by the harness timeout after the MEDIAN line was written"
+  },
+  "decrypt_cache": {
+    "present": "src/storage/vfile.rs:211 DecryptCache (lru::LruCache<u64, Arc<AlignedBlob>>)",
+    "budget": "decrypt_cache_budget() = total_memory/16 clamped to [1 MiB, 256 MiB] (vfile.rs:185-195)",
+    "hit_rate_counter": "not measured: there is no hit-rate counter in DecryptCache (would be a src change)"
+  }
+}

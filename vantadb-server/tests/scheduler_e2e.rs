@@ -191,6 +191,37 @@ async fn post_turn(
     parsed["thread_id"].as_str().expect("thread_id").to_string()
 }
 
+// ──────────────────── (0) public surface guard (WIRE-22) ────────────────────
+
+/// WIRE-22: `vantadb_server::scheduler` is now a **re-export surface plus two
+/// one-line shims** — the interval rule and the ingest TOML/runner rules live in
+/// `vanta-memory` (ADR-0063). `vantadb-pro` still imports the names through
+/// `vantadb_server::scheduler::*`, and this binary used to import only
+/// `wire_memory`, so deleting a `pub use` would have gone unnoticed.
+///
+/// Naming every one of them makes that deletion a compile error.
+#[test]
+fn wire22_scheduler_surface_names_every_re_export() {
+    use std::path::PathBuf;
+    use vanta_memory::ingest::runner_config::IngestRunnerCfg;
+
+    let _parse: fn(Option<&str>) -> u64 = vantadb_server::scheduler::parse_interval_ms;
+    let _env: fn() -> u64 = vantadb_server::scheduler::scheduler_interval_ms_from_env;
+    let _env_opt: fn() -> Option<u64> =
+        vantadb_server::scheduler::scheduler_interval_ms_from_env_opt;
+    let _default: u64 = vantadb_server::scheduler::DEFAULT_INTERVAL_MS;
+    let _toml: fn(&str) -> PathBuf = vantadb_server::scheduler::ingest_toml_path;
+    let _cfg: fn(&str) -> IngestRunnerCfg = vantadb_server::scheduler::ingest_runner_cfg;
+
+    // The shim delegates to the single owner of the P4 degradation
+    // (`IngestRunnerCfg::runner_factory`): no engine → `None` → the pass skips.
+    let factory = vantadb_server::scheduler::ingest_runner_factory(IngestRunnerCfg::defaults());
+    assert!(
+        factory().is_none(),
+        "local default has no engine → skip observably (P4), never burn tasks"
+    );
+}
+
 // ──────────────────── (1) full path through the real bootstrap ────────────────────
 
 #[tokio::test]

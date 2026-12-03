@@ -1,4 +1,3 @@
-#![doc(html_root_url = "https://docs.rs/vantadb/0.8.0/vantadb/")]
 #![deny(unsafe_op_in_unsafe_fn)]
 // Tests use `unwrap`/`expect` freely for invariants that would panic anyway in
 // production. Keep deny on prod code, allow inside `#[cfg(test)]` only.
@@ -17,7 +16,6 @@
 //! | Type | Role |
 //! |------|------|
 //! | [`Embedded`](sdk/struct.Embedded.html) | Top-level engine handle. Open/close, CRUD, search, graph ops. |
-//! | [`InMemoryEngine`](engine/struct.InMemoryEngine.html) | In-memory engine with WAL persistence. |
 //! | [`UnifiedNode`](node/struct.UnifiedNode.html) | Single node representation (fields, vector, edges, metadata). |
 //! | [`MemoryRecord`](sdk/struct.MemoryRecord.html) | A stored memory record with namespace, key, payload, vector, metadata. |
 //! | [`Error`](error/enum.Error.html) | Typed error enum covering validation, I/O, serialization, and engine errors. |
@@ -52,7 +50,15 @@
 //! engine.close().unwrap();
 //! ```
 
-/// AES-256-GCM primitives for at-rest encryption (not yet wired to storage write paths — data at rest remains plaintext; FIND-249).
+/// AES-256-GCM at-rest encryption (opt-in `encryption` feature).
+///
+/// With a master key configured, the engine encrypts its four on-disk write paths:
+/// the WAL (v4), the VantaFile segments (v3), the backend KV (per-value envelope) and
+/// the HNSW image (whole-file envelope); the text index and the snapshots follow by
+/// transitivity. The mode is decided **from the bytes on disk**, not from the config.
+///
+/// Read [`SECURITY.md`](https://github.com/ness-e/Vantadb/blob/main/SECURITY.md) for the
+/// declared limits (what stays in cleartext, what is lost, and what the key registry is).
 #[cfg(feature = "encryption")]
 pub mod crypto;
 
@@ -73,6 +79,9 @@ pub(crate) mod cache_warmer;
 pub mod circuit_breaker;
 #[cfg(feature = "cli")]
 pub mod cli;
+/// Dynamic `--namespace` / `--key` value completion (clap `CompleteEnv`).
+#[cfg(feature = "cli")]
+pub mod cli_complete;
 #[cfg(feature = "cli")]
 pub mod cli_handlers;
 #[cfg(feature = "server")]
@@ -92,7 +101,6 @@ pub(crate) mod cost_estimator;
 pub(crate) mod edge_index;
 /// Visible-fallback probe for local embeddings (DEF-08; DISTRIBUTION §7).
 pub mod embedding_health;
-pub mod engine;
 /// Scoped entity metadata store (teams, users, agents, tasks, assets).
 pub mod entity;
 /// Core error types for all VantaDB operations.
@@ -140,10 +148,17 @@ pub mod shred;
 /// Versioned skill store (agent skills / memory skills).
 pub mod skills;
 pub mod sync_ext;
+/// Anonymous operational telemetry (TEC-09, opt-in only).
+pub mod telemetry;
 
 pub(crate) mod scalar_index;
 /// Storage schema versioning and compatibility checks.
 pub mod schema;
+/// ADR-0057 C-6: `crypto::EncryptionStream` is deprecated (its framing has no
+/// AAD/slot/epoch), but `storage::vfile` still exposes it to its own test
+/// until the VantaFile wave retires it. The allow is scoped to this module
+/// and is removed together with the stream.
+#[allow(deprecated)]
 pub mod storage;
 pub(crate) mod text_index;
 #[cfg(feature = "advanced-tokenizer")]
@@ -175,9 +190,6 @@ pub use binary_header::Header;
 #[allow(deprecated)]
 pub use binary_header::VantaHeader;
 pub use config::{Config, MAX_BATCH_SIZE, MAX_F32_VEC_LEN, MAX_K, MAX_VEC_DIM};
-pub use engine::{EngineStats, InMemoryEngine, SourceType};
-// NOTE (AST-002): `engine::QueryResult` stays namespaced (`engine::QueryResult`)
-// — crate-root `QueryResult` is the SDK graph result.
 pub use error::{Error, Result};
 pub use index::graph::VECTOR_INDEX_VERSION;
 pub use node::{
@@ -187,13 +199,14 @@ pub use node::{
 pub use parser::IQL_VERSION;
 pub use sdk::{
     connect, default_confidence, AbstentionReason, Bm25TermContribution, BulkImportReport,
-    Capabilities, ConfidenceClass, EdgeRecord, Embedded, ExportReport, Fields, FilterOp,
-    GroupByConfig, HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter,
-    MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord,
-    MemorySearchHit, MemorySearchPage, MemorySearchRequest, MergeOutcome, MergeResult, MmrConfig,
-    NamespaceStats, NamespaceStatsMap, NodeInput, NodeRecord, OperationalMetrics, QueryResult,
-    RangeFilter, ReinforceOutcome, RuntimeProfile, SearchExplanation, SearchExplanationHit,
-    SearchHit, StorageTier, TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value,
+    Capabilities, ConfidenceClass, DedupPolicy, EdgeRecord, Embedded, ExportReport, Fields,
+    FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig, HybridFusionReport,
+    ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem, MemoryInput,
+    MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit,
+    MemorySearchPage, MemorySearchRequest, MergeOutcome, MergeResult, MmrConfig, NamespaceStats,
+    NamespaceStatsMap, NodeInput, NodeRecord, OperationalMetrics, QueryResult, RangeFilter,
+    ReinforceOutcome, RuntimeProfile, SearchExplanation, SearchExplanationHit, SearchHit,
+    StorageTier, TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value,
     DERIVATION_DISCOUNT, MAX_DERIVATION_DEPTH,
 };
 pub use sdk::{

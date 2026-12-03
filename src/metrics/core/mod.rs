@@ -54,6 +54,14 @@ static LAST_ANN_REBUILD_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_ANN_REBUILD_SCANNED_NODES: AtomicU64 = AtomicU64::new(0);
 static LAST_DERIVED_REBUILD_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_TEXT_INDEX_REBUILD_MS: AtomicU64 = AtomicU64::new(0);
+// FIND-920: `LAST_*_REBUILD_MS` is a wall-clock timestamp, not an observable.
+// A rewrite of the state record alone (`ensure_*_current_with`'s `else if
+// !has_state` branch) stamps it exactly like a rebuild does, so a test written
+// against it passes either way. These three counters are incremented at the
+// write that materializes the partition, which only a real rebuild reaches.
+static TEXT_INDEX_REBUILDS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DERIVED_INDEX_REBUILDS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static SPARSE_INDEX_REBUILDS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static LAST_TEXT_LEXICAL_QUERY_MS: AtomicU64 = AtomicU64::new(0);
 static RECORDS_EXPORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static RECORDS_IMPORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -81,6 +89,12 @@ static TEXT_LEXICAL_QUERIES_TOTAL: AtomicU64 = AtomicU64::new(0);
 static TEXT_CANDIDATES_SCORED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static TEXT_CONSISTENCY_AUDITS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static TEXT_CONSISTENCY_AUDIT_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
+// FIND-121: scored-postings cache effectiveness (FIND-668's cache). The cache
+// declared a ceiling ("an interleaved write+read workload barely hits") that
+// nobody could read off any surface; these three counters are that instrument.
+static TEXT_POSTINGS_CACHE_HITS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static TEXT_POSTINGS_CACHE_MISSES_TOTAL: AtomicU64 = AtomicU64::new(0);
+static TEXT_POSTINGS_CACHE_INVALIDATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static LAST_HYBRID_QUERY_MS: AtomicU64 = AtomicU64::new(0);
 static HYBRID_CANDIDATES_FUSED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static PLANNER_HYBRID_QUERIES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -129,6 +143,8 @@ static LAST_RECALL_TOP_SCORE: AtomicU64 = AtomicU64::new(0);
 static LAST_RECALL_LATENCY_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_RECALL_STRATEGY: AtomicU64 = AtomicU64::new(0);
 static LAST_OFFLOAD_LATENCY_MS: AtomicU64 = AtomicU64::new(0);
+static TOTAL_FILTERED_VECTOR_QUERIES: AtomicU64 = AtomicU64::new(0);
+static BRUTE_FALLBACK_QUERIES: AtomicU64 = AtomicU64::new(0);
 
 /// Record engine startup and WAL replay duration.
 pub fn record_startup(startup_ms: u64, wal_replay_ms: u64, wal_records_replayed: u64) {
@@ -159,6 +175,27 @@ pub fn record_text_index_rebuild(duration_ms: u64, postings_written: u64) {
     record_text_postings_written(postings_written);
 }
 
+/// Record that the text partition's postings were re-materialized (`FIND-920`).
+///
+/// Called at the rebuild's batch write, never where `rebuilt_at_ms` is stamped:
+/// that timestamp also moves when only the state record is rewritten, which is
+/// precisely the case this counter must not count.
+pub fn record_text_index_rebuilt() {
+    TEXT_INDEX_REBUILDS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Record that the derived (namespace/payload) partition was re-materialized
+/// (`FIND-920`). Same contract as [`record_text_index_rebuilt`].
+pub fn record_derived_index_rebuilt() {
+    DERIVED_INDEX_REBUILDS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Record that the sparse partition was re-materialized (`FIND-920`). Same
+/// contract as [`record_text_index_rebuilt`].
+pub fn record_sparse_index_rebuilt() {
+    SPARSE_INDEX_REBUILDS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Record text index postings written to storage.
 pub fn record_text_postings_written(postings_written: u64) {
     if postings_written == 0 {
@@ -182,6 +219,26 @@ pub fn record_text_lexical_query(duration_ms: u64, candidates_scored: u64) {
     observe_histogram!(TEXT_LEXICAL_QUERY_LATENCY_MS, duration_ms);
     inc_counter!(TEXT_LEXICAL_QUERIES);
     inc_counter_by!(TEXT_CANDIDATES_SCORED, candidates_scored);
+}
+
+/// Record one scored-postings cache probe (`FIND-121`).
+///
+/// `hit == false` covers both "absent" and "present but stamped with a
+/// superseded generation": from the query's point of view both mean it must
+/// rebuild the list. A probe for a term above
+/// `MAX_CACHEABLE_POSTING_LIST` is always a miss — it is never stored.
+pub fn record_text_postings_cache_probe(hit: bool) {
+    if hit {
+        TEXT_POSTINGS_CACHE_HITS_TOTAL.fetch_add(1, Ordering::Relaxed);
+    } else {
+        TEXT_POSTINGS_CACHE_MISSES_TOTAL.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Record a text-index generation bump — the write that invalidates every
+/// cached posting list (`FIND-121`).
+pub fn record_text_postings_cache_invalidation() {
+    TEXT_POSTINGS_CACHE_INVALIDATIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Record a text index consistency audit result.
@@ -342,10 +399,50 @@ pub fn record_promotion() {
 
 // ── Cache warmer metrics ─────────────────────────────────────
 
+// FIND-939: the warmer's only observable used to be `CacheWarmer::metrics()`,
+// whose single caller was the test module. Nobody could see in production
+// whether the warmer pays. These two are fed at the event (`prefetch_hits` in
+// `CacheWarmer::record_prefetch_hit`, `prefetch_attempts` in
+// `suggest_warm_ids`), never from a sampler — same lesson as FIND-920: a number
+// that only moves when someone remembers to sample is not evidence.
+//
+// The pair is the minimum that makes the question answerable: each attempt is
+// one `get()` materialization the warmer caused, each hit is one of those that
+// landed in the volatile cache. `hits == attempts` means it moved the work
+// rather than removing it (FIND-935: +66.8% p50 with the warmer on).
+static CACHE_WARMER_PREFETCH_ATTEMPTS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CACHE_WARMER_PREFETCH_HITS_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// Record warm ids the co-access warmer handed to the read path (`FIND-939`).
+///
+/// The denominator of [`record_cache_warmer_prefetch_hit`]: the work the warmer
+/// causes. Each id is one `get()` materialization the read path pays for.
+pub fn record_cache_warmer_prefetch_attempts(attempts: u64) {
+    CACHE_WARMER_PREFETCH_ATTEMPTS_TOTAL.fetch_add(attempts, Ordering::Relaxed);
+}
+
+/// Record one warm id the read path materialized and inserted into the volatile
+/// cache (`FIND-939`).
+///
+/// A placement, not a re-read: read it against
+/// `record_cache_warmer_prefetch_attempts` (exposed as
+/// `cache_warmer_prefetch_attempts`) to get a yield. Alone it says nothing —
+/// a hit count with no denominator cannot answer "does this pay".
+pub fn record_cache_warmer_prefetch_hit() {
+    let total = CACHE_WARMER_PREFETCH_HITS_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(not(feature = "prometheus"))]
+    let _ = total;
+    // Keep the registered gauge honest without a sampler: it is set from the
+    // cumulative total at the event, so a scrape always sees the current count.
+    set_gauge!(CACHE_WARMER_PREFETCH_HITS, total);
+}
+
 /// Snapshot cache warmer metrics into Prometheus gauges.
-/// ponytail: `#[allow(dead_code)]` — called from `CacheWarmer::metrics()` which
-/// is only called from tests; wire into a periodic tick when one exists.
-#[allow(dead_code)]
+///
+/// `FIND-939`: test-only. Production reads the pair from
+/// `OperationalMetricsSnapshot`; this bundle is kept for tests that want the
+/// five numbers at once.
+#[cfg(test)]
 pub(crate) fn record_cache_warmer_metrics(metrics: crate::cache_warmer::CacheWarmerMetrics) {
     #[cfg(not(feature = "prometheus"))]
     let _ = metrics;
@@ -520,9 +617,9 @@ pub fn record_memory_breakdown(
     set_gauge!(VOLATILE_CACHE_CAP_BYTES, cache_cap_bytes);
 }
 
-/// Recall strategy code for `record_recall` (TDAM `metric-tracking-recall`).
+/// Recall strategy code for `record_recall` (Vanta memory engine `metric-tracking-recall`).
 ///
-/// Codes match the TDAM wire contract: 0=skipped, 1=keyword, 2=embedding, 3=hybrid.
+/// Codes match the Vanta memory engine wire contract: 0=skipped, 1=keyword, 2=embedding, 3=hybrid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum RecallStrategy {
@@ -543,7 +640,7 @@ impl RecallStrategy {
     }
 }
 
-/// Record L1 extraction latency (TDAM metric-tracking-l1).
+/// Record L1 extraction latency (Vanta memory engine metric-tracking-l1).
 pub fn record_l1_extraction(latency_ms: u64) {
     LAST_L1_EXTRACTION_LATENCY_MS.fetch_max(latency_ms, Ordering::Relaxed);
 }
@@ -553,7 +650,7 @@ pub fn record_l1_dedup(latency_ms: u64) {
     LAST_L1_DEDUP_LATENCY_MS.fetch_max(latency_ms, Ordering::Relaxed);
 }
 
-/// Record L2 extraction latency (TDAM metric-tracking-l2).
+/// Record L2 extraction latency (Vanta memory engine metric-tracking-l2).
 pub fn record_l2_extraction(latency_ms: u64) {
     LAST_L2_EXTRACTION_LATENCY_MS.fetch_max(latency_ms, Ordering::Relaxed);
 }
@@ -563,7 +660,7 @@ pub fn record_l2_llm(duration_ms: u64) {
     LAST_L2_LLM_DURATION_MS.fetch_max(duration_ms, Ordering::Relaxed);
 }
 
-/// Record L3 generation latency (TDAM metric-tracking-l3).
+/// Record L3 generation latency (Vanta memory engine metric-tracking-l3).
 pub fn record_l3_generation(latency_ms: u64) {
     LAST_L3_GENERATION_LATENCY_MS.fetch_max(latency_ms, Ordering::Relaxed);
 }
@@ -575,7 +672,7 @@ pub fn record_persona(length_before: u64, length_after: u64, drift_ratio_bps: u6
     LAST_PERSONA_DRIFT_RATIO.store(drift_ratio_bps, Ordering::Relaxed);
 }
 
-/// Record a recall query result (TDAM metric-tracking-recall).
+/// Record a recall query result (Vanta memory engine metric-tracking-recall).
 ///
 /// `top_score_bps` is the best hit score scaled by 10_000 (10_000 == 1.0).
 pub fn record_recall(hit: bool, top_score_bps: u64, latency_ms: u64, strategy: RecallStrategy) {
@@ -590,6 +687,47 @@ pub fn record_recall(hit: bool, top_score_bps: u64, latency_ms: u64, strategy: R
 /// Record an offload (memory compaction) latency.
 pub fn record_offload(latency_ms: u64) {
     LAST_OFFLOAD_LATENCY_MS.fetch_max(latency_ms, Ordering::Relaxed);
+}
+
+/// Record a filtered vector query execution (TEC-04).
+pub fn record_filtered_vector_query() {
+    TOTAL_FILTERED_VECTOR_QUERIES.fetch_add(1, Ordering::Relaxed);
+    check_brute_fallback_ratio();
+}
+
+/// Record a brute-force fallback query execution during filtered vector search (TEC-04).
+pub fn record_brute_fallback_query() {
+    BRUTE_FALLBACK_QUERIES.fetch_add(1, Ordering::Relaxed);
+    check_brute_fallback_ratio();
+}
+
+/// Check if brute fallback queries exceed 5% of total filtered vector queries after >= 20 queries (TEC-04).
+pub fn check_brute_fallback_ratio() {
+    let total = TOTAL_FILTERED_VECTOR_QUERIES.load(Ordering::Relaxed);
+    if total >= 20 {
+        let fallbacks = BRUTE_FALLBACK_QUERIES.load(Ordering::Relaxed);
+        let ratio = (fallbacks as f64) / (total as f64);
+        if ratio > 0.05 {
+            tracing::warn!(
+                total_filtered = total,
+                brute_fallbacks = fallbacks,
+                ratio = ratio,
+                "TEC-04 Degradation Alert: filtered vector search fallback ratio exceeds 5% ({:.2}%) after {} queries",
+                ratio * 100.0,
+                total
+            );
+        }
+    }
+}
+
+/// Returns the current total filtered vector queries count.
+pub fn total_filtered_vector_queries() -> u64 {
+    TOTAL_FILTERED_VECTOR_QUERIES.load(Ordering::Relaxed)
+}
+
+/// Returns the current brute fallback queries count.
+pub fn brute_fallback_queries() -> u64 {
+    BRUTE_FALLBACK_QUERIES.load(Ordering::Relaxed)
 }
 
 pub(crate) fn _get_rss_virt() -> (u64, u64) {
@@ -659,7 +797,10 @@ pub fn operational_metrics_snapshot() -> OperationalMetricsSnapshot {
         ann_rebuild_ms: LAST_ANN_REBUILD_MS.load(Ordering::Relaxed),
         ann_rebuild_scanned_nodes: LAST_ANN_REBUILD_SCANNED_NODES.load(Ordering::Relaxed),
         derived_rebuild_ms: LAST_DERIVED_REBUILD_MS.load(Ordering::Relaxed),
+        derived_index_rebuilds: DERIVED_INDEX_REBUILDS_TOTAL.load(Ordering::Relaxed),
         text_index_rebuild_ms: LAST_TEXT_INDEX_REBUILD_MS.load(Ordering::Relaxed),
+        text_index_rebuilds: TEXT_INDEX_REBUILDS_TOTAL.load(Ordering::Relaxed),
+        sparse_index_rebuilds: SPARSE_INDEX_REBUILDS_TOTAL.load(Ordering::Relaxed),
         text_postings_written: TEXT_POSTINGS_WRITTEN_TOTAL.load(Ordering::Relaxed),
         text_index_repairs: TEXT_INDEX_REPAIRS_TOTAL.load(Ordering::Relaxed),
         text_lexical_queries: TEXT_LEXICAL_QUERIES_TOTAL.load(Ordering::Relaxed),
@@ -667,6 +808,10 @@ pub fn operational_metrics_snapshot() -> OperationalMetricsSnapshot {
         text_candidates_scored: TEXT_CANDIDATES_SCORED_TOTAL.load(Ordering::Relaxed),
         text_consistency_audits: TEXT_CONSISTENCY_AUDITS_TOTAL.load(Ordering::Relaxed),
         text_consistency_audit_failures: TEXT_CONSISTENCY_AUDIT_FAILURES_TOTAL
+            .load(Ordering::Relaxed),
+        text_postings_cache_hits: TEXT_POSTINGS_CACHE_HITS_TOTAL.load(Ordering::Relaxed),
+        text_postings_cache_misses: TEXT_POSTINGS_CACHE_MISSES_TOTAL.load(Ordering::Relaxed),
+        text_postings_cache_invalidations: TEXT_POSTINGS_CACHE_INVALIDATIONS_TOTAL
             .load(Ordering::Relaxed),
         hybrid_query_ms: LAST_HYBRID_QUERY_MS.load(Ordering::Relaxed),
         hybrid_candidates_fused: HYBRID_CANDIDATES_FUSED_TOTAL.load(Ordering::Relaxed),
@@ -701,6 +846,11 @@ pub fn operational_metrics_snapshot() -> OperationalMetricsSnapshot {
         recall_latency_ms: LAST_RECALL_LATENCY_MS.load(Ordering::Relaxed),
         recall_strategy: LAST_RECALL_STRATEGY.load(Ordering::Relaxed),
         offload_latency_ms: LAST_OFFLOAD_LATENCY_MS.load(Ordering::Relaxed),
+        total_filtered_vector_queries: TOTAL_FILTERED_VECTOR_QUERIES.load(Ordering::Relaxed),
+        brute_fallback_queries: BRUTE_FALLBACK_QUERIES.load(Ordering::Relaxed),
+        cache_warmer_prefetch_attempts: CACHE_WARMER_PREFETCH_ATTEMPTS_TOTAL
+            .load(Ordering::Relaxed),
+        cache_warmer_prefetch_hits: CACHE_WARMER_PREFETCH_HITS_TOTAL.load(Ordering::Relaxed),
         memory: memory_breakdown_snapshot(),
     }
 }
@@ -802,6 +952,47 @@ mod tests {
         assert!(snap.text_postings_written >= 1500);
     }
 
+    /// `FIND-920`: the per-partition rebuild counters are monotonic, and the
+    /// latency recorders above deliberately do NOT touch them — a latency
+    /// sample is not evidence that anything was materialized.
+    #[test]
+    fn test_record_rebuild_materialized_per_partition() {
+        let before = operational_metrics_snapshot();
+        record_text_index_rebuilt();
+        record_derived_index_rebuilt();
+        record_sparse_index_rebuilt();
+        record_sparse_index_rebuilt();
+        let after = operational_metrics_snapshot();
+        assert!(after.text_index_rebuilds > before.text_index_rebuilds);
+        assert!(after.derived_index_rebuilds > before.derived_index_rebuilds);
+        assert!(after.sparse_index_rebuilds > before.sparse_index_rebuilds);
+    }
+
+    /// `FIND-939`: the warmer's pair is on the snapshot, and the two recorders
+    /// are independent — an attempt is not a hit.
+    #[test]
+    fn test_record_cache_warmer_prefetch_pair() {
+        let before = operational_metrics_snapshot();
+        record_cache_warmer_prefetch_attempts(3);
+        record_cache_warmer_prefetch_hit();
+        let after = operational_metrics_snapshot();
+        // Shared statics: other tests can bump these, so only the delta is ours.
+        let attempts_delta = after
+            .cache_warmer_prefetch_attempts
+            .saturating_sub(before.cache_warmer_prefetch_attempts);
+        let hits_delta = after
+            .cache_warmer_prefetch_hits
+            .saturating_sub(before.cache_warmer_prefetch_hits);
+        assert!(
+            attempts_delta >= 3,
+            "3 warm ids handed out must be 3 attempts, got {attempts_delta}"
+        );
+        assert!(
+            hits_delta >= 1,
+            "1 recorded hit must be 1 hit, got {hits_delta}"
+        );
+    }
+
     #[test]
     fn test_record_text_postings_written_zero_guard() {
         let before = TEXT_POSTINGS_WRITTEN_TOTAL.load(Ordering::Relaxed);
@@ -823,6 +1014,35 @@ mod tests {
         let after = operational_metrics_snapshot().text_postings_written;
         let delta = after.saturating_sub(before);
         assert!(delta >= 300, "expected delta >= 300, got {delta}");
+    }
+
+    /// `FIND-121`: the postings-cache counters land in the public snapshot, so
+    /// the hit-rate is readable without the engine handle.
+    #[test]
+    fn test_record_text_postings_cache_probes_and_invalidations() {
+        let before = operational_metrics_snapshot();
+        record_text_postings_cache_probe(true);
+        record_text_postings_cache_probe(true);
+        record_text_postings_cache_probe(false);
+        record_text_postings_cache_invalidation();
+        let after = operational_metrics_snapshot();
+
+        assert_eq!(
+            after.text_postings_cache_hits - before.text_postings_cache_hits,
+            2
+        );
+        assert_eq!(
+            after.text_postings_cache_misses - before.text_postings_cache_misses,
+            1
+        );
+        assert_eq!(
+            after.text_postings_cache_invalidations - before.text_postings_cache_invalidations,
+            1
+        );
+        let hits = after.text_postings_cache_hits - before.text_postings_cache_hits;
+        let misses = after.text_postings_cache_misses - before.text_postings_cache_misses;
+        let hit_rate = hits as f64 / (hits + misses) as f64;
+        assert!((hit_rate - 2.0 / 3.0).abs() < 1e-9, "got {hit_rate}");
     }
 
     #[test]

@@ -27,12 +27,14 @@ VantaDB is at version 0.8.0 and under active development. The core engine, WAL d
 ### How do I install VantaDB?
 
 **Rust:** Add to `Cargo.toml`:
+
 ```toml
 [dependencies]
 vantadb = "0.8.0"
 ```
 
 **Python:**
+
 ```bash
 pip install vantadb-py
 ```
@@ -56,6 +58,7 @@ let db = Embedded::open_with_config(config)?;
 ```
 
 Or with defaults:
+
 ```rust
 let db = Embedded::open("./vanta_data")?;
 ```
@@ -82,7 +85,7 @@ let record = db.put(MemoryInput {
 > `Error` (`src/lib.rs` re-exports). The old `VantaEmbedded` / `VantaConfig` /
 > `VantaMemoryInput` / `VantaMemorySearchRequest` / `VantaNodeInput` /
 > `VantaFields` / `VantaValue` / `VantaError` aliases were removed in 0.6.0
-> (AST-010) and no longer resolve.
+> and no longer resolve.
 
 `MemoryInput` has further optional fields (`sparse_vector`, `valid_at_ms`,
 `confidence_class`, `confidence`, `derived_from`); the `..Default::default()`

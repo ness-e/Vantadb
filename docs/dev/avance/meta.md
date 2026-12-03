@@ -156,7 +156,7 @@ Los archivos de `docs/dev/avance/activo/` **se actualizan al cierre de cada camp
 - **Contexto:** 4 pérdidas de trazabilidad en el programa INV-* 2026-08-25 (MOD-22..24, MOD-25..28, MOD-41..45, MOD-46..50): hallazgos "derivados al Backlog" en la prosa de reports pero sin fila creada — violación repetida del invariant progreso (nada se elimina del Backlog sin completar o archivar).
 - **Regla dura:** derivar un hallazgo = crear la fila en `docs/dev/Backlog.md` EN EL MISMO commit donde se registra la derivación. Prohibido dejar la derivación solo en prosa de reports/informes.
 - **Chequeo mecánico:** Trigger 4 de `progreso` incluye grep de IDs citados en `docs/dev/reviews/*.md` (apéndices H-NN, MOD-\*, derivaciones) vs filas reales en Backlog/historial; IDs huérfanos = hallazgo REC-\* inmediato.
-- **Origen:** decisión HITL `/research synthesis` Q8 (sesión 2026-08-26); ref: `docs/dev/reviews/research-bindings-synthesis-20260825.md` §3.
+- **Origen:** decisión HITL `/research synthesis` Q8 (sesión 2026-08-26); ref: `Notion/Reviews 2026/research-bindings-synthesis-20260825.md` §3.
 
 ## Cierre ejecución INV-DECIDE — waves quick-wins completas (2026-08-26)
 - **Ejecución:** 9 planes de los aprobados, 2 waves paralelas por directorios disjuntos, 9 sub-agentes vanta-worker. Commits: `2754c783` providers · `4ffb833b` python (+PY-03) · `a7ed0d22` desktop (CSP+sparse_vector) · `c141c1ce` ts (gate CI+smoke) · `f72a0cc0` server (SRV-01/02) · `53f080e5` wasm (QW-1..5) · `96e143ec` integrations (QW-1..8) · `a86c7e4e` node (BND-11/12/13+bench) · `9d6758f6` web (WEB-03..09). Lead verificó: cargo check ×9 crates + workspace completo ✅, build web ✅, suites vitest/wasm-pack/pytest/npm test según agente.
@@ -194,7 +194,7 @@ Los archivos de `docs/dev/avance/activo/` **se actualizan al cierre de cada camp
 
 ## Archivo 2026-09-02: campaña error-observability (20260902-error-observability)
 
-Plan docs/dev/plans/archive/2026-09-02-error-observability-excellence.md archivado con retrospectiva: 9/9 ✅ (4 waves, MAX_CONCURRENT=3, 89% first-try — único retry por fallo de infra uv_spawn, no de diseño). Contrato unificado VANTADB_* (10 códigos) core→WASM/Node/TS→Python/providers→MCP(-320xx)→Desktop→Web. Follow-ups: FIND-52/53/54 + sanitización 500.
+Plan 2026-09-02-error-observability-excellence archivado con retrospectiva: 9/9 ✅ (4 waves, MAX_CONCURRENT=3, 89% first-try — único retry por fallo de infra uv_spawn, no de diseño). Contrato unificado VANTADB_* (10 códigos) core→WASM/Node/TS→Python/providers→MCP(-320xx)→Desktop→Web. Follow-ups: FIND-52/53/54 + sanitización 500.
 
 
 ## Archivo 2026-09-03: campana alta-prioridad-paralelo (20260902-alta-prioridad-paralelo)
@@ -225,7 +225,7 @@ Plan `docs/dev/plans/archive/2026-09-08-backlog.md` (+budget) archivado: 9/10 �
 
 ## Archivo 2026-09-09 (noche): campana backlog carryover+desbloqueos+proxy-w2 (0a5c1fb8)
 
-Plan `docs/dev/plans/archive/2026-09-09-backlog.md` (+budget) archivado: 6/6 ✅ en 2 waves secuenciales, 0 failed. Backlog: -5 filas (STABLE-09, TS-12, MEM-68, PRX-05, PRX-12) + PRX-09 re-scopeada a slice 2 (semántico/TTL/LRU). P47 cerrada (STABLE-09 subset `[., python, memory, server, mcp]` 546dabd1). Avance: ci-cd (STABLE-09, TS-12), vanta-memory (MEM-68), vanta-proxy.md nuevo (PRX-05/12), operaciones (PRX-09 slice 1). check-avance-coverage 1038/1038 (100%). 2 aborts de lanzamiento recuperados con RETRY fresco sin pérdida (TS-12, PRX-12); PRX-12 pedida como RESUME pero sin task_id → fresco (lección: abort pre-creación no deja sesión).
+Plan `2026-09-09-backlog` (+budget) archivado: 6/6 ✅ en 2 waves secuenciales, 0 failed. Backlog: -5 filas (STABLE-09, TS-12, MEM-68, PRX-05, PRX-12) + PRX-09 re-scopeada a slice 2 (semántico/TTL/LRU). P47 cerrada (STABLE-09 subset `[., python, memory, server, mcp]` 546dabd1). Avance: ci-cd (STABLE-09, TS-12), vanta-memory (MEM-68), vanta-proxy.md nuevo (PRX-05/12), operaciones (PRX-09 slice 1). check-avance-coverage 1038/1038 (100%). 2 aborts de lanzamiento recuperados con RETRY fresco sin pérdida (TS-12, PRX-12); PRX-12 pedida como RESUME pero sin task_id → fresco (lección: abort pre-creación no deja sesión).
 
 **Retrospectiva Start/Stop/Continue:**
 - **Start:** secuencial directo + prompts pipeline-full completos (6/6 primer intento efectivo tras retries).
@@ -236,7 +236,7 @@ Plan `docs/dev/plans/archive/2026-09-09-backlog.md` (+budget) archivado: 6/6 ✅
 
 ## Archivo 2026-09-10: campana codigo 19 DO (2c3d4e5f)
 
-Plan `docs/dev/plans/archive/2026-09-10-code.md` (+budget) archivado: 19/19 ✅ en 7 waves paralelas (MAX 3) + W6 secuencial interno, 0 failed. Backlog: -17 filas + PRX-09-slice2/PRX-11-slice2/DESKTOP-40-slice3 re-scopeadas. Avance: operaciones (proxy ×8), vanta-memory (MEM-69/70, MCP-41), desktop (D40s2, D42, D45), bindings (PROV-11, INTG-01/02). check-avance-coverage 1038/1038 (100%). Deudas: deny advisories pre-existente (SRV-06 RSA+lru), validate-docs-coverage roto (parse L58), lock stale providers, rustc 1.95 crash paralelo (usar -j 2), aux = nombre DOS reservado.
+Plan `2026-09-10-code` (+budget) archivado: 19/19 ✅ en 7 waves paralelas (MAX 3) + W6 secuencial interno, 0 failed. Backlog: -17 filas + PRX-09-slice2/PRX-11-slice2/DESKTOP-40-slice3 re-scopeadas. Avance: operaciones (proxy ×8), vanta-memory (MEM-69/70, MCP-41), desktop (D40s2, D42, D45), bindings (PROV-11, INTG-01/02). check-avance-coverage 1038/1038 (100%). Deudas: deny advisories pre-existente (SRV-06 RSA+lru), validate-docs-coverage roto (parse L58), lock stale providers, rustc 1.95 crash paralelo (usar -j 2), aux = nombre DOS reservado.
 
 **Retrospectiva Start/Stop/Continue:**
 - **Start:** waves paralelas reales ×3 con archivos disjuntos (tras 2 aborts iniciales, el runner las aceptó); SARL RESUME efectivo ×3 (PRX-02 commit, MCP-41 commit, PRX-10 retomó parcial S1/S2 del abort).
@@ -247,7 +247,7 @@ Plan `docs/dev/plans/archive/2026-09-10-code.md` (+budget) archivado: 19/19 ✅ 
 
 ## Archivo 2026-09-10: plan fixes compilación + Desktop + Providers (43707934)
 
-Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 failed. Patrón verify-first dominante: 3/6 cerradas cero-código (FIND-MCP-001 bug pre-fixado 43e0779e, ISSUE-TS-001 premisa stale vitest 280/280, PROV-openai serie PROV ya vigente check+offline+fmt verde); 3/6 con código real (FIND-20 window_state.rs, FIND-21 AppContextMenu in-app, DESKTOP-40 slice 1 i18n Settings). Avance: bindings (ISSUE-TS-001, PROV-openai). `campaign_verify_cmd` bug exit -1 persiste → bash directa (4to reporte). Lock churn providers/* standalone revertido, no stageado. WIP ajeno intacto en todos los cierres.
+Plan `2026-09-10-fixes` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 failed. Patrón verify-first dominante: 3/6 cerradas cero-código (FIND-MCP-001 bug pre-fixado 43e0779e, ISSUE-TS-001 premisa stale vitest 280/280, PROV-openai serie PROV ya vigente check+offline+fmt verde); 3/6 con código real (FIND-20 window_state.rs, FIND-21 AppContextMenu in-app, DESKTOP-40 slice 1 i18n Settings). Avance: bindings (ISSUE-TS-001, PROV-openai). `campaign_verify_cmd` bug exit -1 persiste → bash directa (4to reporte). Lock churn providers/* standalone revertido, no stageado. WIP ajeno intacto en todos los cierres.
 
 **Retrospectiva Start/Stop/Continue:**
 - **Start:** verify-first antes de tocar código (3 fixes fantasma evitados); DISCOVERY completo cuando task file falta.
@@ -257,21 +257,21 @@ Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ e
 
 
 ## Archivo plan 2026-09-10-anti-stutter (2026-09-11)
-- **Plan:** docs/dev/plans/archive/2026-09-10-anti-stutter.md (+ .budget.json) - 7/7 COMPLETED (AST-001...007).
+- **Plan:** 2026-09-10-anti-stutter (+ .budget.json) - 7/7 COMPLETED (AST-001...007).
 - **Retrospectiva:** Start: just verify tras cada rename (caza usos downstream en AST-002, no AST-007). Stop: asumir aliases ⇒ cero churn (-D warnings los vuelve errores); asumir rg-cero literal sin scoped-contract. Continue: mapa unico + verify mecanico + triage con evidencia + recitation.
 ## Archivo plan 2026-09-11-anti-stutter-cierre (2026-09-11)
-- **Plan:** docs/dev/plans/archive/2026-09-11-anti-stutter-cierre.md (+ .budget.json) - 4/4 COMPLETED (AST-008/009/010/011, Wave 1 + Wave 2).
+- **Plan:** 2026-09-11-anti-stutter-cierre (+ .budget.json) - 4/4 COMPLETED (AST-008/009/010/011, Wave 1 + Wave 2).
 - **Retrospectiva:** Start: scoped-contract en vez de rg literal (el literal 129 era 100% prosa/wire/dueno-ajeno; el scoped 0/0/0/0/0 si es gate). Stop: dejar avance al orquestador (AST-008/009/010 llegaron a AST-011 sin registro; el cierre tuvo que registrar 4). Continue: triage deny con owner/expiry (patron AST-007 reutilizado sin cambios) + verify-full tras cada borrado + recitation canonica.
 - **Accion medible:** registrar avance en el mismo commit del task (no diferido): m/ma: tasks con avance diferido/total = 3/4 esta campana -> objetivo 0 en la proxima.
 
 ## Archivo plan 2026-09-13-cleanCA-fase2 (2026-09-13)
-- **Plan:** docs/dev/plans/archive/2026-09-13-cleanCA-fase2.md - 18/18 COMPLETED (M1,C1,D0,A1,S1,S7,M2,S2,S5,S3,T1,T2,T3,S3b,C2,A2,M3,S6).
+- **Plan:** 2026-09-13-cleanCA-fase2 - 18/18 COMPLETED (M1,C1,D0,A1,S1,S7,M2,S2,S5,S3,T1,T2,T3,S3b,C2,A2,M3,S6).
 - **Retrospectiva:** Start: verificar estado real por git+task files antes de despachar. Stop: re-despachar sin git log previo; copiar repos como sandbox. Continue: waves por DAG + adaptador 10 + commit atomico + verify del lead.
 - **Accion medible:** sincronizar estados PENDING→COMPLETED al commitear (metrica: 0 divergencias plan-vs-git; baseline: 19 etiquetas stale en este cierre).
 - **DEFER hecho despues:** S6 (DEFER-activo → GO humano → c2cdbf3e) + S3-slice2 CacheLayer (deuda → C2S3b → 836aece3). Sigue DEFER: reorg fisica (gate Fase 3). Futuro: S-split-config (D0 B+B).
 
 ## Archivo plan 2026-09-13-cleanCA-fase3 (2026-09-14)
-- **Plan:** docs/dev/plans/archive/2026-09-13-cleanCA-fase3.md - 4/4 COMPLETED (F3G,F3X,F3C,F3B; diseno-primero + Gates V: Q-F3X-impl A/ADR-0042, Q-F3C B/B/A).
+- **Plan:** 2026-09-13-cleanCA-fase3 - 4/4 COMPLETED (F3G,F3X,F3C,F3B; diseno-primero + Gates V: Q-F3X-impl A/ADR-0042, Q-F3C B/B/A).
 - **Retrospectiva:** Start: Gate V ante muros (F3X pub-sigs). Stop: asumir diseno intacto (F3X-H2, F3C-vistas). Continue: diseno-primero + review P2-01 pre-commit.
 - **Accion medible:** HALLAZGO + Gate V ante divergencia diseno→impl (metrica: 0 divergencias no registradas).
 - **DEFER ahora cotizable:** reorg fisica (gate 4/4). Futuro: firma ADR-0043 + revisit FIND-89.
@@ -282,22 +282,22 @@ Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ e
 - **Efecto:** ADR-0043 firmado por vanta-lead articulando decisiones humanas D0-B+B y F3C-Q1=B/Q2=B/Q3=A; la regla sigue vigente en el compartido.
 
 ## Archivo plan 2026-09-14-find89-env-consolidation (2026-09-14)
-- **Plan:** docs/dev/plans/archive/2026-09-14-find89-env-consolidation.md - 1/1 COMPLETED (FIND-89, slices S1→S2→S3→S4 + fix clippy; review P2-01 vanta-audit ✅ approve).
+- **Plan:** 2026-09-14-find89-env-consolidation - 1/1 COMPLETED (FIND-89, slices S1→S2→S3→S4 + fix clippy; review P2-01 vanta-audit ✅ approve).
 - **Retrospectiva:** Start: reconocimiento con `rg` antes de heredar listas (ADR-0043 decía 12, reales 7). Stop: `Default` impls delegando a shims deprecated `from_env` (rompe `clippy -D warnings`; fix 410b9b57). Continue: slices verticales compilables + tabla var→campo en task file + review de agente distinto con corridas propias.
 - **Accion medible:** 0 lectores legacy funcionales (`rg VANTA_`→solo comentarios); metrica: `rg "env::var" src/ --glob '!src/config.rs'` = solo excepciones documentadas.
 
 ## Archivo plan 2026-09-15-find-correcciones (2026-09-16)
-- **Plan:** docs/dev/plans/archive/2026-09-15-find-correcciones.md - 31/31 COMPLETED (Wave0-9: 90/91/64, 63/65/88, 79/78/70, 87/73/71, 77/82/83, 67/68/81, 66/75/69, 84/85/80, 74/86/72, 92/93/94/95; +plan-adjust Wave9 2026-09-16; SKIP FIND-76 → backlog-history).
+- **Plan:** 2026-09-15-find-correcciones - 31/31 COMPLETED (Wave0-9: 90/91/64, 63/65/88, 79/78/70, 87/73/71, 77/82/83, 67/68/81, 66/75/69, 84/85/80, 74/86/72, 92/93/94/95; +plan-adjust Wave9 2026-09-16; SKIP FIND-76 → backlog-history).
 - **Retrospectiva:** Start: re-verificar cada claim del reporte contra código actual antes de despachar (10 re-scopes con evidencia evitaron fixes ciegos) + Gate D vía `question` para símbolos públicos (FIND-86 A/A/B). Stop: asumir que el task file existe (Wave3-9 partieron de cero) + commitear Backlog desde sub-agentes en paralelo (race → migración masiva al final). Continue: waves paralelas MAX 3 por DAG + review P2-01 con corridas propias + checkpoint `pipeline-state.json` por wave + Paso 0c (references+Notion) desde Wave8.
 - **Accion medible:** tasa de completado primer intento 31/31 con 2 resumes (rate-limit FIND-84/94, SARL RESUME misma sesión, 0 trabajo perdido); metrica: resumes/total = 2/31 (6%); baseline North Star >90% primer intento ✅ (94% sin resume).
 
 ## Archivo plan 2026-09-16-embeddings-auto (2026-09-16)
-- **Plan:** docs/dev/plans/archive/2026-09-16-embeddings-auto.md - 11/11 COMPLETED (Wave0: EMB-10; Wave1: EMB-11/12; Wave2: EMB-13/16/18; Wave3: EMB-14; Wave4: EMB-15/17; Wave5: EMB-19/20; FIND-99 épica cerrada por EMB-13+14; HALLAZGOS → FIND-100/101/102).
+- **Plan:** 2026-09-16-embeddings-auto - 11/11 COMPLETED (Wave0: EMB-10; Wave1: EMB-11/12; Wave2: EMB-13/16/18; Wave3: EMB-14; Wave4: EMB-15/17; Wave5: EMB-19/20; FIND-99 épica cerrada por EMB-13+14; HALLAZGOS → FIND-100/101/102).
 - **Retrospectiva:** Start: re-verificar claims contra código actual (binario sin motor, `_model` ignorado) + Gate D vía `question` para superficie pública + rebuild de verificación antes de dar e2e por verde (STALE tras Wave2-4 cazado en EMB-19). Stop: asumir binario instalado == fuente (56 vs 79 tools) + Backlog desde sub-agentes en paralelo (race → migración al cierre). Continue: waves MAX 3 por DAG + review P2-01 con corridas propias + task files como estado durable + Paso 0c desde el inicio.
 - **Accion medible:** bins STALE detectados/rebuilds = 1/1; metrica: 11/11 COMPLETO sin recovery (0 resumes); baseline North Star >90% primer intento ✅ (100%).
 
 ## Archivo plan 2026-09-17-mvp-memoria-agentes (2026-09-17)
-- **Plan:** docs/dev/plans/archive/2026-09-17-mvp-memoria-agentes.md - 8/8 COMPLETED (Wave0: FIND-100/SHOW-04/FIND-107; Wave1: FIND-103; Wave2: FIND-104/FIND-106; Wave3: FIND-105/FIND-108; +P2-01 3 reviews + follow-ups 25109073). DEFER-ratificado -> FIND-110/111/112/113; Gate C -> FIND-114/115; pendiente externo: FIND-109 (WAL salvage, Alta).
+- **Plan:** 2026-09-17-mvp-memoria-agentes - 8/8 COMPLETED (Wave0: FIND-100/SHOW-04/FIND-107; Wave1: FIND-103; Wave2: FIND-104/FIND-106; Wave3: FIND-105/FIND-108; +P2-01 3 reviews + follow-ups 25109073). DEFER-ratificado -> FIND-110/111/112/113; Gate C -> FIND-114/115; pendiente externo: FIND-109 (WAL salvage, Alta).
 - **Retrospectiva:** Start: prompts de delegacion con DETALLE OBLIGATORIO 10 bloques (7/8 al primer intento) + SARL RESUME misma-sesion (rescato FIND-100 rate-limit y FIND-108 aborto, 0 trabajo perdido). Stop: `--no-verify` por reflejo (revertido a commit con hook verde) + waves que comparten archivos de conteo global (colision FIND-100xFIND-107 en hook). Continue: P2-01 por area en paralelo (12 hallazgos reales, 1 changes-required legitimo) + staging selectivo + WIP ajeno intocable.
 - **Accion medible:** hallazgos P2-01 Media-por-tarea 12/8 = 1.5 -> objetivo <=0.5 anadiendo self-check del revisor (globs existen, secrets solo-env, comentarios paralelos) al prompt de delegacion.
 
@@ -307,7 +307,7 @@ Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ e
 - **Accion medible:** rate-fails 4/13 lanzamientos (31%) -> secuencial-desde-inicio tras primer rate-limit, objetivo 0% proximo plan.
 
 ## Archivo plan 2026-09-18-cierre-mvp (2026-09-18)
-- **Plan:** docs/dev/plans/archive/2026-09-18-cierre-mvp.md - 9/9 COMPLETED (Wave0: FIND-98 re-DEFER lock / 110-spec / 113-spec; Wave1: IMPL-112-S1 / FIND-116 / FIND-119; Wave2: IMPL-112-S2 / FIND-117 / SHOW-05; +P2-01 3 reviews approve + SPEC alcance). Gate C -> FIND-118 (remocion alias 0.6.0, nueva). MVP CERRADO: IMPL-112 matriz completa + S4/S6b disenados + parity documentado + consistencia.
+- **Plan:** 2026-09-18-cierre-mvp - 9/9 COMPLETED (Wave0: FIND-98 re-DEFER lock / 110-spec / 113-spec; Wave1: IMPL-112-S1 / FIND-116 / FIND-119; Wave2: IMPL-112-S2 / FIND-117 / SHOW-05; +P2-01 3 reviews approve + SPEC alcance). Gate C -> FIND-118 (remocion alias 0.6.0, nueva). MVP CERRADO: IMPL-112 matriz completa + S4/S6b disenados + parity documentado + consistencia.
 - **Retrospectiva:** Start: secuencial-desde-inicio (0/12 rate-fails vs 4/13 anterior) + veredicto friccion explicito como Gate V S1->S2. Stop: burst paralelo inicial con free-tier limitado. Continue: P2-01 batch por area + spec-first uphill + verify lead por tarea.
 - **Accion medible:** rate-fails 0% (0/12) nueva baseline con secuencial+backoff-2min; mantener en proximos planes.
 
@@ -321,12 +321,12 @@ Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ e
 - **Accion medible:** rate-fails 0% (0/8) baseline secuencial+backoff; mantener.
 
 ## Archivo plan 2026-09-19-cierre-total (2026-09-19)
-- **Plan:** docs/dev/plans/archive/2026-09-19-cierre-total.md - Wave A (FIND-133 triage+ADR-0044 · CODEX-130/131/132 · FIND-128 ADR-fix) + Wave B (FIND-129 4 merges · WIN-flaky fix · P2-01 approve). Backlog −6, avance 4 dominios. Deuda: bump 0.6.0 en main, #180 a main, Lote1b/2, ruleset↔triggers, Vercel owner-side.
+- **Plan:** 2026-09-19-cierre-total - Wave A (FIND-133 triage+ADR-0044 · CODEX-130/131/132 · FIND-128 ADR-fix) + Wave B (FIND-129 4 merges · WIN-flaky fix · P2-01 approve). Backlog −6, avance 4 dominios. Deuda: bump 0.6.0 en main, #180 a main, Lote1b/2, ruleset↔triggers, Vercel owner-side.
 - **Retrospectiva:** Start: waves disjuntas + paralelo ×3 sin colisiones. Stop: python -c en pwsh. Continue: verify lead + P2-01 batch + transcripción.
 - **Accion medible:** duplicados push-vs-PR mismo SHA como detector de flakies; mantener.
 
 ## Archivo plan 2026-09-19-publicacion (2026-09-19)
-- **Plan:** docs/dev/plans/archive/2026-09-19-publicacion.md - EXE-03-prep kit Fase A + P2-01 lead-docs approve. Deuda: ejecución humana del gate (owner-side).
+- **Plan:** 2026-09-19-publicacion - EXE-03-prep kit Fase A + P2-01 lead-docs approve. Deuda: ejecución humana del gate (owner-side).
 
 ## Arco docs/user-dev + tooling (2026-09-23/24)
 - **Plan:** estabilizacion-total Fase 1 C-02/C-06/C-10/R-05 + #1-#16 docs/tooling (16 frentes, subagentes caidos por gate provider, ejecucion directa lead).
@@ -372,7 +372,7 @@ Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ e
 - **Mitigación:** backups `git bundle` (HARD-03) contra pérdida de commits locales.
 
 ### Plan post-release 0.8.0 archivado — 10/10 completadas (2026-10-03)
-- **Acción:** archivado `docs/dev/plans/archive/2026-10-02-post-release-0.8.0.md` (+ budget). 10/10 completadas · 0 fallidas · retrospectiva Start/Stop/Continue + acción medible en el plan archivado.
+- **Acción:** archivado `2026-10-02-post-release-0.8.0` (+ budget). 10/10 completadas · 0 fallidas · retrospectiva Start/Stop/Continue + acción medible en el plan archivado.
 - **Registro:** 7 filas `FIND-225..232` migradas del Backlog a `avance/activo/ci-cd.md` (FIND-228/230/231/232) + `avance/auditoria/seguridad.md` (FIND-225/226/227). Verificación post-push en vivo: perf-bench `37102010279` success + contrato dedupe FIND-228 confirmado.
 
 ## Verificacion del backlog contra HEAD (2026-10-18)
@@ -381,4 +381,40 @@ Plan `docs/dev/plans/archive/2026-09-10-fixes.md` (+budget) archivado: 6/6 ✅ e
 - **Resultado:** 37 HECHO (la fila estaba obsoleta) / 39 PARCIAL / 183 NO_HECHO (la fila describe bien la carencia) / 9 OBSOLETO.
 - **Accion:** 35 filas completadas registradas en docs/dev/avance/activo/* y eliminadas del Backlog (2 ya tenian registro previo en operaciones.md); 9 obsoletas movidas a historial/backlog-history.md; 41 filas marcadas como parciales con su residual y evidencia.
 - **Hallazgo de priorizacion:** el P0 real son 2 filas (JS-01, JS-02, diferidas post-1.0) + 1 parcial (DIST-21). Seis de los nueve P0 ya estaban entregados sin registrar.
-- **Pendiente de revision manual:** EGO-15 (su commit 761922c7 aparece revertido por  15f0430 segun EGO-17).
+- **Pendiente de revision manual:** EGO-15 (su commit 761922c7 aparece revertido por 15f0430 segun EGO-17).
+
+## Migración de backlog — pase 2 de bookkeeping `consolidation-2026-11-07` (2026-11-19)
+
+- **Alcance:** las 148 filas de `docs/dev/Backlog.md` marcadas `✅ Completada`/`✅ Listo en repo` se auditaron una a una contra el árbol `docs/dev/avance/` (dedupe por `### ID:`) y contra los objetos Git (`git cat-file` / `git log --grep`).
+- **Migradas con registro nuevo:** **103 filas** — 32 con hash declarado en la fila (verificado existente) y 71 con commit recuperado por atribución en `git log` (ola Phase 62 del 2026-11-03..07, mensajes que nombran el ID o commits `Step N` con sujeto coincidente). Distribución: `activo/core-engine.md` 27 · `activo/vanta-memory.md` 21 · `activo/operaciones.md` 26 · `activo/bindings.md` 11 · `activo/ci-cd.md` 5 · `auditoria/seguridad.md` 13.
+- **Retiradas sin registro nuevo (ya cubiertas):** **8 filas** — `FIND-644` (entrada propia en `auditoria/dependencias.md`), `DOC-09`/`DOC-10` (entradas propias en `activo/operaciones.md`) y las absorbidas `FIND-267` (por `FIND-257`), `FIND-396` (por `FIND-591`), `FIND-469` (por `FIND-468`), `FIND-589` (por `FIND-587`), `FIND-590` (por `FIND-585`).
+- **Degradadas a `🟡 Parcial`:** **37 filas** — 32 con el marcador de sweep `✅ Completada 2026-11-19 (commit , develop)` (campo de commit vacío) y 5 sin commit ni evidencia atribuible en repo (`PRD-03`, `PRD-06`, `NOT-06`, `GTM-05`, `GTM-09` — trabajo externo o sin traza en `git log`). Todas conservan la fila con la nota `— marcado por sweep sin evidencia, requiere verificación`.
+- **Limpieza estructural:** 5 tablas de Phase 62 que quedaron sin filas se comprimieron a nota de cierre; el resumen ejecutivo de Phase 62 se actualizó (64 migradas · 7 pendientes/parciales · 3 diferidas).
+- **Notas y anomalías:** (1) `docs/dev/Backlog.md` y todo `docs/dev/avance/` están en `.gitignore` — el barrido es local-only y no requiere commit. (2) Los IDs `DOC-01..10`, `DX-10` y `MCP-05` colisionan con tareas homónimas de generaciones anteriores del backlog (P26/agosto); los commits citados corresponden a las tareas actuales, verificadas por sujeto. (3) `FIND-651` declara resolución parcial con pendientes de Oleada C1 que quedaron cubiertos por `606ec758d` y `ba5c3d863` (`FIND-661`/`FIND-655`/`FIND-656`). (4) `FIND-618` figura cerrada con commit `e2a05ed94` y task file en `tasks/closed/` pero nunca tuvo fila viva en este barrido; queda fuera del alcance. (5) Los `FIND-615..622` eran `SKIP` declarados "ya resueltos en HEAD" por el propio plan de campaña (snapshot `97c9623c8`); se registraron con los commits de la ola de cifrado Paso-0/Step-31 que materialmente cubren cada hallazgo. (6) `FIND-489` (`⏳ En curso`) y todas las filas `🆕`/`⏸️`/`🟡 Parcial` preexistentes quedaron intactas.
+- **Método:** extracción de filas reales (453 filas de tabla, 148 marcadas), verificación de todos los hashes citados, búsqueda de duplicados en `avance/` antes de insertar, y clasificación por dominio según el sujeto de cada fila.
+
+## Archivo de plan — `2026-11-07-consolidacion-tecnica-pre-v0100` (2026-11-20)
+
+- **Estado final:** 63/63 tareas completadas, todo el código en `origin/develop` (último push `884363b5a`). Plan + `.budget.json` movidos a `docs/dev/plans/archive/`.
+- **Retrospectiva:**
+  - **Start:** verificar hashes de commit por fila antes de marcar ✅ (un sweep masivo con campo commit vacío marcó 32 filas sin evidencia — detectado y degradado en pase 2); exigir `DedupPolicy::Off` como invariante en toda re-escritura controlada de memoria (la regresión MEMG-27 r2/FIND-281 r2/FIND-658 sobrevivió una ola entera).
+  - **Stop:** marcar completitud por recuento agregado; declarar gates verdes sin re-correrlos tras merges concurrentes de agentes.
+  - **Continue:** compilaciones serializadas bajo `.cargo-build-lock` (evitó los picos de 20-40 GB de disco de las primeras olas); commits atómicos por dominio; cherry-pick + merge de fixes validados en worktrees swarm en vez de re-implementar.
+  - **Acción medible:** en la próxima campaña, toda fila marcada `✅` requiere hash verificable (`git show`) en el momento del marcado — 0 filas con `(commit , develop)` vacío toleradas.
+
+## Sincronización de backlog contra HEAD — auditoría fila por fila (2026-11-22)
+
+- **Alcance:** revisión de las 81 filas que contenían el marcador `🟡 Parcial` (73 declaradas + 8 con la palabra en texto) contra el código real en HEAD, más verificación mecánica de los ~690 ítems registrados en los 4 backlogs accionables + extracción.
+- **Cierres (7 filas → avance, registradas con commit atribuido):** `EGO-17` (`6b7a37f4d`), `FIND-200` (`7b4480260`, `d6cb21db6`), `PRD-06` (`5fa148005` — `memory_dream` + hint >50 ya cableado) → `activo/bindings.md`; `FIND-147` (`975d3b648`) → `activo/core-engine.md`; `FIND-185` (`dcf07a6d7`), `FIND-204` (`4c5c5bbd1`) → `activo/ci-cd.md`; `FIND-197` (`09116b060` — `evals/eval_locomo.py` opt-in) → `activo/operaciones.md`.
+- **Retirada sin registro nuevo (ya cubierta):** `DIST-20` — el `AbortHandle` en las 3 superficies quedó registrado bajo `FIND-534` (`activo/bindings.md`, commit `6daad0c2e`).
+- **Reclasificadas `🟡 Parcial` → `🆕 Pendiente` (9 filas, 0% implementado verificado):** `MEMG-22`, `MEMG-25`, `MEMG-26`, `EGO-07`, `EGO-08`, `EGO-10`, `DIST-21`, `FIND-165`, `CORE-03` — todas llevaban el marcador del sweep sin evidencia.
+- **Evidencias actualizadas (5):** `EGO-15` (default ya es `DEFAULT_MAX_DEGREE_PER_NODE = 128` en `pipeline.rs:71`), `FIND-290` (`perform_auto_recall_scored` ya tiene consumidor en `vantadb-node:1164`), `FIND-152` (conteos reales en prod vs test: `src/shred/mod.rs` 0 prod / 58 tests, `vantadb-wasm/src/lib.rs` 14 prod / 35 tests, `desktop/src-tauri/src` 0), `FIND-607` (GR-03 corregido inline; UT-04/TU-04 siguen reales), `FIND-465` (cita corregida).
+- **Corrección global de citas:** 18 referencias `audit-deep-wN-20261020-033416.md` → nombres reales con sufijo de tema (`-harness`, `-core-rust`, `-bindings`, `-server-mcp`, `-embeddings-providers`, `-tests`, `-benchmarks`, `-tooling`, `-crosscutting`).
+- **Saldo final:** 335 filas en `Backlog.md` (343 − 8 cerradas); el resto de "Parcial" queda con residual verificado real.
+
+## Retiro de las 6 `✅ Completada` de la alta 2026-11-23 (2026-11-23)
+
+- **Alcance:** retiro a `docs/dev/avance/` de las 6 filas `✅` declaradas en la alta 2026-11-23 (`FIND-686`, `FIND-688`, `FIND-690`, `FIND-692..694`), conforme a la convención «filas completadas: eliminadas de las tablas, registro en `avance/`».
+- **Destinos por dominio:** `FIND-692`/`FIND-693` (`vantadb-mcp`, commit `3d2c7d138`) → `activo/bindings.md`; `FIND-686` (higiene docs, `383c5aadc`), `FIND-688` (reconciliación Notion, Ola 3 — trabajo externo sin commit) y `FIND-694` (`setup-embeddings.ps1`, `3d2c7d138`) → `activo/operaciones.md`; `FIND-690` (auditoría corpus `extraccion/`, `600650381`) → `investigaciones.md`.
+- **Absorbidas retiradas de `backlog-notion.md` (12 filas):** `N-12..N-16` y `N-18..N-24` — la fila `FIND-688` las declaraba absorbidas; las dos tablas vaciadas se comprimieron a nota de cierre (precedente `N-17`). `N-25..N-32` y `N-11` quedan activas.
+- **Saldo final:** 283 filas en `Backlog.md` (289 − 6); contador de cabecera y fila Exec Summary «Alta 2026-11-23» actualizados.

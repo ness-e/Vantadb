@@ -14,6 +14,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 use crate::error::Result;
 use crate::lsm::unpack_offset;
 use crate::node::{FilterBitset, UnifiedNode, VectorRepresentations};
+use crate::storage::engine::get::decode_vector_by_kind;
 use crate::storage::engine::StorageEngine;
 use crate::storage::engine::{LockPolicy, PendingHnswOp, Snapshot, FLAG_TOMBSTONE};
 use crate::storage::ops::NodeMetadata;
@@ -66,6 +67,21 @@ impl TxnManager {
         let txn_id = self.next_txn_id.fetch_add(1, Ordering::Relaxed);
         self.active.lock().insert(txn_id);
         txn_id
+    }
+
+    /// Allocate a fresh txn id WITHOUT registering it in `active`.
+    ///
+    /// FIND-640: implicit batch transactions need a unique stamp for WAL
+    /// markers (`Begin`/`Prepare`/`Commit`/`Abort`) and for the
+    /// `created_by_txn` field of every `NodeMetadata` the batch writes — the
+    /// recovery undo pass discriminates uncommitted batch entries by that
+    /// stamp. The id must NOT appear in `active`: `insert()`/`delete()`
+    /// check `has_active()` and would buffer foreign writes into this txn's
+    /// buffer (or error with "Multiple active transactions"), where they
+    /// would be silently dropped when the implicit frame is discarded —
+    /// the frame has no `take()`/`discard()` bookkeeping of its own.
+    pub(crate) fn alloc_implicit_id(&self) -> u64 {
+        self.next_txn_id.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Current id for snapshots and non-txn MVCC stamps (Relaxed — same
@@ -219,6 +235,7 @@ impl StorageEngine {
     /// error if >1 (use explicit `_in_txn` methods).
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn begin_transaction(&self) -> Result<u64> {
+        self.ensure_writable()?;
         Ok(self.txn.begin())
     }
 
@@ -238,6 +255,7 @@ impl StorageEngine {
     /// Insert inside an explicit transaction (concurrent-safe).
     #[tracing::instrument(skip(self, node), level = "debug", err)]
     pub fn insert_in_txn(&self, node: &UnifiedNode, txn_id: u64) -> Result<()> {
+        self.ensure_writable()?;
         if !self.txn.is_active(txn_id) {
             return Err(crate::error::Error::InvalidInput(format!(
                 "Transaction {} is not active",
@@ -259,6 +277,7 @@ impl StorageEngine {
     /// Delete inside an explicit transaction (concurrent-safe).
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn delete_in_txn(&self, id: u128, reason: &str, txn_id: u64) -> Result<()> {
+        self.ensure_writable()?;
         if !self.txn.is_active(txn_id) {
             return Err(crate::error::Error::InvalidInput(format!(
                 "Transaction {} is not active",
@@ -277,19 +296,25 @@ impl StorageEngine {
     /// then apply to stores.
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn commit_transaction(&self, txn_id: u64) -> Result<()> {
+        self.ensure_writable()?;
         // 1. Verify and unregister, draining the buffer in one step.
         let Some(buffer) = self.txn.take(txn_id) else {
-            // Phase 1 fallback: if no buffering, just append Commit marker
-            if let Some(ref sharded) = self.wal {
-                sharded.append(&crate::wal::WalRecord::Commit(txn_id))?;
-            }
+            // Phase 1 fallback: if no buffering, just append Commit marker.
+            // FIND-651: the append still mutates the WAL (and can auto-rotate a
+            // segment), so it must hold insert_lock like every other WAL write.
+            let _guard = self
+                .acquire_insert_lock("acquire insert_lock in commit_transaction (Commit marker)")?;
+            self.wal_coordinator()
+                .append(&crate::wal::WalRecord::Commit(txn_id))?;
             return Ok(());
         };
 
         if buffer.is_empty() {
-            if let Some(ref sharded) = self.wal {
-                sharded.append(&crate::wal::WalRecord::Commit(txn_id))?;
-            }
+            // FIND-651: same unlocked-append channel as the fallback above.
+            let _guard = self
+                .acquire_insert_lock("acquire insert_lock in commit_transaction (empty Commit)")?;
+            self.wal_coordinator()
+                .append(&crate::wal::WalRecord::Commit(txn_id))?;
             return Ok(());
         }
 
@@ -315,9 +340,7 @@ impl StorageEngine {
         // mutation is still queued → invisible record on recovery.
         let _guard =
             self.acquire_insert_lock("acquire insert_lock in commit_transaction (ERR-010)")?;
-        if let Some(ref sharded) = self.wal {
-            sharded.batch_append(wal_records)?;
-        }
+        self.wal_coordinator().batch_append(wal_records)?;
 
         // 5. Apply buffered ops to stores with MVCC stamps.
         //    On any error we write an Abort marker so recovery discards the
@@ -330,19 +353,48 @@ impl StorageEngine {
         //    decremented after `_guard` is released.
         let mut pre_existing_for_insert = Vec::new();
         let mut deleted_nodes_for_stats = Vec::new();
+        let mut applied_ops: Vec<(BufferedWrite, Option<Vec<u8>>)> = Vec::new();
         let apply_result: Result<()> = (|| {
             for op in &buffer {
                 match op {
                     BufferedWrite::Insert(node) => {
+                        let pre_raw = self
+                            .backend
+                            .get(
+                                crate::backend::BackendPartition::Default,
+                                &node.id.to_le_bytes(),
+                            )
+                            .ok()
+                            .flatten();
                         let pre = self.existing_meta(node.id);
                         pre_existing_for_insert.push(pre);
-                        // Remove old from HNSW/cache so the new insert can take its place
-                        {
-                            let hnsw = self.hnsw.load();
-                            hnsw.remove_node(node.id);
-                        }
+                        // FIND-831: the previous index entry is NOT removed here.
+                        // `CPIndex::add` upserts in place for an id that already
+                        // exists (`validate_node` overwrites bitset/vector/offset
+                        // and keeps the layer links), so the old entry is only
+                        // replaced when the pending op drains — the same contract
+                        // the non-txn `apply_insert` relies on. Removing it up
+                        // front opened a window where the KV held the new row and
+                        // the index held nothing, and the rollback below made that
+                        // window permanent: `get()` answered `None` for a row the
+                        // KV still had. A failing apply now leaves the previous
+                        // entry untouched, which is the state the rollback wants.
+                        // FIND-222: raw remove (no bump) on purpose — this runs
+                        // *before* the KV write, so the bump belongs after it
+                        // (below). Removing the later `invalidate` because this
+                        // line "looks redundant" reopens the window.
                         self.cache.volatile.write().remove(&node.id);
                         self.apply_insert_with_txn(node, txn_id)?;
+                        // FIND-222: the KV write above is the durable mutation.
+                        // A prefetch that materialized the pre-commit payload can
+                        // only insert it while this entry is vacant, so the Cold
+                        // path needs an invalidation *after* the write (the Hot
+                        // path already left the fresh payload in the cache, and
+                        // that insert overwrites any stale one).
+                        if node.tier != crate::node::NodeTier::Hot {
+                            self.cache.invalidate(node.id);
+                        }
+                        applied_ops.push((op.clone(), pre_raw));
                     }
                     BufferedWrite::Delete(id) => {
                         if let Ok(Some(existing_node)) = self.get(*id) {
@@ -355,6 +407,7 @@ impl StorageEngine {
                         // inner variant with AssumeHeld — apply_delete() would
                         // re-acquire the non-reentrant lock and time out.
                         self.apply_delete_inner(*id, LockPolicy::AssumeHeld)?;
+                        applied_ops.push((op.clone(), None));
                     }
                 }
             }
@@ -362,24 +415,94 @@ impl StorageEngine {
         })();
 
         if let Err(e) = apply_result {
-            if let Some(ref sharded) = self.wal {
-                // Best-effort: append Abort. Even if this fails, the missing
-                // Commit marker still makes recovery discard the txn via the
-                // slice-mask (no Apply phase 2 ran implies no Commit on disk).
-                let _ = sharded.append(&crate::wal::WalRecord::Abort(txn_id));
+            // TXN-01 Capa A: Hot rollback of partially applied operations in this commit attempt
+            for (applied_op, pre_raw) in applied_ops.into_iter().rev() {
+                match applied_op {
+                    BufferedWrite::Insert(node) => {
+                        let key = node.id.to_le_bytes();
+                        if let Some(prev_bytes) = pre_raw {
+                            let _ = self.backend.put(
+                                crate::backend::BackendPartition::Default,
+                                &key,
+                                &prev_bytes,
+                            );
+                        } else {
+                            let _ = self
+                                .backend
+                                .delete(crate::backend::BackendPartition::Default, &key);
+                            self.index_coordinator().remove_node(node.id);
+                            if let Some(packed) =
+                                self.index_coordinator().storage_offset_of(node.id)
+                            {
+                                let _ = self
+                                    .vector_store_service()
+                                    .set_tombstone_at_packed_offset(packed, true);
+                            }
+                        }
+                        // FIND-222 (review R1): **both** branches restore a
+                        // previous durable state for this id, and
+                        // `apply_insert_with_txn` may have published the
+                        // *rejected* payload in the cache (Hot). Without this,
+                        // `get()` served the uncommitted payload forever — the
+                        // same silent-wrong-data class as the prefetch race, but
+                        // deterministic on the error path. Last step, after the
+                        // durable restore (review O2).
+                        self.cache.invalidate(node.id);
+                    }
+                    BufferedWrite::Delete(id) => {
+                        let key = id.to_le_bytes();
+                        if let Ok(Some(existing_bytes)) = self
+                            .backend
+                            .get(crate::backend::BackendPartition::Default, &key)
+                        {
+                            if let Ok(mut meta) = crate::storage::ops::deserialize_node_payload::<
+                                NodeMetadata,
+                            >(
+                                &existing_bytes, "node metadata"
+                            ) {
+                                if meta.deleted_by_txn == Some(txn_id) {
+                                    meta.deleted_by_txn = None;
+                                    if let Ok(val) = postcard::to_allocvec(&meta) {
+                                        let _ = self.backend.put(
+                                            crate::backend::BackendPartition::Default,
+                                            &key,
+                                            &val,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(pos) = deleted_nodes_for_stats.iter().position(|n| n.id == id) {
+                            let node = deleted_nodes_for_stats.remove(pos);
+                            if let Some(packed) = self.lookup_index_offset(id) {
+                                let _ = self
+                                    .vector_store_service()
+                                    .set_tombstone_at_packed_offset(packed, false);
+                            }
+                            if node.tier == crate::node::NodeTier::Hot {
+                                self.cache.volatile.write().insert(id, node);
+                            }
+                        }
+                    }
+                }
             }
+            // Clear pending HNSW mutations from the aborted attempt
+            self.pending_hnsw_batch.lock().clear();
+
+            let _ = self
+                .wal_coordinator()
+                .append(&crate::wal::WalRecord::Abort(txn_id));
             return Err(e);
         }
 
         // FIND-62: drain the batch queued via try_push_pending_hnsw above under
         // the same guard (pattern from insert()), so the HNSW entries exist
         // before any concurrent flush can checkpoint past our WAL records.
-        self.drain_hnsw_batch_locked()?;
+        self.index_coordinator().drain_batch_locked()?;
 
         // 6. Phase 2: write the Commit marker. THIS is the durability commit point.
-        if let Some(ref sharded) = self.wal {
-            sharded.append(&crate::wal::WalRecord::Commit(txn_id))?;
-        }
+        self.wal_coordinator()
+            .append(&crate::wal::WalRecord::Commit(txn_id))?;
 
         // FIND-345: Release `insert_lock` BEFORE acquiring `cardinality_stats.write()`
         // or mutating secondary indexes (Rule 8 lock hierarchy).
@@ -408,10 +531,13 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn abort_transaction(&self, txn_id: u64) -> Result<()> {
         self.txn.discard(txn_id);
-
-        if let Some(ref sharded) = self.wal {
-            sharded.append(&crate::wal::WalRecord::Abort(txn_id))?;
-        }
+        // FIND-651: the Abort marker mutates the WAL (and can auto-rotate a
+        // segment) — hold insert_lock so a concurrent `create_snapshot`
+        // mirrors a quiescent WAL.
+        let _guard =
+            self.acquire_insert_lock("acquire insert_lock in abort_transaction (Abort marker)")?;
+        self.wal_coordinator()
+            .append(&crate::wal::WalRecord::Abort(txn_id))?;
         Ok(())
     }
 
@@ -463,17 +589,17 @@ impl StorageEngine {
         ) {
             // P4: tombstone on KV failure ΓÇö re-acquire the guard only for this fix-up
             let mut vstore = self.vstore0()?;
-            if let Some(mut hdr) = vstore.read_header(local_off) {
-                hdr.flags |= FLAG_TOMBSTONE;
-                if let Err(te) = vstore.write_header(local_off, &hdr) {
-                    tracing::error!(
-                        node_id = %node.id,
-                        offset = local_off,
-                        put_error = %e,
-                        header_error = %te,
-                        "failed to write tombstone header after KV put failure"
-                    );
-                }
+            // ADR-0057 W3: in an encrypted segment the header lives inside the
+            // ciphertext, so the node is re-sealed instead of being patched
+            // in place.
+            if let Err(te) = vstore.set_tombstone(local_off, true) {
+                tracing::error!(
+                    node_id = %node.id,
+                    offset = local_off,
+                    put_error = %e,
+                    header_error = %te,
+                    "failed to write tombstone header after KV put failure"
+                );
             }
             return Err(e);
         }
@@ -554,100 +680,21 @@ impl StorageEngine {
             return Ok(None);
         }
 
+        // ADR-0057 W3: in an encrypted segment the payload lives inside the
+        // decrypted node blob, not in the mapping.
+        let node_bytes = vstore.node_bytes(local_off)?;
+
         let kind = crate::node::NodeFlags::vector_kind(header.flags);
-        let vector = if kind == 0 {
-            if header.vector_len == 0 {
-                VectorRepresentations::None
-            } else {
-                let Some(vec_len_bytes) = (header.vector_len as u64).checked_mul(4) else {
-                    return Ok(None);
-                };
-                let Some(vec_end) = header.vector_offset.checked_add(vec_len_bytes) else {
-                    return Ok(None);
-                };
-                if vec_end > vstore.mmap_bytes().len() as u64 {
-                    return Ok(None);
-                }
-                let vec_start = header.vector_offset as usize;
-                let slice = &vstore.mmap_bytes()[vec_start..vec_end as usize];
-                let f32_vec: Vec<f32> = slice
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                    .collect();
-                VectorRepresentations::Full(f32_vec)
-            }
-        } else {
-            match kind {
-                crate::node::NodeFlags::VECTOR_KIND_FULL => {
-                    let Some(vec_len_bytes) = (header.vector_len as u64).checked_mul(4) else {
-                        return Ok(None);
-                    };
-                    let Some(vec_end) = header.vector_offset.checked_add(vec_len_bytes) else {
-                        return Ok(None);
-                    };
-                    if vec_end > vstore.mmap_bytes().len() as u64 {
-                        return Ok(None);
-                    }
-                    let vec_start = header.vector_offset as usize;
-                    let vec_end = vec_end as usize;
-                    let vec_bytes = &vstore.mmap_bytes()[vec_start..vec_end];
-                    let f32_vec: Vec<f32> = vec_bytes
-                        .chunks_exact(4)
-                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                        .collect();
-                    VectorRepresentations::Full(f32_vec)
-                }
-                crate::node::NodeFlags::VECTOR_KIND_BINARY => {
-                    let Some(vec_len_bytes) = (header.vector_len as u64).checked_mul(8) else {
-                        return Ok(None);
-                    };
-                    let Some(vec_end) = header.vector_offset.checked_add(vec_len_bytes) else {
-                        return Ok(None);
-                    };
-                    if vec_end > vstore.mmap_bytes().len() as u64 {
-                        return Ok(None);
-                    }
-                    let vec_start = header.vector_offset as usize;
-                    let slice = &vstore.mmap_bytes()[vec_start..vec_end as usize];
-                    let (_, u64_slice, _) = unsafe { slice.align_to::<u64>() };
-                    if u64_slice.len() != header.vector_len as usize {
-                        return Ok(None);
-                    }
-                    VectorRepresentations::Binary(u64_slice.to_vec().into_boxed_slice())
-                }
-                crate::node::NodeFlags::VECTOR_KIND_TURBO => {
-                    let Some(vec_end) = header.vector_offset.checked_add(header.vector_len as u64)
-                    else {
-                        return Ok(None);
-                    };
-                    if vec_end > vstore.mmap_bytes().len() as u64 {
-                        return Ok(None);
-                    }
-                    let vec_start = header.vector_offset as usize;
-                    let slice = &vstore.mmap_bytes()[vec_start..vec_end as usize];
-                    VectorRepresentations::Turbo(slice.to_vec().into_boxed_slice())
-                }
-                crate::node::NodeFlags::VECTOR_KIND_SQ8 => {
-                    let Some(payload_end) = (header.vector_len as u64)
-                        .checked_add(4)
-                        .and_then(|b| header.vector_offset.checked_add(b))
-                        .filter(|&end| end <= vstore.mmap_bytes().len() as u64)
-                    else {
-                        return Ok(None);
-                    };
-                    let vec_start = header.vector_offset as usize;
-                    let payload = &vstore.mmap_bytes()[vec_start..payload_end as usize];
-                    let n = header.vector_len as usize;
-                    let scale = f32::from_le_bytes(payload[n..n + 4].try_into().unwrap_or([0; 4]));
-                    if !scale.is_finite() {
-                        return Ok(None);
-                    }
-                    let data: Vec<i8> = payload[..n].iter().map(|&b| b as i8).collect();
-                    VectorRepresentations::SQ8(data.into_boxed_slice(), scale)
-                }
-                crate::node::NodeFlags::VECTOR_KIND_NONE => VectorRepresentations::None,
-                _ => VectorRepresentations::None,
-            }
+        // FIND-591: shared, alignment-agnostic decoders — `None` means
+        // corrupt header/bounds and the node reads as absent, exactly like
+        // every inline branch did.
+        let Some(vector) = decode_vector_by_kind(
+            kind,
+            header.vector_len,
+            header.vector_offset,
+            node_bytes.as_slice(),
+        ) else {
+            return Ok(None);
         };
 
         let mut node = UnifiedNode::new(id);

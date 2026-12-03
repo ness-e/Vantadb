@@ -41,6 +41,45 @@ details and backup verification: [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
 
 Each section lists what changed for consumers and any required migration steps.
 
+### Upgrading to 0.10.0 (from 0.9.x)
+
+**Released:** pending — ships through the release-plz Release PR (tag `v0.10.0`).
+
+**Breaking changes:**
+
+- **MCP `snapshot_restore` response contract.** The tool no longer performs
+  the directory swap itself: it writes a durable
+  `<storage_root>/.restore_pending` marker and the restore is applied on the
+  **next writable open** (restart the server). A successful call now returns
+  `"restored": false, "scheduled": true` plus the `marker` path and a `note` —
+  previously it returned `"restored": true` after an immediate restore.
+  Clients asserting `restored: true` must key on `scheduled: true` instead.
+  Writes made before the next open are discarded by the restore; delete the
+  marker to cancel. See
+  [`MCP.md` § Maintenance, Indexes & Snapshots](../../api/MCP.md#maintenance-indexes--snapshots-12).
+- **`chrono` → `jiff` in the Rust API (FIND-652).** `Value::DateTime`,
+  `Value::ListDateTime`, `FieldValue::DateTime` and
+  `FieldValue::ListDateTime` now carry `jiff::Timestamp` instead of
+  `chrono::DateTime<Utc>` — Rust consumers must switch types (other
+  bindings are unaffected: they already exchange RFC 3339 strings).
+  **Persisted data is untouched**: timestamps still serialize
+  byte-identically to chrono 0.4.x (`AutoSi` fractions) via an internal
+  formatter, so stores, snapshots, index keys and postcard payloads from
+  0.9.x read and write exactly as before. Three parsing behaviors differ
+  on *non-canonical* input:
+  - Date detection during imports is now strict `YYYY-MM-DD` — inputs
+    like `2024-1-5` (unpadded) that chrono accepted now fall back to the
+    record's `created_at`.
+  - `jiff::Timestamp` accepts years ±9999 (chrono accepted ~±262k);
+    RFC 3339 strings with 5-digit years no longer parse.
+  - `Timestamp` parsing is laxer than chrono's (space separator,
+    lowercase `t`/`z`), so a few extra string shapes are now detected as
+    datetimes on import.
+
+**Migration steps:** none beyond upgrading the package; update any client
+logic that reads the `snapshot_restore` response, and recompile Rust
+consumers against `jiff::Timestamp`.
+
 ### Upgrading to 0.8.0 (from 0.7.x)
 
 **Released:** pending — ships through the release-plz Release PR (tag `v0.8.0`).
@@ -169,7 +208,7 @@ The changes most likely to touch consumers:
 - **Release tooling**: release-plz now releases only when the Release PR is
   merged (`release_always = false`).
 
-**Breaking changes:** none for consumers. Evidence: `docs/CHANGELOG.md`
+**Breaking changes:** none for consumers. Evidence: `CHANGELOG.md`
 § `[0.7.0] - 2026-09-25` carries only an *Other* entry (no `feat!` /
 `BREAKING CHANGE` markers), and `git diff v0.6.1 v0.7.0 -- src/` touches five
 internal lines only (no public API changes).
@@ -217,7 +256,7 @@ migration; verify with `vanta-cli audit-index --json` → `"passed": true`).
 
 **Breaking changes:** none reported.
 
-> Evidence: `docs/CHANGELOG.md` § `[0.5.0] - 2026-07-31` lists only *Added*
+> Evidence: `CHANGELOG.md` § `[0.5.0] - 2026-07-31` lists only *Added*
 > entries; no `BREAKING CHANGE` markers in the release notes, and no breaking
 > commits surfaced between `0.4.0` and `v0.5.0`. The legacy `SegmentRegistry`
 > handles migration of pre-existing single-level stores automatically on open.
@@ -228,7 +267,7 @@ legacy vector store segments are migrated transparently by the new
 `IndexType.Ivf` in your index config.
 
 **Note:** there is no `v0.4.0` git tag — all tags prior to `v0.5.0` were removed
-in the 0.4.0 clean-versioning reset (see `docs/CHANGELOG.md` § 0.4.0 *Changed*).
+in the 0.4.0 clean-versioning reset (see `CHANGELOG.md` § 0.4.0 *Changed*).
 Use the changelog, not tags, to diff against 0.4.0.
 
 <!-- TEMPLATE — copy for each new release:
@@ -248,6 +287,6 @@ Use the changelog, not tags, to diff against 0.4.0.
 ## After upgrading
 
 1. Open the database and run a read smoke test (list namespaces, one search).
-2. Check `docs/CHANGELOG.md` for the versions you skipped — MINOR releases may
+2. Check `CHANGELOG.md` for the versions you skipped — MINOR releases may
    stack multiple changes.
 3. Delete the backup only after a full workload cycle completes cleanly.

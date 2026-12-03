@@ -2,7 +2,8 @@
 //!
 //! Exposes the struct definitions and command enums required for parsing.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
 
 /// VantaDB CLI - Embedded persistent memory and vector retrieval engine
 #[derive(Parser, Debug)]
@@ -48,10 +49,10 @@ pub enum Commands {
     /// Save a key-value pair to persistent memory
     Put {
         /// Namespace for the key
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Key to store the value under
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_keys))]
         key: String,
         /// Value to store (payload text)
         #[arg(long)]
@@ -67,17 +68,17 @@ pub enum Commands {
     /// Retrieve a value from persistent memory
     Get {
         /// Namespace for the key
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Key to retrieve the value for
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_keys))]
         key: String,
     },
 
     /// List keys and values in a namespace
     List {
         /// Namespace to list
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Maximum number of records to return
         #[arg(long, default_value = "100")]
@@ -90,7 +91,7 @@ pub enum Commands {
     /// Validate text index integrity without repairing
     AuditIndex {
         /// Optional namespace to audit (audits all if not specified)
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: Option<String>,
         /// Perform deep structural validation
         #[arg(long)]
@@ -105,7 +106,7 @@ pub enum Commands {
     /// `vanta-seed import-md`).
     Export {
         /// Optional namespace to export (exports all if not specified)
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: Option<String>,
         /// Output path: file for `--format jsonl` (default), directory for
         /// `--format md`.
@@ -181,10 +182,10 @@ pub enum Commands {
     /// Inspect a single record showing all fields, vectors, and metadata
     Inspect {
         /// Namespace of the record
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Key of the record to inspect
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_keys))]
         key: String,
     },
 
@@ -210,7 +211,7 @@ pub enum Commands {
     /// Search records semantically across a namespace
     Search {
         /// Namespace to search within
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Text query (positional operand; `--query` remains as a hidden alias)
         #[arg(value_name = "QUERY", required_unless_present = "query_flag")]
@@ -229,10 +230,10 @@ pub enum Commands {
     /// Delete a record by namespace and key
     Delete {
         /// Namespace of the record
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Key of the record to delete
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_keys))]
         key: String,
         /// Emit a purge certificate (VER-02): per-surface residue inventory +
         /// integrity hash + VER-01 WAL chain reference (JSON on stdout)
@@ -247,7 +248,7 @@ pub enum Commands {
     /// Delete all records in a namespace matching a JSON metadata filter
     DeleteByFilter {
         /// Namespace to operate on
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// JSON filter in MongoDB-like format, e.g. '{"field": {"$op": value}}'
         /// Operators: $eq, $neq, $gt, $gte, $lt, $lte
@@ -260,10 +261,14 @@ pub enum Commands {
     #[command(subcommand)]
     Certificate(CertificateCommand),
 
+    /// Verification and inspection of audit logs (EU AI Act Art. 12 / TEC-13)
+    #[command(subcommand)]
+    Audit(AuditCommand),
+
     /// Count records in a namespace, optionally filtered by metadata
     Count {
         /// Namespace to count records in
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Optional JSON filter (same format as delete-by-filter)
         #[arg(long)]
@@ -273,10 +278,10 @@ pub enum Commands {
     /// Find records similar to a given key using vector similarity search
     SimilarToKey {
         /// Namespace of the reference record
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
         /// Key of the reference record
-        #[arg(long)]
+        #[arg(long, add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_keys))]
         key: String,
         /// Number of similar records to return (`--top-k` kept as a hidden alias)
         #[arg(long, default_value = "10", alias = "top-k")]
@@ -298,6 +303,11 @@ pub enum Commands {
     /// Manage the Write-Ahead Log (compact, vacuum)
     #[command(subcommand)]
     Wal(WalCommand),
+
+    /// Manage the at-rest encryption of a database (rotate the master key,
+    /// verify a candidate key against the registry)
+    #[command(subcommand)]
+    Encryption(EncryptionCommand),
 
     /// Search across multiple namespaces and merge results by score
     SearchMulti {
@@ -396,6 +406,30 @@ pub enum Commands {
     /// Manage, view, and validate VantaDB configuration across all 5 cascade layers (FIND-385)
     #[command(subcommand)]
     Config(ConfigCommand),
+
+    /// Configure VantaDB MCP server for an IDE or AI coding client in <30s (GTM-03)
+    #[command(subcommand)]
+    Mcp(McpCommand),
+}
+
+/// Configure VantaDB MCP server for an IDE or AI coding client in <30s
+#[derive(Subcommand, Debug, Clone)]
+pub enum McpCommand {
+    /// Inject VantaDB MCP configuration into an IDE client config file
+    Init {
+        /// Target client: claude-code, cursor, windsurf, or opencode
+        #[arg(long, default_value = "claude-code")]
+        client: String,
+        /// MCP tool profile to configure (default: brain)
+        #[arg(long, default_value = "brain")]
+        profile: String,
+        /// Custom config file path (overrides default OS path for the client)
+        #[arg(long)]
+        config_path: Option<PathBuf>,
+        /// Print the resulting JSON configuration without writing to disk
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// Subcommands for unified configuration management (FIND-385)
@@ -435,6 +469,7 @@ pub enum NamespaceCommand {
     /// Show record count and details for a namespace
     Info {
         /// Namespace to inspect
+        #[arg(add = clap_complete::ArgValueCompleter::new(crate::cli_complete::complete_namespaces))]
         namespace: String,
     },
 }
@@ -502,6 +537,54 @@ pub enum WalCommand {
     },
 }
 
+/// Subcommands for the at-rest encryption of a database (ADR-0057 W6).
+#[derive(Subcommand, Debug, Clone)]
+pub enum EncryptionCommand {
+    /// Rotate the master key: the DEKs are re-wrapped, never re-derived, so
+    /// no ciphertext on disk is invalidated. The previous registry is kept as
+    /// `encryption.registry.bak` for a manual rollback.
+    ///
+    /// Exactly one new-key source is required. There is deliberately **no**
+    /// `--new-key <hex>` flag (FIND-587): a key on the command line is visible
+    /// in the process list (`ps`, `/proc/<pid>/cmdline`) and in the shell
+    /// history.
+    #[command(group = ArgGroup::new("new_key_source")
+        .args(["new_key_file", "new_key_stdin"])
+        .required(true)
+        .multiple(false))]
+    Rotate {
+        /// A file holding the new hex master key (32 bytes = 64 hex chars).
+        #[arg(long)]
+        new_key_file: Option<String>,
+        /// Read the new hex master key from stdin: one line, the trailing
+        /// newline is stripped.
+        #[arg(long)]
+        new_key_stdin: bool,
+    },
+
+    /// Verify a master key against an existing database's
+    /// `encryption.registry` without opening the database or taking
+    /// `.vanta.lock` (FIND-646).
+    ///
+    /// Reads the key from `--key-file`, `--key-stdin`, or the standard
+    /// environment variables (`VANTADB_ENCRYPTION_KEY`,
+    /// `VANTADB_ENCRYPTION_KEY_FILE`, `VANTADB_ENCRYPTION_KEY_CMD`). There is
+    /// deliberately **no** `--key <hex>` flag (FIND-587).
+    #[command(group = ArgGroup::new("verify_key_source")
+        .args(["key_file", "key_stdin"])
+        .required(false)
+        .multiple(false))]
+    VerifyKey {
+        /// File holding the hex master key to verify (32 bytes = 64 hex chars).
+        #[arg(long)]
+        key_file: Option<String>,
+        /// Read the hex master key from stdin: one line, the trailing newline
+        /// is stripped.
+        #[arg(long)]
+        key_stdin: bool,
+    },
+}
+
 /// Subcommands for purge certificates (VER-02)
 #[derive(Subcommand, Debug, Clone)]
 pub enum CertificateCommand {
@@ -512,6 +595,17 @@ pub enum CertificateCommand {
         /// Path to the certificate JSON file (emitted by `delete --attest`)
         #[arg(long)]
         file: String,
+    },
+}
+
+/// Subcommands for audit log management and verification (EU AI Act Art. 12 / TEC-13)
+#[derive(Subcommand, Debug, Clone)]
+pub enum AuditCommand {
+    /// Verify the Merkle trail hash chain of an audit.jsonl file
+    Verify {
+        /// Path to the audit.jsonl file
+        #[arg(value_name = "PATH")]
+        path: String,
     },
 }
 
@@ -555,6 +649,151 @@ impl From<Shell> for clap_complete::Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0057 W6 / FIND-587: `encryption rotate` parses with
+    /// `--new-key-file` — the only way to change the master key without
+    /// invalidating a single ciphertext, without leaking it in `ps`.
+    #[test]
+    fn encryption_rotate_command_parses() {
+        let cli = Cli::try_parse_from([
+            "vanta-cli",
+            "encryption",
+            "rotate",
+            "--new-key-file",
+            "C:\\keys\\new.key",
+        ])
+        .expect("`encryption rotate --new-key-file` must parse");
+        match cli.command {
+            Commands::Encryption(EncryptionCommand::Rotate {
+                new_key_file,
+                new_key_stdin,
+            }) => {
+                assert_eq!(new_key_file.as_deref(), Some("C:\\keys\\new.key"));
+                assert!(!new_key_stdin);
+            }
+            other => panic!("expected `encryption rotate`, got {other:?}"),
+        }
+    }
+
+    /// FIND-587: `--new-key-stdin` is the second accepted key source.
+    #[test]
+    fn encryption_rotate_parses_new_key_stdin() {
+        let cli = Cli::try_parse_from(["vanta-cli", "encryption", "rotate", "--new-key-stdin"])
+            .expect("`encryption rotate --new-key-stdin` must parse");
+        match cli.command {
+            Commands::Encryption(EncryptionCommand::Rotate {
+                new_key_file,
+                new_key_stdin,
+            }) => {
+                assert!(new_key_file.is_none());
+                assert!(new_key_stdin);
+            }
+            other => panic!("expected `encryption rotate`, got {other:?}"),
+        }
+    }
+
+    /// FIND-587: `--new-key <hex>` was removed — a key on the command line is
+    /// visible in the process list and the shell history. Clap must reject it.
+    #[test]
+    fn encryption_rotate_rejects_new_key_flag() {
+        let hex = "ab".repeat(32);
+        let err = Cli::try_parse_from([
+            "vanta-cli",
+            "encryption",
+            "rotate",
+            "--new-key",
+            hex.as_str(),
+        ])
+        .expect_err("`--new-key` no longer exists and must be rejected");
+        assert!(
+            err.to_string().contains("unexpected argument"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// FIND-587: the two ways of giving the new key are exclusive.
+    #[test]
+    fn encryption_rotate_rejects_both_key_sources() {
+        let err = Cli::try_parse_from([
+            "vanta-cli",
+            "encryption",
+            "rotate",
+            "--new-key-stdin",
+            "--new-key-file",
+            "C:\\keys\\new.key",
+        ])
+        .expect_err("the two key sources must be exclusive");
+        assert!(
+            err.to_string().contains("cannot be used with"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// FIND-587: exactly one new-key source is required — none is an error.
+    #[test]
+    fn encryption_rotate_requires_a_key_source() {
+        let err = Cli::try_parse_from(["vanta-cli", "encryption", "rotate"])
+            .expect_err("a new-key source is required");
+        assert!(
+            err.to_string().contains("required"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// FIND-646 / FIND-587: `encryption verify-key` accepts `--key-file`,
+    /// `--key-stdin`, or no flags (env fallback), and rejects `--key` or both.
+    #[test]
+    fn encryption_verify_key_parses_safe_key_sources_only() {
+        let with_file = Cli::try_parse_from([
+            "vanta-cli",
+            "encryption",
+            "verify-key",
+            "--key-file",
+            "master.key",
+        ])
+        .expect("`encryption verify-key --key-file` must parse");
+        assert!(matches!(
+            with_file.command,
+            Commands::Encryption(EncryptionCommand::VerifyKey {
+                key_file: Some(ref p),
+                key_stdin: false,
+            }) if p == "master.key"
+        ));
+
+        let with_stdin =
+            Cli::try_parse_from(["vanta-cli", "encryption", "verify-key", "--key-stdin"])
+                .expect("`encryption verify-key --key-stdin` must parse");
+        assert!(matches!(
+            with_stdin.command,
+            Commands::Encryption(EncryptionCommand::VerifyKey {
+                key_file: None,
+                key_stdin: true,
+            })
+        ));
+
+        let env_fallback = Cli::try_parse_from(["vanta-cli", "encryption", "verify-key"])
+            .expect("`encryption verify-key` without flags must parse for env fallback");
+        assert!(matches!(
+            env_fallback.command,
+            Commands::Encryption(EncryptionCommand::VerifyKey {
+                key_file: None,
+                key_stdin: false,
+            })
+        ));
+
+        Cli::try_parse_from([
+            "vanta-cli",
+            "encryption",
+            "verify-key",
+            "--key-file",
+            "a.key",
+            "--key-stdin",
+        ])
+        .expect_err("combining --key-file and --key-stdin must fail");
+
+        Cli::try_parse_from(["vanta-cli", "encryption", "verify-key", "--key", "00112233"])
+            .expect_err("raw --key flag must not exist (FIND-587)");
+    }
 
     /// Regression: `migrate run --format` help must list every accepted format.
     /// The canonical list is `FormatKind` (plus `all`), same as the runtime

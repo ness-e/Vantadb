@@ -25,6 +25,15 @@ impl StorageEngine {
 
     #[inline]
     pub(crate) fn ensure_writable(&self) -> Result<()> {
+        // Effective flag: an engine *opened* read-only stays read-only even
+        // if config_mut().read_only is flipped to false (files are mapped
+        // RO / no WAL — writes cannot be un-blocked post-open, FIND-656).
+        if self.is_read_only() {
+            return Err(Error::Validation {
+                field: "read_only".into(),
+                reason: "StorageEngine is read-only; write operation rejected".into(),
+            });
+        }
         Self::guard_write_allowed(&self.config)
     }
 
@@ -106,7 +115,6 @@ impl StorageEngine {
         if threshold <= 0.0 {
             return Ok(());
         }
-        let stats = self.stats();
         // FND-01-F1: usar el RSS real del proceso (Win32 GetProcessMemoryInfo /
         // Mach task_info / /proc/self/statm con fallback sysinfo, `_get_rss_virt`
         // en src/metrics/core/mod.rs:471). `physical_rss` (mmap) subestima ~6.5×
@@ -118,7 +126,7 @@ impl StorageEngine {
         let effective = if rss > 0 {
             rss
         } else {
-            stats.effective_bytes()
+            self.stats().effective_bytes()
         };
         if effective == 0 {
             return Ok(());
@@ -173,7 +181,12 @@ impl StorageEngine {
 
         // PERF-10: Periodic MemoryGovernor sync for used_bytes
         if let Some(ref gov) = self.memory_governor {
-            gov.set_used_bytes(effective);
+            // FIND-642: `effective` is process RSS and already includes the
+            // resident ONNX session, which `used_bytes()` adds on top from the
+            // global reservation — subtract it here or it is counted twice.
+            gov.set_used_bytes(
+                effective.saturating_sub(crate::memory_governor::onnx_session_reserved()),
+            );
             if gov.should_evict() && gov.try_start_eviction() {
                 let reason = if gov.needs_urgent_eviction() {
                     EvictionReason::Oom
@@ -239,17 +252,10 @@ impl StorageEngine {
                 }
             }
         }
-        // ponytail: drop the field with fewest entries if total pairs > global cap
-        let total: usize = stats.values().map(|m| m.len()).sum();
-        if total > crate::config::MAX_CARDINALITY_PAIRS {
-            if let Some(min_field) = stats
-                .iter()
-                .min_by_key(|(_, m)| m.len())
-                .map(|(k, _)| k.clone())
-            {
-                stats.remove(&min_field);
-            }
-        }
+        // Single authority for the eviction policy and its deterministic
+        // tie-break: a rebuild must keep the same fields a live insert would
+        // (FIND-915).
+        crate::storage::engine::cache::cap_cardinality_pairs(&mut stats);
         stats
     }
 
@@ -261,11 +267,25 @@ impl StorageEngine {
 
     /// Request backend compaction.
     ///
-    /// Only backends implementing the [`Compactable`](crate::backend::Compactable) role compact; the
+    /// Only backends implementing the `Compactable` role compact; the
     /// rest skip with the same info log as before (same observable
     /// behavior: only RocksDB compacts). A typed `Result<bool>` replaces
     /// the old silent no-op, and failures warn instead of vanishing.
     pub fn request_compaction(&self) {
+        if self.is_read_only() {
+            return;
+        }
+        // FIND-651: backend compaction rewrites LSM files — it must hold the
+        // quiesce guard so `create_snapshot` never mirrors a half-compacted
+        // backend. Best-effort contract preserved: contention skips the run
+        // with a warning instead of failing (this API returns `()`).
+        let _guard = match self.acquire_insert_lock("acquire insert_lock in request_compaction") {
+            Ok(guard) => guard,
+            Err(e) => {
+                tracing::warn!(error = %e, "Manual compaction skipped: engine busy");
+                return;
+            }
+        };
         let Some(compactable) = self.backend.as_compactable() else {
             tracing::info!(
                 "Maintenance requested manual disk compaction, but it was skipped. \

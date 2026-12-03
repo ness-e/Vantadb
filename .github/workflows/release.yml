@@ -38,7 +38,7 @@ jobs:
       - name: Install Rust toolchain + system deps (libclang for release-plz semver-checks)
         uses: ./.github/actions/rust-setup
         with:
-          toolchain: stable
+          toolchain: 1.95.0
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: true
@@ -100,7 +100,7 @@ jobs:
       - name: Install Rust toolchain + system deps (libclang for release-plz semver-checks)
         uses: ./.github/actions/rust-setup
         with:
-          toolchain: stable
+          toolchain: 1.95.0
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: true
@@ -122,7 +122,15 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin
-          PR_BRANCH=$(gh pr list --state open --base main --json headRefName --jq '[.[] | select(.headRefName | startswith("release-plz-"))][0].headRefName // empty')
+          # FIND-467: selector endurecido. La rama real de release-plz es
+          # `release-plz-<timestamp ISO>` (p.ej. release-plz-2026-10-20T08-17-56Z):
+          # tras el prefijo viene siempre el anio (4 digitos + guion), asi que
+          # `^release-plz-[0-9]{4}-` acepta la rama real y rechaza ramas
+          # manuales tipo `release-plz-fix-*` o `release-plz-1manual`.
+          # Ademas la seleccion es determinista: se ordena por createdAt
+          # descendente y se toma el PR abierto mas reciente (no el [0]
+          # arbitrario que devuelva la API).
+          PR_BRANCH=$(gh pr list --state open --base main --json headRefName,createdAt --jq '[.[] | select(.headRefName | test("^release-plz-[0-9]{4}-"))] | sort_by(.createdAt) | reverse | .[0].headRefName // empty')
           if [ -z "$PR_BRANCH" ]; then
             echo "No open release-plz PR branch found; skipping manifest sync."
             exit 0
@@ -183,11 +191,12 @@ jobs:
             echo "::error::Could not derive the released tag from release-plz outputs: $RELEASES_JSON"
             exit 1
           fi
-          echo "Fanning out on tag $TAG"
+          echo "Fanning out on tag $TAG (PRE-PUB: solo nucleo automatico)"
           gh workflow run release-wheels.yml -R "${{ github.repository }}" --ref "$TAG"
-          gh workflow run release-npm-61.yml -R "${{ github.repository }}" --ref "$TAG" -f package=both
-          gh workflow run release-npm-node.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
-          gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
-          gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
-          gh workflow run release-sbom.yml -R "${{ github.repository }}" --ref "$TAG"
-          gh workflow run release-binaries.yml -R "${{ github.repository }}" --ref "$TAG" -f release_tag="$TAG"
+          gh workflow run release-npm-wasm.yml -R "${{ github.repository }}" --ref "$TAG" -f package=both
+          # PRE-PUB lanes manuales (dispatch): al lanzar, reactivar estas 5 lineas.
+          # gh workflow run release-npm-node.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
+          # gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
+          # gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
+          # (sbom fusionado como step en release-binaries.yml)
+          # gh workflow run release-binaries.yml -R "${{ github.repository }}" --ref "$TAG" -f release_tag="$TAG"

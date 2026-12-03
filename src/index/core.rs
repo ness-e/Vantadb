@@ -290,7 +290,10 @@ mod tests {
         assert!(result.is_err() || result.unwrap().nodes.is_empty());
     }
 
+    // FIND-924: shares the process-global `VANTADB_ENCRYPTION_KEY` (read at
+    // both persist and load); serialised with the HNSW image tests.
     #[test]
+    #[serial_test::serial]
     fn sync_to_mmap_preserves_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vector_index.bin");
@@ -336,7 +339,9 @@ mod tests {
         header_size + max_layer + config + metric_byte + flat_threshold + ep_exists + ep_id
     }
 
+    // FIND-924: see `sync_to_mmap_preserves_data`.
     #[test]
+    #[serial_test::serial]
     fn persist_and_load_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vector_index.bin");

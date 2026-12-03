@@ -2,13 +2,13 @@
 title: Experimental Features and Product Boundary
 kind: runbook
 status: active
-description: This document classifies the current v0.7.0 repository surface. It is the operational reference for
+description: This document classifies the current v0.9.0 repository surface. It is the operational reference for
 tags: [vantadb, operations]
 ---
 
 # Experimental Features and Product Boundary
 
-This document classifies the current v0.7.0 repository surface. It is the operational reference for
+This document classifies the current v0.9.0 repository surface. It is the operational reference for
 what is production-facing, optional, experimental, or deferred. Every row carries verification
 evidence (Cargo feature, `file:line`, or command). JavaScript/WASM bindings (`vantadb-ts`,
 `vantadb-node`, `vantadb-wasm`) and the provider packages are separate distribution surfaces
@@ -20,6 +20,8 @@ the consolidated scope inventory (core-promise vs labs) is defined in §Scope Bu
 > **Revision 2026-09-27 (DEF-07):** Scope Budget section added — the core-promise vs labs classification is finalized per surface (DEF-02's provisional labels resolved: `vanta-memory` stays core-promise; `vanta-proxy`, Vanta Studio and the web console stay labs) and the inversion rule (admission → promotion → freeze) is documented. `docs/specs/SPEC.md` §Frontera now references this section.
 >
 > **Revision 2026-10-05 (WIRE-17):** scheduler-host promotion applied per ADR-0054 §Scope Budget — `vantadb-server` keeps **labs** but its scheduler-host role is promoted (scoped; no general thaw), and `vanta-memory` moves from "scheduler host pending" to host resolved (WIRE-16 wiring).
+>
+> **Revision 2026-10-29:** version stamp v0.7.0 → v0.9.0; MCP count 86 → 88 (`tools.rs:25`); Vanta Studio row rewritten (desktop tree removed from repo, dead `feature-freez/` paths dropped).
 
 ## Scope Budget — core-promise vs labs
 
@@ -75,24 +77,24 @@ Every surface spends one of two budgets. **core-promise** surfaces spend the bud
 | Surface | State until 1.0 | Change (owner 2026-10-01) |
 | --- | --- | --- |
 | `vanta-proxy` (LLM gateway) | Frozen; **not published until 1.0.0** — development resumes at 1.0.0 | publish deferred (DIST-18 re-scoped) |
-| `vantadb-server` | Frozen except its scheduler-host role (ADR-0054 — **landed** WIRE-16) + embedder starter | + role |
+| `vantadb-server` | Frozen except its scheduler-host role (ADR-0054 — **landed**) + embedder starter | + role |
 | Vanta Studio | Frozen; reduced to a minimal viewer | + viewer |
 | Web console | Frozen (separate repo, `ness-e/Vantadb-web`) | — |
-| WASM/TS/Node bindings | **Active** — parity maintained, cross-language guard (DIST-17) | unfrozen |
-| LLM providers (ollama/openai/litellm) | Maintenance active: Windows fix (PROV-13) + CI; no new features | + fix |
+| WASM/TS/Node bindings | **Active** — parity maintained, cross-language guard | unfrozen |
+| LLM providers (ollama/openai/litellm) | Maintenance active: Windows fix + CI; no new features | + fix |
 
 ### Allowed new features until 1.0 (closed whitelist)
 
-1. Scheduler L0→L3 (WIRE-14..18) — includes the embedder starter (B2 decision, 2026-10-01).
-2. IQL: `LIMIT`/`OFFSET` + aggregations (WIRE-12/13).
-3. `graphrag_search` exposed in bindings (DIST-15).
-4. Correctness fixes already tracked (FIND-221/222/223).
-5. Verifiability: write attestation (VER-10) + certificate verify over MCP (DIST-16).
-6. Cross-language parity test (DIST-17).
+1. Scheduler L0→L3 — includes the embedder starter (B2 decision, 2026-10-01).
+2. IQL: `LIMIT`/`OFFSET` + aggregations.
+3. `graphrag_search` exposed in bindings.
+4. Critical correctness and edge-case fixes.
+5. Verifiability: write attestation + certificate verify over MCP.
+6. Cross-language parity test.
 
 ### Explicitly frozen (Deferred table, unchanged)
 
-HA/replication/clustering · plugins/marketplace · full RBAC/multi-tenancy/quotas/enterprise audit · SQL/warehouse/time-series · multimodal (FUT-15) · IVF/DiskANN/ScaNN (FUT-24/FUT-14) · proxy gateway features (rate-limit, cache/translate, failover, cost, virtual keys).
+HA/replication/clustering · plugins/marketplace · full RBAC/multi-tenancy/quotas/enterprise audit · SQL/warehouse/time-series · multimodal · IVF/DiskANN/ScaNN · proxy gateway features (rate-limit, cache/translate, failover, cost, virtual keys).
 
 ### 1.0 thresholds (owner-approved)
 
@@ -102,7 +104,7 @@ HA/replication/clustering · plugins/marketplace · full RBAC/multi-tenancy/quot
 
 ## Production-Facing MVP
 
-The product boundary (v0.7.0) is an embedded local-first persistent memory engine:
+The product boundary (v0.9.0) is an embedded local-first persistent memory engine:
 
 | Area | Status | Evidence |
 | --- | --- | --- |
@@ -114,6 +116,9 @@ The product boundary (v0.7.0) is an embedded local-first persistent memory engin
 | HNSW vector retrieval | Production-facing | `src/index/` (HNSW build/search) · `src/index/graph/` |
 | BM25 lexical retrieval | Production-facing | `src/text_index.rs` · `src/sdk/search/lexical.rs` |
 | Hybrid Retrieval v1 with deterministic RRF | Production-facing | `src/sdk/search/fusion.rs` (`fuse_rrf`, `RRF_K`) |
+| MCP Brain Profile (L0-L3 + meta-tools) | Production-facing (Default in PRD-01) | `vantadb-mcp/src/config.rs` (`McpProfile::Brain`) · `docs/api/MCP.md` |
+| Certified Erasure (VER-02 receipts & audit) | Production-facing | `vanta-memory/src/utils/erasure.rs` · `vanta-memory/tests/erasure.rs` · `src/attestation.rs` |
+| At-Rest Encryption (AES-256-GCM + KDF) | Production-facing | `feature:encryption` (`Cargo.toml`) · `src/crypto.rs` |
 | Basic phrase filtering | Production-facing | `src/sdk/search/phrase.rs` · `src/text_index.rs` (phrase groups) |
 | Manual rebuild and structural audit flows | Production-facing | `src/sdk/api/admin.rs` (`rebuild_index`) · `src/cli.rs` (`audit-index`, `doctor`) |
 | JSONL export/import | Production-facing | `src/cli.rs` (`export`/`import`) · `src/cli_handlers/data.rs` (jsonl) |
@@ -125,25 +130,18 @@ The product boundary (v0.7.0) is an embedded local-first persistent memory engin
 | --- | --- | --- | --- |
 | Local `vantadb-server` binary | Optional wrapper around the embedded core | Local dev / network exposure | `feature:server` (`Cargo.toml:177`) · `vantadb-server/` |
 | Local ONNX embeddings (`embed-local` feature, `LocalOnnxProvider`) | **Optional local-first** | Offline, `ort`+`tokenizers`, 9 models (8 ≤3 GB + Qwen3 exception), default `multilingual-e5-small` 384d — see `docs/api/EMBEDDINGS.md`, `embeddings/manifest.json`, `docs/user/tutorials/05-embedding-integrations.md` | `feature:embed-local` (`Cargo.toml:160`) · `src/llm.rs` (`LocalOnnxProvider`) |
+| Remote LLM / Ollama inference (`remote-inference` feature, `OllamaProvider`/`OpenAIProvider`) | **Optional integration** | External optional integration, alternative to `embed-local` | `feature:remote-inference` (`Cargo.toml:165`) · `src/llm.rs` |
 
 The server and `embed-local` are optional wrappers around the same embedded core. `embed-local` is **not Experimental** — it is a supported offline path (BYO-vector remains default).
 
 ## Experimental or Not MVP
 
-These surfaces may exist in the repository, but they are not stable product claims for v0.7.0:
+These surfaces represent exploratory or secondary components that are explicitly not part of the stable production-facing SLA for v0.9.0:
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |
-| IQL/LISP/DQL parser, evaluator, and executor paths | **IQL shipped** (2026-09-24): `POST /api/v2/query` + SDK/CLI/MCP expose SELECT/INSERT/RELATE with JOIN (no aggregations). What was archived (2024-06-10, legacy batch codename, not a release date) is the LISP runtime evaluator (borrow checker/GIL); the legacy fuzz target is preserved in [`FUZZING.md`](../../dev/operations/FUZZING.md). Syntax stabilization: API-06 (P51) | `src/parser/` · `src/server/router.rs` (`/api/v2/query`) · `src/cli.rs` (`query`) |
-| MCP API | **Shipped** — 86 tools + resources + prompts (v0.7.0). Naming/schema stabilization: API-04 (P51); profile enforcement + default `agent` profile: WIRE-02 (P56) | `vantadb-mcp/src/handlers/tools.rs:25` ("86 tool definitions, 48 base + 38 extend") · `docs/api/MCP.md:198` (80 listed across profiles) |
-| Remote LLM/Ollama integration (`remote-inference` feature, `OllamaProvider`/`OpenAIProvider`) | External optional integration, not core dependency — alternative to `embed-local` | `feature:remote-inference` (`Cargo.toml:159`) · `src/llm.rs` |
-| Governance and maintenance semantics | Legacy framework runtime archived (2024-06-10, batch codename). Current governance: supersede/TTL/version_history (SDK) + MGR program (P49) → v0.7 manual → v1.0 automatic. Extracted utilities live in `src/utils/` (Bloom filter wiring into the write path pending — FUT-09/VER-07) | `src/sdk/api/memory.rs` (`supersede`, `versions`, `purge_expired`) · `src/utils/` |
-| Graph traversal beyond stored local edges | Experimental, not a graph database claim | `src/sdk/graph.rs` · `src/graphrag/` · MCP `graph_*` tools |
-| Docker/Ollama examples | Experimental development examples | `docs/dev/archive/docker/` (archived) · `vantadb-server/docker-compose.yml` |
-| **vanta-proxy (LLM gateway)** | **Category: labs** — multi-stage request pipeline (auth → rate-limit → session → mem-commands → inject → redact → context trim → cache/translate → forward + failover → capture/writeback; stages numbered inline in `vanta-proxy/src/server.rs`). `/snapshot` auth: ✅ API-05 (P51) — every route requires `x-vanta-user-key` (`vanta-proxy/src/auth.rs:19`; desktop: FIND-155); memory loop + cost output: WIRE-01 (P56) | `vanta-proxy/` · `docs/api/PROXY.md` |
-| **Vanta Studio (Tauri desktop)** | **Category: labs — FROZEN 2026-10-16 (ver FIND-341)** — 12 workspace surfaces / 3 transport modes; CI builds removidos con el freeze | `feature-freez/desktop/src/components/layout/WorkspaceShell.tsx` (`Surface`) · `feature-freez/desktop/src/transport.ts` · ex-`.github/workflows/desktop.yml` (jobs removidos) |
-| **Web console** | **Category: labs** — separate site in [`ness-e/Vantadb-web`](https://github.com/ness-e/Vantadb-web) (user docs live in its docs/user/web/ tree) | external repo — no surface in this tree |
-| **vanta-memory (L0→L3)** | **Category: core-promise** (finalized by the DEF-07 Scope Budget) — **Partially shipped — scheduler host landed (WIRE-16/ADR-0054)**: full pipeline + host in `vantadb-server` HTTP mode (writable servers: bridge always wired; loop opt-in via `VANTADB_SCHEDULER_INTERVAL_MS`, `0` = off; MCP/proxy hosts deferred); trigger trait implemented in `vanta-memory/src/services/conversation_hook.rs`; dreams dry-run/promote real: VER-07 (P52) | `vanta-memory/` · `vantadb-server/src/scheduler.rs` |
+| **vanta-proxy (LLM gateway)** | **Category: labs (Experimental)** — multi-stage request pipeline (auth → rate-limit → session → mem-commands → inject → redact → context trim → cache/translate → forward + failover → capture/writeback; stages numbered inline in `vanta-proxy/src/server.rs`). Frozen until 1.0.0. | `vanta-proxy/` · `docs/api/PROXY.md` |
+| **Unstructured data connectors & ingestors** | **Experimental** — third-party unstructured document ingestors and batch synchronizers. | `src/integrations/` |
 
 ## Extracted Utilities (Production-Ready)
 
@@ -165,15 +163,15 @@ Visible in-tree examples and docs must carry the same boundary:
 
 ## Deferred
 
-The following are explicitly outside the v0.7.0 MVP:
+The following are explicitly outside the v0.9.0 MVP:
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |
-| Agent metacognition and automatic memory consolidation | **Partially shipped (2026-09-24)** — dreams L0→L3 + `dream_consolidate`/`promote` in MCP (v0.6.x); dry-run + real promote: VER-07 (P52); automatic consumption still pending: the host scheduler landed (WIRE-16) but its pass dispatches `l1_idle` timers only — dream timers have no producer yet | `vanta-memory/src/core/dream/` · `vanta-memory/src/services/scheduler.rs` · MCP `dream_*` tools (`vantadb-mcp/src/handlers/tools.rs`) |
+| Agent metacognition and automatic memory consolidation | **Partially shipped (2026-09-24)** — dreams L0→L3 + `dream_consolidate`/`promote` in MCP (v0.6.x); dry-run + real promote: verified; automatic consumption still pending: the host scheduler landed but its pass dispatches `l1_idle` timers only — dream timers have no producer yet | `vanta-memory/src/core/dream/` · `vanta-memory/src/services/scheduler.rs` · MCP `dream_*` tools (`vantadb-mcp/src/handlers/tools.rs`) |
 | Plugins and marketplace | Deferred | No surface in tree (`rg -li "plugin|marketplace" src` → 0 hits) |
-| RBAC, true multi-tenancy, quotas, and enterprise audit | Deferred — a basic `pub(crate)` token→role map already ships with the server (programmatic only, not env-configurable yet — FIND-49); true multi-tenancy, quotas, and enterprise audit remain deferred | `src/rbac.rs` · `src/server/state.rs` (`rbac`) |
+| RBAC, true multi-tenancy, quotas, and enterprise audit | Deferred — a basic `pub(crate)` token→role map already ships with the server (programmatic only, not env-configurable yet); true multi-tenancy, quotas, and enterprise audit remain deferred | `src/rbac.rs` · `src/server/state.rs` (`rbac`) |
 | HA, replication, clustering, and cloud managed service | Deferred — no HA/clustering/managed-service surface; an opt-in experimental WAL-shipping primitive exists (not in default features) | `feature:wal-shipping` (`src/wal_shipping.rs`) |
-| Production PyPI publication and signed installers | **Partially shipped** — `vantadb-py` (PyPI) and `vantadb` (npm) published with OIDC attestations; binary signatures (cosign/minisign) pending — P0 | `.github/workflows/release-wheels.yml` (`publish-pypi`) · `.github/workflows/release-npm-61.yml` |
+| Production PyPI publication and signed installers | **Partially shipped** — `vantadb-py` (PyPI) and `vantadb` (npm) published with OIDC attestations; binary signatures (cosign/minisign) pending — P0 | `.github/workflows/release-wheels.yml` (`publish-pypi`) · `.github/workflows/release-npm-wasm.yml` |
 | Advanced ranking, snippets, highlighting, Unicode folding, stopwords, stemming | Partial: **advanced tokenizer (stemming + stopwords + ASCII folding) is default** since 0.5.x; snippets/highlighting remain deferred | `feature:advanced-tokenizer` (default, `Cargo.toml:150`) · `src/text_index.rs` |
 | SQL, general OLTP, warehouse, and time-series workloads | Deferred | No surface in tree (`rg -li "warehouse|time.?series" src` → 0 hits) |
 

@@ -15,8 +15,8 @@ const LEGACY_SEARCH_ALIAS: &str = "search_memory";
 const LEGACY_COLLECTION_ALIAS: &str = "collection_list";
 
 /// Most tests in this file exercise the whole surface; pin `full` explicitly
-/// (WIRE-02: the production default is now `agent` — the profile matrix and
-/// the default-surface smoke live in `test_mcp_tool_profiles` /
+/// (the production default is now `brain` — the profile matrix and the
+/// agent-surface smoke live in `test_mcp_tool_profiles` /
 /// `test_mcp_agent_default_surface`).
 fn default_config() -> vantadb_mcp::McpConfig {
     vantadb_mcp::McpConfig {
@@ -35,7 +35,7 @@ fn setup_storage() -> (tempfile::TempDir, Arc<StorageEngine>) {
 #[test]
 fn test_mcp_initialize() {
     // Default (no params) → LATEST 2025-06-18
-    let res = handle_initialize(None);
+    let res = handle_initialize(None, &default_config());
     assert!(res.is_ok(), "handle_initialize should succeed");
     let val = res.unwrap();
     assert_eq!(val["protocolVersion"], "2025-06-18");
@@ -72,23 +72,36 @@ fn test_mcp_initialize() {
 #[test]
 fn test_mcp_initialize_negotiation() {
     // Client asks 2024-11-05 → echo 2024-11-05 (backward compat)
-    let res_old = handle_initialize(Some(&json!({"protocolVersion": "2024-11-05"}))).unwrap();
+    let res_old = handle_initialize(
+        Some(&json!({"protocolVersion": "2024-11-05"})),
+        &default_config(),
+    )
+    .unwrap();
     assert_eq!(res_old["protocolVersion"], "2024-11-05");
 
     // Client asks 2025-06-18 → echo 2025-06-18
-    let res_new = handle_initialize(Some(&json!({"protocolVersion": "2025-06-18"}))).unwrap();
+    let res_new = handle_initialize(
+        Some(&json!({"protocolVersion": "2025-06-18"})),
+        &default_config(),
+    )
+    .unwrap();
     assert_eq!(res_new["protocolVersion"], "2025-06-18");
 
     // Unknown version → fall forward to latest
-    let res_unknown = handle_initialize(Some(&json!({"protocolVersion": "2099-01-01"}))).unwrap();
+    let res_unknown = handle_initialize(
+        Some(&json!({"protocolVersion": "2099-01-01"})),
+        &default_config(),
+    )
+    .unwrap();
     assert_eq!(res_unknown["protocolVersion"], "2025-06-18");
 
     // Missing field → latest
-    let res_missing = handle_initialize(Some(&json!({}))).unwrap();
+    let res_missing = handle_initialize(Some(&json!({})), &default_config()).unwrap();
     assert_eq!(res_missing["protocolVersion"], "2025-06-18");
 
     // Non-string protocolVersion → latest (no panic)
-    let res_bad = handle_initialize(Some(&json!({"protocolVersion": 123}))).unwrap();
+    let res_bad =
+        handle_initialize(Some(&json!({"protocolVersion": 123})), &default_config()).unwrap();
     assert_eq!(res_bad["protocolVersion"], "2025-06-18");
 }
 
@@ -193,6 +206,46 @@ fn test_mcp_resources_read_schema() {
     assert!(
         text_index["tokenizer"]["version"].is_u64(),
         "schema should expose tokenizer version"
+    );
+}
+
+#[test]
+fn test_mcp_resources_read_operating_manual() {
+    let (_dir, storage) = setup_storage();
+    let cfg = default_config();
+
+    let res = handle_resources_read(
+        &Some(json!({"uri": "vanta://brain/operating-manual"})),
+        &storage,
+        &cfg,
+    );
+    assert!(
+        res.is_ok(),
+        "reading vanta://brain/operating-manual should succeed"
+    );
+    let val = res.unwrap();
+    assert_eq!(val["contents"][0]["uri"], "vanta://brain/operating-manual");
+    assert_eq!(val["contents"][0]["mimeType"], "text/markdown");
+    let text = val["contents"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("16 compact cognitive tools"),
+        "manual must reference 16 compact cognitive tools"
+    );
+    assert!(
+        text.contains("query_iql"),
+        "manual must reference query_iql"
+    );
+    assert!(
+        text.contains("bugfix_record"),
+        "manual must reference bugfix_record"
+    );
+    assert!(
+        text.contains("bugfix_query"),
+        "manual must reference bugfix_query"
+    );
+    assert!(
+        text.contains("memory_dream"),
+        "manual must reference memory_dream"
     );
 }
 
@@ -1230,6 +1283,7 @@ fn test_search_profile_mcp_passthrough_parity_with_native() {
             mode: vantadb::sdk::SearchProfileMode::Hybrid,
             rrf_k: Some(30),
             candidate_k: Some(64),
+            ..Default::default()
         }),
         range: None,
         group_by: None,
@@ -1937,7 +1991,7 @@ fn test_collection_delete_abort_leaves_no_partial_deletes() {
     // flag now is enough to gate every delete.
     Arc::get_mut(&mut storage)
         .expect("no live clones")
-        .config
+        .config_mut()
         .read_only = true;
 
     let executor = Executor::new(&storage);
@@ -3716,6 +3770,388 @@ fn test_memory_put_batch_vector_and_empty_validation() {
     assert!(handle_tools_call(&none, &executor, &storage, &cfg).is_err());
 }
 
+// ── FIND-278 (SCH-02/04): provenance fields on memory_put / memory_put_batch ──
+
+/// Helper: `memory_get` structuredContent for assertions.
+fn mcp_get_record(
+    storage: &Arc<StorageEngine>,
+    executor: &Executor<'_>,
+    ns: &str,
+    key: &str,
+) -> Value {
+    let get = Some(json!({
+        "name": "memory_get",
+        "arguments": {"namespace": ns, "key": key}
+    }));
+    let res = handle_tools_call(&get, executor, storage, &default_config()).unwrap();
+    assert!(
+        res["isError"].is_null(),
+        "memory_get {ns}/{key} failed: {res}"
+    );
+    res["structuredContent"].clone()
+}
+
+/// FIND-278: `memory_put` accepts `confidence`, `confidence_class` and
+/// `derived_from` and persists them — a declared asserted score round-trips
+/// verbatim, and a derived record gets its score computed from parents
+/// (min(parents) × DERIVATION_DISCOUNT = 0.5 × 0.9 = 0.45).
+#[test]
+fn test_memory_put_provenance_fields() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    // Asserted record with a declared score below D_a (1.0).
+    let put = Some(json!({
+        "name": "memory_put",
+        "arguments": {
+            "namespace": "prov", "key": "parent", "payload": "parent fact",
+            "confidence": 0.5,
+            "confidence_class": "asserted"
+        }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &cfg).unwrap();
+    assert!(
+        res["isError"].is_null(),
+        "memory_put with provenance fields should succeed: {res}"
+    );
+
+    let rec = mcp_get_record(&storage, &executor, "prov", "parent");
+    assert!(
+        (rec["confidence"].as_f64().unwrap() - 0.5).abs() < 1e-6,
+        "declared confidence must round-trip, got: {rec}"
+    );
+    assert_eq!(rec["confidence_class"], "Asserted");
+    assert_eq!(rec["derived_from"], json!([]));
+
+    // Derived record: score computed from parents (declared score forbidden),
+    // parents persisted on the record.
+    let put = Some(json!({
+        "name": "memory_put",
+        "arguments": {
+            "namespace": "prov", "key": "child", "payload": "derived fact",
+            "confidence_class": "derived",
+            "derived_from": ["parent"]
+        }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &cfg).unwrap();
+    assert!(
+        res["isError"].is_null(),
+        "derived memory_put should succeed: {res}"
+    );
+
+    let rec = mcp_get_record(&storage, &executor, "prov", "child");
+    assert_eq!(rec["confidence_class"], "Derived");
+    assert_eq!(rec["derived_from"], json!(["parent"]));
+    assert!(
+        (rec["confidence"].as_f64().unwrap() - 0.45).abs() < 1e-6,
+        "derived score must be min(parents) × 0.9, got: {rec}"
+    );
+}
+
+/// FIND-278: `memory_put` without the provenance fields preserves the v1
+/// defaults — asserted class, D_a confidence (1.0), empty lineage.
+#[test]
+fn test_memory_put_provenance_defaults() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    let put = Some(json!({
+        "name": "memory_put",
+        "arguments": {
+            "namespace": "prov_default", "key": "plain", "payload": "no provenance args"
+        }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &cfg).unwrap();
+    assert!(res["isError"].is_null(), "plain put failed: {res}");
+
+    let rec = mcp_get_record(&storage, &executor, "prov_default", "plain");
+    assert_eq!(rec["confidence_class"], "Asserted");
+    assert!(
+        (rec["confidence"].as_f64().unwrap() - 1.0).abs() < 1e-6,
+        "absent confidence must default to D_a (1.0), got: {rec}"
+    );
+    assert_eq!(rec["derived_from"], json!([]));
+}
+
+/// FIND-278: trust-boundary validation of the provenance fields —
+/// out-of-range/non-finite `confidence`, unknown `confidence_class`, and a
+/// malformed `derived_from` are rejected as JSON-RPC invalid params (-32602),
+/// never silently coerced. Cross-field rules (derived+declared score,
+/// asserted+parents) stay domain errors via the core boundary.
+#[test]
+fn test_memory_put_provenance_boundary_validation() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    for (label, args) in [
+        ("out-of-range confidence", json!({"confidence": 1.5})),
+        ("negative confidence", json!({"confidence": -0.1})),
+        ("non-numeric confidence", json!({"confidence": "high"})),
+        (
+            "unknown confidence_class",
+            json!({"confidence_class": "observed"}),
+        ),
+        (
+            "non-string confidence_class",
+            json!({"confidence_class": 3}),
+        ),
+        ("non-array derived_from", json!({"derived_from": "parent"})),
+        ("non-string parent", json!({"derived_from": [42]})),
+        // NOTE: a non-finite confidence is not a reachable wire case —
+        // `serde_json` itself rejects `1e999`/`NaN`/`Infinity` at parse
+        // ("number out of range"), and `json!(f64::INFINITY)` degrades to
+        // `null` (covered by the non-numeric case). The transport is the
+        // guard; core-side `is_finite` validation exists regardless.
+    ] {
+        let mut arguments = json!({
+            "namespace": "prov_bad", "key": "k", "payload": "x"
+        });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let call = Some(json!({"name": "memory_put", "arguments": arguments}));
+        let err = handle_tools_call(&call, &executor, &storage, &cfg)
+            .expect_err(&format!("{label} must be rejected as invalid params"));
+        assert_eq!(err["code"], -32602, "{label}: got {err}");
+    }
+
+    // Seed a parent, then check core cross-field rules surface as typed
+    // domain errors (isError content, VANTADB_VALIDATION_ERROR) — not -32602:
+    // the core is the single source of truth for derived/asserted invariants.
+    let parent = Some(json!({
+        "name": "memory_put",
+        "arguments": {"namespace": "prov_bad", "key": "p", "payload": "p"}
+    }));
+    handle_tools_call(&parent, &executor, &storage, &cfg).unwrap();
+
+    // derived + declared confidence → D4b rejection.
+    let call = Some(json!({
+        "name": "memory_put",
+        "arguments": {
+            "namespace": "prov_bad", "key": "d1", "payload": "x",
+            "confidence_class": "derived", "derived_from": ["p"],
+            "confidence": 0.9
+        }
+    }));
+    let res = handle_tools_call(&call, &executor, &storage, &cfg).unwrap();
+    assert_eq!(res["isError"], true, "derived+confidence must fail: {res}");
+
+    // derived without parents → V1 rejection.
+    let call = Some(json!({
+        "name": "memory_put",
+        "arguments": {
+            "namespace": "prov_bad", "key": "d2", "payload": "x",
+            "confidence_class": "derived"
+        }
+    }));
+    let res = handle_tools_call(&call, &executor, &storage, &cfg).unwrap();
+    assert_eq!(
+        res["isError"], true,
+        "derived without parents must fail: {res}"
+    );
+
+    // asserted + derived_from → V1 rejection.
+    let call = Some(json!({
+        "name": "memory_put",
+        "arguments": {
+            "namespace": "prov_bad", "key": "d3", "payload": "x",
+            "derived_from": ["p"]
+        }
+    }));
+    let res = handle_tools_call(&call, &executor, &storage, &cfg).unwrap();
+    assert_eq!(res["isError"], true, "asserted+parents must fail: {res}");
+}
+
+/// FIND-278: `memory_put_batch` accepts the provenance fields per record —
+/// a mixed batch (plain default, declared asserted score, derived child)
+/// persists each record's own values, not a global default.
+#[test]
+fn test_memory_put_batch_provenance_fields() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    let batch = Some(json!({
+        "name": "memory_put_batch",
+        "arguments": {
+            "inputs": [
+                {"namespace": "prov_batch", "key": "plain",
+                 "payload": "defaults"},
+                {"namespace": "prov_batch", "key": "weak",
+                 "payload": "low confidence",
+                 "confidence": 0.2, "confidence_class": "asserted"},
+                {"namespace": "prov_batch", "key": "child",
+                 "payload": "derived from weak",
+                 "confidence_class": "Derived", "derived_from": ["weak"]}
+            ]
+        }
+    }));
+    let res = handle_tools_call(&batch, &executor, &storage, &cfg).unwrap();
+    assert!(
+        res["isError"].is_null(),
+        "mixed provenance batch should succeed: {}",
+        res["content"][0]["text"]
+    );
+
+    let plain = mcp_get_record(&storage, &executor, "prov_batch", "plain");
+    assert_eq!(plain["confidence_class"], "Asserted");
+    assert!((plain["confidence"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+
+    let weak = mcp_get_record(&storage, &executor, "prov_batch", "weak");
+    assert_eq!(weak["confidence_class"], "Asserted");
+    assert!((weak["confidence"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+
+    let child = mcp_get_record(&storage, &executor, "prov_batch", "child");
+    assert_eq!(child["confidence_class"], "Derived");
+    assert_eq!(child["derived_from"], json!(["weak"]));
+    assert!(
+        (child["confidence"].as_f64().unwrap() - 0.18).abs() < 1e-6,
+        "derived batch score must be 0.2 × 0.9, got: {child}"
+    );
+
+    // A malformed provenance field inside ANY item fails the whole call
+    // (all-or-nothing boundary validation), same as any other field.
+    let bad = Some(json!({
+        "name": "memory_put_batch",
+        "arguments": {
+            "inputs": [
+                {"namespace": "prov_batch", "key": "ok2", "payload": "fine"},
+                {"namespace": "prov_batch", "key": "bad",
+                 "payload": "x", "confidence": 2.0}
+            ]
+        }
+    }));
+    let err = handle_tools_call(&bad, &executor, &storage, &cfg)
+        .expect_err("out-of-range confidence in a batch item must be invalid params");
+    assert_eq!(err["code"], -32602, "got: {err}");
+    let get = Some(json!({
+        "name": "memory_get",
+        "arguments": {"namespace": "prov_batch", "key": "ok2"}
+    }));
+    let res = handle_tools_call(&get, &executor, &storage, &cfg).unwrap();
+    assert_eq!(
+        res["isError"], true,
+        "all-or-nothing: ok2 from the failed batch must NOT exist"
+    );
+}
+
+/// FIND-278 (P2-01): the batch derivation walk must see `seen` ∪ store —
+/// a batch can commit a 2-cycle (`B→A ∧ A→B` via upsert) or a chain
+/// deeper than MAX_DERIVATION_DEPTH only if ancestors resolve solely
+/// against committed store records.
+#[test]
+fn test_memory_put_batch_derivation_cycle_and_depth_via_seen() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    // Seed `a` as a plain asserted record in the store.
+    let put = Some(json!({
+        "name": "memory_put",
+        "arguments": {"namespace": "cyc", "key": "a", "payload": "seed",
+                      "confidence": 0.5, "confidence_class": "asserted"}
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &cfg).unwrap();
+    assert!(res["isError"].is_null(), "seed put failed: {res}");
+
+    // Batch: b(new) derives from a(store); a(upsert) derives from b(seen).
+    // If the ancestor walk ignored `seen`, a's chain would see no parents
+    // for b and commit the cycle a→b ∧ b→a.
+    let batch = Some(json!({
+        "name": "memory_put_batch",
+        "arguments": {
+            "inputs": [
+                {"namespace": "cyc", "key": "b", "payload": "derives from a",
+                 "confidence_class": "derived", "derived_from": ["a"]},
+                {"namespace": "cyc", "key": "a", "payload": "upsert derives from b",
+                 "confidence_class": "derived", "derived_from": ["b"]}
+            ]
+        }
+    }));
+    let err = handle_tools_call(&batch, &executor, &storage, &cfg).unwrap();
+    assert_eq!(
+        err["isError"], true,
+        "batch committing a derivation cycle must fail: {err}"
+    );
+    let txt = err["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(txt.contains("cycle"), "expected cycle error, got: {txt}");
+
+    // Depth bypass: seed `base`, then a batch chain d1→base, d2→d1, …
+    // d17→d16 exceeds MAX_DERIVATION_DEPTH (16). Without `seen` the walk
+    // saw only committed ancestors and accepted arbitrary depth.
+    let base = Some(json!({
+        "name": "memory_put",
+        "arguments": {"namespace": "deep", "key": "base", "payload": "root",
+                      "confidence": 0.9, "confidence_class": "asserted"}
+    }));
+    let res = handle_tools_call(&base, &executor, &storage, &cfg).unwrap();
+    assert!(res["isError"].is_null(), "base put failed: {res}");
+
+    let mut inputs = vec![json!({"namespace": "deep", "key": "d1",
+        "payload": "chain", "confidence_class": "derived",
+        "derived_from": ["base"]})];
+    for i in 2..=17usize {
+        inputs.push(json!({"namespace": "deep", "key": format!("d{i}"),
+            "payload": "chain", "confidence_class": "derived",
+            "derived_from": [format!("d{}", i - 1)]}));
+    }
+    let batch = Some(json!({
+        "name": "memory_put_batch",
+        "arguments": {"inputs": inputs}
+    }));
+    let err = handle_tools_call(&batch, &executor, &storage, &cfg).unwrap();
+    assert_eq!(
+        err["isError"], true,
+        "batch exceeding MAX_DERIVATION_DEPTH must fail: {err}"
+    );
+    let txt = err["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        txt.contains("MAX_DERIVATION_DEPTH"),
+        "expected depth error, got: {txt}"
+    );
+}
+
+/// FIND-278 (pre-mortem guard): the JSON Schema advertised by `tools/list`
+/// documents the three optional provenance parameters on BOTH `memory_put`
+/// and the `memory_put_batch` items — the schema and `parse_memory_input` /
+/// the put handler must not drift apart.
+#[test]
+fn test_memory_put_provenance_schema() {
+    let res = handle_tools_list(&default_config()).unwrap();
+    let tools = res["tools"].as_array().unwrap();
+
+    let put = tools
+        .iter()
+        .find(|t| t["name"] == "memory_put")
+        .expect("memory_put listed");
+    let props = &put["inputSchema"]["properties"];
+    for field in ["confidence", "confidence_class", "derived_from"] {
+        assert!(
+            props.get(field).is_some(),
+            "memory_put schema must advertise '{field}'"
+        );
+    }
+    assert_eq!(props["confidence"]["type"], "number");
+    assert_eq!(props["confidence_class"]["type"], "string");
+    assert_eq!(props["derived_from"]["type"], "array");
+
+    let batch = tools
+        .iter()
+        .find(|t| t["name"] == "memory_put_batch")
+        .expect("memory_put_batch listed");
+    let item_props = &batch["inputSchema"]["properties"]["inputs"]["items"]["properties"];
+    for field in ["confidence", "confidence_class", "derived_from"] {
+        assert!(
+            item_props.get(field).is_some(),
+            "memory_put_batch item schema must advertise '{field}'"
+        );
+    }
+}
+
 // ── MCP-21: GDS via MCP (graph_page_rank + graph_degree_centrality) ──────
 
 /// Builds a directed chain A(1) -> B(2) -> C(3) through the agent channel
@@ -4325,6 +4761,46 @@ fn test_snapshot_restore_requires_confirmation_and_identifier() {
     );
 }
 
+#[test]
+fn test_snapshot_restore_schedules_and_applies_on_reopen() {
+    let (dir, storage) = setup_storage();
+    {
+        let db = vantadb::Embedded::from_engine(storage.clone());
+        db.put(vantadb::MemoryInput::new("pending", "a", "before"))
+            .expect("put");
+        db.create_snapshot("scheduled").expect("snapshot");
+        db.put(vantadb::MemoryInput::new("pending", "b", "after"))
+            .expect("put");
+        let executor = Executor::new(&storage);
+        let response = recovery_call(
+            &executor,
+            &storage,
+            "snapshot_restore",
+            json!({
+                "name": "scheduled",
+                "confirm": true
+            }),
+        )
+        .expect("schedule call");
+        assert!(response["isError"].is_null(), "{response}");
+        let body: Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().expect("text"))
+                .expect("json");
+        assert_eq!(body["scheduled"], true);
+        assert_eq!(body["restored"], false);
+        assert_eq!(body["snapshot"], "scheduled");
+        let note = body["note"].as_str().expect("note");
+        assert!(!note.contains("atomically"));
+        assert!(note.contains("manual recovery"));
+        assert!(db.get("pending", "b").expect("get").is_some());
+    }
+    drop(storage);
+    let db = vantadb::Embedded::open(dir.path()).expect("reopen");
+    assert!(db.get("pending", "a").expect("get").is_some());
+    assert!(db.get("pending", "b").expect("get").is_none());
+    assert!(!dir.path().join(".restore_pending").exists());
+}
+
 // ── MOD-10: versions / supersede / vacuum / remove_edge via MCP ────────────
 
 #[test]
@@ -4830,7 +5306,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 82 listed tools (88 defined − 6 WIRE-02 absorbed code_*
+/// Verifies: 84 listed tools (90 defined − 6 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -4847,8 +5323,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        82,
-        "expected 82 listed tools (88 defined − 6 WIRE-02 absorbed), got {}",
+        84,
+        "expected 84 listed tools (90 defined − 6 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -4945,13 +5421,86 @@ fn test_mcp_tool_annotations_coverage() {
     );
 }
 
+/// FIND-908: the tool count `initialize` states must be the one `tools/list`
+/// returns. A client plans from `initialize` and then counts `tools/list`; when
+/// the two disagree it has no way to resolve which is true (88 vs 84 was the
+/// measured divergence). Both sides read the same registry, so the number is
+/// derived — never a literal — and this test is what keeps them tied.
+#[test]
+fn test_initialize_tool_count_matches_tools_list() {
+    use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
+
+    for profile in [
+        McpProfile::Full,
+        McpProfile::Brain,
+        McpProfile::Agent,
+        McpProfile::Dev,
+        McpProfile::Memory,
+    ] {
+        let config = McpConfig {
+            profile,
+            ..McpConfig::default()
+        };
+        let init = handle_initialize(None, &config).unwrap();
+        let instructions = init["instructions"]
+            .as_str()
+            .expect("initialize must carry instructions")
+            .to_string();
+        let listed = handle_tools_list(&config).unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+
+        let claimed: usize = instructions
+            .split_whitespace()
+            .zip(instructions.split_whitespace().skip(1))
+            .find(|(_, next)| next.starts_with("tool"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or_else(|| {
+                panic!("initialize instructions must state a tool count: {instructions}")
+            });
+        assert_eq!(
+            claimed,
+            listed,
+            "profile {}: initialize claims {claimed} tools while tools/list returns {listed}",
+            profile.as_str()
+        );
+    }
+}
+
+/// FIND-908: the catalog resource must not lie about its own size either —
+/// `total_tools` has to be the number of names the catalog lists.
+#[test]
+fn test_tool_catalog_total_matches_its_families() {
+    let (_dir, storage) = setup_storage();
+    let res = handle_resources_read(
+        &Some(json!({"uri": "vanta://tools/catalog"})),
+        &storage,
+        &default_config(),
+    )
+    .unwrap();
+    let text = res["contents"][0]["text"].as_str().unwrap();
+    let catalog: Value = serde_json::from_str(text).unwrap();
+    let counted: usize = catalog["families"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|f| f.as_array().unwrap().len())
+        .sum();
+    assert_eq!(
+        catalog["total_tools"], counted,
+        "catalog declares total_tools={} but lists {counted} names",
+        catalog["total_tools"]
+    );
+}
+
 /// MCP-37: Profile filtering — verify tool counts per VANTADB_MCP_PROFILE.
 #[test]
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 82 listed tools (49 base + 39 extend − 6 WIRE-02 absorbed
-    // code_* projections; 88 defined total).
+    // Full profile — 84 listed tools (49 base + 41 extend − 6 WIRE-02 absorbed
+    // code_* projections; 90 defined total).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -4960,13 +5509,31 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        82,
-        "Full profile should list 82 tools (88 defined − 6 WIRE-02 absorbed), got {}",
+        84,
+        "Full profile should list 84 tools (90 defined − 6 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
-    // WIRE-02: `agent` is the default profile — 39 tools (22 memory + 6
-    // threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
+    // Brain profile — 16 tools (compact cognitive surface: L0-L3 + query_iql + meta-tools + bugfix).
+    let brain_config = McpConfig {
+        profile: McpProfile::Brain,
+        ..McpConfig::default()
+    };
+    let brain_res = handle_tools_list(&brain_config).unwrap();
+    let brain_tools = brain_res["tools"].as_array().unwrap();
+    assert_eq!(
+        brain_tools.len(),
+        16,
+        "Brain profile should list 16 tools, got {}",
+        brain_tools.len()
+    );
+    assert!(
+        brain_tools.iter().any(|t| t["name"] == "query_iql"),
+        "Brain profile must include query_iql"
+    );
+
+    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 39 tools
+    // (22 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
     let agent_config = McpConfig {
         profile: McpProfile::Agent,
         ..McpConfig::default()
@@ -5029,6 +5596,28 @@ fn test_mcp_tool_profiles() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
+    let brain_names: std::collections::HashSet<&str> = brain_tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+
+    // Bugfix tools should be listed in Full and Brain, but not restricted profiles
+    for tool in ["bugfix_record", "bugfix_query"] {
+        assert!(full_names.contains(tool), "Full profile missing {tool}");
+        assert!(brain_names.contains(tool), "Brain profile missing {tool}");
+        assert!(
+            !agent_names.contains(tool),
+            "Agent profile must not list {tool}"
+        );
+        assert!(
+            !dev_names.contains(tool),
+            "Dev profile must not list {tool}"
+        );
+        assert!(
+            !memory_names.contains(tool),
+            "Memory profile must not list {tool}"
+        );
+    }
 
     // Memory tools should be in all profiles
     for tool in [
@@ -5220,17 +5809,17 @@ fn test_mcp_profile_enforcement_dispatch() {
     );
 }
 
-/// WIRE-02: out-of-the-box surface — the default profile is `agent` and
-/// `tools/list` fits the ≤45 budget the strategic report sets for the default
-/// (previously `full` ≈ 23K tokens of schema overhead per client session).
+/// WIRE-02: `agent` surface — the WIRE-02-era default (now `brain`) whose
+/// `tools/list` fits the ≤45 budget the strategic report set for the default
+/// surface (previously `full` ≈ 23K tokens of schema overhead per client
+/// session).
 #[test]
 fn test_mcp_agent_default_surface() {
-    let config = McpConfig::default();
-    assert_eq!(
-        config.profile,
-        McpProfile::Agent,
-        "default profile must be agent (WIRE-02)"
-    );
+    let config = McpConfig {
+        profile: McpProfile::Agent,
+        ..McpConfig::default()
+    };
+    assert_eq!(config.profile, McpProfile::Agent, "profile must be agent");
 
     let res = handle_tools_list(&config).unwrap();
     let tools = res["tools"].as_array().expect("tools array");
@@ -5253,13 +5842,10 @@ fn test_mcp_agent_default_surface() {
         "context_assemble",
         "wiki_read",
     ] {
-        assert!(names.contains(tool), "agent default surface missing {tool}");
+        assert!(names.contains(tool), "agent surface missing {tool}");
     }
     for tool in ["code_search", "skill_list", "dream_list", "wiki_ingest"] {
-        assert!(
-            !names.contains(tool),
-            "agent default surface must not list {tool}"
-        );
+        assert!(!names.contains(tool), "agent surface must not list {tool}");
     }
 }
 
@@ -5615,12 +6201,41 @@ fn err_mcp_01_unmapped_codes_fall_back_to_internal() {
 
 #[test]
 fn err_mcp_01_std_factories_keep_null_data() {
-    // Compat: -32602 and friends must not emit a data field unless set.
+    // Compat: the protocol rejections (-32700/-32601/-32602) must not emit a
+    // data field — their JSON-RPC code is the whole contract. The two
+    // wrapped-failure factories are the exception (next test).
     let j = McpError::invalid_params("bad").to_json();
     assert!(
-        j["data"].is_null(),
+        j.get("data").is_none(),
         "legacy factories must not carry data: {j}"
     );
+    for m in [
+        McpError::parse_error("boom"),
+        McpError::method_not_found("nope"),
+    ] {
+        assert!(
+            m.to_json().get("data").is_none(),
+            "protocol rejection {} must not carry data",
+            m.code
+        );
+    }
+}
+
+#[test]
+fn err_mcp_01_wrapped_failures_carry_data_code() {
+    // API-04: a wrapped failure used to reach the client with nothing but the
+    // transport code (`plain()` left `data` null and `to_json` drops null), so an
+    // LLM client could not branch on the cause. Both factories now name their
+    // family with a canonical code and declare retriability.
+    let internal = McpError::internal_error("task panicked").to_json();
+    assert_eq!(internal["code"], -32603);
+    assert_eq!(internal["data"]["code"], "VANTADB_INTERNAL_ERROR");
+    assert_eq!(internal["data"]["retriable"], false);
+
+    let bad_request = McpError::invalid_request("Invalid JSON-RPC version: 1.0").to_json();
+    assert_eq!(bad_request["code"], -32600);
+    assert_eq!(bad_request["data"]["code"], "VANTADB_INVALID_ARGUMENT");
+    assert_eq!(bad_request["data"]["retriable"], false);
 }
 
 // ── EMB-18 (Q4 bloquear+guiar): dim mismatch lleva guía de regeneración ──
@@ -5779,8 +6394,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        82,
-        "expected 82 listed tools after WIRE-02 absorption, got {}",
+        84,
+        "expected 84 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }

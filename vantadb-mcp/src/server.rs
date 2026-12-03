@@ -35,27 +35,31 @@ pub struct ServerInfo {
     pub version: String,
 }
 
-/// Guard that removes `.vanta.server.json` on Drop iff `pid == self`.
+/// Guard that removes `.vanta.server.json` on Drop iff it still describes
+/// *this* listener (`pid` **and** `http_port` match).
 /// Holds the fs2 exclusive lock indirectly via the StorageEngine's `_lock_file`.
 pub struct WriterGuard {
     path: PathBuf,
     pid: u32,
+    http_port: u16,
 }
 
 impl Drop for WriterGuard {
     fn drop(&mut self) {
-        // Best-effort: only delete if the file still belongs to us (pid check
-        // protects against PID reuse / writer restart race).
+        // Best-effort: only delete if the file still belongs to us. The port is
+        // checked as well as the pid: a guard from a previous listener of the
+        // same process would otherwise delete the file its successor just
+        // wrote (MCP-48 promotion restarts a dead listener in-process).
         if let Ok(content) = std::fs::read_to_string(&self.path) {
             if let Ok(info) = serde_json::from_str::<ServerInfo>(&content) {
-                if info.pid == self.pid {
+                if info.pid == self.pid && info.http_port == self.http_port {
                     let _ = std::fs::remove_file(&self.path);
                     info!(pid = self.pid, path = %self.path.display(), "cleaned discovery file on Drop");
                 } else {
                     debug!(
                         self_pid = self.pid,
                         file_pid = info.pid,
-                        "skip Drop cleanup: pid mismatch (writer restarted)"
+                        "skip Drop cleanup: discovery file belongs to another writer"
                     );
                 }
             }
@@ -68,16 +72,11 @@ pub fn discovery_path(storage_path: &str) -> PathBuf {
     Path::new(storage_path).join(".vanta.server.json")
 }
 
-/// Check whether a PID is still alive (cross-platform via sysinfo).
-#[allow(dead_code)]
-pub fn is_pid_alive(pid: u32) -> bool {
-    let mut sys = sysinfo::System::new_all();
-    sys.refresh_all();
-    sys.process(sysinfo::Pid::from(pid as usize)).is_some()
-}
-
-/// Write `.vanta.server.json` atomically and return its guard.
+/// Write `.vanta.server.json` atomically (temp file + rename) and return its guard.
 /// Caller must already hold the fs2 exclusive lock (i.e. StorageEngine is open).
+///
+/// Atomicity is load-bearing for MCP-48: a concurrent reader must never see a
+/// truncated file (it would look like "no writer" while the writer is alive).
 fn write_discovery_file(storage_path: &str, http_port: u16) -> std::io::Result<WriterGuard> {
     let pid = std::process::id();
     let started_at = std::time::SystemTime::now()
@@ -91,19 +90,34 @@ fn write_discovery_file(storage_path: &str, http_port: u16) -> std::io::Result<W
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
     let path = discovery_path(storage_path);
+    // Same directory ⇒ the rename is atomic on every platform we ship.
+    let tmp = path.with_file_name(".vanta.server.json.tmp");
     // ServerInfo is a plain Serialize struct (strings/ints) — serialization cannot fail.
     #[allow(clippy::expect_used)]
     let json = serde_json::to_string_pretty(&info).expect("ServerInfo serializes");
-    // Open with create+truncate, write, sync
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
-        .open(&path)?;
+        .open(&tmp)?;
     use std::io::Write;
-    file.write_all(json.as_bytes())?;
-    file.sync_all().ok(); // best-effort fsync
-    Ok(WriterGuard { path, pid })
+    let written = file
+        .write_all(json.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(WriterGuard {
+        path,
+        pid,
+        http_port,
+    })
 }
 
 /// MCP-35 generic proxy endpoint: `POST /api/v2/mcp/proxy` forwards any MCP method
@@ -177,23 +191,26 @@ pub async fn spawn_writer_http(storage: Arc<StorageEngine>) -> std::io::Result<(
     // is the default value and does not reflect the `path` argument passed to
     // `StorageEngine::open(path)` when config is None (see init.rs). `data_dir`
     // is `base_path.join("data")`, so parent is the base.
-    let storage_path = if storage.data_dir.as_os_str().is_empty() {
-        storage.config.storage_path.clone()
+    let storage_path = if storage.data_dir().as_os_str().is_empty() {
+        storage.config().storage_path.clone()
     } else {
         storage
-            .data_dir
+            .data_dir()
             .parent()
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| storage.config.storage_path.clone())
+            .unwrap_or_else(|| storage.config().storage_path.clone())
     };
     // In-memory backend or read-only never needs a discovery file/HTTP.
-    if storage.config.read_only || storage_path.is_empty() {
+    if storage.config().read_only || storage_path.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Other,
             "read-only or in-memory: no http needed",
         ));
     }
-    if matches!(storage.config.backend_kind, vantadb::BackendKind::InMemory) {
+    if matches!(
+        storage.config().backend_kind,
+        vantadb::BackendKind::InMemory
+    ) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Other,
             "in-memory backend: no http needed",
@@ -204,7 +221,7 @@ pub async fn spawn_writer_http(storage: Arc<StorageEngine>) -> std::io::Result<(
     let port = listener.local_addr()?.port();
     let guard = write_discovery_file(&storage_path, port)?;
     // Build full axum router for proxy parity (all /api/v2/*)
-    let config = storage.config.clone();
+    let config = storage.config().clone();
     let api_key: Option<std::sync::Arc<str>> = config.api_key.as_deref().map(std::sync::Arc::from);
     let alt_api_key: Option<std::sync::Arc<str>> =
         config.alt_api_key.as_deref().map(std::sync::Arc::from);
@@ -258,9 +275,11 @@ pub async fn spawn_writer_http(storage: Arc<StorageEngine>) -> std::io::Result<(
         }
     });
     info!(pid = guard.pid, port, path = %guard.path.display(), "VantaDB writer active");
-    // SIGTERM / Ctrl-C cleanup: remove file only if pid==self (guard's Drop already does, this is extra for signal)
+    // SIGTERM / Ctrl-C cleanup: remove file only if it still describes this
+    // listener (guard's Drop already does; this is extra for the signal path).
     let sig_path = guard.path.clone();
     let sig_pid = guard.pid;
+    let sig_port = guard.http_port;
     tokio::spawn(async move {
         #[cfg(unix)]
         {
@@ -281,14 +300,68 @@ pub async fn spawn_writer_http(storage: Arc<StorageEngine>) -> std::io::Result<(
         // Best-effort cleanup on signal — guard's Drop is primary
         if let Ok(content) = std::fs::read_to_string(&sig_path) {
             if let Ok(info) = serde_json::from_str::<ServerInfo>(&content) {
-                if info.pid == sig_pid {
+                if info.pid == sig_pid && info.http_port == sig_port {
                     let _ = std::fs::remove_file(&sig_path);
-                    info!(pid = sig_pid, "cleaned discovery file on signal");
+                    info!(
+                        pid = sig_pid,
+                        port = sig_port,
+                        "cleaned discovery file on signal"
+                    );
                 }
             }
         }
     });
     Ok((guard, port))
+}
+
+// ── Cancellation registry (MCP-05 / PRD-03) ────────────────────────────────
+
+/// Thread-safe registry for cancelled JSON-RPC request IDs (MCP-05 / PRD-03).
+#[derive(Debug, Clone, Default)]
+pub struct CancellationRegistry {
+    cancelled: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
+
+impl CancellationRegistry {
+    /// Create a new empty cancellation registry.
+    pub fn new() -> Self {
+        Self {
+            cancelled: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        }
+    }
+
+    /// Mark a request ID as cancelled.
+    pub fn cancel(&self, request_id: &str) {
+        if let Ok(mut set) = self.cancelled.lock() {
+            set.insert(request_id.to_string());
+        }
+    }
+
+    /// Check whether a request ID has been marked as cancelled.
+    pub fn is_cancelled(&self, request_id: &str) -> bool {
+        if let Ok(set) = self.cancelled.lock() {
+            set.contains(request_id)
+        } else {
+            false
+        }
+    }
+
+    /// Remove a request ID from the registry.
+    pub fn remove(&self, request_id: &str) {
+        if let Ok(mut set) = self.cancelled.lock() {
+            set.remove(request_id);
+        }
+    }
+
+    /// Number of active cancellations.
+    pub fn len(&self) -> usize {
+        self.cancelled.lock().map(|s| s.len()).unwrap_or(0)
+    }
+
+    /// Check if registry is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 // ── Stdio server (main entry point) ───────────────────────────────────────
@@ -307,7 +380,7 @@ pub async fn run_stdio_server(storage: Arc<StorageEngine>) {
     // "text_index not found: bm25". Ensure index state at startup:
     // idempotent — no-op when counts match, rebuilds only when state is
     // missing/stale (existing DBs), writes fresh empty state for new DBs.
-    if !storage.config.read_only {
+    if !storage.config().read_only {
         let embedded = vantadb::Embedded::from_engine(storage.clone());
         if let Err(e) = embedded.ensure_indexes_current() {
             error!(
@@ -320,10 +393,12 @@ pub async fn run_stdio_server(storage: Arc<StorageEngine>) {
     // MCP-35 Step1: writer discovery file + ephemeral HTTP (127.0.0.1:0)
     // Order: fs2 lock already held via StorageEngine → TcpListener → file write
     // Guard lives for the whole server lifetime (Drop cleans pid==self).
-    let _writer_guard: Option<WriterGuard> = if !storage.config.read_only
-        && !storage.config.storage_path.is_empty()
-        && !matches!(storage.config.backend_kind, vantadb::BackendKind::InMemory)
-    {
+    let _writer_guard: Option<WriterGuard> = if !storage.config().read_only
+        && !storage.config().storage_path.is_empty()
+        && !matches!(
+            storage.config().backend_kind,
+            vantadb::BackendKind::InMemory
+        ) {
         match spawn_writer_http(storage.clone()).await {
             Ok((g, port)) => {
                 info!(
@@ -343,6 +418,7 @@ pub async fn run_stdio_server(storage: Arc<StorageEngine>) {
 
     let semaphore = Arc::new(tokio::sync::Semaphore::new(config.max_concurrency));
     let metrics = Arc::new(McpMetrics::default());
+    let cancellations = Arc::new(CancellationRegistry::new());
     let running = Arc::new(AtomicBool::new(true));
 
     // Graceful shutdown on SIGINT / Ctrl-C.
@@ -380,11 +456,19 @@ pub async fn run_stdio_server(storage: Arc<StorageEngine>) {
         &config,
         &semaphore,
         &metrics,
+        &cancellations,
         &running,
         tokio::io::stdin(),
         tokio::io::stdout(),
     )
     .await;
+
+    // MCP-43: stop the memory scheduler here, not in the caller — `_writer_guard`
+    // above drops on return, and advertising "no writer" while a pass is still
+    // running (and could enqueue more work) is exactly the shutdown ordering
+    // this task must not leave open. Idempotent: a caller that already stopped
+    // it (or never started one) gets a no-op.
+    crate::memory_scheduler::stop().await;
 
     info!(
         total = metrics.requests_total.load(Ordering::Relaxed),
@@ -403,6 +487,7 @@ async fn serve_lines<R, W>(
     config: &McpConfig,
     semaphore: &Arc<tokio::sync::Semaphore>,
     metrics: &Arc<McpMetrics>,
+    cancellations: &Arc<CancellationRegistry>,
     running: &AtomicBool,
     reader: R,
     writer: W,
@@ -454,17 +539,28 @@ async fn serve_lines<R, W>(
 
         // MOD-07: absent `id` ⇒ notification (JSON-RPC 2.0 §4.1). Answering
         // one is forbidden and used to surface as a spurious -32700 that
-        // broke strict MCP clients' handshake. The only inbound notifications
-        // the MCP spec defines need no server action here —
-        // `notifications/initialized` is a pure lifecycle ack and
-        // `notifications/cancelled` targets request ids this server cannot
-        // cancel mid-`spawn_blocking` — so known and unknown notifications
-        // alike are consumed silently.
+        // broke strict MCP clients' handshake. For `notifications/cancelled`,
+        // record the cancellation in CancellationRegistry (MCP-05 / PRD-03).
         let Some(req_id) = &req.id else {
-            debug!(
-                method = %req.method,
-                "JSON-RPC notification received (no response emitted)"
-            );
+            if req.method == "notifications/cancelled" {
+                if let Some(params) = req.params.as_ref() {
+                    let req_id_str = params.get("requestId").map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        _ => v.to_string(),
+                    });
+                    let reason = params.get("reason").and_then(|v| v.as_str());
+                    if let Some(id_str) = req_id_str {
+                        debug!(request_id = %id_str, ?reason, "Request cancelled via notifications/cancelled");
+                        cancellations.cancel(&id_str);
+                    }
+                }
+            } else {
+                debug!(
+                    method = %req.method,
+                    "JSON-RPC notification received (no response emitted)"
+                );
+            }
             continue;
         };
         let req_id = req_id.clone();
@@ -489,15 +585,24 @@ async fn serve_lines<R, W>(
         // MOD-08: dispatch in the background so a slow `tools/call`/
         // `resources/read` never blocks reading the next line. Responses are
         // matched by JSON-RPC id, so out-of-order completion is fine.
-        let (storage, config, semaphore, metrics) = (
+        let (storage, config, semaphore, metrics, cancellations_clone) = (
             storage.clone(),
             config.clone(),
             semaphore.clone(),
             metrics.clone(),
+            cancellations.clone(),
         );
         let stdout = stdout.clone();
         inflight.spawn(async move {
-            let res = dispatch_request(&req, &storage, &config, &semaphore, &metrics).await;
+            let res = dispatch_request(
+                &req,
+                &storage,
+                &config,
+                &semaphore,
+                &metrics,
+                &cancellations_clone,
+            )
+            .await;
             let (result, error) = match res {
                 Ok(val) => (Some(val), None),
                 Err(err) => (None, Some(err)),
@@ -564,14 +669,26 @@ pub(crate) async fn dispatch_request(
     config: &McpConfig,
     semaphore: &Arc<tokio::sync::Semaphore>,
     metrics: &Arc<McpMetrics>,
+    cancellations: &CancellationRegistry,
 ) -> Result<Value, Value> {
     let _active = ActiveRequestGuard::new(&metrics.active_requests);
     let start = Instant::now();
 
     let result = match req.method.as_str() {
-        "initialize" => handle_initialize(req.params.as_ref()),
+        "initialize" => handle_initialize(req.params.as_ref(), config),
         "tools/list" => handle_tools_list(config),
         "tools/call" => {
+            if let Some(ref id) = req.id {
+                let id_str = match id {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => id.to_string(),
+                };
+                if cancellations.is_cancelled(&id_str) {
+                    debug!(request_id = %id_str, "Skipping cancelled tools/call");
+                    return Err(McpError::internal_error("Request cancelled").to_json());
+                }
+            }
             let sem = semaphore.clone();
             let storage_ctx = storage.clone();
             let params_ctx = req.params.clone();
@@ -628,6 +745,21 @@ pub(crate) async fn dispatch_request(
         }
         "prompts/list" => handle_prompts_list(),
         "prompts/get" => handle_prompts_get(req.params.as_ref()),
+        "notifications/cancelled" => {
+            if let Some(params) = req.params.as_ref() {
+                let req_id_str = params.get("requestId").map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => v.to_string(),
+                });
+                let reason = params.get("reason").and_then(|v| v.as_str());
+                if let Some(id_str) = req_id_str {
+                    debug!(request_id = %id_str, ?reason, "Request cancelled via notifications/cancelled request");
+                    cancellations.cancel(&id_str);
+                }
+            }
+            Ok(json!({}))
+        }
         _ => {
             metrics.errors_total.fetch_add(1, Ordering::Relaxed);
             McpError::method_not_found(format!("Method not found: {}", req.method)).into_err()
@@ -655,35 +787,41 @@ pub(crate) async fn dispatch_request(
 // ── MCP-35 proxy dispatch (second instance) ────────────────────────────────
 
 /// Dispatch via HTTP proxy (second N instance without lock).
-/// `proxy` is the live writer's handle; local methods (initialize, tools/list)
-/// are answered without HTTP for latency.
+/// The writer behind `proxy` is re-elected on transport failure (MCP-48), so a
+/// dead writer no longer costs the session its tools. Local methods
+/// (initialize, tools/list) are answered without HTTP for latency.
 pub(crate) async fn dispatch_request_proxy(
     req: &RpcRequest,
-    proxy: &crate::proxy::ProxyHandle,
+    proxy: &crate::proxy::WriterProxy,
     config: &McpConfig,
     semaphore: &Arc<tokio::sync::Semaphore>,
     metrics: &Arc<McpMetrics>,
+    cancellations: &CancellationRegistry,
 ) -> Result<Value, Value> {
     let _active = ActiveRequestGuard::new(&metrics.active_requests);
     let start = Instant::now();
     let result: Result<Value, Value> = match req.method.as_str() {
-        "initialize" => handle_initialize(req.params.as_ref()),
+        "initialize" => handle_initialize(req.params.as_ref(), config),
         "tools/list" => handle_tools_list(config),
         "tools/call" => {
+            if let Some(ref id) = req.id {
+                let id_str = match id {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => id.to_string(),
+                };
+                if cancellations.is_cancelled(&id_str) {
+                    debug!(request_id = %id_str, "Skipping cancelled tools/call (proxy)");
+                    return Err(McpError::internal_error("Request cancelled").to_json());
+                }
+            }
             let _permit = semaphore
                 .clone()
                 .acquire_owned()
                 .await
                 .map_err(|_| McpError::internal_error("Semaphore closed").to_json())?;
             // Proxy path never takes fs2 lock — reqwest only, 60s timeout on writer side
-            match proxy.proxy_tools_call(&req.params).await {
-                Ok(v) => Ok(v),
-                Err(e) => Err(if e.get("code").is_some() {
-                    e
-                } else {
-                    McpError::internal_error(format!("proxy error: {}", e)).to_json()
-                }),
-            }
+            proxy.call("tools/call", &req.params).await
         }
         "resources/list" => handle_resources_list(),
         "resources/read" => {
@@ -692,17 +830,25 @@ pub(crate) async fn dispatch_request_proxy(
                 .acquire_owned()
                 .await
                 .map_err(|_| McpError::internal_error("Semaphore closed").to_json())?;
-            match proxy.proxy_mcp_call("resources/read", &req.params).await {
-                Ok(v) => Ok(v),
-                Err(e) => Err(if e.get("code").is_some() {
-                    e
-                } else {
-                    McpError::internal_error(format!("proxy error: {}", e)).to_json()
-                }),
-            }
+            proxy.call("resources/read", &req.params).await
         }
         "prompts/list" => handle_prompts_list(),
         "prompts/get" => handle_prompts_get(req.params.as_ref()),
+        "notifications/cancelled" => {
+            if let Some(params) = req.params.as_ref() {
+                let req_id_str = params.get("requestId").map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => v.to_string(),
+                });
+                let reason = params.get("reason").and_then(|v| v.as_str());
+                if let Some(id_str) = req_id_str {
+                    debug!(request_id = %id_str, ?reason, "Request cancelled via notifications/cancelled (proxy)");
+                    cancellations.cancel(&id_str);
+                }
+            }
+            Ok(json!({}))
+        }
         _ => {
             metrics.errors_total.fetch_add(1, Ordering::Relaxed);
             McpError::method_not_found(format!("Method not found: {}", req.method)).into_err()
@@ -723,10 +869,11 @@ pub(crate) async fn dispatch_request_proxy(
 
 /// Proxy variant of `serve_lines` — uses `dispatch_request_proxy` (HTTP) instead of local storage.
 async fn serve_lines_proxy<R, W>(
-    proxy: &crate::proxy::ProxyHandle,
+    proxy: &Arc<crate::proxy::WriterProxy>,
     config: &McpConfig,
     semaphore: &Arc<tokio::sync::Semaphore>,
     metrics: &Arc<McpMetrics>,
+    cancellations: &Arc<CancellationRegistry>,
     running: &AtomicBool,
     reader: R,
     writer: W,
@@ -760,7 +907,22 @@ async fn serve_lines_proxy<R, W>(
             }
         };
         let Some(req_id) = &req.id else {
-            debug!(method = %req.method, "notification (proxy)");
+            if req.method == "notifications/cancelled" {
+                if let Some(params) = req.params.as_ref() {
+                    let req_id_str = params.get("requestId").map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        _ => v.to_string(),
+                    });
+                    let reason = params.get("reason").and_then(|v| v.as_str());
+                    if let Some(id_str) = req_id_str {
+                        debug!(request_id = %id_str, ?reason, "Request cancelled via notifications/cancelled (proxy)");
+                        cancellations.cancel(&id_str);
+                    }
+                }
+            } else {
+                debug!(method = %req.method, "notification (proxy)");
+            }
             continue;
         };
         let req_id = req_id.clone();
@@ -770,15 +932,24 @@ async fn serve_lines_proxy<R, W>(
             write_json(&mut *stdout.lock().await, &json!({"jsonrpc":"2.0","id": req_id,"error": McpError::invalid_request(format!("Invalid JSON-RPC version: {}", req.jsonrpc)).to_json()})).await;
             continue;
         }
-        let (proxy, config, semaphore, metrics) = (
+        let (proxy, config, semaphore, metrics, cancellations_clone) = (
             proxy.clone(),
             config.clone(),
             semaphore.clone(),
             metrics.clone(),
+            cancellations.clone(),
         );
         let stdout = stdout.clone();
         inflight.spawn(async move {
-            let res = dispatch_request_proxy(&req, &proxy, &config, &semaphore, &metrics).await;
+            let res = dispatch_request_proxy(
+                &req,
+                &proxy,
+                &config,
+                &semaphore,
+                &metrics,
+                &cancellations_clone,
+            )
+            .await;
             let (result, error) = match res {
                 Ok(val) => (Some(val), None),
                 Err(err) => (None, Some(err)),
@@ -804,10 +975,13 @@ async fn serve_lines_proxy<R, W>(
     while inflight.join_next().await.is_some() {}
 }
 
-/// Run proxy stdio server (DatabaseBusy fallback).
-pub async fn run_proxy_stdio_server(proxy: crate::proxy::ProxyHandle, config: McpConfig) {
+/// Run proxy stdio server (DatabaseBusy fallback) with MCP-48 re-election:
+/// when the writer dies, the next call re-elects (reconnect or promote)
+/// instead of leaving the session without tools until a restart.
+pub async fn run_proxy_stdio_server(proxy: Arc<crate::proxy::WriterProxy>, config: McpConfig) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(config.max_concurrency));
     let metrics = Arc::new(McpMetrics::default());
+    let cancellations = Arc::new(CancellationRegistry::new());
     let running = Arc::new(AtomicBool::new(true));
     let sig_running = running.clone();
     tokio::spawn(async move {
@@ -815,18 +989,54 @@ pub async fn run_proxy_stdio_server(proxy: crate::proxy::ProxyHandle, config: Mc
             sig_running.store(false, Ordering::SeqCst);
         }
     });
-    info!(proxy = %proxy.base_url, "MCP proxy stdio server started");
+    // MCP-48: role + re-election counters are part of the observable state —
+    // the whole bug was that a dead writer left no trace beyond failing calls.
+    let obs = proxy.clone();
+    let obs_metrics = metrics.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            interval.tick().await;
+            // Bound values before the macro: `tracing::Value` is not `Send`,
+            // and awaiting inside the macro would make the task non-Send.
+            let role = obs.role().await;
+            let writer = obs.base_url().await;
+            info!(
+                role,
+                writer = ?writer,
+                reconnects = obs.reconnects(),
+                resolve_failures = obs.resolve_failures(),
+                active = obs_metrics.active_requests.load(Ordering::Relaxed),
+                total = obs_metrics.requests_total.load(Ordering::Relaxed),
+                errors = obs_metrics.errors_total.load(Ordering::Relaxed),
+                "MCP proxy metrics",
+            );
+        }
+    });
+    info!(
+        writer = ?proxy.base_url().await,
+        scheduler_running = false,
+        reason = "proxy mode: the writer owns the capture queue",
+        "MCP proxy stdio server started"
+    );
     serve_lines_proxy(
         &proxy,
         &config,
         &semaphore,
         &metrics,
+        &cancellations,
         &running,
         tokio::io::stdin(),
         tokio::io::stdout(),
     )
     .await;
-    info!("MCP proxy server shut down");
+    info!(
+        reconnects = proxy.reconnects(),
+        resolve_failures = proxy.resolve_failures(),
+        "MCP proxy server shut down"
+    );
+    // If we promoted ourselves, this process owns the storage now.
+    proxy.flush_if_promoted().await;
 }
 
 /// MCP-35 Step3: try to open writer, fallback to proxy on DatabaseBusy, stale cleanup + retry once.
@@ -842,10 +1052,21 @@ pub async fn run_stdio_server_auto(
         cfg_with_path.storage_path = storage_path.to_string();
     }
     let path = cfg_with_path.storage_path.clone();
+    // MCP-43: a read-only writer never feeds memory (no capture, no queue).
+    let read_only = cfg_with_path.read_only;
     match vantadb::storage::StorageEngine::open_with_config(&path, Some(cfg_with_path.clone())) {
         Ok(storage) => {
             let storage = Arc::new(storage);
+            // MCP-43: this process owns the DB, so it owns the thread capture
+            // queue (ADR-0054) — drain it instead of letting captured turns
+            // pile up unconsolidated (MCP-44 enqueues, nobody consumed).
+            if !read_only {
+                crate::memory_scheduler::start(&storage);
+            }
             run_stdio_server(storage.clone()).await;
+            // The scheduler was stopped inside `run_stdio_server`, before its
+            // discovery guard dropped — so nothing can run a pass over the
+            // engine we are about to flush.
             tracing::info!("MCP server exited, flushing storage (auto)...");
             if let Err(e) = storage.flush() {
                 tracing::error!("Flush failed: {}", e);
@@ -856,18 +1077,36 @@ pub async fn run_stdio_server_auto(
         }
         Err(vantadb::Error::DatabaseBusy(msg)) => {
             tracing::warn!(msg = %msg, "DatabaseBusy — trying proxy fallback");
+            // MCP-43: proxy mode starts NO scheduler — the queue belongs to the
+            // remote writer and this process cannot drain it. Say it, don't
+            // leave it silent (`capabilities` is forwarded, so the client reads
+            // the writer's own, truthful, `scheduler_running`).
+            tracing::info!(
+                scheduler_running = false,
+                backfill = "skipped (proxy)",
+                reason = "proxy mode: the writer owns the capture queue",
+                "MCP scheduler not started"
+            );
             let api_key = cfg_with_path
                 .api_key
                 .clone()
                 .or_else(|| std::env::var("VANTADB_API_KEY").ok());
-            // Try proxy (500ms health + PID alive)
-            if let Some((handle, _info)) = crate::proxy::try_proxy(&path, api_key.clone()).await {
+            // Try proxy (500ms health + PID alive). MCP-48: the handle carries
+            // the promote config so a later writer death can re-elect this
+            // process into the writer role instead of failing forever.
+            if let Some(proxy) = crate::proxy::WriterProxy::connect(
+                &path,
+                api_key.clone(),
+                Some(cfg_with_path.clone()),
+            )
+            .await
+            {
                 // Proxy mode — no lock, HTTP only
                 let mcp_cfg = McpConfig {
                     max_concurrency: cfg_with_path.max_blocking_threads,
                     ..Default::default()
                 };
-                run_proxy_stdio_server(handle, mcp_cfg).await;
+                run_proxy_stdio_server(std::sync::Arc::new(proxy), mcp_cfg).await;
                 Ok(())
             } else {
                 // Stale: cleanup + retry once (Step3)
@@ -876,7 +1115,13 @@ pub async fn run_stdio_server_auto(
                 {
                     Ok(storage) => {
                         let storage = Arc::new(storage);
+                        // MCP-43: stale-retry writer path — same ownership rule.
+                        if !read_only {
+                            crate::memory_scheduler::start(&storage);
+                        }
                         run_stdio_server(storage.clone()).await;
+                        // Stopped inside `run_stdio_server` (same ordering as
+                        // the primary writer path).
                         tracing::info!("MCP server exited after stale retry, flushing...");
                         if let Err(e) = storage.flush() {
                             tracing::error!("Flush failed: {}", e);
@@ -911,6 +1156,44 @@ pub async fn run_stdio_server_auto(
 mod tests {
     use super::*;
 
+    /// MCP-48 N1: a guard from a superseded listener of the same process must
+    /// not delete the discovery file its successor just wrote (same pid,
+    /// different port). Without the port in the identity, restarting the
+    /// writer HTTP in-process left the promoted writer unadvertised forever.
+    #[test]
+    fn writer_guard_drop_respects_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let disc = discovery_path(path);
+
+        let old_guard = write_discovery_file(path, 1234).expect("write discovery");
+        assert_eq!(
+            serde_json::from_str::<ServerInfo>(&std::fs::read_to_string(&disc).unwrap())
+                .unwrap()
+                .http_port,
+            1234
+        );
+        // Successor listener rewrites the file on a new port.
+        let newer = ServerInfo {
+            pid: std::process::id(),
+            http_port: 4321,
+            started_at: 1,
+            version: "test".into(),
+        };
+        std::fs::write(&disc, serde_json::to_string(&newer).unwrap()).unwrap();
+
+        drop(old_guard);
+        assert!(
+            disc.exists(),
+            "a superseded guard must not delete the live winner's file"
+        );
+
+        // A guard that does match still cleans up.
+        let current = write_discovery_file(path, 4321).expect("write discovery");
+        drop(current);
+        assert!(!disc.exists(), "matching guard must clean up");
+    }
+
     /// Drive [`serve_lines`] with in-memory duplex pipes: write `input`,
     /// signal EOF, and return everything the server wrote back.
     async fn serve_lines_capture(input: &str) -> String {
@@ -920,6 +1203,16 @@ mod tests {
     /// Like [`serve_lines_capture`] but with an explicit `running` flag, so
     /// tests can exercise the shutdown path (MOD-09).
     async fn serve_lines_capture_with(input: &str, running: AtomicBool) -> String {
+        let cancellations = Arc::new(CancellationRegistry::new());
+        serve_lines_capture_with_cancellations(input, running, cancellations).await
+    }
+
+    /// Drive [`serve_lines`] with a specific [`CancellationRegistry`].
+    async fn serve_lines_capture_with_cancellations(
+        input: &str,
+        running: AtomicBool,
+        cancellations: Arc<CancellationRegistry>,
+    ) -> String {
         let dir = tempfile::tempdir().expect("tempdir");
         let storage = Arc::new(
             StorageEngine::open(dir.path().to_str().expect("utf8 temp path"))
@@ -944,7 +1237,14 @@ mod tests {
         drop(client_write); // EOF → the server loop breaks
 
         serve_lines(
-            &storage, &config, &semaphore, &metrics, &running, server_in, server_out,
+            &storage,
+            &config,
+            &semaphore,
+            &metrics,
+            &cancellations,
+            &running,
+            server_in,
+            server_out,
         )
         .await;
 
@@ -1080,5 +1380,42 @@ mod tests {
             vec![1, 2, 3],
             "all pipelined requests must be answered: {out}"
         );
+    }
+
+    /// MCP-05 / PRD-03: notifications/cancelled must be recorded in CancellationRegistry
+    /// and produce no response when sent as a notification (no id).
+    #[tokio::test]
+    async fn notifications_cancelled_records_in_cancellation_registry() {
+        let registry = Arc::new(CancellationRegistry::new());
+        let input = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"task-42\",\"reason\":\"user abort\"}}\n";
+        let out =
+            serve_lines_capture_with_cancellations(input, AtomicBool::new(true), registry.clone())
+                .await;
+        assert!(
+            out.is_empty(),
+            "notification must not produce a response, got: {out}"
+        );
+        assert!(
+            registry.is_cancelled("task-42"),
+            "task-42 must be marked as cancelled in registry"
+        );
+    }
+
+    /// MCP-05 / PRD-03: notifications/cancelled must NOT produce Method Not Found (-32601)
+    /// even if sent as a request with an explicit id.
+    #[tokio::test]
+    async fn notifications_cancelled_as_request_does_not_fail_with_method_not_found() {
+        let registry = Arc::new(CancellationRegistry::new());
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"task-99\"}}\n";
+        let out =
+            serve_lines_capture_with_cancellations(input, AtomicBool::new(true), registry.clone())
+                .await;
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON response");
+        assert_eq!(v["id"], 99);
+        assert!(
+            v["error"].is_null(),
+            "must not return method not found or other error: {out}"
+        );
+        assert!(registry.is_cancelled("task-99"));
     }
 }

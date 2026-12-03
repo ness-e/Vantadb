@@ -10,6 +10,11 @@
 //! (worker on a background thread, run_id returned immediately) and
 //! `wiki_ingest_status` polls its lifecycle state + progress by run_id.
 //!
+//! FIND-918 adds the creation surface: `wiki_ingest` accepts `create: true` to
+//! boot a wiki that does not exist yet and reports `created` back. The flag is
+//! opt-in on purpose — without it a missing wiki still answers `wiki not found`,
+//! which is the only signal that the namespace/slug was wrong.
+//!
 //! Tool↔primitive mapping (documented per plan pre-mortem 1):
 //!
 //! | Tool | Primitive | Notes |
@@ -17,12 +22,12 @@
 //! | `wiki_search` | `list_pages()` + local BM25-style scan+rank | pages are
 //!   serde records in the `InternalMetadata` partition, invisible to the
 //!   core's memory-record text_index; MEM-30 built no separate index →
-//!   scan+rank (k1=1.5, b=0.75), title terms weighted ×5 (TDAM
+//!   scan+rank (k1=1.5, b=0.75), title terms weighted ×5 (Vanta memory engine
 //!   manager.ts:381-391 parity). NO SQLite FTS5. |
 //! | `wiki_read` | `get_page()` | `locked:true` surfaced as visible metadata |
 //! | `wiki_list` | `list_pages()` | ordered by canonical path |
 //! | `wiki_graph` | BFS multi-hop over `[[wikilink]]` edges extracted from
-//!   page content, hard cap 200 visited nodes (TDAM graph-search.ts:38) | |
+//!   page content, hard cap 200 visited nodes (Vanta memory engine graph-search.ts:38) | |
 
 use crate::config::McpConfig;
 use crate::error::McpError;
@@ -39,7 +44,7 @@ use vanta_memory::ingest::IngestConfig;
 use vantadb::storage::StorageEngine;
 use vantadb::wiki::{WikiState, WikiStore};
 
-/// Hard cap on visited nodes for `wiki_graph` (TDAM graph-search.ts:38).
+/// Hard cap on visited nodes for `wiki_graph` (Vanta memory engine graph-search.ts:38).
 const GRAPH_MAX_NODES: usize = 200;
 /// Default hop depth for `wiki_graph`.
 const GRAPH_DEFAULT_HOPS: usize = 2;
@@ -134,7 +139,7 @@ pub(crate) fn wiki_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "wiki_ingest",
-            "description": "Starts an async wiki build from local markdown under 'root' (recursively scanned). Returns a run_id immediately; poll wiki_ingest_status until state is ready, then use wiki_read/wiki_search. Without an LLM configured the build completes with sources skipped (P4 degraded mode).",
+            "description": "Starts an async wiki build from local markdown under 'root' (recursively scanned). Returns a run_id immediately; poll wiki_ingest_status until state is ready, then use wiki_read/wiki_search. Without an LLM configured the build completes with sources skipped (P4 degraded mode). The wiki must already exist: pass \"create\": true to boot a missing one (the response then carries created:true) — omitting it keeps 'wiki not found' as the signal that the namespace/slug is wrong.",
             "annotations": {
                 "title": "Wiki Ingest",
                 "readOnlyHint": false,
@@ -147,7 +152,8 @@ pub(crate) fn wiki_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "namespace": { "type": "string", "description": "Wiki namespace" },
                     "slug": { "type": "string", "description": "Wiki slug" },
-                    "root": { "type": "string", "description": "Absolute path of the local markdown source directory" }
+                    "root": { "type": "string", "description": "Absolute path of the local markdown source directory" },
+                    "create": { "type": "boolean", "description": "Create the wiki when it does not exist yet (default false). The response reports created:true when this call booted it." }
                 },
                 "required": ["namespace", "slug", "root"]
             }
@@ -284,11 +290,30 @@ pub(crate) fn handle_wiki_tool(
                     "Source root is not a directory: {root}"
                 )));
             }
-            // IMPL-112-S1: server-side runner (env + `<db>/vanta-ingest.toml`,
+            // IMPL-112-S1: server-side runner (env + `<storage>/data/vanta-ingest.toml`,
             // never tool input — inputSchema unchanged by contract S6).
             // Default (no config, no model) → `None`: the exact pre-S1 path,
             // so local-without-model degrades bit-for-bit like `NoLlm` (P4).
-            let runner_cfg = IngestRunnerCfg::from_env_toml(&ingest_toml_path(storage));
+            // FIND-783: one TOML rule, shared with the `--mcp` scheduler.
+            // FIND-918: creation is opt-in. `begin()` stays create-free — the
+            // auto-sync scheduler needs a missing wiki to remain an error — so
+            // the boot happens here, and only when the caller asked for it.
+            let create = args["create"].as_bool().unwrap_or(false);
+            let store = WikiStore::new(storage);
+            let created = match store.get(namespace, slug) {
+                Ok(Some(_)) => false,
+                Err(e) => return Ok(domain_err(e)),
+                // No flag: let `start_ingest` answer with its own
+                // `wiki not found: <ns>:<slug>` (the wrong-namespace signal).
+                Ok(None) if !create => false,
+                Ok(None) => match store.create(namespace, slug) {
+                    Ok(_) => true,
+                    // Lost a concurrent-create race: it exists now, ingest it.
+                    Err(vantadb::Error::ExecutionConflict { .. }) => false,
+                    Err(e) => return Ok(domain_err(e)),
+                },
+            };
+            let runner_cfg = IngestRunnerCfg::from_storage(storage);
             let pipeline = runner_cfg.pipeline_config();
             let runner = build_ingest_runner(&runner_cfg);
             match start_ingest::<ConcreteRunner>(
@@ -302,6 +327,7 @@ pub(crate) fn handle_wiki_tool(
                 Ok(run_id) => Ok(text_content(serialize_content(&json!({
                     "run_id": run_id,
                     "state": "pending",
+                    "created": created,
                 })))),
                 Err(msg) => Ok(error_content(msg)),
             }
@@ -381,18 +407,6 @@ fn domain_err(e: vantadb::Error) -> Value {
 }
 
 // ── Async ingest facade (MEM-52) ─────────────────────────────────────────
-
-/// Resolve the server-side ingest TOML path: `VANTADB_INGEST_CONFIG` wins,
-/// else `<db>/vanta-ingest.toml`. An absent file is NOT an error (defaults =
-/// pre-S1 behaviour); only operator config opts into runners.
-fn ingest_toml_path(storage: &Arc<StorageEngine>) -> PathBuf {
-    if let Ok(p) = std::env::var("VANTADB_INGEST_CONFIG") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
-        }
-    }
-    storage.data_dir.join("vanta-ingest.toml")
-}
 
 /// FIND-365: Maximum number of tracked runs before evicting the oldest.
 pub const MAX_TRACKED_RUNS: usize = 1_000;
@@ -537,7 +551,7 @@ pub fn ingest_status(storage: &Arc<StorageEngine>, run_id: &str) -> Result<Value
 
 const K1: f32 = 1.5;
 const B: f32 = 0.75;
-/// Title-term weight ×5 (TDAM manager.ts:381-391 parity).
+/// Title-term weight ×5 (Vanta memory engine manager.ts:381-391 parity).
 const TITLE_WEIGHT: f32 = 5.0;
 
 fn tokens(text: &str) -> Vec<String> {
@@ -650,7 +664,7 @@ fn resolve_link<'a>(by_title: &HashMap<String, &'a str>, link: &str) -> Option<&
 }
 
 /// Multi-hop BFS from `root_path` over wikilink edges, visiting at most
-/// `GRAPH_MAX_NODES` nodes (TDAM graph-search.ts:38 DEFAULT_MAX_NODES=200).
+/// `GRAPH_MAX_NODES` nodes (Vanta memory engine graph-search.ts:38 DEFAULT_MAX_NODES=200).
 fn bfs_graph(pages: &[vantadb::wiki::WikiPage], root_path: &str, max_hops: usize) -> Value {
     let by_title: HashMap<String, &str> = pages
         .iter()

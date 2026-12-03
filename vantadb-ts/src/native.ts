@@ -1,4 +1,4 @@
-import { DbError, ERROR_CODES, classifyWasmError } from "./errors.js";
+import { DbError, ERROR_CODES, fromNativeError } from "./errors.js";
 import { _mapRecord, buildSearchRequestBase } from "./guards.js";
 import { toFilterItems } from "./metadata.js";
 
@@ -9,6 +9,7 @@ import type {
   DeleteByFilterInput,
   DeleteInput,
   FilterSpec,
+  ForgetOptions,
   GetInput,
   GraphRagResult,
   ListInput,
@@ -16,6 +17,8 @@ import type {
   MemoryListPage,
   MemoryRecord,
   MetadataInput,
+  PurgeCertificate,
+  QueryResult,
   ScanInput,
   SearchHit,
   SearchRequest,
@@ -24,6 +27,7 @@ import type {
 } from "./types.js";
 
 import type {
+  AbortHandle,
   DegreeEntry,
   FilterItem as NativeFilterItem,
   GraphEdgeRecord,
@@ -40,11 +44,15 @@ import type {
  *
  * Mirrors the subset of `VantaConfig` that matters for the native backend:
  * `read_only` opens the database without write access, `memory_limit` caps the
- * engine memory budget (bytes).
+ * engine memory budget (bytes), and `reserve_bytes` sets the pre-reserved
+ * size of ONE LSM segment (a store owns 4, so the store reserves
+ * `4 * reserve_bytes` up front; default 1 MiB per segment). The reserve is
+ * clamped so it never exceeds `memory_limit`.
  */
 export interface NativeConnectOptions {
   read_only?: boolean;
   memory_limit?: number;
+  reserve_bytes?: number;
 }
 
 /**
@@ -77,14 +85,17 @@ export interface NativeClientBinding {
   putBatch(inputs: MemoryInput[]): Promise<MemoryRecord[]>;
   get(input: GetInput): Promise<MemoryRecord | null>;
   delete(input: DeleteInput): Promise<boolean>;
+  forget(options: ForgetOptions): Promise<PurgeCertificate | boolean>;
   listNamespaces(): Promise<string[]>;
   list(input: ListInput): Promise<MemoryListPage>;
   scan(input: ScanInput): Promise<MemoryListPage>;
   search(request: SearchRequest): Promise<SearchHit[]>;
+  query(iql: string, abort?: AbortHandle | undefined | null): Promise<QueryResult>;
   graphragSearch(
     namespace: string,
     query?: string,
     queryVector?: number[],
+    abort?: AbortHandle | undefined | null,
   ): Promise<GraphRagResult>;
   vacuum(): Promise<VacuumReport>;
   reopen(path?: string): Promise<void>;
@@ -165,10 +176,7 @@ export interface NativeClientBinding {
     inputOrNamespace: DeleteByFilterInput | string,
     filter?: FilterSpec,
   ): Promise<bigint>;
-  count(
-    inputOrNamespace?: CountInput | string,
-    filters?: FilterSpec | null,
-  ): Promise<bigint>;
+  count(inputOrNamespace?: CountInput | string, filters?: FilterSpec | null): Promise<bigint>;
 
   // Maintenance & Metrics (FIND-359)
   compactLayout(): Promise<bigint>;
@@ -190,19 +198,8 @@ export interface NativeClientBinding {
  * message-prefix classifier the WASM path uses — there is no separate
  * `NATIVE_ERROR` code.
  */
-const NATIVE_CODE_PREFIX = /^(VANTADB_[A-Z0-9_]+): ([\s\S]*)$/;
-
 export function wrapNativeError(e: unknown, context: string): DbError {
-  if (e instanceof DbError) return e;
-  const message = e instanceof Error ? e.message : String(e);
-  const details = e instanceof Error
-    ? { name: e.name, stack: e.stack }
-    : { original: e };
-  const match = NATIVE_CODE_PREFIX.exec(message);
-  if (match && (Object.values(ERROR_CODES) as readonly string[]).includes(match[1])) {
-    return new DbError(match[1], `${context}: ${match[2]}`, details, { cause: e });
-  }
-  return new DbError(classifyWasmError(message), `${context}: ${message}`, details, { cause: e });
+  return fromNativeError(e, context);
 }
 
 /**
@@ -219,7 +216,7 @@ function normalizeMetadataForNative(
   const out: import("vantadb-node").VantaMetadata = {};
   for (const [k, v] of Object.entries(input)) {
     if (v === null) {
-      out[k] = 'Null';
+      out[k] = "Null";
     } else if (v instanceof Date) {
       // WIRE-03 (review R1): `MetadataInput` accepts `Date` (py↔js parity with
       // `datetime`); normalize to the tagged DateTime wire form.
@@ -242,17 +239,21 @@ function normalizeMetadataForNative(
       // Assume already a tagged Value (e.g., { String: "..." })
       // Check if it matches native VantaValue variants
       const vv = v as Record<string, unknown>;
-      if ('String' in vv && typeof vv.String === 'string') out[k] = { String: vv.String };
-      else if ('Int' in vv && typeof vv.Int === 'number') out[k] = { Int: vv.Int };
-      else if ('Float' in vv && typeof vv.Float === 'number') out[k] = { Float: vv.Float };
-      else if ('Bool' in vv && typeof vv.Bool === 'boolean') out[k] = { Bool: vv.Bool };
-      else if ('DateTime' in vv && typeof vv.DateTime === 'string') out[k] = { DateTime: vv.DateTime };
-      else if ('ListString' in vv && Array.isArray(vv.ListString)) out[k] = { ListString: vv.ListString };
-      else if ('ListInt' in vv && Array.isArray(vv.ListInt)) out[k] = { ListInt: vv.ListInt };
-      else if ('ListFloat' in vv && Array.isArray(vv.ListFloat)) out[k] = { ListFloat: vv.ListFloat };
-      else if ('ListBool' in vv && Array.isArray(vv.ListBool)) out[k] = { ListBool: vv.ListBool };
-      else if ('ListDateTime' in vv && Array.isArray(vv.ListDateTime)) out[k] = { ListDateTime: vv.ListDateTime };
-      else if ('Null' in vv) out[k] = 'Null';
+      if ("String" in vv && typeof vv.String === "string") out[k] = { String: vv.String };
+      else if ("Int" in vv && typeof vv.Int === "number") out[k] = { Int: vv.Int };
+      else if ("Float" in vv && typeof vv.Float === "number") out[k] = { Float: vv.Float };
+      else if ("Bool" in vv && typeof vv.Bool === "boolean") out[k] = { Bool: vv.Bool };
+      else if ("DateTime" in vv && typeof vv.DateTime === "string")
+        out[k] = { DateTime: vv.DateTime };
+      else if ("ListString" in vv && Array.isArray(vv.ListString))
+        out[k] = { ListString: vv.ListString };
+      else if ("ListInt" in vv && Array.isArray(vv.ListInt)) out[k] = { ListInt: vv.ListInt };
+      else if ("ListFloat" in vv && Array.isArray(vv.ListFloat))
+        out[k] = { ListFloat: vv.ListFloat };
+      else if ("ListBool" in vv && Array.isArray(vv.ListBool)) out[k] = { ListBool: vv.ListBool };
+      else if ("ListDateTime" in vv && Array.isArray(vv.ListDateTime))
+        out[k] = { ListDateTime: vv.ListDateTime };
+      else if ("Null" in vv) out[k] = "Null";
       else {
         throw new DbError(
           ERROR_CODES.VALIDATION_ERROR,
@@ -284,9 +285,9 @@ function normalizeMetadataForNative(
  * - `connect` is an async factory; the WASM wrapper's sync `connect` has no
  *   native equivalent.
  *
-  * Platform fallback: the native `.node` binary is platform-specific. If it is
-  * not present for the current platform (e.g. a browser bundle), calling any
-  * method throws a `DbError` with a canonical `VANTADB_*` code and a clear
+ * Platform fallback: the native `.node` binary is platform-specific. If it is
+ * not present for the current platform (e.g. a browser bundle), calling any
+ * method throws a `DbError` with a canonical `VANTADB_*` code and a clear
  * message — browsers should use the WASM wrapper (`vantadb.ts`) instead.
  */
 export class NativeVantaDB implements NativeClientBinding {
@@ -317,12 +318,15 @@ export class NativeVantaDB implements NativeClientBinding {
    *
    * @param path - Filesystem path for persistent storage, or `":memory:"` for
    *   in-memory. Defaults to `":memory:"`.
-   * @param options - Optional `{ read_only?, memory_limit? }`.
+   * @param options - Optional `{ read_only?, memory_limit?, reserve_bytes? }`.
    * @returns A new NativeVantaDB instance.
    * @throws {DbError} If the native binding is unavailable for this platform
    *   or the engine fails to open.
    */
-  static async connect(path: string = ":memory:", options?: NativeConnectOptions): Promise<NativeVantaDB> {
+  static async connect(
+    path: string = ":memory:",
+    options?: NativeConnectOptions,
+  ): Promise<NativeVantaDB> {
     try {
       const { VantaDb } = await import("vantadb-node");
       const inner = await VantaDb.connect(path, options ?? undefined);
@@ -403,8 +407,10 @@ export class NativeVantaDB implements NativeClientBinding {
         // native path). Erased cast: `Record<number, number>` public shape vs
         // the node `.d.ts` string-key wire — zero runtime change.
         sparse_vector:
-          (input.sparse_vector as unknown as Record<string, number> | null | undefined) ?? undefined,
-        metadata: input.metadata !== undefined ? normalizeMetadataForNative(input.metadata) : undefined,
+          (input.sparse_vector as unknown as Record<string, number> | null | undefined) ??
+          undefined,
+        metadata:
+          input.metadata !== undefined ? normalizeMetadataForNative(input.metadata) : undefined,
       };
       return _mapRecord(await this.inner.put(wire));
     });
@@ -463,6 +469,42 @@ export class NativeVantaDB implements NativeClientBinding {
     return this._native("delete", () => this.inner.delete(input.namespace, input.key));
   }
 
+  /**
+   * Unified memory forgetting API (TEC-03).
+   *
+   * Supports:
+   * - `"soft"` (default): marks `invalid_at_ms = now`. Returns `true` if modified, `false` if not found.
+   * - `"hard"`: physical deletion. Returns `true` if deleted, `false` if not found.
+   * - `"certified"`: deletion with cryptographic purge certificate. Returns `PurgeCertificate`.
+   *
+   * @param options - `{ namespace, key, mode }`.
+   * @returns `PurgeCertificate` if mode is `"certified"`, or `boolean` for `"soft"` / `"hard"`.
+   * @throws {DbError} If closed or on invalid arguments.
+   */
+  async forget(options: ForgetOptions): Promise<PurgeCertificate | boolean> {
+    this._assertOpen();
+    if (!options || typeof options !== "object") {
+      throw new DbError(ERROR_CODES.VALIDATION_ERROR, "forget: options must be an object");
+    }
+    if (typeof options.namespace !== "string" || options.namespace.length === 0) {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "forget: namespace must be a non-empty string",
+      );
+    }
+    if (typeof options.key !== "string" || options.key.length === 0) {
+      throw new DbError(ERROR_CODES.VALIDATION_ERROR, "forget: key must be a non-empty string");
+    }
+    const mode = options.mode ?? "soft";
+    if (mode !== "soft" && mode !== "hard" && mode !== "certified") {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `forget: unknown mode '${mode}', expected 'soft', 'hard', or 'certified'`,
+      );
+    }
+    return this._native("forget", () => this.inner.forget(options.namespace, options.key, mode));
+  }
+
   /** List all namespaces that contain at least one memory record. */
   async listNamespaces(): Promise<string[]> {
     this._assertOpen();
@@ -481,7 +523,8 @@ export class NativeVantaDB implements NativeClientBinding {
     return this._native("list", async () => {
       const { namespace, ...options } = input;
       const wire = {
-        filters: options.filters !== undefined ? normalizeMetadataForNative(options.filters) : undefined,
+        filters:
+          options.filters !== undefined ? normalizeMetadataForNative(options.filters) : undefined,
         limit: options.limit,
         // FIND-125 (updated EGO-01): `ListOptions.cursor` is `string | number`
         // (union of both backends — WASM emits decimal strings); napi accepts
@@ -493,6 +536,9 @@ export class NativeVantaDB implements NativeClientBinding {
         valid_window: options.valid_window,
         include_quarantined: options.include_quarantined,
         min_confidence: options.min_confidence,
+        // FIND-412: ADR-028 flag — hide records replaced by a newer one.
+        // Default false, same as WASM/Python (absent ⇒ false).
+        exclude_superseded: options.exclude_superseded ?? false,
       };
       const raw = await this.inner.list(namespace, wire);
       const items: unknown[] = raw.records ?? [];
@@ -524,15 +570,20 @@ export class NativeVantaDB implements NativeClientBinding {
     }
     return {
       ...buildSearchRequestBase(request, explain),
-      filters: request.filters !== undefined ? normalizeMetadataForNative(request.filters) : undefined,
+      filters:
+        request.filters !== undefined ? normalizeMetadataForNative(request.filters) : undefined,
       text_query: request.text_query ?? undefined,
       // WIRE-03: sparse query passthrough. The node `.d.ts` types the wire as
       // `Record<string, number>` (JS object keys are strings); the public SDK
       // type is `Record<number, number>` (same shape MemoryInput.sparse_vector
       // documents). Erased cast: zero runtime change.
-      query_sparse: (request.query_sparse as unknown as Record<string, number> | null | undefined) ?? undefined,
+      query_sparse:
+        (request.query_sparse as unknown as Record<string, number> | null | undefined) ?? undefined,
       // SCH-04: opt-in confidence filter passthrough (ADR-046 §D2).
       min_confidence: request.min_confidence ?? undefined,
+      // FIND-412: ADR-028 flag — hide records replaced by a newer one.
+      // Default false, same as WASM/Python (absent ⇒ false).
+      exclude_superseded: request.exclude_superseded ?? false,
       // SCH-07: temporal + quarantine-view passthrough (ADR-046 §D3/§D5).
       as_of_ms: request.as_of_ms ?? undefined,
       valid_window: request.valid_window ?? undefined,
@@ -594,6 +645,7 @@ export class NativeVantaDB implements NativeClientBinding {
    * @param namespace - Namespace whose records seed the pipeline.
    * @param query - Optional text query for lexical (BM25) seeds.
    * @param queryVector - Optional dense vector for ANN seeds.
+   * @param abort - Optional cooperative `AbortHandle` (same detach semantics as `query`).
    * @returns The canonical `GraphRagResult` wire shape (shared with the
    *   Python/WASM/TS surfaces). u128 ids travel as decimal strings.
    * @throws {DbError} If the instance is closed or the pipeline fails.
@@ -602,10 +654,16 @@ export class NativeVantaDB implements NativeClientBinding {
     namespace: string,
     query?: string,
     queryVector?: number[],
+    abort?: AbortHandle | undefined | null,
   ): Promise<GraphRagResult> {
     this._assertOpen();
     return this._native("graphragSearch", () =>
-      this.inner.graphragSearch(namespace, query ?? undefined, queryVector ?? undefined),
+      this.inner.graphragSearch(
+        namespace,
+        query ?? undefined,
+        queryVector ?? undefined,
+        abort ?? undefined,
+      ),
     );
   }
 
@@ -683,11 +741,7 @@ export class NativeVantaDB implements NativeClientBinding {
    * @param key - Record key.
    * @param version - Version number (1-based).
    */
-  async getVersion(
-    namespace: string,
-    key: string,
-    version: number,
-  ): Promise<MemoryRecord | null> {
+  async getVersion(namespace: string, key: string, version: number): Promise<MemoryRecord | null> {
     this.ensureOpen();
     return this._native("getVersion", async () => {
       const raw = await this.inner.getVersion(namespace, key, version);
@@ -734,7 +788,10 @@ export class NativeVantaDB implements NativeClientBinding {
         content,
         vector,
         fields: fields
-          ? (normalizeMetadataForNative(fields as MetadataInput) as Record<string, import("vantadb-node").VantaValue>)
+          ? (normalizeMetadataForNative(fields as MetadataInput) as Record<
+              string,
+              import("vantadb-node").VantaValue
+            >)
           : undefined,
       };
     }
@@ -803,9 +860,6 @@ export class NativeVantaDB implements NativeClientBinding {
   async getEdges(nodeId: string | number | bigint): Promise<GraphEdgeRecord[]> {
     this.ensureOpen();
     return this._native("getEdges", async () => {
-      if (typeof (this.inner as unknown as { getEdges?: (id: string) => Promise<GraphEdgeRecord[]> }).getEdges === "function") {
-        return await (this.inner as unknown as { getEdges: (id: string) => Promise<GraphEdgeRecord[]> }).getEdges(String(nodeId));
-      }
       const node = await this.inner.getNode(String(nodeId));
       return node?.edges ?? [];
     });
@@ -814,13 +868,15 @@ export class NativeVantaDB implements NativeClientBinding {
   /**
    * Find nodes by edge/metadata label.
    */
-  async findNodesByLabel(label: string): Promise<string[]> {
+  async findNodesByLabel(_label: string): Promise<string[]> {
     this.ensureOpen();
     return this._native("findNodesByLabel", async () => {
-      if (typeof (this.inner as unknown as { findNodesByLabel?: (lbl: string) => Promise<string[]> }).findNodesByLabel === "function") {
-        return await (this.inner as unknown as { findNodesByLabel: (lbl: string) => Promise<string[]> }).findNodesByLabel(label);
-      }
-      return [];
+      // FIND-539: no label-index primitive exists in vantadb-node —
+      // fail honestly instead of returning a fabricated empty set.
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "findNodesByLabel: label index not supported by the native backend",
+      );
     });
   }
 
@@ -834,9 +890,7 @@ export class NativeVantaDB implements NativeClientBinding {
   ): Promise<string[]> {
     this.ensureOpen();
     const strRoots = roots.map((r) => String(r));
-    return this._native("graphBfs", () =>
-      this.inner.graphBfs(strRoots, maxDepth, direction),
-    );
+    return this._native("graphBfs", () => this.inner.graphBfs(strRoots, maxDepth, direction));
   }
 
   /**
@@ -849,9 +903,7 @@ export class NativeVantaDB implements NativeClientBinding {
   ): Promise<string[]> {
     this.ensureOpen();
     const strRoots = roots.map((r) => String(r));
-    return this._native("graphDfs", () =>
-      this.inner.graphDfs(strRoots, maxDepth, direction),
-    );
+    return this._native("graphDfs", () => this.inner.graphDfs(strRoots, maxDepth, direction));
   }
 
   /**
@@ -860,9 +912,7 @@ export class NativeVantaDB implements NativeClientBinding {
   async graphTopologicalSort(roots: (string | number | bigint)[]): Promise<string[]> {
     this.ensureOpen();
     const strRoots = roots.map((r) => String(r));
-    return this._native("graphTopologicalSort", () =>
-      this.inner.graphTopologicalSort(strRoots),
-    );
+    return this._native("graphTopologicalSort", () => this.inner.graphTopologicalSort(strRoots));
   }
 
   /**
@@ -871,9 +921,7 @@ export class NativeVantaDB implements NativeClientBinding {
   async graphIsDag(roots: (string | number | bigint)[]): Promise<boolean> {
     this.ensureOpen();
     const strRoots = roots.map((r) => String(r));
-    return this._native("graphIsDag", () =>
-      this.inner.graphIsDag(strRoots),
-    );
+    return this._native("graphIsDag", () => this.inner.graphIsDag(strRoots));
   }
 
   /**
@@ -898,9 +946,7 @@ export class NativeVantaDB implements NativeClientBinding {
   async graphDegree(roots: (string | number | bigint)[]): Promise<DegreeEntry[]> {
     this.ensureOpen();
     const strRoots = roots.map((r) => String(r));
-    return this._native("graphDegree", () =>
-      this.inner.graphDegree(strRoots),
-    );
+    return this._native("graphDegree", () => this.inner.graphDegree(strRoots));
   }
 
   /**
@@ -909,42 +955,17 @@ export class NativeVantaDB implements NativeClientBinding {
   async graphShortestPath(
     sourceId: string | number | bigint,
     targetId: string | number | bigint,
-    maxDepth: number = 10,
-    direction: "Forward" | "Reverse" | "Both" | string = "Forward",
+    _maxDepth: number = 10,
+    _direction: "Forward" | "Reverse" | "Both" | string = "Forward",
   ): Promise<string[]> {
     this.ensureOpen();
     return this._native("graphShortestPath", async () => {
-      if (
-        typeof (
-          this.inner as unknown as {
-            graphShortestPath?: (
-              s: string,
-              t: string,
-              d: number,
-              dir: string,
-            ) => Promise<string[]>;
-          }
-        ).graphShortestPath === "function"
-      ) {
-        return await (
-          this.inner as unknown as {
-            graphShortestPath: (
-              s: string,
-              t: string,
-              d: number,
-              dir: string,
-            ) => Promise<string[]>;
-          }
-        ).graphShortestPath(String(sourceId), String(targetId), maxDepth, direction);
-      }
-      const src = String(sourceId);
-      const tgt = String(targetId);
-      if (src === tgt) return [src];
-      const visited = await this.inner.graphBfs([src], maxDepth, direction);
-      if (visited.includes(tgt)) {
-        return [src, tgt];
-      }
-      return [];
+      // FIND-537: graphBfs returns a flat visited set without parents, so the
+      // path is not honestly reconstructible here — fail closed.
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "graphShortestPath: shortest path not supported by the native backend",
+      );
     });
   }
 
@@ -1015,9 +1036,22 @@ export class NativeVantaDB implements NativeClientBinding {
     const namespaces = Array.isArray(namespacesOrRequest)
       ? namespacesOrRequest
       : namespacesOrRequest.namespaces;
-    const req = Array.isArray(namespacesOrRequest)
+    if (!Array.isArray(namespaces) || namespaces.length === 0) {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "searchMulti: namespaces must be a non-empty array",
+      );
+    }
+    const rawReq = Array.isArray(namespacesOrRequest)
       ? (request as SearchRequest)
       : (namespacesOrRequest as unknown as SearchRequest);
+    const req: SearchRequest = {
+      ...rawReq,
+      namespace:
+        rawReq && typeof rawReq.namespace === "string" && rawReq.namespace.length > 0
+          ? rawReq.namespace
+          : namespaces[0],
+    };
     return this._native("searchMulti", async () => {
       const raw: unknown[] = await this.inner.searchMulti(
         namespaces,
@@ -1037,10 +1071,7 @@ export class NativeVantaDB implements NativeClientBinding {
   /**
    * Search with an explicit dense-vector index backend override.
    */
-  async searchWithMethod(
-    request: SearchRequest,
-    method?: string | null,
-  ): Promise<SearchHit[]> {
+  async searchWithMethod(request: SearchRequest, method?: string | null): Promise<SearchHit[]> {
     this.ensureOpen();
     return this._native("searchWithMethod", async () => {
       const raw: unknown[] = await this.inner.searchWithMethod(
@@ -1144,20 +1175,52 @@ export class NativeVantaDB implements NativeClientBinding {
   async metricsPrometheus(): Promise<string> {
     this.ensureOpen();
     return this._native("metricsPrometheus", async () => {
+      // FIND-536: vantadb-node exposes no metrics primitive — a hardcoded
+      // "vantadb_up 1" body would fabricate observability data.
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "metricsPrometheus: metrics export not supported by the native backend",
+      );
+    });
+  }
+
+  /**
+   * Execute an IQL statement against the engine (FIND-268).
+   *
+   * Same signature shape as the WASM (`Client.query`) and Python
+   * (`Client.query`) bindings. Returns the externally-tagged `QueryResult`
+   * enum: `{Read: GraphNodeRecord[]}` for reads, `{Write: {affected_nodes,
+   * message, node_id}}` for mutations, `{StaleContext: {node_id}}` when
+   * rehydration is required. All u128 ids are decimal strings (API-01).
+   *
+   * `abort` (optional, last arg): cooperative cancellation via `AbortHandle`
+   * — same detach semantics as `search` (abort = detach: the op runs on,
+   * the engine is never cancelled).
+   */
+  async query(iql: string, abort?: AbortHandle | undefined | null): Promise<QueryResult> {
+    this.ensureOpen();
+    if (typeof iql !== "string") {
+      throw new DbError(ERROR_CODES.INVALID_ARGUMENT, "query: iql must be a string");
+    }
+    return this._native("query", async () => {
       if (
         typeof (
           this.inner as unknown as {
-            metricsPrometheus?: () => Promise<string>;
+            query?: (i: string, a?: AbortHandle | null) => Promise<QueryResult>;
           }
-        ).metricsPrometheus === "function"
+        ).query === "function"
       ) {
         return await (
           this.inner as unknown as {
-            metricsPrometheus: () => Promise<string>;
+            query: (i: string, a?: AbortHandle | null) => Promise<QueryResult>;
           }
-        ).metricsPrometheus();
+        ).query(iql, abort ?? undefined);
       }
-      return "# HELP vantadb_up Whether VantaDB native engine is running\n# TYPE vantadb_up gauge\nvantadb_up 1\n";
+      // The linked vantadb-node binary predates the query() primitive.
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "query: IQL not supported by the linked native binary (rebuild vantadb-node >= 0.10.0)",
+      );
     });
   }
 }

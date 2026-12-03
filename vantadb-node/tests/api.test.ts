@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { VantaDb } from "../index.js";
+import { VantaDb, VantaDB } from "../index.js";
 
 /**
  * API-surface coverage (plan BND-12): search / explain_search / put_batch /
@@ -47,13 +47,11 @@ describe("vantadb-node api surface", () => {
     }
   });
 
-  // ── API-01: u128 wire round-trip (MemoryRecord.node_id, decimal string) ─
+  // ── API-01: u128 wire round-trip (MemoryRecord.node_id & QueryResult.Write.node_id) ─
   //
-  // Scope note (review P2-01): the Node binding exposes no `query`/`QueryResult`
-  // surface, so the `QueryResult::Write.node_id` variant is covered by the
-  // TS/WASM tests instead. What is exercised here is the napi record bridge:
-  // `MemoryRecord.node_id` crosses as a decimal string and must round-trip
-  // exactly for u128 values > 2^53 (an f64 number would silently round it).
+  // Both `MemoryRecord.node_id` and `QueryResult::Write.node_id` (`query()`,
+  // FIND-268) cross the napi boundary as exact decimal strings so u128 values
+  // > 2^53 never lose precision through f64.
 
   it("memory node_id > 2^53 round-trips as an exact decimal string", async () => {
     const db = await VantaDb.connect(tmp("u128wire"));
@@ -68,6 +66,32 @@ describe("vantadb-node api surface", () => {
       expect(got?.node_id).toBe(rec.node_id);
     } finally {
       await db.close();
+    }
+  });
+
+  it("query() preserves u128 node_id > 2^53 as decimal string and rejects writes in read_only", async () => {
+    const dir = tmp("iql-api01");
+    const bigId = "9007199254740993"; // 2^53 + 1
+    const db = await VantaDb.connect(dir);
+    try {
+      const writeRes = await db.query(`INSERT NODE#${bigId} TYPE Person { name: "Ada" }`);
+      expect(writeRes.Write).toBeDefined();
+      expect(writeRes.Write?.node_id).toBe(bigId);
+
+      const readRes = await db.query("SELECT * FROM Person");
+      expect(readRes.Read).toBeDefined();
+      const node = readRes.Read?.find((n) => n.id === bigId);
+      expect(node).toBeDefined();
+      expect(typeof node?.last_accessed).toBe("number");
+    } finally {
+      await db.close();
+    }
+
+    const ro = await VantaDb.connect(dir, { read_only: true });
+    try {
+      await expect(ro.query("INSERT NODE#42 TYPE Person {}")).rejects.toThrow(/read[-_ ]?only/i);
+    } finally {
+      await ro.close();
     }
   });
 
@@ -149,9 +173,7 @@ describe("vantadb-node api surface", () => {
       const undef = await db.list("page", { limit: 2, cursor: undefined });
       expect(undef.records).toHaveLength(2);
       const omitted = await db.list("page", { limit: 2 });
-      expect(omitted.records.map((r) => r.key)).toEqual(
-        undef.records.map((r) => r.key),
-      );
+      expect(omitted.records.map((r) => r.key)).toEqual(undef.records.map((r) => r.key));
 
       // Decimal string (WASM shape) => same page as the numeric cursor.
       const numeric = await db.list("page", { limit: 2, cursor: undef.next_cursor });
@@ -159,9 +181,7 @@ describe("vantadb-node api surface", () => {
         limit: 2,
         cursor: String(undef.next_cursor),
       });
-      expect(text.records.map((r) => r.key)).toEqual(
-        numeric.records.map((r) => r.key),
-      );
+      expect(text.records.map((r) => r.key)).toEqual(numeric.records.map((r) => r.key));
 
       // Invalid cursors still fail with the same message.
       for (const cursor of ["abc", "", "-5", 5.5, true, {}]) {
@@ -169,6 +189,37 @@ describe("vantadb-node api surface", () => {
           db.list("page", { limit: 2, cursor: cursor as unknown as number }),
         ).rejects.toThrow("cursor must be a number");
       }
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("FIND-158: next_cursor is a number on the native wire and round-trips", async () => {
+    // The published contract (index.d.ts `MemoryListResult.next_cursor`) accepts
+    // both `number` and `string`: this addon emits a number, the WASM backend
+    // emits a decimal string. Pin the native side so the widened union can never
+    // lie in the other direction, and prove the emitted value is a valid cursor.
+    const db = await VantaDb.connect(tmp("cursor-type"));
+    try {
+      await db.putBatch([
+        { namespace: "page", key: "a", payload: "1" },
+        { namespace: "page", key: "b", payload: "2" },
+      ]);
+
+      const page = await db.list("page", { limit: 1 });
+      expect(typeof page.next_cursor).toBe("number");
+
+      const next = await db.list("page", { limit: 1, cursor: page.next_cursor });
+      expect(next.records.map((r) => r.key)).toEqual(["b"]);
+
+      // SDK convention (src/sdk/api/namespaces.rs): a page that came back full
+      // still emits a cursor; the loop terminates on the empty page it points at.
+      // On the native wire the last page carries `next_cursor: null` with the key
+      // PRESENT (`MemoryListPage` has no skip_serializing_if) — asserting null,
+      // not falsy, is what makes the `.d.ts` union honest.
+      const end = await db.list("page", { limit: 1, cursor: next.next_cursor });
+      expect(end.records).toEqual([]);
+      expect(end.next_cursor).toBeNull();
     } finally {
       await db.close();
     }
@@ -361,9 +412,7 @@ describe("vantadb-node api surface", () => {
       expect(caps.read_only).toBe(false);
       expect(typeof caps.vector_search).toBe("boolean");
       expect(typeof caps.iql_queries).toBe("boolean");
-      expect(["Enterprise", "Performance", "LowResource"]).toContain(
-        caps.runtime_profile,
-      );
+      expect(["Enterprise", "Performance", "LowResource"]).toContain(caps.runtime_profile);
     } finally {
       await db.close();
     }
@@ -380,7 +429,7 @@ describe("vantadb-node api surface", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     await db.close(); // drains any still-running op before flushing
-    await inflight;   // resolved, never silently lost
+    await inflight; // resolved, never silently lost
 
     const reopened = await VantaDb.connect(dir);
     try {
@@ -390,6 +439,48 @@ describe("vantadb-node api surface", () => {
     } finally {
       await reopened.close();
     }
+  });
+
+  it("close() waits for an in-flight op and rejects ops issued mid-drain", async () => {
+    const dir = tmp("drain-gate");
+    const db = await VantaDb.connect(dir);
+
+    // A batch large enough to still be running on the blocking pool when
+    // close() is called. The OpGuard is held across `spawn_blocking().await`
+    // (see put_batch in src/lib.rs), so drain() must wait for it.
+    const batch = Array.from({ length: 5000 }, (_, i) => ({
+      namespace: "drain",
+      key: `k${i}`,
+      payload: `record ${i}`,
+      vector: [i % 7, 1],
+    }));
+
+    const order: string[] = [];
+    const inflight = db.putBatch(batch).then((records) => {
+      order.push("op");
+      return records;
+    });
+
+    // Let the op future be polled and register its OpGuard in the gate
+    // before close() flips the durability barrier.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const closing = db.close().then(() => {
+      order.push("close");
+    });
+
+    // Mid-drain: `closing` is already set, so new ops are rejected while the
+    // admitted batch keeps running to completion.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await expect(db.put({ namespace: "drain", key: "late", payload: "too late" })).rejects.toThrow(
+      /database is closing/,
+    );
+
+    const [records] = await Promise.all([inflight, closing]);
+    expect(records).toHaveLength(batch.length);
+    // drain() blocks until every admitted OpGuard drops: the in-flight op
+    // must settle strictly before close() resolves.
+    expect(order).toEqual(["op", "close"]);
   });
 
   it("operations are rejected once close() has begun", async () => {
@@ -431,8 +522,11 @@ describe("vantadb-node api surface", () => {
     const db = await VantaDb.connect(tmp("dir"));
     try {
       await expect(
-        db.graphBfs(["1"], 2, // @ts-expect-error — exercising the runtime guard
-          "Sideways"),
+        db.graphBfs(
+          ["1"],
+          2, // @ts-expect-error — exercising the runtime guard
+          "Sideways",
+        ),
       ).rejects.toThrow(/invalid direction/);
     } finally {
       await db.close();
@@ -522,12 +616,8 @@ describe("vantadb-node api surface", () => {
   it("u64-returning methods resolve with typeof bigint", async () => {
     const db = await VantaDb.connect(tmp("bigint-typeof"));
     try {
-      await expect(db.count("empty").then((v) => typeof v)).resolves.toBe(
-        "bigint",
-      );
-      await expect(db.purgeExpired().then((v) => typeof v)).resolves.toBe(
-        "bigint",
-      );
+      await expect(db.count("empty").then((v) => typeof v)).resolves.toBe("bigint");
+      await expect(db.purgeExpired().then((v) => typeof v)).resolves.toBe("bigint");
     } finally {
       await db.close();
     }
@@ -536,9 +626,7 @@ describe("vantadb-node api surface", () => {
   it("deleteByFilter rejects an empty filter", async () => {
     const db = await VantaDb.connect(tmp("deleteByFilter"));
     try {
-      await expect(
-        db.deleteByFilter("ns", []),
-      ).rejects.toThrow(/at least one item/);
+      await expect(db.deleteByFilter("ns", [])).rejects.toThrow(/at least one item/);
     } finally {
       await db.close();
     }
@@ -573,6 +661,60 @@ describe("vantadb-node api surface", () => {
           "Unknown",
         ),
       ).rejects.toThrow(/invalid method/);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("FIND-546: VantaDB alias is exported and functional", async () => {
+    expect(VantaDB).toBe(VantaDb);
+    const db = await VantaDB.connect(tmp("alias"));
+    try {
+      expect(db).toBeInstanceOf(VantaDb);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("TEC-03: forget supports soft, hard, and certified modes", async () => {
+    const db = await VantaDb.connect(tmp("forget"));
+    try {
+      await db.put({ namespace: "ns", key: "soft_k", payload: "soft_payload" });
+      await db.put({ namespace: "ns", key: "hard_k", payload: "hard_payload" });
+      await db.put({ namespace: "ns", key: "cert_k", payload: "cert_payload" });
+
+      // Soft forget
+      const softRes = await db.forget("ns", "soft_k", "soft");
+      expect(softRes).toBe(true);
+      const softRec = await db.get("ns", "soft_k");
+      expect(softRec).not.toBeNull();
+      expect(softRec?.invalid_at_ms).toBeDefined();
+
+      // Hard forget
+      const hardRes = await db.forget("ns", "hard_k", "hard");
+      expect(hardRes).toBe(true);
+      const hardRec = await db.get("ns", "hard_k");
+      expect(hardRec).toBeNull();
+
+      // Certified forget
+      const certRes = (await db.forget("ns", "cert_k", "certified")) as any;
+      expect(certRes).toBeDefined();
+      expect(certRes.status).toBe("purged");
+      expect(certRes.namespace).toBe("ns");
+      expect(certRes.key).toBe("cert_k");
+      expect(certRes.integrity?.sha256).toBeDefined();
+      expect(Array.isArray(certRes.surfaces)).toBe(true);
+      const certRec = await db.get("ns", "cert_k");
+      expect(certRec).toBeNull();
+
+      // Nonexistent record forget
+      const missingSoft = await db.forget("ns", "missing", "soft");
+      expect(missingSoft).toBe(false);
+
+      // Invalid mode
+      await expect(db.forget("ns", "soft_k", "invalid_mode")).rejects.toThrow(
+        /unknown forget mode/,
+      );
     } finally {
       await db.close();
     }

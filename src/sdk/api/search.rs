@@ -7,7 +7,9 @@
 //! Extracted from `sdk::api` (REVIEW-12, 2026-08-30).
 
 use super::super::builder::Embedded;
-use super::super::serialization::{record_from_node, validate_key, validate_namespace};
+use super::super::serialization::{
+    record_from_node, validate_key, validate_namespace, validate_vector_dimension,
+};
 use super::super::types::*;
 use crate::error::Result;
 
@@ -15,6 +17,7 @@ impl Embedded {
     /// K-NN vector search across all nodes via HNSW index.
     #[tracing::instrument(skip(self, vector), err)]
     pub fn search_vector(&self, vector: &[f32], top_k: usize) -> Result<Vec<SearchHit>> {
+        super::memory::validate_dense_vector_finiteness(vector, "search_vector")?;
         if vector.is_empty() || top_k == 0 {
             return Ok(Vec::new());
         }
@@ -32,10 +35,26 @@ impl Embedded {
                     .into(),
             ));
         }
+        // FIND-487: a query vector whose length differs from the index's is a
+        // **caller mistake**, not "nothing matched". Without this check the
+        // mismatch produced zero candidates (the NaN sentinel drops them), so
+        // the caller read an empty result set as a successful search that
+        // found nothing. The index holds vectors of ONE dimension
+        // (`vector_dimension` is the canonical rule, FIND-411).
+        validate_vector_dimension(hnsw.vector_dimension(), vector.len())?;
+        // FIND-571 (residual): `vector_store[0]` was a latent panic — a
+        // store whose segment registry holds no L0 segment crashed the SDK
+        // K-NN path instead of erroring. `.first()` + the same error the
+        // storage layer reports (`vstore0`) keeps the failure loud.
+        let Some(l0) = engine.vector_store.first() else {
+            return Err(crate::error::Error::generic_error(
+                "corrupt storage: vector_store has no segment 0".to_string(),
+            ));
+        };
         let results = {
             // ponytail: search reads from L0 only. Multi-level search
             // will need a segment-merged view.
-            let vs = engine.vector_store[0].read();
+            let vs = l0.read();
             hnsw.search_nearest(
                 vector,
                 None,

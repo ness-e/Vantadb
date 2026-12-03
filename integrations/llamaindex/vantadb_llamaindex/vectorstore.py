@@ -105,10 +105,13 @@ class VantaDBVectorStore(BasePydanticVectorStore):
         text = record.get("payload", "")
         embedding = record.get("vector")
 
-        node = metadata_dict_to_node(metadata, text=text) if metadata else TextNode(
-            text=text,
-            id_=node_id,
-        )
+        if "_node_content" in metadata:
+            try:
+                node = metadata_dict_to_node(metadata, text=text)
+            except (ValueError, KeyError, TypeError):
+                node = TextNode(text=text, id_=node_id, metadata=metadata)
+        else:
+            node = TextNode(text=text, id_=node_id, metadata=metadata)
         if embedding:
             node.embedding = embedding
         return node
@@ -168,6 +171,24 @@ class VantaDBVectorStore(BasePydanticVectorStore):
             if cursor is None:
                 break
 
+    # ── Lifecycle management ─────────────────────────────────
+
+    def flush(self) -> None:
+        """Flush pending writes to durable storage."""
+        if hasattr(self._client, "flush"):
+            self._client.flush()
+
+    def close(self) -> None:
+        """Close the underlying VantaDB client."""
+        if hasattr(self._client, "close"):
+            self._client.close()
+
+    def __enter__(self) -> "VantaDBVectorStore":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
     def _hybrid_search(
         self,
         query_embedding: List[float],
@@ -192,13 +213,13 @@ class VantaDBVectorStore(BasePydanticVectorStore):
             filters=filters,
         )
 
-        # Text search — oversample 2x, vector is required positional but text_query does the work
+        # Text search — oversample 2x using pure BM25 (query_vector=None) so
+        # RRF fuses independent dense and lexical rankings (FIND-584 S-3).
         text_results = self._client.memory.search(
             self._namespace,
-            query_embedding,
+            None,
             top_k=k * 2,
             text_query=query_str,
-            distance_metric="cosine",
             filters=filters,
         )
 
@@ -398,7 +419,9 @@ class VantaDBVectorStore(BasePydanticVectorStore):
             if not hasattr(f, "key") or not hasattr(f, "value") or not hasattr(f, "operator"):
                 continue
             if f.operator == FilterOperator.EQ:
-                vanta_filters[f.key] = str(f.value)
+                vanta_filters[f.key] = (
+                    f.value if isinstance(f.value, (str, int, float, bool)) else str(f.value)
+                )
             else:
                 # ponytail: only EQ sent to VantaDB; NE, GT, LT, GTE, LTE, IN post-filtered
                 complex_filters.append(f)
@@ -494,3 +517,21 @@ class VantaDBVectorStore(BasePydanticVectorStore):
             cursor = page.next_cursor
             if cursor is None:
                 break
+
+    # ── Lifecycle management ─────────────────────────────────
+
+    def flush(self) -> None:
+        """Flush pending writes to durable storage."""
+        if hasattr(self._client, "flush"):
+            self._client.flush()
+
+    def close(self) -> None:
+        """Close the underlying VantaDB client."""
+        if hasattr(self._client, "close"):
+            self._client.close()
+
+    def __enter__(self) -> "VantaDBVectorStore":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()

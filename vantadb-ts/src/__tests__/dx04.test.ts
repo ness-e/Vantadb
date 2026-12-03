@@ -40,15 +40,11 @@ describe("DX-04: Error handling", () => {
   });
 
   it("empty namespace returns error", () => {
-    expect(() =>
-      db.put({ namespace: "", key: "k", payload: "v" })
-    ).toThrow();
+    expect(() => db.put({ namespace: "", key: "k", payload: "v" })).toThrow();
   });
 
   it("empty key returns error", () => {
-    expect(() =>
-      db.put({ namespace: "ns", key: "", payload: "v" })
-    ).toThrow();
+    expect(() => db.put({ namespace: "ns", key: "", payload: "v" })).toThrow();
   });
 
   it("invalid vector (wrong dims inconsistency) is handled", async () => {
@@ -152,15 +148,20 @@ describe("DX-04: Edge cases", () => {
   });
 
   it("vector with 16384 elements (large)", async () => {
-    const vec: number[] = new Array(16384).fill(0).map((_, i) => (i % 100) / 100);
-    await db.put({
-      namespace: "edge_vec_max",
-      key: "k",
-      payload: "large vec",
-      vector: vec,
-    });
-    const got = await db.get({ namespace: "edge_vec_max", key: "k" });
-    expect(got).not.toBeNull();
+    const maxDb = Client.create();
+    try {
+      const vec: number[] = new Array(16384).fill(0).map((_, i) => (i % 100) / 100);
+      await maxDb.put({
+        namespace: "edge_vec_max",
+        key: "k",
+        payload: "large vec",
+        vector: vec,
+      });
+      const got = await maxDb.get({ namespace: "edge_vec_max", key: "k" });
+      expect(got).not.toBeNull();
+    } finally {
+      maxDb.close();
+    }
   });
 
   it("metadata with many primitive values", async () => {
@@ -194,9 +195,7 @@ describe("DX-04: Edge cases", () => {
   it("concurrent put/get to same key", async () => {
     const promises = [];
     for (let i = 0; i < 20; i++) {
-      promises.push(
-        db.put({ namespace: "edge_concurrent", key: "same", payload: `v${i}` })
-      );
+      promises.push(db.put({ namespace: "edge_concurrent", key: "same", payload: `v${i}` }));
     }
     await Promise.all(promises);
     const got = await db.get({ namespace: "edge_concurrent", key: "same" });

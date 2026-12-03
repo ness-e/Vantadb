@@ -4,19 +4,20 @@ LlamaIndex `BasePydanticVectorStore` adapter for [VantaDB](https://github.com/ne
 
 ## Install
 
-> **Not on PyPI yet.** The `vantadb-llamaindex` package builds and passes
-> `twine check` locally; it will go live with the first `adapters-v*` tag
-> release. Until then, install from source.
+> **Published on PyPI at 0.9.0** (verified live 2026-10-20). The PyPI
+> install pulls the published release; to run against the current tree use
+> the repo-checkout path.
 
 ```bash
-# Today, from a repo checkout
-cd integrations/llamaindex && pip install .
+# From a repo checkout (current tree; include [openai] for the Quickstart below)
+cd integrations/llamaindex && pip install ".[openai]"
 ```
 
-### Install from PyPI (after first release)
+### Install from PyPI
 
 ```bash
-pip install vantadb-llamaindex
+pip install "vantadb-llamaindex[openai]"
+# Or core adapter only (BYO embeddings): pip install vantadb-llamaindex
 ```
 
 ## Quickstart
@@ -61,9 +62,10 @@ print(response)
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent hybrid search:** vectors + BM25 text search out of the box,
-  where LlamaIndex's `SimpleVectorStore` covers only small single-process
-  sessions.
+- **Persistent vector & opt-in hybrid search:** persisted HNSW vector search
+  by default with hybrid RRF (`hybrid_mode=True` or `mode="hybrid"` with
+  `query_str`), where LlamaIndex's `SimpleVectorStore` covers only small
+  single-process sessions.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

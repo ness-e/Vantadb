@@ -3,7 +3,7 @@
 use ahash::RandomState;
 use std::collections::BinaryHeap;
 
-use super::pool::give_nl;
+use super::pool::{give_nl, take_nl};
 use super::profile::SearchProfile;
 use crate::index::distance::{
     cosine_sim_cached_norms, euclidean_distance_squared_f32, f32_slice_similarity,
@@ -76,28 +76,15 @@ impl CPIndex {
                         profile.record_vfile_entry(node.storage_offset);
                         profile.start_compute();
                         let result = if let Some(header) = node_header {
-                            if let Some(vec_end) = (header.vector_len as u64)
-                                .checked_mul(4)
-                                .and_then(|b| header.vector_offset.checked_add(b))
-                                .filter(|&end| end <= vs.mmap_bytes().len() as u64)
-                                .map(|end| end as usize)
-                            {
-                                let vec_start = header.vector_offset as usize;
-                                let vec_data = &vs.mmap_bytes()[vec_start..vec_end];
-                                // SAFETY: same as before — bounds + align + copy
-                                debug_assert_eq!(
-                                    vec_data.as_ptr().align_offset(4),
-                                    0,
-                                    "f32 vector must be 4-byte aligned"
-                                );
-                                let (_, f32_vec, _) = unsafe { vec_data.align_to::<f32>() };
-                                if f32_vec.len() != header.vector_len as usize {
-                                    0.0
-                                } else {
-                                    metric_score(f32_vec, node.inv_cached_norm)
+                            // ADR-0057 W3: the store answers with the FULL
+                            // vector of the node — a borrowed view of the
+                            // mapping in a plaintext segment, the decrypted
+                            // payload (shared, not copied) in an encrypted one.
+                            match vs.read_full_vector_shared(node.storage_offset, &header) {
+                                Some(f32_vec) if f32_vec.len() == header.vector_len as usize => {
+                                    metric_score(&f32_vec, node.inv_cached_norm)
                                 }
-                            } else {
-                                0.0
+                                _ => 0.0,
                             }
                         } else {
                             0.0
@@ -121,7 +108,13 @@ impl CPIndex {
                 }
 
                 candidates.push(NodeSim(d, ep));
-                if query_mask.is_all_set() || node.bitset.matches_mask(query_mask) {
+                // FIND-411: a dimension-mismatched candidate scores `NaN`. It
+                // may still be traversed (its neighbours stay reachable) but
+                // it is never a result — and it must not enter the result
+                // heap, where `NodeSimMin` would rank it as the worst entry
+                // and starve the `ef` budget.
+                if !d.is_nan() && (query_mask.is_all_set() || node.bitset.matches_mask(query_mask))
+                {
                     results.push(NodeSimMin(d, ep));
                 }
                 visited.insert(ep);
@@ -158,10 +151,22 @@ impl CPIndex {
             };
             let neighbors = match neighbors {
                 Some(c) => Some(c),
-                None => self
-                    .neighbor_index
-                    .get_neighbors(cand_id, layer)
-                    .map(std::borrow::Cow::Owned),
+                None => {
+                    // E2: take the neighbor buffer from the per-thread pool
+                    // instead of allocating a fresh one. The pool used to be
+                    // write-only (nothing ever took from it), so the O(M)
+                    // allocation this fallback pays was paid on every access
+                    // and the pooled buffers were dead weight.
+                    let mut buf = take_nl();
+                    if self
+                        .neighbor_index
+                        .get_neighbors_into(cand_id, layer, &mut buf)
+                    {
+                        Some(std::borrow::Cow::Owned(buf))
+                    } else {
+                        None
+                    }
+                }
             };
 
             if let Some(neighbors_list) = neighbors {
@@ -243,28 +248,19 @@ impl CPIndex {
                                     profile.record_vfile_candidate(neighbor.storage_offset);
                                     profile.start_compute();
                                     let result = if let Some(h) = node_header {
-                                        if let Some(vec_end) = (h.vector_len as u64)
-                                            .checked_mul(4)
-                                            .and_then(|b| h.vector_offset.checked_add(b))
-                                            .filter(|&end| end <= vs.mmap_bytes().len() as u64)
-                                            .map(|end| end as usize)
+                                        // ADR-0057 W3: the store answers with
+                                        // the FULL vector of the node — a
+                                        // borrowed view of the mapping in a
+                                        // plaintext segment, the decrypted
+                                        // payload (shared, not copied) in an
+                                        // encrypted one.
+                                        match vs
+                                            .read_full_vector_shared(neighbor.storage_offset, &h)
                                         {
-                                            let vec_start = h.vector_offset as usize;
-                                            let v_data = &vs.mmap_bytes()[vec_start..vec_end];
-                                            // SAFETY: same as entry point
-                                            debug_assert_eq!(
-                                                v_data.as_ptr().align_offset(4),
-                                                0,
-                                                "f32 neighbor vector must be 4-byte aligned"
-                                            );
-                                            let (_, f32_v, _) = unsafe { v_data.align_to::<f32>() };
-                                            if f32_v.len() != h.vector_len as usize {
-                                                0.0
-                                            } else {
-                                                metric_score(f32_v, neighbor.inv_cached_norm)
+                                            Some(f32_v) if f32_v.len() == h.vector_len as usize => {
+                                                metric_score(&f32_v, neighbor.inv_cached_norm)
                                             }
-                                        } else {
-                                            0.0
+                                            _ => 0.0,
                                         }
                                     } else {
                                         0.0
@@ -293,11 +289,22 @@ impl CPIndex {
                                 continue;
                             }
 
-                            if results.len() < ef || results.peek().is_some_and(|worst| d > worst.0)
+                            // FIND-411: a `NaN` score means the candidate's
+                            // dimension differs from the query. It is pushed
+                            // to the candidate heap (so the graph is still
+                            // traversable through it) but never to the result
+                            // heap — a `NaN` in `NodeSimMin` would rank as
+                            // the worst entry and starve the `ef` budget.
+                            if d.is_nan()
+                                || results.len() < ef
+                                || results.peek().is_some_and(|worst| d > worst.0)
                             {
                                 candidates.push(NodeSim(d, neighbor_id));
-                                if query_mask.is_all_set()
-                                    || neighbor.bitset.matches_mask(query_mask)
+                                // FIND-411: `NaN` = dimension mismatch — the
+                                // neighbour is traversed but never reported.
+                                if !d.is_nan()
+                                    && (query_mask.is_all_set()
+                                        || neighbor.bitset.matches_mask(query_mask))
                                 {
                                     results.push(NodeSimMin(d, neighbor_id));
                                     if results.len() > ef {
@@ -322,9 +329,19 @@ impl CPIndex {
                                                 .filter(|l| !l.is_empty())
                                                 .map(std::borrow::Cow::Borrowed)
                                                 .or_else(|| {
-                                                    self.neighbor_index
-                                                        .get_neighbors(neighbor_id, layer)
-                                                        .map(std::borrow::Cow::Owned)
+                                                    // E2: same pool as the main
+                                                    // fallback path (the buffer is
+                                                    // returned to the pool below).
+                                                    let mut buf = take_nl();
+                                                    if self.neighbor_index.get_neighbors_into(
+                                                        neighbor_id,
+                                                        layer,
+                                                        &mut buf,
+                                                    ) {
+                                                        Some(std::borrow::Cow::Owned(buf))
+                                                    } else {
+                                                        None
+                                                    }
                                                 });
                                         if let Some(second_list) = second_hop {
                                             let budget = ef.saturating_sub(results.len()).max(16);
@@ -347,15 +364,20 @@ impl CPIndex {
                                                         if !eligible2 {
                                                             continue;
                                                         }
-                                                        if results.len() < ef
+                                                        if d2.is_nan()
+                                                            || results.len() < ef
                                                             || results
                                                                 .peek()
                                                                 .is_some_and(|worst| d2 > worst.0)
                                                         {
                                                             candidates.push(NodeSim(d2, second_id));
-                                                            if second_node
-                                                                .bitset
-                                                                .matches_mask(query_mask)
+                                                            // FIND-411: `NaN` = dimension
+                                                            // mismatch — traversed, never
+                                                            // reported.
+                                                            if !d2.is_nan()
+                                                                && second_node
+                                                                    .bitset
+                                                                    .matches_mask(query_mask)
                                                             {
                                                                 results.push(NodeSimMin(
                                                                     d2, second_id,

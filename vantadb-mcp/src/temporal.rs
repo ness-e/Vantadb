@@ -4,7 +4,7 @@
 //! it is a `[from_ms, to_ms]` interval). This module is the single deterministic
 //! implementation of that mapping: pure function, no I/O, no chrono dependency
 //! (civil-date math is Hinnant's days↔civil algorithm —
-//! https://howardhinnant.github.io/date_algorithms.html — proven by the
+//! <https://howardhinnant.github.io/date_algorithms.html> — proven by the
 //! round-trip test in `tests/temporal_tests.rs`, not by authority).
 //!
 //! ## Contract
@@ -372,8 +372,8 @@ fn parse_hour(rest: &str) -> Option<u32> {
     }
 }
 
-/// Relative spans: "hace N días|horas|minutos|semanas", "N <unit> ago",
-/// "últimos|ultimos N <unit>", "last N <unit>". Returns (n, unit_ms).
+/// Relative spans: "hace N días|horas|minutos|semanas", "N `<unit>` ago",
+/// "últimos|ultimos N `<unit>`", "last N `<unit>`". Returns (n, unit_ms).
 fn parse_ago(words: &[&str]) -> Option<(u64, u64)> {
     let unit = |w: &str| match w {
         "minuto" | "minutos" | "minute" | "minutes" | "min" => Some(MIN_MS),

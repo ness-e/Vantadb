@@ -1,7 +1,7 @@
 //! L2 scene extraction strategy (MEM-14, F4) — UPDATE>MERGE>CREATE + heat +
 //! soft-delete.
 //!
-//! TDAM leaves the strategy decision to the LLM agent via sandboxed tools
+//! Vanta memory engine leaves the strategy decision to the LLM agent via sandboxed tools
 //! (`scene-extraction.ts` Phase 2: UPDATE preferred > MERGE > CREATE last
 //! resort). This port separates the **decision** ([`decide_strategy`], pure,
 //! D19-testable) from the **execution** ([`apply_strategy`]): the LLM emits
@@ -18,10 +18,10 @@
 //! - Soft-delete marks the block (flag + `[DELETED]` marker content); nothing
 //!   is ever physically removed (recoverable via `get_scene`).
 //!
-//! `emptyExtraction` (TDAM `scene-extractor.ts:509-516`): an empty batch — or
+//! `emptyExtraction` (Vanta memory engine `scene-extractor.ts:509-516`): an empty batch — or
 //! a failed LLM run (Principio 4) — never overwrites the store.
 //!
-//! Source: `docs/dev/research/tdam/02-scene-persona.md` + TDAM
+//! Source: `docs/api/VANTA_MEMORY.md02-scene-persona.md` + Vanta memory engine
 //! `scene-extractor.ts` (604) + `scene-extraction.ts` (572).
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,8 @@ use crate::core::prompts::scene_extraction::{
 use crate::core::scene::filename_normalizer::normalize_scene_name;
 use crate::core::scene::scene_format::SceneBlock;
 use crate::core::scene::scene_index::{
-    get_scene, list_scenes, soft_delete_scene, write_scene_block, SceneError,
+    get_scene, list_scenes, soft_delete_scene, upsert_scene_with_sources, write_scene_block,
+    SceneError,
 };
 use crate::core::scene::scene_tools::{
     execute_scene_tool, validate_content, validate_scene_name, validate_text, SceneToolCall,
@@ -61,9 +62,12 @@ pub struct SceneExtraction {
     /// judgement by the LLM).
     #[serde(default)]
     pub merge_sources: Vec<String>,
+    /// Deterministic provenance: L1 source episode IDs (TEC-15).
+    #[serde(default)]
+    pub source_episode_ids: Vec<String>,
 }
 
-/// Input memory for an L2 extraction run (TDAM `extract()` L141 parity).
+/// Input memory for an L2 extraction run (Vanta memory engine `extract()` L141 parity).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneMemoryInput {
     /// Memory record ID.
@@ -167,7 +171,7 @@ pub fn decide_strategy(
     let name = normalize_scene_name(&extraction.scene_name);
     let live: Vec<&str> = existing.iter().map(|e| e.filename.as_str()).collect();
 
-    // Marker content → soft-delete (TDAM: writing [DELETED] deletes a file).
+    // Marker content → soft-delete (Vanta memory engine: writing [DELETED] deletes a file).
     if extraction.content.trim() == "[DELETED]" {
         return if live.contains(&name.as_str()) {
             SceneStrategy::SoftDelete { scene_name: name }
@@ -180,7 +184,7 @@ pub fn decide_strategy(
     if extraction.content.trim().is_empty() {
         return SceneStrategy::Skip;
     }
-    // Name match → UPDATE is the default strategy (TDAM: prefer UPDATE over
+    // Name match → UPDATE is the default strategy (Vanta memory engine: prefer UPDATE over
     // CREATE when in doubt).
     if live.contains(&name.as_str()) {
         return SceneStrategy::Update { scene_name: name };
@@ -214,19 +218,34 @@ pub fn apply_strategy(
 ) -> Result<SceneApplyResult, SceneExtractorError> {
     match strategy {
         SceneStrategy::Update { scene_name } | SceneStrategy::Create { scene_name } => {
-            let result = execute_scene_tool(
-                db,
-                session_key,
-                &SceneToolCall::Write {
-                    scene_name: scene_name.clone(),
-                    summary: extraction.summary.clone(),
-                    content: extraction.content.clone(),
-                },
-            )?;
-            let SceneToolResult::Write { scene } = result else {
-                return Err(SceneExtractorError::Invalid(
-                    "write tool returned an unexpected result".into(),
-                ));
+            let scene = if !extraction.source_episode_ids.is_empty() {
+                validate_scene_name(scene_name)?;
+                validate_text("summary", &extraction.summary, MAX_SUMMARY_BYTES)?;
+                validate_content(&extraction.content)?;
+                upsert_scene_with_sources(
+                    db,
+                    session_key,
+                    scene_name,
+                    &extraction.summary,
+                    &extraction.content,
+                    extraction.source_episode_ids.clone(),
+                )?
+            } else {
+                let result = execute_scene_tool(
+                    db,
+                    session_key,
+                    &SceneToolCall::Write {
+                        scene_name: scene_name.clone(),
+                        summary: extraction.summary.clone(),
+                        content: extraction.content.clone(),
+                    },
+                )?;
+                let SceneToolResult::Write { scene } = result else {
+                    return Err(SceneExtractorError::Invalid(
+                        "write tool returned an unexpected result".into(),
+                    ));
+                };
+                scene
             };
             let action = if matches!(strategy, SceneStrategy::Update { .. }) {
                 SceneAction::Updated {
@@ -252,19 +271,32 @@ pub fn apply_strategy(
             validate_text("summary", &extraction.summary, MAX_SUMMARY_BYTES)?;
             validate_content(&extraction.content)?;
 
-            // Heat = target_heat + Σ(source_heat) + 1 (TDAM: sum of all
+            // Heat = target_heat + Σ(source_heat) + 1 (Vanta memory engine: sum of all
             // related blocks + 1), saturating so an overflow never panics.
             let target = get_scene(db, session_key, scene_name)?;
             let mut heat = 0u32;
+            let mut merged_sources = extraction.source_episode_ids.clone();
             if let Some(block) = &target {
                 heat = heat.saturating_add(block.meta.heat);
+                for ep in &block.source_episode_ids {
+                    if !merged_sources.contains(ep) {
+                        merged_sources.push(ep.clone());
+                    }
+                }
             }
             for source in sources {
                 if let Some(block) = get_scene(db, session_key, source)? {
                     heat = heat.saturating_add(block.meta.heat);
+                    for ep in &block.source_episode_ids {
+                        if !merged_sources.contains(ep) {
+                            merged_sources.push(ep.clone());
+                        }
+                    }
                 }
             }
             heat = heat.saturating_add(1);
+            merged_sources.sort();
+            merged_sources.dedup();
 
             let now = epoch_ms_to_rfc3339(now_ms());
             let created = target
@@ -275,11 +307,18 @@ pub fn apply_strategy(
                 updated: now,
                 summary: extraction.summary.clone(),
                 heat,
+                source_episode_ids: merged_sources.clone(),
             };
-            let block = SceneBlock::new(scene_name.clone(), meta, extraction.content.clone());
+            let block = SceneBlock {
+                scene_name: scene_name.clone(),
+                meta,
+                content: extraction.content.clone(),
+                deleted: false,
+                source_episode_ids: merged_sources,
+            };
             write_scene_block(db, session_key, &block)?;
 
-            // TDAM order: write the target first, then soft-delete sources — a
+            // Vanta memory engine order: write the target first, then soft-delete sources — a
             // source-delete failure leaves the merged target intact (no loss).
             for source in sources {
                 soft_delete_scene(db, session_key, source)?;
@@ -311,7 +350,7 @@ pub fn apply_strategy(
 /// Run a batch of scene extractions against a session (LLM-free entry point).
 ///
 /// An empty batch is `emptyExtraction`: it returns `empty_extraction: true`
-/// and never touches the store (TDAM parity — an empty extraction must not
+/// and never touches the store (engine parity — an empty extraction must not
 /// overwrite the scene index).
 pub fn extract_scenes(
     db: &vantadb::sdk::Embedded,
@@ -416,7 +455,7 @@ fn extract_scenes_with_llm_inner<R: LlmRunner>(
         workspace_dir: None,
         instance_id: None,
     };
-    let extractions: Vec<SceneExtraction> = match runner.complete_json(&params) {
+    let mut extractions: Vec<SceneExtraction> = match runner.complete_json(&params) {
         Ok(extractions) => extractions,
         Err(err) => {
             return SceneExtractionResult {
@@ -427,6 +466,14 @@ fn extract_scenes_with_llm_inner<R: LlmRunner>(
             };
         }
     };
+
+    // Linaje: populate source_episode_ids deterministically from inputs if omitted
+    let default_sources: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+    for ext in &mut extractions {
+        if ext.source_episode_ids.is_empty() {
+            ext.source_episode_ids = default_sources.clone();
+        }
+    }
 
     // LLM output is untrusted input: extract_scenes normalizes names and
     // revalidates every boundary before writing.
@@ -448,6 +495,7 @@ mod tests {
             summary: "s".into(),
             content: content.into(),
             merge_sources: vec![],
+            source_episode_ids: vec![],
         }
     }
 
@@ -516,7 +564,7 @@ mod tests {
 
     #[test]
     fn merge_into_existing_target_is_not_update() {
-        // Target name exists → UPDATE wins over MERGE (TDAM default).
+        // Target name exists → UPDATE wins over MERGE (Vanta memory engine default).
         let existing = vec![entry("merged", 7), entry("a", 2)];
         let mut extraction = extraction("merged", "content");
         extraction.merge_sources = vec!["a".into()];

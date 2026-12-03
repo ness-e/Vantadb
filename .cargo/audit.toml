@@ -13,24 +13,14 @@ ignore = [
     "RUSTSEC-2023-0089",
 
     # RUSTSEC-2024-0436: paste is unmaintained.
-    # Transitive via tikv-jemalloc-ctl -> paste (build-time proc macro).
+    # Transitive via tikv-jemalloc-ctl 0.6.1 -> paste 1.0.15 (build-time proc macro),
+    # also tokenizers -> onig -> paste. Re-added 2026-10-30: deny.toml had dropped
+    # it on "advisory-not-detected", but the dependency is still in Cargo.lock.
     # Owner: vanta-lead
     # Expiry: 2027-01-01
     # No runtime impact: build-time only proc macro.
     # Issue: https://github.com/tikv/jemalloc-ctl/issues/60
     "RUSTSEC-2024-0436",
-
-    # RUSTSEC-2023-0071 (rsa 0.9.10, Marvin Attack timing sidechannel).
-    # Mirror of deny.toml [advisories] triage (AST-007, 2026-09-11) — keep in sync.
-    # rsa is pulled transitively via jsonwebtoken 11.0.0 (feature rust_crypto),
-    # but VantaDB pins Algorithm::HS256 (src/server/jwt.rs:9,64-67) and only uses
-    # DecodingKey/EncodingKey::from_secret (HMAC) — no RSA private-key op reachable
-    # (qm: no from_rsa_* in src/). Advisory states "No safe upgrade is available".
-    # Owner: vanta-lead
-    # Expiry: 2027-01-01
-    # Tracked: drop when jsonwebtoken offers HS-only features or rsa gets constant-time impl.
-    # Decided: FIND-97 (audit-quick 2026-09-16), option A mirrored-triage.
-    "RUSTSEC-2023-0071",
 
     # RUSTSEC-2024-0429 (glib <0.20.0, Unsoundness in VariantStrIter).
     # Transitive via Tauri2 Linux stack (gio/gdk/javascriptcore -> glib 0.18.5,
@@ -44,7 +34,11 @@ ignore = [
 
     # (removed RUSTSEC-2026-0176/0177 — pyo3 0.29.0 is past the vulnerable range)
 
-    # RUSTSEC-2024-0449 (unsafe-libyaml 0.2.11, unmaintained — dev-only via serde_yaml).
-    # Mirror of deny.toml [advisories] triage (FIND-351, 2026-10-17).
-    "RUSTSEC-2024-0449",
+    # (removed RUSTSEC-2024-0449 — serde_yaml replaced by serde-saphyr in the
+    # parity test, unsafe-libyaml left the graph; mirror of deny.toml removal.)
+
+    # (removed RUSTSEC-2023-0071 / RUSTSEC-2026-0387 — jsonwebtoken eliminated,
+    # rsa and crypto-bigint are no longer in the dependency tree.)
+
+    # Removal: zstd stack fixed by tantivy 0.27.0 (zstd 0.14.3 / safe 8.2.0 / sys 2.1.2) — ignores dropped.
 ]

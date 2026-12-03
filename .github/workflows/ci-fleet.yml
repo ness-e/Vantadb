@@ -9,7 +9,7 @@ name: 'CI: Fleet - examples, bindings parity, adapters, providers'
 #   (CARGO_TERM_COLOR + CARGO_INCREMENTAL=0, valores coincidentes).
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - 'examples/**'
       - 'src/**'
@@ -32,7 +32,11 @@ on:
       # (PR #242 y #257, ambos resueltos con bypass de admin). Cubrir los
       # ficheros de workflow y de release hace que el check reporte siempre.
       - '.github/workflows/**'
+      - '.github/actions/rust-setup/**'
+      - '.cargo/**'
       - 'release-plz.toml'
+      - 'integrations/**'
+      - 'cliff.toml'
   pull_request:
     branches: [main, develop]
     paths:
@@ -51,7 +55,11 @@ on:
       - '.github/scripts/verify_pyi.py'
       - '.github/workflows/ci-fleet.yml'
       - '.github/workflows/**'
+      - '.github/actions/rust-setup/**'
+      - '.cargo/**'
       - 'release-plz.toml'
+      - 'integrations/**'
+      - 'cliff.toml'
   schedule:
     - cron: '0 3 * * 0'
   workflow_dispatch:
@@ -91,14 +99,17 @@ jobs:
       # Each example runs as its own step so failures name the example that broke.
       # `cargo run --example <name>` compiles then executes the example; all four
       # use local storage paths (./examples_*_data) and exit 0 on success.
+      # Build once first: 4 serial `run` would each recompile the workspace.
+      - name: "Build all examples once"
+        run: cargo build --examples --locked
       - name: "Rust example: basic"
-        run: cargo run --example basic
+        run: cargo run --example basic --locked
       - name: "Rust example: hybrid"
-        run: cargo run --example hybrid
+        run: cargo run --example hybrid --locked
       - name: "Rust example: graphrag"
-        run: cargo run --example graphrag
+        run: cargo run --example graphrag --locked
       - name: "Rust example: concurrent"
-        run: cargo run --example concurrent
+        run: cargo run --example concurrent --locked
   python-examples:
     if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')
 
@@ -134,17 +145,20 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      - name: Build vantadb_py wheel (maturin)
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+      - name: Install maturin (prebuilt binary, same route everywhere)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
-          command: build
-          args: --release --out dist --manifest-path ./vantadb-python/Cargo.toml
+          tool: maturin
+
+      - name: Build vantadb_py wheel (maturin)
+        run: maturin build --release --out dist --manifest-path ./vantadb-python/Cargo.toml
 
       - name: Install wheel + example requirements
         # bash on all OSes: the wheel pick uses $(...) command substitution,
         # which PowerShell (windows-latest default) cannot parse.
         shell: bash
         run: |
+          # shellcheck disable=SC2012 # Safe for generated wheel names
           wheel="$(ls -t ./dist/vantadb_py-*.whl | head -n 1)"
           python -m pip install --upgrade pip
           python -m pip install "$wheel"
@@ -194,14 +208,15 @@ jobs:
         uses: ./.github/actions/rust-setup
         with:
           install-system-deps: false
+          shared-key: fleet-parity
 
       - name: Add wasm target
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Install wasm-pack
-        uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
+      - name: Install wasm-pack (prebuilt binary, same route as ci-rust)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
-          version: 'v0.13.1'
+          tool: wasm-pack
 
       - name: Setup Node.js (npm cache)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -237,8 +252,13 @@ jobs:
           python-version: "3.11"
 
       - name: Build Python extension (maturin)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: maturin
+
+      - name: Build wheel + install
         run: |
-          python -m pip install --upgrade pip maturin pytest
+          python -m pip install --upgrade pip pytest
           maturin build --release --out dist --manifest-path vantadb-python/Cargo.toml
           pip install dist/vantadb_py-*.whl
 
@@ -261,6 +281,14 @@ jobs:
 
       - name: Compare canonical outputs (hash + diff)
         run: node dev-tools/parity-compare.mjs
+
+      - name: Upload parity artifacts (failures only)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parity-artifacts
+          path: target/bindings-parity/
+          if-no-files-found: warn
   compat-matrix:
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
 
@@ -271,77 +299,106 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # langchain-core versions
+          # FIND-649 (2026-11-16): `package` is the REAL PyPI distribution
+          # declared in integrations/<adapter>/pyproject.toml — never derived
+          # from the directory name (llamaindex→llama-index-core, mem0→mem0ai,
+          # letta→letta-client, haystack→haystack-ai).
+          # `framework_version` = the declared floor in that pyproject (every
+          # floor below verified to exist on PyPI) or "latest" = newest
+          # release inside `spec`. `spec` is the declared compat range,
+          # re-checked post-install so a green row always means the pinned
+          # version was what actually ran.
+
+          # langchain-core: floor raised to 0.3.81 with evidence —
+          # langgraph-checkpoint>=4.1 (inside our declared >=2,<5) does
+          # `Reviver(allowed_objects="core")` at import
+          # (langgraph/checkpoint/serde/jsonplus.py:47, since 4.1.0) and the
+          # `allowed_objects` kwarg only exists in langchain-core>=0.3.81
+          # (verified against published wheels; upstream declares only
+          # `langchain-core>=0.2.38`). 0.3.0–0.3.80 crash at collection:
+          # TypeError: Reviver.__init__() got an unexpected keyword argument
+          # 'allowed_objects'. Floor mirrored in
+          # integrations/langchain/pyproject.toml.
           - adapter: langchain
-            framework_version: "0.3"
-            extra_deps: ""
+            package: langchain-core
+            spec: ">=1.3.3,<2"
+            framework_version: "1.3.3"
           - adapter: langchain
+            package: langchain-core
+            spec: ">=1.3.3,<2"
             framework_version: "latest"
-            extra_deps: ""
 
-          # llama-index versions
           - adapter: llamaindex
-            framework_version: "0.12"
-            extra_deps: ""
+            package: llama-index-core
+            spec: ">=0.13.0,<1"
+            framework_version: "0.13.0"
           - adapter: llamaindex
+            package: llama-index-core
+            spec: ">=0.13.0,<1"
             framework_version: "latest"
-            extra_deps: ""
 
-          # mem0 versions
           - adapter: mem0
-            framework_version: "0.1"
-            extra_deps: ""
+            package: mem0ai
+            spec: ">=2.0.18,<3"
+            framework_version: "2.0.18"
           - adapter: mem0
+            package: mem0ai
+            spec: ">=2.0.18,<3"
             framework_version: "latest"
-            extra_deps: ""
 
-          # crewai versions
           - adapter: crewai
-            framework_version: "0.100"
-            extra_deps: ""
+            package: crewai
+            spec: ">=1.14,<2"
+            framework_version: "1.14"
           - adapter: crewai
+            package: crewai
+            spec: ">=1.14,<2"
             framework_version: "latest"
-            extra_deps: ""
 
-          # dspy versions
           - adapter: dspy
-            framework_version: "2.6"
-            extra_deps: ""
+            package: dspy
+            spec: ">=3.0.4,<4"
+            framework_version: "3.0.4"
           - adapter: dspy
+            package: dspy
+            spec: ">=3.0.4,<4"
             framework_version: "latest"
-            extra_deps: ""
 
-          # haystack versions
           - adapter: haystack
-            framework_version: "2.10"
-            extra_deps: ""
+            package: haystack-ai
+            spec: ">=2.3.1,<3"
+            framework_version: "2.3.1"
           - adapter: haystack
+            package: haystack-ai
+            spec: ">=2.3.1,<3"
             framework_version: "latest"
-            extra_deps: ""
 
-          # letta versions
           - adapter: letta
-            framework_version: "0.2"
-            extra_deps: ""
+            package: letta-client
+            spec: ">=1.0.0,<2"
+            framework_version: "1.0.0"
           - adapter: letta
+            package: letta-client
+            spec: ">=1.0.0,<2"
             framework_version: "latest"
-            extra_deps: ""
 
-          # openai versions
           - adapter: openai
-            framework_version: "1.40"
-            extra_deps: ""
+            package: openai
+            spec: ">=1.0,<2"
+            framework_version: "1.0"
           - adapter: openai
+            package: openai
+            spec: ">=1.0,<2"
             framework_version: "latest"
-            extra_deps: ""
 
-          # ollama versions
           - adapter: ollama
-            framework_version: "0.3"
-            extra_deps: ""
+            package: ollama
+            spec: ">=0.4,<1"
+            framework_version: "0.4"
           - adapter: ollama
+            package: ollama
+            spec: ">=0.4,<1"
             framework_version: "latest"
-            extra_deps: ""
 
     steps:
       - name: Checkout
@@ -354,29 +411,59 @@ jobs:
           cache: pip
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: ./.github/actions/rust-setup
         with:
-          toolchain: stable
+          components: clippy
+          shared-key: fleet-compat
+          workspaces: |
+            . -> target
+            vantadb-python -> target
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@7e35be21c2b94d972b1143087fabc27d7dc881ef # v2.9.1
-
+      # FIND-649: fail-closed — no `2>/dev/null`, no `||` fallbacks. If the
+      # framework pin cannot be installed the row must go red, not install a
+      # random package and report green.
       - name: Install adapter + test deps
         run: |
-          python -m pip install --upgrade pip hatchling
+          python -m pip install --upgrade pip hatchling packaging
           pip install -e vantadb-python
-          cd integrations/${{ matrix.adapter }}
+          cd "integrations/${{ matrix.adapter }}"
           pip install -e .
+          # Floor rows: force the declared minimum AFTER the editable install
+          # so the pin — not the resolver's latest — is what the tests see.
           if [ "${{ matrix.framework_version }}" != "latest" ]; then
-            pip install "${{ matrix.adapter }}-core==${{ matrix.framework_version }}" 2>/dev/null || \
-            pip install "${{ matrix.adapter }}==${{ matrix.framework_version }}" 2>/dev/null || \
-            pip install "${{ matrix.framework_version }}" 2>/dev/null
+            pip install "${{ matrix.package }}==${{ matrix.framework_version }}"
           fi
           pip install pytest pytest-asyncio
 
+      # FIND-649: a "green" row only counts if the pinned version is what got
+      # installed. Checks the real dist via importlib.metadata: present at
+      # all, equal to the pin on floor rows, and inside the declared `spec`
+      # on every row.
+      - name: Verify installed framework version
+        run: |
+          python - "${{ matrix.package }}" "${{ matrix.framework_version }}" "${{ matrix.spec }}" <<'PYEOF'
+          import sys
+          from importlib.metadata import PackageNotFoundError, version
+          from packaging.specifiers import SpecifierSet
+          from packaging.version import Version
+
+          package, pinned = sys.argv[1], sys.argv[2]
+          spec = SpecifierSet(sys.argv[3])
+          try:
+              installed = Version(version(package))
+          except PackageNotFoundError:
+              sys.exit(f"FAIL: {package} is not installed")
+          print(f"{package} installed: {installed} (declared spec {spec}, pin {pinned})")
+          if pinned != "latest" and installed != Version(pinned):
+              sys.exit(f"FAIL: pinned {package}=={pinned} but installed {installed}")
+          if not spec.contains(installed, prereleases=True):
+              sys.exit(f"FAIL: {package} {installed} outside declared spec {spec}")
+          print(f"OK: {package} {installed} within {spec}")
+          PYEOF
+
       - name: Run adapter tests
         run: |
-          cd integrations/${{ matrix.adapter }}
+          cd "integrations/${{ matrix.adapter }}"
           python -m pytest tests/ -v --tb=short
   check:
     if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')
@@ -401,17 +488,15 @@ jobs:
           cache: pip
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: ./.github/actions/rust-setup
         with:
-          toolchain: stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@7e35be21c2b94d972b1143087fabc27d7dc881ef # v2.9.1
-        with:
-          # providers/* are standalone crates (not workspace members) that build
-          # into providers/<name>/target; the action's default (". -> target")
-          # does not cache them, so every run rebuilt the full dependency graph.
+          # FIND-701: with RUSTUP_TOOLCHAIN exported the repository
+          # rust-toolchain.toml no longer supplies its component list, so the
+          # clippy call below needs it requested explicitly.
+          components: clippy
+          shared-key: fleet-providers
           workspaces: |
+            . -> target
             providers/openai -> target
             providers/ollama -> target
             providers/litellm -> target
@@ -420,12 +505,14 @@ jobs:
         # providers/* are intentionally NOT workspace members — lint them
         # individually via --manifest-path (mirrors ci-rust.yml cargo check).
         run: |
-          cargo clippy --manifest-path providers/openai/Cargo.toml -- -D warnings
-          cargo clippy --manifest-path providers/ollama/Cargo.toml -- -D warnings
-          cargo clippy --manifest-path providers/litellm/Cargo.toml -- -D warnings
+          cargo clippy --manifest-path providers/openai/Cargo.toml --locked -- -D warnings
+          cargo clippy --manifest-path providers/ollama/Cargo.toml --locked -- -D warnings
+          cargo clippy --manifest-path providers/litellm/Cargo.toml --locked -- -D warnings
 
-      - name: Install maturin
-        run: python -m pip install --upgrade pip maturin
+      - name: Install maturin (prebuilt binary, same route everywhere)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: maturin
 
       # maturin develop refuses to run outside a virtualenv/conda env
       # (was failing all 3 matrix jobs with "Couldn't find a virtualenv").
@@ -434,8 +521,8 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           python -m venv .venv
-          echo "VIRTUAL_ENV=$PWD/.venv" >> $GITHUB_ENV
-          echo "$PWD/.venv/bin" >> $GITHUB_PATH
+          echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Create virtualenv (Windows)
         if: runner.os == 'Windows'

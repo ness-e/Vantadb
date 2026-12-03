@@ -5,6 +5,7 @@ use super::{in_memory_engine, in_memory_read_only, sample_node};
 use crate::backend::{BackendKind, BackendPartition, BackendWriteOp};
 use crate::config::Config;
 use crate::node::{NodeTier, UnifiedNode};
+use crate::storage::engine::get::{Materialized, RowGap};
 
 // ─── Engine basics ────────────────────────────────────────────
 
@@ -1090,18 +1091,20 @@ fn d1a_lookup_cache_hit_hot_insert() {
 #[test]
 fn d1a_fetch_metadata_miss_absent() {
     let engine = in_memory_engine();
-    let md = engine.fetch_backend_metadata(404).expect("fetch");
-    assert!(md.is_none(), "absent id → None (caller returns Ok(None))");
+    let md = engine.fetch_backend_row(404).expect("fetch");
+    assert!(md.is_none(), "absent id → None (the proof of absence)");
 }
 
 #[test]
 fn d1a_fetch_metadata_hit_after_insert() {
     let engine = in_memory_engine();
     engine.insert(&sample_node(22)).expect("insert");
-    let md = engine
-        .fetch_backend_metadata(22)
+    let raw = engine
+        .fetch_backend_row(22)
         .expect("fetch")
         .expect("must hit");
+    let md: crate::storage::ops::NodeMetadata =
+        crate::storage::ops::deserialize_node_payload(&raw, "node metadata").expect("decode");
     assert!(
         md.relational.is_empty(),
         "sample node has no relational fields"
@@ -1185,17 +1188,19 @@ fn d1a_decode_vector_at_bad_segment_errors() {
 fn d1a_materialize_uncached_miss_absent() {
     let engine = in_memory_engine();
     let got = engine.materialize_uncached(400).expect("materialize");
-    assert!(got.is_none(), "absent id → None at the first stage");
+    assert!(
+        matches!(got, Materialized::Gap(RowGap::Absent)),
+        "absent id → an explicit proof of absence, not a bare None (FIND-812)"
+    );
 }
 
 #[test]
 fn d1a_materialize_uncached_roundtrip() {
     let engine = in_memory_engine();
     engine.insert(&sample_node(33)).expect("insert");
-    let node = engine
-        .materialize_uncached(33)
-        .expect("materialize")
-        .expect("node");
+    let Materialized::Node(node) = engine.materialize_uncached(33).expect("materialize") else {
+        panic!("slow path must materialize the node");
+    };
     assert_eq!(node.id, 33, "slow path must return the same node as get()");
     assert!(
         matches!(node.vector, crate::node::VectorRepresentations::Full(ref f) if *f == vec![0.1, 0.2, 0.3]),
@@ -1336,6 +1341,55 @@ fn d1a_cap_cardinality_drops_min_field_over_cap() {
 }
 
 #[test]
+fn d1a_cap_cardinality_tie_break_is_the_field_name_not_the_map_order() {
+    // FIND-915: `session_id` (1 value) tied with `color` and `__vanta_namespace`
+    // in the cost_estimator fixture and survived some runs and not others,
+    // because `min_by_key` broke the tie by HashMap iteration order. Same data
+    // inserted in the opposite order must now keep the SAME fields: the victim
+    // is chosen by (len, name), so `__vanta_namespace` falls first, then
+    // `color`, then `session_id` — and the 100-value fields stay.
+    use crate::storage::engine::cache::cap_cardinality_pairs;
+
+    let build = |order: [&str; 3]| {
+        let mut stats: std::collections::HashMap<String, std::collections::HashMap<String, usize>> =
+            Default::default();
+        for field in order {
+            stats.insert(
+                field.to_string(),
+                [("only".to_string(), 1)].into_iter().collect(),
+            );
+        }
+        // One field with 10 001 distinct values: over the cap on its own, and
+        // never the minimum, so it is never the victim.
+        stats.insert(
+            "wide".to_string(),
+            (0..crate::config::MAX_CARDINALITY_PAIRS + 1)
+                .map(|i| (format!("v{i}"), 1))
+                .collect(),
+        );
+        cap_cardinality_pairs(&mut stats);
+        let mut kept: Vec<String> = stats.keys().cloned().collect();
+        kept.sort();
+        kept
+    };
+
+    let forward = build(["__vanta_namespace", "color", "session_id"]);
+    let reverse = build(["session_id", "color", "__vanta_namespace"]);
+    assert_eq!(
+        forward, reverse,
+        "the survivor set must not depend on insertion/iteration order"
+    );
+    assert!(
+        !forward.iter().any(|f| f == "__vanta_namespace"),
+        "the alphabetically-first minimum is the victim, got {forward:?}"
+    );
+    assert!(
+        forward.iter().any(|f| f == "wide"),
+        "the 10 001-value field is never the minimum, got {forward:?}"
+    );
+}
+
+#[test]
 fn d1a_batch_wal_skip_flag_is_noop() {
     use super::super::BatchInsertOptions;
     let engine = in_memory_engine();
@@ -1344,7 +1398,7 @@ fn d1a_batch_wal_skip_flag_is_noop() {
         ..Default::default()
     };
     engine
-        .append_batch_wal(&[], &opts)
+        .append_batch_wal(&[], &opts, 0)
         .expect("skip_wal must be a noop Ok");
 }
 
@@ -1449,7 +1503,7 @@ fn d1a_prealloc_grows_small_store() {
 #[test]
 fn d1a_build_kv_put_op_key_shape() {
     let engine = in_memory_engine();
-    let op = engine.build_kv_put_op(&sample_node(95)).expect("build");
+    let op = engine.build_kv_put_op(&sample_node(95), 7).expect("build");
     match op {
         crate::backend::BackendWriteOp::Put { key, .. } => {
             assert_eq!(key, 95u128.to_le_bytes().to_vec(), "key is the LE id");
@@ -1469,6 +1523,7 @@ fn d1a_serialize_batch_nodes_fills_vecs() {
             123,
             false,
             &mut bufs,
+            7,
         )
         .expect("serialize");
     assert_eq!(bufs.kv_ops.len(), 1, "one KV op per node");
@@ -1481,7 +1536,7 @@ fn d1a_stage_one_node_returns_offset_and_put() {
     let engine = in_memory_engine();
     let mut guard = engine.vector_store[0].write();
     let (off, op) = engine
-        .stage_one_node(&mut guard, &sample_node(101), 7)
+        .stage_one_node(&mut guard, &sample_node(101), 7, 42)
         .expect("stage");
     let _ = off;
     assert!(
@@ -1497,7 +1552,13 @@ fn d1a_tombstone_offset_flags_header() {
     let engine = in_memory_engine();
     let mut bufs = super::super::insert::BatchStageBufs::with_capacity(1);
     engine
-        .serialize_batch_nodes(std::slice::from_ref(&sample_node(102)), 0, false, &mut bufs)
+        .serialize_batch_nodes(
+            std::slice::from_ref(&sample_node(102)),
+            0,
+            false,
+            &mut bufs,
+            7,
+        )
         .expect("serialize");
     let (_, local) = unpack_offset(bufs.vstore_offsets[0]);
     let mut guard = engine.vector_store[0].write();
@@ -1509,18 +1570,24 @@ fn d1a_tombstone_offset_flags_header() {
 }
 
 #[test]
-fn d1a_commit_batch_locked_cold_ok() {
-    use super::super::insert::BatchStageBufs;
+fn d1a_batch_insert_commits_cold_node() {
+    // D1a residual: `commit_batch_locked` was test-only dead code — the
+    // production path (`batch_insert_with_opts`) inlines the same commit
+    // phases per chunk (WAL → KV → HNSW → cache/evict → auto-flush). This
+    // test exercises that real path instead of the removed helper.
     let engine = in_memory_engine();
     let node = sample_node(103);
     engine
-        .commit_batch_locked(
-            std::slice::from_ref(&node),
-            &crate::storage::engine::BatchInsertOptions::default(),
-            BatchStageBufs::with_capacity(0),
-            false,
-        )
-        .expect("commit with staged-empty bufs must succeed");
+        .batch_insert(std::slice::from_ref(&node))
+        .expect("batch_insert of a single Cold node must succeed");
+    assert!(
+        engine.get(103).expect("get").is_some(),
+        "committed node must be readable"
+    );
+    assert!(
+        engine.lookup_index_offset(103).is_some(),
+        "committed node must be indexed (InsertMode::Auto → incremental for len < 1000)"
+    );
 }
 
 #[test]

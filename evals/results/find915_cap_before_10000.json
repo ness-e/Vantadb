@@ -1,0 +1,44 @@
+{
+  "benchmark": "find915_cap_probe",
+  "finding": "FIND-915",
+  "timestamp": "2026-11-30T13:57:05-0400",
+  "environment": {
+    "os": "Windows",
+    "arch": "AMD64",
+    "dims": 64,
+    "vantadb_version": "0.9.0"
+  },
+  "rows": [
+    {
+      "layout": "narrow",
+      "wide_fields": 0,
+      "n_keys": 10000,
+      "n_queries": 20,
+      "p50_ms": 8.7242,
+      "p95_ms": 10.5866,
+      "p50_nofilter_ms": 10.1893,
+      "probe_cost_ms": -1.465
+    },
+    {
+      "layout": "wide_under",
+      "wide_fields": 80,
+      "n_keys": 10000,
+      "n_queries": 20,
+      "p50_ms": 18.8031,
+      "p95_ms": 24.3776,
+      "p50_nofilter_ms": 17.3468,
+      "probe_cost_ms": 1.456
+    },
+    {
+      "layout": "wide_over",
+      "wide_fields": 110,
+      "n_keys": 10000,
+      "n_queries": 20,
+      "p50_ms": 2590.2257,
+      "p95_ms": 2938.655,
+      "p50_nofilter_ms": 27.808,
+      "probe_cost_ms": 2562.418
+    }
+  ],
+  "wide_over_vs_wide_under_p50": 137.755
+}

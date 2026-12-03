@@ -494,7 +494,14 @@ Check whether the subgraph reachable from the given roots is a Directed Acyclic 
 | `compactWal()` | Archive and compact the WAL |
 | `purgeExpired()` | Remove all TTL-expired records. Returns `bigint` count |
 | `rebuildIndex()` | Rebuild ANN (HNSW), derived, and text indexes |
+| `reindexHnswFromText(namespace, pageSize?)` | Rebuild the HNSW index, paginating the namespace with `list()` (`pageSize` capped at 1000). Returns a report object (`scanned_nodes`, `indexed_vectors`, `success`) — the current typings declare it `unknown` |
 | `compactLayout()` | BFS-order physical compaction of vector store. Returns `bigint` |
+
+> **Maintenance is not filesystem-bound.** `rebuildIndex()` and
+> `reindexHnswFromText()` work on the WASM runtime (in-memory backend
+> included) because they rewrite the index in place — only the
+> `Export / Import` group below reaches `std::fs` and therefore fails on
+> `wasm32-unknown-unknown`.
 
 ### Export / Import
 
@@ -528,6 +535,43 @@ query(query: string): QueryResult
 ```
 
 Execute an IQL query string against the graph. Returns `QueryResult` which can be a `Read` (nodes), `Write` (affected count), or `StaleContext`.
+
+#### `parse()`
+
+```ts
+parse(query: string): AstJson
+```
+
+Parse an IQL statement into its **canonical AST JSON** without executing it. The
+projection is the core's own (`vantadb::parser::parse_statement` + `serde_json`),
+so it matches the shape documented in [IQL.md § AST JSON](./IQL.md#ast-json) and
+pinned by `test_ast_json_projection_shape`: externally tagged enums
+(`{ Query: {...} }`), tuple variants as arrays
+(`{ Relational: ["edad", "Eq", { Int: 28 }] }`), and the additive `null` fields
+(`limit`, `offset`, `as_of_ms`, …) when absent. `AstJson` is
+`Record<string, unknown>` on purpose — mirroring the AST in TS would drift on
+every grammar addition.
+
+Parsing never touches the engine, so it cannot write and it is the one method
+that keeps working after `close()`.
+
+**Numeric caveat:** ids are safe — the core emits the six `u128` id fields as
+decimal strings (ADR-0062), so they cross `JSON.parse` bit-exact; keep them as
+the strings the core returns and never `Number()` them. **`Int` literals above
+`2^53` still lose precision** through this surface, because every JSON *number*
+becomes an IEEE-754 double (Python, which decodes with `json.loads`, is exact).
+`parse()` returns an already-decoded object, so it cannot preserve such a
+literal at all; a raw-text accessor is not available yet (ADR-0062, option O7).
+Parse failures throw `DbError` with
+`code: "VANTADB_VALIDATION_ERROR"` and the core's positioned message
+(`IQL parse error at line N, col M: …`, both 1-based); the position is also
+available structurally as `details.line` / `details.col`, so callers never parse
+the message (see [IQL.md § Error Handling](./IQL.md#error-handling)).
+
+```ts
+const ast = db.parse("FROM Person p WHERE edad == 28 FETCH name");
+console.log((ast.Query as Record<string, unknown>).from_entity); // "Person"
+```
 
 ## Types
 
@@ -638,7 +682,7 @@ interface Config {
 
 Every error thrown by the SDK is an instance of the `DbError` class (see
 [`vantadb-ts/src/errors.ts`](../../vantadb-ts/src/errors.ts)). All errors carry
-a stable `code` from the 10-element `ERROR_CODES` contract — **branch on
+a stable `code` from the 13-element `ERROR_CODES` contract — **branch on
 `code`, never on `message` text**.
 
 > **Canonical reference:** [`docs/api/ERROR_HANDLING.md`](ERROR_HANDLING.md)
@@ -646,7 +690,7 @@ a stable `code` from the 10-element `ERROR_CODES` contract — **branch on
 > semantics, MCP `-320xx` mapping, and the upcoming `VANTADB_`-prefixed codes
 > from `ERR-CORE-01`.
 
-### `ERROR_CODES` (10 — contract surface)
+### `ERROR_CODES` (13 — contract surface)
 
 ```ts
 import { ERROR_CODES, DbError, wrapWasmError } from "vantadb";
@@ -659,10 +703,13 @@ const codes = ERROR_CODES;
 //   NOT_FOUND: "VANTADB_NOT_FOUND",
 //   INVALID_ARGUMENT: "VANTADB_INVALID_ARGUMENT",
 //   CORRUPT: "VANTADB_CORRUPT",
+//   SERIALIZATION: "VANTADB_SERIALIZATION",
 //   RESOURCE_LIMIT: "VANTADB_RESOURCE_LIMIT",
+//   QUOTA_EXCEEDED: "VANTADB_QUOTA_EXCEEDED",
 //   TIMEOUT: "VANTADB_TIMEOUT",
 //   BUSY: "VANTADB_BUSY",
 //   IO_ERROR: "VANTADB_IO_ERROR",
+//   NOT_SUPPORTED: "VANTADB_NOT_SUPPORTED",
 // }
 ```
 
@@ -676,8 +723,11 @@ const codes = ERROR_CODES;
 | `VANTADB_CORRUPT` | Persisted data is corrupt or incompatible format | `WALVersionMismatch`, `IncompatibleFormat`, `Serialization`, `Schema`, `Restore`, `Backup` | ❌ |
 | `VANTADB_INVALID_ARGUMENT` | Caller passed a malformed argument | `Iql` | ❌ |
 | `VANTADB_IO_ERROR` | Filesystem or backend I/O failure | `Io`, `Wal`, `Backend`, `Cli`, `Search`, `Runtime` | ✅ |
+| `VANTADB_SERIALIZATION` | Serialization/deserialization failure at the binding layer | binding-layer `ERR_SERIALIZATION` / `VANTADB_SERIALIZATION` wire codes and TS serializer failures (the core `code()` groups `Serialization` under `VANTADB_CORRUPT`) | ❌ |
+| `VANTADB_QUOTA_EXCEEDED` | Storage/record quota exceeded | binding-layer `ERR_QUOTA_EXCEEDED` / `VANTADB_QUOTA_EXCEEDED` and `quota exceeded` messages (the core `code()` groups `QuotaExceeded` under `VANTADB_RESOURCE_LIMIT`) | ❌ |
 | `VANTADB_WASM_ERROR` | Generic WASM-binding fallback | `Generic` (only when no `code` is attached) | ❌ |
 | `VANTADB_CLOSED` | Operation on a closed database handle | (lifecycle, not in `DbError`) | ❌ |
+| `VANTADB_NOT_SUPPORTED` | Operation has no primitive in the underlying binding — the SDK fails honestly instead of fabricating a result | SDK-level only (FIND-536): not emitted by `Error::code()`; the core's `UnsupportedOperation` variant maps to `VANTADB_VALIDATION_ERROR` | ❌ |
 
 > **Resolved (`ERR-TS-01`):** the `VANTADB_` prefix from `Error::code()`
 > is now live on the TS/WASM/Node wire — the values above are the contract.
@@ -692,7 +742,7 @@ const codes = ERROR_CODES;
 import { DbError } from "vantadb";
 
 export class DbError extends Error {
-  readonly code: string;        // one of the 10 VANTADB_* codes above
+  readonly code: string;        // one of the 13 VANTADB_* codes above
   readonly details?: unknown;   // structured payload (Rust variant fields)
   readonly timestamp: Date;
   // readonly cause?: unknown;  // ES2022 ErrorOptions — set by wrapWasmError/wrapNativeError
@@ -713,6 +763,22 @@ The WASM binding preserves the structured `code` (via `vantadb-wasm`'s
 `to_js_err`). When that is missing (older pkg builds), `wrapWasmError` falls
 back to `classifyWasmError`, which uses message-prefix regex mirroring the
 `Display` strings in `src/error.rs`.
+
+`to_js_err` also attaches `raw_code` — the canonical `Error::code()` value from
+the Rust core (FFI-02). `wrapWasmError` prefers it, because `code` is the
+*coarse* `VantaErrorCode`: it folds `Validation`, `InvalidInput`, `Iql` and
+`IqlParse` into one `ERR_INVALID_INPUT` (`vantadb-ffi-core/src/lib.rs:257-260`),
+which would rewrite every engine validation error as
+`VANTADB_INVALID_ARGUMENT`. The table above is the resolved contract.
+
+> **Surface change (FIND-728):** two codes now reach TS callers as the core
+> defines them instead of through the coarse alias —
+> `Error::InvalidInput` → `VANTADB_VALIDATION_ERROR` (was
+> `VANTADB_INVALID_ARGUMENT`) and `Error::ResourceLimit` / `QuotaExceeded` →
+> `VANTADB_RESOURCE_LIMIT` (was `VANTADB_QUOTA_EXCEEDED`). Both are
+> contract-correct per the table above; code that branches on the old values
+> must be updated. A pkg built before FFI-02 carries no `raw_code` and keeps
+> the previous behaviour.
 
 ```ts
 import { DbError, wrapWasmError } from "vantadb";
@@ -755,7 +821,7 @@ try {
 
 ### Lifecycle errors (closed handle)
 
-Calling any method after `close()` throws a `DbError` with `code: "VANTADB_CLOSED"`.
+Calling any method that touches the engine after `close()` throws a `DbError` with `code: "VANTADB_CLOSED"`. The pure `parse()` is the exception (`docs/api/BINDINGS_NAMESPACES.md`).
 This is safer than relying on WASM GC/finalization to prevent use-after-free:
 
 ```ts
@@ -820,7 +886,7 @@ await db.close();
 - The native `.node` binary is **platform-specific**. If it is missing for the
   current platform, every method throws a `DbError` with a canonical `VANTADB_*`
   code — browsers must use the WASM wrapper instead.
-- Error surface is identical: `wrapNativeError` maps to the same 10-code
+- Error surface is identical: `wrapNativeError` maps to the same 13-code
   `ERROR_CODES` contract as `wrapWasmError` (`VANTADB_*`, branch on `code`),
   covered by `vantadb-ts/src/__tests__/native-error.test.ts` (TS-02/ERR-TS-01).
 - Package layout: `vantadb/native` → `dist/native.js` + `dist/native.d.ts`

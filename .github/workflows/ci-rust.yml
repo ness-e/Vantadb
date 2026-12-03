@@ -1,42 +1,56 @@
-name: 'CI: Rust — Build & Lint + Tests'
+name: "CI: Rust — Build & Lint + Tests"
 
 on:
   push:
-    branches: [ "main" ]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - '.config/nextest.toml'
-      - '.github/workflows/ci-rust.yml'
-      - 'deny.toml'
-      - 'osv-scanner.toml'
-      - 'rust-toolchain.toml'
-      - 'vantadb-*/**'
-      - 'vanta-memory/**'
-      - 'integrations/**'
-      - 'providers/**'
+    branches: ["main", "develop"]
+  # FIND-807 (2026-11-27): `push` TAMPOCO lleva `paths:` ya, por la misma razon
+  # que `pull_request` (FIND-770, justo abajo), y el filtro se mueve al mismo
+  # sitio: el job `rust-scope`, que ahora resuelve el rango del push con
+  # `event.before`..`HEAD` (el mismo truco que `wasm-scope`, FIND-725).
+  #
+  # Lo medido por API, no deducido: con **15** contexts required en
+  # `23692587`, un push docs-only deja **11 ausentes** — los 10 jobs required de
+  # este fichero mas `Tests Executed (guard)`, que vive aqui y por eso tampoco
+  # nacia. 5 de 5 pushes docs-only medidos (`4b93657eb`, `3fd8f253c`, `653af5daf`,
+  # `6a1dde001`, `5d2e598ed`) dieron `required_present=4/15`; los 4 que si
+  # reportan son los de `docs-gates.yml`, cuyo filtro de push SI incluye
+  # `docs/**` (`docs-gates.yml:21-26`) — reportan porque su filtro los deja
+  # pasar, no porque no filtren. Control: el
+  # push que contenia `0ef9160de` reporto 15/15 — su RANGO incluia un commit de
+  # CI, asi que el filtro no lo alcanzo. Es el rango, no el asunto del head.
+  #
+  # Por que importa: un context required ausente queda `Pending` para siempre
+  # (el deadlock de `FIND-765`). Hoy solo lo tapa un accidente — los pushes
+  # evaluan **bypass de admin** —, asi que para un no-admin, o el dia que se
+  # restrinja el bypass, un push de solo-docs queda bloqueado por 11 contexts
+  # que nadie va a reportar. En `pull_request` no habia agujero: `FIND-770` ya
+  # lo cerro ahi, y el guard juzga en todo PR (probado en el PR #292).
+  #
+  # El coste que `paths` ahorraba NO era la suite: `rust-scope` ya la omite por
+  # `if:` cuando el diff no es Rust, y los 9 jobs caros del `needs` caen en
+  # cascada. Lo que se ahorraba era el residual barato — los 11 jobs que
+  # reportan siempre —, medido por `FIND-770` en **~570 s de runner** por run
+  # docs-only, frente a los 5670 s de los 3 tests si no hubiera scope. Es
+  # exactamente el precio que un PR docs-only ya paga hoy.
+  # FIND-770: `pull_request` NO lleva `paths:` a proposito. Un workflow que no
+  # arranca no reporta NINGUN check-run: sus checks quedan en `Pending` y el PR
+  # no se puede mergear si son required
+  # (docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  # §on.<push|pull_request>.<paths>). 10 de los 14 contexts required de
+  # `develop` (ruleset 23692587; eran 14 el 2026-11-26, hoy 15 con
+  # `Tests Executed (guard)`) salen de este fichero, y fuera de la lista
+  # quedaban 1280 de 2353 ficheros tracked (54,4 %) - 959 bajo `docs/`.
+  #
+  # El filtro NO se pierde: se mueve adentro, al job `rust-scope`, porque los
+  # patrones existen para no correr en cada PR los jobs caros que no puede
+  # afectar (medido en el run 45821093876: Tests Windows 3426 s, macOS 1586 s,
+  # Linux 658 s, Clippy 671 s). Un job omitido por `if:` SI reporta su
+  # check-run, con conclusion `skipped`, que GitHub trata como 'Success' y no
+  # bloquea el merge aunque el check sea required
+  # (docs.github.com/en/pull-requests/reference/status-checks).
+  # Mismo razonamiento y mismo remedio que `FIND-765` en `docs-gates.yml`.
   pull_request:
-    branches: [ "main" ]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - '.config/nextest.toml'
-      - '.github/workflows/ci-rust.yml'
-      - 'deny.toml'
-      - 'osv-scanner.toml'
-      - 'rust-toolchain.toml'
-      - 'vantadb-*/**'
-      - 'vanta-memory/**'
-      - 'integrations/**'
-      - 'providers/**'
+    branches: ["main", "develop"]
   workflow_dispatch:
 
 env:
@@ -46,20 +60,194 @@ env:
 permissions:
   contents: read
 
+# FIND-764: `cancel-in-progress` SOLO en `pull_request`. El grupo es
+# `github.ref`, y ese ref significa cosas distintas por evento:
+#
+# - `push` -> `refs/heads/develop`. El run que se mata es el UNICO de este
+#   workflow que va a reportar por ese SHA, y el SHA se queda en la historia de
+#   la rama: matarlo deja un commit integrado sin suite. Medido el 2026-11-26 en
+#   `cd7d8c5f7` (integrado en `develop`): el run termino en `cancelled`;
+#   `Tests (Windows)` murio a los 35m23s y su check-run nombra el mecanismo en
+#   la anotacion -"Canceling since a higher priority waiting request for
+#   CI: Rust - Build & Lint + Tests-refs/heads/develop exists"-. En el mismo
+#   SHA, `Tests (Linux)` habia quedado `cancelled` a los 17m53s sin ejecutar un
+#   test (murio compilando `vantadb_py`, 0 `test result`), pero ningun run de
+#   `ci-rust` existia a esa hora: esa cancelacion NO se pudo atribuir. Es el
+#   segundo modo de fallo del mismo sintoma: un SHA sin suite, por causas que el
+#   resumen del run no distingue. Frecuencia del dia: 1 de 9 runs de `develop`.
+# - `pull_request` -> `refs/pull/N/merge`, que GitHub RECONSTRUYE en cada push:
+#   el head revisado trae su propio run nuevo, asi que cancelar el viejo tira
+#   trabajo de un SHA que ya nadie revisa. Mismo criterio y mismo remedio que
+#   `FIND-771` en `docs-gates.yml`.
+#
+# Coste de serializar los push, medido sobre los 9 runs de `develop` de hoy:
+# duracion del run 24m13s-69m35s (mediana 39m32s), y de los 8 huecos entre
+# pushes solo 1 (49m21s) cae dentro del run anterior -> habria esperado, sin
+# perder nada; los otros 7 llegaron con 12m27s-2h36m12s de margen sobre el
+# `updatedAt` del anterior. Ningun PR espera: su grupo es otro ref.
+#
+# Los bloques `concurrency` de job llevan la misma expresion, por la misma
+# razon: con el grupo de workflow serializando el ref son inertes hoy -solo un
+# run por ref ejecuta jobs, asi que `fmt-refs/heads/develop` jamas tiene dos
+# contendientes-, pero un cambio futuro del grupo de workflow no debe resucitar
+# esta clase en un check required.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  rust-scope:
+    # FIND-770: `on.pull_request` no lleva `paths:` (ver el bloque `on:`), asi
+    # que el filtro vive aqui. Este job contesta "¿este PR toca alguno de los
+    # patrones Rust?" y `clippy` -que es el primer eslabon de la cadena de
+    # compilacion- se gatea con su respuesta.
+    #
+    # `rust=false` NO deja ningun context sin reportar: `clippy` se omite por
+    # `if:` y los 9 jobs que lo llevan en `needs` (tests Linux/Windows/macOS,
+    # embeddings, coverage, miri, asan, experimental, release-combo) se omiten
+    # por dependencia -"If a job fails or is skipped, all jobs that need it are
+    # skipped", workflow-syntax §jobs.<job_id>.needs-. Un job omitido reporta su
+    # check-run como `skipped` = 'Success', incluso si es required
+    # (docs.github.com/en/pull-requests/reference/status-checks).
+    #
+    # Fail-open a proposito, misma politica que `wasm-scope` (FIND-725): no es
+    # un PR, base irresoluble, diff fallido o un scope que no termina bien
+    # corren los gates. Un falso positivo cuesta minutos de runner; un falso
+    # negativo pierde una suite entera en silencio (`skipped`, no `failure`).
+    #
+    # Este job NO lleva `if:` propio, y no es un olvido: en un `push` resuelve
+    # el rango `event.before`..`HEAD` (FIND-807) y cuesta ~5 s de checkout.
+    # Ponerle un `if: github.event_name == 'pull_request'` haria que en cada
+    # push quedara `skipped`, y con eso `clippy` y los 8 jobs de su cadena
+    # tambien: el deadlock, por la puerta del guard.
+    name: Rust Scope (PR paths)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.changed.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Shallow clone basta: la base se busca por SHA abajo (mismo truco que
+        # `adr-gate`) y un diff de arboles no necesita historia.
+
+      - name: Detect Rust-relevant changes in the pull_request or push range
+        id: changed
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          # FIND-807: el rango sale del evento. `push` usa `event.before`
+          # (mismo truco que `wasm-scope`, FIND-725); `pull_request` usa
+          # `base.sha` (FIND-770). El filtro de paths que vivia en
+          # `on.push.paths` vive aqui ahora, como ya vivia aqui el de PR.
+          case "$EVENT_NAME" in
+            pull_request) base="${BASE_SHA:-}" ;;
+            push) base="${PUSH_BEFORE:-}" ;;
+            *) echo "event=$EVENT_NAME (neither pull_request nor push) — running the Rust gates"
+               echo "rust=true" >> "$GITHUB_OUTPUT"
+               exit 0 ;;
+          esac
+
+          # Primer push de una rama: `before` es la SHA nula, no hay rango que
+          # diffear. Fail-open, misma politica que `wasm-scope`.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "::warning::no usable base for $EVENT_NAME ($base) — fail-open: running the Rust gates"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git fetch --depth 1 origin "$base"; then
+            echo "::warning::cannot fetch base commit $base — fail-open: running the Rust gates"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # `--no-renames` + `-z`/`quotePath=false`: los dos mismos traps que
+          # `wasm-scope` (un fichero movido imprime solo su ruta nueva; git
+          # C-quotea rutas no-ASCII y el `"` inicial romperia el match).
+          if ! changed="$(git -c core.quotePath=false diff --name-only --no-renames -z "$base" HEAD | tr '\0' '\n')"; then
+            echo "::warning::git diff $base..HEAD failed — fail-open: running the Rust gates"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Lista UNICA de patrones (FIND-807): ya no hay `on.push.paths` con el
+          # que mantenerla en sync. Cubre lo que disparaba el push y lo que el
+          # PR necesita. Anclado con ^ y terminado en `/` o `$` para que un
+          # prefijo no se escape (`src/` no debe casar `src-tauri/`).
+          PATTERNS='^(src/|tests/|benches/|Cargo\.toml$|Cargo\.lock$|build\.rs$|\.config/nextest\.toml$|\.github/workflows/ci-rust\.yml$|\.github/actions/rust-setup/|\.cargo/|deny\.toml$|osv-scanner\.toml$|rust-toolchain\.toml$|vantadb-[^/]+/|vanta-memory/|vanta-proxy/|integrations/|providers/|\.gitleaks\.toml$|\.secretlintrc\.json$|\.secretlintignore$|release-plz\.toml$|release-manifest\.json$|cliff\.toml$)'
+
+          echo "--- files changed in $base..HEAD ---"
+          printf '%s\n' "$changed"
+          # Here-string, no pipe: `printf ... | grep -q` bajo `set -o pipefail`
+          # hace que un `grep` que sale en el primer match cierre el pipe y
+          # `printf` muera con SIGPIPE (141) -> el pipeline da no-cero y la
+          # respuesta seria `rust=false` con un PR que SI toca Rust. Silencioso
+          # y en la direccion catastrofica.
+          #
+          # `rc`: `grep` devuelve 0 (match), 1 (sin match) o 2 (regex rota).
+          # Tratar 2 como "sin match" apagaria los gates en TODOS los PRs por un
+          # typo en el patron, sin que nada se ponga rojo: fail-open.
+          rc=0
+          grep -qE "$PATTERNS" <<< "$changed" || rc=$?
+          case "$rc" in
+            0) echo "rust=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "rust=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::warning::grep exited $rc (malformed pattern?) — fail-open: running the Rust gates"
+               echo "rust=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  secret-scan:
+    name: Secret Scan (gitleaks + secretlint)
+    # TEC-10 (Q27 Opción B) + BIZ-18: Blindaje obligatorio de secretos en CI.
+    # Detecta tokens de crates.io, PyPI, npm, GitHub PATs, private keys y APIs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    concurrency:
+      group: secret-scan-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@f586c14365d4643c6aa59d472ae6e984bf47bb34 # v2.3.8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Run secretlint
+        run:
+          npx --yes -p secretlint -p @secretlint/secretlint-rule-preset-recommend secretlint "**/*"
+
   fmt:
     name: Format Check
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO.
+    # Este check es barato (fmt (rustfmt) tarda segundos y ya compila el codigo) y es required: si se omite, un PR de
+    # Dependabot mergearia sin el. Los jobs caros siguen blindados.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
       group: fmt-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: rustfmt
           swap-mb: 0
@@ -70,17 +258,31 @@ jobs:
 
   clippy:
     name: Clippy Lints
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO.
+    # Este check es barato (clippy compila el codigo: es el control mas barato que existe) y es required: si se omite, un PR de
+    # Dependabot mergearia sin el. Los jobs caros siguen blindados.
+    #
+    # FIND-770: el guard nuevo es por PATH, no por actor, y no contradice lo de
+    # arriba: un PR de Dependabot toca `Cargo.toml`/`Cargo.lock`, que estan en
+    # los patrones de `rust-scope`, asi que corre clippy igual. Lo que se omite
+    # es un PR que no toca ni un fichero que el build lea (`docs/**` & cia).
+    # Sobre `skipped` como 'Success' requerido, ver el comentario de abajo.
+    needs: [rust-scope]
+    if: >-
+      !cancelled() && (needs.rust-scope.outputs.rust == 'true' ||
+      needs.rust-scope.result != 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
       group: lint-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: false
           install-system-deps: true
@@ -89,7 +291,25 @@ jobs:
       - name: Clippy Lints (core)
         # AUD-018: gate extended to vantadb-wasm / vantadb-server / vantadb-mcp.
         # Verified 2026-08-12: clippy clean on all three (exit 0, no warnings).
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Clippy per-crate feature combination (lib only)
+        # FIND-934 (2026-12-01): `--workspace --all-features` UNIFIES every
+        # member's features, so `vantadb` always gets `cli` and no per-crate
+        # combination is ever built. Measured: `clippy -p vanta-memory
+        # --all-features -- -D warnings` was EXIT 101 (two `dead_code` errors in
+        # `src/crypto.rs`) while the workspace command above was green — a
+        # combination nobody linted, and the one anyone working in that crate
+        # builds.
+        #
+        # MUST stay **lib-only**: measured, `-p vanta-memory --all-features
+        # --all-targets` is green because `--all-targets` pulls the
+        # dev-dependency `vantadb` with `features = ["cli"]` and unifies the hole
+        # away. A gate that goes green for the wrong reason is worse than none.
+        #
+        # Cost: rechecks `vantadb` with a different feature set. Measured locally
+        # 18-25 s warm; CI estimate +1-3 min on a job measured at 671 s.
+        run: cargo clippy -p vanta-memory --all-features --locked -- -D warnings
 
   semver-checks:
     # RELEASE-01: gate so a breaking change in the public API can never publish.
@@ -100,23 +320,51 @@ jobs:
     # and python/server/mcp are not crates.io-distributed.
     # SCOPE: main pushes + PRs targeting main only (base_ref guards PRs aimed
     # at develop). On develop the baseline comparison is permanently red while
-    # features accumulate pre-release (13 majors today heading into 0.6.0) —
-    # pure noise that hides real regressions. The release decision (major vs
-    # minor) is made once, at the develop→main PR.
+    # features accumulate pre-release — pure noise that hides real regressions.
+    # The release decision (major vs minor) is made once, at the develop→main
+    # PR. The count of accrued deltas is NOT cited here (a frozen number rots:
+    # this comment said "13 majors heading into 0.6.0" while the crate was
+    # already 0.9.0). The measured list is `docs/api/COMPATIBILITY.md`
+    # §"Pre-release deltas", regenerated by the command below.
+    #
+    # WHAT THE develop→main PR MUST RUN (documented 2026-11-29, because
+    # `continue-on-error` came off this job and the first red will otherwise
+    # look like a regression):
+    #
+    #   cargo semver-checks -p vantadb --release-type minor
+    #
+    # `minor` is the correct level for a pre-1.0 crate: under 0.x rules the
+    # MINOR bump (0.9 -> 0.10) is the one that may carry breaking changes
+    # (docs/api/VERSIONING.md §Pre-1.0). `--release-type major` would demand
+    # 1.0.0 and `patch` would demand every delta be non-breaking — both are
+    # wrong answers for a develop→main PR. So the PR is expected to go GREEN
+    # with `minor`, and a red even with `minor` means a delta fell outside the
+    # rails: register it in COMPATIBILITY.md (with its migration note) or fix
+    # it. Do NOT relax the flag to get a green.
+    # Full procedure: docs/dev/workflow/PUBLISH.md §"El check Semver Checks en
+    # el PR develop→main".
     # HARD-01: rails inventory + triage of accepted deltas:
     # docs/api/COMPATIBILITY.md. Companion snapshot job: public-api-snapshot.
     name: Semver Checks (public API)
+    # FIND-770: mismo guard por path que `clippy`. Sin el, un PR solo-docs
+    # contra `main` gastaria ~30 min de nightly rustdoc en un cambio que no
+    # puede tocar la API publica.
+    needs: [rust-scope]
     runs-on: ubuntu-latest
-    if: github.actor != 'dependabot[bot]' && (github.ref == 'refs/heads/main' || github.base_ref == 'main')
+    if: >-
+      !cancelled() && github.actor != 'dependabot[bot]' &&
+      (github.ref == 'refs/heads/main' || github.base_ref == 'main') &&
+      (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
     timeout-minutes: 30
     concurrency:
       group: semver-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: false
           install-llvm-cov: false
@@ -124,7 +372,7 @@ jobs:
           swap-mb: 4096
 
       - name: Install cargo-semver-checks
-        uses: taiki-e/install-action@25f25a6eff908c77b40880d0b1f5d2a032b6e75a # v2.83.4
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-semver-checks
 
@@ -132,7 +380,19 @@ jobs:
         run: cargo semver-checks --version
 
       - name: Semver check (vantadb vs latest published)
-        continue-on-error: true # CATEGORY: INFORMATIONAL - pre-release delta signal on develop->main PR; exits 0 on release commit bump (docs/api/COMPATIBILITY.md)
+        # 2026-11-28: `continue-on-error: true` REMOVED. It made the public-API
+        # gate structurally unable to fail anything — the job ran, printed a
+        # finding and the run stayed green, including on `main`. That is the
+        # worst possible shape for the one check that protects the published
+        # contract: a gate whose whole design is "cannot tumble anything".
+        # The job's own scope guard is what keeps it affordable: only `main`
+        # pushes and PRs aimed at `main` reach it (`if:` above), so a green
+        # develop run never pays the 14.6 min of compiling two revisions.
+        # NOT extended to develop on purpose: there the crates.io baseline is
+        # permanently red pre-release and hides real regressions, at 14.6 min a
+        # run. The cheap local detector already exists and is what a lane runs:
+        #   cargo nextest run -p vantadb --test public_api --run-ignored ignored-only
+        # (~81 s warm, compares against the golden tests/api/public-api.txt).
         run: cargo semver-checks -p vantadb --release-type minor
 
   public-api-snapshot:
@@ -144,25 +404,161 @@ jobs:
     # snapshot (VANTADB_PUBLIC_API_UPDATE=1) in the PR; rails inventory:
     # docs/api/COMPATIBILITY.md.
     name: Public API Snapshot
+    # FIND-770: mismo guard por path que `clippy` (45 min de nightly rustdoc).
+    needs: [rust-scope]
     runs-on: ubuntu-latest
-    if: github.actor != 'dependabot[bot]' && (github.ref == 'refs/heads/main' || github.base_ref == 'main')
+    if: >-
+      !cancelled() && github.actor != 'dependabot[bot]' &&
+      (github.ref == 'refs/heads/main' || github.base_ref == 'main') &&
+      (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
     timeout-minutes: 45
     concurrency:
       group: public-api-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
-          toolchain: nightly
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          # FIND-953 (2026-12-02): este job llevaba `toolchain: nightly` FLOTANTE
+          # y sin `VANTADB_PUBLIC_API_TOOLCHAIN`, asi que su hijo pedia `nightly`
+          # a secas. Medido en el PR #295: 11176 lineas de diff, todas
+          # auto-traits nuevos (`impl UnsafeUnpin`, `impl !RefUnwindSafe`),
+          # exactamente el sintoma de FIND-931 - que se arreglo en
+          # `public-api-golden` (:530/:547) y NO aqui. Resultado: cualquier PR a
+          # `main` fallaba este check con independencia de su contenido. Mismo
+          # pin que el job gemelo; para subirlo hay que mover los dos sitios.
+          toolchain: nightly-2026-10-01
           install-nextest: true
           install-llvm-cov: false
           install-system-deps: true
           swap-mb: 4096
 
       - name: Public API snapshot matches committed golden file
-        run: cargo nextest run -p vantadb --test public_api --run-ignored ignored-only
+        env:
+          # FIND-953: mismo pin para el hijo que genera el rustdoc JSON.
+          VANTADB_PUBLIC_API_TOOLCHAIN: nightly-2026-10-01
+        run: cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked --no-tests=fail
+
+  public-api-golden:
+    # FIND-925 (2026-12-01): el UNICO test que detecta una ruptura de la API
+    # publica es `tests/api/public_api.rs`, que compara el golden
+    # `tests/api/public-api.txt` contra el rustdoc JSON real. Hasta hoy lo
+    # corria un solo job, `public-api-snapshot` (`:380`), y su `if:` lo limita a
+    # `main` (`github.ref == 'refs/heads/main' || github.base_ref == 'main'`).
+    # En `develop` NADIE lo ejecutaba, MEDIDO: en el run `46518397455` (push a
+    # `develop`, 2026-11-30) el check-run `Public API Snapshot` aparece
+    # `skipped`. O sea: la unica barrera contra romper la superficie publica se
+    # comprobaba DESPUES de promocionar a `main`, con el cambio ya en la rama
+    # que se publica. Quinta vez en dos dias que un gate no falla porque no
+    # corre (FIND-919 fase cifrada, FIND-914 sin proveedor, `Semver`/`Public
+    # API`, `mcp_tests`).
+    #
+    # MEDIDO, no supuesto (2026-12-01, esta MISMA invocacion):
+    #   cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked
+    #   -> PASS [ 75.949s]  (1 test run: 1 passed, 8 skipped)
+    # con el harness en el pin 1.95.0 del repo y `nightly` instalado al lado
+    # (FIND-920 registro 63.21 s en el mismo escenario: el cuerpo del test es
+    # ~63-76 s caliente y el numero se mueve con el rustdoc, no con el
+    # harness). En CI, el job gemelo de `main`, run `40592702090` (2026-10-27):
+    # job completo 197 s, y el step del test 116 s. Y contencion medida en la
+    # misma maquina, arbol sucio y otra lane compilando en el mismo `target/`:
+    # el MISMO comando tardo 627 s y paso igual - el numero se mueve con el
+    # rustdoc y con la maquina, no con el codigo del test. Por eso el
+    # presupuesto de tiempo NO se deriva del caliente: ver TIMEOUT abajo.
+    #
+    # ¿NIGHTLY? SI - y no por el harness: el test lanza su propio hijo
+    # (`public_api.rs:134`, `.toolchain("nightly")` -> `rustup run nightly cargo
+    # rustdoc`) porque el rustdoc JSON es nightly-only. `rust-setup` instala
+    # SOLO el canal que se le pide (`action.yml:73-77`), asi que un job en
+    # 1.95.0 no tendria `nightly` en rustup y el hijo fallaria. La forma barata
+    # de tenerlo es declarar el canal aqui: un compilador, un target dir, y el
+    # rustdoc reusa los artefactos que el harness acaba de construir (por eso
+    # el step de `main` son 116 s). La alternativa -1.95.0 + `rustup toolchain
+    # install nightly`- SI son dos instrumentos: rust-cache indexa por
+    # toolchain, y el rustdoc del hijo recompilaria todas las dependencias en
+    # nightly dentro de un `target/` poblado por stable (huella distinta). No
+    # se usa. Que el harness pueda ir en stable esta medido y es irrelevante.
+    #
+    # GUARDA POR PATH, la misma que `clippy` (`:272`): el golden solo puede
+    # cambiar si cambia algo que el rustdoc ve (`src/**`, o `Cargo.toml` por
+    # features), y ambos estan en los patrones de `rust-scope` (`:182`). Un push
+    # SOLO-DOCS no ejecuta este job: se omite por `if:` y reporta `skipped`
+    # (= Success, y ademas no es required). Es correcto, no un agujero: no hay
+    # superficie que comparar. Fail-open igual que el resto: si `rust-scope` no
+    # termina bien, corre.
+    #
+    # SIN GUARD DE ACTOR a proposito (a diferencia de `public-api-snapshot`,
+    # `:393`): un bump de dependencias puede mover la superficie por
+    # re-exports, el job no es required -un `skipped` no deja ningun candado sin
+    # medir- y la guarda por path ya lo mantiene fuera de los PRs docs-only. El
+    # coste aceptado es ~2-3 min en un PR de Dependabot que toque Rust.
+    #
+    # REQUIRED: NO, todavia. Mismo criterio que `test-no-embedding-provider`
+    # (FIND-914) y `feature-combos` (FIND-219): un job nuevo gana historial
+    # antes de bloquear merges. La historia que falta es la de `develop` -en
+    # `main` el job gemelo ya la tiene-, y son 3 runs como minimo, no 3 verdes
+    # cualesquiera: (i) un push que toque Rust, verde y con el test EJECUTADO;
+    # (ii) un cambio de superficie con el golden sin actualizar -> ROJO, y el
+    # verde siguiente tras actualizarlo (prueba de que falla por la razon
+    # correcta); (iii) un push solo-docs -> `skipped`. Anadirlo al ruleset es
+    # acto del owner: `23692587` exige hoy 15 contexts y `Public API Snapshot`
+    # no esta entre ellos.
+    #
+    # TIMEOUT = PRESUPUESTO DECLARADO, no un numero inventado: el frio esperado
+    # es el que el propio job de `main` declara ("~6 min on the first cold
+    # rustdoc build", `:384-386`) y el caliente medido son 197 s. 20 min = 3x el
+    # frio declarado, ~6x el caliente medido en CI y ~2x el peor local medido
+    # hoy (627 s, con otra lane compilando el mismo `target/`); el primer run de
+    # `develop` (sin entradas de nightly en rust-cache) es la medicion que
+    # falta.
+    name: Public API Golden (develop)
+    needs: [rust-scope]
+    if: >-
+      !cancelled() &&
+      (github.ref == 'refs/heads/develop' || github.base_ref == 'develop') &&
+      (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: public-api-golden-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          # FIND-931 (2026-12-01): PIN, no `nightly` flotante. El primer run del
+          # job (`f7adc6166`) lo demostro: instaló nightly 1.102.0, el golden se
+          # habia generado con 1.101.0, y rustc anadio los auto-traits
+          # `marker::Move`/`marker::Forget` a 404 entradas `Freeze` -> **+808
+          # lineas (2 x 404) de diff sin un solo cambio de superficie**. Un gate
+          # cuyo artefacto depende del dia en que se instala el canal mide el
+          # calendario, no la API. Para subir el pin: regenerar el golden con la
+          # MISMA fecha y cambiar los dos sitios (aqui y el env de abajo).
+          toolchain: nightly-2026-10-01
+          install-nextest: true
+          install-llvm-cov: false
+          install-system-deps: true
+          swap-mb: 4096
+
+      - name: Public API golden matches the committed snapshot        # `--status-level pass`: el perfil `default` solo imprime los tests
+        # lentos (>60 s: es el `SLOW` de la medicion de arriba). El contrato de
+        # FIND-925 exige que el PASS con su tiempo aparezca en el log del run de
+        # `develop`, y eso no puede depender de que el test tarde mas de 60 s.
+        # `--no-tests=fail`: si alguien des-ignora el test, `--run-ignored
+        # ignored-only` seleccionaria 0 y un verde vacio taparia el cambio.
+        env:
+          # FIND-931: el hijo del test (`rustdoc_json`) usa este canal. Fijarlo
+          # al mismo pin que el harness es lo que hace que el artefacto sea
+          # reproducible; sin esto, el hijo pediria `nightly` a secas y volveria
+          # a medir el calendario.
+          VANTADB_PUBLIC_API_TOOLCHAIN: nightly-2026-10-01
+        run: >-
+          cargo nextest run -p vantadb --test public_api --run-ignored
+          ignored-only --locked --status-level pass --no-tests=fail
 
   adr-gate:
     # REGLA-5: public API changes require an ADR. Without this job the rule
@@ -208,10 +604,9 @@ jobs:
 
       - name: Fail — API change without ADR
         if: >-
-          steps.detect.outputs.api != ''
-          && steps.detect.outputs.adr == ''
-          && !contains(github.event.pull_request.title, '[no-adr]')
-          && !contains(github.event.pull_request.body, '[no-adr]')
+          steps.detect.outputs.api != '' && steps.detect.outputs.adr == '' &&
+          !contains(github.event.pull_request.title, '[no-adr]') &&
+          !contains(github.event.pull_request.body, '[no-adr]')
         run: |
           echo "::error::Public API surface changed (${{ steps.detect.outputs.api }}) without an ADR."
           echo "::error::Add an ADR to docs/dev/architecture/adr/ (format ADR-NNN, see ADR-0001) or, if no ADR is warranted, mark this PR '[no-adr]' in the title/description with a one-line justification."
@@ -219,9 +614,8 @@ jobs:
 
       - name: Acknowledge [no-adr] marker
         if: >-
-          steps.detect.outputs.api != ''
-          && steps.detect.outputs.adr == ''
-          && (contains(github.event.pull_request.title, '[no-adr]')
+          steps.detect.outputs.api != '' && steps.detect.outputs.adr == '' &&
+          (contains(github.event.pull_request.title, '[no-adr]')
               || contains(github.event.pull_request.body, '[no-adr]'))
         run: |
           echo "::warning::PR marked [no-adr] — a reviewer must confirm the public API change needs no ADR."
@@ -232,19 +626,25 @@ jobs:
 
   test:
     name: Tests (Linux)
-    if: github.actor != 'dependabot[bot]'
+    # FIND-787: el actor-guard de dependabot SE QUITÓ a propósito. Con el guard de
+    # abajo required, un job saltado por `if:` haría rojo todo PR de dependabot; y un
+    # required que se salta deja el candado sin medir (GitHub cuenta `skipped` como
+    # satisfecho). Dependabot toca Cargo.toml/Cargo.lock, que es justo donde esta
+    # suite mide. Coste aceptado por el owner: la suite corre entera en sus PRs.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: [fmt, clippy]
+    timeout-minutes: 60
+    needs: [fmt, clippy, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: true
           install-system-deps: true
           swap-mb: 8192
+          shared-key: linux-stable
 
       - name: Cache benchmark dataset (GloVe 100d)
         id: cache-benchmark
@@ -259,59 +659,80 @@ jobs:
         shell: bash
 
       - name: Run tests (Audit profile, core)
-        timeout-minutes: 25
-        run: cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
+        # FIND-392: explicit -p per default-member (vantadb, python, memory,
+        # server, mcp) preserves prior default-members coverage; --locked
+        # prevents Cargo.lock drift.
+        run:
+          cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
+          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
+          --locked
+
+      - name: Upload test report (failures only)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-linux
+          path: junit.xml
+          if-no-files-found: warn
 
   test-windows:
     name: Tests (Windows)
-    if: github.actor != 'dependabot[bot]'
     runs-on: windows-latest
-    timeout-minutes: 60
-    needs: [fmt, clippy]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Rust (Windows)
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
-        with:
-          toolchain: stable
-          components: clippy
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@7e35be21c2b94d972b1143087fabc27d7dc881ef # v2.9.1
-        with:
-          cache-bin: "false"
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@43aecc8d72668fbcfe75c31400bc4f890f1c5853 # v2.83.2
-        with:
-          tool: nextest
-
-      - name: Cargo check (Windows smoke test)
-        run: cargo check
-
-      - name: Clippy (Windows)
-        # CATEGORY: EXPERIMENTAL — excludes experimental crates.
-        run: cargo clippy --workspace --all-targets --all-features --exclude vantadb-wasm --exclude vantadb-server --exclude vantadb-mcp -- -D warnings
-
-      - name: Run quick integrity tests (Windows)
-        shell: pwsh
-        timeout-minutes: 30
-        run: cargo nextest run --profile ci-windows --features "cli,arrow,tls,opentelemetry"
-
-  test-macos:
-    name: Tests (macOS)
-    if: github.actor != 'dependabot[bot]'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    needs: [fmt, clippy]
+    timeout-minutes: 90
+    needs: [fmt, clippy, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          toolchain: 1.95.0
           components: clippy
           install-nextest: true
+          shared-key: windows-stable
+
+      - name: Cargo check (Windows smoke test)
+        # FIND-392: -p per default-member + --locked (same coverage as before).
+        run:
+          cargo check -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server
+          -p vantadb-mcp --locked
+
+      - name: Clippy (Windows)
+        # CATEGORY: EXPERIMENTAL — excludes experimental crates.
+        run:
+          cargo clippy --workspace --all-targets --all-features --exclude vantadb-wasm --exclude
+          vantadb-server --exclude vantadb-mcp --locked -- -D warnings
+
+      - name: Run quick integrity tests (Windows)
+        shell: pwsh
+        # FIND-392: -p per default-member + --locked (same coverage as before).
+        run:
+          cargo nextest run --profile ci-windows --features "cli,arrow,tls,opentelemetry"
+          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
+          --locked
+
+      - name: Upload test report (failures only)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-windows
+          path: junit.xml
+          if-no-files-found: warn
+
+  test-macos:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    needs: [fmt, clippy, secret-scan]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          components: clippy
+          install-nextest: true
+          shared-key: macos-stable
 
       - name: Install system dependencies
         env:
@@ -322,19 +743,311 @@ jobs:
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
 
       - name: Cargo check (macOS smoke test)
-        run: cargo check
+        # FIND-392: -p per default-member + --locked (same coverage as before).
+        run:
+          cargo check -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server
+          -p vantadb-mcp --locked
 
       - name: Clippy (macOS)
         # CATEGORY: EXPERIMENTAL — excludes experimental crates.
-        run: cargo clippy --workspace --all-targets --all-features --exclude vantadb-wasm --exclude vantadb-server --exclude vantadb-mcp -- -D warnings
+        run:
+          cargo clippy --workspace --all-targets --all-features --exclude vantadb-wasm --exclude
+          vantadb-server --exclude vantadb-mcp --locked -- -D warnings
 
       - name: Run tests (Audit profile, core)
         shell: bash
-        timeout-minutes: 25
-        run: cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
+        # FIND-392: -p per default-member + --locked (same coverage as before).
+        run:
+          cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
+          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
+          --locked
+
+      - name: Upload test report (failures only)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-macos
+          path: junit.xml
+          if-no-files-found: warn
+
+  tests-guard:
+    # FIND-787 (2026-11-26): un job que se salta reporta `skipped`, y GitHub
+    # cuenta `skipped` como required check SATISFECHO. Textual, en
+    # docs.github.com/en/pull-requests/reference/status-checks: "A job that is
+    # skipped will report its status as 'Success'. It will not prevent a pull
+    # request from merging, even if it is a required check." Medido en el
+    # push `43e41f055`: `Secret Scan` en rojo -> los tres `Tests
+    # (Linux/Windows/macOS)` quedaron `skipped` (`steps: []`, `runner` vacio,
+    # `started_at` 21:29:32Z POSTERIOR a `completed_at` 21:29:31Z: nunca
+    # vieron un runner) y el
+    # candado de `develop` se cerro con la suite SIN ejecutar un solo test.
+    # `Secret Scan` no esta entre los 14 contexts required de 23692587
+    # (eran 14 el 2026-11-26; hoy 15 con el guard de esta misma nota), asi
+    # que nada mas bloqueaba: el unico efecto del rojo fue apagar tres gates.
+    #
+    # Este job es la mitad que faltaba. `needs` + `if: always()` lo hacen
+    # correr SIEMPRE, incluso cuando los tres se saltaron, y convierte el
+    # `skipped` en ROJO nombrando el job. No reemplaza a los tres (ellos
+    # siguen siendo los required): agrega el unico veredicto que ellos no
+    # pueden dar -"se ejecuto?"- sin exigir que corran cuando `rust-scope` ya
+    # midio que no hay nada que medir.
+    #
+    # Por que NO un check que solo se publique cuando la suite ejecuta
+    # (la otra opcion de la fila): un context required ausente queda
+    # `Pending` para siempre -el deadlock de `FIND-765`, y la forma de
+    # `FIND-791`-. Un required TIENE que reportar en cada run; lo unico
+    # elegible es que el reporte de "no ejecuto" sea rojo. Eso es este job.
+    #
+    # No es el deadlock de FIND-765 justamente porque reporta siempre - y eso
+    # ahora es cierto en los DOS eventos: `ci-rust.yml` no lleva `paths:` ni en
+    # `pull_request:` (FIND-770) ni en `push:` (FIND-807), e `if: always()` no
+    # depende del evento ni del actor. Antes de FIND-807 esa frase solo era
+    # cierta para `pull_request`: el guard heredaba el `paths:` del workflow y
+    # no nacia en un push docs-only, asi que su context quedaba `Pending` y el
+    # unico motivo de que nadie lo viera era el bypass de admin.
+    #
+    # FIND-815 (2026-11-27): el guard juzgaba UNA cosa -si las suites
+    # ejecutaron-. Su rama legitima de skip (`rust-scope` midio "no hay Rust")
+    # tenia un borde que el propio FIND-787 documento como precondicion: en un
+    # PR docs-only, un `Secret Scan` en ROJO no bloqueaba nada, porque las
+    # suites no tenian por que correr y `Secret Scan` no es required. El caso
+    # real ya existio: en `43e41f055` el escaneo fallo. Ahora el guard juzga
+    # DOS cosas: (i) si las suites tocaban ejecutarse y no ejecutaron, y (ii)
+    # si un check UPSTREAM de las suites (`secret-scan`, `fmt`, `clippy`) esta
+    # rojo - en ese orden, para que un upstream rojo bloquee aunque el scope
+    # sea docs-only. El skip deja de ser "no hay Rust" y pasa a ser "no hay
+    # Rust Y los upstream estan verdes".
+    #
+    # Coste: CERO de runner para un PR docs-only con todo verde. No se agrega
+    # ningun job ni ningun step; el guard ya existia y ya corria siempre. Y no
+    # necesita tocar el ruleset: `Tests Executed (guard)` ya es required en
+    # `23692587`, asi que su rojo ya bloquea el merge.
+    #
+    # Que cuenta como "omitido legitimo" de los upstream, medido en el YAML y
+    # no supuesto: `secret-scan` (`:204`) y `fmt` (`:234`) NO llevan `if:` ni
+    # `needs:`, asi que se ejecutan en todo run - un `skipped` ahi es anomalo y
+    # el guard lo trata como rojo (fail-closed). El unico omitido legitimo es
+    # `clippy`, que si esta gateado por `rust-scope` (`:270-273`): se acepta
+    # `skipped` SOLO cuando `rust-scope` midio `false` y termino `success`.
+    name: Tests Executed (guard)
+    needs: [rust-scope, secret-scan, fmt, clippy, test, test-windows, test-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Mismo bloque que el resto de jobs del fichero, por el mismo motivo que
+    # documenta el `concurrency:` de workflow: hoy es inerte (el grupo de
+    # workflow serializa el ref), pero un cambio futuro de ese grupo no debe
+    # resucitar la clase en un check required.
+    concurrency:
+      group: tests-guard-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Fail when a required test check was skipped or an upstream check is red
+        env:
+          SCOPE: ${{ needs.rust-scope.outputs.rust }}
+          SCOPE_RESULT: ${{ needs.rust-scope.result }}
+          SECRET_SCAN: ${{ needs.secret-scan.result }}
+          FMT: ${{ needs.fmt.result }}
+          CLIPPY: ${{ needs.clippy.result }}
+          LINUX: ${{ needs.test.result }}
+          WINDOWS: ${{ needs.test-windows.result }}
+          MACOS: ${{ needs.test-macos.result }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+
+          # FIND-815: los upstream PRIMERO, y antes de la rama de skip. Un
+          # check que alimenta a las suites y esta rojo bloquea aunque
+          # `rust-scope` haya medido que no hay Rust que compilar.
+          upstream=""
+          for entry in "Secret Scan (gitleaks + secretlint)=${SECRET_SCAN:-unknown}" "Format Check=${FMT:-unknown}"; do
+            job="${entry%=*}"
+            case "${entry##*=}" in
+              success) echo "  ${job} -> success (upstream ok)" ;;
+              *) upstream="${upstream}${job} (${entry##*=}); "
+                 echo "::error::${job} reported '${entry##*=}' - it feeds the test suites, so this gate is red even when they are out of scope (FIND-815)" ;;
+            esac
+          done
+
+          # Clippy es el tercero, y el UNICO cuyo omitido puede ser legitimo:
+          # esta gateado por `rust-scope`. Se normaliza a `success` solo en ese
+          # caso; cualquier otro valor cae en el `*)` y es rojo.
+          clippy="${CLIPPY:-unknown}"
+          if [ "$clippy" = "skipped" ] && [ "${SCOPE:-}" = "false" ] && [ "${SCOPE_RESULT:-}" = "success" ]; then
+            clippy="success"
+            echo "  Clippy Lints -> skipped (rust-scope measured: nothing to compile)"
+          fi
+          case "$clippy" in
+            success) echo "  Clippy Lints -> success (upstream ok)" ;;
+            *) upstream="${upstream}Clippy Lints (${clippy}); "
+               echo "::error::Clippy Lints reported '${clippy}' - it feeds the test suites, so this gate is red even when they are out of scope (FIND-815)" ;;
+          esac
+
+          if [ -n "$upstream" ]; then
+            echo "::error::A check upstream of the test suites failed: ${upstream}fix it and re-run - do not merge"
+            exit 1
+          fi
+
+          # Unico `skipped` legitimo: `rust-scope` MIDIO el diff (del PR o del
+          # rango de push, FIND-807) y no
+          # hay nada que el build Rust lea. No es una omision, es una decision
+          # con evidencia; el job la registra y pasa. Fail-closed en el resto:
+          # scope roto o sin valor -> se exige ejecucion. Desde FIND-815 esta
+          # rama solo se alcanza con los tres upstream verdes.
+          if [ "${SCOPE:-}" = "false" ] && [ "${SCOPE_RESULT:-}" = "success" ]; then
+            echo "rust-scope measured the diff: not a Rust change -> the test suites are out of scope"
+            exit 0
+          fi
+
+          failed=""
+          for entry in "Tests (Linux)=${LINUX:-unknown}" "Tests (Windows)=${WINDOWS:-unknown}" "Tests (macOS)=${MACOS:-unknown}"; do
+            job="${entry%=*}"
+            case "${entry##*=}" in
+              success|failure) echo "  ${job} -> ${entry##*=} (executed)" ;;
+              *) failed="${failed}${job} (${entry##*=}); "
+                 echo "::error::${job} reported '${entry##*=}' (actor ${ACTOR:-unknown}) - a required check satisfied by a skip measured nothing (FIND-787)" ;;
+            esac
+          done
+
+          if [ -n "$failed" ]; then
+            echo "::error::The required test suite did not execute: ${failed}fix the upstream cause and re-run - do not merge on a skip"
+            exit 1
+          fi
+          echo "All three required test suites executed"
+
+  test-embedding-features:
+    name: Tests (embeddings features)
+    # FIND-489: el gate NO corria los tests del lib con `remote-inference` ni con
+    # `embed-local`, asi que un contrato roto del brazo vectorial llego a `develop`
+    # con 5 tests preexistentes en rojo y ningun check lo vio (FIND-413). Con esas
+    # features cambia el contrato del operador vectorial (provider caido -> error,
+    # no 0 hits) y el `cfg` de `LlmCfg::for_local_model` solo tiene llamador en el
+    # build `embed-local`, asi que hacen falta **las dos** combinaciones por separado.
+    # Es un job de LIB: lo que cambia con esas features es el contrato, y los tests
+    # del lib lo cubren sin red (el embedder se inyecta).
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [fmt, clippy, secret-scan]
+    # Matriz: las 2 combinaciones en paralelo (~18 min pared en vez de ~36).
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [remote-inference, embed-local]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          install-nextest: true
+          install-system-deps: true
+          swap-mb: 8192
+          shared-key: embedding-${{ matrix.features }}
+
+      - name: Run lib tests (${{ matrix.features }})
+        run:
+          cargo nextest run -p vantadb --lib --profile audit --features
+          "cli,arrow,tls,opentelemetry,${{ matrix.features }}" --locked
+
+      # FIND-927 (seguimiento, 2026-12-01): el gate de FIND-927 (`query_embed_hook`
+      # perezoso, contador de construcciones) vive en `vantadb-mcp`, no en el
+      # lib, y su contrato **exige un proveedor compilado**: sin `embed-local`
+      # el hook es `None` y "con vector usable" construye **cero** veces, que es
+      # lo correcto pero no lo que el test afirma. Por eso el fichero lleva
+      # `#![cfg(any(feature = "embed-local", feature = "remote-inference"))]` y
+      # esta lane lo ejecuta con la feature: si se quita el step, el `cfg` lo
+      # deja sin correr en ninguna parte — la clase que `FIND-914`/`FIND-919`
+      # vienen peleando. `--no-tests=fail`: un `cfg` que se apaga no puede
+      # pasar como verde vacío.
+      - name: Run the lazy-hook gate (mcp, embed-local only)
+        if: matrix.features == 'embed-local'
+        run: >-
+          cargo nextest run -p vantadb-mcp --test find927_lazy_embed_hook
+          --features embed-local --profile audit --locked --no-tests=fail
+
+  test-no-embedding-provider:
+    name: Tests (no embedding provider)
+    # FIND-914 (declarado por el cierre de EGO-07). El comportamiento que estos
+    # dos tests prueban -"un put con `embed_on_put` y SIN proveedor falla y
+    # NOMBRA la feature que lo haría funcionar"- no lo medía ninguna lane de CI,
+    # y el motivo era estructural, no un olvido: los tests llevan
+    # `#[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]`
+    # (`src/sdk/api/memory.rs:3564` y `:3602`) y toda lane que compila el lib
+    # enciende uno de los dos:
+    #   - `Tests (Linux/Windows/macOS)` pasan `-p vantadb … -p vanta-memory` en
+    #     la MISMA invocación, y `vanta-memory/Cargo.toml:59` enciende
+    #     `remote-inference` sobre `vantadb`: la unificación de features vuelve
+    #     la rama inalcanzable;
+    #   - `Tests (embeddings features)` agrega uno por leg;
+    #   - `clippy --all-features` agrega los dos.
+    # El `cfg` protege los tests de medir el path de Ollama (`localhost:11434`)
+    # a cambio de no ejecutarse nunca. Esta lane produce el build que faltaba.
+    #
+    # Trampa 1 - aislamiento de features: `-p vantadb` SOLO. Sin
+    # `-p vanta-memory` y sin `--workspace`, que es por donde vuelve el
+    # proveedor. Nada más lo enciende: `vanta-memory` no es dependencia de
+    # `vantadb` y el `[dev-dependencies]` del root no activa ninguna de las dos.
+    # Ninguno de `cli`/`arrow`/`tls`/`opentelemetry`/`server` las enciende
+    # (`Cargo.toml:156-194`).
+    #
+    # Trampa 2 - el feature set (`FIND-829`): `--no-default-features` PELADO no
+    # compila el binario de test. Medido 2026-12-01: `cargo check -p vantadb
+    # --lib --no-default-features` pasa (3m27s) pero el test no -
+    # `error[E0425]: cannot find function \`disk_backend\` … src/migration.rs:918`,
+    # exit 101, porque el arm de `disk_backend()` existe sólo con `fjall` o
+    # `rocksdb`. **Mínimo medido que compila el test binary y NO enciende
+    # proveedores: 1 feature, `fjall`** (`--no-default-features --features
+    # "fjall"`, 5m07s, los 2677 tests del lib compilan). No se usa el set de
+    # `Tests (Linux)` (`cli,arrow,tls,opentelemetry`): `fjall` pelado ya
+    # compila y cuesta una fracción. `--no-default-features` es deliberado, no
+    # cosmético: con los defaults puestos, un futuro `default = [..,
+    # remote-inference]` reintroduciría el proveedor sin tocar esta línea.
+    #
+    # El filtro es su propia prueba negativa: es el regex de esos DOS tests, así
+    # que si alguien enciende uno de los dos proveedores a mano los tests dejan
+    # de existir, el filtro selecciona 0 y `--no-tests=fail` lo vuelve ROJO en
+    # vez de un verde que no midió nada. Medido 2026-12-01, mismo comando:
+    #   sin proveedores    -> "2 tests run: 2 passed, 2675 skipped" (0.9 s)
+    #   +remote-inference  -> "Starting 0 tests across 1 binary (2861 tests
+    #                         skipped)" + "error: no tests to run"
+    # `--status-level pass` es lo que hace legible la evidencia en el log: sin
+    # él (perfil `audit`, status-level slow) los PASS no se imprimen y la
+    # verificación del contrato -"los dos aparecen EJECUTADOS, con su nombre"-
+    # dependería de creerle al summary. No es `all`: imprime 2600 líneas SKIP.
+    #
+    # Trampa 3, medida en `FIND-907`: actionlint se cuelga si se editan líneas
+    # de un bloque `run:` certificado. Este bloque vive en `ci-rust.yml` y no
+    # toca `snapshot-certification.yml`.
+    #
+    # No entra al ruleset en el mismo commit: un job nuevo gana su historial en
+    # rojo-y-mirar antes de bloquear un merge (mismo criterio que
+    # `feature-combos`, FIND-219). Tampoco entra en `tests-guard`, que juzga las
+    # tres suites required. `timeout-minutes: 30` es presupuesto, no medición:
+    # el compile de `fjall` pelado medido caliente en Windows tarda 5m07s; el
+    # primer run de CI es la medición del frío.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [fmt, clippy, secret-scan]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          install-nextest: true
+          install-system-deps: true
+          swap-mb: 8192
+          shared-key: no-embedding-provider
+
+      - name: Run the no-provider tests (EGO-07)
+        run:
+          cargo nextest run -p vantadb --lib --profile audit --no-default-features
+          --features "fjall" -E "test(/embed_on_put.*without_provider/)"
+          --no-tests=fail --locked --status-level pass
 
   msrv:
-    name: MSRV Check (1.94.1)
+    name: MSRV Check (1.95.0)
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -343,12 +1056,13 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          toolchain: 1.94.1
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          toolchain: 1.95.0
           install-nextest: false
           install-llvm-cov: false
 
       - name: cargo check (MSRV, core)
-        run: cargo check
+        run: cargo check --locked
 
   minimal-versions:
     name: Minimal Versions Check (-Zminimal-versions)
@@ -357,12 +1071,13 @@ jobs:
     timeout-minutes: 30
     # CATEGORY: EXPERIMENTAL — nightly-only -Zminimal-versions is unstable.
     # Failure does not indicate a regression in default builds.
-    continue-on-error: true
+    continue-on-error: true # CATEGORY: NON-CRITICAL - senal advisory de resolucion con -Zminimal-versions: puede fallar por versiones no publicadas; no bloquea el merge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: false
           install-llvm-cov: false
@@ -374,18 +1089,20 @@ jobs:
     name: Code Coverage (cargo-llvm-cov)
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: [fmt, clippy]
+    timeout-minutes: 60
+    needs: [fmt, clippy, secret-scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: llvm-tools-preview
           install-nextest: true
           install-llvm-cov: true
           install-system-deps: true
           swap-mb: 8192
+          shared-key: linux-coverage
 
       - name: Cache benchmark dataset (GloVe 100d)
         id: cache-benchmark
@@ -400,12 +1117,12 @@ jobs:
         shell: bash
 
       - name: Run tests with coverage
-        timeout-minutes: 25
         # CATEGORY: EXPERIMENTAL — --exclude flags skip experimental crates (server, mcp, wasm).
         run: |
           cargo llvm-cov nextest \
             --profile audit \
             --workspace \
+            --locked \
             --features "cli,arrow,tls,opentelemetry" \
             --exclude vantadb-wasm \
             --exclude vantadb-server \
@@ -414,14 +1131,14 @@ jobs:
             --ignore-filename-regex '(tests/|benches/|crash_injection)' \
             2>&1
           echo "--- Coverage Summary ---"
-          cargo llvm-cov report \
+          cargo llvm-cov report --locked \
             --ignore-filename-regex '(tests/|benches/)'
 
       - name: Enforce coverage threshold (>=80%, ADR-015 coverage policy)
         shell: bash
         run: |
           # ADR-015-coverage-policy: root-gate 80% en CI (bindings/wasm/server/mcp miden en runners nativos)
-          cargo llvm-cov report --json \
+          cargo llvm-cov report --locked --json \
             --ignore-filename-regex '(tests/|benches/)' \
             | python3 -c "
           import sys, json
@@ -439,25 +1156,117 @@ jobs:
           "
 
       - name: Upload coverage report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lcov
           path: lcov.info
           if-no-files-found: warn
 
+  wasm-scope:
+    # FIND-725: the WASM gate decided on `github.event.head_commit.modified`, which
+    # holds the files of the LAST commit of the push only. A multi-commit push whose
+    # tip was a docs commit skipped the browser tests even when an earlier commit of
+    # the same push touched vantadb-wasm/ (run 45510840907: head `ec1bf9d58` = docs
+    # => `WASM (wasm-pack browser tests)` reported `skipped`). This job answers
+    # "did the push touch vantadb-wasm/?" over the whole push range and publishes it
+    # as an output; `wasm-test` consumes it.
+    #
+    # The trigger was never wrong: `on.push.paths` already uses a two-dot diff of the
+    # push range (workflow-syntax §"Git diff comparisons"). Only the job predicate
+    # disagreed with it.
+    #
+    # Fail-open by design: a missing/unresolvable base, a failed diff, a failed
+    # scope job or a non-push event runs the tests. A false positive costs ~2 min;
+    # a false negative loses WASM coverage silently (`skipped`, not `failure`).
+    #
+    # Dependabot PRs skip it: `wasm-test` is excluded for that actor anyway, and
+    # unlike fmt/clippy/audit/deny/osv/machete this job is NOT a required check
+    # (FIND-472), so the guard costs no coverage.
+    name: WASM Scope (push range)
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      wasm: ${{ steps.changed.outputs.wasm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Shallow clone is enough: the base commit is fetched by SHA below (same
+        # trick as adr-gate) and a tree diff needs no history.
+
+      - name: Detect vantadb-wasm changes in the push range
+        id: changed
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          # `pull_request` carries no `event.before`: keep the previous behaviour
+          # (always run) instead of inventing a range. `workflow_dispatch` used to
+          # fall through the old predicate and skip the job — a manual dispatch now
+          # runs the tests, which is the intended reading of "run the WASM gate".
+          if [ "$EVENT_NAME" != "push" ]; then
+            echo "event=$EVENT_NAME (not a push) — running the WASM tests"
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # First push of a branch: `before` is all zeros, there is no range to diff.
+          if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "$ZERO_SHA" ]; then
+            echo "first push of ${GITHUB_REF#refs/heads/} (before=$PUSH_BEFORE) — running the WASM tests"
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git fetch --depth 1 origin "$PUSH_BEFORE"; then
+            echo "::warning::cannot fetch base commit $PUSH_BEFORE — fail-open: running the WASM tests"
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # `--no-renames`: with rename detection a file MOVED out of vantadb-wasm/
+          # prints only its new path — a false negative. `-z` + `quotePath=false`:
+          # git C-quotes non-ASCII paths by default ("vantadb-wasm/src/\303\261.rs"),
+          # so the leading quote breaks the `^vantadb-wasm/` match.
+          if ! changed="$(git -c core.quotePath=false diff --name-only --no-renames -z "$PUSH_BEFORE" "$PUSH_AFTER" | tr '\0' '\n')"; then
+            echo "::warning::git diff $PUSH_BEFORE..$PUSH_AFTER failed — fail-open: running the WASM tests"
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "--- files changed in $PUSH_BEFORE..$PUSH_AFTER ---"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -q '^vantadb-wasm/'; then
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "wasm=false" >> "$GITHUB_OUTPUT"
+          fi
+
   wasm-test:
     name: WASM (wasm-pack browser tests)
+    needs: [wasm-scope]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # CATEGORY: BEST-EFFORT — WASM is Tier 3 Experimental.
     # Browser tests require wasm-pack + Chrome. Failures are non-blocking.
-    continue-on-error: true
-    if: github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' || (github.event_name == 'push' && contains(github.event.head_commit.modified, 'vantadb-wasm/')))
+    continue-on-error: true # CATEGORY: EXPERIMENTAL - target wasm (browser) experimental: el gate de WASM no bloquea el PR; el contrato de la API lo fija el gate de docs
+    # `!cancelled()` on purpose (not `always()`): with no status function GitHub
+    # applies an implicit `success()` over `needs`, so a failed/timed-out scope job
+    # would skip the tests — the silent-coverage hole this task closes, reopened
+    # through the dependency. `result != 'success'` is the fail-open branch.
+    if: >-
+      !cancelled() && github.actor != 'dependabot[bot]' &&
+      (needs.wasm-scope.outputs.wasm == 'true' || needs.wasm-scope.result != 'success')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.13.1 --locked
+      - name: Install wasm-pack (prebuilt binary, no cargo compile)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: wasm-pack
 
       - name: Install wasm target
         run: rustup target add wasm32-unknown-unknown
@@ -471,6 +1280,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: [fmt, clippy]
     # CATEGORY: EXPERIMENTAL — server, MCP, WASM, and adapter crates. These
     # crates are not in workspace default-members; this job checks them so
     # regressions surface in CI. Must pass before merge.
@@ -479,19 +1289,20 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
       - name: Check experimental server + MCP + WASM crates
-        run: cargo check -p vantadb-server -p vantadb-mcp -p vantadb-wasm
+        run: cargo check -p vantadb-server -p vantadb-mcp -p vantadb-wasm --locked
 
       - name: Check experimental adapter crates
         # providers/* are intentionally NOT workspace members (MSVC linker
         # crash on Windows) — check them individually via --manifest-path.
         run: |
-          cargo check --manifest-path providers/openai/Cargo.toml
-          cargo check --manifest-path providers/ollama/Cargo.toml
-          cargo check --manifest-path providers/litellm/Cargo.toml
+          cargo check --manifest-path providers/openai/Cargo.toml --locked
+          cargo check --manifest-path providers/ollama/Cargo.toml --locked
+          cargo check --manifest-path providers/litellm/Cargo.toml --locked
 
   release-combo:
     # FIND-231: no job compiled the release profile of the published binaries
@@ -518,18 +1329,56 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
       - name: Check release combo — vanta-cli (server + jemalloc)
-        run: cargo check --release --features "server,jemalloc" --package vantadb --bin vanta-cli
+        run: cargo check --release --features "server,jemalloc" --package vantadb --bin vanta-cli --locked
 
       - name: Check release combo — vantadb-server (jemalloc)
-        run: cargo check --release --features "jemalloc" --package vantadb-server
+        run: cargo check --release --features "jemalloc" --package vantadb-server --locked
+
+  feature-combos:
+    # FIND-219: the operator build documented in
+    # docs/user/operations/DEPLOYMENT_GUIDE.md:65 - `cli,server,tls,opentelemetry,
+    # advanced-tokenizer,remote-inference` - had no gate. It is not a subset of an
+    # existing lane: the test lanes carry `arrow` in place of
+    # `advanced-tokenizer`, so this build also covers the branch where the
+    # columnar code path is OFF while `server` is ON, which `clippy
+    # --all-features` can never reach (features are additive; the union build
+    # compiles exactly one combination).
+    # Scope and cost are the contract: `check` - not a test lane - because the
+    # behaviour is already covered per feature by the test lanes, and this is a
+    # build promise. Measured peers on run 45949538624: Release Combo 1.6 min,
+    # Experimental Crates Check 1.6 min, so ~2 min for this one.
+    # The ledger this job answers to is docs/feature-matrix.md §2 row 6: change
+    # the feature string there in the same commit, or the matrix starts lying.
+    # Not added to the `develop` ruleset on purpose: a new combination should
+    # earn its track record in red-and-look before it can block a merge.
+    name: Feature Combo (server-full)
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [fmt, clippy]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          install-system-deps: true
+          swap-mb: 4096
+
+      - name: Check server-full (the documented self-hosted build)
+        run: cargo check --locked --features "cli,server,tls,opentelemetry,advanced-tokenizer,remote-inference" --package vantadb
 
   audit:
     name: Security Audit
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO.
+    # Este check es barato (cargo-audit: sin el, un bump con CVE entra sin mirar) y es required: si se omite, un PR de
+    # Dependabot mergearia sin el. Los jobs caros siguen blindados.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -537,12 +1386,13 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@25f25a6eff908c77b40880d0b1f5d2a032b6e75a # v2.83.4
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-audit
 
@@ -558,7 +1408,10 @@ jobs:
     # desktop/fuzz/providers/node locks). Pinned v2.6.0 via go install;
     # runner Go auto-switches toolchain via GOTOOLCHAIN.
     name: OSV-Scanner
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO.
+    # Este check es barato (OSV-Scanner: segundos y detecta CVEs nuevas en el lockfile) y es required: si se omite, un PR de
+    # Dependabot mergearia sin el. Los jobs caros siguen blindados.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -567,7 +1420,7 @@ jobs:
       - name: Install osv-scanner (pinned v2.6.0)
         run: |
           mkdir -p "${{ runner.temp }}/bin"
-          curl -sSL "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64" -o "${{ runner.temp }}/bin/osv-scanner"
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64" -o "${{ runner.temp }}/bin/osv-scanner"
           echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  ${{ runner.temp }}/bin/osv-scanner" | sha256sum -c -
           chmod +x "${{ runner.temp }}/bin/osv-scanner"
           echo "${{ runner.temp }}/bin" >> "$GITHUB_PATH"
@@ -581,7 +1434,10 @@ jobs:
     # (build.rs usage + #[path] shared harness); this gate fails on any NEW
     # unjustified unused dep. Pinned 0.9.2, --locked for reproducibility.
     name: Unused Deps (cargo-machete)
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO.
+    # Este check es barato (cargo-machete: segundos, deps sin usar) y es required: si se omite, un PR de
+    # Dependabot mergearia sin el. Los jobs caros siguen blindados.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -589,6 +1445,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -597,35 +1454,32 @@ jobs:
         run: cargo install cargo-machete --version 0.9.2 --locked
 
       - name: Unused dependency check (workspace + standalone crates)
-        run: cargo machete --with-metadata . vantadb-python vantadb-server vantadb-mcp vantadb-wasm vanta-memory vanta-proxy feature-freez/desktop/src-tauri vantadb-node
+        run:
+          cargo machete --with-metadata . vantadb-python vantadb-server vantadb-mcp vantadb-wasm
+          vanta-memory vanta-proxy vantadb-node
 
   miri:
     name: Miri (UB Detection)
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     needs: [fmt, clippy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Rust (Nightly + Miri)
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+      - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: miri
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@7e35be21c2b94d972b1143087fabc27d7dc881ef # v2.9.1
-        with:
-          shared-key: miri-cache
-
-      - name: Install system dependencies
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libclang-dev clang librocksdb-dev
+          install-system-deps: true
+          shared-key: miri-nightly
 
       - name: Miri Setup (core)
+        # No --locked: `miri setup` builds a sysroot from rust-src with its own
+        # lockfile via rustc-build-sysroot — extra cargo flags are not forwarded
+        # to it, so --locked would be a silent no-op here (it is applied to the
+        # workspace `cargo test` that `miri test` invokes below).
         run: cargo +nightly miri setup --manifest-path Cargo.toml -p vantadb
         env:
           MIRI_NO_HOST_FALLBACK: 1
@@ -634,11 +1488,43 @@ jobs:
         # Run WITHOUT the `roaring` feature: croaring is C FFI that Miri cannot
         # execute. FilterBitset falls back to the pure-Rust Vec<u64> impl so the
         # engine's from_raw_parts/alignment paths still run under the checker.
-        run: cargo +nightly miri test --manifest-path Cargo.toml -p vantadb --no-default-features --features "cli,fjall,memmap2,fs2" -- miri
+        # FIND-591: `encryption` is now part of the gate so the decrypted-blob
+        # decode paths and `miri_aead_*` run under the checker. `cpufeatures`
+        # 0.3 detects `cfg(miri)` and disables CPU-feature detection
+        # (`cpufeatures-0.3.0/src/miri.rs`), so `aes`/`polyval` fall back to
+        # their software backend — no extra `--cfg` needed.
+        run:
+          cargo +nightly miri test --manifest-path Cargo.toml -p vantadb --no-default-features
+          --locked --features "cli,fjall,memmap2,fs2,encryption" -- miri
         env:
           MIRI_NO_HOST_FALLBACK: 1
           # Header::new reads SystemTime::now() when opening the engine;
           # Miri blocks clock_gettime(REALTIME) under default isolation.
+          MIRIFLAGS: "-Zmiri-disable-isolation"
+          RUSTFLAGS: "-Zrandomize-layout"
+
+      # The step above runs `-p vantadb` only, so `vanta-memory` never met the
+      # checker: `vanta-memory/tests/cascade_compaction_count.rs` (FIND-826 D3,
+      # the cascade compacts once and not once per record) was silent, not
+      # clean — a checker that never sees a file cannot complain about it.
+      #
+      # First run is the measurement; this lane never ran it. Two candidate
+      # surfaces, both addressed below: `jiff::Timestamp::now()` needs
+      # REALTIME (isolation disabled) and `tracing::subscriber::set_default`
+      # is a thread-local, which Miri supports. The dev-deps pull
+      # `vantadb/{remote-inference,cli,fjall}` — compiled, not executed (the
+      # test opens `BackendKind::InMemory`), and `roaring`/croaring is NOT in
+      # that graph (the workspace dep is `default-features = false`), so no C
+      # FFI is reachable. If it goes red on an unsupported op, the fix is
+      # `#[cfg_attr(miri, ignore)]` WITH the reason in `vanta-memory/` — and
+      # then the coverage still does not exist, and it has to say so here.
+      # Do not silence it with a tolerance.
+      - name: Miri Test (vanta-memory — cascade compaction)
+        run:
+          cargo +nightly miri test --manifest-path Cargo.toml -p vanta-memory
+          --test cascade_compaction_count --locked
+        env:
+          MIRI_NO_HOST_FALLBACK: 1
           MIRIFLAGS: "-Zmiri-disable-isolation"
           RUSTFLAGS: "-Zrandomize-layout"
 
@@ -647,8 +1533,11 @@ jobs:
       # CATEGORY: BEST-EFFORT — TB can flag false-positives; failures reviewed
       # manually, do not gate releases.
       - name: Miri Test (tree borrows - best effort)
-        continue-on-error: true
-        run: cargo +nightly miri test --manifest-path Cargo.toml -p vantadb --no-default-features --features "cli,fjall,memmap2,fs2" -- miri
+        continue-on-error: true # CATEGORY: BEST-EFFORT - Miri es best-effort por diseno (tree borrows): el gate real de UB es el job `miri`, que es required
+        # FIND-591: same `encryption` coverage as the step above.
+        run:
+          cargo +nightly miri test --manifest-path Cargo.toml -p vantadb --no-default-features
+          --locked --features "cli,fjall,memmap2,fs2,encryption" -- miri
         env:
           MIRI_NO_HOST_FALLBACK: 1
           MIRIFLAGS: "-Zmiri-disable-isolation -Zmiri-tree-borrows"
@@ -656,7 +1545,10 @@ jobs:
 
   deny:
     name: Dependency Policy Check
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO.
+    # Este check es barato (deny.toml: politica de licencias y advisories) y es required: si se omite, un PR de
+    # Dependabot mergearia sin el. Los jobs caros siguen blindados.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -664,12 +1556,13 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@25f25a6eff908c77b40880d0b1f5d2a032b6e75a # v2.83.4
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-deny
 
@@ -690,20 +1583,47 @@ jobs:
     needs: [fmt, clippy]
     # CATEGORY: BEST-EFFORT — nightly ASan can produce false positives.
     # Failures are reviewed manually. Does not gate releases.
-    continue-on-error: true
+    #
+    # MEASURED 2026-11-29 — does this tolerance still buy anything? `gh run
+    # view --json jobs` + `gh api .../actions/jobs/<id>` over the last 20 push
+    # runs of this workflow: 17 green, 1 skipped, 2 red (step-level, not
+    # job-level: a job `success` under this key can hide a failed step).
+    #   - ad7c029e7 (run 46228282313, latest complete): job `success`, step
+    #     `success`, 10m46s of the 75m budget (05:27:44 -> 05:38:30). The
+    #     tolerance was not exercised. Same at cb1c3a26e's push.
+    #   - The 2 reds were REAL, not nightly noise:
+    #     * 9b5d7d69b (run 46105912226, 2026-11-28): 3 tests in
+    #       `certified_delete` FAILED (SIGABRT, exit 101). That run concluded
+    #       `success` — this key is the only reason it stayed green.
+    #     * 379988faa (run 45976720683, 2026-11-27): same step failed (that
+    #       run was red for coverage, so this one was at least visible).
+    #   Both were fixed afterwards by real code work (d791f523e FIND-826 D2 /
+    #   FIND-903, then 4a7c15b34 FIND-675), which is why every run since is
+    #   green. Zero false positives in the window, one real red swallowed.
+    # READING IT: cost is NOT what justifies this key — 10m46s is affordable
+    # and the scope is already narrow (`-p vantadb`, Heavy tier skipped below,
+    # 16 `--skip`s). The owner decided to DROP it (2026-11-29): ASan is now a
+    # blocking signal. Evidence behind the decision, measured over the last 20
+    # push runs: 17 green, 2 red, 1 omitted; ZERO false positives; the last run
+    # spent 10m46s of a 75m budget, so the tolerance was never used for cost —
+    # and on 2026-11-28 it swallowed a real red (3 `certified_delete` tests in
+    # SIGABRT, run concluded `success`). A red here is now a red to fix.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install nightly
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: ./.github/actions/rust-setup
         with:
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: rust-src
+          install-system-deps: true
+          shared-key: asan-nightly
 
-      - name: Install system deps
+      - name: Install system deps (llvm-symbolizer)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libclang-dev clang librocksdb-dev llvm
+          sudo apt-get install -y llvm
 
       # FIND-226: without llvm-symbolizer the ASan/LSan leak report printed raw
       # addresses only (BuildId + offsets) — no triage possible. apt `llvm`
@@ -724,7 +1644,8 @@ jobs:
           echo "ASAN_SYMBOLIZER_PATH=$SYMBOLIZER" >> "$GITHUB_ENV"
           echo "Using symbolizer: $SYMBOLIZER"
 
-      # CATEGORY: BEST-EFFORT — job-level continue-on-error covers this
+      # CATEGORY: BLOCKING since 2026-11-29 — the job-level continue-on-error
+      # was removed, so a failure here fails the job (and the workflow).
       # FIND-236 (2026-10-04): `sift1m_competitive_benchmark` is skipped below —
       # it carries a release-only guard that panics in debug by design
       # (tests/certification/competitive_bench.rs:64), keeping this job red with
@@ -747,6 +1668,7 @@ jobs:
             --lib --tests --bins \
             --target x86_64-unknown-linux-gnu \
             --package vantadb \
+            --locked \
             --features "cli,arrow,tls,opentelemetry" \
             --config 'target.x86_64-unknown-linux-gnu.rustflags = ["-Zsanitizer=address", "-Cunsafe-allow-abi-mismatch=sanitizer"]' \
             -- \
@@ -772,71 +1694,131 @@ jobs:
           LSAN_OPTIONS: "suppressions=.lsan_suppressions"
 
   sanitizer-tsan:
-    name: TSan (ThreadSanitizer)
-    if: github.actor != 'dependabot[bot]'
+    # FIND-737 (2026-11-28): ThreadSanitizer lane, reintroduced with an
+    # INSTRUMENTED `std` (`-Zbuild-std`). The lane was retired in FIND-734
+    # because its 243 reports were all one class and none was adjudicable:
+    # `std::sync::Mutex`, `Once`/`OnceLock` and `Arc` refcounts are futex and
+    # atomics INSIDE `std`, which ships precompiled — neither the libc
+    # `pthread_mutex` interceptor nor the atomics instrumentation ever fires
+    # (CI_POLICY §"TSan lane"). The Rust Unstable Book says it outright: a
+    # sanitizer without an instrumented std produces false positives.
+    #
+    # THE MEASURABLE RULE, and the only thing this job claims: after the std
+    # class is suppressed, a single report whose stack names engine code fails
+    # the job. The warning count is NOT the verdict — warn #42 reached
+    # `src/index/distance/kernels.rs:275` with no harness and no dependency
+    # frame, indistinguishable from a real double free in `FjallInner`'s
+    # teardown. A lane that counts warnings is blind; a lane that asks "is there
+    # an engine frame left?" is not.
+    #
+    # Nightly is PINNED. `-Zsanitizer` and `-Zbuild-std` break between
+    # nightlies; `nightly-2026-10-02` is `1.101.0-nightly (c36f14571)`, the
+    # exact toolchain the cost was measured on (3.2 min / 164 MB to compile
+    # instrumented std, cold cache, no sccache; verified at
+    # https://static.rust-lang.org/dist/2026-10-02/channel-rust-nightly.toml).
+    # It is deliberately NOT `toolchain: nightly`: the recipe would drift
+    # silently on the next branch bump, exactly the way libtest's suppression
+    # list expired in 24 h.
+    #
+    # Linux x64 only, by design: `-Zbuild-std` under TSan is not usable on
+    # Windows or macOS. Trigger is `workflow_dispatch` — this is a heavy lane,
+    # never a red check on every pull request (CI_POLICY two-tier rule).
+    name: TSan (data races, instrumented std)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    needs: [fmt, clippy]
-    # CATEGORY: BEST-EFFORT — nightly TSan is unstable.
-    # Failures are reviewed manually. Does not gate releases.
-    continue-on-error: true
-    # FIND-227 (2026-10-03): chronic red is documented noise, not a VantaDB
-    # race. Evidence (runs 37090029650/565 reports, 37082038794/583): all
-    # from the `-p vantadb --lib` binary; families = std/libtest (mpmc
-    # Channel, test::run_test, compiler_copy/move), rayon StackJob/Sleep
-    # (fence sync), fjall/flume/crossbeam teardown, allocator ops
-    # (free/__tsan_memcpy). Root-cause class: std not instrumented (no
-    # `-Zbuild-std`) + TSan cannot see fences — rust-lang/rust#39608/#65097,
-    # rayon-rs/rayon#812/#1211; Rust Unstable Book §ThreadSanitizer.
-    # No tsan.supp on purpose (`race:` matches any frame — LLVM docs
-    # §Suppressions): targeted std/libtest suppressions remove only
-    # 17/565 reports (job stays red); converging would need blanket
-    # free/memcpy + fjall/flume/rayon suppressions (over-suppression).
-    # Decision: status quo (best-effort) — full analysis in
-    # docs/dev/tasks/FIND-227.md.
+    # Cold instrumented std + engine graph + the audit suite under TSan's
+    # slowdown. Generous on purpose: a timeout kill is not a verdict.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    concurrency:
+      group: tsan-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install nightly
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+      - uses: ./.github/actions/rust-setup
         with:
-          toolchain: nightly
+          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          toolchain: nightly-2026-10-02
+          components: rust-src
+          install-nextest: true
+          install-system-deps: true
+          free-disk: true
+          swap-mb: 8192
+          shared-key: tsan-instrumented-std
 
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libclang-dev clang librocksdb-dev
-
-      # CATEGORY: BEST-EFFORT — job-level continue-on-error covers this
-      - name: Test with ThreadSanitizer
-        run: |
-          cargo +nightly test \
-            --lib --tests --bins \
-            --target x86_64-unknown-linux-gnu \
-            --package vantadb \
-            --features "cli,arrow,tls,opentelemetry" \
-            --config 'target.x86_64-unknown-linux-gnu.rustflags = ["-Zsanitizer=thread", "-Cunsafe-allow-abi-mismatch=sanitizer"]' \
-            -- \
-            --skip test_benchmark_ \
-            --skip benchmark_internal \
-            --skip test_benchmark_internal_10k \
-            --skip sift1m_competitive_benchmark \
-            --skip hardware_certification_full \
-            --skip hnsw_hard_validation_certification \
-            --skip hnsw_core_logic_certification \
-            --skip recall_certification_runner \
-            --skip stress_protocol_certification \
-            --skip glove_dimension_scale \
-            --skip validate_sift_dataset_integrity \
-            --skip test_glove100_hnsw_basic \
-            --skip hnsw_recall_snapshot_baseline \
-            --skip hnsw_recall_snapshot_deterministic_across_scales \
-            --skip test_hybrid_ranking_metrics \
-            --skip deterministic_corpus_certifies_text_vector_hybrid_and_phrase_paths \
-            --skip extended_corpus_certifies_bm25_ranking_edge_cases_and_multi_namespace \
-            --skip concurrent_multi_namespace_stress \
-            --skip memory_volume_kpi_10k \
-            --skip test_triple_backend_parity_validation \
-            --skip zero_dim_vector_search_empty
+      - name: Run the engine suite under TSan with an instrumented std
+        # `cargo`, never `cargo +nightly`: rust-setup exports RUSTUP_TOOLCHAIN
+        # with the pin (FIND-701), and `+nightly` would override it with today's
+        # channel and defeat the pin.
+        #
+        # No `--locked`: `-Zbuild-std` resolves std's own dependency set from
+        # `rust-src`, which the workspace lockfile does not pin — same reason
+        # the `miri` job above omits it for the sysroot build.
+        #
+        # `exitcode=0`: TSan exits non-zero when it reports anything, which
+        # would turn harness noise into a red build before the verdict step can
+        # separate it from an engine finding. The exit status is not the gate;
+        # the engine-frame rule in the next step is.
         env:
-          TSAN_OPTIONS: "halt_on_error=0 exitcode=0 history_size=2"
+          RUSTFLAGS: "-Zsanitizer=thread -Cunsafe-allow-abi-mismatch=sanitizer"
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt:halt_on_error=0:exitcode=0:print_suppressions=1"
+        run: |
+          set -euo pipefail
+          cargo nextest run -p vantadb --profile audit \
+            --features "cli,arrow,tls,opentelemetry" \
+            -Zbuild-std --target x86_64-unknown-linux-gnu 2>&1 | tee tsan.log
+
+      - name: Verdict — a report with an engine frame blocks
+        if: always()
+        run: |
+          set -uo pipefail
+
+          if [ ! -s tsan.log ]; then
+            echo "::error::tsan.log is empty — the lane measured nothing"
+            exit 1
+          fi
+
+          sed -E 's/\x1b\[[0-9;]*m//g' tsan.log > tsan.plain
+
+          if ! grep -qE '^ *Summary .* [1-9][0-9]* tests? run' tsan.plain; then
+            echo "::error::no nextest summary in tsan.log — the suite did not finish, so this run has no verdict"
+            exit 1
+          fi
+
+          total="$(grep -c '^WARNING: ThreadSanitizer' tsan.plain || true)"
+          echo "reports in log: ${total} (volume is not the verdict)"
+
+          awk '
+            /^WARNING: ThreadSanitizer/ { engine = 0; next }
+            /^ *#[0-9]+ / { if ($0 ~ /vantadb::|(^|[[:space:]])src\//) engine = 1; next }
+            /^SUMMARY: ThreadSanitizer/ { if (engine) print }
+          ' tsan.plain > engine_reports.txt
+
+          if [ -s engine_reports.txt ]; then
+            count="$(wc -l < engine_reports.txt)"
+            echo "::error::${count} report(s) carry a vantadb frame after the std class is suppressed — that is a finding, not noise (FIND-737)"
+            sed 's/^/  /' engine_reports.txt
+            exit 1
+          fi
+
+          echo "no report carries an engine frame: the lane is alive"
+
+          fired="$(awk '/^Suppressions used:/ { seen = 1; next } seen && /^ *[-=]{5,} *$/ { seen = 0 } seen && $1 ~ /^[0-9]+$/ && $1 + 0 > 0 && $2 != "" { print }' tsan.plain)"
+          if [ -n "$fired" ]; then
+            echo "::warning::a suppressed class fired — re-reason it before trusting a green (CI_POLICY § TSan lane)"
+            printf '%s\n' "$fired"
+          else
+            echo "suppressed classes fired 0 times, as expected with an instrumented std"
+          fi
+
+      - name: Upload the TSan log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsan-log
+          path: |
+            tsan.log
+            engine_reports.txt
+          if-no-files-found: warn

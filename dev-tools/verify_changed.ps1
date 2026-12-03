@@ -18,8 +18,17 @@ try {
     if ($cg -and $hasIndex) {
         $changed = git diff --name-only HEAD 2>$null
         if ($changed) {
-            $affected = $changed | & "codegraph" affected --stdin --quiet 2>$null
-            if ($affected) { Write-Host "  affected: $($affected.Count) files" -ForegroundColor Magenta }
+            # 2026-11-28: `affected` was computed and THROWN AWAY — only the
+            # count was printed, so the list a gate could act on never left this
+            # block. A number without its subject is the defect the harness audit
+            # named ("the instrument must always print the size of its subject"):
+            # here the subject is the list, and the count alone cannot be checked.
+            $affected = @($changed | & "codegraph" affected --stdin --quiet 2>$null | Where-Object { $_ })
+            if ($affected) {
+                Write-Host "  affected: $($affected.Count) file(s) (codegraph, from $((@($changed)).Count) changed):" -ForegroundColor Magenta
+                $affected | Select-Object -First 20 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+                if ($affected.Count -gt 20) { Write-Host "    ... and $($affected.Count - 20) more" -ForegroundColor DarkGray }
+            }
         }
     }
 
@@ -30,6 +39,7 @@ try {
     run "fmt" ("cargo", "fmt", "--all", "--", "--check")
     run "check" (("cargo", "check", "-p", "vantadb") + $feats + @("-j", "2"))
     run "clippy" (("cargo", "clippy", "-p", "vantadb") + $feats + @("-j", "2", "--", "-D", "warnings"))
+    run "clippy-tests" (("cargo", "clippy", "-p", "vantadb") + $feats + @("--tests", "-j", "2", "--", "-D", "warnings"))
 
     # docs-coverage: solo si cambió código fuente/bindings/docs/api y el script existe (si no, skip silencioso)
     $docsScript = "$ProjectRoot\scripts\validate-docs-coverage.ps1"

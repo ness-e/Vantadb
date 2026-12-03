@@ -1,6 +1,8 @@
 //! Wire-format helpers for reading and writing VantaDB memory records
 //! to/from internal node representations and JSONL export lines.
 
+pub mod tsfmt;
+
 #[cfg(test)]
 use super::builder::Embedded;
 use super::types::*;
@@ -51,12 +53,52 @@ pub const FIELD_QUARANTINE_REVIEW_DUE_MS: &str = "__vanta_quarantine_review_due_
 /// node as interleaved `ListFloat` pairs (ADR-019). Kept out of the
 /// bincode-graph so old databases read missing keys as `None`.
 pub const SPARSE_VECTOR_EXT_KEY: &str = "__vanta_sparse_vector";
+/// FIND-485: why an `INSERT` with an auto-embedded `text` field ended up
+/// **without** a vector. Present only on degraded writes; **absent** means the
+/// auto-embedding never ran (explicit `VECTOR`, no `text`, or empty text).
+///
+/// Values: `failed` (provider errored — e.g. no provider reachable),
+/// `synthetic` (provider has no real model session, so the vector is not
+/// semantic) and `unavailable` (build without the `remote-inference` feature,
+/// so there is no provider at all).
+///
+/// A plain relational key so it round-trips through storage and every read
+/// surface that returns raw fields shows it (`vanta-cli query … --json` lists
+/// all of them); the error detail stays in the adjacent `tracing::warn!`.
+/// It is listed in `RESERVED_FIELDS`, so the SDK memory API keeps it out of
+/// `MemoryRecord.metadata`.
+///
+/// Applying an explicit `VECTOR` clears it (FIND-711): a node that now has a
+/// valid vector must not keep a stale degradation mark.
+pub const FIELD_EMBED_STATUS: &str = "__vanta_embed_status";
+/// FIND-485: [`FIELD_EMBED_STATUS`] value — the provider returned an error.
+#[cfg(feature = "remote-inference")]
+pub const EMBED_STATUS_FAILED: &str = "failed";
+/// FIND-485: [`FIELD_EMBED_STATUS`] value - the provider has no real model
+/// session, so the vector it produced is not semantic. Both write paths
+/// (`INSERT` and `INSERT MESSAGE`) **drop** it and mark the record
+/// (FIND-710: one policy, not two).
+#[cfg(feature = "remote-inference")]
+pub const EMBED_STATUS_SYNTHETIC: &str = "synthetic";
+/// FIND-485: [`FIELD_EMBED_STATUS`] value — the build has no `remote-inference`
+/// feature, so there is no provider at all.
+#[cfg(not(feature = "remote-inference"))]
+pub const EMBED_STATUS_UNAVAILABLE: &str = "unavailable";
 pub(crate) const EXPORT_SCHEMA_VERSION: u32 = 2;
-pub(crate) const DERIVED_INDEX_SCHEMA_VERSION: u32 = 1;
+/// Layout marker of the derived (namespace + payload) index keys.
+///
+/// v2 = `FIND-830`: the record key travels as a blind tag instead of in clear.
+/// A v1 index reports this version mismatch and is rebuilt (the partition is a
+/// materialization of canonical records, `STORAGE_VERSIONING.md` § derived
+/// indexes).
+pub(crate) const DERIVED_INDEX_SCHEMA_VERSION: u32 = 2;
 pub(crate) const DERIVED_INDEX_STATE_KEY: &[u8] = b"derived_index_state";
 pub(crate) const TEXT_INDEX_STATE_KEY: &[u8] = b"text_index_state";
 pub(crate) const SPARSE_INDEX_STATE_KEY: &[u8] = b"sparse_index_state";
-pub(crate) const SPARSE_INDEX_SCHEMA_VERSION: u32 = 1;
+/// Layout marker of the sparse posting keys. v2 = `FIND-830` (blind record key);
+/// the sparse keys additionally carry their own `v2` prefix, so a v1 entry is
+/// not even in the new keyspace.
+pub(crate) const SPARSE_INDEX_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) mod conversions;
 pub mod graph_types;
@@ -90,6 +132,73 @@ pub fn memory_node_id(namespace: &str, key: &str) -> u128 {
     hasher.finish_128()
 }
 
+/// Deterministic 64-bit metadata hash bit for Bloom-like filter matching.
+/// Uses 64-bit FNV-1a modulo 64.
+pub fn metadata_hash_bit(key: &str, val_repr: &str) -> usize {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+
+    let mut hash = FNV_OFFSET_BASIS;
+    for byte in key.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash ^= b'=' as u64;
+    hash = hash.wrapping_mul(FNV_PRIME);
+    for byte in val_repr.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    (hash % 64) as usize
+}
+
+/// Canonical string representation of a metadata `Value` for consistent hashing.
+pub fn value_canonical_repr(v: &Value) -> String {
+    match v {
+        Value::String(s) => format!("s:{s}"),
+        Value::Int(i) => format!("i:{i}"),
+        Value::Float(f) => {
+            let bits = if *f == 0.0 {
+                0.0f64.to_bits()
+            } else {
+                f.to_bits()
+            };
+            format!("f:{bits:016x}")
+        }
+        Value::Bool(b) => {
+            if *b {
+                "b:1".to_string()
+            } else {
+                "b:0".to_string()
+            }
+        }
+        Value::DateTime(dt) => {
+            format!("d:{}", tsfmt::rfc3339_micros_z(*dt))
+        }
+        Value::ListString(list) => format!("ls:{list:?}"),
+        Value::ListInt(list) => format!("li:{list:?}"),
+        Value::ListFloat(list) => {
+            let bits: Vec<u64> = list
+                .iter()
+                .map(|f| {
+                    if *f == 0.0 {
+                        0.0f64.to_bits()
+                    } else {
+                        f.to_bits()
+                    }
+                })
+                .collect();
+            format!("lf:{bits:?}")
+        }
+        Value::ListBool(list) => format!("lb:{list:?}"),
+        Value::ListDateTime(list) => {
+            let dts: Vec<String> = list.iter().map(|dt| tsfmt::rfc3339_micros_z(*dt)).collect();
+            format!("ld:{dts:?}")
+        }
+        Value::Null => "n:".to_string(),
+    }
+}
+
 /// MCP-29: IQL table name under which a memory namespace is reachable via
 /// `SELECT * FROM <name>`. IQL identifiers (`src/parser/mod.rs::ident`) accept
 /// `[A-Za-z_][A-Za-z0-9_#.]*`, but namespaces may also contain `-` and `/`;
@@ -111,6 +220,22 @@ pub(crate) fn iql_table_name_for_namespace(namespace: &str) -> String {
         out.insert(0, '_');
     }
     out
+}
+
+/// Validate a vector dimension against the dimension established by the
+/// vector index (`expected = None` → the index holds no vector yet, so
+/// there is nothing to validate against).
+///
+/// FIND-411: a vector index holds vectors of **one** dimension. A vector
+/// (or a query vector) of a different length used to be accepted and then
+/// scored as a *perfect* match — the distance kernels returned `0.0` for two
+/// vectors of different lengths, which is the best possible Euclidean
+/// score. The mismatch is now rejected at the entry point.
+pub(crate) fn validate_vector_dimension(expected: Option<usize>, got: usize) -> Result<()> {
+    match expected {
+        Some(expected) if expected != got => Err(Error::dimension_mismatch(expected, got)),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn validate_namespace(namespace: &str) -> Result<()> {
@@ -176,11 +301,30 @@ pub(crate) fn validate_metadata(metadata: &MemoryMetadata) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn namespace_index_key(namespace: &str, key: &str) -> Vec<u8> {
-    let mut index_key = Vec::with_capacity(namespace.len() + 1 + key.len());
+/// `FIND-830`: the derived keys carried the record key in clear — an `ls` of
+/// the backend read which record (and, through the payload index, with which
+/// payload) each entry belonged to. The record key now travels as the same
+/// 8-byte blind tag the text index uses (`crate::text_index::blind_tag`), with
+/// a per-family domain so keys cannot be joined across partitions.
+///
+/// The namespace stays in clear (it is the scan prefix and the namespace purge
+/// relies on it, exactly as in `FIND-513`), and so do the payload field and
+/// value: an equality filter must find `(field, value)` without the record, and
+/// blinding them would buy nothing (`FIND-829` — they stay legible even when the
+/// text vocabulary is not; declared in `SECURITY.md`).
+///
+/// `FIND-829`: the tag is `TagKey::derived_namespace`/`derived_payload`, so a
+/// keyed database gets an `HMAC` tag under its own subkey.
+/// Build a namespace-index key: `namespace \0 tag8(record_key)`.
+pub(crate) fn namespace_index_key(
+    tag_key: &crate::text_index::TagKey,
+    namespace: &str,
+    key: &str,
+) -> Vec<u8> {
+    let mut index_key = Vec::with_capacity(namespace.len() + 1 + crate::text_index::BLIND_TAG_LEN);
     index_key.extend_from_slice(namespace.as_bytes());
     index_key.push(0);
-    index_key.extend_from_slice(key.as_bytes());
+    index_key.extend_from_slice(&tag_key.derived_namespace(key));
     index_key
 }
 
@@ -227,10 +371,7 @@ pub(crate) fn encoded_scalar_value(value: &Value) -> Result<Vec<u8>> {
         }
         Value::DateTime(dt) => {
             let mut encoded = b"d:".to_vec();
-            encoded.extend_from_slice(
-                dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-                    .as_bytes(),
-            );
+            encoded.extend_from_slice(tsfmt::rfc3339_micros_z(*dt).as_bytes());
             Ok(encoded)
         }
         Value::ListString(_)
@@ -257,14 +398,20 @@ pub(crate) fn payload_index_prefix(namespace: &str, field: &str, value: &Value) 
     Ok(prefix)
 }
 
+/// Build a payload-index key: `payload_index_prefix(..) ‖ tag8(record_key)`.
+///
+/// `FIND-830`: the suffix is a blind tag, so the entry no longer says **which
+/// record** holds the `(field, value)` it indexes. The prefix already keeps the
+/// `\0`-terminated value in clear, so the tag needs no separator.
 pub(crate) fn payload_index_key(
+    tag_key: &crate::text_index::TagKey,
     namespace: &str,
     field: &str,
     value: &Value,
     key: &str,
 ) -> Result<Vec<u8>> {
     let mut index_key = payload_index_prefix(namespace, field, value)?;
-    index_key.extend_from_slice(key.as_bytes());
+    index_key.extend_from_slice(&tag_key.derived_payload(key));
     Ok(index_key)
 }
 
@@ -336,6 +483,47 @@ fn sparse_vector_from_field(flat: &[f64]) -> Option<SparseVector> {
     Some(SparseVector(map))
 }
 
+/// Decode the persisted [`SPARSE_VECTOR_EXT_KEY`] field value back into a
+/// `SparseVector` — the exact logic `memory_record_from_node_inner` uses.
+/// `ListFloat` pairs are the current encoding (ADR-019); the legacy
+/// `String`/JSON form remains readable. A present-but-corrupt payload logs
+/// once and reads as `None` (never fails the read). Extracted so paths that
+/// rebuild a record's sparse vector straight from stored relational fields
+/// (e.g. `purge_expired`, FIND-251) share the identical decode.
+pub(crate) fn sparse_vector_from_stored_field(
+    field: Option<&FieldValue>,
+    node_id: u128,
+) -> Option<SparseVector> {
+    match field {
+        Some(FieldValue::ListFloat(flat)) => match sparse_vector_from_field(flat) {
+            Some(parsed) => Some(parsed),
+            None => {
+                tracing::warn!(
+                    node_id = %node_id,
+                    "corrupt sparse vector payload (malformed ListFloat pairs) ignored during read"
+                );
+                None
+            }
+        },
+        Some(FieldValue::String(json)) => match serde_json::from_str(json) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                // PERF-07: a present-but-corrupt sparse payload was silently
+                // dropped by `.ok()`. Log it once so the corruption is
+                // visible, but keep returning None (old behavior) rather than
+                // failing the whole read.
+                tracing::warn!(
+                    node_id = %node_id,
+                    error = %err,
+                    "corrupt sparse vector payload ignored during read"
+                );
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
 pub fn record_from_node(node: &UnifiedNode) -> Option<MemoryRecord> {
     memory_record_from_node_inner(node, true)
 }
@@ -353,41 +541,56 @@ pub(crate) fn memory_record_from_node_include_expired(node: &UnifiedNode) -> Opt
     memory_record_from_node_inner(node, false)
 }
 
+/// Fields the memory API owns: they are consumed into the [`MemoryRecord`]'s
+/// named members and stripped from `metadata` (`FIND-932`: the raw gate strips
+/// with this same list, so the two views cannot disagree).
+pub(crate) const RESERVED_FIELDS: &[&str] = &[
+    FIELD_NAMESPACE,
+    FIELD_KEY,
+    FIELD_PAYLOAD,
+    FIELD_CREATED_AT_MS,
+    FIELD_UPDATED_AT_MS,
+    FIELD_VERSION,
+    FIELD_EXPIRES_AT_MS,
+    FIELD_SUPERSEDED_BY,
+    FIELD_SUPERSEDED_AT_MS,
+    FIELD_VALID_AT_MS,
+    FIELD_INVALID_AT_MS,
+    FIELD_CONFIDENCE_CLASS,
+    FIELD_LAST_VALIDATED_AT_MS,
+    FIELD_DERIVED_FROM,
+    FIELD_QUARANTINED_AT_MS,
+    FIELD_QUARANTINE_REASON,
+    FIELD_QUARANTINED_BY,
+    FIELD_QUARANTINE_REVIEW_DUE_MS,
+    SPARSE_VECTOR_EXT_KEY,
+    FIELD_EMBED_STATUS,
+];
+
 fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Option<MemoryRecord> {
     if !node.is_alive() {
         return None;
     }
+
+    // FIND-932: piece timers, off unless VANTA_TEXT_PROFILE is set.
+    let probe_on = crate::storage::engine::probe::enabled();
+    let fields_started = crate::storage::engine::probe::start(probe_on);
 
     let mut fields: Fields = node
         .relational
         .iter()
         .map(|(key, value)| (key.clone(), value.clone().into()))
         .collect();
+    crate::storage::engine::probe::add(
+        &crate::storage::engine::probe::PROBE.fields_ns,
+        fields_started,
+    );
 
     // ponytail: the set of reserved field names is declared once and used both
     // to strip them from `metadata` below and to document which keys the
     // helpers consume above. Adding a new reserved field is a single edit.
-    const RESERVED_FIELDS: &[&str] = &[
-        FIELD_NAMESPACE,
-        FIELD_KEY,
-        FIELD_PAYLOAD,
-        FIELD_CREATED_AT_MS,
-        FIELD_UPDATED_AT_MS,
-        FIELD_VERSION,
-        FIELD_EXPIRES_AT_MS,
-        FIELD_SUPERSEDED_BY,
-        FIELD_SUPERSEDED_AT_MS,
-        FIELD_VALID_AT_MS,
-        FIELD_INVALID_AT_MS,
-        FIELD_CONFIDENCE_CLASS,
-        FIELD_LAST_VALIDATED_AT_MS,
-        FIELD_DERIVED_FROM,
-        FIELD_QUARANTINED_AT_MS,
-        FIELD_QUARANTINE_REASON,
-        FIELD_QUARANTINED_BY,
-        FIELD_QUARANTINE_REVIEW_DUE_MS,
-        SPARSE_VECTOR_EXT_KEY,
-    ];
+    // FIND-932: it is also the strip the raw gate applies, so the two cannot
+    // drift — hoisted to module scope for exactly that reason.
 
     let namespace = get_string_field(&fields, FIELD_NAMESPACE)?;
     let key = get_string_field(&fields, FIELD_KEY)?;
@@ -432,9 +635,14 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
     let quarantined_by = get_string_field(&fields, FIELD_QUARANTINED_BY);
     let quarantine_review_due_ms = get_u64_field(&fields, FIELD_QUARANTINE_REVIEW_DUE_MS);
 
+    let reserved_started = crate::storage::engine::probe::start(probe_on);
     for reserved in RESERVED_FIELDS {
         fields.remove(*reserved);
     }
+    crate::storage::engine::probe::add(
+        &crate::storage::engine::probe::PROBE.reserved_ns,
+        reserved_started,
+    );
 
     // Lazy TTL eviction: if expires_at_ms is set and the deadline
     // has passed, the record is treated as if it no longer exists.
@@ -460,34 +668,8 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
     // without SPARSE_VECTOR_EXT_KEY skip serde_json entirely (PERF-07).
     // ADR-019: new writes are ListFloat pairs; legacy String/JSON remains
     // readable for backward compat.
-    let sparse_vector = match node.get_field(SPARSE_VECTOR_EXT_KEY) {
-        Some(crate::node::FieldValue::ListFloat(flat)) => match sparse_vector_from_field(flat) {
-            Some(parsed) => Some(parsed),
-            None => {
-                tracing::warn!(
-                    node_id = %node.id,
-                    "corrupt sparse vector payload (malformed ListFloat pairs) ignored during read"
-                );
-                None
-            }
-        },
-        Some(crate::node::FieldValue::String(json)) => match serde_json::from_str(json) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                // PERF-07: a present-but-corrupt sparse payload was silently
-                // dropped by `.ok()`. Log it once so the corruption is
-                // visible, but keep returning None (old behavior) rather than
-                // failing the whole read.
-                tracing::warn!(
-                    node_id = %node.id,
-                    error = %err,
-                    "corrupt sparse vector payload ignored during read"
-                );
-                None
-            }
-        },
-        _ => None,
-    };
+    let sparse_vector =
+        sparse_vector_from_stored_field(node.get_field(SPARSE_VECTOR_EXT_KEY), node.id);
 
     Some(MemoryRecord {
         namespace,
@@ -601,8 +783,13 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
         );
     }
 
+    // Populate Bloom-like FilterBitset for multi-tenant and equality filtering
+    node.bitset.set_bit(metadata_hash_bit("__ns__", &namespace));
+
     // ponytail: iterar por referencia, no clonar todo el HashMap solo para leerlo
     for (k, v) in &metadata {
+        let repr = value_canonical_repr(v);
+        node.bitset.set_bit(metadata_hash_bit(k, &repr));
         node.set_field(k.clone(), v.clone().into());
     }
 
@@ -805,10 +992,55 @@ pub fn record_from_export_line(line: MemoryExportLine) -> Result<MemoryRecord> {
     })
 }
 
-pub(crate) fn matches_memory_filters(record: &MemoryRecord, filters: &MemoryMetadata) -> bool {
+/// One equality decision, shared by both representations (`FIND-932`).
+///
+/// `matches_memory_filters` reads the value off the decoded [`MemoryRecord`];
+/// the raw gate reads it off the node's relational map. Same test, same code —
+/// only the source of the value differs, which is what the equivalence test
+/// pins (`test_relational_gate_matches_record_filters`).
+pub(crate) fn memory_filters_match_with(
+    filters: &MemoryMetadata,
+    mut value_of: impl FnMut(&str) -> Option<Value>,
+) -> bool {
     filters
         .iter()
-        .all(|(key, expected)| record.metadata.get(key) == Some(expected))
+        .all(|(key, expected)| value_of(key).as_ref() == Some(expected))
+}
+
+pub(crate) fn matches_memory_filters(record: &MemoryRecord, filters: &MemoryMetadata) -> bool {
+    memory_filters_match_with(filters, |key| record.metadata.get(key).cloned())
+}
+
+/// Does a **raw** relational map satisfy `namespace` + `filters`, without
+/// building a [`MemoryRecord`]?
+///
+/// This is the search window's gate (`FIND-932`): a candidate that fails here
+/// can be dropped before its vector is decoded and its node materialized. It is
+/// deliberately the *same* decision as `record_from_node(..)` followed by
+/// `record.namespace == namespace && matches_memory_filters(..)` — the
+/// reserved-field strip below is the same [`RESERVED_FIELDS`] the record
+/// decoder applies, and the comparison goes through the same
+/// `FieldValue → Value` conversion.
+///
+/// The one asymmetry is intentional: a node the record decoder would reject
+/// *after* this point (Tombstone, expired TTL) is **not** filtered here, so the
+/// gate is a superset of what the caller keeps and can never lose a hit.
+pub(crate) fn relational_passes_memory_gate(
+    relational: &crate::node::RelFields,
+    namespace: &str,
+    filters: &MemoryMetadata,
+) -> bool {
+    let in_namespace = matches!(
+        relational.get(FIELD_NAMESPACE),
+        Some(FieldValue::String(found)) if found == namespace
+    );
+    in_namespace
+        && memory_filters_match_with(filters, |key| {
+            if RESERVED_FIELDS.contains(&key) {
+                return None;
+            }
+            relational.get(key).cloned().map(Value::from)
+        })
 }
 
 pub(crate) fn matches_advanced_filters(
@@ -838,49 +1070,68 @@ mod tests {
 
     #[test]
     fn test_parse_term_stats_key_valid() {
-        let key = b"\xffvanta_text_v3\0term\0myns\0mytoken";
-        let result = Embedded::parse_term_stats_key(key);
-        assert_eq!(result, Some(("myns".into(), "mytoken".into())));
+        // FIND-513: the token is a blind tag (v4), returned as hex.
+        let key = crate::text_index::term_stats_key(
+            &crate::text_index::TagKey::Unkeyed,
+            "myns",
+            "mytoken",
+        );
+        let result = Embedded::parse_term_stats_key(&key);
+        assert_eq!(
+            result,
+            Some((
+                "myns".into(),
+                crate::text_index::tag_hex(&crate::text_index::token_tag(
+                    &crate::text_index::TagKey::Unkeyed,
+                    "mytoken"
+                ))
+            ))
+        );
+        // The pre-v4 clear-token layout is not a v4 key (→ forces a rebuild).
+        assert_eq!(
+            Embedded::parse_term_stats_key(b"\xffvanta_text_v3\0term\0myns\0mytoken"),
+            None
+        );
     }
 
     #[test]
-    fn test_parse_term_stats_key_invalid_utf8() {
-        let key = b"\xffvanta_text_v3\0term\0myns\0\xff\xfe";
+    fn test_parse_term_stats_key_invalid_tag_length() {
+        let key = b"\xffvanta_text_v4\0term\0myns\0\xff\xfe";
         let result = Embedded::parse_term_stats_key(key);
         assert_eq!(result, None);
     }
 
     #[test]
     fn test_parse_term_stats_key_invalid_namespace_utf8() {
-        let key = b"\xffvanta_text_v3\0term\0\xff\xfe\0token";
+        let key = b"\xffvanta_text_v4\0term\0\xff\xfe\0token";
         let result = Embedded::parse_term_stats_key(key);
         assert_eq!(result, None);
     }
 
     #[test]
     fn test_parse_term_stats_key_truncated() {
-        let key = b"\xffvanta_text_v3\0term";
+        let key = b"\xffvanta_text_v4\0term";
         let result = Embedded::parse_term_stats_key(key);
         assert_eq!(result, None);
     }
 
     #[test]
     fn test_parse_namespace_stats_key_valid() {
-        let key = b"\xffvanta_text_v3\0ns\0myns";
+        let key = b"\xffvanta_text_v4\0ns\0myns";
         let result = Embedded::parse_namespace_stats_key(key);
         assert_eq!(result, Some("myns".into()));
     }
 
     #[test]
     fn test_parse_namespace_stats_key_invalid_utf8() {
-        let key = b"\xffvanta_text_v3\0ns\0\xff\xfe";
+        let key = b"\xffvanta_text_v4\0ns\0\xff\xfe";
         let result = Embedded::parse_namespace_stats_key(key);
         assert_eq!(result, None);
     }
 
     #[test]
     fn test_parse_namespace_stats_key_truncated() {
-        let key = b"\xffvanta_text_v3\0ns";
+        let key = b"\xffvanta_text_v4\0ns";
         let result = Embedded::parse_namespace_stats_key(key);
         assert_eq!(result, None);
     }
@@ -1023,8 +1274,20 @@ mod tests {
 
     #[test]
     fn test_namespace_index_key_format() {
-        let key = namespace_index_key("myns", "mykey");
-        assert_eq!(key, b"myns\0mykey");
+        // FIND-830: `namespace \0 tag8(record_key)` — the namespace stays in
+        // clear (it is the scan prefix), the record key does not.
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let key = namespace_index_key(&tk, "myns", "mykey");
+        let prefix = namespace_index_prefix("myns");
+        assert!(key.starts_with(&prefix));
+        assert_eq!(&key[prefix.len()..], &tk.derived_namespace("mykey"));
+        assert!(!key.windows(5).any(|window| window == b"mykey"));
+        // Deterministic: a reopen must compute the same key for the same record.
+        assert_eq!(key, namespace_index_key(&tk, "myns", "mykey"));
+        assert_ne!(key, namespace_index_key(&tk, "myns", "mykey2"));
+        // Per-family domains: the same record must not share a tag across
+        // partitions, or the two keys could be joined.
+        assert_ne!(tk.derived_namespace("mykey"), tk.derived_payload("mykey"));
     }
 
     #[test]
@@ -1062,9 +1325,7 @@ mod tests {
 
     #[test]
     fn test_encoded_scalar_value_datetime() {
-        let dt = chrono::DateTime::parse_from_rfc3339("2025-01-15T10:30:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
+        let dt: jiff::Timestamp = "2025-01-15T10:30:00Z".parse().unwrap();
         let encoded = encoded_scalar_value(&Value::DateTime(dt)).unwrap();
         assert!(encoded.starts_with(b"d:"));
         assert!(String::from_utf8_lossy(&encoded).contains("2025-01-15"));
@@ -1106,8 +1367,19 @@ mod tests {
 
     #[test]
     fn test_payload_index_key() {
-        let key = payload_index_key("ns", "status", &Value::String("ok".into()), "mykey").unwrap();
-        assert_eq!(key, b"ns\0status\0s:ok\0mykey");
+        // FIND-830: the prefix (namespace + field + value) stays scannable; the
+        // record key it used to append is now a blind tag.
+        let tk = crate::text_index::TagKey::Unkeyed;
+        let key =
+            payload_index_key(&tk, "ns", "status", &Value::String("ok".into()), "mykey").unwrap();
+        let prefix = payload_index_prefix("ns", "status", &Value::String("ok".into())).unwrap();
+        assert_eq!(prefix, b"ns\0status\0s:ok\0");
+        assert!(key.starts_with(&prefix));
+        assert_eq!(&key[prefix.len()..], &tk.derived_payload("mykey"));
+        assert!(
+            !key.windows(5).any(|window| window == b"mykey"),
+            "the record key must not be readable in the payload index key: {key:?}"
+        );
     }
 
     // ΓöÇΓöÇΓöÇ node_id_bytes / decode_node_id ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
@@ -1234,6 +1506,71 @@ mod tests {
     fn test_record_from_node_missing_required_fields() {
         let node = UnifiedNode::new(1);
         assert!(record_from_node(&node).is_none());
+    }
+
+    /// FIND-932: the search window's raw gate must decide **exactly** what the
+    /// record filter decides — same reserved strip, same `FieldValue → Value`
+    /// conversion. Without this test the gate is a second source of truth and
+    /// can start dropping hits silently.
+    #[test]
+    fn test_relational_gate_matches_record_filters() {
+        use crate::node::FieldValue;
+
+        let mut node = make_memory_node(42, "myns", "mykey");
+        node.set_field("session_id", FieldValue::String("s1".into()));
+        node.set_field("turn", FieldValue::Int(7));
+        node.set_field("layer", FieldValue::String("L1".into()));
+
+        let md = |pairs: &[(&str, Value)]| -> MemoryMetadata {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect()
+        };
+        let cases: Vec<MemoryMetadata> = vec![
+            md(&[("session_id", Value::String("s1".into()))]),
+            md(&[("session_id", Value::String("s2".into()))]),
+            md(&[("absent_key", Value::String("x".into()))]),
+            md(&[("turn", Value::Int(7))]),
+            md(&[("turn", Value::String("7".into()))]),
+            md(&[
+                ("layer", Value::String("L1".into())),
+                ("turn", Value::Int(7)),
+            ]),
+            md(&[("layer", Value::String("L2".into()))]),
+            // Reserved keys are stripped from `metadata`, so a filter on one can
+            // never match — on either side of the gate.
+            md(&[(FIELD_PAYLOAD, Value::String("test payload".into()))]),
+            md(&[(FIELD_NAMESPACE, Value::String("myns".into()))]),
+            MemoryMetadata::new(),
+        ];
+
+        let record = record_from_node(&node).expect("alive, non-expired node");
+        for (i, filters) in cases.iter().enumerate() {
+            let from_record =
+                record.namespace == "myns" && matches_memory_filters(&record, filters);
+            let from_raw = relational_passes_memory_gate(&node.relational, "myns", filters);
+            assert_eq!(from_raw, from_record, "gate/record disagree on case {i}");
+        }
+
+        // Namespace is part of the gate's decision, not just the filters.
+        assert!(!relational_passes_memory_gate(
+            &node.relational,
+            "other",
+            &MemoryMetadata::new()
+        ));
+
+        // The one deliberate asymmetry: TTL and Tombstone stay where they are, so
+        // the gate is a **superset** — it may pass a node the record decoder then
+        // drops, and can never drop a node the caller would have kept.
+        let expired = make_memory_node(7, "myns", "k");
+        let mut expired = expired;
+        expired.set_field(FIELD_EXPIRES_AT_MS, FieldValue::Int(1));
+        assert!(record_from_node(&expired).is_none());
+        assert!(
+            relational_passes_memory_gate(&expired.relational, "myns", &MemoryMetadata::new()),
+            "the gate must not re-encode the TTL rule"
+        );
     }
 
     #[test]
@@ -2040,11 +2377,12 @@ mod tests {
     /// chronologically (same-variant ordering, see `FilterOp` docs).
     #[test]
     fn test_advanced_filter_datetime_range() {
-        use chrono::{TimeZone, Utc};
-        let at = |y: i32, m: u32, d: u32| {
-            Utc.with_ymd_and_hms(y, m, d, 0, 0, 0)
-                .single()
+        let at = |y: i16, m: i8, d: i8| {
+            jiff::civil::date(y, m, d)
+                .at(0, 0, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
                 .expect("valid date")
+                .timestamp()
         };
         let r = make_record_with_meta(&[("when", Value::DateTime(at(2026, 6, 1)))]);
         let in_range = vec![

@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::index_port::IndexPort;
 use crate::node::DiskNodeHeader;
-use crate::storage::vfile::{map_readwrite, File};
+use crate::storage::vfile::{map_readwrite, payload_len_for_header, File};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::path::PathBuf;
@@ -13,29 +13,132 @@ use zerocopy::IntoBytes;
 use crate::storage::engine::{FLAG_TOMBSTONE, STORAGE_ALIGNMENT};
 const BFS_QUEUE_CAPACITY: usize = 1024;
 
-/// ADR-032: payload size (un-aligned) for a persisted header.
-fn payload_len_for_header(header: &DiskNodeHeader) -> u64 {
-    let kind = crate::node::NodeFlags::vector_kind(header.flags);
-    // kind==0 is legacy (pre-ADR-032) where FULL vs NONE is distinguished by len
-    if kind == 0 {
-        if header.vector_len == 0 {
-            return 0;
+/// The size of an **empty** segment on disk: one page holding the cleartext
+/// header and the write cursor, no records.
+const EMPTY_SEGMENT_SIZE: u64 = 4096;
+
+/// Rewrite a segment to a valid **empty layout** (header + cursor, no records)
+/// and return the bytes it reclaimed (the old cursor past the header).
+///
+/// FIND-903: the two reclaim paths used to leave the purged bytes readable.
+/// `compact_layout_bfs` returned early when the graph was empty — although
+/// "no live node" is the *most* erased state, not "nothing to do" — and
+/// `compact_level` reclaimed a promoted segment by resetting `write_cursor`,
+/// which leaves `[STORAGE_ALIGNMENT, write_cursor)` intact on disk, so a byte
+/// scan still finds the record that was deleted.
+///
+/// Same tmp + rename + fsync dance as [`compact_layout`], so a crash never
+/// leaves a half-truncated segment, and the segment keeps **its own format**: a
+/// v3 (encrypted) segment is rewritten as v3, never silently downgraded to
+/// plaintext. An in-memory segment has no bytes on disk, so it is zeroed in
+/// place instead (the measurement must not be vacuous for the wrong reason).
+pub(crate) fn reset_empty_segment(vstore: &mut File) -> Result<u64> {
+    let old_cursor = vstore.write_cursor;
+    let reclaimed = old_cursor.saturating_sub(STORAGE_ALIGNMENT);
+
+    if vstore.file.is_none() {
+        // In-memory / WASM: no file to replace; wipe the dead range in RAM.
+        let start = STORAGE_ALIGNMENT as usize;
+        let len = vstore.mmap_bytes().len();
+        if start < len {
+            let end = (old_cursor as usize).min(len);
+            if end > start {
+                vstore.mmap_bytes_mut()?[start..end].fill(0);
+            }
+        }
+        vstore.write_cursor = STORAGE_ALIGNMENT;
+        return Ok(reclaimed);
+    }
+
+    let format_version = if vstore.is_encrypted() {
+        crate::storage::vfile::VFILE_ENCRYPTED_VERSION
+    } else {
+        crate::storage::vfile::VFILE_VERSION
+    };
+    let vstore_path = vstore.path.clone();
+    let tmp_filename = format!(
+        "{}.tmp",
+        vstore_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("vector_store.vanta")
+    );
+    let tmp_path = vstore_path.with_file_name(tmp_filename);
+
+    let tmp_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp_path)
+        .map_err(Error::Io)?;
+    tmp_file.set_len(EMPTY_SEGMENT_SIZE).map_err(Error::Io)?;
+
+    // `map_readwrite` carries the (memmap2-only) SAFETY contract: tmp_file is a
+    // valid, open handle with set_len() called beforehand (writable, valid
+    // size); the returned mmap is valid for the file's lifetime.
+    let mut tmp_mmap = map_readwrite(&tmp_file).map_err(Error::Io)?;
+    let header = crate::binary_header::Header::new(*b"VFLE", format_version, 0);
+    tmp_mmap[0..16].copy_from_slice(&header.serialize());
+    tmp_mmap[16..24].copy_from_slice(&STORAGE_ALIGNMENT.to_le_bytes());
+
+    tmp_mmap.flush().map_err(Error::Io)?;
+    drop(tmp_mmap);
+    tmp_file.sync_all().map_err(Error::Io)?;
+    std::fs::rename(&tmp_path, &vstore_path).map_err(Error::Io)?;
+    // AUDREP-35: a rename is not durable until its parent dir is fsync'd.
+    crate::utils::fs::sync_parent_dir(&vstore_path).map_err(Error::Io)?;
+
+    vstore.replace_backing_file(EMPTY_SEGMENT_SIZE)?;
+    vstore.write_cursor = STORAGE_ALIGNMENT;
+    vstore.save_cursor()?;
+    vstore.flush()?;
+    Ok(reclaimed)
+}
+
+/// Live records of a segment as `(id, local offset)`, by the segment's own
+/// accounting — a sequential walk of `[STORAGE_ALIGNMENT, write_cursor)` — and
+/// not by what the HNSW graph knows (`FIND-905`).
+///
+/// "The graph has no entry point" is **not** "the segment has nothing to keep".
+/// A record written with `vector: None` lives here, is registered in
+/// `hnsw.nodes`, and never becomes an entry point: the graph-derived predicate
+/// called the segment empty and rewrote it away (measured: `vanta-memory`'s
+/// GDPR cascade forget destroyed the unrelated `ep_general_002`, whose only
+/// trait was having no embedding).
+///
+/// The offsets come from the same walk, so they are the record's **local
+/// offset inside this segment** (the low 6 bits of a packed offset are the
+/// segment id, which is why `IndexPort::storage_offset_of` cannot drive a
+/// rewrite of `L1+`). Order is the segment's own, so a caller with no graph to
+/// order by still rewrites deterministically.
+pub(crate) fn live_records(vstore: &File) -> Vec<(u128, u64)> {
+    let header_size = std::mem::size_of::<DiskNodeHeader>() as u64;
+    let mut records = Vec::new();
+    let mut cursor = STORAGE_ALIGNMENT;
+    while cursor + header_size <= vstore.write_cursor {
+        if let Some(header) = vstore.read_header(cursor) {
+            if header.id != 0 && (header.flags & FLAG_TOMBSTONE) == 0 {
+                records.push((header.id, cursor));
+            }
+            let payload = payload_len_for_header(&header);
+            // ADR-0057 W3: the stride depends on the format — an encrypted
+            // record is the whole envelope, not just header + payload.
+            cursor += vstore.node_stride(header_size, payload);
         } else {
-            return (header.vector_len as u64).checked_mul(4).unwrap_or(0);
+            cursor += STORAGE_ALIGNMENT;
         }
     }
-    match kind {
-        crate::node::NodeFlags::VECTOR_KIND_NONE => 0,
-        crate::node::NodeFlags::VECTOR_KIND_FULL => {
-            (header.vector_len as u64).checked_mul(4).unwrap_or(0)
-        }
-        crate::node::NodeFlags::VECTOR_KIND_BINARY => {
-            (header.vector_len as u64).checked_mul(8).unwrap_or(0)
-        }
-        crate::node::NodeFlags::VECTOR_KIND_TURBO => header.vector_len as u64,
-        crate::node::NodeFlags::VECTOR_KIND_SQ8 => header.vector_len as u64 + 4,
-        _ => header.vector_len as u64, // unknown future kind: byte count
-    }
+    records
+}
+
+/// IDs of the live records a segment holds — [`live_records`] without the
+/// offsets, for callers that only need the predicate.
+pub(crate) fn live_record_ids(vstore: &File) -> Vec<u128> {
+    live_records(vstore)
+        .into_iter()
+        .map(|(id, _offset)| id)
+        .collect()
 }
 
 /// Rewrite the File with nodes in BFS order, returning the new offset map and file size.
@@ -45,29 +148,53 @@ pub fn compact_layout(
     bfs_order: &[u128],
     header_size: u64,
 ) -> Result<(HashMap<u128, u64>, u64)> {
+    // `storage_offset_of` is the graph's view (packed for `L1+`), which is only
+    // a byte offset of *this* file for `L0`. Callers rewriting a deeper tier
+    // pass the offsets the segment walk measured (`compact_segment`).
+    let records: Vec<(u128, u64)> = bfs_order
+        .iter()
+        .filter_map(|&id| hnsw.storage_offset_of(id).map(|offset| (id, offset)))
+        .collect();
+    compact_segment(vstore, &records, header_size)
+}
+
+/// Rewrite the File keeping the given `(id, local offset)` records, in the
+/// order given (locality for the caller's traversal), and return the new offset
+/// map and file size.
+///
+/// The offsets are **local to this segment**, so the same function rewrites
+/// `L0` (where the graph's packed offset equals the local one) and any deeper
+/// tier (`FIND-904`).
+pub(crate) fn compact_segment(
+    vstore: &mut File,
+    records: &[(u128, u64)],
+    header_size: u64,
+) -> Result<(HashMap<u128, u64>, u64)> {
     // In-memory File has no disk backing to compact — return a trivial
     // offset map that preserves existing offsets (CODE-010).
     if vstore.file.is_none() {
-        let offset_map: HashMap<u128, u64> = bfs_order
-            .iter()
-            .filter_map(|&id| hnsw.storage_offset_of(id).map(|off| (id, off)))
-            .collect();
+        let offset_map: HashMap<u128, u64> = records.iter().copied().collect();
         return Ok((offset_map, vstore.write_cursor));
     }
-    if bfs_order.is_empty() {
+    if records.is_empty() {
         return Err(Error::Validation {
             field: "bfs_order".into(),
             reason: "BFS order is empty — refusing to compact (would destroy the database)".into(),
         });
     }
+    // An encrypted segment is rewritten **encrypted**: every node is
+    // decrypted, re-sealed at its new offset and written again. A compacted
+    // encrypted segment can never fall back to plaintext (ADR-0057 W3).
+    #[cfg(feature = "encryption")]
+    if vstore.is_encrypted() {
+        return compact_layout_encrypted(vstore, records, header_size);
+    }
     let mut new_file_size: u64 = 64;
-    for &node_id in bfs_order {
-        if let Some(offset) = hnsw.storage_offset_of(node_id) {
-            if let Some(old_header) = vstore.read_header(offset) {
-                let payload = payload_len_for_header(&old_header);
-                let vec_size = (payload + 63) & !63;
-                new_file_size += header_size + vec_size;
-            }
+    for &(_node_id, offset) in records {
+        if let Some(old_header) = vstore.read_header(offset) {
+            let payload = payload_len_for_header(&old_header);
+            let vec_size = (payload + 63) & !63;
+            new_file_size += header_size + vec_size;
         }
     }
     new_file_size = (new_file_size + 4095) & !4095;
@@ -96,61 +223,181 @@ pub fn compact_layout(
     // size); the returned mmap is valid for the file's lifetime.
     let mut tmp_mmap = map_readwrite(&tmp_file).map_err(Error::Io)?;
 
-    let mut new_offset_map: HashMap<u128, u64> = HashMap::with_capacity(bfs_order.len());
+    let mut new_offset_map: HashMap<u128, u64> = HashMap::with_capacity(records.len());
     let mut write_cursor: u64 = STORAGE_ALIGNMENT;
 
-    for &node_id in bfs_order {
-        if let Some(old_offset) = hnsw.storage_offset_of(node_id) {
-            let old_header = match vstore.read_header(old_offset) {
-                Some(h) => h,
-                None => continue,
-            };
-            if (old_header.flags & FLAG_TOMBSTONE) != 0 {
-                continue;
-            }
+    for &(node_id, old_offset) in records {
+        let old_header = match vstore.read_header(old_offset) {
+            Some(h) => h,
+            None => continue,
+        };
+        if (old_header.flags & FLAG_TOMBSTONE) != 0 {
+            continue;
+        }
+        let payload = payload_len_for_header(&old_header);
+        let vec_size_aligned = (payload + 63) & !63;
+        let new_node_offset = write_cursor;
+        let new_vec_offset = new_node_offset + header_size;
+        let end = new_vec_offset + vec_size_aligned;
+        if end > new_file_size {
+            tmp_mmap.flush().map_err(Error::Io)?;
+            drop(tmp_mmap);
+            tmp_file.set_len(end + 4096).map_err(Error::Io)?;
+            // `map_readwrite` carries the (memmap2-only) SAFETY contract:
+            // tmp_file was extended via set_len() before this call and the
+            // previous mmap was dropped, so there is no conflicting mapping.
+            tmp_mmap = map_readwrite(&tmp_file).map_err(Error::Io)?;
+        }
+        let old_data = vstore.mmap_bytes();
+        let src_start = old_offset as usize;
+        let copy_len = (header_size + vec_size_aligned) as usize;
+        let src_end = src_start + copy_len;
+        // AUDREP-01: a header whose vector_len claims more bytes than the
+        // file actually holds (crash mid-write) would make the destination
+        // slice longer than the source and panic copy_from_slice. Validate
+        // the source is long enough and abort the compact with an error.
+        if src_end > old_data.len() {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!(
+                    "vstore truncated: node at offset {old_offset} claims {copy_len} bytes \
+                     (header {header_size} + vec {vec_size_aligned}) but file has {} — \
+                     needed {src_end}",
+                    old_data.len(),
+                ),
+            )));
+        }
+        tmp_mmap[write_cursor as usize..(write_cursor as usize + copy_len)]
+            .copy_from_slice(&old_data[src_start..src_end]);
+        let mut new_header = old_header;
+        new_header.vector_offset = new_vec_offset;
+        tmp_mmap[write_cursor as usize..(write_cursor as usize + header_size as usize)]
+            .copy_from_slice(new_header.as_bytes());
+        new_offset_map.insert(node_id, new_node_offset);
+        write_cursor += header_size + vec_size_aligned;
+    }
+
+    // The tmp file starts zeroed: write the real header, so the compacted
+    // segment is a **valid** segment. Without it the file has no magic
+    // (`[0,0,0,0]`, version 0) — a writable reopen repairs that in place, a
+    // **read-only** one cannot, and `validate_compat` rejects it. Measured in CI
+    // (`Demo acceptance`, Privacy chain E2E, `certificate verify`):
+    // `expected magic [86, 70, 76, 69], version 2, found magic [0, 0, 0, 0]`.
+    // The encrypted branch below always wrote it; this one never did.
+    let header =
+        crate::binary_header::Header::new(*b"VFLE", crate::storage::vfile::VFILE_VERSION, 0);
+    tmp_mmap[0..16].copy_from_slice(&header.serialize());
+    tmp_mmap[16..24].copy_from_slice(&write_cursor.to_le_bytes());
+
+    // AUDREP-04: flush final mmap writes to the OS, then sync + fsync the tmp
+    // file so no unwritten garbage is renamed in as if it were a valid store.
+    tmp_mmap.flush().map_err(Error::Io)?;
+    drop(tmp_mmap);
+    tmp_file.sync_all().map_err(Error::Io)?;
+    std::fs::rename(&tmp_path, &vstore_path).map_err(Error::Io)?;
+    // AUDREP-35: a rename is not durable until its parent dir is fsync'd —
+    // without this, a crash can revert the swap and resurrect the old file.
+    crate::utils::fs::sync_parent_dir(&vstore_path).map_err(Error::Io)?;
+    vstore.replace_backing_file(new_file_size)?;
+    vstore.write_cursor = write_cursor;
+    vstore.save_cursor()?;
+    Ok((new_offset_map, new_file_size))
+}
+
+/// Rewrite an **encrypted** segment (ADR-0057 W3).
+///
+/// Every node is decrypted, re-sealed at its **new** offset (the AAD binds
+/// the record to that offset) and written to the tmp file, which is then
+/// renamed over the segment — the same tmp+rename atomicity the plaintext
+/// path uses. The result is encrypted: a compacted encrypted segment can
+/// never fall back to plaintext.
+#[cfg(feature = "encryption")]
+fn compact_layout_encrypted(
+    vstore: &mut File,
+    records: &[(u128, u64)],
+    header_size: u64,
+) -> Result<(HashMap<u128, u64>, u64)> {
+    use crate::storage::vfile::VFILE_ENCRYPTED_VERSION;
+    use crate::storage::vfile_crypto::{RECORD_PREFIX_LEN, TAG_LEN};
+
+    // The size of one encrypted record: the prefix, the header, the payload
+    // and the AEAD tag — rounded to the 64-byte node alignment.
+    let record_len = |payload: u64| -> u64 {
+        let raw = RECORD_PREFIX_LEN as u64 + header_size + payload + TAG_LEN as u64;
+        (raw + 63) & !63
+    };
+
+    let mut new_file_size: u64 = 64;
+    for &(_node_id, offset) in records {
+        if let Some(old_header) = vstore.read_header(offset) {
             let payload = payload_len_for_header(&old_header);
-            let vec_size_aligned = (payload + 63) & !63;
-            let new_node_offset = write_cursor;
-            let new_vec_offset = new_node_offset + header_size;
-            let end = new_vec_offset + vec_size_aligned;
-            if end > new_file_size {
-                tmp_mmap.flush().map_err(Error::Io)?;
-                drop(tmp_mmap);
-                tmp_file.set_len(end + 4096).map_err(Error::Io)?;
-                // `map_readwrite` carries the (memmap2-only) SAFETY contract:
-                // tmp_file was extended via set_len() before this call and the
-                // previous mmap was dropped, so there is no conflicting mapping.
-                tmp_mmap = map_readwrite(&tmp_file).map_err(Error::Io)?;
-            }
-            let old_data = vstore.mmap_bytes();
-            let src_start = old_offset as usize;
-            let copy_len = (header_size + vec_size_aligned) as usize;
-            let src_end = src_start + copy_len;
-            // AUDREP-01: a header whose vector_len claims more bytes than the
-            // file actually holds (crash mid-write) would make the destination
-            // slice longer than the source and panic copy_from_slice. Validate
-            // the source is long enough and abort the compact with an error.
-            if src_end > old_data.len() {
-                return Err(Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    format!(
-                        "vstore truncated: node at offset {old_offset} claims {copy_len} bytes \
-                         (header {header_size} + vec {vec_size_aligned}) but file has {} — \
-                         needed {src_end}",
-                        old_data.len(),
-                    ),
-                )));
-            }
-            tmp_mmap[write_cursor as usize..(write_cursor as usize + copy_len)]
-                .copy_from_slice(&old_data[src_start..src_end]);
-            let mut new_header = old_header;
-            new_header.vector_offset = new_vec_offset;
-            tmp_mmap[write_cursor as usize..(write_cursor as usize + header_size as usize)]
-                .copy_from_slice(new_header.as_bytes());
-            new_offset_map.insert(node_id, new_node_offset);
-            write_cursor += header_size + vec_size_aligned;
+            new_file_size += record_len(payload);
         }
     }
+    new_file_size = (new_file_size + 4095) & !4095;
+
+    let vstore_path = vstore.path.clone();
+    let tmp_filename = format!(
+        "{}.tmp",
+        vstore_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("vector_store.vanta")
+    );
+    let tmp_path = vstore_path.with_file_name(tmp_filename);
+
+    let tmp_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp_path)
+        .map_err(Error::Io)?;
+    tmp_file.set_len(new_file_size).map_err(Error::Io)?;
+
+    // `map_readwrite` carries the (memmap2-only) SAFETY contract: tmp_file is a
+    // valid, open handle with set_len() called beforehand (writable, valid
+    // size); the returned mmap is valid for the file's lifetime.
+    let mut tmp_mmap = map_readwrite(&tmp_file).map_err(Error::Io)?;
+
+    let mut new_offset_map: HashMap<u128, u64> = HashMap::with_capacity(records.len());
+    let mut write_cursor: u64 = STORAGE_ALIGNMENT;
+
+    for &(node_id, old_offset) in records {
+        let Some(old_header) = vstore.read_header(old_offset) else {
+            continue;
+        };
+        if (old_header.flags & FLAG_TOMBSTONE) != 0 {
+            continue;
+        }
+        let Some(old_node) = vstore.read_node(old_offset)? else {
+            continue;
+        };
+        let new_node_offset = write_cursor;
+        // Re-sealed at the **new** offset: the AAD binds the record to it.
+        let record = vstore.seal_node(new_node_offset, &old_header, &old_node.payload)?;
+        let end = write_cursor + record.len() as u64;
+        if end > new_file_size {
+            tmp_mmap.flush().map_err(Error::Io)?;
+            drop(tmp_mmap);
+            tmp_file.set_len(end + 4096).map_err(Error::Io)?;
+            // `map_readwrite` carries the (memmap2-only) SAFETY contract:
+            // tmp_file was extended via set_len() before this call and the
+            // previous mmap was dropped, so there is no conflicting mapping.
+            tmp_mmap = map_readwrite(&tmp_file).map_err(Error::Io)?;
+        }
+        let start = write_cursor as usize;
+        tmp_mmap[start..start + record.len()].copy_from_slice(&record);
+        new_offset_map.insert(node_id, new_node_offset);
+        write_cursor = (end + 63) & !63;
+    }
+
+    // The tmp file starts zeroed: write the real header, so the compacted
+    // segment keeps the encrypted format. (A zeroed header would make the
+    // next open treat the segment as a fresh **plaintext** one.)
+    let header = crate::binary_header::Header::new(*b"VFLE", VFILE_ENCRYPTED_VERSION, 0);
+    tmp_mmap[0..16].copy_from_slice(&header.serialize());
+    tmp_mmap[16..24].copy_from_slice(&write_cursor.to_le_bytes());
 
     // AUDREP-04: flush final mmap writes to the OS, then sync + fsync the tmp
     // file so no unwritten garbage is renamed in as if it were a valid store.
@@ -260,148 +507,32 @@ pub(crate) fn rebuild_hnsw_from_vstore_with_segment(
                     skipped_tombstones += 1;
                 } else {
                     let kind = crate::node::NodeFlags::vector_kind(header.flags);
-                    let vec_data = if kind == 0 {
-                        // legacy pre-ADR-032: kind 0 with len>0 is FULL, with len==0 is NONE
-                        if header.vector_len == 0 {
-                            crate::node::VectorRepresentations::None
-                        } else if let Some(end) = (header.vector_len as u64)
-                            .checked_mul(4)
-                            .and_then(|b| header.vector_offset.checked_add(b))
-                            .filter(|&end| end <= vstore.size as u64)
-                        {
-                            let start = header.vector_offset as usize;
-                            let slice = &vstore.mmap_bytes()[start..end as usize];
-                            debug_assert_eq!(
-                                slice.as_ptr().align_offset(4),
-                                0,
-                                "legacy f32 must be 4-aligned"
-                            );
-                            indexed_vectors += 1;
-                            crate::node::VectorRepresentations::Full(
-                                unsafe {
-                                    std::slice::from_raw_parts(
-                                        slice.as_ptr() as *const f32,
-                                        header.vector_len as usize,
-                                    )
-                                }
-                                .to_vec(),
-                            )
-                        } else {
-                            crate::node::VectorRepresentations::None
-                        }
+                    // ADR-0057 W3: in an encrypted segment the payload lives
+                    // inside the decrypted node blob, not in the mapping.
+                    let node_bytes = vstore.node_bytes(cursor)?;
+                    // FIND-591: shared, alignment-agnostic decoders — a
+                    // corrupt header/bounds decodes to `None` (no vector)
+                    // and the node is still indexed, like every inline
+                    // branch did. `indexed_vectors` counts only the
+                    // payloads that actually decoded, same as before.
+                    // `vector_len == 0` keeps the previous contract for
+                    // EVERY kind: `VectorRepresentations::None`, uncounted
+                    // — a zero-length `Full([])` in HNSW would change the
+                    // rebuilt index.
+                    let vec_data = if header.vector_len == 0 {
+                        crate::node::VectorRepresentations::None
                     } else {
-                        match kind {
-                            crate::node::NodeFlags::VECTOR_KIND_FULL => {
-                                if header.vector_len == 0 {
-                                    crate::node::VectorRepresentations::None
-                                } else if let Some(end) = (header.vector_len as u64)
-                                    .checked_mul(4)
-                                    .and_then(|b| header.vector_offset.checked_add(b))
-                                    .filter(|&end| end <= vstore.size as u64)
-                                {
-                                    let start = header.vector_offset as usize;
-                                    let slice = &vstore.mmap_bytes()[start..end as usize];
-                                    debug_assert_eq!(
-                                        slice.as_ptr().align_offset(4),
-                                        0,
-                                        "f32 vector must be 4-byte aligned"
-                                    );
-                                    indexed_vectors += 1;
-                                    crate::node::VectorRepresentations::Full(
-                                        unsafe {
-                                            std::slice::from_raw_parts(
-                                                slice.as_ptr() as *const f32,
-                                                header.vector_len as usize,
-                                            )
-                                        }
-                                        .to_vec(),
-                                    )
-                                } else {
-                                    crate::node::VectorRepresentations::None
-                                }
-                            }
-                            crate::node::NodeFlags::VECTOR_KIND_BINARY => {
-                                if header.vector_len == 0 {
-                                    crate::node::VectorRepresentations::None
-                                } else if let Some(end) = (header.vector_len as u64)
-                                    .checked_mul(8)
-                                    .and_then(|b| header.vector_offset.checked_add(b))
-                                    .filter(|&end| end <= vstore.size as u64)
-                                {
-                                    let start = header.vector_offset as usize;
-                                    let slice = &vstore.mmap_bytes()[start..end as usize];
-                                    debug_assert_eq!(
-                                        slice.as_ptr().align_offset(8),
-                                        0,
-                                        "u64 vector must be 8-byte aligned"
-                                    );
-                                    let (_, u64_slice, _) = unsafe { slice.align_to::<u64>() };
-                                    if u64_slice.len() != header.vector_len as usize {
-                                        crate::node::VectorRepresentations::None
-                                    } else {
-                                        indexed_vectors += 1;
-                                        crate::node::VectorRepresentations::Binary(
-                                            u64_slice.to_vec().into_boxed_slice(),
-                                        )
-                                    }
-                                } else {
-                                    crate::node::VectorRepresentations::None
-                                }
-                            }
-                            crate::node::NodeFlags::VECTOR_KIND_TURBO => {
-                                if header.vector_len == 0 {
-                                    crate::node::VectorRepresentations::None
-                                } else if let Some(end) = header
-                                    .vector_offset
-                                    .checked_add(header.vector_len as u64)
-                                    .filter(|&end| end <= vstore.size as u64)
-                                {
-                                    let start = header.vector_offset as usize;
-                                    let slice = &vstore.mmap_bytes()[start..end as usize];
-                                    indexed_vectors += 1;
-                                    crate::node::VectorRepresentations::Turbo(
-                                        slice.to_vec().into_boxed_slice(),
-                                    )
-                                } else {
-                                    crate::node::VectorRepresentations::None
-                                }
-                            }
-                            crate::node::NodeFlags::VECTOR_KIND_SQ8 => {
-                                if header.vector_len == 0 {
-                                    crate::node::VectorRepresentations::None
-                                } else if let Some(payload_end) = (header.vector_len as u64)
-                                    .checked_add(4)
-                                    .and_then(|b| header.vector_offset.checked_add(b))
-                                    .filter(|&end| end <= vstore.size as u64)
-                                {
-                                    let start = header.vector_offset as usize;
-                                    let payload = &vstore.mmap_bytes()[start..payload_end as usize];
-                                    let n = header.vector_len as usize;
-                                    let d_slice = &payload[..n];
-                                    let scale_bytes: [u8; 4] =
-                                        payload[n..n + 4].try_into().unwrap_or([0; 4]);
-                                    let scale = f32::from_le_bytes(scale_bytes);
-                                    if !scale.is_finite() {
-                                        crate::node::VectorRepresentations::None
-                                    } else {
-                                        indexed_vectors += 1;
-                                        let data: Vec<i8> =
-                                            d_slice.iter().map(|&b| b as i8).collect();
-                                        crate::node::VectorRepresentations::SQ8(
-                                            data.into_boxed_slice(),
-                                            scale,
-                                        )
-                                    }
-                                } else {
-                                    crate::node::VectorRepresentations::None
-                                }
-                            }
-                            crate::node::NodeFlags::VECTOR_KIND_NONE => {
-                                crate::node::VectorRepresentations::None
-                            }
-                            _ => crate::node::VectorRepresentations::None,
-                        }
+                        crate::storage::engine::get::decode_vector_by_kind(
+                            kind,
+                            header.vector_len,
+                            header.vector_offset,
+                            node_bytes.as_slice(),
+                        )
+                        .unwrap_or(crate::node::VectorRepresentations::None)
                     };
+                    if !matches!(vec_data, crate::node::VectorRepresentations::None) {
+                        indexed_vectors += 1;
+                    }
                     let storage_offset = match segment_id {
                         Some(sid) => crate::lsm::pack_offset(sid, cursor),
                         None => cursor,
@@ -415,7 +546,10 @@ pub(crate) fn rebuild_hnsw_from_vstore_with_segment(
                 }
             }
             let payload = payload_len_for_header(&header);
-            cursor += header_size + ((payload + 63) & !63);
+            // ADR-0057 W3: the stride depends on the format — an encrypted
+            // record is the whole envelope, not just the header and the
+            // payload.
+            cursor += vstore.node_stride(header_size, payload);
         } else {
             cursor += STORAGE_ALIGNMENT;
         }
@@ -617,6 +751,42 @@ mod tests {
         );
         let fresh = fresh_index_like(&hnsw, PathBuf::from("test.idx"));
         assert_eq!(fresh.nodes.len(), 0);
+    }
+
+    /// FIND-591 (rework): a node with `vector_len == 0` must not enter the
+    /// rebuilt HNSW as a zero-length vector — `Full([])` would change the
+    /// index. `indexed_vectors` counts only payloads that actually decoded.
+    #[test]
+    fn test_archive_rebuild_skips_zero_len_vector() {
+        let mut vstore = File::create_in_memory(8192);
+        let hs = hdr_size();
+        let full_kind =
+            crate::node::NodeFlags::with_vector_kind(0, crate::node::NodeFlags::VECTOR_KIND_FULL);
+        // Node 1: FULL kind but vector_len == 0 (degenerate header).
+        write_node_to_vstore(&mut vstore, 1, 64, &[], full_kind);
+        // Node 2: valid FULL vector right after the empty node's slot.
+        let off2 = 64 + hs + aligned_vec_size(0);
+        write_node_to_vstore(&mut vstore, 2, off2, &[0.3, 0.4], full_kind);
+        vstore.write_cursor = off2 + hs + aligned_vec_size(2);
+
+        let mut hnsw = CPIndex::new();
+        let report =
+            rebuild_hnsw_from_vstore(&mut hnsw, &vstore, PathBuf::from("test.idx")).unwrap();
+        assert_eq!(
+            report.indexed_vectors, 1,
+            "only the real vector counts as indexed: {report:?}"
+        );
+        assert!(
+            matches!(
+                hnsw.stored_vector(1),
+                None | Some(VectorRepresentations::None)
+            ),
+            "the zero-length node must not carry a vector into HNSW"
+        );
+        assert!(matches!(
+            hnsw.stored_vector(2),
+            Some(VectorRepresentations::Full(_))
+        ));
     }
 
     // ── compact_layout ───────────────────────────────────────────

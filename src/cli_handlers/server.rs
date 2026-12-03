@@ -90,7 +90,8 @@ pub fn cmd_status(db_path: &str, verbose: bool, json_output: bool) -> Result<()>
     let stats = engine.stats();
     let metrics = crate::metrics::operational_metrics_snapshot();
     // DEF-08: visible fallback — this is the CLI status surface where the user
-    // sees whether local embeddings degraded to deterministic dummy vectors
+    // sees whether local embeddings are degraded (fail-closed / no-vector
+    // inserts, never synthetic vectors served)
     // (DISTRIBUTION §7 contract; probe shared with MCP `capabilities`).
     let embedding = crate::embedding_health::embedding_health();
 
@@ -154,7 +155,7 @@ pub fn cmd_status(db_path: &str, verbose: bool, json_output: bool) -> Result<()>
     let _ = term.write_line(&format!(
         "║     Fallback:       {:<38} ║",
         match embedding.fallback {
-            Some(true) => "Yes (deterministic dummy embeddings)".to_string(),
+            Some(true) => "Yes — degraded (fail-closed)".to_string(),
             Some(false) => "No".to_string(),
             None => "n/a (remote or not compiled)".to_string(),
         }
@@ -310,6 +311,16 @@ async fn cmd_server_http(
     crate::cli_server::run(config).await
 }
 
+/// `~/.vanta/bin`, where an installed `vanta` binary lives.
+///
+/// Returns `None` when `HOME`/`USERPROFILE` is absent **or empty**: an empty
+/// home used to produce `./.vanta/bin/<exe>`, which was probed **before** the
+/// bare `exe_name` on `PATH` — widening the server binary search to the CWD
+/// (FIND-751). Filters again on purpose: the test hands over the raw `Some("")`.
+fn home_bin_dir(home: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    crate::utils::env_value(home).map(|h| std::path::PathBuf::from(h).join(".vanta").join("bin"))
+}
+
 fn cmd_server_mcp(
     db_path: &str,
     port: Option<u16>,
@@ -364,6 +375,16 @@ fn cmd_server_mcp(
         sibling_server.set_file_name(&exe_name);
         candidates.push(sibling_server);
     }
+    // Also look in ~/.vanta/bin (or %USERPROFILE%\.vanta\bin). `env_chain`
+    // filters each variable so `HOME=` still falls through instead of stopping
+    // the chain on an empty value (FIND-751).
+    if let Some(vanta_bin) = home_bin_dir(crate::utils::env_chain(
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("HOME"),
+    )) {
+        candidates.push(vanta_bin.join(&exe_name));
+        candidates.push(vanta_bin.join(if cfg!(windows) { "vanta.exe" } else { "vanta" }));
+    }
     candidates.push(std::path::PathBuf::from(if cfg!(windows) {
         "vanta.exe"
     } else {
@@ -417,4 +438,33 @@ pub fn cmd_completions(shell: Shell) {
     let mut cmd = Cli::command();
     let shell: clap_complete::Shell = shell.into();
     clap_complete::generate(shell, &mut cmd, "vanta-cli", &mut std::io::stdout());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    // FIND-751: `USERPROFILE=` yields `Some("")`, and `.vanta/bin` joined onto
+    // the empty path is `./.vanta/bin` — a CWD-relative candidate probed before
+    // the bare executable name on PATH.
+    #[test]
+    fn home_bin_dir_needs_a_non_empty_home() {
+        assert_eq!(home_bin_dir(None), None);
+        assert_eq!(
+            home_bin_dir(Some(OsString::new())),
+            None,
+            "an empty home must not yield a CWD-relative bin directory"
+        );
+
+        let home = if cfg!(windows) {
+            std::path::PathBuf::from(r"C:\Users\tester")
+        } else {
+            std::path::PathBuf::from("/home/tester")
+        };
+        assert_eq!(
+            home_bin_dir(Some(home.clone().into_os_string())),
+            Some(home.join(".vanta").join("bin"))
+        );
+    }
 }

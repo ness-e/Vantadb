@@ -15,8 +15,10 @@ lives on local branch `ts10/npm-install-card` of `ness-e/Vantadb-web`
 (commit `de5e25c`) — see §8. No code in this repo; nothing pushed.
 
 > **Status gate:** announcement posts in §4 are **PREPARED, not published**.
-> Publishing stays paused until Fase A (`EXE-03`) is executed owner-side **and
-> the install SLO in §5 passes**.
+> Publishing stays paused until **`v0.10.0` is released** (target window
+> `2026-12-01`; the consolidation campaign landed on `develop` 2026-11-19)
+> **and** Fase A (`EXE-03`) is executed owner-side **and the install SLO in
+> §5 passes**.
 
 ---
 
@@ -25,8 +27,8 @@ lives on local branch `ts10/npm-install-card` of `ness-e/Vantadb-web`
 | Channel | Artifact | Install | Source of truth |
 | :--- | :--- | :--- | :--- |
 | **PyPI** | `vantadb-py` (`import vantadb`) | `pip install vantadb-py` | [README → Installation](../../../README.md#installation) · [PYTHON_RELEASE_POLICY](../../user/operations/PYTHON_RELEASE_POLICY.md) · TestPyPI first (`TEST_PYPI_API_TOKEN`), then PyPI — pending `PROV-12` |
-| **npm (browser/Node)** | `vantadb` 0.8.0 (WASM, ESM-only, `engines: node>=22.19`) | `npm install vantadb` · browser via `esm.sh` (verified 2026-08-26); jsDelivr `+esm` does **not** work (Rollup limitation) | [`vantadb-ts/README.md`](../../../vantadb-ts/README.md) · [`vantadb-ts/package.json`](../../../vantadb-ts/package.json) |
-| **npm (native Node)** | `vantadb-node` (napi-rs, async, real fjall/WAL persistence) | **Not yet published** (registry 404) — do not advertise as installable | [`vantadb-ts/README.md` §"vantadb vs vantadb-node"](../../../vantadb-ts/README.md#vantadb-vs-vantadb-node-npm) |
+| **npm (browser/Node)** | `vantadb` 0.9.0 (WASM, ESM-only, `engines: node>=22.19`) | `npm install vantadb` · browser via `esm.sh` (verified 2026-08-26); jsDelivr `+esm` does **not** work (Rollup limitation) | [`vantadb-ts/README.md`](../../../vantadb-ts/README.md) · [`vantadb-ts/package.json`](../../../vantadb-ts/package.json) |
+| **npm (native Node)** | `vantadb-node` (napi-rs, async, real fjall/WAL persistence) | `npm install vantadb-node` — **published since v0.9.0** (verified in `release-manifest.json` §`registries`; rides the core release fan-out) | [`vantadb-ts/README.md` §"vantadb vs vantadb-node"](../../../vantadb-ts/README.md#vantadb-vs-vantadb-node-npm) |
 | **GitHub Releases** | `vanta-cli` / `vantadb-server` binaries + wheels | One-liner without clone: `install.sh` / `install.ps1` (sha256-verified, chains to setup wizard) | [QUICKSTART §0](../../user/QUICKSTART.md#0-install-without-cloning-no-cloner-no-rust-toolchain) · [README → Embedded CLI](../../../README.md#embedded-cli) |
 | **From source** | Rust workspace + maturin develop | Contributors only | [QUICKSTART §1-§4](../../user/QUICKSTART.md#1-prerequisites) |
 
@@ -97,7 +99,7 @@ measurement; rebuild `pkg/` before quoting for release.)
   - `vantadb-wasm` (browser bindings): **232/week · 764/month**.
   - `vantadb` (TypeScript SDK): **210/week · 548/month**.
   - Context: H-21 measured **187/month** for the binding over 2026-07-26→08-24
-    (`docs/dev/reviews/archive/research-vantadb-wasm-20260825.md`) — the monthly
+    (Notion › Reviews 2026 › `research-vantadb-wasm-20260825.md`, https://app.notion.com/p/401d04459756803ab32bc3af85dcdecd) - the monthly
     figure has grown ~4× since; npm counts include CI/mirror traffic, so treat
     them as a trend signal, not a user count.
 
@@ -115,7 +117,7 @@ measurement; rebuild `pkg/` before quoting for release.)
 - **No performance winner is declared.** Nobody in this niche publishes a
   reproducible public JS/WASM benchmark (research §53; our JS/WASM path has
   zero published numbers, H-11). The qualitative matrix is in
-  `docs/dev/reviews/archive/research-vantadb-ts-20260825.md` §3 (verified 2026-08-25).
+  Notion › Reviews 2026 › `research-vantadb-ts-20260825.md` §3 (https://app.notion.com/p/401d04459756803ab32bc3af85dcdecd, verified 2026-08-25).
 
 ---
 
@@ -132,7 +134,8 @@ Apache-2.0 · offline-capable (`embed-local`, optional).
 
 What we deliberately do **not** claim: faster than anyone (§2.4) · smaller
 than anyone (§2.2 admits ~25-28× Orama) · production-hardened at scale
-(pre-1.0, smaller ecosystem — say it) · published `vantadb-node` (still 404).
+(pre-1.0, smaller ecosystem — say it). (`vantadb-node` **is** published on npm
+since v0.9.0 — installable today.)
 
 npm keywords (already in `vantadb-ts/package.json`):
 `vector-database, memory, rag, embeddings, graph, wasm, ai, semantic-search`.

@@ -13,20 +13,54 @@ use super::super::builder::Embedded;
 use super::super::serialization::{
     memory_node_id, memory_record_from_node_include_expired, memory_record_to_node_owned, now_ms,
     record_from_node, validate_confidence_fields, validate_key, validate_metadata,
-    validate_namespace, DERIVED_INDEX_SCHEMA_VERSION, FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS,
+    validate_namespace, validate_vector_dimension, FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS,
     FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE, FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS,
     FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON, FIELD_QUARANTINE_REVIEW_DUE_MS,
-    FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION,
+    FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION, SPARSE_VECTOR_EXT_KEY,
 };
 use super::super::types::*;
-use super::graph::{LABEL_DERIVED_FROM, LABEL_SUPERSEDED_BY};
+use super::graph::{LABEL_DERIVED_FROM, LABEL_SUPERSEDED_BY, LABEL_SUPERSEDES_EDGE};
 use crate::backend::{BackendKind, BackendPartition, BackendWriteOp};
 use crate::error::{Error, Result};
 use crate::node::{FieldValue, UnifiedNode, VectorRepresentations};
 use crate::sdk::merge::{resolve_merge, MergeDecision, MergeOutcome, MergeResult};
+use crate::utils::duplicate_prevention::{
+    hash_content, normalize_content, token_jaccard_similarity, FastGateDecision,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use web_time::Instant;
+
+/// Mode of memory forgetting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgetMode {
+    Soft,
+    Hard,
+    Certified,
+}
+
+/// Target of memory forgetting operation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgetTarget {
+    Key(String),
+    Filter(MemoryMetadata),
+    Query {
+        text: String,
+        top_k: usize,
+        min_score: f32,
+    },
+}
+
+/// Report returned by `forget` operations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgetReport {
+    pub mode: ForgetMode,
+    pub forgotten_count: usize,
+    pub keys: Vec<String>,
+    pub certificates: Vec<crate::attestation::PurgeCertificate>,
+}
 
 /// Report returned by bulk import operations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +96,43 @@ impl QuarantineState {
             review_due_ms: record.quarantine_review_due_ms,
         }
     }
+}
+
+/// Reject non-finite (`NaN`, `+Inf`, `-Inf`) components in a dense vector (FIND-535).
+pub(crate) fn validate_dense_vector_finiteness(vector: &[f32], context: &str) -> Result<()> {
+    if let Some((idx, val)) = vector.iter().enumerate().find(|(_, x)| !x.is_finite()) {
+        return Err(Error::InvalidInput(format!(
+            "{context}: dense vector contains non-finite component at index {idx} ({val})"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject non-finite (`NaN`, `+Inf`, `-Inf`) weights in a sparse vector (FIND-535).
+pub(crate) fn validate_sparse_vector_finiteness(
+    sparse: &crate::node::SparseVector,
+    context: &str,
+) -> Result<()> {
+    if let Some((dim, val)) = sparse.0.iter().find(|(_, x)| !x.is_finite()) {
+        return Err(Error::InvalidInput(format!(
+            "{context}: sparse_vector contains non-finite weight at dim {dim} ({val})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_input_vectors_finiteness(
+    vector: Option<&[f32]>,
+    sparse_vector: Option<&crate::node::SparseVector>,
+    context: &str,
+) -> Result<()> {
+    if let Some(v) = vector {
+        validate_dense_vector_finiteness(v, context)?;
+    }
+    if let Some(sv) = sparse_vector {
+        validate_sparse_vector_finiteness(sv, context)?;
+    }
+    Ok(())
 }
 
 /// Validate a quarantine reason code (ADR-046 §D2): non-empty lowercase
@@ -261,6 +332,58 @@ impl Embedded {
         !vector.is_empty() && vector.iter().any(|x| *x != 0.0)
     }
 
+    /// EGO-07: fill `vector` from the active embedding provider for every input
+    /// that carries none (or an unusable one) when [`Config::embed_on_put`] is on.
+    ///
+    /// A no-op — by far the common case — when the flag is off or every input
+    /// already has a usable vector: it never touches the provider.
+    ///
+    /// With neither `embed-local` nor `remote-inference` compiled in there is no
+    /// provider at all, so the write fails **loudly** naming the missing feature
+    /// instead of silently storing a vectorless record the caller thinks is
+    /// searchable.
+    pub(super) fn embed_missing_vectors(&self, inputs: &mut [MemoryInput]) -> Result<()> {
+        if !self.config.embed_on_put {
+            return Ok(());
+        }
+        let pending: Vec<usize> = inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| !input.vector.as_deref().is_some_and(Self::usable_vector))
+            .map(|(idx, _)| idx)
+            .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(any(feature = "remote-inference", feature = "embed-local"))]
+        {
+            let provider = crate::llm::get_embedding_provider();
+            // Q5: never a hard error on a synthetic provider, never silent either.
+            if provider.is_synthetic() {
+                tracing::warn!(
+                    records = pending.len(),
+                    "embed_on_put is on but the embedding provider is synthetic: \
+                     the stored vectors are deterministic fallbacks, not semantic"
+                );
+            }
+            for idx in pending {
+                inputs[idx].vector = Some(provider.embed(&inputs[idx].payload)?);
+            }
+            Ok(())
+        }
+        #[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]
+        {
+            let _ = pending;
+            Err(Error::InvalidInput(
+                "embed_on_put requires the `embed-local` feature (local ONNX model, fetched by \
+                 `scripts/setup-embeddings.ps1`) or `remote-inference`; this build has neither, \
+                 so the payload cannot be embedded"
+                    .to_string(),
+            ))
+        }
+    }
+
     pub(super) fn check_read_only(&self) -> Result<()> {
         if self.config.read_only {
             return Err(Error::Validation {
@@ -269,6 +392,22 @@ impl Embedded {
             });
         }
         Ok(())
+    }
+
+    /// Dimension of the vectors held by the vector index (`None` = the index
+    /// holds no vector yet).
+    ///
+    /// FIND-411 (R4): the **index** is the authority for the vector dimension
+    /// — it holds vectors of a single dimension, and every write and every
+    /// query vector is validated against it. The rule lives in the core
+    /// (`IndexPort::vector_dimension`) and is shared by every consumer (SDK,
+    /// MCP, server); it does not depend on the entry point, which may be
+    /// quantized to SQ8 and therefore carry no `f32` slice.
+    pub(crate) fn index_vector_dimension(
+        &self,
+        engine: &crate::storage::StorageEngine,
+    ) -> Option<usize> {
+        engine.vec_index().vector_dimension()
     }
 
     /// Resolve the effective TTL (ms) for a write: an explicit `ttl_ms` wins;
@@ -287,9 +426,16 @@ impl Embedded {
     /// - D4b: `derived` + declared score ⇒ rejection;
     /// - V3: bounded derivation depth / acyclicity;
     /// - score: `clamp(min(parents) × DERIVATION_DISCOUNT, 0, 1)`.
+    ///
+    /// `batch_seen` (batch path only): records already processed earlier in
+    /// the same `put_batch`, keyed by `memory_node_id`. A `derived_from`
+    /// parent may resolve against either the store or an earlier batch
+    /// input — ordering semantics (`seen` only holds earlier entries) make
+    /// intra-batch derivation cycles unrepresentable for free.
     fn materialize_confidence(
         &self,
         input: &MemoryInput,
+        batch_seen: Option<&HashMap<u128, (u64, QuarantineState, MemoryRecord)>>,
     ) -> Result<(ConfidenceClass, f32, Vec<String>)> {
         if let Some(value) = input.confidence {
             if !value.is_finite() || !(0.0..=1.0).contains(&value) {
@@ -330,15 +476,22 @@ impl Embedded {
                         reason: "derived score is computed from parents; declared scores are not allowed on derived records".into(),
                     });
                 }
-                self.validate_derivation_chain(&input.namespace, &input.key, &parents)?;
+                self.validate_derivation_chain(&input.namespace, &input.key, &parents, batch_seen)?;
 
                 let mut min_parent = f32::INFINITY;
                 for parent_key in &parents {
-                    let parent = self.get(&input.namespace, parent_key)?.ok_or_else(|| {
+                    let parent = match batch_seen
+                        .and_then(|seen| {
+                            seen.get(&memory_node_id(&input.namespace, parent_key))
+                        }) {
+                        Some((_, _, record)) => Some(record.clone()),
+                        None => self.get(&input.namespace, parent_key)?,
+                    }
+                    .ok_or_else(|| {
                         Error::Validation {
                             field: "derived_from".into(),
                             reason: format!(
-                                "parent '{parent_key}' not found in namespace '{}'",
+                                "parent '{parent_key}' not found in namespace '{}' (or earlier in this batch)",
                                 input.namespace
                             ),
                         }
@@ -352,22 +505,59 @@ impl Embedded {
     }
 
     /// V3 (ADR-046 §D4): reject derivation cycles (including self-reference)
-    /// and chains deeper than [`MAX_DERIVATION_DEPTH`]. Walks existing
-    /// ancestors only — direct parent existence is enforced by the caller.
+    /// and chains deeper than [`MAX_DERIVATION_DEPTH`]. Ancestors resolve
+    /// against `batch_seen` ∪ store — without `batch_seen` the batch path
+    /// would walk committed records only, letting a single batch commit
+    /// cycles (`A→B ∧ B→A` via upsert) or chains deeper than the bound.
     fn validate_derivation_chain(
         &self,
         namespace: &str,
         key: &str,
         parents: &[String],
+        batch_seen: Option<&HashMap<u128, (u64, QuarantineState, MemoryRecord)>>,
     ) -> Result<()> {
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut frontier: Vec<(String, usize)> =
-            parents.iter().map(|p| (p.clone(), 1usize)).collect();
-        while let Some((parent_key, depth)) = frontier.pop() {
+        // FIND-660: track the deepest depth at which each ancestor was expanded.
+        // A flat HashSet would skip a shared ancestor when re-reached via a longer
+        // branch of a diamond DAG, hiding chains that exceed MAX_DERIVATION_DEPTH.
+        let mut best_seen_depth: HashMap<String, usize> = HashMap::new();
+        // FIND-660 (residual): `visiting` mirrors the recursion stack of a
+        // recursive DFS — exactly the ancestors of the node under expansion on
+        // the CURRENT branch. A node re-entered while still `visiting` closes
+        // a directed cycle that does not pass through `key` (e.g. A↔B under an
+        // otherwise valid chain); without it the walk would follow the loop
+        // until it tripped MAX_DERIVATION_DEPTH and misreport the failure.
+        // `Step::Exit` markers pop a node off the path once its subtree is
+        // done — the iterative form of returning from the recursive call.
+        let mut visiting: HashSet<String> = HashSet::new();
+        let mut parents_cache: HashMap<String, Vec<String>> = HashMap::new();
+        enum Step {
+            Enter(String, usize),
+            Exit(String),
+        }
+        let mut frontier: Vec<Step> = parents
+            .iter()
+            .map(|p| Step::Enter(p.clone(), 1usize))
+            .collect();
+        while let Some(step) = frontier.pop() {
+            let (parent_key, depth) = match step {
+                Step::Exit(done) => {
+                    visiting.remove(&done);
+                    continue;
+                }
+                Step::Enter(parent_key, depth) => (parent_key, depth),
+            };
             if parent_key == key {
                 return Err(Error::Validation {
                     field: "derived_from".into(),
                     reason: format!("derivation cycle detected: '{key}' is its own ancestor"),
+                });
+            }
+            if visiting.contains(&parent_key) {
+                return Err(Error::Validation {
+                    field: "derived_from".into(),
+                    reason: format!(
+                        "derivation cycle detected: '{parent_key}' is its own ancestor"
+                    ),
                 });
             }
             if depth > MAX_DERIVATION_DEPTH {
@@ -378,13 +568,32 @@ impl Embedded {
                     ),
                 });
             }
-            if !visited.insert(parent_key.clone()) {
+            if best_seen_depth
+                .get(&parent_key)
+                .is_some_and(|&prev_depth| depth <= prev_depth)
+            {
                 continue;
             }
-            if let Some(parent) = self.get(namespace, &parent_key)? {
-                for grandparent in parent.derived_from {
-                    frontier.push((grandparent, depth + 1));
-                }
+            best_seen_depth.insert(parent_key.clone(), depth);
+            visiting.insert(parent_key.clone());
+            frontier.push(Step::Exit(parent_key.clone()));
+            let grandparents = if let Some(cached) = parents_cache.get(&parent_key) {
+                cached.clone()
+            } else {
+                let fetched = match batch_seen
+                    .and_then(|seen| seen.get(&memory_node_id(namespace, &parent_key)))
+                {
+                    Some((_, _, record)) => record.derived_from.clone(),
+                    None => self
+                        .get(namespace, &parent_key)?
+                        .map(|r| r.derived_from)
+                        .unwrap_or_default(),
+                };
+                parents_cache.insert(parent_key, fetched.clone());
+                fetched
+            };
+            for grandparent in grandparents {
+                frontier.push(Step::Enter(grandparent, depth + 1));
             }
         }
         Ok(())
@@ -412,9 +621,8 @@ impl Embedded {
     /// reports nothing, `list`/search exclude it — so a write must not
     /// collide with it. Purging first gives the same observable outcome as
     /// the documented `purge_expired()`-then-`put` workaround: fresh version 1
-    /// and `created_at_ms` reset (the single-record purge is a superset of the
-    /// sweeper's cleanup — it also removes sparse index entries, which
-    /// `purge_expired` does not).
+    /// and `created_at_ms` reset (both paths remove the sparse index entries
+    /// since FIND-251).
     ///
     /// Returns the existing live record (if any) **plus the read guard that
     /// stabilizes its generation**. Kept for callers that only need a
@@ -606,71 +814,384 @@ impl Embedded {
     /// The quota is a resource control (best-effort under concurrent
     /// writers), not the multi-tenant security barrier — namespace isolation
     /// is enforced by the server RBAC.
-    fn check_namespace_quota(
+    /// Helper to estimate storage bytes of a record (TEC-14b).
+    fn estimate_record_bytes_parts(
+        key: &str,
+        payload: &str,
+        vector: Option<&[f32]>,
+        metadata: &MemoryMetadata,
+    ) -> u64 {
+        let mut record_bytes = payload.len() as u64 + key.len() as u64 + 64;
+        if let Some(v) = vector {
+            record_bytes += std::mem::size_of_val(v) as u64;
+        }
+        for (k, v) in metadata.iter() {
+            record_bytes += (k.len() + v.estimated_bytes()) as u64;
+        }
+        record_bytes
+    }
+
+    /// Calculate total estimated bytes stored in a namespace (TEC-14b).
+    fn current_namespace_bytes(
+        &self,
+        _engine: &crate::storage::StorageEngine,
+        namespace: &str,
+    ) -> Result<u64> {
+        let records = self.records_for_namespace(namespace, &Default::default())?;
+        let mut total = 0u64;
+        for r in &records {
+            total = total.saturating_add(Self::estimate_record_bytes_parts(
+                &r.key,
+                &r.payload,
+                r.vector.as_deref(),
+                &r.metadata,
+            ));
+        }
+        Ok(total)
+    }
+
+    /// Enforces namespace quota (record count and byte budget) on a single record write (TEC-14b).
+    fn check_namespace_write_quota(
         &self,
         engine: &crate::storage::StorageEngine,
         namespace: &str,
+        key: &str,
+        payload: &str,
+        vector: Option<&[f32]>,
+        metadata: &MemoryMetadata,
+        existing: Option<&MemoryRecord>,
     ) -> Result<()> {
-        let Some(limit) = self.config.max_records_per_namespace else {
-            return Ok(());
-        };
-        let current = Self::load_text_namespace_stats(engine, namespace)?
-            .map(|stats| stats.doc_count)
-            .unwrap_or(0);
-        if current >= limit {
-            return Err(Error::ResourceLimit(format!(
-                "namespace '{namespace}' is at its record quota ({current}/{limit}); \
-                 delete records or raise max_records_per_namespace"
-            )));
+        let is_fresh = existing.is_none();
+
+        // 1. Legacy max_records_per_namespace (ResourceLimit)
+        if is_fresh {
+            if let Some(limit) = self.config.max_records_per_namespace {
+                let current = Self::load_text_namespace_stats(engine, namespace)?
+                    .map(|stats| stats.doc_count)
+                    .unwrap_or(0);
+                if current >= limit {
+                    return Err(Error::ResourceLimit(format!(
+                        "namespace '{namespace}' is at its record quota ({current}/{limit}); \
+                         delete records or raise max_records_per_namespace"
+                    )));
+                }
+            }
         }
+
+        // 2. Hard max_namespace_records (TEC-14b, QuotaExceeded)
+        if is_fresh {
+            if let Some(limit) = self.config.max_namespace_records {
+                let current = Self::load_text_namespace_stats(engine, namespace)?
+                    .map(|stats| stats.doc_count as usize)
+                    .unwrap_or(0);
+                if current.saturating_add(1) > limit {
+                    return Err(Error::quota_exceeded(format!(
+                        "namespace '{namespace}' record quota exceeded: current {current} + 1 exceeds limit {limit}"
+                    )));
+                }
+            }
+        }
+
+        // 3. Hard max_namespace_bytes (TEC-14b, QuotaExceeded)
+        if let Some(limit) = self.config.max_namespace_bytes {
+            let new_bytes = Self::estimate_record_bytes_parts(key, payload, vector, metadata);
+            let old_bytes = existing
+                .map(|r| {
+                    Self::estimate_record_bytes_parts(
+                        &r.key,
+                        &r.payload,
+                        r.vector.as_deref(),
+                        &r.metadata,
+                    )
+                })
+                .unwrap_or(0);
+            let delta = (new_bytes as i64) - (old_bytes as i64);
+            if delta > 0 {
+                let current = self.current_namespace_bytes(engine, namespace)?;
+                if current.saturating_add(delta as u64) > limit {
+                    return Err(Error::quota_exceeded(format!(
+                        "namespace '{namespace}' storage quota exceeded: current {current} bytes + delta {delta} bytes exceeds limit {limit} bytes"
+                    )));
+                }
+            }
+        }
+
         Ok(())
     }
 
-    /// MEMG-04: batch variant — sums the **fresh** keys per namespace up front
-    /// so an over-quota batch is rejected before any chunk is written
-    /// (all-or-nothing: no partial application).
+    /// MEMG-04 / TEC-14b: batch variant — checks records and bytes limits before writing.
     fn check_batch_namespace_quota(
         &self,
         engine: &crate::storage::StorageEngine,
         inputs: &[MemoryInput],
     ) -> Result<()> {
-        let Some(limit) = self.config.max_records_per_namespace else {
+        let has_legacy = self.config.max_records_per_namespace.is_some();
+        let has_records = self.config.max_namespace_records.is_some();
+        let has_bytes = self.config.max_namespace_bytes.is_some();
+        if !has_legacy && !has_records && !has_bytes {
             return Ok(());
-        };
+        }
+
         let mut seen: HashSet<u128> = HashSet::with_capacity(inputs.len());
-        let mut fresh_per_ns: HashMap<&str, u64> = HashMap::new();
+        let mut fresh_per_ns: HashMap<&str, usize> = HashMap::new();
+        let mut byte_delta_per_ns: HashMap<&str, i64> = HashMap::new();
+
         for input in inputs {
             let node_id = memory_node_id(&input.namespace, &input.key);
             if !seen.insert(node_id) {
-                continue; // in-batch duplicate: counts once
+                continue; // duplicate within batch
             }
-            // A present-but-expired node is purged on write (net zero), so
-            // only truly absent nodes add to the count.
-            if engine.get(node_id)?.is_none() {
+            let existing_node = engine.get(node_id)?;
+            let existing_record = existing_node.as_ref().and_then(record_from_node);
+            if existing_record.is_none() {
                 *fresh_per_ns.entry(input.namespace.as_str()).or_default() += 1;
             }
-        }
-        for (namespace, fresh) in fresh_per_ns {
-            let current = Self::load_text_namespace_stats(engine, namespace)?
-                .map(|stats| stats.doc_count)
-                .unwrap_or(0);
-            if current.saturating_add(fresh) > limit {
-                return Err(Error::ResourceLimit(format!(
-                    "namespace '{namespace}' record quota exceeded: {current} existing + {fresh} new \
-                     > limit {limit}; delete records or raise max_records_per_namespace"
-                )));
+            if has_bytes {
+                let new_bytes = Self::estimate_record_bytes_parts(
+                    &input.key,
+                    &input.payload,
+                    input.vector.as_deref(),
+                    &input.metadata,
+                );
+                let old_bytes = existing_record
+                    .as_ref()
+                    .map(|r| {
+                        Self::estimate_record_bytes_parts(
+                            &r.key,
+                            &r.payload,
+                            r.vector.as_deref(),
+                            &r.metadata,
+                        )
+                    })
+                    .unwrap_or(0);
+                let delta = (new_bytes as i64) - (old_bytes as i64);
+                *byte_delta_per_ns
+                    .entry(input.namespace.as_str())
+                    .or_default() += delta;
             }
         }
+
+        // Check legacy records quota
+        if let Some(limit) = self.config.max_records_per_namespace {
+            for (&namespace, &fresh) in &fresh_per_ns {
+                let current = Self::load_text_namespace_stats(engine, namespace)?
+                    .map(|stats| stats.doc_count)
+                    .unwrap_or(0);
+                if current.saturating_add(fresh as u64) > limit {
+                    return Err(Error::ResourceLimit(format!(
+                        "namespace '{namespace}' record quota exceeded: {current} existing + {fresh} new \
+                         > limit {limit}; delete records or raise max_records_per_namespace"
+                    )));
+                }
+            }
+        }
+
+        // Check hard max_namespace_records (TEC-14b)
+        if let Some(limit) = self.config.max_namespace_records {
+            for (&namespace, &fresh) in &fresh_per_ns {
+                let current = Self::load_text_namespace_stats(engine, namespace)?
+                    .map(|stats| stats.doc_count as usize)
+                    .unwrap_or(0);
+                if current.saturating_add(fresh) > limit {
+                    return Err(Error::quota_exceeded(format!(
+                        "namespace '{namespace}' record quota exceeded: current {current} + {fresh} new exceeds limit {limit}"
+                    )));
+                }
+            }
+        }
+
+        // Check hard max_namespace_bytes (TEC-14b)
+        if let Some(limit) = self.config.max_namespace_bytes {
+            for (&namespace, &delta) in &byte_delta_per_ns {
+                if delta > 0 {
+                    let current = self.current_namespace_bytes(engine, namespace)?;
+                    if current.saturating_add(delta as u64) > limit {
+                        return Err(Error::quota_exceeded(format!(
+                            "namespace '{namespace}' storage quota exceeded: current {current} bytes + delta {delta} bytes exceeds limit {limit} bytes"
+                        )));
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
-    /// Shared logic for inserting/updating a single memory record.
+    /// Shared logic for inserting/updating a single memory record with FastGate deduplication.
     /// Used by both `put()` and `put_batch()`.
-    fn put_one(&self, input: MemoryInput) -> Result<MemoryRecord> {
+    fn put_one(&self, mut input: MemoryInput) -> Result<MemoryRecord> {
+        // The guard precedes ANY state mutation: `dedup_filter.check_and_mark`
+        // below *marks* the bloom — previously a read_only `put` marked the
+        // key and only then failed inside `insert_one_internal`, leaving the
+        // bloom claiming content the store never accepted (and letting the
+        // exact-match → `reinforce` fallback return `Ok` on a rejected write).
+        self.check_read_only()?;
+        // EGO-07: before dedup, so the semantic stage sees the same vector the
+        // record will be stored with. No-op unless `Config::embed_on_put`.
+        self.embed_missing_vectors(std::slice::from_mut(&mut input))?;
+        let dedup_policy = input.dedup_policy.unwrap_or(self.config.dedup_policy);
+        if dedup_policy == DedupPolicy::Off {
+            return self.insert_one_internal(input);
+        }
+        validate_input_vectors_finiteness(
+            input.vector.as_deref(),
+            input.sparse_vector.as_ref(),
+            "put",
+        )?;
+
+        let exact_start = std::time::Instant::now();
+        let norm_text = normalize_content(&input.payload);
+        let norm_hash = hash_content(&norm_text);
+        let filter_key = format!("{}\0{}", input.namespace, norm_text);
+
+        let bloom_hit = self.dedup_filter.check_and_mark(filter_key.as_bytes());
+
+        // Check for exact duplicate match against real record
+        let mut exact_match_key = None;
+        if bloom_hit {
+            if let Some(cand_key) = self.dedup_filter.lookup_exact(&input.namespace, norm_hash) {
+                if let Ok(Some(rec)) = self.get(&input.namespace, &cand_key) {
+                    if normalize_content(&rec.payload) == norm_text {
+                        exact_match_key = Some(cand_key);
+                    }
+                }
+            }
+            if exact_match_key.is_none() {
+                if let Ok(Some(rec)) = self.get(&input.namespace, &input.key) {
+                    if normalize_content(&rec.payload) == norm_text {
+                        exact_match_key = Some(input.key.clone());
+                    }
+                }
+            }
+        }
+
+        let exact_elapsed = exact_start.elapsed();
+        tracing::debug!(
+            target: "fastgate",
+            elapsed_us = exact_elapsed.as_micros(),
+            bloom_hit = bloom_hit,
+            exact_match = exact_match_key.is_some(),
+            "FastGate exact dedup stage: {:.3} ms ({} ns)",
+            exact_elapsed.as_secs_f64() * 1000.0,
+            exact_elapsed.as_nanos()
+        );
+        eprintln!(
+            "[FastGate] Exact stage latency: {:.3} ms ({} ns), bloom_hit={}, exact_match={}",
+            exact_elapsed.as_secs_f64() * 1000.0,
+            exact_elapsed.as_nanos(),
+            bloom_hit,
+            exact_match_key.is_some()
+        );
+
+        if let Some(target_key) = exact_match_key {
+            // Exact duplicate confirmed! NoopReinforce
+            let reinforced =
+                match self.reinforce(&input.namespace, &target_key, ReinforceOutcome::Used) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        let mut rec =
+                            self.get(&input.namespace, &target_key)?.ok_or_else(|| {
+                                Error::NotFound {
+                                    kind: "memory record".into(),
+                                    id: format!("{}/{}", input.namespace, target_key),
+                                }
+                            })?;
+                        rec.updated_at_ms = now_ms();
+                        rec
+                    }
+                };
+            return Ok(reinforced);
+        }
+
+        // Not an exact duplicate.
+        if dedup_policy == DedupPolicy::Exact {
+            let rec = self.insert_one_internal(input)?;
+            self.dedup_filter
+                .register_exact(&rec.namespace, norm_hash, &rec.key);
+            return Ok(rec);
+        }
+
+        // DedupPolicy::Semantic
+        let mut supersede_target: Option<String> = None;
+        if let Some(vector) = input.vector.as_ref().filter(|v| Self::usable_vector(v)) {
+            if let Ok(hits) = self.search(MemorySearchRequest {
+                namespace: input.namespace.clone(),
+                query_vector: vector.to_vec(),
+                top_k: 5,
+                distance_metric: crate::node::DistanceMetric::Cosine,
+                ..Default::default()
+            }) {
+                let active_hits: Vec<_> = hits
+                    .into_iter()
+                    .filter(|h| h.record.superseded_by.is_none() && h.record.key != input.key)
+                    .collect();
+
+                if let Some(best) = active_hits.iter().max_by(|a, b| {
+                    a.score
+                        .partial_cmp(&b.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                }) {
+                    let cand_vec = best.record.vector.as_deref().unwrap_or(&[]);
+                    let cos = if !cand_vec.is_empty() && cand_vec.len() == vector.len() {
+                        crate::index::cosine_sim_f32(vector, cand_vec)
+                    } else {
+                        best.score
+                    };
+                    let jacc = token_jaccard_similarity(&input.payload, &best.record.payload);
+                    let decision = FastGateDecision::classify(cos, jacc);
+
+                    match decision {
+                        FastGateDecision::NoopReinforce => {
+                            let reinforced = match self.reinforce(
+                                &input.namespace,
+                                &best.record.key,
+                                ReinforceOutcome::Used,
+                            ) {
+                                Ok(r) => r,
+                                Err(_) => {
+                                    let mut rec = best.record.clone();
+                                    rec.updated_at_ms = now_ms();
+                                    rec
+                                }
+                            };
+                            return Ok(reinforced);
+                        }
+                        FastGateDecision::Supersede => {
+                            if input.merge_policy
+                                != Some(crate::sdk::merge::MergePolicy::LastWriteWins)
+                                && best.record.key != input.key
+                            {
+                                supersede_target = Some(best.record.key.clone());
+                            }
+                        }
+                        FastGateDecision::Add => {}
+                    }
+                }
+            }
+        }
+
+        let rec = self.insert_one_internal(input)?;
+        self.dedup_filter
+            .register_exact(&rec.namespace, norm_hash, &rec.key);
+
+        if let Some(old_key) = supersede_target {
+            let _ = self.supersede(&rec.namespace, &old_key, &rec.key);
+        }
+
+        Ok(rec)
+    }
+
+    /// Internal primitive for persisting one memory record without FastGate pre-filter.
+    fn insert_one_internal(&self, input: MemoryInput) -> Result<MemoryRecord> {
         self.check_read_only()?;
         validate_namespace(&input.namespace)?;
         validate_key(&input.key)?;
         validate_metadata(&input.metadata)?;
+        validate_input_vectors_finiteness(
+            input.vector.as_deref(),
+            input.sparse_vector.as_ref(),
+            "put",
+        )?;
 
         let engine = self.engine_handle()?;
         let node_id = memory_node_id(&input.namespace, &input.key);
@@ -685,11 +1206,28 @@ impl Embedded {
         let _write_guard = self.purge_lock.write();
         let existing =
             self.resolve_existing_for_write_locked(&engine, &input.namespace, &input.key)?;
-        // MEMG-04: quota applies to fresh inserts only — an update of an
-        // existing key never counts and is never blocked at the limit.
-        if existing.is_none() {
-            self.check_namespace_quota(&engine, &input.namespace)?;
+        // FIND-411: a vector whose length differs from the index dimension is
+        // rejected BEFORE anything is written — the index would otherwise
+        // score it as a perfect match (distance 0.0) and the write would
+        // leave a half-applied record behind. FIND-411 (O5): the index
+        // dimension is the only authority — the same rule as
+        // `put_batch_inner`. The old fallback to the dimension of the record
+        // being replaced made the same upsert accepted by `put` and rejected
+        // by `put_batch`.
+        if let Some(vector) = input.vector.as_ref().filter(|v| Self::usable_vector(v)) {
+            let expected = self.index_vector_dimension(&engine);
+            validate_vector_dimension(expected, vector.len())?;
         }
+        // TEC-14b / MEMG-04: enforce namespace quotas (records and bytes limits)
+        self.check_namespace_write_quota(
+            &engine,
+            &input.namespace,
+            &input.key,
+            &input.payload,
+            input.vector.as_deref(),
+            &input.metadata,
+            existing.as_ref(),
+        )?;
 
         let timestamp = now_ms();
         let created_at_ms = existing
@@ -704,7 +1242,8 @@ impl Embedded {
             .effective_ttl_ms(&input.namespace, input.ttl_ms)
             .map(|ttl| timestamp.saturating_add(ttl));
 
-        let (confidence_class, confidence, derived_from) = self.materialize_confidence(&input)?;
+        let (confidence_class, confidence, derived_from) =
+            self.materialize_confidence(&input, None)?;
         let valid_at_ms = self.materialize_valid_at(input.valid_at_ms, created_at_ms)?;
         let mut quarantine = existing
             .as_ref()
@@ -771,24 +1310,41 @@ impl Embedded {
         // MEMG-03: counterpart-side cleanup (best-effort) + ensure the declared
         // derived_from lineage edges (idempotent, re-put safe).
         for (target, label) in stale_lineage {
-            let _ = self.remove_edge(node.id, target, label);
+            let _ = self.remove_edge_locked(node.id, target, label);
         }
         for parent_key in &record.derived_from {
-            self.ensure_edge(
+            self.ensure_edge_locked(
                 node.id,
                 memory_node_id(&record.namespace, parent_key),
                 LABEL_DERIVED_FROM,
             )?;
         }
-
-        // Best-effort JSON shredding — if this fails the record still works
-        // via the existing derived-index / PostFilter paths.
-        if !record.metadata.is_empty() {
-            let _ = crate::shred::ShreddedRowStore::put(
-                record.node_id,
-                &record.metadata,
-                &*engine.backend,
+        if let Some(new_key) = record.superseded_by.as_deref() {
+            let _ = self.ensure_edge_locked(
+                node.id,
+                memory_node_id(&record.namespace, new_key),
+                LABEL_SUPERSEDED_BY,
             );
+            let _ = self.ensure_edge_locked(
+                memory_node_id(&record.namespace, new_key),
+                node.id,
+                LABEL_SUPERSEDES_EDGE,
+            );
+        }
+
+        // Best-effort JSON shredding — only when enable_json_shredding is configured.
+        // AUD-CORE-03: purge stale shredded rows when replacing a record that
+        // previously had metadata with an empty-metadata record.
+        if engine.config.enable_json_shredding
+            && (!record.metadata.is_empty()
+                || existing.as_ref().is_some_and(|e| !e.metadata.is_empty()))
+        {
+            // FIND-651: route the write through `write_backend_batch`, which
+            // holds `insert_lock` — a direct `backend.put` could land in the
+            // LSM while `create_snapshot` mirrors it.
+            let op = crate::shred::ShreddedRowStore::put_op(record.node_id, &record.metadata)
+                .unwrap_or_else(|| crate::shred::ShreddedRowStore::delete_op(record.node_id));
+            let _ = engine.write_backend_batch(vec![op]);
         }
 
         // Best-effort version-history snapshot (VS-CORE-07): 1 write extra,
@@ -849,6 +1405,7 @@ impl Embedded {
         // err outcome would otherwise be silent about *why*).
         let reason = match &res {
             Err(Error::ResourceLimit(msg)) => Some(format!("quota_rejected: {msg}")),
+            Err(Error::QuotaExceeded(msg)) => Some(format!("quota_rejected: {msg}")),
             _ => None,
         };
         self.audit(crate::audit::AuditEvent::new(
@@ -900,26 +1457,63 @@ impl Embedded {
 
     /// Insert or update multiple namespace-scoped persistent memory records.
     ///
-    /// Uses `batch_insert_with_opts()` internally — a single WAL `batch_append`,
-    /// KV `write_batch`, and HNSW lock acquisition across all nodes in a chunk —
-    /// plus per-record derived/text/sparse index replacement (the same
-    /// `replace_derived_indexes` path `put()` uses; MEMG-11: O(batch), no
-    /// full-DB rebuild). UPSERTs bump versions like `put()` (in-batch
-    /// duplicates included).
+    /// Uses `batch_insert_with_opts()` internally — one implicit WAL
+    /// transaction frame (`Begin`/`Prepare`/`Commit` markers) wrapping
+    /// per-chunk WAL `batch_append` + KV `write_batch` under a single
+    /// `insert_lock` hold — followed by a single netted derived/text/sparse
+    /// index commit for the WHOLE batch (`replace_derived_indexes_batch`;
+    /// MEMG-11: O(batch), no full-DB rebuild). UPSERTs bump versions like
+    /// `put()` (in-batch duplicates included).
     ///
-    /// # Atomicity (FIND-221 — current contract)
+    /// # Atomicity (FIND-640 — staged commit contract)
     ///
-    /// - **Upfront validation is all-or-nothing:** namespace/key/metadata
-    ///   shape validation plus the namespace quota pre-check run over the
-    ///   WHOLE batch before any chunk commits — a batch rejected here
-    ///   leaves zero records behind.
-    /// - **Past validation, commits are per-chunk, not all-or-nothing:**
-    ///   records commit in `batch_size` chunks (default 1000), each chunk
-    ///   one WAL `batch_append` + KV `write_batch`. If a later chunk fails
-    ///   (e.g. a confidence/derivation rule or an I/O error), earlier
-    ///   chunks stay committed. True batch-wide atomicity (2PC) needs
-    ///   engine-level support and is tracked under FIND-221 — do not
-    ///   assume rollback of committed chunks.
+    /// The batch commits in three ordered stages:
+    ///
+    /// - **Stage A (staging, all-or-nothing):** shape validation
+    ///   (namespace/key/metadata), the namespace quota pre-check, the
+    ///   per-record existing-record resolution, confidence/derivation
+    ///   materialization and node building all run over the WHOLE batch
+    ///   before any record commits — a failure here leaves zero records
+    ///   behind (previously, a mid-batch failure kept earlier 1000-entry
+    ///   chunks committed).
+    /// - **Stage B (node commit, crash-atomic):** every staged node commits
+    ///   through a single `batch_insert_with_opts` call. The engine frames
+    ///   the batch in an implicit WAL transaction (`Begin` → `Insert`
+    ///   records → `Prepare` → apply → `Commit`) holding `insert_lock` for
+    ///   the whole frame; **the durable `WalRecord::Commit` is the commit
+    ///   point**. A *process crash* before it leaves zero records after
+    ///   reopen — recovery discards the uncommitted frame (open-txn
+    ///   EOF/`Abort` rule) and the undo pass purges any applied
+    ///   KV/HNSW/vstore prefix by `created_by_txn`. A crash after it is
+    ///   idempotently replayed — the whole batch survives. An in-process
+    ///   `Err` still rolls back all applied chunks (KV restore, HNSW
+    ///   removal, vstore tombstones, cache invalidation) and appends a
+    ///   best-effort `Abort`, so `Err` remains truthful: nothing committed,
+    ///   nothing resurrects.
+    /// - **Stage C (derived indexes):** namespace/payload/text/sparse index
+    ///   entries are computed with netted stats and committed in ONE
+    ///   `write_backend_batch` — atomic for the index layer.
+    ///
+    /// # Residuals (explicit trade-offs of the staged design)
+    ///
+    /// - **Upsert overwrite under crash (R3, FIND-640):** a crash before
+    ///   `Commit` on a batch overwriting a *checkpointed* (already-flushed)
+    ///   record loses the previous version — the undo pass deletes the
+    ///   batch-stamped KV entry but the WAL frame does not carry the old
+    ///   payload (same semantics as an aborted explicit transaction,
+    ///   TXN-01). Re-`put` the record to restore it. Fresh-record crashes
+    ///   are unaffected: nothing resurfaces.
+    /// - **`skip_wal` opt-in (engine API):** `batch_insert_with_opts` callers
+    ///   may pass `skip_wal: true` for regenerable bulk loads — without a
+    ///   WAL there is no frame, so mid-batch crashes can still surface a
+    ///   committed prefix. `put_batch` itself always runs `skip_wal: false`.
+    /// - **Post-commit failure in Stage C:** lineage-edge or index-state
+    ///   bookkeeping I/O can still return `Err` with the nodes already
+    ///   committed — the same exposure class as `put()`. Index entry/state
+    ///   divergence is detected and rebuilt by `ensure_indexes_current` on
+    ///   the next open (count-mismatch reconciliation). True 2PC across the
+    ///   node store and the derived partitions needs engine-level
+    ///   transactions.
     #[tracing::instrument(skip(self, inputs), err)]
     pub fn put_batch(&self, inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {
         let (namespace, key) = inputs
@@ -930,6 +1524,7 @@ impl Embedded {
         // MEMG-04: same quota-reason surfacing as `put`.
         let reason = match &res {
             Err(Error::ResourceLimit(msg)) => Some(format!("quota_rejected: {msg}")),
+            Err(Error::QuotaExceeded(msg)) => Some(format!("quota_rejected: {msg}")),
             _ => None,
         };
         self.audit(crate::audit::AuditEvent::new(
@@ -942,33 +1537,62 @@ impl Embedded {
         res
     }
 
-    fn put_batch_inner(&self, inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {
+    fn put_batch_inner(&self, mut inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {
         use crate::storage::engine::{BatchInsertOptions, InsertMode};
+
+        // Reject before any work: Stage A's `resolve_existing_for_write_locked`
+        // can purge expired records (a mutation via `engine.delete`) long
+        // before Stage B's `batch_insert_with_opts` reaches the engine-side
+        // `ensure_writable` — the read_only rejection must come first, with
+        // the typed `Validation{read_only}` error.
+        self.check_read_only()?;
 
         for input in &inputs {
             validate_namespace(&input.namespace)?;
             validate_key(&input.key)?;
             validate_metadata(&input.metadata)?;
+            validate_input_vectors_finiteness(
+                input.vector.as_deref(),
+                input.sparse_vector.as_ref(),
+                "put_batch",
+            )?;
         }
 
+        // EGO-07: embed whatever came without a vector, before the dimension
+        // check below (a fresh embedding establishes the dimension like any
+        // caller-supplied vector). All-or-nothing: a provider error rejects the
+        // whole batch before Stage A writes anything.
+        self.embed_missing_vectors(&mut inputs)?;
+
         let engine = self.engine_handle()?;
+        // FIND-411: dimension validation is part of the up-front, all-or-nothing
+        // validation (like the namespace/key/metadata shape checks above) — a
+        // batch carrying a vector of the wrong length leaves zero records
+        // behind. The first vector of the batch establishes the dimension when
+        // the index holds none yet.
+        let mut expected_dimension = self.index_vector_dimension(&engine);
+        for input in &inputs {
+            if let Some(vector) = input.vector.as_ref().filter(|v| Self::usable_vector(v)) {
+                validate_vector_dimension(expected_dimension, vector.len())?;
+                expected_dimension.get_or_insert(vector.len());
+            }
+        }
         // MEMG-04: all-or-nothing quota pre-check — rejects before any chunk
         // is written, so an over-quota batch leaves no partial state.
         self.check_batch_namespace_quota(&engine, &inputs)?;
-        let batch_size = self.config.batch_size.unwrap_or(1000);
-        let mut all_results: Vec<MemoryRecord> = Vec::with_capacity(inputs.len());
-        let mut rebuild_needed = false;
+        let mut records: Vec<MemoryRecord> = Vec::with_capacity(inputs.len());
+        // `previous` side of `replace_derived_indexes_batch` per record
+        // (None = fresh insert), parallel to `records`.
+        let mut previous: Vec<Option<MemoryRecord>> = Vec::with_capacity(inputs.len());
         // Track versions + quarantine state + the last record written for keys
         // seen earlier in this batch (in-batch dedup, mirrors put_one's UPSERT
-        // semantics; the record is the `previous` side of the per-record
-        // derived/text/sparse index replacement below). Persisted before the
-        // chunk loop so duplicate keys split across chunks still bump
-        // correctly.
+        // semantics; the record is the `previous` side of the batch's
+        // derived/text/sparse index replacement below).
         let mut seen: HashMap<u128, (u64, QuarantineState, MemoryRecord)> =
             HashMap::with_capacity(inputs.len());
         // DUR-03 (review MEMG-11 r2): hold the purge **write**-lock ONCE for
-        // the whole batch critical section (resolve + insert + per-record
-        // index replacement). A concurrent `purge_expired` cannot interleave
+        // the whole batch critical section (resolve + insert + index
+        // replacement). A concurrent `purge_expired` cannot interleave
         // and double-decrement the text stats (the race `put_one` closes by
         // holding the same write guard). A single write guard also avoids the
         // deadlock the read-guard variant would create: expired keys are
@@ -977,210 +1601,248 @@ impl Embedded {
         // which never re-enter the non-reentrant lock.
         let _batch_guard = self.purge_lock.write();
 
-        for chunk in inputs.chunks(batch_size) {
-            let timestamp = now_ms();
-            let mut nodes: Vec<UnifiedNode> = Vec::with_capacity(chunk.len());
-            let mut records: Vec<MemoryRecord> = Vec::with_capacity(chunk.len());
-            // `previous` side of `replace_derived_indexes` per record (None =
-            // fresh insert), parallel to `records`.
-            let mut chunk_previous: Vec<Option<MemoryRecord>> = Vec::with_capacity(chunk.len());
-            // MEMG-03: stale lineage targets per record (counterpart-side
-            // cleanup after the batch insert), parallel to `records`.
-            let mut chunk_stale_lineage: Vec<Vec<(u128, &'static str)>> =
-                Vec::with_capacity(chunk.len());
-            // SCH-05 review F3: T1 entries of this chunk, audited post-commit.
-            let mut entered_quarantine: Vec<(String, String)> = Vec::new();
+        // ── Stage A: stage the whole batch before any commit (FIND-640) ──
+        // Every fallible read/shape step — existing-record resolution,
+        // confidence/derivation materialization, validity/TTL resolution,
+        // node building, lineage reconciliation — runs here, before Stage B
+        // writes anything. A failure in this loop leaves zero records
+        // behind (previously a mid-batch failure kept earlier 1000-entry
+        // chunks committed).
+        let timestamp = now_ms();
+        let mut nodes: Vec<UnifiedNode> = Vec::with_capacity(inputs.len());
+        // MEMG-03: stale lineage targets per record (counterpart-side
+        // cleanup after the batch insert), parallel to `records`.
+        let mut stale_lineage: Vec<Vec<(u128, &'static str)>> = Vec::with_capacity(inputs.len());
+        // SCH-05 review F3: T1 entries of this batch, audited post-commit.
+        let mut entered_quarantine: Vec<(String, String)> = Vec::new();
 
-            for input in chunk {
-                let node_id = memory_node_id(&input.namespace, &input.key);
-                // Existing record: in-batch duplicate wins (already bumped), else
-                // consult the engine like put_one (pre-existing records from
-                // earlier batches should also increment, not reset to 1).
-                let (prev_version, prev_created_at_ms, mut quarantine, previous) =
-                    if let Some((v, q, prev)) = seen.get(&node_id) {
-                        (Some(*v), Some(timestamp), q.clone(), Some(prev.clone()))
-                    } else {
-                        // Under `_batch_guard`: no read guard is taken and
-                        // expired keys are purged inline (locked variant).
-                        match self.resolve_existing_for_write_locked(
-                            &engine,
-                            &input.namespace,
-                            &input.key,
-                        )? {
-                            Some(record) => (
-                                Some(record.version),
-                                Some(record.created_at_ms),
-                                QuarantineState::from_record(&record),
-                                Some(record),
-                            ),
-                            None => (None, None, QuarantineState::default(), None),
-                        }
-                    };
-                let created_at_ms = prev_created_at_ms.unwrap_or(timestamp);
-                let version = prev_version.map(|v| v.saturating_add(1)).unwrap_or(1);
-
-                // T1 (ADR-046 §D5): same write-time flag semantics as put_one
-                // (sticky wins; entry only when not already quarantined).
-                let quarantine_entered = quarantine.at_ms.is_none() && input.quarantine;
-                if quarantine_entered {
-                    quarantine.at_ms = Some(timestamp);
-                    quarantine.reason = Some("explicit_write".into());
-                    quarantine.by = Some("system:put_batch".into());
-                    quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
-                    entered_quarantine.push((input.namespace.clone(), input.key.clone()));
-                }
-
-                let (confidence_class, confidence, derived_from) =
-                    self.materialize_confidence(input)?;
-                let valid_at_ms = self.materialize_valid_at(input.valid_at_ms, created_at_ms)?;
-                let quarantine_snapshot = quarantine.clone();
-
-                let record = MemoryRecord {
-                    namespace: input.namespace.clone(),
-                    key: input.key.clone(),
-                    payload: input.payload.clone(),
-                    metadata: input.metadata.clone(),
-                    created_at_ms,
-                    updated_at_ms: timestamp,
-                    version,
-                    node_id,
-                    vector: input.vector.clone().filter(|v| Self::usable_vector(v)),
-                    sparse_vector: input.sparse_vector.clone(),
-                    expires_at_ms: self
-                        .effective_ttl_ms(&input.namespace, input.ttl_ms)
-                        .map(|ttl| timestamp.saturating_add(ttl)),
-                    superseded_by: None,
-                    superseded_at_ms: None,
-                    valid_at_ms,
-                    invalid_at_ms: None,
-                    confidence_class,
-                    confidence,
-                    last_validated_at_ms: None,
-                    derived_from,
-                    quarantined_at_ms: quarantine.at_ms,
-                    quarantine_reason: quarantine.reason,
-                    quarantined_by: quarantine.by,
-                    quarantine_review_due_ms: quarantine.review_due_ms,
-                };
-                let (mut node, record) = memory_record_to_node_owned(record);
-                // MEMG-03: a rewrite must not wipe node-resident graph state
-                // (edges) — only an existing node can hold it — and stale
-                // derived_from lineage edges are dropped (field = canonical;
-                // the edge is derived navigability).
-                if previous.is_some() {
-                    carry_graph_state(&engine, &mut node)?;
-                }
-                chunk_stale_lineage.push(reconcile_lineage_edges(
-                    &engine,
-                    &mut node,
-                    &record.namespace,
-                    &record.derived_from,
-                    record.superseded_by.as_deref(),
-                ));
-                seen.insert(node_id, (version, quarantine_snapshot, record.clone()));
-                nodes.push(node);
-                chunk_previous.push(previous);
-                records.push(record);
-            }
-
-            // ── Single batch insert: WAL batch_append + KV write_batch ──
-            // Auto mode — rebuild only if the chunk exceeds the incremental
-            // threshold (default: 1000 nodes). In-memory backends (WASM,
-            // `:memory:`) have no filesystem to persist a rebuilt index to,
-            // so insert incrementally instead — rebuild_vector_index() calls
-            // fs (mmap/persist) which fails on wasm32 with "IO error:
-            // operation not supported on this platform" (load.test.ts).
-            let use_auto = self.config.backend_kind != BackendKind::InMemory;
-            let opts = BatchInsertOptions {
-                skip_existing_check: true,
-                skip_wal: false,
-                insert_mode: if use_auto {
-                    InsertMode::Auto
+        for input in &inputs {
+            let node_id = memory_node_id(&input.namespace, &input.key);
+            // Existing record: in-batch duplicate wins (already bumped), else
+            // consult the engine like put_one (pre-existing records from
+            // earlier batches should also increment, not reset to 1).
+            let (prev_version, prev_created_at_ms, mut quarantine, prev) =
+                if let Some((v, q, prev)) = seen.get(&node_id) {
+                    (Some(*v), Some(timestamp), q.clone(), Some(prev.clone()))
                 } else {
-                    InsertMode::Incremental
-                },
-                ..Default::default()
+                    // Under `_batch_guard`: no read guard is taken and
+                    // expired keys are purged inline (locked variant).
+                    match self.resolve_existing_for_write_locked(
+                        &engine,
+                        &input.namespace,
+                        &input.key,
+                    )? {
+                        Some(record) => (
+                            Some(record.version),
+                            Some(record.created_at_ms),
+                            QuarantineState::from_record(&record),
+                            Some(record),
+                        ),
+                        None => (None, None, QuarantineState::default(), None),
+                    }
+                };
+            let created_at_ms = prev_created_at_ms.unwrap_or(timestamp);
+            let version = prev_version.map(|v| v.saturating_add(1)).unwrap_or(1);
+
+            // T1 (ADR-046 §D5): same write-time flag semantics as put_one
+            // (sticky wins; entry only when not already quarantined).
+            let quarantine_entered = quarantine.at_ms.is_none() && input.quarantine;
+            if quarantine_entered {
+                quarantine.at_ms = Some(timestamp);
+                quarantine.reason = Some("explicit_write".into());
+                quarantine.by = Some("system:put_batch".into());
+                quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
+                entered_quarantine.push((input.namespace.clone(), input.key.clone()));
+            }
+
+            let (confidence_class, confidence, derived_from) =
+                self.materialize_confidence(input, Some(&seen))?;
+            let valid_at_ms = self.materialize_valid_at(input.valid_at_ms, created_at_ms)?;
+            let quarantine_snapshot = quarantine.clone();
+
+            let record = MemoryRecord {
+                namespace: input.namespace.clone(),
+                key: input.key.clone(),
+                payload: input.payload.clone(),
+                metadata: input.metadata.clone(),
+                created_at_ms,
+                updated_at_ms: timestamp,
+                version,
+                node_id,
+                vector: input.vector.clone().filter(|v| Self::usable_vector(v)),
+                sparse_vector: input.sparse_vector.clone(),
+                expires_at_ms: self
+                    .effective_ttl_ms(&input.namespace, input.ttl_ms)
+                    .map(|ttl| timestamp.saturating_add(ttl)),
+                superseded_by: None,
+                superseded_at_ms: None,
+                valid_at_ms,
+                invalid_at_ms: None,
+                confidence_class,
+                confidence,
+                last_validated_at_ms: None,
+                derived_from,
+                quarantined_at_ms: quarantine.at_ms,
+                quarantine_reason: quarantine.reason,
+                quarantined_by: quarantine.by,
+                quarantine_review_due_ms: quarantine.review_due_ms,
             };
-            let chunk_needs_rebuild = opts.needs_rebuild(chunk.len());
-            engine.batch_insert_with_opts(&nodes, opts)?;
-            rebuild_needed = rebuild_needed || chunk_needs_rebuild;
-
-            // MEMG-03: counterpart-side cleanup of stale lineage edges
-            // (best-effort) + ensure the declared derived_from edges
-            // (idempotent). In-batch duplicate keys: only the last occurrence
-            // wins (mirrors the upsert semantics of the record itself).
-            let mut last_wins: HashSet<u128> = HashSet::with_capacity(records.len());
-            for (record, stale) in records.iter().zip(chunk_stale_lineage.iter()).rev() {
-                if !last_wins.insert(record.node_id) {
-                    continue;
-                }
-                for &(target, label) in stale {
-                    let _ = self.remove_edge(record.node_id, target, label);
-                }
-                for parent_key in &record.derived_from {
-                    self.ensure_edge(
-                        record.node_id,
-                        memory_node_id(&record.namespace, parent_key),
-                        LABEL_DERIVED_FROM,
-                    )?;
-                }
+            let (mut node, record) = memory_record_to_node_owned(record);
+            // MEMG-03: a rewrite must not wipe node-resident graph state
+            // (edges) — only an existing node can hold it — and stale
+            // derived_from lineage edges are dropped (field = canonical;
+            // the edge is derived navigability).
+            if prev.is_some() {
+                carry_graph_state(&engine, &mut node)?;
             }
-
-            // ── Derived/text/sparse indexes: per-record replacement ──
-            // Mirrors `put_one`: each record's namespace/payload/text/sparse
-            // entries are replaced incrementally (with the resolved previous
-            // record as the delete side for UPSERTS). This replaces the former
-            // full-DB rebuild per batch — O(batch) instead of O(total nodes),
-            // which made small batches on large stores pathologically slow
-            // (MEMG-11 A/B: 0.07× at store=2000/batch=20).
-            for (previous, record) in chunk_previous.iter().zip(records.iter()) {
-                self.replace_derived_indexes(&engine, previous.as_ref(), Some(record))?;
-            }
-
-            // SCH-05 review F3: audit each T1 entry post-commit (mirrors
-            // put_one; the write-time quarantine flag is a domain event).
-            for (ns, key) in &entered_quarantine {
-                self.audit(crate::audit::AuditEvent::new(
-                    "quarantine_enter",
-                    ns,
-                    key,
-                    "ok",
-                    Some("explicit_write".to_string()),
-                ));
-            }
-
-            // ── Post-processing (shredding; derived/text/sparse indexes were
-            // replaced per record right after the chunk insert) ──
-            for record in &records {
-                if !record.metadata.is_empty() {
-                    let _ = crate::shred::ShreddedRowStore::put(
-                        record.node_id,
-                        &record.metadata,
-                        &*engine.backend,
-                    );
-                }
-            }
-
-            // ── Version history: 1 write_batch per chunk (best-effort, post-commit) ──
-            // Records already carry the final version (seen_versions bump), so
-            // the snapshots mirror the exact bump sequence per key.
-            let _ = super::super::version_history::write_snapshot_batch(
+            stale_lineage.push(reconcile_lineage_edges(
                 &engine,
-                &records,
-                self.config.version_history_limit,
-            );
-
-            all_results.extend(records);
+                &mut node,
+                &record.namespace,
+                &record.derived_from,
+                record.superseded_by.as_deref(),
+            ));
+            seen.insert(node_id, (version, quarantine_snapshot, record.clone()));
+            nodes.push(node);
+            previous.push(prev);
+            records.push(record);
         }
 
-        // ── HNSW index: rebuild from scratch when any chunk used Rebuild mode ──
+        // ── Stage B: single atomic node commit (FIND-640) ──
+        // One `batch_insert_with_opts` call for the WHOLE batch: the engine
+        // frames it as an implicit WAL transaction (Begin → per-chunk Insert
+        // records → Prepare → apply → Commit) under a single insert_lock
+        // hold, so it is atomic across the batch in-process (Err → rollback
+        // of every applied chunk + best-effort Abort) AND across crashes
+        // (pre-Commit crash → recovery discards the frame + undo pass; the
+        // durable Commit is the commit point).
+        //
+        // `skip_existing_check: false` is REQUIRED for rollback safety: the
+        // engine's rollback restores `pre_existing_raw` per node — with the
+        // check skipped it would DELETE the KV entry of a pre-existing
+        // (upserted) record, silently losing the previous version.
+        //
+        // Auto mode — rebuild only if the batch exceeds the incremental
+        // threshold (default: 1000 nodes). In-memory backends (WASM,
+        // `:memory:`) have no filesystem to persist a rebuilt index to,
+        // so insert incrementally instead — rebuild_vector_index() calls
+        // fs (mmap/persist) which fails on wasm32 with "IO error:
+        // operation not supported on this platform" (load.test.ts).
+        let use_auto = self.config.backend_kind != BackendKind::InMemory;
+        let opts = BatchInsertOptions {
+            skip_existing_check: false,
+            skip_wal: false,
+            insert_mode: if use_auto {
+                InsertMode::Auto
+            } else {
+                InsertMode::Incremental
+            },
+            ..Default::default()
+        };
+        let rebuild_needed = opts.needs_rebuild(nodes.len());
+        engine.batch_insert_with_opts(&nodes, opts)?;
+
+        // ── Stage C: post-commit derived state ──
+
+        // MEMG-03: counterpart-side cleanup of stale lineage edges
+        // (best-effort) + ensure the declared derived_from edges
+        // (idempotent). In-batch duplicate keys: only the last occurrence
+        // wins (mirrors the upsert semantics of the record itself).
+        let mut last_wins: HashSet<u128> = HashSet::with_capacity(records.len());
+        for (record, stale) in records.iter().zip(stale_lineage.iter()).rev() {
+            if !last_wins.insert(record.node_id) {
+                continue;
+            }
+            for &(target, label) in stale {
+                let _ = self.remove_edge_locked(record.node_id, target, label);
+            }
+            for parent_key in &record.derived_from {
+                self.ensure_edge_locked(
+                    record.node_id,
+                    memory_node_id(&record.namespace, parent_key),
+                    LABEL_DERIVED_FROM,
+                )?;
+            }
+        }
+
+        // ── Derived/text/sparse indexes: single atomic commit (FIND-640) ──
+        // Mirrors `put_one`'s per-record replacement (namespace/payload/
+        // text/sparse entries replaced with the resolved previous record as
+        // the delete side for UPSERTS) but netted across the whole batch
+        // into ONE `write_backend_batch` — O(batch), no per-record backend
+        // round-trips, and no prefix-of-indexes state if the write fails.
+        self.replace_derived_indexes_batch(&engine, &previous, &records)?;
+
+        // SCH-05 review F3: audit each T1 entry post-commit (mirrors
+        // put_one; the write-time quarantine flag is a domain event).
+        for (ns, key) in &entered_quarantine {
+            self.audit(crate::audit::AuditEvent::new(
+                "quarantine_enter",
+                ns,
+                key,
+                "ok",
+                Some("explicit_write".to_string()),
+            ));
+        }
+
+        // ── Post-processing (shredding; derived/text/sparse indexes were
+        // committed above) ──
+        if engine.config.enable_json_shredding {
+            // FIND-651: batch the shred rows through `write_backend_batch`
+            // (single insert_lock acquisition + single atomic write)
+            // instead of per-record direct `backend.put`s that could land
+            // while `create_snapshot` mirrors the backend.
+            // Pre-batch disk state determines whether a final empty-metadata
+            // record in this batch needs a `delete_op` to purge stale rows.
+            let mut pre_batch_had_meta: HashMap<u128, bool> = HashMap::with_capacity(records.len());
+            for (record, prev) in records.iter().zip(previous.iter()) {
+                pre_batch_had_meta
+                    .entry(record.node_id)
+                    .or_insert_with(|| prev.as_ref().is_some_and(|p| !p.metadata.is_empty()));
+            }
+            let mut seen_shred: HashSet<u128> = HashSet::with_capacity(records.len());
+            let mut shred_ops: Vec<BackendWriteOp> = Vec::with_capacity(records.len());
+            for record in records.iter().rev() {
+                if !seen_shred.insert(record.node_id) {
+                    continue;
+                }
+                if !record.metadata.is_empty() {
+                    if let Some(op) =
+                        crate::shred::ShreddedRowStore::put_op(record.node_id, &record.metadata)
+                    {
+                        shred_ops.push(op);
+                    }
+                } else if pre_batch_had_meta
+                    .get(&record.node_id)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    shred_ops.push(crate::shred::ShreddedRowStore::delete_op(record.node_id));
+                }
+            }
+            if !shred_ops.is_empty() {
+                let _ = engine.write_backend_batch(shred_ops);
+            }
+        }
+
+        // ── Version history: 1 write_batch for the batch (best-effort,
+        // post-commit). Records already carry the final version (`seen`
+        // bump), so the snapshots mirror the exact bump sequence per key.
+        let _ = super::super::version_history::write_snapshot_batch(
+            &engine,
+            &records,
+            self.config.version_history_limit,
+        );
+
+        // ── HNSW index: rebuild from scratch when the batch used Rebuild mode ──
         if rebuild_needed {
             engine.rebuild_vector_index()?;
         }
 
-        // Derived/text/sparse indexes were updated incrementally per record
-        // above (same path as `put_one`), so no full rebuild is needed here.
-        Ok(all_results)
+        // Derived/text/sparse indexes were committed atomically above
+        // (same net effect as `put_one`'s per-record path), so no full
+        // rebuild is needed here.
+        Ok(records)
     }
 
     /// Retrieve a single memory record by namespace and key.
@@ -1342,6 +2004,25 @@ impl Embedded {
     /// surfaces and marks record-dependent ones `not-assessed` (status
     /// `not_found`) instead of claiming a clean purge.
     ///
+    /// # Physical erase (FIND-826)
+    ///
+    /// A certified delete is the GDPR Art. 17 path, so it does not stop at the
+    /// logical tombstones: after removing the record it rewrites the WAL/backend
+    /// journal (`compact_wal`) and the vector store (`compact_layout`) **before**
+    /// emitting the certificate. Measured: the payload and the vector bytes are
+    /// gone from the database directory when this returns (see
+    /// `tests/certified_delete.rs`).
+    ///
+    /// Declared ceiling (FIND-826, open below this method): the rewrite is the
+    /// engine's, and the engine treats a backend-compaction error as non-fatal
+    /// (`src/storage/engine/maintenance.rs`, `FIND-343` design). A failed rewrite
+    /// therefore makes this method **fail** rather than emit a certificate — but
+    /// a *skipped* one is invisible to the SDK. The vector surface is measured by
+    /// scanning the segment payloads (`FIND-903`/`FIND-904`), not from a
+    /// constant. Byte-level certification under concurrency is the delta carried
+    /// by `FIND-826`; this method is honest about the rewrite it performs, not a
+    /// proof over media the engine owns.
+    ///
     /// # Durability (cross-process verification)
     ///
     /// The certificate reflects the state of this live engine handle. A
@@ -1357,12 +2038,134 @@ impl Embedded {
         namespace: &str,
         key: &str,
     ) -> Result<crate::attestation::PurgeCertificate> {
-        let deleted = self.delete_inner(namespace, key)?;
+        // One target is the degenerate case of the batch (FIND-826 D3); the
+        // `None` arm keeps the documented `not_found` behaviour: a key that did
+        // not exist still inventories its surfaces and never claims `purged`.
+        match self.delete_certified_batch(&[(namespace, key)])?.pop() {
+            Some(certificate) => Ok(certificate),
+            None => self.purge_certificate(namespace, key, None),
+        }
+    }
+
+    /// Certified erase for a **set** of `(namespace, key)` targets: every target
+    /// is removed logically first, the byte store is rewritten **once**, and only
+    /// then are the certificates built (FIND-826 D3).
+    ///
+    /// The rewrite (`compact_wal` + `compact_layout`) is database-wide — the WAL
+    /// journal and the vector store are not per-namespace — so a per-key caller
+    /// rewrites the same bytes N times for one logical erasure. `cascade_forget`
+    /// (`vanta-memory`) was exactly that: five loops calling
+    /// [`Embedded::delete_certified`] per record.
+    ///
+    /// # Contract
+    ///
+    /// Same as [`Embedded::delete_certified`], batched:
+    /// - Every target is deleted **before** the first rewrite starts, so the
+    ///   rewrite already covers all of them.
+    /// - Fails **closed** (FIND-826 D1): a failed rewrite returns `Err` and **no**
+    ///   certificate is emitted — the caller must not attest bytes still on disk.
+    ///   The records are already erased logically; the error message says so.
+    /// - Targets that do not exist produce no certificate (no `not_found` receipt
+    ///   is fabricated for a key the caller invented). Use
+    ///   [`Embedded::delete_certified`] when a `not_found` certificate is wanted.
+    /// - Every target is validated **before** the first delete, so an invalid key
+    ///   cannot leave the earlier targets tombstoned with no rewrite and no
+    ///   certificate (review P2-01 F1).
+    ///
+    /// # Declared ceilings
+    ///
+    /// - Memory: the deleted records (payload + vector) are held until the
+    ///   rewrite finishes, because after the delete they cannot be re-read for
+    ///   the certificate binding. A cascade holds O(N) instead of O(1) — inherent
+    ///   to "erase everything first, rewrite once".
+    /// - Crash window: between the first tombstone and the rewrite there are up
+    ///   to N records erased logically whose bytes are still on disk. Still
+    ///   fail-closed (nothing is ever signed), but the exposure grows with the
+    ///   batch.
+    #[tracing::instrument(skip_all, fields(n = targets.len()), err)]
+    pub fn delete_certified_batch(
+        &self,
+        targets: &[(&str, &str)],
+    ) -> Result<Vec<crate::attestation::PurgeCertificate>> {
+        self.check_read_only()?;
+        // Validate all of them first: a rejected key at position k must not leave
+        // targets 0..k tombstoned with no rewrite (review P2-01 F1).
+        for (namespace, key) in targets.iter().copied() {
+            validate_namespace(namespace)?;
+            validate_key(key)?;
+        }
+        let mut erased: Vec<(&str, &str, MemoryRecord)> = Vec::with_capacity(targets.len());
+        for (namespace, key) in targets.iter().copied() {
+            if let Some(record) = self.delete_inner(namespace, key)? {
+                erased.push((namespace, key, record));
+            }
+        }
+        // The certificates must not outrun the erase: rewrite the journal and the
+        // vector store **once**, after every target is a tombstone, and only then
+        // attest. `compact_purged` is the fail-closed path (FIND-826 D1).
+        if !erased.is_empty() {
+            self.compact_purged()?;
+        }
+        erased
+            .into_iter()
+            .map(|(namespace, key, record)| self.purge_certificate(namespace, key, Some(&record)))
+            .collect()
+    }
+
+    /// Rewrite the on-disk surfaces that still hold a purged record's bytes
+    /// (FIND-826): WAL/backend journal + vector store.
+    ///
+    /// Fails with a message that states the record is **already erased logically**
+    /// — the physical rewrite is what failed — so the caller never reads the
+    /// error as "the erase did not happen".
+    ///
+    /// Fails **closed** (FIND-826 D1): `compact_wal` reports whether the backend
+    /// journal was actually rewritten, and a `false` aborts the purge instead of
+    /// signing a receipt over bytes that are still in `0.jnl`.
+    fn compact_purged(&self) -> Result<()> {
+        let journal_rewritten = self.engine_handle()?.compact_wal().map_err(|e| {
+            Error::generic_error(format!(
+                "certified erasure: the record is already erased logically, but the \
+                     physical rewrite of the WAL/backend journal failed ({e}); rerun \
+                     compact_wal() + compact_layout() to complete it"
+            ))
+        })?;
+        if !journal_rewritten {
+            return Err(Error::generic_error(
+                "certified erasure: the record is already erased logically, but the \
+                 physical rewrite of the WAL/backend journal did not happen, so no \
+                 certificate was issued; rerun compact_wal() + compact_layout() to \
+                 complete it"
+                    .to_string(),
+            ));
+        }
+        self.compact_layout().map_err(|e| {
+            Error::generic_error(format!(
+                "certified erasure: the record is already erased logically, but the \
+                 vector-store rewrite failed ({e}); rerun compact_wal() + compact_layout() \
+                 to complete it"
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// Build the VER-02 purge certificate for one key from its deleted record.
+    ///
+    /// Split out of [`Embedded::delete_certified`] so `forget(Certified)` can
+    /// purge a whole target set, compact **once**, and only then emit the
+    /// certificates (FIND-826) — building them before the compaction would
+    /// attest a `purged` state whose bytes are still on disk.
+    fn purge_certificate(
+        &self,
+        namespace: &str,
+        key: &str,
+        deleted: Option<&MemoryRecord>,
+    ) -> Result<crate::attestation::PurgeCertificate> {
         let engine = self.engine_handle()?;
         let node_id = memory_node_id(namespace, key);
         crate::attestation::build_certificate(
             &engine,
-            deleted.as_ref(),
+            deleted,
             namespace,
             key,
             node_id,
@@ -1421,6 +2224,151 @@ impl Embedded {
         crate::attestation::verify_write_receipt(&engine, &receipt)
     }
 
+    /// Unified memory forgetting API.
+    ///
+    /// Supports `Soft` (mark invalid_at_ms), `Hard` (physical delete), and
+    /// `Certified` (delete with PurgeCertificate).
+    ///
+    /// # `Certified` erases bytes before attesting them
+    ///
+    /// `Hard` and `Certified` both remove the record, but only `Certified`
+    /// **rewrites the on-disk surfaces that still held the purged bytes** —
+    /// the WAL/backend journal (`compact_wal`) and the vector store
+    /// (`compact_layout`) — *before* the receipt is emitted. On a persistent
+    /// database this makes a certified forget a maintenance-class operation
+    /// (cost proportional to the database, not to the target set): the price of
+    /// a receipt that holds up under a raw byte scan (FIND-826, GDPR Art. 17).
+    /// An in-memory backend has no on-disk bytes and pays nothing.
+    ///
+    /// Declared ceiling (FIND-826, still open): the rewrite belongs to the
+    /// engine, which treats a *backend-compaction* error as non-fatal — a failed
+    /// rewrite surfaces here as an error, a skipped one does not — and the
+    /// certificate's vector surface is a constant, not a byte measurement
+    /// (`src/attestation.rs`). Byte-level certification under concurrency is
+    /// the delta carried by the finding; this method attests the rewrite it
+    /// performs.
+    #[tracing::instrument(skip(self), err)]
+    pub fn forget(
+        &self,
+        namespace: &str,
+        target: ForgetTarget,
+        mode: ForgetMode,
+    ) -> Result<ForgetReport> {
+        self.check_read_only()?;
+        validate_namespace(namespace)?;
+
+        let target_keys: Vec<String> = match target {
+            ForgetTarget::Key(key) => {
+                validate_key(&key)?;
+                vec![key]
+            }
+            ForgetTarget::Filter(filters) => {
+                validate_metadata(&filters)?;
+                if filters.is_empty() {
+                    return Err(Error::Validation {
+                        field: "filters".into(),
+                        reason: "forget filter cannot be empty".into(),
+                    });
+                }
+                self.records_for_namespace(namespace, &filters)?
+                    .into_iter()
+                    .map(|r| r.key)
+                    .collect()
+            }
+            ForgetTarget::Query {
+                text,
+                top_k,
+                min_score,
+            } => {
+                let hits = self.search(MemorySearchRequest {
+                    namespace: namespace.to_string(),
+                    text_query: Some(text),
+                    top_k,
+                    ..Default::default()
+                })?;
+                hits.into_iter()
+                    .filter(|h| h.score >= min_score)
+                    .map(|h| h.record.key)
+                    .collect()
+            }
+        };
+
+        let mut forgotten_count = 0;
+        let mut keys = Vec::new();
+        let mut certificates = Vec::new();
+
+        match mode {
+            ForgetMode::Soft => {
+                let engine = self.engine_handle()?;
+                let _supersede_guard = self.supersede_lock.lock();
+                let _write_guard = self.purge_lock.write();
+                for key in target_keys {
+                    if let Some(mut record) = self.get(namespace, &key)? {
+                        let now = now_ms();
+                        let invalid_at = now.max(record.valid_at_ms);
+                        record.invalid_at_ms = Some(invalid_at);
+                        record.version = record.version.saturating_add(1);
+                        record.updated_at_ms = now;
+
+                        let (mut node, _rec) = memory_record_to_node_owned(record);
+                        carry_graph_state(&engine, &mut node)?;
+                        engine.insert(&node)?;
+                        self.audit(crate::audit::AuditEvent::new(
+                            "forget",
+                            namespace,
+                            &key,
+                            "ok",
+                            Some("mode=soft".to_string()),
+                        ));
+                        forgotten_count += 1;
+                        keys.push(key);
+                    }
+                }
+            }
+            ForgetMode::Hard => {
+                for key in target_keys {
+                    if self.delete(namespace, &key)? {
+                        forgotten_count += 1;
+                        keys.push(key);
+                    }
+                }
+            }
+            ForgetMode::Certified => {
+                // FIND-826: `delete_certified` removes the record **logically**
+                // (KV tombstone + HNSW/vstore tombstone); the purged bytes stay
+                // on disk until the WAL/backend journal and the vector store are
+                // rewritten. Measured on HEAD: after forget + flush + close the
+                // payload marker was still in `0.jnl` and `data/vanta.shard0.wal`
+                // and the vector bytes in `vstore_L0.vanta` — byte-identical to a
+                // `hard` forget, while the receipt said `purged`.
+                //
+                // A certified erasure is the GDPR Art. 17 path, so the receipt
+                // must not outrun the erase: every key is deleted first, then the
+                // byte store is rewritten **once** (`delete_certified_batch`,
+                // FIND-826 D3), and only then are the certificates built.
+                let pairs: Vec<(&str, &str)> = target_keys
+                    .iter()
+                    .map(|key| (namespace, key.as_str()))
+                    .collect();
+                certificates = self.delete_certified_batch(&pairs)?;
+                forgotten_count = certificates.len();
+                keys = certificates.iter().map(|cert| cert.key.clone()).collect();
+            }
+        }
+
+        Ok(ForgetReport {
+            mode,
+            forgotten_count,
+            keys,
+            certificates,
+        })
+    }
+
+    /// Open an embedded VantaDB database in memory using [`Config::in_memory()`](crate::config::Config::in_memory).
+    pub fn in_memory() -> Result<Self> {
+        Self::open_with_config(crate::config::Config::in_memory())
+    }
+
     /// Insert or update a record with exact fields (used internally by import).
     ///
     /// Raw transport choke point (SDK Rust / HTTP `import` records / WASM
@@ -1434,6 +2382,11 @@ impl Embedded {
         validate_namespace(&record.namespace)?;
         validate_key(&record.key)?;
         validate_metadata(&record.metadata)?;
+        validate_input_vectors_finiteness(
+            record.vector.as_deref(),
+            record.sparse_vector.as_ref(),
+            "put_record_exact",
+        )?;
         validate_confidence_fields(
             record.confidence_class,
             &record.derived_from,
@@ -1455,7 +2408,10 @@ impl Embedded {
         if record.node_id != expected_node_id {
             return Err(Error::Validation {
                 field: "node_id".into(),
-                reason: format!("node_id does not match deterministic namespace/key hash for namespace='{}' key='{}'", record.namespace, record.key),
+                reason: format!(
+                    "node_id does not match deterministic namespace/key hash for namespace='{}' key='{}'",
+                    record.namespace, record.key
+                ),
             });
         }
 
@@ -1465,11 +2421,24 @@ impl Embedded {
         let _write_guard = self.purge_lock.write();
         let previous =
             self.resolve_existing_for_write_locked(&engine, &record.namespace, &record.key)?;
-        // MEMG-04: fresh inserts respect the namespace quota on this raw
-        // transport too (import restores/imports records through here).
-        if previous.is_none() {
-            self.check_namespace_quota(&engine, &record.namespace)?;
+        // FIND-411: the raw transport carries the vector too — validate its
+        // dimension against the index before anything is written. FIND-411
+        // (O5): the same rule as `put` and `put_batch_inner` — the index
+        // dimension is the only authority.
+        if let Some(vector) = record.vector.as_ref().filter(|v| Self::usable_vector(v)) {
+            let expected = self.index_vector_dimension(&engine);
+            validate_vector_dimension(expected, vector.len())?;
         }
+        // TEC-14b / MEMG-04: enforce namespace quotas (records and bytes limits)
+        self.check_namespace_write_quota(
+            &engine,
+            &record.namespace,
+            &record.key,
+            &record.payload,
+            record.vector.as_deref(),
+            &record.metadata,
+            previous.as_ref(),
+        )?;
 
         // F4 (SCH-05 review): sticky on the raw transport — an incoming record
         // that carries no quarantine state must not clear an existing one
@@ -1505,20 +2474,25 @@ impl Embedded {
         // `materialize_confidence`), so lineage edges are best-effort here — a
         // dangling parent must not fail the import.
         for (target, label) in stale_lineage {
-            let _ = self.remove_edge(node.id, target, label);
+            let _ = self.remove_edge_locked(node.id, target, label);
         }
         for parent_key in &record.derived_from {
-            let _ = self.ensure_edge(
+            let _ = self.ensure_edge_locked(
                 node.id,
                 memory_node_id(&record.namespace, parent_key),
                 LABEL_DERIVED_FROM,
             );
         }
         if let Some(new_key) = record.superseded_by.as_deref() {
-            let _ = self.ensure_edge(
+            let _ = self.ensure_edge_locked(
                 node.id,
                 memory_node_id(&record.namespace, new_key),
                 LABEL_SUPERSEDED_BY,
+            );
+            let _ = self.ensure_edge_locked(
+                memory_node_id(&record.namespace, new_key),
+                node.id,
+                LABEL_SUPERSEDES_EDGE,
             );
         }
         self.replace_derived_indexes(&engine, previous.as_ref(), Some(&record))?;
@@ -1531,7 +2505,7 @@ impl Embedded {
     /// Declared policy (ADR-0055): **explicit last-write-wins over a
     /// deterministic total order** — `(updated_at_ms, canonical content
     /// bytes)` — with conflict detection at equal logical time. See
-    /// [`crate::sdk::merge`] for the full semantics, declared limits and the
+    /// `crate::sdk::merge` for the full semantics, declared limits and the
     /// upgrade path (vector clocks / CRDT-lite).
     ///
     /// `put`/`put_batch`/import are intentionally untouched: this is an
@@ -1597,6 +2571,11 @@ impl Embedded {
         validate_namespace(&record.namespace)?;
         validate_key(&record.key)?;
         validate_metadata(&record.metadata)?;
+        validate_input_vectors_finiteness(
+            record.vector.as_deref(),
+            record.sparse_vector.as_ref(),
+            "merge_record",
+        )?;
         // Review P2-01 R6: validate the record's invariants BEFORE deciding,
         // so an invalid incoming record errors regardless of whether it would
         // win or lose (the store path re-validates anyway; this keeps the
@@ -1776,6 +2755,11 @@ impl Embedded {
             node.id,
             memory_node_id(namespace, new_key),
             LABEL_SUPERSEDED_BY,
+        )?;
+        self.ensure_edge(
+            memory_node_id(namespace, new_key),
+            node.id,
+            LABEL_SUPERSEDES_EDGE,
         )?;
         // Best-effort version-history snapshot, same durability class as put_one.
         let _ = super::super::version_history::write_snapshot(
@@ -2123,11 +3107,19 @@ impl Embedded {
                     version,
                     node_id,
                     // The delete loop only reads node_id/namespace/key/payload/
-                    // metadata. Skip materializing the dense vector (full
-                    // Vec<f32> clone) and the sparse vector (JSON parse) —
-                    // both were dead allocations in this path.
+                    // metadata — skip materializing the dense vector (full
+                    // Vec<f32> clone, dead allocation in this path).
                     vector: None,
-                    sparse_vector: None,
+                    // FIND-251: the sparse vector MUST be decoded for expired
+                    // records (only this `now > expires` branch reaches
+                    // `to_delete`, so non-expired candidates never pay the
+                    // parse): `sparse_delete_ops` keys the posting deletes off
+                    // it. Skipping it left stale
+                    // `BackendPartition::SparseIndex` postings behind.
+                    sparse_vector: super::super::serialization::sparse_vector_from_stored_field(
+                        fields.get(SPARSE_VECTOR_EXT_KEY),
+                        node_id,
+                    ),
                     expires_at_ms: Some(expires),
                     superseded_by: None,
                     superseded_at_ms: None,
@@ -2144,6 +3136,7 @@ impl Embedded {
         let mut all_ops = Vec::new();
         let mut total_payload_entries = 0u64;
         let mut total_posting = 0u64;
+        let mut total_sparse_postings = 0u64;
         let mut doc_stats_delta: i64 = 0;
         let mut term_deltas: BTreeMap<(String, String), i64> = BTreeMap::new();
         let mut namespace_deltas: BTreeMap<String, (i64, i64)> = BTreeMap::new();
@@ -2153,16 +3146,30 @@ impl Embedded {
             // Purge version history of the expired key (VS-CORE-07) — best-effort.
             let _ =
                 super::super::version_history::purge_key(&engine, &record.namespace, &record.key);
-            all_ops.extend(Self::derived_delete_ops(record)?);
+            all_ops.extend(Self::derived_delete_ops(engine.tag_key(), record)?);
+            // FIND-251: drop the sparse postings too — the same helper
+            // `replace_derived_indexes` uses for the delete side of a sparse
+            // replace. Without it the SparseIndex partition kept stale
+            // postings for expired records.
+            all_ops.extend(
+                super::super::serialization::impl_sparse_index::sparse_delete_ops(
+                    engine.tag_key(),
+                    record,
+                ),
+            );
+            total_sparse_postings +=
+                super::super::serialization::impl_sparse_index::sparse_posting_count(record);
             total_payload_entries += record.metadata.len() as u64;
 
             let terms = crate::text_index::record_terms(&record.payload);
             all_ops.extend(crate::text_index::posting_delete_ops(
+                engine.tag_key(),
                 &record.namespace,
                 &record.key,
                 &record.payload,
             ));
             all_ops.push(crate::text_index::doc_stats_delete_op(
+                engine.tag_key(),
                 &record.namespace,
                 &record.key,
             ));
@@ -2196,10 +3203,17 @@ impl Embedded {
                 _ => {}
             }
             if next == 0 {
-                all_ops.push(crate::text_index::term_stats_delete_op(&namespace, &token));
+                all_ops.push(crate::text_index::term_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                ));
             } else {
                 all_ops.push(crate::text_index::term_stats_put_op(
-                    &namespace, &token, next,
+                    engine.tag_key(),
+                    &namespace,
+                    &token,
+                    next,
                 )?);
             }
         }
@@ -2229,9 +3243,13 @@ impl Embedded {
                 _ => {}
             }
             if next_doc_count == 0 {
-                all_ops.push(crate::text_index::namespace_stats_delete_op(&namespace));
+                all_ops.push(crate::text_index::namespace_stats_delete_op(
+                    engine.tag_key(),
+                    &namespace,
+                ));
             } else {
                 all_ops.push(crate::text_index::namespace_stats_put_op(
+                    engine.tag_key(),
                     &namespace,
                     &crate::text_index::TextNamespaceStats {
                         doc_count: next_doc_count,
@@ -2241,69 +3259,14 @@ impl Embedded {
             }
         }
 
-        for op in &all_ops {
-            match op {
-                BackendWriteOp::Put {
-                    partition: BackendPartition::TextIndex,
-                    key,
-                    value,
-                } => {
-                    if crate::text_index::is_term_stats_key(key) {
-                        if let Some((ns, token)) = Self::parse_term_stats_key(key) {
-                            if let Ok(stats) = crate::text_index::decode_term_stats(value) {
-                                let mut guard = engine.cache.text_stats.write();
-                                guard.insert((ns, token), stats);
-                                // ponytail: watermark eviction — drop first half if over limit
-                                if guard.len() > crate::config::MAX_TEXT_STATS_CACHE {
-                                    let keys: Vec<_> =
-                                        guard.keys().take(guard.len() / 2).cloned().collect();
-                                    for k in keys {
-                                        guard.remove(&k);
-                                    }
-                                }
-                            }
-                        }
-                    } else if crate::text_index::is_namespace_stats_key(key) {
-                        if let Some(ns) = Self::parse_namespace_stats_key(key) {
-                            if let Ok(stats) = crate::text_index::decode_namespace_stats(value) {
-                                let mut guard = engine.cache.text_ns.write();
-                                guard.insert(ns, stats);
-                                // ponytail: watermark eviction — drop first half if over limit
-                                if guard.len() > crate::config::MAX_TEXT_NS_CACHE {
-                                    let keys: Vec<_> =
-                                        guard.keys().take(guard.len() / 2).cloned().collect();
-                                    for k in keys {
-                                        guard.remove(&k);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                BackendWriteOp::Delete {
-                    partition: BackendPartition::TextIndex,
-                    key,
-                } => {
-                    if crate::text_index::is_term_stats_key(key) {
-                        if let Some((ns, token)) = Self::parse_term_stats_key(key) {
-                            let mut guard = engine.cache.text_stats.write();
-                            guard.remove(&(ns, token));
-                        }
-                    } else if crate::text_index::is_namespace_stats_key(key) {
-                        if let Some(ns) = Self::parse_namespace_stats_key(key) {
-                            let mut guard = engine.cache.text_ns.write();
-                            guard.remove(&ns);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        engine.write_backend_batch(all_ops.clone())?;
 
-        engine.write_backend_batch(all_ops)?;
+        // Reflect the committed ops in the stats caches — only AFTER the
+        // batch succeeded (a failed write must not poison the cache).
+        Self::apply_text_stats_cache_updates(&engine, &all_ops);
 
         if let Some(mut state) = Self::load_derived_index_state(&engine)? {
-            if state.schema_version == DERIVED_INDEX_SCHEMA_VERSION {
+            if state.schema_version == engine.tag_key().derived_schema_version() {
                 state.record_count = state.record_count.saturating_sub(count);
                 state.namespace_entries = state.namespace_entries.saturating_sub(count);
                 state.payload_entries = state.payload_entries.saturating_sub(total_payload_entries);
@@ -2312,7 +3275,7 @@ impl Embedded {
         }
 
         if let Some(mut state) = Self::load_text_index_state(&engine)? {
-            if Self::text_index_state_matches_spec(&state) {
+            if Self::text_index_state_matches_spec(engine.tag_key(), &state) {
                 state.record_count = state.record_count.saturating_sub(count);
                 state.posting_entries = state.posting_entries.saturating_sub(total_posting);
                 state.doc_stats_entries =
@@ -2322,6 +3285,17 @@ impl Embedded {
                 state.namespace_stats_entries =
                     Self::apply_u64_delta(state.namespace_stats_entries, namespace_stats_delta);
                 Self::write_text_index_state(&engine, &state)?;
+            }
+        }
+
+        // FIND-251: keep the sparse index state consistent with the postings
+        // removed above — same adjustment `replace_derived_indexes` applies
+        // for the (Some, None) delete case, batched.
+        if let Some(mut state) = Self::load_sparse_index_state(&engine)? {
+            if state.schema_version == engine.tag_key().sparse_schema_version() {
+                state.record_count = state.record_count.saturating_sub(count);
+                state.posting_entries = state.posting_entries.saturating_sub(total_sparse_postings);
+                Self::write_sparse_index_state(&engine, &state)?;
             }
         }
 
@@ -2390,6 +3364,24 @@ impl Embedded {
         let mut batches = 0usize;
         let mut quarantined = 0u64;
         let imported_at_ms = now_ms();
+        // FIND-411: the imported vectors must share the index dimension — the
+        // first one establishes it when the index holds none yet.
+        //
+        // FIND-411 (O4): the whole `Vec` is validated **before** the chunk
+        // loop — the records are already in memory, so a mismatch in chunk N
+        // must not leave chunks 1..N-1 written.
+        let mut expected_dimension = self.index_vector_dimension(&engine);
+        for input in &records {
+            validate_input_vectors_finiteness(
+                input.vector.as_deref(),
+                input.sparse_vector.as_ref(),
+                "bulk_import",
+            )?;
+            if let Some(vector) = input.vector.as_ref().filter(|v| Self::usable_vector(v)) {
+                validate_vector_dimension(expected_dimension, vector.len())?;
+                expected_dimension.get_or_insert(vector.len());
+            }
+        }
 
         for chunk in records.chunks(commit_interval) {
             for input in chunk {
@@ -2547,5 +3539,809 @@ impl Embedded {
         let resolved = self.resolve_export_path(std::path::Path::new(path))?;
         let mut file = std::fs::File::open(&resolved)?;
         self.bulk_import_stream(&mut file)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::error::Error;
+
+    /// EGO-07: with `embed_on_put` on and **no** embedding feature compiled in,
+    /// a put that needs an embedding must fail loudly, naming the missing
+    /// feature — not store a vectorless record the caller believes is
+    /// searchable by meaning.
+    ///
+    /// CI note (2026-11-29): this test only means anything when NEITHER
+    /// `remote-inference` NOR `embed-local` is compiled in. CI runs
+    /// `-p vantadb … -p vanta-memory …` in ONE invocation, and
+    /// `vanta-memory/Cargo.toml` enables `remote-inference` on `vantadb`, so
+    /// feature unification made this branch unreachable there and the test
+    /// asserted against the Ollama path (`localhost:11434`) instead. The cfg
+    /// keeps it honest in both worlds.
+    #[test]
+    #[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]
+    fn embed_on_put_without_provider_fails_loudly() {
+        let db = Embedded::open_with_config(Config::in_memory().with_embed_on_put(true))
+            .expect("open db");
+
+        let err = db
+            .put(MemoryInput::new("ns", "k", "needs an embedding"))
+            .expect_err("no provider is compiled in this build");
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("embed-local"),
+            "the error must name the feature that would make it work, got: {msg}"
+        );
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "a rejected put must leave no record behind"
+        );
+    }
+
+    /// EGO-07: the default is off — a vectorless put keeps its documented
+    /// behaviour (stored without a vector, no provider touched).
+    #[test]
+    fn embed_on_put_default_is_off() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        assert!(!Config::default().embed_on_put, "default must be false");
+
+        let rec = db
+            .put(MemoryInput::new("ns", "k", "vectorless by default"))
+            .expect("put");
+        assert!(rec.vector.is_none(), "no vector was requested nor inferred");
+    }
+
+    /// EGO-07: the batch path is all-or-nothing on the embedding step too.
+    ///
+    /// Same cfg as the single-record case: without it, feature unification in
+    /// CI turns `remote-inference` on and the test measures the Ollama path.
+    #[test]
+    #[cfg(not(any(feature = "remote-inference", feature = "embed-local")))]
+    fn embed_on_put_batch_rejects_the_whole_batch_without_provider() {
+        let db = Embedded::open_with_config(Config::in_memory().with_embed_on_put(true))
+            .expect("open db");
+
+        let err = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "a", "first"),
+                MemoryInput::new("ns", "b", "second"),
+            ])
+            .expect_err("no provider is compiled in this build");
+        assert!(err.to_string().contains("embed-local"), "got: {err}");
+
+        assert!(db.get("ns", "a").expect("get a").is_none());
+        assert!(db.get("ns", "b").expect("get b").is_none());
+    }
+
+    #[test]
+    fn test_max_namespace_records_enforced() {
+        let config = Config::in_memory().with_max_namespace_records(2);
+        let db = Embedded::open_with_config(config).expect("open db");
+
+        // First insert in ns1 succeeds
+        db.put(MemoryInput::new("ns1", "k1", "payload 1"))
+            .expect("put 1");
+        // Second insert in ns1 succeeds
+        db.put(MemoryInput::new("ns1", "k2", "payload 2"))
+            .expect("put 2");
+
+        // Third insert in ns1 with new key must fail with QuotaExceeded
+        let err = db
+            .put(MemoryInput::new("ns1", "k3", "payload 3"))
+            .expect_err("must exceed records quota");
+        match err {
+            Error::QuotaExceeded(msg) => {
+                assert!(msg.contains("record quota exceeded"));
+                assert!(msg.contains("ns1"));
+            }
+            other => panic!("expected QuotaExceeded, got {other:?}"),
+        }
+
+        // In-place update of existing key k1 in ns1 must succeed (record count doesn't increase)
+        db.put(MemoryInput::new("ns1", "k1", "payload 1 updated"))
+            .expect("in-place update should succeed");
+
+        // Insert into different namespace ns2 should succeed (per-namespace quota)
+        db.put(MemoryInput::new("ns2", "k1", "payload 1"))
+            .expect("ns2 put 1");
+    }
+
+    #[test]
+    fn test_max_namespace_bytes_enforced() {
+        // Set quota to 250 bytes.
+        let config = Config::in_memory().with_max_namespace_bytes(250);
+        let db = Embedded::open_with_config(config).expect("open db");
+
+        // First record (~75 bytes) -> total ~75 <= 250 -> OK
+        db.put(MemoryInput::new("tenant", "k1", "payload 1"))
+            .expect("put k1");
+
+        // Large record that exceeds 250 bytes limit:
+        let large_payload = "A".repeat(400);
+        let err = db
+            .put(MemoryInput::new("tenant", "k2", &large_payload))
+            .expect_err("must exceed bytes quota");
+        match err {
+            Error::QuotaExceeded(msg) => {
+                assert!(msg.contains("storage quota exceeded"));
+                assert!(msg.contains("tenant"));
+            }
+            other => panic!("expected QuotaExceeded, got {other:?}"),
+        }
+
+        // In-place update of k1 with shorter or equal payload must succeed (delta <= 0)
+        db.put(MemoryInput::new("tenant", "k1", "short"))
+            .expect("in-place smaller update must succeed");
+
+        // In-place update of k1 with huge payload exceeding budget must fail
+        let err2 = db
+            .put(MemoryInput::new("tenant", "k1", &large_payload))
+            .expect_err("in-place expansion exceeding budget must fail");
+        assert!(matches!(err2, Error::QuotaExceeded(_)));
+    }
+
+    #[test]
+    fn test_batch_namespace_quotas_enforced() {
+        let config = Config::in_memory()
+            .with_max_namespace_records(2)
+            .with_max_namespace_bytes(1000);
+        let db = Embedded::open_with_config(config).expect("open db");
+
+        // Batch of 3 new records exceeds records quota of 2
+        let batch = vec![
+            MemoryInput::new("batch_ns", "k1", "data 1"),
+            MemoryInput::new("batch_ns", "k2", "data 2"),
+            MemoryInput::new("batch_ns", "k3", "data 3"),
+        ];
+        let err = db
+            .put_batch(batch)
+            .expect_err("batch must exceed record quota");
+        assert!(matches!(err, Error::QuotaExceeded(_)));
+
+        // Batch of 2 new records within budget succeeds
+        let valid_batch = vec![
+            MemoryInput::new("batch_ns", "k1", "data 1"),
+            MemoryInput::new("batch_ns", "k2", "data 2"),
+        ];
+        let res = db
+            .put_batch(valid_batch)
+            .expect("batch within quota succeeds");
+        assert_eq!(res.len(), 2);
+    }
+
+    /// Residual (read_only × FastGate): `put` under `read_only` must be
+    /// rejected BEFORE `dedup_filter.check_and_mark` mutates the bloom —
+    /// otherwise the bloom claims content the store never accepted, and the
+    /// exact-match → `reinforce` fallback could return `Ok` on a rejected
+    /// write.
+    #[test]
+    fn put_read_only_does_not_mark_dedup_bloom() {
+        let db = Embedded::open_with_config(Config {
+            read_only: true,
+            ..Config::in_memory()
+        })
+        .expect("open read-only db");
+
+        let mut input = MemoryInput::new("ns", "k1", "payload one");
+        input.dedup_policy = Some(DedupPolicy::Semantic);
+        let err = db
+            .put(input)
+            .expect_err("put must be rejected under read_only");
+        assert!(
+            matches!(err, Error::Validation { ref field, .. } if field == "read_only"),
+            "expected Validation{{read_only}}, got {err:?}"
+        );
+
+        // The bloom must NOT hold the rejected write's key: a fresh
+        // `check_and_mark` on the same filter key still reports "new".
+        let norm_text = normalize_content("payload one");
+        let filter_key = format!("{}\0{}", "ns", norm_text);
+        assert!(
+            !db.dedup_filter.check_and_mark(filter_key.as_bytes()),
+            "a rejected put must not mark the dedup bloom filter"
+        );
+        // And no exact-registry entry was recorded for the rejected write.
+        assert!(
+            db.dedup_filter
+                .lookup_exact("ns", hash_content(&norm_text))
+                .is_none(),
+            "a rejected put must not register in the exact dedup registry"
+        );
+    }
+
+    /// Same ordering for the batch path: `put_batch` under `read_only` must
+    /// fail before Stage A's existing-record resolution can purge expired
+    /// records (a mutation) — previously only Stage B's engine-side
+    /// `ensure_writable` rejected it.
+    #[test]
+    fn put_batch_read_only_rejected_before_staging() {
+        let db = Embedded::open_with_config(Config {
+            read_only: true,
+            ..Config::in_memory()
+        })
+        .expect("open read-only db");
+
+        let err = db
+            .put_batch(vec![MemoryInput::new("ns", "k1", "payload")])
+            .expect_err("put_batch must be rejected under read_only");
+        assert!(
+            matches!(err, Error::Validation { ref field, .. } if field == "read_only"),
+            "expected Validation{{read_only}}, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn put_rejects_non_finite_dense_vectors_nan_and_inf() {
+        for policy in [DedupPolicy::Off, DedupPolicy::Semantic] {
+            let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+            // Seed an existing record so Semantic FastGate has a target to hit if not pre-validated.
+            let mut seed = MemoryInput::new("vec", "seed", "existing record");
+            seed.vector = Some(vec![1.0, 0.0, 0.0]);
+            seed.dedup_policy = Some(policy);
+            db.put(seed).expect("seed put");
+
+            for (label, bad_val) in [
+                ("nan", f32::NAN),
+                ("pos_inf", f32::INFINITY),
+                ("neg_inf", f32::NEG_INFINITY),
+            ] {
+                let mut input = MemoryInput::new("vec", label, "existing record");
+                input.vector = Some(vec![0.5, bad_val, 0.25]);
+                input.dedup_policy = Some(policy);
+                let err = db
+                    .put(input)
+                    .expect_err("non-finite dense vector must be rejected");
+                assert!(
+                    matches!(err, Error::InvalidInput(_)),
+                    "expected Error::InvalidInput for {label} ({policy:?}), got {err:?}"
+                );
+                assert!(
+                    err.to_string().contains("non-finite"),
+                    "error message must mention non-finite: {err}"
+                );
+                assert!(
+                    db.get("vec", label).expect("get").is_none(),
+                    "rejected write must not persist {label}"
+                );
+            }
+
+            // Finite zero-norm vector remains accepted as a vectorless record (Risk Register).
+            let mut zero_input = MemoryInput::new("vec", "zero_ok", "zero vector record");
+            zero_input.vector = Some(vec![0.0, 0.0, 0.0]);
+            zero_input.dedup_policy = Some(policy);
+            let zero_rec = db.put(zero_input).expect("finite zero vector accepted");
+            assert_eq!(zero_rec.vector, None);
+        }
+    }
+
+    #[test]
+    fn put_rejects_non_finite_sparse_vectors_nan_and_inf() {
+        use crate::node::SparseVector;
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        for (label, bad_val) in [
+            ("sparse_nan", f32::NAN),
+            ("sparse_pos_inf", f32::INFINITY),
+            ("sparse_neg_inf", f32::NEG_INFINITY),
+        ] {
+            let mut input = MemoryInput::new("vec", label, "payload");
+            input.sparse_vector = Some(SparseVector(BTreeMap::from([(1, 0.5), (7, bad_val)])));
+            let err = db
+                .put(input)
+                .expect_err("non-finite sparse vector must be rejected");
+            assert!(
+                matches!(err, Error::InvalidInput(_)),
+                "expected Error::InvalidInput for {label}, got {err:?}"
+            );
+            assert!(db.get("vec", label).expect("get").is_none());
+        }
+    }
+
+    #[test]
+    fn put_batch_rejects_non_finite_dense_and_sparse_vectors_all_or_nothing() {
+        use crate::node::SparseVector;
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        for (idx, (bad_dense, bad_sparse)) in [
+            (Some(vec![1.0, f32::NAN, 0.0]), None),
+            (Some(vec![1.0, f32::INFINITY, 0.0]), None),
+            (Some(vec![1.0, f32::NEG_INFINITY, 0.0]), None),
+            (None, Some(SparseVector(BTreeMap::from([(3, f32::NAN)])))),
+            (
+                None,
+                Some(SparseVector(BTreeMap::from([(3, f32::INFINITY)]))),
+            ),
+            (
+                None,
+                Some(SparseVector(BTreeMap::from([(3, f32::NEG_INFINITY)]))),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let valid_key = format!("valid_{idx}");
+            let bad_key = format!("bad_{idx}");
+            let mut valid = MemoryInput::new("batch_nf", &valid_key, "valid payload");
+            valid.vector = Some(vec![1.0, 0.0, 0.0]);
+            let mut bad = MemoryInput::new("batch_nf", &bad_key, "bad payload");
+            bad.vector = bad_dense;
+            bad.sparse_vector = bad_sparse;
+
+            let err = db
+                .put_batch(vec![valid, bad])
+                .expect_err("batch with non-finite vector must fail");
+            assert!(
+                matches!(err, Error::InvalidInput(_)),
+                "expected Error::InvalidInput, got {err:?}"
+            );
+            assert!(
+                db.get("batch_nf", &valid_key).expect("get").is_none(),
+                "upfront validation must prevent partial commit of {valid_key}"
+            );
+            assert!(db.get("batch_nf", &bad_key).expect("get").is_none());
+        }
+    }
+
+    #[test]
+    fn search_rejects_non_finite_dense_and_sparse_queries() {
+        use crate::node::{DistanceMetric, SparseVector};
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let mut seed = MemoryInput::new("srch", "k1", "alpha beta");
+        seed.vector = Some(vec![1.0, 0.0, 0.0]);
+        seed.sparse_vector = Some(SparseVector(BTreeMap::from([(1, 1.0)])));
+        db.put(seed).expect("seed");
+
+        for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean] {
+                let req = MemorySearchRequest {
+                    namespace: "srch".into(),
+                    query_vector: vec![bad_val, 1.0, 0.0],
+                    top_k: 5,
+                    distance_metric: metric,
+                    ..Default::default()
+                };
+                let err = db
+                    .search(req.clone())
+                    .expect_err("non-finite query_vector must fail search");
+                assert!(
+                    matches!(err, Error::InvalidInput(_)),
+                    "search({metric:?}, {bad_val}): expected InvalidInput, got {err:?}"
+                );
+                let err_page = db
+                    .search_page(req.clone())
+                    .expect_err("non-finite query_vector must fail search_page");
+                assert!(matches!(err_page, Error::InvalidInput(_)));
+                let err_method = db
+                    .search_with_method(req, Some(crate::index::IndexType::Flat))
+                    .expect_err("non-finite query_vector must fail search_with_method");
+                assert!(matches!(err_method, Error::InvalidInput(_)));
+            }
+
+            let err_sv = db
+                .search_vector(&[bad_val, 1.0, 0.0], 5)
+                .expect_err("non-finite vector must fail search_vector");
+            assert!(
+                matches!(err_sv, Error::InvalidInput(_)),
+                "search_vector({bad_val}): expected InvalidInput, got {err_sv:?}"
+            );
+
+            let req_sparse = MemorySearchRequest {
+                namespace: "srch".into(),
+                query_sparse: Some(SparseVector(BTreeMap::from([(1, bad_val)]))),
+                top_k: 5,
+                ..Default::default()
+            };
+            let err_sp = db
+                .search(req_sparse)
+                .expect_err("non-finite query_sparse must fail search");
+            assert!(
+                matches!(err_sp, Error::InvalidInput(_)),
+                "search sparse({bad_val}): expected InvalidInput, got {err_sp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn merge_record_and_put_record_exact_reject_non_finite_vectors() {
+        use crate::node::SparseVector;
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let rec_dense = MemoryRecord {
+            namespace: "merge_nf".into(),
+            key: "k1".into(),
+            payload: "p".into(),
+            updated_at_ms: 100,
+            version: 1,
+            vector: Some(vec![0.1, f32::NAN, 0.2]),
+            ..Default::default()
+        };
+        let err = db
+            .merge_record(rec_dense)
+            .expect_err("merge_record must reject non-finite dense vector");
+        assert!(matches!(err, Error::InvalidInput(_)));
+
+        let rec_sparse = MemoryRecord {
+            namespace: "merge_nf".into(),
+            key: "k2".into(),
+            payload: "p".into(),
+            updated_at_ms: 100,
+            version: 1,
+            sparse_vector: Some(SparseVector(BTreeMap::from([(2, f32::NEG_INFINITY)]))),
+            ..Default::default()
+        };
+        let err_sp = db
+            .merge_record(rec_sparse)
+            .expect_err("merge_record must reject non-finite sparse vector");
+        assert!(matches!(err_sp, Error::InvalidInput(_)));
+    }
+
+    #[test]
+    fn validate_derivation_chain_diamond_dag_long_branch_after_short_branch_rejected() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let make_derived = |key: &str, parents: &[&str]| MemoryInput {
+            confidence_class: Some(ConfidenceClass::Derived),
+            derived_from: Some(parents.iter().map(|s| (*s).to_string()).collect()),
+            ..MemoryInput::new("dag", key, key)
+        };
+
+        db.put(MemoryInput::new("dag", "d0", "base")).expect("d0");
+        let mut prev = "d0".to_string();
+        for depth in 1..=(MAX_DERIVATION_DEPTH - 2) {
+            let key = format!("d{depth}");
+            db.put(make_derived(&key, &[prev.as_str()]))
+                .expect("base chain within cap");
+            prev = key;
+        }
+        // `prev` is d14 (14 hops to d0).
+        // `short_branch -> d14`: 15 hops from short_branch to d0.
+        // `long_branch -> long_mid -> d14`: 16 hops from long_branch to d0 (still valid).
+        db.put(make_derived("short_branch", &[prev.as_str()]))
+            .expect("short_branch");
+        db.put(make_derived("long_mid", &[prev.as_str()]))
+            .expect("long_mid");
+        db.put(make_derived("long_branch", &["long_mid"]))
+            .expect("long_branch");
+
+        // A valid diamond DAG whose longest branch is exactly MAX_DERIVATION_DEPTH (16) must pass:
+        // d13 -> ... -> d0 is 13 hops; +3 hops (valid_diamond -> ok_long -> ok_mid -> d13) = 16.
+        let d13 = format!("d{}", MAX_DERIVATION_DEPTH - 3);
+        db.put(make_derived("ok_short", &[d13.as_str()]))
+            .expect("ok_short");
+        db.put(make_derived("ok_mid", &[d13.as_str()]))
+            .expect("ok_mid");
+        db.put(make_derived("ok_long", &["ok_mid"]))
+            .expect("ok_long");
+        db.put(make_derived("valid_diamond", &["ok_long", "ok_short"]))
+            .expect("diamond within MAX_DERIVATION_DEPTH must succeed");
+
+        // Diamond DAG exceeding MAX_DERIVATION_DEPTH via `long_branch` (17 hops to d0),
+        // regardless of parent order (short visited first vs long visited first):
+        for (idx, parents) in [
+            ["long_branch", "short_branch"],
+            ["short_branch", "long_branch"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = format!("diamond_too_deep_{idx}");
+            let err = db
+                .put(make_derived(&key, &parents))
+                .expect_err("diamond DAG whose long branch exceeds MAX_DERIVATION_DEPTH must fail");
+            assert!(
+                matches!(err, Error::Validation { ref reason, .. } if reason.contains("MAX_DERIVATION_DEPTH")),
+                "expected MAX_DERIVATION_DEPTH validation error for {key}, got {err:?}"
+            );
+        }
+
+        // Same diamond DAG inside a single `put_batch` (via batch_seen) must also reject.
+        let batch_err = db
+            .put_batch(vec![
+                MemoryInput::new("dag_b", "b0", "base"),
+                make_derived_in_ns("dag_b", "b1", &["b0"]),
+                make_derived_in_ns("dag_b", "b2", &["b1"]),
+                make_derived_in_ns("dag_b", "b3", &["b2"]),
+                make_derived_in_ns("dag_b", "b4", &["b3"]),
+                make_derived_in_ns("dag_b", "b5", &["b4"]),
+                make_derived_in_ns("dag_b", "b6", &["b5"]),
+                make_derived_in_ns("dag_b", "b7", &["b6"]),
+                make_derived_in_ns("dag_b", "b8", &["b7"]),
+                make_derived_in_ns("dag_b", "b9", &["b8"]),
+                make_derived_in_ns("dag_b", "b10", &["b9"]),
+                make_derived_in_ns("dag_b", "b11", &["b10"]),
+                make_derived_in_ns("dag_b", "b12", &["b11"]),
+                make_derived_in_ns("dag_b", "b13", &["b12"]),
+                make_derived_in_ns("dag_b", "b14", &["b13"]),
+                make_derived_in_ns("dag_b", "b_short", &["b14"]),
+                make_derived_in_ns("dag_b", "b_mid", &["b14"]),
+                make_derived_in_ns("dag_b", "b_long", &["b_mid"]),
+                make_derived_in_ns("dag_b", "b_deep", &["b_long", "b_short"]),
+            ])
+            .expect_err("in-batch diamond DAG exceeding MAX_DERIVATION_DEPTH must fail");
+        assert!(
+            matches!(batch_err, Error::Validation { ref reason, .. } if reason.contains("MAX_DERIVATION_DEPTH")),
+            "expected MAX_DERIVATION_DEPTH validation error in batch, got {batch_err:?}"
+        );
+    }
+
+    /// FIND-660 residual: a derivation cycle that does NOT pass through the
+    /// written key must be reported as a cycle, not misreported as an
+    /// over-depth chain. The loop is committed through `put_record_exact`
+    /// (transport-level write: local field checks only, no chain walk — the
+    /// same path a JSONL import/merge payload could take).
+    #[test]
+    fn validate_derivation_chain_off_key_cycle_reports_cycle_not_max_depth() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+
+        let cyclic = |key: &str, parents: &[&str]| MemoryRecord {
+            namespace: "cyc".into(),
+            key: key.into(),
+            payload: key.into(),
+            node_id: memory_node_id("cyc", key),
+            confidence_class: ConfidenceClass::Derived,
+            derived_from: parents.iter().map(|s| (*s).to_string()).collect(),
+            ..Default::default()
+        };
+        db.put_record_exact(cyclic("cyc_a", &["cyc_b"]))
+            .expect("transport write of cyc_a");
+        db.put_record_exact(cyclic("cyc_b", &["cyc_a"]))
+            .expect("transport write of cyc_b");
+
+        // victim -> cyc_a -> cyc_b -> cyc_a: the loop is off `key`.
+        let err = db
+            .put(MemoryInput {
+                confidence_class: Some(ConfidenceClass::Derived),
+                derived_from: Some(vec!["cyc_a".to_string()]),
+                ..MemoryInput::new("cyc", "victim", "payload")
+            })
+            .expect_err("a parent chain ending in a cycle must be rejected");
+        match err {
+            Error::Validation { ref reason, .. } => {
+                assert!(
+                    reason.contains("derivation cycle detected"),
+                    "expected a cycle error, got: {reason}"
+                );
+                assert!(
+                    !reason.contains("MAX_DERIVATION_DEPTH"),
+                    "an off-key cycle must not be misreported as over-depth: {reason}"
+                );
+            }
+            other => panic!("expected Error::Validation, got {other:?}"),
+        }
+
+        // A cycle through the written key keeps the dedicated message.
+        let self_err = db
+            .put(MemoryInput {
+                confidence_class: Some(ConfidenceClass::Derived),
+                derived_from: Some(vec!["victim".to_string()]),
+                ..MemoryInput::new("cyc", "victim", "payload")
+            })
+            .expect_err("self-derivation must be rejected");
+        assert!(
+            matches!(self_err, Error::Validation { ref reason, .. } if reason.contains("'victim' is its own ancestor")),
+            "expected the through-key cycle message, got {self_err:?}"
+        );
+    }
+
+    fn make_derived_in_ns(ns: &str, key: &str, parents: &[&str]) -> MemoryInput {
+        MemoryInput {
+            confidence_class: Some(ConfidenceClass::Derived),
+            derived_from: Some(parents.iter().map(|s| (*s).to_string()).collect()),
+            ..MemoryInput::new(ns, key, key)
+        }
+    }
+
+    /// FIND-251: `purge_expired` must also delete the record's
+    /// `BackendPartition::SparseIndex` postings — the same cleanup
+    /// `replace_derived_indexes` applies on the delete side. A record with a
+    /// sparse vector and a lapsed deadline must leave zero postings behind.
+    #[test]
+    fn purge_expired_removes_sparse_index_postings() {
+        use crate::node::SparseVector;
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        db.put_record_exact(MemoryRecord {
+            namespace: "ttl".into(),
+            key: "exp".into(),
+            payload: "expired payload".into(),
+            node_id: memory_node_id("ttl", "exp"),
+            sparse_vector: Some(SparseVector(BTreeMap::from([(3, 0.5), (9, 1.0)]))),
+            // Deadline already passed at write time (epoch + 1 ms) —
+            // deterministic expiry, no clock wait.
+            expires_at_ms: Some(1),
+            ..Default::default()
+        })
+        .expect("seed expired record");
+
+        let engine = db.engine_handle().expect("engine");
+        assert_eq!(
+            engine
+                .scan_partition(BackendPartition::SparseIndex)
+                .expect("scan sparse index")
+                .len(),
+            2,
+            "seed must write one sparse posting per dim"
+        );
+
+        // A live record in the same namespace proves the purge only removes
+        // the expired key's postings.
+        db.put(MemoryInput {
+            sparse_vector: Some(SparseVector(BTreeMap::from([(3, 0.25)]))),
+            ..MemoryInput::new("ttl", "live", "live payload")
+        })
+        .expect("seed live record");
+
+        let purged = db.purge_expired().expect("purge_expired");
+        assert_eq!(purged, 1, "exactly the expired record is purged");
+
+        let remaining = engine
+            .scan_partition(BackendPartition::SparseIndex)
+            .expect("scan sparse index after purge");
+        assert_eq!(
+            remaining.len(),
+            1,
+            "expired record postings must be gone; the live record keeps its own"
+        );
+        assert!(
+            db.get("ttl", "exp").expect("get").is_none(),
+            "expired record is physically gone"
+        );
+
+        let state = Embedded::load_sparse_index_state(&engine)
+            .expect("load sparse index state")
+            .expect("sparse index state present");
+        assert_eq!(
+            state.posting_entries, 1,
+            "state must reflect only the live record's posting"
+        );
+    }
+
+    /// FIND-640: `put_batch` stages the WHOLE batch before any commit
+    /// (Stage A) — a record that fails deep-batch materialization (here a
+    /// `Derived` record whose parent does not exist) must leave **zero**
+    /// records committed. The batch is larger than the engine's internal
+    /// 1000-node write chunk, so under the old per-chunk-commit loop the
+    /// first chunk would already be durable when the failure hit.
+    #[test]
+    fn put_batch_late_failure_commits_zero_records() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+
+        const VALID_RECORDS: usize = 1001; // > engine BATCH_CHUNK_SIZE
+        let mut inputs: Vec<MemoryInput> = (0..VALID_RECORDS)
+            .map(|i| MemoryInput::new("atomic_ns", format!("r{i}"), format!("payload {i}")))
+            .collect();
+        // The failing record sits AFTER the first full 1000-node chunk:
+        // `Derived` requires a live parent, and `ghost` was never written.
+        inputs.push(MemoryInput {
+            namespace: "atomic_ns".into(),
+            key: "bad".into(),
+            payload: "unreachable".into(),
+            confidence_class: Some(ConfidenceClass::Derived),
+            derived_from: Some(vec!["ghost".into()]),
+            ..Default::default()
+        });
+
+        let err = db
+            .put_batch(inputs)
+            .expect_err("batch must fail on the dangling parent");
+        assert!(
+            err.to_string().contains("ghost"),
+            "expected missing-parent error, got: {err}"
+        );
+
+        // Zero records committed — not a single one of the 1001 valid inputs.
+        for i in [0usize, 500, 1000] {
+            assert!(
+                db.get("atomic_ns", &format!("r{i}"))
+                    .expect("get")
+                    .is_none(),
+                "record r{i} must not be committed"
+            );
+        }
+        assert!(
+            db.search(MemorySearchRequest {
+                namespace: "atomic_ns".into(),
+                text_query: Some("payload".into()),
+                top_k: 5,
+                ..Default::default()
+            })
+            .expect("search")
+            .is_empty(),
+            "no staged record may surface through the index path"
+        );
+        assert!(
+            !db.list_namespaces()
+                .expect("list_namespaces")
+                .iter()
+                .any(|ns| ns == "atomic_ns"),
+            "the staged namespace must leave no derived-index trace"
+        );
+    }
+
+    #[test]
+    fn put_and_put_batch_empty_metadata_upsert_purges_shredded_row() {
+        let mut cfg = Config::in_memory();
+        cfg.enable_json_shredding = true;
+        let db = Embedded::open_with_config(cfg).expect("open embedded with shredding");
+        let engine = db.engine_handle().expect("engine handle");
+
+        let mut meta = MemoryMetadata::new();
+        meta.insert("env".into(), Value::String("prod".into()));
+
+        // 1. Seed two records with metadata -> both must have shredded rows.
+        db.put(MemoryInput {
+            namespace: "shred_ns".into(),
+            key: "one".into(),
+            payload: "v1".into(),
+            metadata: meta.clone(),
+            ..Default::default()
+        })
+        .expect("put one");
+        db.put_batch(vec![MemoryInput {
+            namespace: "shred_ns".into(),
+            key: "batch".into(),
+            payload: "v1".into(),
+            metadata: meta.clone(),
+            ..Default::default()
+        }])
+        .expect("put_batch seed");
+
+        let id_one = memory_node_id("shred_ns", "one");
+        let id_batch = memory_node_id("shred_ns", "batch");
+        assert!(
+            crate::shred::ShreddedRowStore::get(id_one, &*engine.backend)
+                .unwrap()
+                .is_some(),
+            "put must populate shredded row"
+        );
+        assert!(
+            crate::shred::ShreddedRowStore::get(id_batch, &*engine.backend)
+                .unwrap()
+                .is_some(),
+            "put_batch must populate shredded row"
+        );
+
+        // 2. Upsert both with empty metadata -> stale shredded rows must be purged.
+        db.put(MemoryInput {
+            namespace: "shred_ns".into(),
+            key: "one".into(),
+            payload: "v2".into(),
+            metadata: MemoryMetadata::new(),
+            ..Default::default()
+        })
+        .expect("upsert one empty meta");
+        db.put_batch(vec![
+            MemoryInput {
+                namespace: "shred_ns".into(),
+                key: "batch".into(),
+                payload: "v2_mid".into(),
+                metadata: meta,
+                ..Default::default()
+            },
+            MemoryInput {
+                namespace: "shred_ns".into(),
+                key: "batch".into(),
+                payload: "v3_empty".into(),
+                metadata: MemoryMetadata::new(),
+                ..Default::default()
+            },
+        ])
+        .expect("upsert batch empty meta");
+
+        assert!(
+            crate::shred::ShreddedRowStore::get(id_one, &*engine.backend)
+                .unwrap()
+                .is_none(),
+            "put with empty metadata must purge stale shredded row"
+        );
+        assert!(
+            crate::shred::ShreddedRowStore::get(id_batch, &*engine.backend)
+                .unwrap()
+                .is_none(),
+            "put_batch with empty metadata must purge stale shredded row"
+        );
     }
 }

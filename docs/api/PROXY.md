@@ -49,7 +49,7 @@ header resolved against the local `user` entity collection (`auth.rs`, D34);
 missing or unknown keys get `401`. There is deliberately **no loopback
 bypass**: local silent exposure of sessions/cost was the API-05 finding.
 The desktop Proxy Dashboard
-([`feature-freez/desktop/src/components/proxy/ProxyDashboard.tsx`](../../feature-freez/desktop/src/components/proxy/ProxyDashboard.tsx))
+(`feature-freez/desktop/src/components/proxy/ProxyDashboard.tsx`)
 does not send the header yet — tracked as `FIND-155`.
 
 ## Opt-in features (9)
@@ -334,7 +334,7 @@ On shutdown the proxy drains pending L0 writes (10 s grace) before exiting
 ## Keeping this page in sync
 
 This page diverges from the code within a month if untended (pre-mortem).
-Full checklist in [`docs/dev/tasks/FIND-68.md`](../dev/tasks/FIND-68.md)
+Full checklist in `docs/dev/tasks/FIND-68.md` (task file eliminado en la limpieza de COMPLETED)
 (§ Checklist anti-drift); the mechanical check is:
 
 ```powershell

@@ -1,0 +1,45 @@
+{
+  "benchmark": "search_scaling_probe",
+  "finding": "FIND-669",
+  "timestamp": "2026-11-30T06:34:05-0400",
+  "environment": {
+    "os": "Windows",
+    "arch": "AMD64",
+    "dims": 64,
+    "vantadb_version": "0.9.0"
+  },
+  "points": [
+    {
+      "n_keys": 500,
+      "n_queries": 40,
+      "p50_ms": 19.0703,
+      "p95_ms": 20.682,
+      "p99_ms": 23.1102,
+      "us_per_key": 38.141,
+      "runs_p50": [16.1101, 22.0306]
+    },
+    {
+      "n_keys": 2000,
+      "n_queries": 40,
+      "p50_ms": 80.1015,
+      "p95_ms": 158.4754,
+      "p99_ms": 211.0011,
+      "us_per_key": 40.051,
+      "runs_p50": [83.1799, 77.0231]
+    },
+    {
+      "n_keys": 10000,
+      "n_queries": 40,
+      "p50_ms": 1687.3269,
+      "p95_ms": 2152.8958,
+      "p99_ms": 4343.7406,
+      "us_per_key": 168.733,
+      "runs_p50": [1683.6509, 1691.0029]
+    }
+  ],
+  "growth_exponent": 1.507,
+  "us_per_key_first": 38.141,
+  "us_per_key_last": 168.733,
+  "per_key_factor": 4.424,
+  "verdict": "ENTRE LINEAL Y CUADRATICO: n*log n o mezcla; revisar el camino por clave."
+}

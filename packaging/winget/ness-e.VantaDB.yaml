@@ -1,0 +1,68 @@
+# ==============================================================================
+# VantaDB Windows Package Manager (winget) Singleton Manifest (PRD-05 / Q25 Opción B)
+# PackageIdentifier: ness-e.VantaDB
+# Version: 0.9.0
+# License: Apache-2.0
+#
+# STATUS: NOT PUBLISHED. `ness-e.VantaDB` does not exist in
+# https://github.com/microsoft/winget-pkgs, so `winget install ness-e.VantaDB`
+# fails today. This file is the submission artifact, kept truthful for the
+# release it describes; submit it with `wingetcreate submit` (or open the
+# winget-pkgs PR by hand) before any doc or landing page advertises the command.
+#
+# Corrected 2026-12-02 from an onboarding review: the file claimed 0.10.0 (no
+# such release existed) with an InstallerSha256 that matched no published asset,
+# and its verification section pointed at `.sig` / `.pem` / `.minisig` files that
+# release-binaries.yml does not publish. Every value below was taken from the
+# v0.9.0 release itself.
+#
+# Verification (the ONLY signature material published today):
+#   curl -sL "https://github.com/ness-e/Vantadb/releases/download/v0.9.0/vantadb-x86_64-pc-windows-msvc.zip.sha256"
+#   Get-FileHash vantadb-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+#   # The sidecar's hash and InstallerSha256 below must both match the file.
+#   # Cosign/minisign signatures do NOT exist yet; do not document them.
+# ==============================================================================
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+
+PackageIdentifier: ness-e.VantaDB
+PackageVersion: 0.9.0
+PackageName: VantaDB
+Publisher: ness-e
+PublisherUrl: https://github.com/ness-e
+PublisherSupportUrl: https://github.com/ness-e/Vantadb/issues
+Author: ness-e
+Moniker: vantadb
+PackageUrl: https://vantadb.dev
+License: Apache-2.0
+LicenseUrl: https://raw.githubusercontent.com/ness-e/Vantadb/main/LICENSE
+Copyright: Copyright (c) 2026 ness-e
+CopyrightUrl: https://raw.githubusercontent.com/ness-e/Vantadb/main/LICENSE
+ShortDescription: Embedded persistent memory and hybrid retrieval engine for AI agents
+Description: |-
+  VantaDB is an embedded persistent memory and vector retrieval engine for local-first AI applications.
+  It combines BM25 full-text search, HNSW dense vector search, and Reciprocal Rank Fusion (RRF) with zero external dependencies.
+  Includes the vanta-cli developer tool and vantadb-server HTTP/MCP daemon.
+Tags:
+  - ai
+  - agent
+  - memory
+  - vector-search
+  - rag
+  - rust
+  - local-first
+  - mcp
+ReleaseNotesUrl: https://github.com/ness-e/Vantadb/releases/tag/v0.9.0
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/ness-e/Vantadb/releases/download/v0.9.0/vantadb-x86_64-pc-windows-msvc.zip
+    InstallerSha256: a1afd2fcfd29d8f5e32ec3f3c4613aadbd9cec611b2d95c28feb90bb6dbe6aaa
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: vanta-cli.exe
+        PortableCommandAlias: vanta-cli
+      - RelativeFilePath: vantadb-server.exe
+        PortableCommandAlias: vantadb-server
+PackageLocale: en-US
+ManifestType: singleton
+ManifestVersion: 1.6.0
