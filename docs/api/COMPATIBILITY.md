@@ -49,34 +49,53 @@ deprecations are registered in [`DEPRECATIONS.md`](DEPRECATIONS.md).
 | 10 | LLM proxy | [`PROXY.md`](PROXY.md) | review-only — see § Gaps |
 | 11 | vanta-memory (Rust crate) | [`VANTA_MEMORY.md`](VANTA_MEMORY.md) | review-only — see § Gaps |
 
-## Pre-release deltas (vs published 0.8.0)
+## Pre-release deltas (vs published 0.9.0)
 
-Accepted breaking changes merged to `develop` **after** the `v0.8.0` release
-cut (2026-10-03), to ship in the next MINOR (`0.9.0`, under 0.x rules). Detected
-by `cargo semver-checks check-release` (exit 100; 3 deny-level lint families).
-All three are **core-only (#1)** — the IQL pagination/aggregation wave
-(`LIMIT`/`OFFSET`, `COUNT`/`SUM`/`GROUP BY`) and the portable-export manifest
-fields:
+Accepted breaking changes merged to `develop` **after** the `v0.9.0` release
+cut (2026-10-20), to ship in the next MINOR (`0.10.0`, under 0.x rules).
+Detected by `cargo semver-checks` (exit 100; **14 deny-level lint families**).
+All are **core-only (#1)**: the de-bloat removed the `engine` module family and
+`#[doc(hidden)]`'d internal fields, plus the MCP onboarding wave changed two
+`pub` signatures. The `deltas` section is the triage record the gate points at;
+the machine-readable list is the job's own output.
 
-| lint (`cargo-semver-checks`) | What changed | Commit |
-|------------------------------|--------------|--------|
-| `constructible_struct_adds_field` | `Query.limit` / `Query.offset` (`src/query.rs:122,126`); `ExportReport.sha256` / `ExportReport.manifest_path` (`src/sdk/types/record.rs:482,485`) | WIRE-12 (`22585e1b`) · MEMG-15 (`55b9a532`) |
-| `enum_no_repr_variant_discriminant_changed` | `LogicalOperator::Dedup` `8 -> 10`, `Join` `9 -> 11`, `SubqueryFilter` `10 -> 12` (`src/query.rs:510,515,526`) — `Offset`/`Aggregate` inserted before them | WIRE-12 (`22585e1b`) · WIRE-13 (`753b9f78`) |
-| `enum_variant_added` | `LogicalOperator::Offset` (`src/query.rs:490`), `LogicalOperator::Aggregate` (`:500`) — exhaustive enum | WIRE-12 (`22585e1b`) · WIRE-13 (`753b9f78`) |
+| lint (`cargo-semver-checks`) | What changed | Where |
+|---|---|---|
+| `module_missing` | `mod vantadb::engine` removed (de-bloat) | `src/engine/` |
+| `struct_missing` | `vantadb::engine::EngineStats` removed with the module | `src/engine/` |
+| `enum_missing` | `vantadb::engine::SourceType` removed with the module | `src/engine/` |
+| `struct_pub_field_missing` | fields removed alongside the `engine` family | `src/engine/` |
+| `enum_marked_non_exhaustive` | `KeySource` is now `#[non_exhaustive]` | `src/crypto.rs` |
+| `enum_variant_added` | `KeySource` gained variants; `Commands::Audit` added to the exhaustive CLI enum | `src/crypto.rs` · `src/cli.rs` |
+| `enum_discriminants_undefined_non_unit_variant` | `KeySource` no longer has defined discriminants (non-unit variant) | `src/crypto.rs` |
+| `enum_struct_variant_field_added` | a struct-variant field changed shape in the same wave | `src/sdk/` |
+| `constructible_struct_adds_field` | `QueryResult::Write` gained `degraded`; no longer exhaustively constructible | `src/sdk/` |
+| `struct_pub_field_now_doc_hidden` | `StorageEngine::config`, `EncryptionConfig::key_source` / `env_key` moved to `#[doc(hidden)]` (still reachable, out of the documented surface) | `src/storage/` · `src/crypto.rs` |
+| `inherent_method_missing` | `File::encryption_stream` removed | `src/storage/vfile*` |
+| `derive_trait_impl_removed` | `SearchProfileConfig` no longer derives `Eq` | `src/config.rs` |
+| `auto_trait_impl_removed` | `CPIndex` no longer implements `UnwindSafe` | `src/index/` |
+| `feature_not_enabled_by_default` | `sysinfo` is no longer a default feature; hardware detection falls back to the native `cfg(target_os)` path | `Cargo.toml` |
 
-- **Disposition:** accepted under the 0.x MINOR policy (introduced by `feat:` /
-  `fix:` commits on `develop`); **not** excluded and no lint levels weakened —
-  the gate keeps its teeth. The consumer-facing write-up ships with `0.9.0` in
-  [`UPGRADE.md`](../user/operations/UPGRADE.md).
-- **Reproduce:** `cargo semver-checks check-release` (baseline: latest crates.io
-  release `0.8.0`; rustdoc builds; warm runs ≈150s). Raw evidence (CI, PR #242,
-  2026-10-06): exit 100 — `3 major and 0 minor checks failed`; current rustdoc
-  build `Finished [1398s]`. Exit `100` on `develop` is the decision signal; the
-  same command exits `0` on the release commit once the version is bumped to
-  `0.9.0` (0.x MINOR may contain breaking changes — [`VERSIONING.md`
-  § Pre-1.0](VERSIONING.md#pre-10-stability-contract)). Isolate with
-  `CARGO_TARGET_DIR` when concurrent sessions share the `target/semver-checks`
-  cache.
+- **Public signatures (not lint-covered):** `cmd_mcp_init` and
+  `inject_mcp_config` now take the database path (`&str` / `&Path`) so the
+  generated client config carries an **absolute** `--db`. Before, the DB landed
+  relative to the IDE's working directory. `src/cli_handlers/mcp_init.rs`.
+- **Disposition:** accepted under the 0.x MINOR policy. No lint level was
+  weakened and `semver_check = true` stays on in `release-plz.toml`; the
+  verdict on a PR that reaches `main` is still `cargo-semver-checks`'. The
+  consumer-facing write-up ships in the `CHANGELOG` (§ `Migration to 0.10.0`).
+- **Reproduce:** `cargo semver-checks -p vantadb` (baseline: latest crates.io
+  release `0.9.0`). **No `--release-type` flag** — the tool derives the bump
+  from the version pair, and in its own scale `0.x` → next minor is `(major
+  change)`: measured `Checking vantadb v0.9.0 -> v0.10.0 (major change)` →
+  `no semver update required`. Passing `--release-type minor` made it read the
+  release as a PATCH and fail (`FIND-960`). Exit `100` on `develop` is the
+  decision signal; the same command exits `0` once the version is `0.10.0`.
+  Isolate with `CARGO_TARGET_DIR` when concurrent sessions share the
+  `target/semver-checks` cache.
+- **Still unreleased:** `0.10.0` sits on `main` but **nothing is published**
+  (no crates.io/PyPI/npm artifact, no tag). This section empties only when the
+  release is cut, and 1.0 readiness below depends on that.
 
 ## 1.0 Readiness — exit criteria
 
