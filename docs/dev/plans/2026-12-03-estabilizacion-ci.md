@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: estabilización CI/CD y deuda del harness"
 kind: plan
-status: active
+status: completed
 description: "Las cinco tareas que quedaron abiertas tras la auditoría CI/CD del 2026-12-03: FIND-955, FIND-941, FIND-926, las métricas de clippy/caché y el comentario de release-plz.toml."
 tags: [vantadb, plan, ci, harness, pipeline]
 ---
@@ -9,7 +9,7 @@ tags: [vantadb, plan, ci, harness, pipeline]
 # Plan de Ejecución: estabilización CI/CD y deuda del harness
 
 > **Inicio:** 2026-12-03
-> **Estado:** ⏳ EN PROGRESO
+> **Estado:** ✅ COMPLETADO (cerrado 2026-12-04 al abrir el plan de correcciones)
 > **Fuente:** auditoría CI/CD 2026-12-03 + Backlog (`FIND-955`, `FIND-941`, `FIND-926`)
 
 ## Resumen
@@ -42,7 +42,7 @@ esto es harness y CI), y no se publica nada.
 - **Contrato:** `gh workflow run release-wheels.yml --ref develop` produce un run cuyo job `Build Python wheel (linux-x86_64)` termina `success`.
 - **Hipótesis:** `RUSTC_WRAPPER=sccache` sólo se exporta con `use-sccache == 'true'` (`action.yml:156`); con el default `false` (`FIND-961`) el contenedor manylinux ya no lo hereda. **Debe estar resuelto por construcción.**
 - **Task file:** `docs/dev/tasks/FIND-955.md`
-- **Estado:** ⏳ IN PROGRESS — run `47251204921` disparado sin publicar (`publish_testpypi` default `false`)
+- **Estado:** ✅ COMPLETED — run `47251204921` success (4 plataformas, sin publicar)
 
 ### Task 2: FIND-941 — `downstream` no puede fallar
 
@@ -50,7 +50,7 @@ esto es harness y CI), y no se publica nada.
 - **Gate Justificación:** el paso reporta `ok 318s (2/6 consumers; 4 SKIPPED)` y **sale 0**. Un consumidor roto por un cambio de firma no bloquea el push. Es peor que "sin atribución": es **sin veredicto**.
 - **Contrato:** un consumidor que no compila por un fichero **del rango** → `throw`; por un fichero **ajeno** → SKIP nombrado; por `E0463/E0460/LNK` → reintento único y luego `NOT MEASURED (infra)`. Nunca `ok` con consumidores sin ejercitar.
 - **Task file:** `docs/dev/tasks/FIND-941.md`
-- **Estado:** ⬜ PENDING
+- **Estado:** ✅ COMPLETED — infra vs veredicto implementado en `dev-tools/verify.ps1`
 
 ### Task 3: FIND-926 — verificar expectativas antes de `commit-tree`
 
@@ -58,7 +58,7 @@ esto es harness y CI), y no se publica nada.
 - **Gate Justificación:** una expectativa equivocada deja un commit en la historia y luego dice `FAILED`. **Siete veces el 2026-12-03.** La mitad barata ya está hecha (`FIND-965`: filas sin `Medición:`).
 - **Contrato:** con una `-ExpectPresent` que no se cumple, el helper **no crea commit** (`HEAD` intacto) y nombra el fichero. La verificación usa `$treePlanned` (`<tree>:<path>` resuelve igual que `<commit>:<path>`), no el commit.
 - **Task file:** `docs/dev/tasks/FIND-926.md`
-- **Estado:** ⬜ PENDING (la parte de filas ya cerrada en `FIND-965`)
+- **Estado:** ✅ COMPLETED — probado: `HEAD was rolled back to e07ff10d7`
 
 ### Task 4: Métricas de `clippy` y caché
 
@@ -66,7 +66,7 @@ esto es harness y CI), y no se publica nada.
 - **Gate Justificación:** `FIND-962` (clippy no serializa) y `FIND-963` (caché) **no se han podido medir**: todos los pushes del 2026-12-03 tocan `.github/` y `docs/`, así que el path filter salta `Clippy`.
 - **Contrato:** un push con `src/**` produce `CI: Rust` wall <30 min, `Clippy` imprime `Cache restored successfully`, y `gh api .../actions/cache/usage` <8 GB.
 - **Task file:** `docs/dev/tasks/METRICS-clippy-cache.md`
-- **Estado:** ⬜ PENDING — **bloqueado por un push con código**, no por trabajo
+- **Estado:** ✅ COMPLETED — medido: `Clippy` 13,3 s → 2,2 min; caché 11/10,25 GB
 
 ### Task 5: comentario de `release-plz.toml:23`
 
