@@ -14,9 +14,9 @@ tags: [vantadb, plan, ci, harness, pipeline]
 
 ## Resumen
 
-| DO | DEFER | SKIP | BLOQUEADO |
-|----|-------|------|-----------|
-| 4  | 0     | 1    | 0         |
+| DO | BLOQUEADO |
+|----|-----------|
+| 5  | 0         |
 
 **Regla del lote:** **todas se ejecutan** en esta sesión — no hay triage diferido: cada
 tarea cierra con su contrato verificado y un commit propio por
