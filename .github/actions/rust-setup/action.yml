@@ -83,7 +83,7 @@ inputs:
     required: false
     default: 'true'
   env-vars:
-    description: 'Environment variables that participate in the cache key. Empty pins the key, which stops the env hash from creating duplicate entries for the same shared-key (FIND-963).'
+    description: 'Environment variables that participate in the cache key. Empty removes the EXPLICIT env hash from the key (which caused the x2/x3 duplicates), but rust-cache still hashes its own built-ins (RUSTFLAGS, CARGO_*), so the key is more stable, not fixed (FIND-969).'
     required: false
     default: ''
 

@@ -569,9 +569,18 @@ try {
                         # Solo el primer grupo es infraestructura; el resto es un
                         # VEREDICTO. Se clasifica por el codigo del diagnostico, no
                         # por el exit code, que es el mismo en los dos casos.
+                        # FIND-970 (2026-12-04): clasificar contra la salida COMPLETA,
+                        # no contra `$why` (que es solo la primera linea `error`). En
+                        # Windows, `cargo nextest list` imprime
+                        # `error: linking with link.exe failed: exit code: ...` ANTES que
+                        # el `LNK1104`, asi que matchear unicamente `$why` dejaba un fallo
+                        # de artefacto clasificado como veredicto: fail-closed (no miente),
+                        # pero un falso positivo que bloquea un push que no rompio nada.
+                        # El mensaje al usuario sigue usando `$why`, que es el util.
+                        $allOut = ($lout | Out-String)
                         $isInfra = $false
-                        foreach ($pat in @('E0463', 'E0460', 'E0462', 'LNK1104', 'LNK2019', 'LNK1120', '0xc0000409', 'STATUS_STACK_BUFFER_OVERRUN')) {
-                            if ($why -match [regex]::Escape($pat)) { $isInfra = $true; break }
+                        foreach ($pat in @('E0463', 'E0460', 'E0462', 'LNK1104', 'LNK2019', 'LNK1120', 'link.exe failed', '0xc0000409', 'STATUS_STACK_BUFFER_OVERRUN')) {
+                            if ($allOut -match [regex]::Escape($pat)) { $isInfra = $true; break }
                         }
                         if (-not $isInfra) { $realFailures += $c }
                     }
