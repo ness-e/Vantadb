@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-596 documentation pages; it deliberately omits the 399 task files,
+597 documentation pages; it deliberately omits the 399 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -83,6 +83,7 @@ is in docs/index.md in the repository.
 - [ADR-0064: One IQL parse-error formatter in the core - parse_iql and 1-based character positions](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0064-iql-parse-error-formatter.md): IQL parse errors get one public formatter in the core (parse_iql -> Result<Statement>); line/col are 1-based characters, so all three bindings inherit one position contract
 - [ADR-0065: Ingest queue occupancy is a live probe, and ingest health is four-state](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0065-ingest-queue-live-probe-health.md): capabilities.ingest.queue.depth is a value read at answer time (or null), never the last pass's sample; health is unknown|idle|draining|broken, so 'cannot tell' stops reading as 'not broken'
 - [ADR-0066: Lineage endpoints are the memory record nodes, addressed by memory_node_id](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0066-lineage-endpoints-are-memory-record-nodes.md): scene:/persona:/episode:/record: are a phantom id space nothing materializes; lineage endpoints become memory_node_id(namespace, key), the address put already assigns to every record — no node creation, no src/ change, no re-index
+- [ADR-0067: A pre-1.0 MINOR is the vehicle for the 0.10.0 breaking changes](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0067-pre-1.0-minor-carries-breaking.md): the 14 accepted breaking families ship in 0.10.0 (pre-1.0 MINOR), not in 1.0.0 and not behind deprecated shims: release-plz's semver_check and cargo-semver-checks (with no --release-type) compute the same bump, and COMPATIBILITY.md + CHANGELOG carry the migration
 - [Decisiones No Tomadas — Registro de descartes](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/DECISIONS-NOT-TAKEN.md): Registro consolidado de features/decisiones evaluadas y rechazadas o diferidas, con razón y fuente — evita re-litigar descartes sin evidencia nueva.
 - [Review Guide: ADR-0029 articulation + decisions D24-D37](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0053-adr-029-review-guide.md): Evidence notation: file:line verified against the working tree on 2026-08-22
 - [ADR-0011: Native sparse vectors — representation, metric, and coexistence with BM25](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0011-sparse-vectors-native.md): Superseded by ADR-0058, which restates the same decision with the code references verified against the 0.9.0 tree (SparseVector lives in src/node/vector_data.rs:30; sparse vectors are native, not dense-only)
