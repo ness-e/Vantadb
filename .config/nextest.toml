@@ -89,6 +89,19 @@ test-threads = 2
 
 [profile.audit]
 fail-fast = false
+# ── FIND-968 (2026-12-04) ────────────────────────────────────────────────────
+# Un C9LGUE, no un fallo. Medido: el job `Tests (Linux)` del run 47252290764
+# (job 144784975276) corrio 03:05:15 -> 03:55:16 = **50 minutos**, y el step
+# `Run tests (Audit profile, core)` quedo en `-` (sin conclusion), con los
+# siguientes tambien `-`. El commit anterior, con el MISMO codigo (la unica
+# diferencia era una fila del Backlog), paso en ~10 min. Sin techo global el
+# unico limite era `timeout-minutes: 60` del workflow: 50 min de runner para un
+# rojo que no nombra ningun test.
+# `global-timeout` es el techo propio de nextest (>= 0.9.100; CI instala
+# 0.9.133). `retries = 1` separa FLAKY de rojo real: el junit sigue marcando el
+# intento que fallo, asi que un flake no se esconde, solo deja de bloquear.
+global-timeout = "30m"
+retries = 1
 # R3 (2026-11-27, auditoria de recursos): 12 hilos (nº de logicos) dejaban el
 # commit al 80,7 % y provocaba la clase `os error 1455` (ERROR_COMMITMENT_LIMIT).
 # El perfil `ci-windows` ya usaba 2 por esto mismo. Bajar a 2 reduce el pico y
