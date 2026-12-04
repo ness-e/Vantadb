@@ -1,19 +1,19 @@
 {
-  "plan": "docs/dev/plans/2026-11-26-batch-parciales-y-nuevas.md",
-  "planVersion": "2026-11-26 unified - 35 tasks in 9 waves, single active plan",
-  "ownerDecision": "ejecutar todas las parciales sin cupo artificial hasta el 1-dic; el release va al final (2026-11-24)",
-  "totalCompleted": 9,
+  "plan": "docs/dev/plans/2026-12-04-correcciones-lote.md",
+  "planVersion": "2026-12-04 - 74 filas clasificadas correccion; 1 retirada (FIND-486), 73 en 5 waves",
+  "ownerDecision": "run sobre el lote completo (2026-12-04); sin publicacion; push solo con instruccion explicita",
+  "totalCompleted": 0,
   "totalFailed": 0,
-  "total": 46,
+  "total": 73,
   "consecutiveFails": 0,
-  "failMode": "parallel-lanes",
+  "failMode": "parallel",
   "lanes": {
     "R": {
       "cap": 2,
-      "running": 0
+      "running": 2
     },
     "C": {
-      "cap": 2,
+      "cap": 1,
       "running": 0
     },
     "A": {
@@ -29,40 +29,38 @@
       "running": 0
     }
   },
-  "phase": "B (F1)",
-  "running": {},
-  "completed": {
-    "FIND-700": "c54165cff",
-    "FIND-699": "61c2be235",
-    "FIND-485": "d0df55c2b",
-    "FIND-707": "51c038efd",
-    "FIND-705": "5a669a186 + 11abb6e54",
-    "FIND-709": "9dab5093b",
-    "F0.1": "0ecbe574e - FIND-701/702 closed, FIND-714/715 registered",
-    "F0.3": "919632e21 + 29cbcbcf1",
-    "F0.4": "777fc24a5 - no-execution verdict",
-    "FIND-264": "1a6df66b6 + 823f1330a - emitter fenced, lint exclusion dropped, OBS-1 closed"
+  "phase": "Wave 1 (core)",
+  "running": {
+    "FIND-179": "vanta-worker - probe de embeddings vs modelo corrupto",
+    "FIND-210": "vanta-worker - OriginCollisionTracker sin callers"
+  },
+  "completed": {},
+  "retired": {
+    "FIND-486": "premisa muerta: feature-freez/ no existe desde el de-bloat"
   },
   "planAdjusts": [
-    "FIND-710/711/712 fusionadas en FIND-710: las tres tocan src/executor.rs",
-    "FIND-177 y FIND-192 serializadas: ambas tocan dev-tools/",
-    "Backlog.md: solo lo escribe el orquestador (agentes devuelven el texto de la fila)"
+    "Wave 0 cerrada 2026-12-04: FIND-486 SKIP; FIND-398, FIND-210 y DEAD-01 DO",
+    "FIND-180 (\\$or en filtros) NO entra a Wave 1: exige rediseno del modelo de filtros + paridad 3 bindings -> Gate D/ADR antes de codificar",
+    "Backlog.md y plans/** solo los escribe el orquestador"
   ],
   "repoConfig": {
-    "rulesets": "23692587 + 16844590 -> MSRV Check (1.95.0)"
+    "branch": "develop",
+    "originDevelop": "e913c2757",
+    "originMain": "14a2f7a0e",
+    "version": "0.10.0 en 22 manifiestos, nada publicado"
   },
   "authorizations": {
-    "pushDevelop": true,
+    "pushDevelop": false,
     "commits": true,
     "subagents": true,
     "ciMonitoring": true,
-    "repoSettings": true,
-    "closeStalePRs": true,
+    "repoSettings": false,
+    "closeStalePRs": false,
     "tags": false,
     "publish": false,
-    "mergeToMain": "solo con OK del owner y CI verde en develop",
+    "mergeToMain": "solo con OK del owner",
     "destructive": false
   },
-  "lastSync": "2026-11-24T20:55:00Z",
-  "note": "Los estados del plan 2026-11-23 quedaron superseded; la fuente de verdad es Backlog.md + avance/. Entradas \"running\" de 2026-11-24 estaban muertas y se vaciaron."
+  "lastSync": "2026-12-04T21:32:00Z",
+  "note": "El plan 2026-12-03 se cerro como COMPLETED antes de abrir este. Committer unico: el orquestador (H-03)."
 }

@@ -12,7 +12,7 @@ description: "Canonical index of the VantaDB documentation corpus."
      Grouped by kind, then by status, then by title.
      Source of truth: the frontmatter of the files listed below. -->
 
-996 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
+997 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
 
 ## Top level (3)
 
@@ -73,7 +73,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [Write receipts (VER-10) — attestation of writes](./api/WRITE_RECEIPTS.md)                    | reference | Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan                            |
 | [vanta-proxy Reference (Endpoints, Opt-in Features, Config)](./api/PROXY.md)                  | reference | vanta-proxy is a transparent LLM wire proxy: by default it forwards bytes                                                                                                                                                                                  |
 
-## Internal / contributor (858)
+## Internal / contributor (859)
 
 ### Architecture decision records — 69
 
@@ -254,13 +254,14 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [weaviate/weaviate - dossier de extracción](./dev/extraccion/weaviate/README.md)                                   | index | Seis fichas del informe Weaviate (recibo por ítem, leases de recursos, capabilities de búsqueda, matriz índice/compresión, publicación revisionada y diagnóstico de recuperación) como filas del esquema canónico de 10 columnas                                                                                                                                                                         |
 | [Reviews archivados (2026-08-26) — migrados a Notion](./dev/reviews/README.md)                                     | index | Los 45 reports archivados se conservan en Notion (página "Reviews 2026"), con el análisis de vigencia de cada uno _(archived)_                                                                                                                                                                                                                                                                           |
 
-### Plans — 10
+### Plans — 11
 
 | Document                                                                                                               | Kind | Summary                                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [BND-08 — Checklist de publicación `vantadb-node` (para el humano)](./dev/plans/artifacts/bnd-08-publish-checklist.md) | plan | Nota local vs CI: el tarball local incluye UN solo .node (win32-x64-msvc, el build de                                                                                                                                                                                                                  |
 | [Batch de parciales y filas nuevas - ejecución completa por waves](./dev/plans/2026-11-26-batch-parciales-y-nuevas.md) | plan | Plan de ejecución de los 33 IDs recibidos + 2 del plan del release el 2026-11-26. Todas las tareas entran al plan y se ejecutan; se agrupan en waves por partición de ficheros. Los prerequisitos externos (credenciales, autorización de publish) se declaran por tarea, no se usan para descartarla. |
-| [Plan de ejecución: estabilización CI/CD y deuda del harness](./dev/plans/2026-12-03-estabilizacion-ci.md)             | plan | Las cinco tareas que quedaron abiertas tras la auditoría CI/CD del 2026-12-03: FIND-955, FIND-941, FIND-926, las métricas de clippy/caché y el comentario de release-plz.toml.                                                                                                                         |
+| [Plan de ejecución: estabilización CI/CD y deuda del harness](./dev/plans/2026-12-03-estabilizacion-ci.md)             | plan | Las cinco tareas que quedaron abiertas tras la auditoría CI/CD del 2026-12-03: FIND-955, FIND-941, FIND-926, las métricas de clippy/caché y el comentario de release-plz.toml. _(completed)_                                                                                                           |
+| [Plan de ejecución: lote de 74 correcciones del Backlog](./dev/plans/2026-12-04-correcciones-lote.md)                  | plan | Las 74 filas clasificadas como corrección, agrupadas por área y ordenadas para ejecución por waves. El primer paso de cada tarea es re-verificar su premisa contra HEAD; ninguna se arregla sin eso.                                                                                                   |
 | [Upstream PR draft — CrewAI](./dev/plans/artifacts/mkt-18f-prs/crewai.md)                                              | plan | Prereq (bloquea merge upstream): publicar vantadb-crewai en PyPI (tag adapters-v0.5.0)                                                                                                                                                                                                                 |
 | [Upstream PR draft — DSPy](./dev/plans/artifacts/mkt-18f-prs/dspy.md)                                                  | plan | Prereq (bloquea merge upstream): publicar vantadb-dspy en PyPI (tag adapters-v0.5.0)                                                                                                                                                                                                                   |
 | [Upstream PR draft — LangChain](./dev/plans/artifacts/mkt-18f-prs/langchain.md)                                        | plan | Prereq (bloquea merge upstream): publicar vantadb-langchain en PyPI (tag adapters-v0.5.0). Upstream no linkea paquetes 404                                                                                                                                                                             |

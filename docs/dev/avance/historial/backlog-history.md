@@ -367,3 +367,7 @@ Cuatro lotes midieron **37 filas** contra HEAD: **27 VIVA** (8 de ellas con la c
 - **Sin retiradas en los lotes 2-3** (`2026-10-18`:10 · `2026-11-22`:11): lo que estaba mal en esas 21 filas eran las **citas**, no las filas. Los tres casos instructivos: `EGO-07` citaba `memory.rs:733`, que nunca fue `put_one` (esta en `:971` desde antes de la marca); `EGO-15` citaba `seed.rs:25`, movido a `:31` dos dias antes; y `EGO-08` "citaba un plan inexistente" que **si existio** (`2026-10-08-ego-feedback-0.9.0.md`, alta `16fe0c0b0`, baja `4e831d3e1`) — ausencia en `HEAD` no es inexistencia.
 
 
+
+## Lote de correcciones del Backlog (2026-12-04)
+
+- **FIND-486** (comentario obsoleto sobre `LocalOnnxProvider::new` en el app de desktop) - **retirada**: citaba `feature-freez/desktop/src-tauri/.../embed.rs` y el directorio `feature-freez/` **no existe en HEAD** (verificado con `Test-Path feature-freez` -> False). El defecto desaparecio con el de-bloat del worktree de escritorio; no habia comentario que corregir. Retirada en la Wave 0 del plan `2026-12-04-correcciones-lote.md`.
