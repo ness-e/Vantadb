@@ -721,6 +721,33 @@ try {
                     throw "REFUSED (FIND-792): foreign Backlog row(s) in the staged tree: $($foreign -join ', ')"
                 }
             }
+
+            # ── FIND-926b (2026-12-03): NEW rows must carry `Medición:` ───────
+            # H-02 in check-harness-contract.mjs enforces this, but only AFTER
+            # the commit exists. On 2026-12-03 six commits were created and then
+            # rejected because the field was written as "Medicion,", "Medición
+            # sobre" or "Medición tras". Same lesson as FIND-792: the rule moves
+            # BEFORE `commit-tree`, where refusing costs nothing and leaves no
+            # commit to reset (which the rules forbid anyway).
+            $newRows = @($newIds | Where-Object { $baseIds -notcontains $_ })
+            if ($newRows.Count -gt 0) {
+                $missingMedicion = New-Object System.Collections.Generic.List[string]
+                foreach ($line in ($blNew -split "`n")) {
+                    if ($line -notmatch 'Medici[oó]n:') {
+                        foreach ($rid in $newRows) {
+                            if ($line -match ('^\|\s*`' + [regex]::Escape($rid) + '`\s*\|')) {
+                                $missingMedicion.Add($rid)
+                            }
+                        }
+                    }
+                }
+                if ($missingMedicion.Count -gt 0) {
+                    $preCommitExitCode = 9
+                    $preCommitTitle = "REFUSED (FIND-926b): new Backlog row(s) without the canonical 'Medición:' field."
+                    $preCommitRefusal = "MISSING 'Medición:' in row(s) [$($missingMedicion -join ', ')]. H-02 rejects these AFTER the commit exists (that cost six extra commits on 2026-12-03); this is the same rule, before commit-tree. Write the literal Medición: (with the accent and the colon) inside each new row."
+                    throw "REFUSED (FIND-926b): row(s) without 'Medición:': $($missingMedicion -join ', ')"
+                }
+            }
         }
     }
 
@@ -1107,16 +1134,26 @@ try {
     foreach ($e in $ExpectBlob) { Set-FailClass (Test-BlobIdentity $e) }
 } catch {
     Write-Host "ERROR: the verification could not run: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "  the commit EXISTS ($commitSha) and no expectation was judged. Do not re-run it." -ForegroundColor Yellow
+    # FIND-926 (2026-12-03): deshacer el `update-ref` antes de salir. El commit
+    # queda huerfano (inocuo; git gc lo recoge) y la rama NO gana un commit que
+    # no cumple lo que su mensaje declara. El 2026-12-03 siete commits se crearon
+    # y luego se rechazaron por una expectativa mal escrita; corregirlos exigio
+    # un commit extra cada uno porque la regla prohibe `amend`.
+    & git update-ref -m "rollback (verification could not run): $Message" HEAD $headBefore $newCommit 2>$null
+    Write-Host "  the commit object exists but the branch was NOT moved: HEAD is back at $($headBefore.Substring(0,9))." -ForegroundColor Yellow
     exit 8
 }
 
 $expectCount = $ExpectAbsent.Count + $ExpectPresent.Count + $ExpectBlob.Count
 if ($failCount -gt 0) {
+    # FIND-926: mismo rollback que arriba. Sin esto, una expectativa equivocada
+    # deja el commit en la historia y el helper lo dice DESPUES (FIND-926).
+    & git update-ref -m "rollback (expectation unmet): $Message" HEAD $headBefore $newCommit 2>$null
     Write-Host "FAILED: $failCount expectation(s) unmet at $commit (exit class $failExit)." -ForegroundColor Red
-    Write-Host "  Inspect the BLOB, not the console: git cat-file -p $commit`:<path>"
-    if ($failExit -eq 7) { Write-Host "  class 7 = AMBIGUOUS: the commit exists and is not wrong; the expectation matched text it does not own." -ForegroundColor Yellow }
-    if ($failExit -eq 8) { Write-Host "  class 8 = EXPECTATION UNTRUSTWORTHY: the commit exists and is not wrong; do not re-run the commit." -ForegroundColor Yellow }
+    Write-Host "  HEAD was rolled back to $($headBefore.Substring(0,9)) - no commit was added to the branch." -ForegroundColor Yellow
+    Write-Host "  Inspect the TREE, not a commit: git cat-file -p $treePlanned`:<path>"
+    if ($failExit -eq 7) { Write-Host "  class 7 = AMBIGUOUS: the expectation matched text it does not own." -ForegroundColor Yellow }
+    if ($failExit -eq 8) { Write-Host "  class 8 = EXPECTATION UNTRUSTWORTHY: fix the expectation, then re-run." -ForegroundColor Yellow }
     exit $failExit
 }
 Write-Host "OK: $commit verified against the commit's blobs ($expectCount expectation(s))." -ForegroundColor Green

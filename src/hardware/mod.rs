@@ -227,6 +227,13 @@ impl HardwareScout {
     /// Returns `None` when the platform provides no supported query.
     #[cfg(not(feature = "sysinfo"))]
     fn detect_total_memory_native() -> Option<u64> {
+        // Las ramas de plataforma de abajo son EXPRESIONES, no sentencias: por
+        // `cfg` sobrevive exactamente una, y es el valor de retorno de la funcion.
+        // NO anadir `return` a ninguna. Medido el 2026-12-02: la rama Linux llevaba
+        // `return Some(kb * 1024);` y `clippy -D warnings` lo rechaza como
+        // `needless_return`; el pre-push local **no lo ve** porque compila en
+        // Windows y la rama vive tras `cfg(target_os = "linux")`, asi que el rojo
+        // solo aparecia en CI (Clipy Lints) y tumbaba ademas el guard de tests.
         #[cfg(target_os = "linux")]
         {
             use std::fs;

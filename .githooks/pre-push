@@ -350,6 +350,27 @@ elif [ -f "$CLI_CHECK" ]; then
 fi
 
 PS_SKIP="fmt"   # el fmt del árbol ya no corre acá: lo cubre el gate por rango de arriba + CI
+
+# ── FIND-966 (2026-12-03): modo RÁPIDO por defecto ────────────────────────────
+# Medido por los tres agentes sobre el push 0fa4936d: de los ~10 pasos que corre
+# verify.ps1, **~9 duplican un job de CI y 8 de ellos son required en `develop`**
+# (el merge no puede ocurrir sin ellos). El coste local lo declara este mismo
+# fichero: "~40 min". Lo que NO duplica nadie es `readiness` (14 s, cubre los 3
+# reds que costaron ciclos de 60 min) ni `fmt-range` (por rango), y ambos siguen
+# corriendo siempre.
+# Por defecto se conservan los gates BARATOS y con más valor por segundo:
+#   check (detecta que no compila) · audit · deny · public_api (~81 s, el único
+#   detector barato de una ruptura de API) · backup-verification
+# Y se difieren a CI los CAROS: clippy, nextest, docs-coverage, cli-probes,
+#   consumo-guard (todos required en develop, todos con job propio).
+# `VANTADB_PREPUSH_FULL=1 git push` corre exactamente lo de antes.
+if [ "${VANTADB_PREPUSH_FULL:-0}" != "1" ]; then
+    PS_SKIP="$PS_SKIP,clippy,nextest,docs-coverage,cli-probes,consumo-guard"
+    echo "pre-push: modo rapido (FIND-966) - check + audit + deny + public_api;"
+    echo "pre-push: los gates caros (clippy/nextest/coverage/cli-probes/consumo) los cubre CI."
+    echo "pre-push: VANTADB_PREPUSH_FULL=1 git push  -> gate completo."
+fi
+
 if [ "$RS_CHANGED" -eq 0 ]; then
     PS_SKIP="$PS_SKIP,check,clippy,audit,deny,nextest,cli-probes,consumo-guard"
     echo "pre-push: sin Rust en el rango — gates de Rust no corren (CI los cubre en develop)."

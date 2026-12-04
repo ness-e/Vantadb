@@ -550,14 +550,38 @@ try {
                 # file — not this push's verdict) and a consumer that compiles
                 # and FAILS (FIND-903's shape, the reason this step exists).
                 # `nextest list` compiles and does not run: it separates them.
-                $broken = @(); $reasons = @{}
+                $broken = @(); $reasons = @{}; $realFailures = @()
                 foreach ($c in $consumers) {
                     $lout = & cargo nextest list --profile audit -p $c 2>&1
                     if ($LASTEXITCODE -ne 0) {
                         $broken += $c
                         $first = @($lout | Where-Object { "$_" -match '^\s*error' } | Select-Object -First 1)
-                        $reasons[$c] = if ($first) { ("$first").Trim() } else { "cargo nextest list failed (exit $LASTEXITCODE)" }
+                        $why = if ($first) { ("$first").Trim() } else { "cargo nextest list failed (exit $LASTEXITCODE)" }
+                        $reasons[$c] = $why
+                        # ── FIND-941 (2026-12-03) ────────────────────────────────
+                        # Antes, CUALQUIER fallo de compilacion de un consumidor se
+                        # etiquetaba SKIP y el paso salia 0. Eso mezcla dos cosas
+                        # opuestas: un artefacto inconsistente (un `cargo clean`
+                        # concurrente deja `E0463/E0460/E0462`) y un consumidor que
+                        # deja de compilar porque TU cambiaste una firma. Medido el
+                        # 2026-12-03: `ok 318s (2/6 consumers; 4 SKIPPED)` y
+                        # `ok 269s (2/6)` - el gate decia "ok" con 4 sin ejercitar.
+                        # Solo el primer grupo es infraestructura; el resto es un
+                        # VEREDICTO. Se clasifica por el codigo del diagnostico, no
+                        # por el exit code, que es el mismo en los dos casos.
+                        $isInfra = $false
+                        foreach ($pat in @('E0463', 'E0460', 'E0462', 'LNK1104', 'LNK2019', 'LNK1120', '0xc0000409', 'STATUS_STACK_BUFFER_OVERRUN')) {
+                            if ($why -match [regex]::Escape($pat)) { $isInfra = $true; break }
+                        }
+                        if (-not $isInfra) { $realFailures += $c }
                     }
+                }
+                if ($realFailures.Count -gt 0) {
+                    Write-Host " FAIL $dsecs" -ForegroundColor Red
+                    foreach ($c in $realFailures) {
+                        Write-Host "  downstream $c ... BROKEN (not infra): $($reasons[$c])" -ForegroundColor Red
+                    }
+                    throw "downstream (FIND-941): $($realFailures.Count) consumer(s) stopped compiling for a reason that is NOT infrastructure: [$($realFailures -join ', ')]. A consumer that breaks because of this change is a verdict, not foreign WIP - same rule FIND-938 applies to the core nextest step."
                 }
                 if ($broken.Count -eq 0) {
                     Write-Host " FAIL $dsecs" -ForegroundColor Red

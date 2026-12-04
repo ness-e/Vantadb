@@ -822,7 +822,7 @@ mod tests {
             tempfile::tempdir().expect("tempdir b"),
         );
         // Same master key in both databases — the salt is what differs.
-        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; // gitleaks:allow
         let a = open_keyed(dir_a.path(), key);
         let b = open_keyed(dir_b.path(), key);
         let (ea, eb) = (a.engine_handle().unwrap(), b.engine_handle().unwrap());

@@ -38,13 +38,54 @@ inputs:
     required: false
     default: ''
   use-sccache:
-    description: 'Enable sccache as RUSTC_WRAPPER (disable to measure real compile times)'
+    description: 'Enable sccache as RUSTC_WRAPPER. OFF by default (2026-12-03): see the long note below.'
     required: false
-    default: 'true'
+    # ── FIND-961 (2026-12-03): default flipped 'true' → 'false' ──────────────
+    # Measured on push 0fa4936d (tooling: gh api .../actions/cache/usage and
+    # .../actions/caches, both from the API, no local build):
+    #   cache in use          12.41 GB   over GitHub's 10 GB budget
+    #   active entries         1 439     294/300 sampled were sccache/<...>
+    #   Clippy (job 144054026039)          "No cache found." → 154 crates cold
+    #   heavy jobs that restored cache     1 of 7
+    # sccache writes one entry PER COMPILED UNIT (~1000/day, the repo already
+    # documented 993 in ci-rust.yml:250). Those thousands of tiny writes all
+    # touch the LRU, so the ONE big entry rust-cache needs (the `target/`) is
+    # evicted before the next push can read it. Net effect measured: the Rust
+    # cache restores cold in 6 of 7 heavy jobs, and Clippy spends 746 s of its
+    # 797 s compiling crates it should have restored.
+    # `ci-rust.yml` already passed 'false' in its 22 invocations; the other 11
+    # workflows inherited this default, i.e. 50 invocations kept the pool full.
+    # Turning the default off stops the churn without deleting the feature:
+    # re-enable explicitly, per job, once the cache fits the budget again —
+    # sccache did measure 31.63% hits in `Cross-language conformance` on the
+    # same day, so it works when there is room. Order matters: shrink first,
+    # re-enable after (see the plan in the 2026-12-03 CI review).
+    default: 'false'
   workspaces:
     description: 'Extra workspace target dirs for rust-cache (standalone crates outside the root target/). Default mirrors rust-cache upstream.'
     required: false
     default: '. -> target'
+  # ── FIND-963 (2026-12-03): dos inputs que rust-cache ya soporta y no se pasaban ──
+  # Measured on the same push after purging 1 408 sccache entries:
+  #   1 408 sccache entries = 0.63 GB total  (~450 KB each)
+  #      29 rust-cache entries = 11.78 GB     (~400-680 MB each)
+  # So `sccache` was churn, not size: the 10 GB budget is blown by `rust-cache`
+  # itself, with duplicates created by the env hash. Same shared-key, two and
+  # three times over:
+  #     rustdoc          474 MB x2    (d0281fd5 / 8469144e)
+  #     doctests         511 MB x2
+  #     fleet-providers  469 MB x3
+  #     python-examples  231 MB x2 + 228 + 227
+  # GitHub only evicts by LRU, and as the total exceeds 10 GB what gets evicted
+  # is the entry somebody just wrote.
+  save-if:
+    description: 'Save the cache at the end of the job. `false` = restore-only, for jobs that cannot amortise a 400-680 MB entry.'
+    required: false
+    default: 'true'
+  env-vars:
+    description: 'Environment variables that participate in the cache key. Empty pins the key, which stops the env hash from creating duplicate entries for the same shared-key (FIND-963).'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -97,6 +138,8 @@ runs:
         cache-bin: ${{ inputs.cache-bin }}
         shared-key: ${{ inputs.shared-key }}
         workspaces: ${{ inputs.workspaces }}
+        save-if: ${{ inputs.save-if }}
+        env-vars: ${{ inputs.env-vars }}
 
     # sccache is an optional cache: a transient download failure of the
     # binary (e.g. HTTP 504 from GitHub releases) must degrade to an uncached
