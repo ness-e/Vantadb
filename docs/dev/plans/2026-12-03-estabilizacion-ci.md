@@ -18,7 +18,8 @@ tags: [vantadb, plan, ci, harness, pipeline]
 |----|-------|------|-----------|
 | 4  | 0     | 1    | 0         |
 
-**Regla del lote:** cada tarea cierra con su contrato verificado y un commit propio por
+**Regla del lote:** **todas se ejecutan** en esta sesión — no hay triage diferido: cada
+tarea cierra con su contrato verificado y un commit propio por
 `dev-tools/git-commit-isolated.ps1`; ninguna se marca COMPLETED por "parece que
 funciona". Lo que no se pueda verificar dentro de esta sesión queda **DEFER explícito**
 con la razón escrita, no como completado. No se toca `src/**` (el motor está congelado:
