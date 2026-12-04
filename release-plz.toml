@@ -20,9 +20,11 @@ git_release_enable = true
 # Semver validation: MUST stay enabled.
 #
 # This is NOT a duplicate of the `Semver Checks (public API)` job in
-# ci-rust.yml. That job runs the same tool with the same `--release-type
-# minor`, but it is INFORMATIONAL (step-level `continue-on-error`) and,
-# crucially, it cannot feed a version back. This check can:
+# ci-rust.yml. That job runs the same tool WITHOUT `--release-type` (it derives
+# the bump from the version pair, FIND-960: passing `minor` made it read a
+# pre-1.0 breaking release as a PATCH), but it is INFORMATIONAL (step-level
+# `continue-on-error` removed, verdict does not feed a version back) and,
+# crucially, only this check can feed a version back. This check can:
 #
 #   compatible   -> keep the conventional-commit bump
 #   incompatible -> OVERRIDE it with a breaking bump
