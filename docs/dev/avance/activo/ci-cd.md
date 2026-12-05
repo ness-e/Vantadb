@@ -1677,3 +1677,12 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Medicion:** `clippy -p vanta-memory --all-features -- -D warnings` **101 → 0** · `--lib` 0 → 0 (sin features el modulo `crypto` ni se compila, o sea "limpio" no significaba nada) · el comando exacto de CI 0 → 0 (`1m 41s`) · `nextest -E test(verify_key)` **6/6**: el consumidor sigue vivo.
 - **Colateral de la misma clase, declarado:** `clippy -p vantadb --no-default-features --features encryption` da `field repeat_ids is never read` en `probe.rs` — campo que **no existe en HEAD**, lo esta añadiendo el carril de `FIND-936`. Se comprueba al cerrar ese.
 - **Task file:** [FIND-934](../../tasks/FIND-934.md)
+
+## Lote de correcciones 2026-12-04/05 (piloto)
+
+| ID | Qué se cerró | Commit |
+|---|---|---|
+| `FIND-261` | verify-release falla cerrado con manifiesto vacio | `76ed70e73` |
+| `FIND-262` | el gate de release rechaza pre-releases | `9fe954092` |
+| `FIND-1004` | pytest embeddings/ corre en cada PR | `6266a0800` |
+| `FIND-1012` | el check de supply chain entra en REQUIRED | `40b910a7d` |

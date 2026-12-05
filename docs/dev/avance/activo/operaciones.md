@@ -1348,3 +1348,10 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Y el gate puede fallar:** `-ScopeSelfTest` **14/14**; con el clasificador ciego → **2/14 rojos**; con el que nunca bloquea → **3/14**. Los fixtures usan `git init` real y junit real, no asserts sobre constantes.
 - **Lo que queda, declarado con fila:** la atribucion es **por fichero de test, no por crate** (WIP en un modulo padre sigue bloqueando), y el paso **`downstream` sigue siendo de arbol** — la tercera puerta del mismo defecto → `FIND-941`.
 - **Task file:** [FIND-938](../../tasks/FIND-938.md)
+
+## Lote de correcciones 2026-12-04/05 (piloto)
+
+| ID | Qué se cerró | Commit |
+|---|---|---|
+| `FIND-479` | el node lock se transforma por clave, no por posicion | `e60fa4a2d` |
+| `FIND-673` | benchmarks con version, fecha e interprete en cada tabla | `5f4282a1a` |

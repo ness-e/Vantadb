@@ -655,3 +655,10 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Lo que se pierde, escrito:** un pase probado que ningun camino de producto ejercita; su usuario por defecto no sabe que existe, y se pudre contra cambios futuros al ritmo de su mantenimiento de tests. **Quien lo paga si se cablea:** no esta crate — primero promotion (`promote_dream_run`, ya consumido por `vantadb-mcp/src/dreams.rs:275`), despues retencion de `reflection/`, y tercero el tick del scheduler, que es del dueño del host. **Invertir el orden es el wiring especulativo con una fuga medible.**
 - **Hallazgo colateral con fila:** `clippy --all-features -p vanta-memory` falla en `src/crypto.rs:1239` mientras el workspace sale limpio — una combinacion de features que nadie lintea → `FIND-934`.
 - **Task file:** [FIND-290](../../tasks/FIND-290.md)
+
+## Lote de correcciones 2026-12-04/05 (piloto)
+
+| ID | Qué se cerró | Commit |
+|---|---|---|
+| `FIND-285` | vanta-memory consulta con IQL delegando en el core | `35785354c` |
+| `FIND-286` | RecallConfig expone y aplica los 4 filtros | `78de05008` |

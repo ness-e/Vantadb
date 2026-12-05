@@ -1891,3 +1891,9 @@ resultado aunque el codigo "funcione".
 - **Índices:** `docs/dev/workflow/README.md` (20 → 21 active, fila nueva) y `TRIGGERS.md` (fila + nota de que `ci-electron.yml` es nuevo, no la restauración de `electron-node.yml`). `docs/index.md` **no se tocó**: está fuera de la zona de esta fila y es generado (`gen-index.mjs`), se regenera desde el `title` del README.
 - **Verificación:** `npm run test:electron` ✅ y `npm run test:electron:asar` ✅ (Windows), `npm test` → **12 files / 82 tests passed** (el binding no se rompió), `npx prettier --check` ✅ en los `.cjs` y `package.json` (el hook scopea prettier a `mjs|cjs|js|ts|css|json`, **no** a `.yml`: el YAML se deja con el estilo de `ci-fleet.yml`), `actionlint .github/workflows/ci-electron.yml` → exit 0, `node scripts/docs/check-docs.mjs` y `check-links.mjs` → exit 0.
 - **Fuera de la zona, declarado y no tocado:** `src/storage/**`, `src/attestation.rs`, `tests/certified_delete.rs` (carril Rust ajeno); `docs/index.md`; `docs/dev/references/verified-numbers.md` no existe en este árbol aunque el README lo cite como registry (el enlace es de otro carril documental).
+
+## Lote de correcciones 2026-12-04/05 (piloto)
+
+| ID | Qué se cerró | Commit |
+|---|---|---|
+| `FIND-168` | el MCP no reporta exito sin escribir estado | `dcd4748aa` |

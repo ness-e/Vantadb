@@ -2666,3 +2666,24 @@ el propio SDK ya usa— los arregla a los tres.
 - **Por que el remedio era peor que el problema:** `debug = "line-tables-only"` **sube** `debug` de `0` a un nivel con informacion. Habria re-inflado los artefactos **para arreglar un sintoma que ya estaba apagado por otra via**.
 - **Por que se escribio mal, y es la leccion:** el comando `rg '^\[profile\.(dev|test)\]' Cargo.toml` no devolvio nada en mi terminal y lo interprete como ausencia de la seccion, **sin abrir el fichero**. El instrumento fallo y crei al instrumento en vez de al fichero — la regla que esta semana hemos aplicado a otras 30 filas, aplicada a la mia.
 - **Quien la cazo:** la auditoria **A6**, que **re-ejecuto la premisa en vez de leerla**. Es el `H-07` haciendo exactamente lo que existe para hacer.
+
+## Lote de correcciones 2026-12-04/05 (piloto)
+
+| ID | Qué se cerró | Commit |
+|---|---|---|
+| `FIND-179` | probe distingue modelo ausente de inutilizable | `fba15a545` |
+| `FIND-209` | TUI imprime 'no data' en vez de un 0 | `82bea8bfc` |
+| `FIND-210` | OriginCollisionTracker deprecado con ventana + gate | `7bff912b0` |
+| `FIND-245` | purge_expired con delete condicional | `37d8a9396` |
+| `FIND-250` | el TTL no purga un registro en cuarentena | `8da0fc18b` |
+| `FIND-495` | IvfIndex::build recibe la dimension declarada | `b7fcfe1df` |
+| `FIND-497` | el limite del AAD es por linaje de segmento | `eb6fcb170` |
+| `FIND-498` | desviacion del ADR-0057 D5 medida | `eb6fcb170` |
+| `FIND-509` | read_header separa corrupcion de ausencia | `f376a1c53` |
+| `FIND-527` | PROFILE candidate_k cableado con techo 4096 | `0c1b04466` |
+| `FIND-545` | vector_offset con sus dos semanticas | `eb6fcb170` |
+| `FIND-565` | divergencia SDK-IQL declarada (9 filtros) | `0c1b04466` |
+| `FIND-566` | las lecturas respetan la presion de memoria real | `50db060d6` |
+| `FIND-568` | filtros unificados a 3VL en compare_values | `0c1b04466` |
+| `FIND-569` | TEMPERATURE ya no es un no-op silencioso | `0c1b04466` |
+| `FIND-570` | fila agregada con SYNTHETIC_ROW_ID reservado | `0c1b04466` |

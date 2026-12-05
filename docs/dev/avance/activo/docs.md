@@ -124,3 +124,16 @@ tags: [vantadb, avance, docs]
 - **Deuda derivada, con dueno:** `FIND-943` (`verify_clean_installs.py` no instala de ningun registro y no corre en CI, pese a un reporte que dice 5/5 PASS), `FIND-944` (`opencode` escribe en `.opencode/` relativo al CWD), `FIND-945` (pip sin sdist en 11 releases y sin wheel macOS Intel), `FIND-946` (el Gate 1 no valida contra el tag), `FIND-947` (dos formulas Homebrew tracked), `FIND-948` (winget nunca publicado y 4 documentos lo venden), `FIND-949` (aritmetica del catalogo MCP +-1), `FIND-950` (`Formula/README.md` remite a un script borrado).
 - **Commits:** `e5d222f0c` (docs: onboarding), `53bc00e94` (docs: autocorreccion del fallback silencioso), `4912a2d95` (packaging + 2 gates), `08a3f11b0` (docs: jerarquia 0.9.0/0.10.0), `eae26cc10` (codigo: argv de `mcp init` + test de parseo).
 - **Task file:** sin task file individual: el detalle vive en los 5 mensajes de commit y en las filas `FIND-943`..`FIND-950`.
+
+## Lote de correcciones 2026-12-04/05 (piloto)
+
+| ID | Qué se cerró | Commit |
+|---|---|---|
+| `FIND-202` | COMPARISON sin claims sin fuente | `99258b2b2` |
+| `FIND-398` | .opencode es repo separado, no submodule | `7971be0c0` |
+| `FIND-474` | el runbook dice el estado real de vantadb-node | `287d56553` |
+| `FIND-480` | el manifiesto documenta publish=false | `4c37f0f7a` |
+| `FIND-505` | auditoria de embeddings: 10 hallazgos, 1 High con PoC | `e93e38a7a` |
+| `FIND-1002` | path traversal en el lock cerrado | `142356d63` |
+| `FIND-1003` | id del manifest validado como componente | `57d8bffa1` |
+| `FIND-912` | bench local reproducible (meta con seed/params/entorno) | `68f15efcf` |
