@@ -1039,8 +1039,10 @@ Publica `server.json` en el registro MCP (dispatch). Requiere `MCP_REGISTRY_TOKE
 ### 10. CI Fleet (`ci-fleet.yml`) y `ci-gate.yml`
 
 `ci-fleet.yml` corre la matriz de jobs complementarios; `ci-gate.yml` es el agregador que exige
-todos los checks requeridos (su lista `REQUIRED` es la fuente de verdad de los contexts del
-ruleset de `main`).
+todos los checks requeridos (su lista `REQUIRED` **no** es el gate de merge: el que bloquea es el
+ruleset de GitHub —`main` 16844590, `develop` 23692587—, y `REQUIRED` es un espejo manual que hay
+que mantener alineado (con la excepción declarada en el header del propio workflow), porque un
+context declarado solo allí reporta y no bloquea; `FIND-1012`).
 
 ### 11. Python Wheel Build & Publish (`release-wheels.yml`)
 

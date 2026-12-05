@@ -4,12 +4,18 @@
 # avoiding hours of wasted heavy runs that would fail anyway.
 # Re-checked 2026-09-24 (EST-03): measures main HEAD; skipped/neutral pass;
 # checks with no completed runs on main are tolerated with a WARN.
-# REQUIRED mirrors the main branch ruleset 1:1 (verified 2026-11-26: 18 checks)
-# plus one entry that is not a merge gate: "Generate API reference (rustdoc)"
-# (FIND-763) measures main's docs build and must keep measuring, so the heavy
-# runs abort on a red doc gate too. When the ruleset changes, update this list in
-# the same commit — and keep the name identical to the job's `name:` in
-# `docs-gates.yml`: a context that matches no check-run never resolves.
+# REQUIRED = the main branch ruleset's required contexts (verified 2026-12-05:
+# 19, ruleset 16844590, `strict_required_status_checks_policy: true`) plus one
+# entry declared here FIRST that
+# still has to reach that ruleset: "Embeddings Supply Chain (offline)"
+# (FIND-1012). Adding a merge-blocking context is repository config, not a repo
+# file — exact `gh api` PUT in `docs/dev/tasks/FIND-1012.md` §Deuda — so until it
+# lands this entry gates the heavy runs only, NOT merges.
+# "Generate API reference (rustdoc)" (FIND-763) is in the ruleset as well and
+# stays here so the heavy runs abort on a red doc gate too.
+# When the ruleset changes, update this list in the same commit — and keep the
+# name identical to the job's `name:` in its workflow: a context that matches no
+# check-run never resolves.
 
 name: CI Gate
 
@@ -49,6 +55,7 @@ jobs:
             "OSV-Scanner"
             "Unused Deps (cargo-machete)"
             "Dependency Policy Check"
+            "Embeddings Supply Chain (offline)"
             "Check npm package versions match workspace"
             "Check API Docs Version"
             "Internal links resolve"
