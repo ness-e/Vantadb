@@ -8,6 +8,9 @@
 # Usage:
 #   pwsh scripts/verify-release.ps1                    # verify the latest release
 #   pwsh scripts/verify-release.ps1 -Tag v0.9.0 -Smoke # verify a tag + run the binary
+#   pwsh scripts/verify-release.ps1 -Tag v0.9.0 -FixtureAssets "a.zip,a.zip.sha256" -ManifestPath m.json
+#                                                      # offline fail-closed probe (FIND-261):
+#                                                      # no API, no registries; asserts what must FAIL
 #
 # Exit codes: 0 = ALL GREEN, 1 = at least one artifact missing, 2 = bad input.
 #
@@ -27,11 +30,25 @@
 param(
   [string]$Tag,
   [switch]$Smoke,
-  [string]$Repo = "ness-e/Vantadb"
+  [string]$Repo = "ness-e/Vantadb",
+  # Test seams (FIND-261): no invoker passes these, so the release gate is
+  # unchanged. -FixtureAssets answers the release-asset question offline
+  # (comma-separated in ONE token: under `pwsh -File` extra tokens bind
+  # positionally and the 2nd would land on -Repo) and -ManifestPath points at a
+  # fixture manifest, so the fail-closed paths can be exercised without a live
+  # release. -Smoke is NOT offline: it still downloads from github.com (not the
+  # API), so combining it with -FixtureAssets runs a live smoke.
+  [string]$FixtureAssets,
+  [string]$ManifestPath
 )
 
 $ErrorActionPreference = "Stop"
 $script:fail = 0
+$script:offline = $PSBoundParameters.ContainsKey('FixtureAssets')
+$fixtureNames = @()
+if ($FixtureAssets) {
+  $fixtureNames = @($FixtureAssets -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
 
 function Write-Ok([string]$m)   { Write-Host "  OK   $m" -ForegroundColor Green }
 function Write-Bad([string]$m)  { Write-Host "  FAIL $m" -ForegroundColor Red; $script:fail++ }
@@ -64,7 +81,7 @@ Write-Host ""
 # --- 0. Expected list: single source of truth (FIND-342) ---------------------
 # release-manifest.json owns the channel->name->version map. Fail closed when
 # it cannot be read: a hardcoded fallback would be a second mirrored list.
-$ManifestPath = Join-Path $PSScriptRoot ".." "release-manifest.json"
+$ManifestPath = if ($ManifestPath) { $ManifestPath } else { Join-Path $PSScriptRoot ".." "release-manifest.json" }
 try { $manifest = Get-Content -Raw $ManifestPath | ConvertFrom-Json }
 catch {
   Write-Host "FAIL cannot read release-manifest.json ($ManifestPath): $($_.Exception.Message)" -ForegroundColor Red
@@ -73,17 +90,35 @@ catch {
 
 # --- 1. GitHub release: binary assets + wheels --------------------------------
 Write-Host "GitHub release assets"
-try { $release = Invoke-Api "https://api.github.com/repos/$Repo/releases/tags/$Tag" }
-catch {
-  Write-Host "FAIL release $Tag not found: $($_.Exception.Message)" -ForegroundColor Red
-  exit 1
+# Fail closed on a manifest that renders no expectations (FIND-261): verifying
+# zero artifacts is not the same as verifying all of them, and a gate that
+# cannot check must never print ALL GREEN.
+if (@($manifest.github.binaries).Count -eq 0) {
+  Write-Bad "release-manifest.json declares no github.binaries - no binary can be verified for $Tag"
 }
-$assetNames = @($release.assets | ForEach-Object { $_.name })
+if (@($manifest.github.wheels.platforms).Count -eq 0) {
+  Write-Bad "release-manifest.json declares no github.wheels.platforms - wheels cannot be verified for $Tag"
+}
+if (@($manifest.registries).Count -eq 0) {
+  Write-Bad "release-manifest.json declares no registries - published versions cannot be verified for $Tag"
+}
+if ($script:offline) {
+  Write-Host "  FIXTURE mode (-FixtureAssets): GitHub API and registries are NOT queried" -ForegroundColor Yellow
+  $assetNames = @($fixtureNames)
+} else {
+  try { $release = Invoke-Api "https://api.github.com/repos/$Repo/releases/tags/$Tag" }
+  catch {
+    Write-Host "FAIL release $Tag not found: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+  }
+  $assetNames = @($release.assets | ForEach-Object { $_.name })
+}
 
 foreach ($b in $manifest.github.binaries) {
   $archive = "vantadb-$($b.target).$($b.ext)"
   if ($assetNames -contains $archive) { Write-Ok $archive } else { Write-Bad "$archive missing" }
-  if ($assetNames -contains "$archive.sha256") { Write-Ok "$archive.sha256" } else { Write-Bad "$archive.sha256 missing" }
+  if ($assetNames -contains "$archive.sha256") { Write-Ok "$archive.sha256" }
+  else { Write-Bad "$archive.sha256 missing for $Tag - no checksum sidecar, the archive cannot be verified" }
 }
 foreach ($b in $manifest.github.binaries_documented_only) {
   Write-Skip "binary $($b.target): listed in the manifest but not built by the pipeline (matrix reduced pre-pub)"
@@ -101,8 +136,12 @@ function Test-Artifact([string]$label, [string]$url) {
   try { Invoke-Api $url | Out-Null; Write-Ok "$label $Ver is live" }
   catch { Write-Bad "$label $Ver NOT live ($url)" }
 }
-foreach ($r in $manifest.registries) {
-  Test-Artifact $r.label ($r.url_template -replace '\{version\}', $Ver)
+if ($script:offline) {
+  Write-Skip "registries: not queried in FIXTURE mode"
+} else {
+  foreach ($r in $manifest.registries) {
+    Test-Artifact $r.label ($r.url_template -replace '\{version\}', $Ver)
+  }
 }
 
 # --- 3. Smoke: current platform's archive -> sha256 -> run ----------------------
@@ -133,7 +172,8 @@ if ($Smoke) {
     try {
       $dlBase = "https://github.com/$Repo/releases/download/$Tag"
       Invoke-WebRequest -Uri "$dlBase/$assetFile" -OutFile (Join-Path $tmp $assetFile) -UseBasicParsing
-      $expectedRaw = (Invoke-WebRequest -Uri "$dlBase/$assetFile.sha256" -UseBasicParsing).Content
+      try { $expectedRaw = (Invoke-WebRequest -Uri "$dlBase/$assetFile.sha256" -UseBasicParsing).Content }
+      catch { throw "$assetFile.sha256 unusable for $Tag - cannot verify the archive: $($_.Exception.Message)" }
       if ($expectedRaw -is [byte[]]) { $expectedRaw = [System.Text.Encoding]::UTF8.GetString($expectedRaw) }
       $expected = ("$expectedRaw" -split '\s+')[0].Trim().ToLower()
       $computed = (Get-FileHash (Join-Path $tmp $assetFile) -Algorithm SHA256).Hash.ToLower()
@@ -180,5 +220,9 @@ if ($script:fail -gt 0) {
   Write-Host "Remediation: docs/dev/workflow/PUBLISH.md (Post-release verification)." -ForegroundColor Yellow
   exit 1
 }
-Write-Host "ALL GREEN - release $Tag verified (version $Ver)." -ForegroundColor Green
+if ($script:offline) {
+  Write-Host "ALL GREEN (FIXTURE - assets only, no registry check) - $Tag" -ForegroundColor Green
+} else {
+  Write-Host "ALL GREEN - release $Tag verified (version $Ver)." -ForegroundColor Green
+}
 exit 0
