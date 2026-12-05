@@ -180,3 +180,13 @@ Cada wave: re-verificar → arreglar → `campaign_verify_cmd` → commit local 
 **documenta** que la reanudación es *"best-effort, not a snapshot"*. Si el fix es
 deduplicar por id entre páginas sin prometer snapshot, es corrección y entra a una
 wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
+
+### Task 2: FIND-210 - el simbolo muerto que no se puede borrar todavia
+
+- **Estado:** ✅ COMPLETED
+- **Contrato:** `cargo nextest run --profile audit -p vantadb -E 'test(confidence)' --build-jobs 2` → 27/27 · `git diff --stat -- tests/api/` → vacío
+- **Commit:** `7bff912b0`
+- **Review:** `vanta-review` — 3 rondas (changes-required → approve → approve)
+- **Task file:** [FIND-210](../tasks/FIND-210.md)
+- **Gate D respondido:** borrar era breaking (API pública en el golden, `production-ready`); se eligió deprecar con ventana v0.10.0 → v0.11.0 + gate de superficie.
+- **Deuda:** borrado físico agendado a v0.11.0; `compute_confidence_friction` tampoco tiene caller de producción.
