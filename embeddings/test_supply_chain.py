@@ -383,6 +383,225 @@ def test_verify_dir_against_lock_fails_cleanly_on_non_file_entries(
         assert download.verify_dir_against_lock(m, model_dir, lock_entry) is False
 
 
+# FIND-1005 (deuda A1 de FIND-1002): `verify.py:92` usaba `model_dir / rel` con
+# `rel` del manifest.lock sin contencion. No borra, pero hashea y reporta rutas
+# que escapan del dir del modelo: oraculo de lectura sobre el filesystem. El
+# detector es el espia de `sha256_file` (leer == hashear): el fichero senuelo
+# jamas puede aparecer en la lista de rutas hasheadas.
+def _verify_lock_for(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, sha: dict[str, str], mid: str = "m1"
+) -> pathlib.Path:
+    """Lock temporal con un modelo + su dir en disco (sin ficheros: los pone el test)."""
+    lock_file = tmp_path / "manifest.lock"
+    lock_file.write_text(
+        json.dumps({"version": 1, "models": [{"id": mid, "repo": "org/m1", "rev": "1234567", "sha256": sha}]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(verify, "LOCK", lock_file)
+    monkeypatch.setattr(verify, "_lock_cache", None)
+    model_dir = tmp_path / "models" / mid
+    model_dir.mkdir(parents=True, exist_ok=True)
+    return model_dir
+
+
+def _spy_sha256(monkeypatch: pytest.MonkeyPatch) -> list[pathlib.Path]:
+    """Rutas que verify.py realmente hasheo (es decir, leyo)."""
+    seen: list[pathlib.Path] = []
+    real = verify.sha256_file
+
+    def spy(path):
+        seen.append(pathlib.Path(path).resolve())
+        return real(path)
+
+    monkeypatch.setattr(verify, "sha256_file", spy)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "evil_rel",
+    ["../escape.txt", "a/../../escape.txt", r"..\escape.txt", "../../escape.txt"],
+)
+def test_verify_locked_hashes_rejects_relative_escape(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, evil_rel: str
+) -> None:
+    decoys = _escape_decoys(tmp_path)  # models/escape.txt y escape.txt: uno por profundidad
+    seen = _spy_sha256(monkeypatch)
+    model_dir = _verify_lock_for(tmp_path, monkeypatch, {evil_rel: "0" * 64})
+
+    assert verify.verify_locked_hashes("m1", model_dir) is False
+    for decoy in decoys:
+        assert decoy.exists(), "verify.py no borra: los senuelos deben seguir ahi"
+        assert decoy.resolve() not in seen, f"{evil_rel!r} hizo hashear un fichero fuera del modelo (oraculo)"
+
+
+def test_verify_locked_hashes_rejects_absolute_and_unc_paths(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    decoy = tmp_path / "escape.txt"
+    decoy.write_bytes(b"user data")
+    seen = _spy_sha256(monkeypatch)
+    model_dir = _verify_lock_for(tmp_path, monkeypatch, {str(decoy): "0" * 64})
+    assert verify.verify_locked_hashes("m1", model_dir) is False
+    assert decoy.resolve() not in seen, "una ruta absoluta real hizo hashear el fichero senuelo"
+
+    # UNC y absoluta inexistente: rechazo por contencion (mensaje accionable), no "faltante".
+    for evil_abs in ("//server/share/x", r"\\server\share\x", "C:/tmp/x"):
+        capsys.readouterr()
+        md = _verify_lock_for(tmp_path, monkeypatch, {evil_abs: "0" * 64})
+        assert verify.verify_locked_hashes("m1", md) is False
+        out = capsys.readouterr().out
+        assert "fuera de" in out, f"{evil_abs!r} no se rechazo por contencion: {out!r}"
+
+
+def test_verify_locked_hashes_rejects_symlink_escape(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decoy = tmp_path / "escape.txt"
+    decoy.write_bytes(b"user data")
+    seen = _spy_sha256(monkeypatch)
+    model_dir = _verify_lock_for(tmp_path, monkeypatch, {"sub/escape.txt": "0" * 64})
+    try:
+        (model_dir / "sub").symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks no disponibles en este host")
+
+    assert verify.verify_locked_hashes("m1", model_dir) is False
+    assert decoy.resolve() not in seen, "un symlink de directorio dentro del modelo permitio leer fuera"
+
+
+def test_verify_locked_hashes_fails_cleanly_on_non_file_entries(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`""`, `"."` y un directorio resuelven a model_dir: FAIL limpio, nunca traceback."""
+    for degenerate in ("", ".", "onnx"):
+        model_dir = _verify_lock_for(tmp_path, monkeypatch, {degenerate: "0" * 64})
+        (model_dir / "onnx").mkdir(exist_ok=True)
+        assert verify.verify_locked_hashes("m1", model_dir) is False
+
+
+# FIND-1005 (extendido al resto del archivo): `verify_model` abria
+# `model_dir / m["onnx"]` (campo del manifest) y `model_dir = MODELS_DIR / mid`
+# sin contencion. Con un lock sin la clave onnx, `verify_locked_hashes` pasaba y
+# se abria un ONNX de fuera del dir del modelo (onnxruntime parsea el fichero).
+def test_verify_model_rejects_onnx_outside_model_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tok_bytes = b"{}"
+    evil_onnx = tmp_path / "evil.onnx"
+    evil_onnx.write_bytes(b"evil")
+    models_dir = tmp_path / "models"
+    model_dir = models_dir / "m1"
+    model_dir.mkdir(parents=True)
+    (model_dir / "tokenizer.json").write_bytes(tok_bytes)
+    # Lock SIN la clave onnx: verify_locked_hashes no la exige, solo verifica lo que pina.
+    lock_file = tmp_path / "manifest.lock"
+    lock_file.write_text(
+        json.dumps(
+            {"version": 1, "models": [{"id": "m1", "repo": "org/m1", "rev": "1234567", "sha256": {"tokenizer.json": _sha256_bytes(tok_bytes)}}]}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(verify, "LOCK", lock_file)
+    monkeypatch.setattr(verify, "MODELS_DIR", models_dir)
+    monkeypatch.setattr(verify, "_lock_cache", None)
+
+    opened: list[str] = []
+
+    def fake_session(path, **_kw):
+        opened.append(path)
+        return object()
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(InferenceSession=fake_session))
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda p: None)))
+
+    m = {"id": "m1", "repo": "org/m1", "rev": "1234567", "dim": 384, "onnx": "../../evil.onnx", "group": "en"}
+    assert verify.verify_model(m) is False
+    assert opened == [], "verify_model abrio un ONNX de fuera del dir del modelo"
+
+
+def test_verify_model_rejects_unsafe_id(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`id` se une a MODELS_DIR: `../` no puede mover la base (mismo guard que FIND-1003)."""
+    monkeypatch.setattr(verify, "MODELS_DIR", tmp_path / "models")
+    for evil_id in ("../../evil-model", "C:/tmp/evil", r"..\..\evil", "", ".."):
+        m = {"id": evil_id, "repo": "org/m1", "rev": "1234567", "dim": 384, "onnx": "onnx/model.onnx", "group": "en"}
+        assert verify.verify_model(m) is False, f"id {evil_id!r} aceptado"
+
+
+# FIND-1005 (ronda 2): CUARTA union, la que corre en `main()` por defecto y en
+# `--all` ANTES e independientemente de `verify_model`:
+#   downloaded_any = any((MODELS_DIR / m["id"]).exists() for m in targets)
+# con `id` del manifest (dato no confiable). Con `id="../../secret"` hace stat de
+# `MODELS_DIR\..\..\secret`: oraculo de existencia de 1 bit fuera del arbol.
+# El detector es un espia de `pathlib.Path.exists`, que registra TODA ruta
+# sondeada (resuelta, para que no lo burle un `..` intermedio).
+def _spy_path_exists(monkeypatch: pytest.MonkeyPatch) -> list[pathlib.Path]:
+    seen: list[pathlib.Path] = []
+    real = pathlib.Path.exists
+
+    def spy(self: pathlib.Path, *args, **kwargs):
+        try:
+            seen.append(self.resolve())
+        except (OSError, ValueError):  # pragma: no cover - ruta patologica
+            seen.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "exists", spy)
+    return seen
+
+
+def _main_with_manifest(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, models: list[dict]) -> None:
+    """`main()` aislado: manifest propio, MODELS_DIR y HERE en tmp (sin tocar el repo)."""
+    monkeypatch.setattr(verify, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(verify, "HERE", tmp_path)  # verify.log -> tmp, no al repo
+    monkeypatch.setattr(verify, "load_manifest", lambda: _minimal_manifest(models))
+    monkeypatch.setattr(
+        verify,
+        "parse_args",
+        lambda: SimpleNamespace(check=False, all=True, only=None, skip_exception=False),
+    )
+
+
+@pytest.mark.parametrize("evil_id", ["../../secret", r"..\..\secret", {"x": 1}])
+def test_main_never_stats_outside_models_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, evil_id: object
+) -> None:
+    """Un id malicioso/no-str no produce NINGUN stat fuera de MODELS_DIR (ni TypeError)."""
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    escaped = (models_dir / evil_id).resolve() if isinstance(evil_id, str) else None  # type: ignore[arg-type]
+    _main_with_manifest(
+        monkeypatch,
+        tmp_path,
+        [{"id": evil_id, "repo": "org/x", "rev": "1234567", "dim": 384, "onnx": None, "group": "en"}],
+    )
+    seen = _spy_path_exists(monkeypatch)
+
+    assert verify.main() == 1, "un id invalido debe FAIL, no salir 0"
+    if escaped is not None:
+        assert escaped not in seen, f"stat fuera de MODELS_DIR via id {evil_id!r}: {escaped} (oraculo)"
+    assert not (tmp_path / "secret").exists()
+
+
+def test_main_marks_downloaded_for_legit_model(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El caso legitimo sigue sondeando MODELS_DIR/<id> y marca mode=downloaded."""
+    models_dir = tmp_path / "models"
+    (models_dir / "m1").mkdir(parents=True)
+    _main_with_manifest(
+        monkeypatch,
+        tmp_path,
+        [{"id": "m1", "repo": "org/m1", "rev": "1234567", "dim": 384, "onnx": None, "group": "en"}],
+    )
+    monkeypatch.setattr(verify, "verify_model", lambda m: True)
+    seen = _spy_path_exists(monkeypatch)
+
+    assert verify.main() == 0
+    assert (models_dir / "m1").resolve() in seen, "el id legitimo debe sondearse"
+    log = (tmp_path / "verify.log").read_text(encoding="utf-8")
+    assert "mode: downloaded" in log, f"mode mal calculado:\n{log}"
+
+
 # FIND-1003: `id` se usa como componente de ruta (`local_dir = MODELS_DIR / mid`,
 # download.py:432) y `check_manifest` validaba el schema y los hashes pero no su
 # FORMA. Un id con `..` mueve la base fuera de MODELS_DIR y el guard de FIND-1002

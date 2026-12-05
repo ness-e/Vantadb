@@ -35,6 +35,13 @@ MODELS_DIR = HERE / "models"
 LOCK = HERE / "manifest.lock"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
+# FIND-1005: la contencion de rutas del manifest.lock es UNA sola. Se reusa el
+# guard de `download.py` (FIND-1002) en vez de duplicar la logica: `rel` sale de
+# un fichero que un PR/fork/mirror puede editar, igual en ambos consumidores.
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from download import _contained_path, _path_component_error
+
 
 def sha256_file(path: pathlib.Path) -> str:
     import hashlib
@@ -67,7 +74,12 @@ def load_lock() -> dict:
 
 def verify_locked_hashes(mid: str, model_dir: pathlib.Path) -> bool:
     """FIND-641 fail-closed: todo modelo ONNX debe existir en manifest.lock, todos sus
-    ficheros pinneados deben existir en disco (missing == 0) y coincidir con su SHA-256."""
+    ficheros pinneados deben existir en disco (missing == 0) y coincidir con su SHA-256.
+
+    FIND-1005: `rel` se resuelve con `_contained_path` ANTES de tocarlo — un `rel`
+    que escape del dir del modelo (``..``, absoluto, UNC, symlink) se rechaza sin
+    hashear, y solo se hashean ficheros regulares (`is_file`, no `exists`).
+    """
     try:
         lock = load_lock()
     except (OSError, ValueError) as e:
@@ -89,8 +101,13 @@ def verify_locked_hashes(mid: str, model_dir: pathlib.Path) -> bool:
             print(f"       [integrity] FAIL {mid} {rel}: sha256 malformado en lock ({expected!r})")
             ok = False
             continue
-        p = model_dir / rel
-        if not p.exists():
+        try:
+            p = _contained_path(model_dir, rel)
+        except ValueError as e:
+            print(f"       [integrity] FAIL {mid}: {e}")
+            ok = False
+            continue
+        if not p.is_file():
             print(f"       [integrity] FAIL {mid}: fichero pinneado faltante: {rel}")
             missing += 1
             ok = False
@@ -195,6 +212,13 @@ def check_structure(manifest: dict) -> bool:
     onnx_models = [m for m in manifest.get("models", []) if m.get("onnx") is not None]
     for m in onnx_models:
         mid = m["id"]
+        # FIND-1005: `id` se une a MODELS_DIR; con `..` la base sale del arbol y
+        # la contencion de abajo validaria contra una base ya escapada (FIND-1003).
+        reason = _path_component_error(mid)
+        if reason:
+            print(f"[check] FAIL id {mid!r}: {reason}", file=sys.stderr)
+            ok = False
+            continue
         entry = lock_by_id.get(mid)
         if entry is None:
             print(f"[check] FAIL modelo ONNX '{mid}' falta en manifest.lock", file=sys.stderr)
@@ -238,8 +262,11 @@ def write_verify_log(manifest: dict, targets: list[dict] | None = None, status: 
     lines.append("|---|---|---|---|---|---|---|---|")
     for m in models:
         mid = m.get("id", "?")
-        model_dir = MODELS_DIR / mid
-        downloaded = model_dir.exists()
+        # FIND-1005: el join va DESPUES del guard — `MODELS_DIR / mid` con un id
+        # no-str (p.ej. dict) lanzaba TypeError antes de llegar a `_path_component_error`.
+        downloaded = False
+        if _path_component_error(mid) is None:
+            downloaded = (MODELS_DIR / mid).exists()
         if mode == "check-only":
             st = "PASS (check-only)"
         elif downloaded:
@@ -276,6 +303,12 @@ def verify_model(m: dict) -> bool:
     manifest.lock ANTES de abrir la sesión ONNX exacta y el tokenizer.
     """
     mid, dim, onnx_rel = m["id"], m["dim"], m["onnx"]
+    # FIND-1005: `id` es componente unico de ruta (mismo guard que download.py,
+    # FIND-1003): con `..` la base sale de MODELS_DIR antes de tocar el lock.
+    reason = _path_component_error(mid)
+    if reason:
+        print(f"[check] FAIL id {mid!r}: {reason}", file=sys.stderr)
+        return False
     model_dir = MODELS_DIR / mid
     if not model_dir.exists():
         print(f"[skip] {mid}: no descargado ({model_dir} no existe)")
@@ -291,7 +324,11 @@ def verify_model(m: dict) -> bool:
         print(f"FAIL integridad contra manifest.lock ({mid})")
         return False
 
-    onnx_path = model_dir / onnx_rel
+    try:
+        onnx_path = _contained_path(model_dir, onnx_rel)
+    except ValueError as e:
+        print(f"FAIL onnx inseguro ({e})")
+        return False
     if not onnx_path.exists():
         print(f"FAIL onnx declarado no encontrado ({onnx_rel})")
         return False
@@ -347,7 +384,13 @@ def main() -> int:
             all_ok = False
     # escribe verify.log con tabla
     status = "PASS" if all_ok else "FAIL"
-    downloaded_any = any((MODELS_DIR / m["id"]).exists() for m in targets)
+    # FIND-1005 (ronda 2): esta union corre en `main()` SIEMPRE, antes e
+    # independientemente de `verify_model`: `m["id"]` sale del manifest (dato no
+    # confiable) y sin guard hace `stat` de `MODELS_DIR/../..` (oraculo de 1 bit).
+    downloaded_any = any(
+        _path_component_error(m["id"]) is None and (MODELS_DIR / m["id"]).exists()
+        for m in targets
+    )
     mode = "downloaded" if downloaded_any else "check-only (no models)"
     log = write_verify_log(manifest, targets, status=status, mode=mode)
     if all_ok:
