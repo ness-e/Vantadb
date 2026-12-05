@@ -306,6 +306,82 @@ wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
 - **Commit:** `50db060d6`
 - **Task file:** [FIND-566](../tasks/FIND-566.md)
 
+
+### FIND-568 - fix(iql): ausente, Null y tipo-incompatible unificados a 3VL en `compare_values`
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/physical_plan/filter.rs, src/physical_plan/join.rs`
+- **Contrato:** `test(physical_plan)` ⊂ 129/129
+- **Commit:** `0c1b04466`
+- **Task file:** [FIND-568](../tasks/FIND-568.md)
+
+### FIND-569 - feat!(iql): `WITH TEMPERATURE` ya no es un no-op silencioso — el governor reporta si aplico algo
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/governor.rs, src/executor.rs`
+- **Contrato:** 129/129 + golden public_api PASS
+- **Commit:** `0c1b04466`
+- **Task file:** [FIND-569](../tasks/FIND-569.md)
+
+### FIND-570 - fix(iql): la fila agregada usa `SYNTHETIC_ROW_ID = u128::MAX`, reservado en las dos puertas de escritura
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/physical_plan/aggregate.rs, src/sdk/api/graph.rs`
+- **Contrato:** `test(aggregate)` ⊂ 129/129
+- **Commit:** `0c1b04466`
+- **Task file:** [FIND-570](../tasks/FIND-570.md)
+
+### FIND-527 - fix(iql): `PROFILE candidate_k` fija la ventana ANN (elevada a LIMIT, capeada a 4096)
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/planner.rs`
+- **Contrato:** `test(candidate_window)` ⊂ 129/129
+- **Commit:** `0c1b04466`
+- **Task file:** [FIND-527](../tasks/FIND-527.md)
+
+### FIND-565 - docs(iql): divergencia SDK↔IQL declarada, con tabla de 9 filtros y su consecuencia
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `docs/api/IQL.md`
+- **Contrato:** 9 filas en la tabla (HEAD: 0)
+- **Commit:** `0c1b04466`
+- **Task file:** [FIND-565](../tasks/FIND-565.md)
+
+### FIND-497 - fix(wal): el limite del AAD es por linaje de segmento, y la rotacion NO rola el epoch
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/wal.rs`
+- **Contrato:** `wal_rotation_keeps_the_frame_bound_to_its_lineage_not_its_file` 1/1
+- **Commit:** `eb6fcb170`
+- **Task file:** [FIND-497](../tasks/FIND-497.md)
+
+### FIND-498 - docs(wal): la desviacion del ADR-0057 D5 medida (+0,18 us/registro; el 0,05 % es cota)
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/wal.rs`
+- **Contrato:** clippy `--features encryption` 0 · slice 320/320
+- **Commit:** `eb6fcb170`
+- **Task file:** [FIND-498](../tasks/FIND-498.md)
+
+### FIND-545 - docs(storage): `vector_offset` con sus dos semanticas, y un pin que las hace ejecutables
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/node/disk.rs, src/storage/vfile.rs`
+- **Contrato:** `vector_offset_is_a_file_address_in_plaintext_and_in_blob_when_encrypted` 1/1
+- **Commit:** `eb6fcb170`
+- **Task file:** [FIND-545](../tasks/FIND-545.md)
+
+
+### En progreso (2) — premisa viva, cierre bloqueado por un gate
+
+| ID | Por qué no cierra | Próximo step |
+|---|---|---|
+| `FIND-500` | el fix está en `HEAD` (`FIND-586`) pero su test solo corre con `--features encryption` y ninguna lane la activa | `FIND-1015` |
+| `FIND-595` | `backend_corrupted_value_is_detected` existe y pasa, mismo problema: no gatea | `FIND-1015` |
+
+**Medido:** 240 tests sin la feature vs **320** con ella → 80 tests de cifrado sin gate.
+Retirarlas del Backlog como "completadas" sería premiar el test que no corre.
+
 ## Hallazgos pendientes de registrar (5 filas, bloquedas por WIP ajeno en `Backlog.md`)
 
 > Redactadas y medidas el 2026-12-04 durante la ejecución de la wave 1-2. **No se
