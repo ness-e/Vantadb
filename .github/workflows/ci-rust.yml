@@ -231,6 +231,46 @@ jobs:
         run:
           npx --yes -p secretlint -p @secretlint/secretlint-rule-preset-recommend secretlint "**/*"
 
+  embeddings-supply-chain:
+    name: Embeddings Supply Chain (offline)
+    # FIND-1004: `embeddings/test_supply_chain.py` lleva 34 tests de seguridad
+    # (17 de FIND-1002, 17 de FIND-1003) y NINGUN workflow los ejecutaba: rg no
+    # encontraba ninguna invocacion de pytest sobre `embeddings/` y
+    # `git log -S` no registraba ningun commit que la hubiera borrado. El `High`
+    # de path traversal vivio justamente en el codigo que esa suite cubre; una
+    # suite que no corre no es un gate, es un comentario.
+    #
+    # Offline y determinista, que es lo que exige el Fast Gate: la suite importa
+    # solo stdlib + pytest, y los imports opcionales de `download.py`/`verify.py`
+    # (`huggingface_hub`, `onnxruntime`, `tokenizers`) viven DENTRO de funciones,
+    # asi que no hay red ni modelos descargados. Medido 2026-12-05: la suite
+    # completa, 34 passed in 0.42 s.
+    #
+    # Sin `continue-on-error` (Regla 2): este job ES el gate. Sin `needs` ni
+    # `if`: no es un gate de Rust y debe reportar en todo PR (el workflow no
+    # lleva `paths:`, ver FIND-770/FIND-807). Sin `cache: pip`: no hay
+    # requirements/lock que hashear para esta suite, la clave saldria de
+    # `benchmarks/` o `examples/` y seria una senal falsa para un solo wheel.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Patron del repo (22 usos previos): pin SHA de v7.0.0, Python 3.11. El Python del
+      # sistema en ubuntu-latest es PEP 668 (`externally-managed-environment`),
+      # asi que un `pip install pytest` contra el falla; este setup es la ruta
+      # minima que funciona.
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Supply-chain security tests (embeddings/)
+        run: python -m pytest embeddings/ -q
+
   fmt:
     name: Format Check
     # Sin guard de dependabot (FIND-472): un job omitido por `if:` reporta
