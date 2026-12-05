@@ -16,9 +16,63 @@ pip install -r benchmarks/requirements.txt
 python benchmarks/vantadb_local_bench.py --size 10000 --queries 1000 --output report.json
 ```
 
-The script exports a JSON report with `insert` / `rebuild` / `query_text` /
-`query_vector` / `query_hybrid` keys. For a quick sanity check use small values
-(`--size 1000 --queries 50`).
+The script exports a JSON report with `meta` (`argv`, `seed`, `params`, `environment`) plus
+`insert` / `rebuild` / `query_text` / `query_vector` / `query_hybrid` keys. For a quick sanity
+check use small values (`--size 1000 --queries 50`).
+
+## Reproducibility and environment (BENCH-01)
+
+`vantadb_local_bench.py` needs **no dataset file**: the corpus is synthetic and generated
+in-process, so there is nothing to download and nothing to miss. The only requirement is the
+`vantadb` wheel; when it is absent the script exits 1 with install instructions
+(`pip install vantadb-py`, or `maturin develop` for a source tree).
+
+Exact command (Windows venv shown; use `python` on Linux/macOS):
+
+```powershell
+python benchmarks/vantadb_local_bench.py --size 10000 --dim 128 --queries 1000 --output metricas/benchmarks/vanta_benchmark_report.json
+```
+
+| Reproducible | Not reproducible |
+| :--- | :--- |
+| Corpus (vectors + payloads): `--seed` (default `42`) drives `random`, so the same seed yields the same dataset. | Wall-clock latencies and the throughput derived from them. Compare order of magnitude, never run-to-run deltas. |
+| Report schema, record counts, parameter echo. | Absolute numbers across machines or `vantadb-py` versions. |
+
+The report carries the run inside itself, so a saved JSON is citable under Regla 11 without
+asking the author how it was produced:
+
+```json
+"meta": {
+  "schema_version": 2, "generated_at": "<UTC ISO-8601>", "argv": ["…"], "seed": 42,
+  "params": {"size": 10000, "dim": 128, "top_k": 10, "queries": 1000},
+  "environment": {"python": "3.11.9", "vantadb_py": "0.9.0", "platform": "…",
+                  "machine": "AMD64", "cpu_count": 12}
+}
+```
+
+`dev-tools/gen_metrics_dashboard.py` reads the same file by key and ignores `meta`.
+`argv` is recorded verbatim, so the report may contain local paths — the file is
+machine-local (gitignored), not a commit candidate.
+
+> [!NOTE]
+> `BENCHMARKS.md` §2 (2026-09-30 run) notes the corpus is *unseeded*. That was measured
+> before `--seed` existed: the script at `dda3d221` has no seed flag. At `HEAD` the corpus
+> is seeded, so a re-run today is reproducible in its dataset even though §2's note still
+> describes the older revision.
+
+Failure modes are explicit and exit non-zero — no raw traceback:
+
+| Situation | Message | Exit |
+| :--- | :--- | :--- |
+| `vantadb` import fails | install hint (`pip install vantadb-py` / `maturin develop`) | 1 |
+| `--db-path` is an existing file | names the path, asks for a directory | 2 |
+| `--db-path` held open by another process | names the path, suggests closing it or a fresh path | 2 |
+| index rebuild reports `success: false` | prints the `rebuild_index` report | 1 |
+
+The JSON is machine-local: it lands wherever `--output` points, and
+`metricas/benchmarks/` is gitignored. The published record lives in
+[`docs/user/operations/BENCHMARKS.md` §2](../docs/user/operations/BENCHMARKS.md) with the
+environment of that specific run.
 
 ## Competitive benchmark (VantaDB vs LanceDB vs ChromaDB vs Qdrant)
 

@@ -6,12 +6,16 @@ Strictly zero-dependency, aligned with Rust's benchmark_internal.rs.
 """
 
 import argparse
+import importlib.metadata
 import json
 import math
 import os
+import platform
 import random
 import shutil
+import sys
 import time
+from datetime import datetime, timezone
 
 try:
     import vantadb
@@ -46,7 +50,39 @@ def calculate_percentiles(latencies):
     return p50, p95, p99
 
 
-def run_benchmark(db_path, num_vectors, dim, top_k, num_queries, output_file):
+def environment():
+    """Runtime the numbers came from (Regla 11: a citable number carries its machine)."""
+    try:
+        version = importlib.metadata.version("vantadb-py")
+    except importlib.metadata.PackageNotFoundError:
+        version = "unknown (source build without dist metadata)"
+    return {
+        "python": sys.version.split()[0],
+        "vantadb_py": version,
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "cpu_count": os.cpu_count(),
+    }
+
+
+def run_metadata(seed, num_vectors, dim, top_k, num_queries):
+    """The report must be sufficient to reproduce the run without asking the author."""
+    return {
+        "schema_version": 2,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "argv": sys.argv,
+        "seed": seed,
+        "params": {
+            "size": num_vectors,
+            "dim": dim,
+            "top_k": top_k,
+            "queries": num_queries,
+        },
+        "environment": environment(),
+    }
+
+
+def run_benchmark(db_path, num_vectors, dim, top_k, num_queries, output_file, seed):
     print("==================================================")
     print("      VantaDB Local Benchmark Suite (BENCH-01)    ")
     print("==================================================")
@@ -54,13 +90,24 @@ def run_benchmark(db_path, num_vectors, dim, top_k, num_queries, output_file):
     print(f"Dimension    : {dim}")
     print(f"Top-K        : {top_k}")
     print(f"Queries      : {num_queries}")
+    print(f"Seed         : {seed}")
     print(f"Database Path: {db_path}")
     print("--------------------------------------------------")
 
     # Limpieza para asegurar mediciones limpias sin contaminación de locks o datos previos
     if os.path.exists(db_path):
+        if not os.path.isdir(db_path):
+            print(f"ERROR: --db-path is not a directory: {db_path}")
+            print("  Point it at a directory (created on first run) or remove that file.")
+            sys.exit(2)
         print(f"Cleaning existing database directory: {db_path}")
-        shutil.rmtree(db_path)
+        try:
+            shutil.rmtree(db_path)
+        except OSError as exc:
+            print(f"ERROR: cannot clean the database directory {db_path}: {exc}")
+            print("  Another VantaDB process is probably holding it open.")
+            print("  Close that process, or rerun with a fresh --db-path.")
+            sys.exit(2)
 
     # 1. Inicialización
     print("Initializing VantaDB...")
@@ -198,6 +245,7 @@ def run_benchmark(db_path, num_vectors, dim, top_k, num_queries, output_file):
     # 5. Exportar reporte con paridad absoluta frente a benchmark_internal.rs
     p50_put, p95_put, p99_put = calculate_percentiles(put_latencies)
     report = {
+        "meta": run_metadata(seed, num_vectors, dim, top_k, num_queries),
         "insert": {
             "total_records": num_vectors,
             "total_duration_ms": ingest_duration * 1000.0,
@@ -256,4 +304,5 @@ if __name__ == "__main__":
         top_k=args.top_k,
         num_queries=args.queries,
         output_file=args.output,
+        seed=args.seed,
     )
