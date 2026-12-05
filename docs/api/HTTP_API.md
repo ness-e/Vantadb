@@ -582,6 +582,10 @@ the number of records actually removed: a record re-written between the expiry
 scan and the delete is skipped and deferred to a later sweep (FIND-245), so the
 count can be lower than the number of expired records.
 
+Records in quarantine are skipped: TTL never takes a record out of quarantine
+(ADR-046 §D5 — only `quarantine_promote`/`quarantine_reject` do). They stay
+hidden from reads while the deadline is lapsed.
+
 ```json
 { "purged": 0 }
 ```

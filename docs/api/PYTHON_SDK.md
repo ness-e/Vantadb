@@ -1045,7 +1045,7 @@ db.compact_wal()  # archive the current WAL
 db.purge_expired() -> int
 ```
 
-Scan memory records and physically delete entries whose TTL has expired. Returns the number actually purged: a record re-written between the expiry scan and the delete is skipped (deferred to a later sweep). GIL-released.
+Scan memory records and physically delete entries whose TTL has expired. Returns the number actually purged: a record re-written between the expiry scan and the delete is skipped (deferred to a later sweep), and a quarantined record is never purged by TTL (only `quarantine_promote`/`quarantine_reject` take it out). GIL-released.
 
 ```python
 purged = db.purge_expired()

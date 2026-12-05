@@ -108,6 +108,16 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// FIND-250 (review r2) test seam: invoked between T4's first resolve and
+    /// the purge write guard, so a test can inject the `put`/`merge` a writer
+    /// that takes only `purge_lock` performs inside that window.
+    /// `cfg(test)`-only: it never ships and costs nothing in release.
+    static QUARANTINE_REJECT_INTERLEAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// FIND-245: 128-bit digest of a node payload, used as the compare token of the
 /// purge's conditional delete. A collision would make the sweep delete a record
 /// rewritten in the scan→delete window (the pre-fix behaviour), never the
@@ -644,6 +654,11 @@ impl Embedded {
     /// and `created_at_ms` reset (both paths remove the sparse index entries
     /// since FIND-251).
     ///
+    /// Exception — FIND-250 (ADR-046 §D5, I2): a **quarantined** expired
+    /// record is not purged. It is returned as the existing record so the
+    /// caller carries its state forward (the fresh-version-1 outcome above
+    /// would silently drop the quarantine).
+    ///
     /// Returns the existing live record (if any) **plus the read guard that
     /// stabilizes its generation**. Kept for callers that only need a
     /// decision snapshot (`merge_record_inner`); the record-write paths
@@ -688,26 +703,26 @@ impl Embedded {
                             // Expired between the peek and the guard: retry as
                             // the purge-on-write case.
                             drop(guard);
-                            if self
+                            return match self
                                 .purge_expired_record(engine, namespace, key, node_id)?
-                                .is_none()
                             {
-                                return Ok((None, None));
-                            }
-                            continue;
+                                // FIND-250: a quarantined record is handed
+                                // back instead of purged; no guard is kept
+                                // because there is no live generation left to
+                                // stabilize (the write carries the state).
+                                Some(record) => Ok((Some(record), None)),
+                                None => Ok((None, None)),
+                            };
                         }
                     }
                 }
                 Some(_) => return Err(Error::NodeIdCollision(node_id)),
                 None => match memory_record_from_node_include_expired(&node) {
                     Some(expired) if expired.namespace == namespace && expired.key == key => {
-                        if self
-                            .purge_expired_record(engine, namespace, key, node_id)?
-                            .is_none()
-                        {
-                            return Ok((None, None));
-                        }
-                        continue;
+                        return match self.purge_expired_record(engine, namespace, key, node_id)? {
+                            Some(record) => Ok((Some(record), None)),
+                            None => Ok((None, None)),
+                        };
                     }
                     _ => return Err(Error::NodeIdCollision(node_id)),
                 },
@@ -715,7 +730,7 @@ impl Embedded {
         }
     }
 
-    /// [`Self::resolve_existing_for_write`] variant for callers that already
+    /// Variant of [`Self::resolve_existing_for_write`] for callers that already
     /// hold the `purge_lock` **write** guard (`put_one`, `put_record_exact`
     /// and `put_batch_inner` critical sections): no read guard is taken —
     /// re-entering the non-reentrant lock would deadlock — and expired
@@ -723,6 +738,9 @@ impl Embedded {
     /// [`Self::purge_expired_record_locked`]. Returns the live record to
     /// upsert over (`previous`), if any, exactly like the guarded variant's
     /// first tuple element.
+    ///
+    /// FIND-250: a quarantined expired record comes back as `Some` (never
+    /// purged by TTL) so the write carries its state instead of starting over.
     fn resolve_existing_for_write_locked(
         &self,
         engine: &crate::storage::StorageEngine,
@@ -730,28 +748,18 @@ impl Embedded {
         key: &str,
     ) -> Result<Option<MemoryRecord>> {
         let node_id = memory_node_id(namespace, key);
-        loop {
-            let Some(node) = engine.get(node_id)? else {
-                return Ok(None);
-            };
-            match record_from_node(&node) {
-                Some(record) if record.namespace == namespace && record.key == key => {
-                    return Ok(Some(record));
+        let Some(node) = engine.get(node_id)? else {
+            return Ok(None);
+        };
+        match record_from_node(&node) {
+            Some(record) if record.namespace == namespace && record.key == key => Ok(Some(record)),
+            Some(_) => Err(Error::NodeIdCollision(node_id)),
+            None => match memory_record_from_node_include_expired(&node) {
+                Some(expired) if expired.namespace == namespace && expired.key == key => {
+                    self.purge_expired_record_locked(engine, namespace, key, node_id)
                 }
-                Some(_) => return Err(Error::NodeIdCollision(node_id)),
-                None => match memory_record_from_node_include_expired(&node) {
-                    Some(expired) if expired.namespace == namespace && expired.key == key => {
-                        if self
-                            .purge_expired_record_locked(engine, namespace, key, node_id)?
-                            .is_none()
-                        {
-                            return Ok(None);
-                        }
-                        continue;
-                    }
-                    _ => return Err(Error::NodeIdCollision(node_id)),
-                },
-            }
+                _ => Err(Error::NodeIdCollision(node_id)),
+            },
         }
     }
 
@@ -764,9 +772,16 @@ impl Embedded {
     /// would drive the text df negative).
     ///
     /// Returns `Ok(Some(record))` when the node was refreshed into a live
-    /// record of this key (the caller should upsert over it), `Ok(None)` when
-    /// the expired record was purged or the node vanished, and
-    /// [`Error::NodeIdCollision`] when the id now holds a foreign node.
+    /// record of this key **or when it is quarantined** (the caller should
+    /// upsert over it, carrying the state), `Ok(None)` when the expired record
+    /// was purged or the node vanished, and [`Error::NodeIdCollision`] when
+    /// the id now holds a foreign node.
+    ///
+    /// FIND-250 (ADR-046 §D5, I2/I3): a quarantined record is never purged by
+    /// TTL. Returning it instead of `Ok(None)` is what keeps the sticky rule
+    /// through the purge-on-write path: the caller already transfers the four
+    /// state fields from `previous`, so expiry + re-`put` can no longer mint a
+    /// fresh unquarantined record.
     ///
     /// Inside an active transaction `engine.delete` only buffers the node
     /// delete while the index cleanup would apply immediately — an abort
@@ -815,6 +830,12 @@ impl Embedded {
         };
         if current.namespace != namespace || current.key != key {
             return Err(Error::NodeIdCollision(node_id));
+        }
+        // FIND-250 (ADR-046 §D5): quarantine is sticky (I2) and orthogonal to
+        // `expires_at_ms` (I3) — TTL never removes a record under review. Hand
+        // it back so the write path upserts over it and carries the state.
+        if current.quarantined_at_ms.is_some() {
+            return Ok(Some(current));
         }
         engine.delete(node_id, "ttl_rewrite")?;
         self.replace_derived_indexes(engine, Some(&current), None)?;
@@ -2909,6 +2930,25 @@ impl Embedded {
         Ok(record)
     }
 
+    /// Read a record by key **including** one hidden by lazy TTL eviction
+    /// (FIND-250): T2/T4 must be able to act on a quarantined record whose
+    /// deadline lapsed — otherwise the TTL shield (quarantine is never purged
+    /// by TTL) would leave it unreachable for review, i.e. permanently
+    /// retained with no exit. Mirrors [`Self::get`]'s validation and errors.
+    fn get_including_expired(&self, namespace: &str, key: &str) -> Result<Option<MemoryRecord>> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+        let node_id = memory_node_id(namespace, key);
+        let Some(node) = self.engine_handle()?.get(node_id)? else {
+            return Ok(None);
+        };
+        match memory_record_from_node_include_expired(&node) {
+            Some(record) if record.namespace == namespace && record.key == key => Ok(Some(record)),
+            Some(_) => Err(Error::NodeIdCollision(node_id)),
+            None => Ok(None),
+        }
+    }
+
     /// T1d (ADR-046 §D5, MGR-13 §3.2): quarantine an existing record post-hoc
     /// (`quarantine_apply`).
     ///
@@ -2968,12 +3008,17 @@ impl Embedded {
     /// `updated_at_ms`; `version` does **not** change and no version-history
     /// snapshot is written (state ≠ content; the audit event is the evidence).
     /// Errors when the record is missing or not quarantined.
+    ///
+    /// FIND-250: resolves **including** records hidden by a lapsed TTL, so T2
+    /// remains a real exit for a quarantined record that expired (after the
+    /// promote the record is no longer shielded and the next sweep applies the
+    /// TTL again).
     #[tracing::instrument(skip(self), err)]
     pub fn quarantine_promote(&self, namespace: &str, key: &str) -> Result<MemoryRecord> {
         self.check_read_only()?;
         let _guard = self.supersede_lock.lock();
 
-        let Some(mut record) = self.get(namespace, key)? else {
+        let Some(mut record) = self.get_including_expired(namespace, key)? else {
             return Err(Error::NotFound {
                 kind: "memory record".into(),
                 id: format!("{namespace}/{key}"),
@@ -3011,6 +3056,10 @@ impl Embedded {
     /// Errors when the record is missing or not quarantined. The underlying
     /// delete and the rejection are both audited (`delete` +
     /// `quarantine_reject`).
+    ///
+    /// FIND-250: resolves **including** records hidden by a lapsed TTL, so T4
+    /// stays a real exit for a quarantined record that expired (it is removed
+    /// through the same primitives `delete_inner` uses).
     #[tracing::instrument(skip(self), err)]
     pub fn quarantine_reject(&self, namespace: &str, key: &str) -> Result<bool> {
         self.check_read_only()?;
@@ -3018,7 +3067,7 @@ impl Embedded {
         // promote/apply (same REVIEW-13 rationale as `supersede`: the engine's
         // insert_lock only serializes individual writes, not this check-then-act).
         let _guard = self.supersede_lock.lock();
-        let Some(record) = self.get(namespace, key)? else {
+        let Some(record) = self.get_including_expired(namespace, key)? else {
             return Err(Error::NotFound {
                 kind: "memory record".into(),
                 id: format!("{namespace}/{key}"),
@@ -3029,7 +3078,55 @@ impl Embedded {
                 "record '{key}' is not quarantined (nothing to reject)"
             )));
         }
-        let deleted = self.delete(namespace, key)?;
+        // FIND-250: `delete` resolves through `get`, which hides an expired
+        // record — T4 would report `false` and leave it retained forever. An
+        // expired quarantined record is removed here with the same primitives
+        // `delete_inner` uses, under the purge write guard.
+        let expired = record
+            .expires_at_ms
+            .is_some_and(|deadline| deadline > 0 && now_ms() > deadline);
+        // FIND-250 (review r2) test-only seam: a concurrent `put`/`merge`
+        // (which takes only `purge_lock`) can rewrite the record right here.
+        #[cfg(test)]
+        {
+            let hook = QUARANTINE_REJECT_INTERLEAVE.with(|slot| slot.borrow_mut().take());
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let deleted = if expired {
+            let engine = self.engine_handle()?;
+            let _purge_guard = self.purge_lock.write();
+            // FIND-250 (review r2): re-resolve **under** the guard. A writer
+            // that takes only `purge_lock` (`put`, `put_batch`,
+            // `put_record_exact`, `merge`) can replace the record between the
+            // check above and this point; deleting/cleaning with the stale
+            // snapshot would leave the new text/sparse/derived postings behind
+            // a node that no longer exists (or double-subtract the replaced
+            // generation's stats).
+            match self.get_including_expired(namespace, key)? {
+                Some(current) => {
+                    let res = engine.delete(current.node_id, "memory delete");
+                    if res.is_ok() {
+                        self.replace_derived_indexes(&engine, Some(&current), None)?;
+                        let _ = super::super::version_history::purge_key(&engine, namespace, key);
+                    }
+                    self.audit(crate::audit::AuditEvent::new(
+                        "delete",
+                        namespace,
+                        key,
+                        if res.is_ok() { "ok" } else { "err" },
+                        Some("memory delete".to_string()),
+                    ));
+                    res?;
+                    true
+                }
+                // Removed concurrently: nothing left to reject.
+                None => false,
+            }
+        } else {
+            self.delete(namespace, key)?
+        };
         self.audit(crate::audit::AuditEvent::new(
             "quarantine_reject",
             namespace,
@@ -3042,6 +3139,12 @@ impl Embedded {
 
     /// Scan memory records and physically delete those whose expiry deadline
     /// has passed, returning how many were **actually** removed.
+    ///
+    /// FIND-250 (ADR-046 §D5): records in quarantine are never removed by the
+    /// TTL sweep — quarantine is sticky (I2) and orthogonal to
+    /// `expires_at_ms` (I3); only T2 (`quarantine_promote`) or T4
+    /// (`quarantine_reject`) take a record out. Their lapsed deadline still
+    /// hides them from reads through the lazy-TTL filter.
     ///
     /// FIND-245 conditional delete: each candidate is re-read at delete time and
     /// skipped when its node payload changed since the expiry scan (a writer
@@ -3107,6 +3210,17 @@ impl Embedded {
                 _ => continue,
             };
             if now > expires {
+                // FIND-250 (ADR-046 §D5): quarantine is sticky (I2) and
+                // orthogonal to `expires_at_ms` (I3) — only T2
+                // (`quarantine_promote`) or T4 (`quarantine_reject`) take a
+                // record out, and D5d makes a TTL-driven purge the operator's
+                // explicit opt-in (not implemented). Reads already hide the
+                // lapsed deadline through the lazy-TTL filter, so skipping the
+                // physical delete changes no visible behaviour and destroys no
+                // content under review.
+                if matches!(get(FIELD_QUARANTINED_AT_MS), Some(FieldValue::Int(at)) if *at >= 0) {
+                    continue;
+                }
                 let payload = match get(FIELD_PAYLOAD) {
                     Some(FieldValue::String(p)) => p.clone(),
                     _ => String::new(),
@@ -4293,11 +4407,10 @@ mod tests {
     /// in the same sweep that still purges an untouched expired record. The
     /// writer is injected at the seam with a raw `engine.insert` that takes no
     /// `purge_lock` — the class the finding names (the state-only ops skip the
-    /// generation guard). The node is built on top of the same
-    /// `enter_quarantine` helper `quarantine_apply` uses, so the state shape is
-    /// production-identical. A real op cannot be driven here: every one starts
-    /// with `get()`, which hides expired records, so the reachable order is
-    /// op-resolves-live → deadline lapses → purge scans → op-inserts.
+    /// generation guard), shaped like `reinforce` (`last_validated_at_ms`
+    /// changes, `version` does not). A real op cannot be driven here: every one
+    /// starts with `get()`, which hides expired records, so the reachable order
+    /// is op-resolves-live → deadline lapses → purge scans → op-inserts.
     #[test]
     fn purge_expired_skips_record_rewritten_between_scan_and_delete() {
         use crate::node::SparseVector;
@@ -4347,15 +4460,13 @@ mod tests {
                 .len()
         };
 
-        // Arm the seam: the node `quarantine_apply` would write for this key.
+        // Arm the seam: the node a state-only `reinforce` would write for this
+        // key (bumps `last_validated_at_ms`, never `version`, takes no purge
+        // guard). `quarantine_apply` is also state-only but no longer usable as
+        // the contested writer: since FIND-250 a quarantined record is never
+        // purged, so it could not exercise the scan→delete window.
         fn arm_interleave(db: &Embedded, mut record: MemoryRecord, stamp: u64) {
-            db.enter_quarantine(
-                &mut record,
-                "explicit_write",
-                "system:quarantine_apply",
-                stamp,
-            );
-            record.updated_at_ms = stamp;
+            record.last_validated_at_ms = Some(stamp);
             let (node, _) = memory_record_to_node_owned(record);
             let engine = db.engine_handle().expect("engine");
             PURGE_INTERLEAVE.with(|slot| {
@@ -4427,8 +4538,12 @@ mod tests {
             .expect("the rewritten record must survive the sweep");
         let survivor_record =
             memory_record_from_node_include_expired(&survivor_node).expect("memory record");
-        assert_eq!(survivor_record.quarantined_at_ms, Some(1));
-        assert_eq!(survivor_record.updated_at_ms, 1);
+        assert_eq!(survivor_record.quarantined_at_ms, None);
+        assert_eq!(survivor_record.last_validated_at_ms, Some(1));
+        assert_eq!(
+            survivor_record.version, 0,
+            "state-only rewrite keeps the version"
+        );
 
         // Sweep 2: contested again — still zero removals, still zero drift.
         arm_interleave(&db, survivor.clone(), 2);
@@ -4474,6 +4589,291 @@ mod tests {
         assert!(
             engine.get(survivor.node_id).expect("read node").is_none(),
             "expired record is physically gone after the deferring sweeps"
+        );
+    }
+
+    /// Seed one already-expired record, optionally quarantined (deadline
+    /// `1` ms — deterministic expiry, no clock wait).
+    fn seed_expired(db: &Embedded, ns: &str, key: &str, quarantined: bool) -> MemoryRecord {
+        let mut record = MemoryRecord {
+            namespace: ns.into(),
+            key: key.into(),
+            payload: format!("payload {key}"),
+            node_id: memory_node_id(ns, key),
+            version: 1,
+            expires_at_ms: Some(1),
+            ..Default::default()
+        };
+        if quarantined {
+            db.enter_quarantine(&mut record, "explicit_write", "system:put", 1);
+        }
+        record
+    }
+
+    /// FIND-250 / ADR-046 §D5 (I2 sticky, I3 orthogonal, D5d `keep`): the TTL
+    /// sweeper must not destroy a quarantined record — only T2/T4 leave
+    /// quarantine. Reads already hide the lapsed deadline through the lazy-TTL
+    /// filter, so the unexpired visibility contract does not change; the sweep
+    /// still purges the non-quarantined expired record of the same namespace.
+    #[test]
+    fn purge_expired_keeps_quarantined_record() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+
+        let held = seed_expired(&db, ns, "held", true);
+        db.put_record_exact(held.clone())
+            .expect("seed quarantined expired record");
+        let active = seed_expired(&db, ns, "active", false);
+        db.put_record_exact(active)
+            .expect("seed plain expired record");
+
+        assert_eq!(
+            db.purge_expired().expect("purge"),
+            1,
+            "only the non-quarantined expired record is purged"
+        );
+
+        let engine = db.engine_handle().expect("engine");
+        let node = engine
+            .get(held.node_id)
+            .expect("read node")
+            .expect("the quarantined record must survive the sweep");
+        let record = memory_record_from_node_include_expired(&node).expect("memory record");
+        assert_eq!(
+            record.quarantined_at_ms,
+            Some(1),
+            "quarantine state survives a lapsed TTL"
+        );
+        assert_eq!(record.quarantine_reason.as_deref(), Some("explicit_write"));
+        assert!(
+            db.get(ns, "held").expect("get").is_none(),
+            "the TTL still hides the expired record from reads"
+        );
+        assert!(
+            engine
+                .get(memory_node_id(ns, "active"))
+                .expect("read node")
+                .is_none(),
+            "the non-quarantined expired record is physically gone"
+        );
+    }
+
+    /// FIND-250 / ADR-046 §D5 (I2): a `put` that arrives after the deadline
+    /// lapses must not mint a fresh unquarantined record. The purge-on-write
+    /// path skips quarantined records and hands the existing one to the write,
+    /// which already carries the four state fields forward — so the key stays
+    /// quarantined through expiry + re-put (the exact bypass the finding
+    /// names).
+    #[test]
+    fn put_after_expiry_keeps_quarantine() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+        let held = seed_expired(&db, ns, "held", true);
+        db.put_record_exact(held.clone())
+            .expect("seed quarantined expired record");
+
+        let rewritten = db
+            .put(MemoryInput::new(ns, "held", "rewritten payload"))
+            .expect("re-put over the expired quarantined record");
+
+        assert_eq!(rewritten.payload, "rewritten payload");
+        assert_eq!(
+            rewritten.quarantined_at_ms,
+            Some(1),
+            "re-put carries the quarantine forward (sticky, I2)"
+        );
+        assert_eq!(
+            rewritten.quarantine_reason.as_deref(),
+            Some("explicit_write")
+        );
+        assert_eq!(
+            rewritten.version, 2,
+            "the record generation continues; no fresh version-1 record"
+        );
+
+        // And the state is durable, not just echoed in the returned record.
+        let engine = db.engine_handle().expect("engine");
+        let node = engine.get(held.node_id).expect("read node").expect("node");
+        let stored = memory_record_from_node_include_expired(&node).expect("memory record");
+        assert_eq!(stored.quarantined_at_ms, Some(1));
+        assert_eq!(stored.payload, "rewritten payload");
+    }
+
+    /// FIND-250 (review round 1): T2 is the documented exit from quarantine,
+    /// so it must reach a record whose TTL already lapsed — otherwise the TTL
+    /// shield leaves it retained forever with no way out. After the promote
+    /// the record is no longer quarantined and the next sweep applies the TTL.
+    #[test]
+    fn quarantine_promote_reaches_expired_record() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+        db.put_record_exact(seed_expired(&db, ns, "held", true))
+            .expect("seed quarantined expired record");
+
+        let promoted = db
+            .quarantine_promote(ns, "held")
+            .expect("T2 must reach an expired quarantined record");
+        assert_eq!(promoted.quarantined_at_ms, None);
+        assert_eq!(
+            db.purge_expired().expect("purge"),
+            1,
+            "after T2 the lapsed TTL applies again"
+        );
+    }
+
+    /// FIND-250 (review round 1): T4 (destructive reject) must also reach a
+    /// quarantined record hidden by a lapsed TTL — it is the other documented
+    /// exit, and `delete` alone would report `false` (it resolves via `get`).
+    #[test]
+    fn quarantine_reject_reaches_expired_record() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+        let held = seed_expired(&db, ns, "held", true);
+        db.put_record_exact(held.clone())
+            .expect("seed quarantined expired record");
+
+        assert!(
+            db.quarantine_reject(ns, "held")
+                .expect("T4 must reach an expired quarantined record"),
+            "the reject reports the record as removed"
+        );
+        let engine = db.engine_handle().expect("engine");
+        assert!(
+            engine.get(held.node_id).expect("read node").is_none(),
+            "T4 physically removes the node"
+        );
+        assert_eq!(db.purge_expired().expect("purge"), 0);
+    }
+
+    /// FIND-250 (review round 1, consistency): `put_record_exact` does not
+    /// validate the quarantine stamp, so a transport can persist
+    /// `quarantined_at_ms: Some(0)`. The read path (`record_from_node`) reports
+    /// that as quarantined, so the sweep must use the same predicate (`Some`,
+    /// not `> 0`) — otherwise it is the one purge path that still violates I2.
+    #[test]
+    fn purge_expired_keeps_record_with_zero_quarantine_stamp() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+        let mut record = seed_expired(&db, ns, "zero", false);
+        record.quarantined_at_ms = Some(0);
+        record.quarantine_reason = Some("policy_match".into());
+        db.put_record_exact(record.clone())
+            .expect("seed zero-stamped quarantine");
+
+        assert_eq!(
+            db.purge_expired().expect("purge"),
+            0,
+            "a record the read path reports as quarantined is never purged"
+        );
+        let engine = db.engine_handle().expect("engine");
+        assert!(engine.get(record.node_id).expect("read node").is_some());
+    }
+
+    /// FIND-250 (review round 1): the read-guard resolver (`merge_record` is
+    /// its only caller) changed from `continue` to returning the quarantined
+    /// record directly. This pins that path: an expired quarantined record is
+    /// merged into (not purged + recreated) and keeps its state.
+    #[test]
+    fn merge_record_over_expired_quarantined_record_keeps_quarantine() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+        let held = seed_expired(&db, ns, "held", true);
+        db.put_record_exact(held.clone())
+            .expect("seed quarantined expired record");
+
+        let result = db
+            .merge_record(MemoryRecord {
+                namespace: ns.into(),
+                key: "held".into(),
+                payload: "merged payload".into(),
+                node_id: held.node_id,
+                updated_at_ms: now_ms(),
+                version: 1,
+                ..Default::default()
+            })
+            .expect("merge over the expired quarantined record");
+        assert_eq!(result.outcome, MergeOutcome::Updated);
+
+        let engine = db.engine_handle().expect("engine");
+        let node = engine.get(held.node_id).expect("read node").expect("node");
+        let stored = memory_record_from_node_include_expired(&node).expect("memory record");
+        assert_eq!(
+            stored.quarantined_at_ms,
+            Some(1),
+            "sticky through the merge"
+        );
+        assert_eq!(stored.version, 2, "same generation, version bumped");
+        assert_eq!(stored.payload, "merged payload");
+    }
+
+    /// FIND-250 (review r2): T4 must clean the indexes of the record that is
+    /// **actually stored** when it deletes. A `put`/`merge` (takes only
+    /// `purge_lock`) can rewrite the payload between T4's first resolve and its
+    /// purge guard; deleting with the stale snapshot leaves the new
+    /// text/sparse posts behind for a node that no longer exists.
+    #[test]
+    fn quarantine_reject_cleans_indexes_of_concurrently_rewritten_record() {
+        use crate::node::SparseVector;
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl_quarantine";
+        let mut held = seed_expired(&db, ns, "held", true);
+        held.payload = "old alpha".into();
+        held.sparse_vector = Some(SparseVector(BTreeMap::from([(1, 0.5)])));
+        db.put_record_exact(held.clone())
+            .expect("seed quarantined expired record");
+
+        let engine = db.engine_handle().expect("engine");
+        let df = |token: &str| {
+            Embedded::load_text_term_stats(&engine, ns, token)
+                .expect("load term stats")
+                .map(|stats| stats.df)
+                .unwrap_or(0)
+        };
+        assert_eq!(df("alpha"), 1, "seed indexes the old payload");
+
+        // The writer that takes only `purge_lock`: same key, new payload and
+        // sparse dim. Sticky quarantine is carried by `put_record_exact`.
+        let rewritten = MemoryRecord {
+            namespace: ns.into(),
+            key: "held".into(),
+            payload: "new beta".into(),
+            node_id: held.node_id,
+            version: 2,
+            sparse_vector: Some(SparseVector(BTreeMap::from([(2, 0.75)]))),
+            expires_at_ms: Some(1),
+            ..Default::default()
+        };
+        let writer = db.clone();
+        QUARANTINE_REJECT_INTERLEAVE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                writer
+                    .put_record_exact(rewritten)
+                    .expect("injected concurrent rewrite");
+            }));
+        });
+
+        assert!(
+            db.quarantine_reject(ns, "held").expect("T4"),
+            "T4 removes the record"
+        );
+        assert!(
+            engine.get(held.node_id).expect("read node").is_none(),
+            "the node is gone"
+        );
+        assert_eq!(
+            df("beta"),
+            0,
+            "the concurrently written payload's text postings are cleaned"
+        );
+        assert_eq!(df("alpha"), 0);
+        assert_eq!(
+            engine
+                .scan_partition(BackendPartition::SparseIndex)
+                .expect("scan sparse index")
+                .len(),
+            0,
+            "no stale sparse postings survive the reject"
         );
     }
 

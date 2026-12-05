@@ -737,7 +737,7 @@ fn quarantined_record_with_live_ttl_stays_isolated_and_purge_skips_it() {
 }
 
 #[test]
-fn expired_ttl_purges_quarantined_record_without_promoting_it() {
+fn expired_ttl_never_purges_quarantined_record() {
     let db = in_memory_db();
     let record = db
         .put(MemoryInput {
@@ -750,31 +750,38 @@ fn expired_ttl_purges_quarantined_record_without_promoting_it() {
         "entered quarantine at write time"
     );
 
-    // Condition-driven bounded wait: `purge_expired` returns >0 once the
-    // deadline passes (no sleep-then-assert, no fixed sleep).
+    // Condition-driven bounded wait on the observable deadline (lazy TTL hides
+    // the record) — no sleep-then-assert, no fixed sleep.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut purged = 0;
-    while purged == 0 {
-        purged = db.purge_expired().unwrap();
-        if purged == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "TTL record never became purgeable"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    while db.get("ns", "ttl-dead").unwrap().is_some() {
+        assert!(Instant::now() < deadline, "TTL deadline never lapsed");
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(purged, 1);
 
-    // Physical delete (TTL axis) — never a promotion, never a ghost in any view.
+    // FIND-250 / ADR-046 §D5 (I2 sticky, D5d `keep`): the TTL sweep must not
+    // destroy a quarantined record — only T2 (`quarantine_promote`) or T4
+    // (`quarantine_reject`) take it out, and TTL never promotes (I1).
+    assert_eq!(
+        db.purge_expired().unwrap(),
+        0,
+        "TTL never purges a quarantined record"
+    );
+
+    // The record is still in storage — counted as expired, not as a live
+    // record — and neither the state nor the content was promoted or cleared.
+    let stats = db.namespace_stats(None).unwrap();
+    assert_eq!(
+        stats["ns"].expired, 1,
+        "the expired quarantined record stays in storage"
+    );
     assert!(
         db.get("ns", "ttl-dead").unwrap().is_none(),
-        "expired record is physically purged"
+        "lazy TTL still hides the record from reads"
     );
     assert!(listed_keys(&db, "ns", false).is_empty());
     assert!(
         listed_keys(&db, "ns", true).is_empty(),
-        "no lingering quarantined ghost after TTL purge"
+        "no quarantined ghost in any list view: the deadline hides it"
     );
 }
 

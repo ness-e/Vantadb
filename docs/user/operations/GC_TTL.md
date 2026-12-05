@@ -47,7 +47,8 @@ pub fn sweep(&mut self) -> Result<usize>
 5. Returns the count of successfully deleted nodes
 
 **Background vs Foreground:**
-- **Foreground:** `purgeExpired()` / `purge_expired()` physically purges every record past its deadline (nodes + derived scalar/text indexes) using the expiry index — no full storage scan (MOD-04). Invoked on demand (maintenance endpoint) and reused by the background sweeper.
+- **Foreground:** `purgeExpired()` / `purge_expired()` physically purges every record past its deadline (nodes + derived scalar/text indexes) using the expiry index — no full storage scan (MOD-04). Invoked on demand (maintenance endpoint) and reused by the background sweeper. Records in quarantine are skipped (ADR-046 §D5: TTL never takes a record out of quarantine).
+- **Expired records and explicit delete:** an expired record is hidden from `get`/`delete`, so `delete` reports `false` for it. The reclaim path is `purge_expired` — except for a quarantined record, which the TTL never removes: use T4 `quarantine_reject` (delete) or T2 `quarantine_promote` (hand it back to the TTL) — both reach a record whose deadline already lapsed.
 - **Background (shipped, WIRE-04):** `spawn_memory_ttl_sweeper` (`src/gc.rs`) runs a tokio loop (interval `VANTADB_TTL_SWEEP_INTERVAL_MS`, default 60 s; `0` disables) that calls `purge_expired` on a blocking thread; cancelled via `watch`/`Drop` and joined on `shutdown()`. `GcWorker::sweep()` remains the caller-driven path for registered thread TTLs — it does not run on its own.
 
 ### When TTL Is Set

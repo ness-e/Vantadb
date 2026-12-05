@@ -492,7 +492,7 @@ Check whether the subgraph reachable from the given roots is a Directed Acyclic 
 |--------|-------------|
 | `flush()` | Flush WAL and HNSW to storage for durability |
 | `compactWal()` | Archive and compact the WAL |
-| `purgeExpired()` | Purge expired records. Returns `bigint` count actually purged (a record re-written between the expiry scan and the delete is deferred to a later sweep) |
+| `purgeExpired()` | Purge expired records. Returns `bigint` count actually purged (a record re-written between the expiry scan and the delete is deferred to a later sweep; quarantined records are never purged by TTL — only `quarantinePromote`/`quarantineReject` take them out) |
 | `rebuildIndex()` | Rebuild ANN (HNSW), derived, and text indexes |
 | `reindexHnswFromText(namespace, pageSize?)` | Rebuild the HNSW index, paginating the namespace with `list()` (`pageSize` capped at 1000). Returns a report object (`scanned_nodes`, `indexed_vectors`, `success`) — the current typings declare it `unknown` |
 | `compactLayout()` | BFS-order physical compaction of vector store. Returns `bigint` |
