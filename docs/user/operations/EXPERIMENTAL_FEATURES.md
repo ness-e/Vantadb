@@ -150,10 +150,14 @@ The following utilities were extracted from experimental governance and are now 
 | Utility | Purpose | API Location | Source |
 | --- | --- | --- | --- |
 | DuplicatePreventionFilter | Bloom filter for duplicate prevention in multi-writer scenarios (⚠️ no callers in the write path today — wiring pending, FUT-09/VER-07) | `vantadb::utils::DuplicatePreventionFilter` | `src/utils/duplicate_prevention.rs:30` |
-| OriginCollisionTracker | Collision tracking and friction metrics for multi-agent coordination | `vantadb::utils::OriginCollisionTracker` | `src/utils/confidence_metrics.rs:25` |
-| compute_confidence_friction | Functional friction metric computation for conflict analysis | `vantadb::utils::compute_confidence_friction` | `src/utils/confidence_metrics.rs:106` |
+| OriginCollisionTracker | Collision tracking and friction metrics for multi-agent coordination. ⚠️ **deprecated in v0.10.0** — no in-tree consumer, removal target v0.11.0 (`docs/api/DEPRECATIONS.md`) | `vantadb::utils::confidence_metrics::OriginCollisionTracker` (deep path only — **not** re-exported at `vantadb::utils`) | `src/utils/confidence_metrics.rs` |
+| compute_confidence_friction | Functional friction metric computation for conflict analysis. ⚠️ unit-tested only — no production caller yet (⚠️ same state as `DuplicatePreventionFilter`: wiring pending) | `vantadb::utils::compute_confidence_friction` | `src/utils/confidence_metrics.rs` |
 
-These utilities are stateless, unit-tested, and suitable for production use in multi-writer and multi-agent scenarios.
+These utilities are stateless and unit-tested. `DuplicatePreventionFilter` and
+`compute_confidence_friction` are suitable for production use in multi-writer
+and multi-agent scenarios but still have no caller in the write path;
+`OriginCollisionTracker` is **deprecated** (removal target v0.11.0) — see
+`docs/api/DEPRECATIONS.md`.
 
 Visible in-tree examples and docs must carry the same boundary:
 

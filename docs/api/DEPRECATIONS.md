@@ -17,6 +17,31 @@ this page registers instances, it does not restate the policy:
 
 ## Active deprecations
 
+### `utils::confidence_metrics::OriginCollisionTracker` → `compute_confidence_friction`
+
+- **Surface:** 1 — Rust core SDK
+- **Deprecated in:** v0.10.0 (2026-12-04)
+- **Removal target:** v0.11.0 — ≥ 1 MINOR after deprecation (earliest possible)
+- **Replacement / migration:** `compute_confidence_friction(&HashMap<String, (u64, f32)>)`
+  — the same logarithmic term `Σ (log2(collision_count + 1) * confidence)` with no
+  state to keep. The tracker has **zero production callers**: `rg -n
+  'OriginCollisionTracker' --glob '*.rs' .` returns only the file that defines
+  it (the public-api golden lists it too, which is a surface snapshot, not a
+  consumer). It is reachable only through the deep path (it is **not**
+  re-exported at `vantadb::utils`), and the three capabilities its docs
+  advertised — per-agent weighting, source-aware retrieval, session tracking —
+  were never implemented.
+  It stays functional for one MINOR because it sits in the public-api golden and
+  is classified production-ready (`docs/user/operations/EXPERIMENTAL_FEATURES.md`
+  § Extracted Utilities), so it is **not** exempt as experimental
+  ([`VERSIONING.md` § What is NOT covered](VERSIONING.md#what-is-not-covered)).
+- **Changelog:** [`CHANGELOG.md`](../../CHANGELOG.md) — release-plz picks up the
+  deprecation commit
+- **Code/doc marker:** `#[deprecated]` attribute in `src/utils/confidence_metrics.rs`;
+  surface checked by the module's own gate test
+  (`every_top_level_pub_item_is_referenced_or_allowlisted`), which fails if a new
+  top-level `pub` item of that module has no reference and no written reason
+
 ### `crypto::EncryptionStream` → per-artefact AEAD envelope
 
 - **Surface:** 1 — Rust core SDK

@@ -178,19 +178,32 @@ results = db.search("namespace", query_vector, top_k=10)
 
 ## Multi-Agent GraphRAG
 
-VantaDB's confidence metrics module (`src/utils/confidence_metrics.rs`) tracks origin-based collision metrics for multi-agent scenarios:
+GraphRAG in VantaDB is **not agent-aware today**: retrieval applies no per-agent
+weighting, no source-aware boost, and no session tracking. The module that was
+meant to carry that weight — `src/utils/confidence_metrics.rs` — computes a
+friction term, but it is **not wired into the write path or the read path**:
 
 ```rust
+/// Deprecated in v0.10.0 (removal target v0.11.0): zero in-tree consumers.
+#[deprecated(since = "0.10.0")]
 pub struct OriginCollisionTracker {
-    /// Map: owner_role → (collision_count, confidence_score_of_origin)
-    origins: HashMap<String, (u64, f32)>,
+    origins: HashMap<String, (u64, f32)>, // owner_role -> (collisions, confidence)
+    slashed: HashSet<String>,             // UT-01: banned until rehabilitation
 }
 ```
 
-This enables:
-- **Per-agent confidence weighting** — agents with high collision rates get their contributions downweighted
-- **Source-aware retrieval** — filter or boost results by originating agent
-- **Session tracking** — detect agent behavioral shifts over time
+What exists is the formula, usable as a one-off over a map you own:
+
+```rust
+// Σ (log2(collision_count + 1) * confidence) — same term the tracker used.
+let friction = vantadb::utils::compute_confidence_friction(&origins);
+```
+
+What does **not** exist, and is therefore not promised by this document:
+per-agent confidence weighting (high-collision agents downweighted),
+source-aware retrieval (filter or boost by originating agent), and session-level
+behavioral tracking. Deprecation registry:
+[`docs/api/DEPRECATIONS.md`](../../api/DEPRECATIONS.md).
 
 ---
 
