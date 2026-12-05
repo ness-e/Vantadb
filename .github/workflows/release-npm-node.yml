@@ -150,6 +150,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # FIND-978: un tag `-rc` publicaria la version ESTABLE del manifiesto.
+      - uses: ./.github/actions/stable-tag-guard
+
       # Download all native binaries
       - name: Download all native binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -179,11 +182,21 @@ jobs:
         run: |
           echo "Checking for required native binaries..."
           ls -la vantadb-node/*.node
-          # PRE-PUB: matriz recortada a 2 targets (eran 7).
+          # FIND-977: el numero esperado sale de `napi.targets` (una sola fuente),
+          # no de un literal. La matriz de este job esta recortada a 2 de 7
+          # (PRE-PUB, :50-51): publicar asi entrega un paquete que el loader
+          # (`index.cjs`) no puede resolver en darwin/arm64/musl, porque
+          # `package.json` no declara optionalDependencies como fallback.
+          # Este gate no publica nada: solo impide que la lane manual publique
+          # recortada.
+          # ponytail: la fuente es `napi.targets`; si alguien recorta ese array
+          # junto con la matriz, el gate pasa y el loader sigue sin poder
+          # cargar. Techo declarado hasta que exista un gate unico de matriz.
+          want=$(node -p "require('./vantadb-node/package.json').napi.targets.length")
           count=$(find vantadb-node -name "*.node" | wc -l)
-          echo "Found $count native binaries"
-          if [ "$count" -lt 2 ]; then
-            echo "ERROR: Expected at least 2 native binaries, found $count"
+          echo "Found $count native binaries; package.json declares $want targets"
+          if [ "$count" -lt "$want" ]; then
+            echo "::error::Build matrix is trimmed ($count of $want napi targets). Publishing now would ship a vantadb-node that cannot load on the missing platforms (no optionalDependencies fallback; index.cjs throws). Restore the matrix in release-npm-node.yml:40-51, or trim napi.targets deliberately in the same change."
             exit 1
           fi
 
