@@ -85,6 +85,10 @@
     {
       "label": "crates.io vanta-memory",
       "reason": "on hold in release-plz.toml (DIST-01); excluded from the check"
+    },
+    {
+      "label": "crates.io vantadb-wasm",
+      "reason": "npm-distributed via wasm-pack only (publish = false in Cargo.toml, release = false in release-plz.toml); excluded from the check"
     }
   ]
 }
