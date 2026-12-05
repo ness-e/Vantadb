@@ -16,8 +16,17 @@
 #
 # Known gaps (documented in docs/dev/workflow/PUBLISH.md, Post-release verification):
 #   - releases <= v0.7.0 ship no binary assets (pre-`RELEASE_PLZ_TOKEN` cascade);
-#   - `vanta-memory` is on hold in release-plz (DIST-01) — not checked;
-#   - `vantadb-node` was never published to npm — not checked.
+#   - `vanta-memory` is on hold in release-plz (DIST-01) — not checked.
+#
+# `vantadb-node` is NOT a gap (FIND-474). It has been on npm since 2026-10-20
+# (0.9.0; `git for-each-ref refs/tags/v0.9.0` -> 2026-10-20 02:24:19 -0400, the
+# same day the core tag was frozen) and the release driver publishes it per tag
+# through the manual lane (`release-npm-node.yml`, workflow_dispatch — the
+# fan-out dispatch is commented out in release.yml:198), so `registries` in
+# release-manifest.json lists it and this script checks it like any other
+# target. Measured 2026-12-04:
+#   npm view vantadb-node version dist-tags --json
+#   -> { "version": "0.9.0", "dist-tags": { "latest": "0.9.0" } }
 #
 # Requires PowerShell 5.1+ / 7+ (no external modules). GH_TOKEN is optional
 # (raises the GitHub API rate limit; the repo is public — the token is only

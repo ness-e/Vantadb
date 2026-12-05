@@ -219,7 +219,38 @@ paquete o crate que aún no existe (`vanta-memory` en crates.io), donde Trusted 
 - Sin trigger de tags (fanout no lo llama): solo `workflow_dispatch` y PRs.
   Al publicar usa `environment: release` (OIDC).
 - Matriz recortada a linux-x64 + windows-x64 (eran 7).
-- Own namespace (`node-v*.*.*`) reservado para cuando vuelva a tags: core `v*` releases never publish the Node package by accident.
+- Own namespace (`node-v*.*.*`) reserved for a future tag trigger: today only
+  `workflow_dispatch` reaches the publish job (`release-npm-node.yml:3-20`), so
+  a core `v*` tag can never publish the Node package by accident.
+
+### Measured state of the package (2026-12-04)
+
+`vantadb-node` **is published**: it landed on npm on 2026-10-20 with `0.9.0` —
+the same day as the `v0.9.0` core release. Any earlier text saying "never
+published" is obsolete as of that publish (FIND-474).
+
+```powershell
+npm view vantadb-node version dist-tags --json
+# { "version": "0.9.0", "dist-tags": { "latest": "0.9.0" } }
+npm view vantadb-node time --json
+# "created": 2026-10-20T07:18:32Z · "0.0.0-stage": 2026-10-20T07:18:32Z · "0.9.0": 2026-10-20T07:20:44Z
+```
+
+What is still missing on this channel:
+
+- The staging publish left `0.0.0-stage` listed as a version (`npm view
+  vantadb-node time`). No dist-tag selects it, so `npm install vantadb-node`
+  still resolves `latest` = `0.9.0`, but the placeholder stays visible on the
+  package page. See FIND-454.
+- npm is at `0.9.0` while the workspace is at `0.10.0`
+  (`vantadb-node/package.json`; `npm view vantadb-node@0.10.0 version` → `E404`,
+  and no `v0.10.0` tag exists yet). This lane is **manual**: nothing on the core
+  train republishes it — the fan-out dispatch is commented out in
+  `release.yml:198` — so the release driver has to run
+  `gh workflow run release-npm-node.yml -R ness-e/Vantadb --ref <tag> -f publish=true`
+  (`publish` defaults to `true`, `release-npm-node.yml:9`). `verify-release.ps1`
+  demands it on every tag through the `registries` entry of
+  `release-manifest.json`, so a release that skips it fails the check.
 
 ## Orden del bump npm y sincronización multi-manifiesto (FIND-230, FIND-379) — gate `check-npm-versions`
 
@@ -369,9 +400,10 @@ El skip "already published" de `release-npm-61.yml` y `release-npm-node.yml` aho
 > through another registry (PyPI, npm) or inside a binary keep
 > `publish = false` as the cargo-level enforcement.
 >
-> **Review triggers:** v1.0.0 (Freeze List lift) · first `vantadb-node` npm
-> publish · first `providers-v*` publish (PROV-12 prepared 2026-10-04 —
-> publish = owner) · `vanta-memory` bootstrap (DIST-01 unblock).
+> **Review triggers:** v1.0.0 (Freeze List lift) · any `vantadb-node` channel
+> change (npm since 2026-10-20 — measured, § npm Node) · first `providers-v*`
+> publish (PROV-12 prepared 2026-10-04 — publish = owner) · `vanta-memory`
+> bootstrap (DIST-01 unblock).
 
 | Crate | Manifest | Decision | Channel (real) | Produced by | Why |
 |-------|----------|----------|----------------|-------------|-----|
@@ -495,10 +527,13 @@ Owner: the release driver (`vanta-lead` / owner). Do not announce the release
 pwsh scripts/verify-release.ps1 -Tag vX.Y.Z -Smoke
 ```
 
-Checks, for the tag: the 2 binary assets (linux-x64 archive + `.sha256`) and
-the 4 wheels on the GitHub Release; `vantadb` on crates.io; `vantadb-py` on
-PyPI; `vantadb` + `vantadb-wasm` on npm; and (`-Smoke`) downloads the current
-platform's archive, verifies its sha256 and runs `vanta-cli --version`.
+Checks, for the tag: every `github.binaries` entry (each archive plus its
+`.sha256`) and every `github.wheels.platforms` entry on the GitHub Release; and
+every `registries` entry — `vantadb` on crates.io, `vantadb-py`, the adapters
+and the providers on PyPI, `vantadb` + `vantadb-wasm` + `vantadb-node` on npm.
+The lists live in `release-manifest.json` (this page does not enumerate them).
+With (`-Smoke`) the script also downloads the current platform's archive,
+verifies its sha256 and runs `vanta-cli --version`.
 
 Remote alternative (same script on a GitHub runner; also runs weekly against
 `releases/latest`):
@@ -531,10 +566,10 @@ VantaDB state:
   snippet ([QUICKSTART.md §5](../../user/QUICKSTART.md)).
 - **npm** — temp dir: `npm install vantadb@X.Y.Z` + a `put`/`get` smoke.
 
-### Known gaps (verified 2026-10-04)
+### Known gaps (verified 2026-10-04, re-measured 2026-12-04)
 
 | Gap | Status |
 |-----|--------|
 | Releases ≤ v0.7.0 have **no binary assets** | Historical: the `release:published` cascade was suppressed before `RELEASE_PLZ_TOKEN` (2026-10-02) and `release-binaries` only became operational at v0.8.0 (FIND-229 backfill). `releases/latest` (v0.8.0+) is unaffected. No backfill planned: old refs cannot produce honest binaries with the current workflow. |
 | `vanta-memory` not on crates.io | On hold in `release-plz.toml` (DIST-01) — excluded from the check. |
-| `vantadb-node` not on npm | Published since v0.9.0 — included in the workspace-version check (FIND-474). |
+| `vantadb-node` not on npm (*before* v0.9.0) | Resolved: on npm since 2026-10-20 as `0.9.0`, the same day as the `v0.9.0` release. Verified by the same check as every other registry (a `registries` entry in `release-manifest.json`, not a `documented_only` one) — measured 2026-12-04: `npm view vantadb-node version dist-tags --json` → `0.9.0`, `latest` = `0.9.0`. Residual surface noise: the `0.0.0-stage` staging placeholder is still a listed version (FIND-454). |
