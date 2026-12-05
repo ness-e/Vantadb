@@ -66,6 +66,10 @@ pub mod reflection;
 /// MEM0-04: Ontological bitemporal triplets and graph edges.
 pub mod ontology;
 
+/// FIND-285: IQL bridge — the core parses and executes, this layer scopes the
+/// result to one memory namespace and returns `MemoryRecord`s.
+pub mod query;
+
 pub use record::{
     forget, put_l3_axiom, CascadeForgetError, CascadeForgetExt, CascadeForgetReceipt,
     CascadedItemDetail, IntoForgetTarget,
