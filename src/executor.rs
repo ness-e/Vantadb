@@ -370,7 +370,7 @@ impl<'a> Executor<'a> {
     /// Execute a pre-parsed statement against the storage engine.
     #[tracing::instrument(skip(self), err)]
     pub fn execute_statement(&self, statement: Statement) -> Result<ExecutionResult> {
-        Self::check_memory_pressure()?;
+        self.check_memory_pressure()?;
 
         match statement {
             Statement::Select(select) => self.execute_select(select),
@@ -383,14 +383,25 @@ impl<'a> Executor<'a> {
         }
     }
 
-    /// Admission probe: rejects the statement when the process is under memory pressure.
-    fn check_memory_pressure() -> Result<()> {
-        use crate::governor::ResourceGovernor;
-        let governor = ResourceGovernor::new(2 * GIB, 50);
-        let probe_cost = 0;
-        governor.request_allocation(probe_cost)?;
-        Ok(())
+    /// Admission probe: rejects the statement when the **process** is under
+    /// memory pressure.
+    ///
+    /// Delegates to [`StorageEngine::check_pressure`], the engine's single
+    /// memory guard, which measures the live process RSS (`_get_rss_virt`) and
+    /// compares it against `memory_limit * rss_threshold` (FND-01-F1,
+    /// `.opencode/rules/memory-budget.md` §2).
+    ///
+    /// FIND-566: this probe used to build a throwaway `ResourceGovernor` with a
+    /// hard-coded 2 GiB and call `request_allocation(0)`. With `bytes = 0` the
+    /// only way to trip was `ALLOCATED_BYTES > 2 GiB`, and that counter is
+    /// returned to 0 by every finished query (the `AllocationGuard` at
+    /// `execute_plan`) — so the probe never measured memory at all and let
+    /// every statement through. Reads are the paths that only had this probe:
+    /// writes already went through `check_pressure` on the engine.
+    fn check_memory_pressure(&self) -> Result<()> {
+        self.storage.check_pressure()
     }
+
     /// SELECT path: logical plan → Volcano execution → valid-time filter.
     fn execute_select(&self, select: SelectStatement) -> Result<ExecutionResult> {
         let as_of_ms = select.as_of_ms;
@@ -2653,6 +2664,54 @@ mod tests {
             "admission budget must be freed on the error path"
         );
         ALLOCATED_BYTES.store(0, Ordering::SeqCst);
+    }
+
+    // ── Admission probe (FIND-566): measures the process RSS, not the drained counter ──
+
+    /// The old probe compared `ALLOCATED_BYTES` — which the previous query's
+    /// `AllocationGuard` returns to 0 — against a hard-coded 2 GiB, so it never
+    /// fired. Seam: `memory_limit = 1` + `rss_threshold = 1.0` puts every live
+    /// process over the limit; the engine's own guard already rejects writes on
+    /// that condition (`test_check_pressure_triggers_on_low_threshold`).
+    #[test]
+    fn test_execute_statement_rejects_when_rss_over_limit() {
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            rss_threshold: 1.0,
+            memory_limit: Some(1),
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("open engine");
+        let ex = Executor::new(&storage);
+
+        let statement = parse_iql("SELECT * FROM people").expect("parse");
+        let err = ex
+            .execute_statement(statement)
+            .expect_err("RSS above the configured limit must reject the statement");
+
+        assert!(
+            matches!(err, Error::ResourceLimit(_)),
+            "expected ResourceLimit, got {err:?}"
+        );
+        assert!(err.to_string().contains("Memory pressure"), "got: {err}");
+    }
+
+    /// Control positivo del test anterior: con la configuración por defecto
+    /// (`memory_limit: None` → RAM del host, `rss_threshold: 0.80`) el probe
+    /// **no** rechaza. Sin esto, un `Err` incondicional pasaría el test de
+    /// arriba igual.
+    #[test]
+    fn test_execute_statement_allows_statement_under_rss_limit() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        let statement = parse_iql("SELECT * FROM people").expect("parse");
+        let result = ex
+            .execute_statement(statement)
+            .expect("default memory policy must not reject");
+        assert!(matches!(result, ExecutionResult::Read(_)));
     }
 
     // ── Admission guard (FIND-555): the budget must be returned on EVERY path ──

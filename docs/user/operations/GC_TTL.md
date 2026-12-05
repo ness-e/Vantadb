@@ -130,7 +130,7 @@ Memory limits that interact with GC:
 | Config Field | Effect |
 |-------------|--------|
 | `memory_limit` | When exceeded, triggers eviction (separate from TTL GC) |
-| `rss_threshold` | Fraction of memory limit that triggers backpressure on writes |
+| `rss_threshold` | Fraction of memory limit that triggers backpressure on **every statement** (reads included): above it the engine evicts cold nodes and then rejects with `Error::ResourceLimit` |
 
 ## Best Practices for TTL Usage
 

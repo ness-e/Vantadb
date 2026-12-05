@@ -15,7 +15,7 @@ Responsabilidad: contener el consumo de memoria del motor — límites, presión
 
 ## Contratos
 
-`[HECHO]` Controles en `Config`: `memory_limit` (bytes), `rss_threshold` (fracción 0.0–1.0 que dispara rechazo `Error::ResourceLimit` en escrituras; 0.0 desactiva), `eviction_weight_{hits,confidence,importance,recency}` (defaults 1.0/2.0/3.0/1.0) y `eviction_ratio` (0.20) (`src/config.rs:748-788`). `[HECHO]` La observabilidad llega por `operational_metrics()` — `process_rss_bytes`, `hnsw_nodes_count`, `hnsw_logical_bytes`, `mmap_resident_pages` — en los cuatro bindings (BINDINGS_NAMESPACES) y `GET /api/v2/metrics` en HTTP.
+`[HECHO]` Controles en `Config`: `memory_limit` (bytes), `rss_threshold` (fracción 0.0–1.0 que dispara rechazo `Error::ResourceLimit` en **toda** sentencia — lecturas incluidas: el guard del executor delega en el mismo `check_pressure` del engine, que mide RSS real, evicta nodos fríos y luego rechaza; 0.0 desactiva), `eviction_weight_{hits,confidence,importance,recency}` (defaults 1.0/2.0/3.0/1.0) y `eviction_ratio` (0.20) (`src/config.rs:748-788`). `[HECHO]` La observabilidad llega por `operational_metrics()` — `process_rss_bytes`, `hnsw_nodes_count`, `hnsw_logical_bytes`, `mmap_resident_pages` — en los cuatro bindings (BINDINGS_NAMESPACES) y `GET /api/v2/metrics` en HTTP.
 
 `[HECHO]` TTL: registros con `ttl_ms` expiran y se excluyen de búsqueda; `purge_expired()` los elimina físicamente (superficie en todos los bindings; endpoint `DELETE /api/v2/maintenance/expired-records`). Operación y métricas en [MEMORY_TELEMETRY](../../user/operations/MEMORY_TELEMETRY.md) y [GC_TTL](../../user/operations/GC_TTL.md).
 
