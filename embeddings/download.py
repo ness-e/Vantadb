@@ -126,6 +126,62 @@ def _contained_path(local_dir: pathlib.Path, rel: object) -> pathlib.Path:
     return resolved
 
 
+def _path_component_error(value: object) -> str | None:
+    """FIND-1003: motivo por el que `value` NO es un componente de ruta unico, o None.
+
+    `m["id"]` se une a MODELS_DIR sin guard (`local_dir = MODELS_DIR / mid` en `main`):
+    un id con `..` mueve la BASE fuera del arbol de modelos y `_contained_path`
+    (FIND-1002) valida contra esa base ya escapada. Se valida la FORMA como
+    componente unico (no `startswith`), que no depende de normalizacion de strings.
+    """
+    if not isinstance(value, str):
+        return f"no es str ({type(value).__name__})"
+    if not value:
+        return "vacío"
+    if value in (".", ".."):
+        return f"es el segmento relativo {value!r}"
+    if "\x00" in value or "/" in value or "\\" in value:
+        return "contiene un separador de ruta o NUL"
+    pure = pathlib.PurePath(value)
+    win = pathlib.PureWindowsPath(value)
+    if win.drive or win.root:
+        return f"es absoluto o trae unidad (drive={win.drive!r})"
+    if pure.name != value:
+        return f"no es un componente unico (name={pure.name!r})"
+    return None
+
+
+def validate_manifest_paths(manifest: dict) -> bool:
+    """FIND-1003: valida los campos del manifest que se convierten en rutas de disco.
+
+    `id` es componente unico (medido: los 10 ids reales no traen separador) y `onnx`
+    es ruta relativa contenida en el dir del modelo (sus valores legitimos traen
+    subdirectorio, p.ej. `onnx/model.onnx`). No hay otros campos de ruta: el
+    tokenizer se asume literal (`tokenizer.json`) y no existe clave `files`.
+    """
+    ok = True
+    for m in manifest.get("models", []):
+        mid = m.get("id")
+        reason = _path_component_error(mid)
+        if reason:
+            print(f"[check] FAIL id {mid!r}: {reason}", file=sys.stderr)
+            ok = False
+            continue
+        onnx_rel = m.get("onnx")
+        if onnx_rel is None:
+            continue
+        if not isinstance(onnx_rel, str) or not onnx_rel:
+            print(f"[check] FAIL {mid!r}: onnx debe ser una ruta relativa no vacia (got {onnx_rel!r})", file=sys.stderr)
+            ok = False
+            continue
+        try:
+            _contained_path(MODELS_DIR / mid, onnx_rel)
+        except ValueError as e:
+            print(f"[check] FAIL {mid!r}: onnx insegura — {e}", file=sys.stderr)
+            ok = False
+    return ok
+
+
 def hash_model_files(m: dict, model_dir: pathlib.Path) -> dict[str, str]:
     """SHA-256 por fichero del conjunto cerrado (para manifest.lock, FIND-641)."""
     return {
@@ -269,15 +325,20 @@ def filter_models(manifest: dict, args: argparse.Namespace) -> list[dict]:
 def check_manifest(manifest: dict) -> bool:
     ok = True
     ids = set()
+    # FIND-1003: primero la forma de los campos que se usan como ruta en disco.
+    if not validate_manifest_paths(manifest):
+        ok = False
     for m in manifest.get("models", []):
         for field in ("id", "repo", "rev", "dim", "langs", "license", "group"):
             if field not in m:
                 print(f"[check] FAIL {m.get('id','?')}: falta '{field}'", file=sys.stderr)
                 ok = False
-        if m.get("id") in ids:
-            print(f"[check] FAIL duplicado id {m['id']}", file=sys.stderr)
-            ok = False
-        ids.add(m.get("id"))
+        mid = m.get("id")
+        if isinstance(mid, str):
+            if mid in ids:
+                print(f"[check] FAIL duplicado id {mid}", file=sys.stderr)
+                ok = False
+            ids.add(mid)
         if not isinstance(m.get("dim"), int) or m["dim"] not in (384, 512, 768, 1024, 4096):
             print(f"[check] FAIL {m.get('id')}: dim inválida {m.get('dim')}", file=sys.stderr)
             ok = False
@@ -296,7 +357,7 @@ def check_manifest(manifest: dict) -> bool:
     # FIND-384: default se valida contra los ids del propio manifest (fuente
     # única de verdad), sin literal duplicado del modelo por defecto.
     default_id = manifest.get("default")
-    model_ids = {m.get("id") for m in manifest.get("models", [])}
+    model_ids = {m.get("id") for m in manifest.get("models", []) if isinstance(m.get("id"), str)}
     if not isinstance(default_id, str) or default_id not in model_ids:
         print(f"[check] FAIL default '{default_id}' no existe entre los ids del manifest", file=sys.stderr)
         ok = False
@@ -329,7 +390,7 @@ def main() -> int:
         if args.only:
             raw_wanted = {s.strip() for s in args.only.split(",") if s.strip()}
             wanted = {ALIAS_MAP.get(k, k) for k in raw_wanted}
-            targets = [m for m in manifest.get("models", []) if m["id"] in wanted]
+            targets = [m for m in manifest.get("models", []) if isinstance(m["id"], str) and m["id"] in wanted]
             missing = wanted - {m["id"] for m in targets}
             if missing:
                 print(f"[check] FAIL ids no encontrados: {sorted(missing)}", file=sys.stderr)
@@ -344,7 +405,7 @@ def main() -> int:
         # lock: fail-closed — manifest.lock obligatorio, 1:1 para todos los modelos ONNX
         try:
             lock = load_lock_strict()
-            by_id = {m["id"]: m for m in manifest.get("models", [])}
+            by_id = {m["id"]: m for m in manifest.get("models", []) if isinstance(m["id"], str)}
             lock_by_id = {e.get("id"): e for e in lock.get("models", []) if e.get("id")}
             bad = 0
             for e in lock.get("models", []):
@@ -383,6 +444,12 @@ def main() -> int:
             print(f"[check] FAIL lock inválido o ausente: {e}", file=sys.stderr)
             ok = False
         return 0 if ok else 1
+
+    # FIND-1003: el camino de descarga no pasa por check_manifest; sin este guard
+    # `MODELS_DIR / mid` construia la base fuera del arbol antes de tocar el lock.
+    if not validate_manifest_paths(manifest):
+        print("[error] manifest rechazado: campos de ruta inseguros (ver arriba)", file=sys.stderr)
+        return 1
 
     if args.dry_run:
         targets = filter_models(manifest, args)

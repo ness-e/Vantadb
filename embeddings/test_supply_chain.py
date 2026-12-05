@@ -383,6 +383,105 @@ def test_verify_dir_against_lock_fails_cleanly_on_non_file_entries(
         assert download.verify_dir_against_lock(m, model_dir, lock_entry) is False
 
 
+# FIND-1003: `id` se usa como componente de ruta (`local_dir = MODELS_DIR / mid`,
+# download.py:432) y `check_manifest` validaba el schema y los hashes pero no su
+# FORMA. Un id con `..` mueve la base fuera de MODELS_DIR y el guard de FIND-1002
+# valida contra esa base ya escapada (`contained=True`).
+@pytest.mark.parametrize(
+    "evil_id",
+    ["../../etc", "../../../../Users/evil", "C:/tmp/x", r"..\..\x", "", ".", "..", "a/b", "org/model", "/abs", "C:tmp"],
+)
+def test_check_manifest_rejects_unsafe_id(
+    evil_id: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    models = _sample_models()
+    baseline = download.check_manifest(_minimal_manifest(models, default="m-co-1"))
+    assert baseline is True, "el manifiesto de muestra debe pasar antes de mutar el id"
+    capsys.readouterr()
+
+    models[0]["id"] = evil_id
+    assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is False
+
+    err = capsys.readouterr().err
+    assert f"FAIL id {evil_id!r}" in err, f"el error debe nombrar el id: {err!r}"
+
+
+def test_check_manifest_rejects_non_string_id(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Un id no-str no debe reventar con TypeError: FAIL limpio que lo nombra."""
+    models = _sample_models()
+    models[0]["id"] = ["m-en-1"]  # type: ignore[assignment]
+    manifest = _minimal_manifest(models, default="m-co-1")
+    assert download.check_manifest(manifest) is False
+    err = capsys.readouterr().err
+    assert "id" in err and "no es str" in err, err
+
+    # Y end-to-end por --check (con --only, que indexa por id): rc != 0, sin traceback.
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(download, "MANIFEST", manifest_file)
+    monkeypatch.setattr(download, "LOCK", tmp_path / "missing.lock")
+    monkeypatch.setattr(sys, "argv", ["download.py", "--check", "--only", "m-co-1"])
+    assert download.main() == 1
+
+
+@pytest.mark.parametrize("evil_onnx", ["../../../evil.onnx", "C:/tmp/evil.onnx", r"..\evil.onnx"])
+def test_check_manifest_rejects_unsafe_onnx(
+    evil_onnx: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`onnx` es una ruta relativa dentro del dir del modelo: no puede escapar."""
+    models = _sample_models()
+    models[0]["onnx"] = evil_onnx
+    assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is False
+    err = capsys.readouterr().err
+    assert f"FAIL {models[0]['id']!r}: onnx" in err, err
+
+
+def test_download_rejects_unsafe_id_before_touching_disk(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """El camino de DESCarga (no solo --check) debe fallar antes de crear nada."""
+    evil = "../../../../evil-model"
+    models = _sample_models()
+    models[0]["id"] = evil
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(_minimal_manifest(models, default="m-co-1")), encoding="utf-8")
+    models_dir = tmp_path / "models"
+
+    monkeypatch.setattr(download, "MANIFEST", manifest_file)
+    monkeypatch.setattr(download, "MODELS_DIR", models_dir)
+    monkeypatch.setattr(download, "LOCK", tmp_path / "missing.lock")
+    downloaded: list[dict] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        SimpleNamespace(
+            HfApi=lambda: SimpleNamespace(repo_info=lambda *_a, **_kw: SimpleNamespace(sha="0" * 40)),
+            snapshot_download=lambda **kw: downloaded.append(kw),
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["download.py", "--only", evil])
+
+    assert download.main() != 0
+    err = capsys.readouterr().err
+    assert f"FAIL id {evil!r}" in err, f"debe fallar por el id, no por el lock ausente: {err!r}"
+    assert downloaded == [], "no debe intentar descargar con un id que escapa"
+    assert not models_dir.exists(), "no debe crear el arbol de modelos"
+    assert not (tmp_path / "evil-model").exists(), "no debe crear la base escapada"
+
+
+def test_repo_manifest_passes_check_manifest(capsys: pytest.CaptureFixture[str]) -> None:
+    """Blast radius FIND-1003: los 10 ids reales deben seguir cargando."""
+    manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
+    assert download.check_manifest(manifest) is True
+    assert len(manifest["models"]) == 10
+    # Decision medida, no asumida: ningun id real trae separador, asi que la regla
+    # es "componente unico" y no "relativo contenido".
+    for m in manifest["models"]:
+        assert download._path_component_error(m["id"]) is None, m["id"]
+
+
 def test_download_fail_closed_without_update_lock(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     good_onnx = b"good-onnx-content"
     good_tok = b"good-tokenizer-content"
