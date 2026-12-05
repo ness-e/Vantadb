@@ -234,3 +234,45 @@ wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
 - **Task file:** [FIND-261](../tasks/FIND-261.md)
 - **Qué se arregló:** La fila estaba **refutada** (la rama `else` existia desde `82d518acb`): el fail-open real era la agregacion — manifiesto con listas vacias = cero verificaciones y `ALL GREEN`. Tres guardas fail-closed + 2 seams de test. Camino real identico: `-Tag v0.9.0` → 29 OK.
 - **Deuda:** La seccion de assets compara la **presencia** de los 5 `.sha256`, no su contenido (el contenido solo se compara para la plataforma del runner en `-Smoke`).
+
+## Hallazgos pendientes de registrar (5 filas, bloquedas por WIP ajeno en `Backlog.md`)
+
+> Redactadas y medidas el 2026-12-04 durante la ejecución de la wave 1-2. **No se
+> ingresaron al Backlog** porque `docs/dev/Backlog.md` tenía trabajo sin commitear
+> de otro carril (sección «Gobernanza 2026-12-04», `FIND-972…976`) y el dueño del
+> repo decidió esperar a que ese carril commitee (decisión 2026-12-04).
+> IDs `FIND-977…981`: el rango 972-976 lo ocupa ese carril.
+> Agrupadas por **consecuencia**, no por fichero (regla anti-proliferación).
+
+### `FIND-977` — Alta — el tren de release NO publica `vantadb-node`
+
+- **Qué:** `.github/workflows/release.yml:198` tiene el dispatch del fan-out **comentado**; `release-npm-node.yml:5-11` es solo `workflow_dispatch`. La publicación de `vantadb-node` depende de que alguien se acuerde de dispararla a mano.
+- **Medición:** `.github/workflows/release.yml:198` (dispatch comentado) · `.github/workflows/release-npm-node.yml:5-11` (`workflow_dispatch`, `publish` default true) · `npm view vantadb-node version dist-tags --json` → `0.9.0`, `latest=0.9.0` · `npm view vantadb-node@0.10.0 version` → `E404`.
+- **Por qué Alta:** es un release que se publica a medias en silencio. El runbook ya lo dice (`PUBLISH.md`, bloque «Measured state»), pero el automatismo no existe.
+
+### `FIND-978` — Alta — los workflows de publish aceptan tags pre-release
+
+- **Qué:** `release-verify.yml` ya rechaza `v0.9.0-rc.1` (cerrado hoy en `FIND-262`), pero los workflows que **publican** disparan con `startsWith(github.ref, 'refs/tags/v')`, que acepta cualquier sufijo.
+- **Medición:** `release-wheels.yml:181,269` · `release-adapters.yml:147` · `release-npm-node.yml` / `release-npm-wasm.yml` (mismo predicado). Contra el gate nuevo: `v0.9.0-rc.1` → rechazado en verify, aceptado en publish.
+- **Por qué Alta:** el gate dejó de mentir; el disparador sigue siendo permisivo. Un tag `-rc` publica.
+
+### `FIND-979` — Alta — el lock de `vantadb-ts` declara otra versión del paquete vecino y el check no lo ve
+
+- **Qué:** `vantadb-ts/package-lock.json` registra `packages["../vantadb-node"].version = "0.9.0"` mientras `vantadb-node/package.json` está en `0.10.0`. `sync-workspace-version.mjs --check` sale **verde** porque solo audita la raíz y `packages[""]`.
+- **Medición:** `node scripts/docs/sync-workspace-version.mjs --check` → `OK: All 22 manifests synchronized` · `rg -n 'vantadb-node' vantadb-ts/package-lock.json` → `"version": "0.9.0"` · `vantadb-node/package.json` → `0.10.0`.
+- **Por qué Alta:** es el mismo defecto que `FIND-479` acaba de cerrar, un nivel más arriba: el chequeo no cubre lo que anuncia cubrir.
+
+### `FIND-980` — Media — gates que miran menos de lo que anuncian (3 instancias)
+
+- **Qué (contenedora, 3 instancias):**
+  1. `release-manifest.json` `documented_only` cubre **2 de 8** crates con `publish = false` (`vantadb-wasm`, `vantadb-node`, `vantadb-python`, `vantadb-mcp`, `vantadb-server`, `vanta-proxy`, `vantadb-ffi-core`, `fuzz`), y **ningún gate detecta un `reason` que quedó viejo**.
+  2. `scripts/verify-release.ps1` compara la **presencia** de los 5 `.sha256`, no su **contenido** (el contenido solo se compara para la plataforma del runner en `-Smoke`).
+  3. `sync-workspace-version.mjs --check` solo audita raíz + `packages[""]` (ver `FIND-979`).
+- **Medición:** `rg -n 'publish = false' --glob '**/Cargo.toml' .` → 8 · `release-manifest.json` `documented_only.Count` → 2 (tras `FIND-480`) · `verify-release.ps1 -Tag v0.9.0` → 29 OK sin comparar contenido.
+- **Por qué Media:** ninguno publica algo roto hoy; todos certifican más de lo que verifican.
+
+### `FIND-981` — Media — documentos que afirman que `vantadb-node` nunca se publicó (+2 números sin fuente)
+
+- **Qué (barrido, 5 documentos + 2 claims):** `docs/dev/workflow/gate-docs-21.md:22` · `docs/dev/architecture/adr/ADR-0045:40,125,136` y `ADR-0030:34,40` (**ADRs aceptados: inmutables → nota de supersesión, no edición**) · `docs/dev/avance/activo/ci-cd.md:476` · `docs/dev/strategy/VantaDB-Informe-Analisis-Completo.md:485` · `docs/dev/plans/artifacts/bnd-08-publish-checklist.md:18`. Además `docs/user/COMPARISON.md:143` cita `MAX_K = 1_000` en `vantadb-python/src/lib.rs:43` cuando el real es `src/config.rs:96` = `10_000`, y `:64` etiqueta `Recall@10 0.9560` como «10K vectors» cuando `BENCHMARKS.md:28` dice **50K**.
+- **Medición:** `npm view vantadb-node version dist-tags --json` → `0.9.0` (publicado) · `npm view vantadb-node time --json` → `0.9.0` el `2026-10-20T07:20:44Z` · `src/config.rs:96` → `MAX_K = 10_000` · `BENCHMARKS.md:28` → 50K.
+- **Por qué Media:** no rompe nada; hace que cinco documentos enseñen un estado falso. Clase ya cerrada en `FIND-474` para `PUBLISH.md`.
