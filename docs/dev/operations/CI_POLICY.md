@@ -49,7 +49,7 @@ governance semantics are excluded from the default fast lane.
 |-----|-------------|
 | `fmt` | Format Check — `cargo fmt --check` |
 | `clippy` | Clippy Lints — `cargo clippy -- -D warnings` |
-| `test` | Tests (Linux) — nextest audit profile |
+| `test` | Tests (Linux) — nextest audit profile. **The only *required* lane built with `encryption` (FIND-1015):** 169 tests exist *only* with the feature (`src/lib.rs:62`→`crypto`, `backends/mod.rs:6`→`kv_crypto`, `storage/engine/tests/mod.rs:27`→`encryption`, two whole-file test files, the inline `#[cfg(all(test, feature = "encryption"))]` modules and 20 per-test gated) and they gated nothing: `miri` (`:1609/:1651`) compiles the feature but filters by the `miri` test name, and CERT (`snapshot-certification.yml:259,:264,:313`) runs a 14-test slice, path-filtered and not required. 149 tests now gate. Cost: **+1.5-4 min once** (`aes-gcm` + `ring` if absent + the rebuild of `vantadb` and `vantadb-server`) and **≤1 min warm**; a dedicated job would cost **+6-12 min per push** (1.5-3 min of setup plus a cold graph or cache thrash on `linux-stable`). Windows/macOS keep the plaintext combination on purpose: 4 `cfg(not(feature = "encryption"))` tests (`index/serialize/file.rs:964`, `src/server/bootstrap.rs:1106`) assert the "encrypted file without the feature" path |
 | `test-windows` | Tests (Windows) — nextest ci-windows profile |
 | `test-macos` | Tests (macOS) — nextest audit profile |
 | `msrv` | MSRV Check (1.94.1) |

@@ -745,8 +745,36 @@ jobs:
         # FIND-392: explicit -p per default-member (vantadb, python, memory,
         # server, mcp) preserves prior default-members coverage; --locked
         # prevents Cargo.lock drift.
+        #
+        # FIND-1015 (2026-12-05): `encryption` makes THIS the only *required*
+        # lane that runs the encryption-gated suite - 169 tests exist only with
+        # the feature (`src/lib.rs:62` -> crypto, `backends/mod.rs:6` ->
+        # kv_crypto, `storage/engine/tests/mod.rs:27` -> encryption, two
+        # whole-file test files, the inline `#[cfg(all(test, ...))]` modules and
+        # 20 per-test gated). They gated nothing: `encryption` is not in
+        # `default` (Cargo.toml:156), `miri` (:1609/:1651) compiles it but
+        # filters by the `miri` test name, and CERT (snapshot-certification.yml
+        # :259,:264,:313) runs a 14-test slice of it, path-filtered and not a
+        # required check. 149 tests now gate.
+        # Why here and not a dedicated job, measured: this job already compiles
+        # the graph, so the delta is one more feature fingerprint - `aes-gcm`
+        # (+ small deps), `ring` if it is not already there (`tls` pulls
+        # rustls 0.23, whose default provider is aws-lc-rs), and the rebuild of
+        # `vantadb` + `vantadb-server` (+1.5-4 min once: the measured analog is
+        # `Clippy per-crate feature combination` at :350-352, +1-3 min in CI for
+        # a second feature set of one crate), then <=1 min warm (149 tests at
+        # the 0.105 s/test measured in CI_POLICY STABLE-09; the ceiling is
+        # `encryption_chaos`, which opens real databases). A new job pays
+        # 1.5-3 min of setup before compiling, plus a cold graph or cache thrash
+        # on `linux-stable` (+6-12 min per push), plus a new required check.
+        # The cache win is a risk, not a guarantee: `linux-stable` already
+        # exceeds the 10 GB budget (FIND-961 / FIND-963).
+        # NOT on Windows/macOS on purpose: 4 `cfg(not(feature = "encryption"))`
+        # tests (`index/serialize/file.rs:964` and `server/bootstrap.rs:1106,
+        # :1125,:1136`) assert the "encrypted file in a build without the
+        # feature" path, so that half of the matrix must stay plaintext.
         run:
-          cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
+          cargo nextest run --profile audit --features encryption,cli,arrow,tls,opentelemetry
           -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
           --locked
 
