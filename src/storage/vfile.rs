@@ -1220,21 +1220,49 @@ impl File {
         self.remap_mut()
     }
 
-    /// Read a `DiskNodeHeader` from the given aligned offset, if valid.
+    /// Read a `DiskNodeHeader` from the given aligned offset, **lossily**.
+    ///
+    /// `None` means "no header": the slot is unaligned, the offset is past the
+    /// segment, the record cannot be decrypted, or its header is corrupt — all
+    /// of them collapse here. This is the probe the cursor walks use (a scan
+    /// stops on the first `None`), and its contract is unchanged.
+    ///
+    /// A caller that must tell **absent** from **undecodable** uses
+    /// [`Self::try_read_header`]; this method is exactly
+    /// `try_read_header(offset).ok().flatten()`.
+    pub fn read_header(&self, offset: u64) -> Option<DiskNodeHeader> {
+        self.try_read_header(offset).ok().flatten()
+    }
+
+    /// Read a `DiskNodeHeader` from the given aligned offset, **strictly**
+    /// (FIND-509).
+    ///
+    /// * `Ok(Some(header))` — the slot holds a decodable, validated header.
+    /// * `Ok(None)` — **there is no record at `offset`**: the offset is past
+    ///   the segment, or (an encrypted segment is preallocated) the cleartext
+    ///   `[u32 blob_len]` prefix is `0`, which marks the end of the written
+    ///   region.
+    /// * `Err` — **there is** a record and it cannot be decoded, decrypted or
+    ///   validated. The error names the cause **and** the offset
+    ///   (`EncryptionCorrupt` / `EncryptionKeyRejected` carry the record
+    ///   offset; a slot that is not 64-byte aligned is a `Validation`).
     ///
     /// Central guard (INV-024 M-1 / AUDIT-03): rejects headers whose vector
     /// payload offset is not 4-byte aligned. `vector_offset` is file data and
     /// is never validated by the writer path on load; a corrupt or adversarial
     /// file could otherwise produce a misaligned `&[f32]` at every
     /// `from_raw_parts` call site (search.rs, archive.rs, engine/ops.rs) — UB
-    /// in release. All 7 sites read headers through this function, so the
-    /// invariant is enforced in one place.
+    /// in release.
     ///
-    /// In an **encrypted** segment the header lives inside the AEAD
-    /// envelope, so it has to be decrypted first. A failure (wrong key,
-    /// tampered blob) is reported as "no header" here; the callers that need
-    /// the distinction use `File::read_node`, which propagates the error.
-    pub fn read_header(&self, offset: u64) -> Option<DiskNodeHeader> {
+    /// In an **encrypted** segment the header lives inside the AEAD envelope,
+    /// so the record has to be decrypted first (ADR-0057 W3).
+    pub fn try_read_header(&self, offset: u64) -> Result<Option<DiskNodeHeader>> {
+        if !offset.is_multiple_of(STORAGE_ALIGNMENT) {
+            return Err(Error::Validation {
+                field: "offset".into(),
+                reason: format!("header slot {offset} is not {STORAGE_ALIGNMENT}-byte aligned"),
+            });
+        }
         if self.is_encrypted() {
             #[cfg(feature = "encryption")]
             {
@@ -1243,26 +1271,39 @@ impl File {
                 if let Some(bytes) = self.mirror_plaintext() {
                     return header_from_plaintext(bytes, offset);
                 }
-                return self.read_header_encrypted(offset).ok().flatten();
+                return self.read_header_encrypted(offset);
             }
             #[cfg(not(feature = "encryption"))]
             {
                 // Unreachable: a build without the `encryption` feature
                 // refuses to open a v3 segment (the constructor rejects it).
-                return None;
+                return Err(Error::storage_corrupted(format!(
+                    "segment {} is encrypted (v{}) but this build has no \
+                     'encryption' feature",
+                    self.path.display(),
+                    self.format_version
+                )));
             }
         }
         let header_size = std::mem::size_of::<DiskNodeHeader>() as u64;
-        let end = offset.checked_add(header_size)?;
-        if end > self.size || !offset.is_multiple_of(STORAGE_ALIGNMENT) {
-            return None;
+        let Some(end) = offset.checked_add(header_size) else {
+            return Err(Error::storage_corrupted(format!(
+                "header at offset {offset}: the {header_size}-byte record overflows the \
+                 address space"
+            )));
+        };
+        if end > self.size {
+            // Past the end of the segment: nothing was ever written there.
+            return Ok(None);
         }
-        let slice = &self.mmap_bytes()[offset as usize..end as usize];
-        let header = DiskNodeHeader::read_from_bytes(slice).ok()?;
-        if !header.vector_offset.is_multiple_of(4) {
-            return None;
-        }
-        Some(header)
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(None);
+        };
+        let slice = &self.mmap_bytes()[start..start + header_size as usize];
+        let header = DiskNodeHeader::read_from_bytes(slice)
+            .map_err(|e| Error::storage_corrupted(format!("header at offset {offset}: {e}")))?;
+        validate_vector_offset(&header, offset)?;
+        Ok(Some(header))
     }
 
     /// Write a `DiskNodeHeader` at the given aligned offset, replacing existing bytes.
@@ -1329,7 +1370,7 @@ impl File {
     /// Returns `false` when there is no node at `offset`.
     pub(crate) fn set_tombstone(&mut self, offset: u64, tombstoned: bool) -> Result<bool> {
         if !self.is_encrypted() {
-            let Some(mut header) = self.read_header(offset) else {
+            let Some(mut header) = self.try_read_header(offset)? else {
                 return Ok(false);
             };
             let was = (header.flags & crate::storage::engine::FLAG_TOMBSTONE) != 0;
@@ -1697,6 +1738,10 @@ impl File {
                 decrypt_probe::record_mirror_refused(self.size, budget);
                 return SegmentMirror::new(0);
             };
+            let Some(record) = record else {
+                // The preallocated tail (`blob_len == 0`): the walk ended above.
+                break;
+            };
             let Ok(plaintext) = crypto.open_node(segment, offset, record) else {
                 decrypt_probe::record_mirror_refused(self.size, budget);
                 return SegmentMirror::new(0);
@@ -1732,7 +1777,10 @@ impl File {
     /// path used to materialise the whole 6 KB payload to read 64 bytes of
     /// header.
     fn read_header_encrypted(&self, offset: u64) -> Result<Option<DiskNodeHeader>> {
-        let Some(blob) = self.decrypt_blob(offset)? else {
+        let Some(blob) = self
+            .decrypt_blob(offset)
+            .map_err(|e| with_record_offset(e, offset))?
+        else {
             return Ok(None);
         };
         Ok(Some(header_from_blob(&blob, offset)?))
@@ -1845,7 +1893,11 @@ impl File {
             });
         };
         // The ciphertext is read **in place** out of the mapping: no copy.
-        let record = self.read_record_bytes(offset)?;
+        let Some(record) = self.read_record_bytes(offset)? else {
+            // No record at that slot (`blob_len == 0` in the preallocated tail):
+            // that is "absent", not "corrupt" (FIND-509).
+            return Ok(None);
+        };
         let segment = crate::storage::vfile_crypto::segment_identifier(&self.path);
         let aead_start = probe.then(std::time::Instant::now);
         let plaintext = crypto.open_node(segment, offset, record)?;
@@ -1876,25 +1928,31 @@ impl File {
     /// The bytes are **borrowed from the mapping**: the AEAD only reads them,
     /// so there is no reason to copy the ciphertext out first (FIND-598,
     /// Paso 0).
-    fn read_record_bytes(&self, offset: u64) -> Result<&[u8]> {
+    ///
+    /// `Ok(None)` = **no record** at that offset: the slot is past the mapping,
+    /// or its cleartext length prefix is `0` — the segment is preallocated and
+    /// `blob_len == 0` marks the boundary of the written region (the same
+    /// signal `build_mirror` reads). `Err` = a record **starts** there and its
+    /// structure is broken (FIND-509).
+    fn read_record_bytes(&self, offset: u64) -> Result<Option<&[u8]>> {
         use crate::storage::vfile_crypto::{RECORD_PREFIX_LEN, TAG_LEN};
         let bytes = self.mmap_bytes();
-        let start = offset as usize;
-        if start
-            .checked_add(RECORD_PREFIX_LEN)
-            .is_none_or(|p| p > bytes.len())
-        {
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(None);
+        };
+        if start >= bytes.len() {
+            return Ok(None);
+        }
+        let Some(prefix) = bytes.get(start..start + RECORD_PREFIX_LEN) else {
             return Err(Error::EncryptionCorrupt {
                 artifact: crate::storage::vfile_crypto::ARTIFACT.to_string(),
                 detail: format!("node record at offset {offset} is truncated"),
             });
+        };
+        let blob_len = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
+        if blob_len == 0 {
+            return Ok(None);
         }
-        let blob_len = u32::from_le_bytes([
-            bytes[start],
-            bytes[start + 1],
-            bytes[start + 2],
-            bytes[start + 3],
-        ]) as usize;
         let end = start
             .checked_add(RECORD_PREFIX_LEN)
             .and_then(|s| s.checked_add(blob_len))
@@ -1907,7 +1965,7 @@ impl File {
                 ),
             });
         }
-        Ok(&bytes[start..end])
+        Ok(Some(&bytes[start..end]))
     }
 }
 
@@ -1952,23 +2010,62 @@ fn mirror_words<'m>(mirror: &'m [u8], offset: u64, header: &DiskNodeHeader) -> O
     (words.len() == full_vector_words(header)?).then_some(words)
 }
 
+/// Reject a header whose vector payload address is not 4-byte aligned
+/// (`INV-024 M-1` / AUDIT-03). The error names the slot **and** the field:
+/// a caller that only sees `Result` must be able to say which record lied.
+fn validate_vector_offset(header: &DiskNodeHeader, offset: u64) -> Result<()> {
+    if !header.vector_offset.is_multiple_of(4) {
+        return Err(Error::storage_corrupted(format!(
+            "header at offset {offset} has vector_offset {} which is not 4-byte aligned",
+            header.vector_offset
+        )));
+    }
+    Ok(())
+}
+
+/// Attach the record offset to a decryption failure.
+///
+/// The AEAD cannot tell a wrong key from tampered data, so the variant is
+/// `EncryptionKeyRejected` — but the variant carries only the artefact name.
+/// A caller that has nothing but the error has to know **which** slot failed
+/// (FIND-509), so the offset goes into the artefact label.
+#[cfg(feature = "encryption")]
+fn with_record_offset(err: Error, offset: u64) -> Error {
+    match err {
+        Error::EncryptionKeyRejected { artifact } => Error::EncryptionKeyRejected {
+            artifact: format!("{artifact} at node offset {offset}"),
+        },
+        other => other,
+    }
+}
+
 /// The header of the node at `offset` out of a **plaintext mirror**.
 ///
-/// It is the plaintext path's guard (`INV-024 M-1`): reject a misaligned slot
-/// or a `vector_offset` that is not 4-aligned, so no caller can build a
-/// misaligned `&[f32]` from a corrupt file.
+/// The mirror is the decrypted plaintext of the whole segment, so the header
+/// lives at the same byte offset the record occupies on disk. It is the
+/// plaintext path's guard (`INV-024 M-1`) with the FIND-509 contract: absent
+/// (`Ok(None)`) when the offset is past the mirrored region, `Err` when the
+/// bytes there cannot be validated.
 #[cfg(feature = "encryption")]
-fn header_from_plaintext(bytes: &[u8], offset: u64) -> Option<DiskNodeHeader> {
+fn header_from_plaintext(bytes: &[u8], offset: u64) -> Result<Option<DiskNodeHeader>> {
     let header_size = std::mem::size_of::<DiskNodeHeader>();
-    let end = offset.checked_add(header_size as u64)?;
-    if !offset.is_multiple_of(STORAGE_ALIGNMENT) || end > bytes.len() as u64 {
-        return None;
+    let Some(end) = offset.checked_add(header_size as u64) else {
+        return Err(Error::storage_corrupted(format!(
+            "header at offset {offset}: the {header_size}-byte record overflows the \
+             address space"
+        )));
+    };
+    if end > bytes.len() as u64 {
+        return Ok(None);
     }
-    let header = DiskNodeHeader::read_from_bytes(&bytes[offset as usize..end as usize]).ok()?;
-    if !header.vector_offset.is_multiple_of(4) {
-        return None;
-    }
-    Some(header)
+    let Ok(start) = usize::try_from(offset) else {
+        return Ok(None);
+    };
+    let slice = &bytes[start..end as usize];
+    let header = DiskNodeHeader::read_from_bytes(slice)
+        .map_err(|e| Error::storage_corrupted(format!("header at offset {offset}: {e}")))?;
+    validate_vector_offset(&header, offset)?;
+    Ok(Some(header))
 }
 
 impl crate::index_port::sealed::Sealed for File {}
@@ -1979,6 +2076,12 @@ impl crate::index_port::VectorStoreRef for File {
     fn read_header(&self, offset: u64) -> Option<DiskNodeHeader> {
         // Inherent method wins — deliberate delegation.
         self.read_header(offset)
+    }
+
+    fn is_encrypted(&self) -> bool {
+        // Same: the inherent `File::is_encrypted` reads the format from the
+        // bytes on disk, never from configuration (ADR-0057 D1).
+        self.is_encrypted()
     }
 
     fn mmap_bytes(&self) -> &[u8] {
@@ -2630,6 +2733,91 @@ mod tests {
         reader.read_exact(&mut out).unwrap();
         assert_eq!(&out, payload);
     }
+
+    // ── FIND-509: "no header" vs "header that cannot be decoded" ─────────
+    //
+    // `read_header -> Option` collapsed both answers into `None`, so a corrupt
+    // record took the caller's benign branch ("no node here"). The strict form
+    // `try_read_header -> Result<Option<_>>` separates them: `Ok(None)` is
+    // *absent*, `Err` is *present and undecodable* — and the error names the
+    // offset. `read_header` stays as the documented lossy projection.
+
+    #[test]
+    fn try_read_header_past_the_end_is_absent_not_an_error() {
+        let vf = File::create_in_memory(256);
+        // No slot exists past `size`: that is "no header", not a failure.
+        assert!(matches!(vf.try_read_header(1024), Ok(None)));
+        assert!(matches!(vf.try_read_header(256), Ok(None)));
+        // The lossy form says the same thing, without the distinction.
+        assert!(vf.read_header(1024).is_none());
+    }
+
+    #[test]
+    fn try_read_header_reads_a_valid_header() {
+        let mut vf = File::create_in_memory(256);
+        let header = DiskNodeHeader::new(42);
+        vf.write_header(STORAGE_ALIGNMENT, &header).unwrap();
+
+        let read = vf
+            .try_read_header(STORAGE_ALIGNMENT)
+            .expect("a valid header is not an error")
+            .expect("the header is there");
+        assert_eq!(read.id, 42);
+        assert_eq!(
+            vf.read_header(STORAGE_ALIGNMENT),
+            Some(read),
+            "the lossy form must be the exact projection of the strict one"
+        );
+    }
+
+    /// The task's acceptance case, in the clear: a **flipped byte of a header
+    /// that existed** must be `Err`, never `Ok(None)`.
+    #[test]
+    fn flipped_header_byte_is_an_error_not_an_absent_header() {
+        let mut vf = File::create_in_memory(256);
+        let mut header = DiskNodeHeader::new(9);
+        header.vector_offset = 8; // 4-byte aligned and in bounds: valid
+        header.vector_len = 2;
+        vf.write_header(STORAGE_ALIGNMENT, &header).unwrap();
+        assert!(vf.try_read_header(STORAGE_ALIGNMENT).unwrap().is_some());
+
+        // Flip the low bit of `vector_offset` (field at byte 32 of the 64-byte
+        // header). The bytes are now structurally decodable but the payload
+        // address is no longer 4-byte aligned — the INV-024 M-1 guard.
+        let at = STORAGE_ALIGNMENT as usize + 32;
+        vf.mmap_bytes_mut().unwrap()[at] ^= 0b1;
+
+        let err = vf
+            .try_read_header(STORAGE_ALIGNMENT)
+            .expect_err("a corrupted header must not read as 'no header'");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&STORAGE_ALIGNMENT.to_string()),
+            "the error must name the offset: {msg}"
+        );
+        assert!(
+            msg.contains("vector_offset"),
+            "the error must name the cause: {msg}"
+        );
+
+        // The lossy form keeps the contract of HEAD (documented in its doc).
+        assert!(
+            vf.read_header(STORAGE_ALIGNMENT).is_none(),
+            "lossy projection: the caller that needs the distinction uses try_read_header"
+        );
+    }
+
+    #[test]
+    fn try_read_header_rejects_a_misaligned_slot() {
+        let vf = File::create_in_memory(256);
+        let err = vf
+            .try_read_header(1)
+            .expect_err("a slot that cannot exist is a caller error, not 'no header'");
+        assert!(
+            err.to_string().contains("aligned"),
+            "the error must say why: {err}"
+        );
+    }
 }
 
 // ─── FIND-598 (Paso 0): the encrypted read path ─────────────────────────
@@ -3088,5 +3276,78 @@ mod encryption_tests {
         // The whole backing buffer is wiped, not just the `len` prefix: the
         // tail of the last `u64` word must not leak two bytes of plaintext.
         assert!(blob.words_raw().iter().all(|&w| w == 0));
+    }
+
+    // ── FIND-509, the encrypted half ─────────────────────────────────────
+    // The in-the-clear cases (absent / valid / flipped byte / misaligned slot)
+    // live in `mod tests`, which runs with the default features. These two
+    // cover the v4 segment: the `blob_len == 0` boundary is *absent*, a
+    // tampered record is *corrupt* and the error names the offset.
+
+    /// Past the region the **mirror** covers: `header_from_plaintext` answers
+    /// `Ok(None)` at its edge. (The `blob_len == 0` branch of
+    /// `read_record_bytes` has its own test below — the mirror answers first
+    /// here, so this one alone would stay green if that branch were deleted.)
+    #[test]
+    fn encrypted_unwritten_slot_is_absent_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, _index, offsets) = segment(dir.path(), "enc.vanta", &vectors(), true);
+        // Far past the last record, still inside the preallocated 64 KiB.
+        let empty = *offsets.last().expect("records") + 4096;
+        assert!(matches!(file.try_read_header(empty), Ok(None)));
+        assert!(file.read_header(empty).is_none());
+    }
+
+    /// The **`blob_len == 0` branch** of `read_record_bytes`: the preallocated
+    /// tail of an encrypted segment is *absent*, never "corrupt" (FIND-509).
+    ///
+    /// The mirror must be pinned empty for this to be the path under test: a
+    /// built mirror answers from its own edge before `read_record_bytes` runs
+    /// (`without_mirror` is the module's idiom for the cache path).
+    #[test]
+    fn encrypted_zero_length_prefix_is_absent_on_the_cache_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut file, _index, offsets) = segment(dir.path(), "enc.vanta", &vectors(), true);
+        without_mirror(&mut file);
+        let empty = *offsets.last().expect("records") + 4096;
+
+        assert!(
+            matches!(file.try_read_header(empty), Ok(None)),
+            "a zero length prefix marks the end of the written region, not corruption"
+        );
+    }
+
+    /// The task's acceptance case, in a **v4 segment**: a flipped byte of the
+    /// ciphertext of a record that existed must be `Err` naming the offset.
+    #[test]
+    fn encrypted_corrupt_header_is_an_error_not_an_absent_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("enc.vanta");
+        let (file, _index, offsets) = segment(dir.path(), "enc.vanta", &vectors(), true);
+        let offset = offsets[0];
+        assert!(
+            file.try_read_header(offset).expect("clean").is_some(),
+            "the record is there before the corruption"
+        );
+        // Close first: the mirror/cache of the live handle are not the subject.
+        drop(file);
+
+        // Flip one byte of the ciphertext (record prefix 4 B + nonce 12 B).
+        let mut raw = std::fs::read(&path).expect("read the segment");
+        raw[offset as usize + 16] ^= 0x01;
+        std::fs::write(&path, &raw).expect("write the segment back");
+
+        let reopened = File::open_encrypted(path, 0, &[0x11; 32]).expect("the segment reopens");
+        let err = reopened
+            .try_read_header(offset)
+            .expect_err("a tampered record must not read as 'no header'");
+        assert!(
+            err.to_string().contains(&offset.to_string()),
+            "the error must name the offset {offset}: {err}"
+        );
+        assert!(
+            reopened.read_header(offset).is_none(),
+            "lossy projection: the corruption is still invisible to read_header"
+        );
     }
 }

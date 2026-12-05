@@ -171,7 +171,12 @@ impl CPIndex {
 
             if let Some(neighbors_list) = neighbors {
                 if graph::should_prefetch() {
-                    if let Some(vs) = vector_store {
+                    // FIND-509: an encrypted segment keeps `vector_offset` as an
+                    // **in-blob** index (`ENCRYPTED_PAYLOAD_OFFSET`, 64), not a
+                    // file address (FIND-545) — the hint would touch the
+                    // cleartext header block instead of the payload, so the
+                    // store is filtered out and nothing is paid for it.
+                    if let Some(vs) = vector_store.filter(|vs| !vs.is_encrypted()) {
                         let mmap_base = vs.mmap_bytes().as_ptr();
                         let mmap_len = vs.mmap_bytes().len();
                         for &pf_neighbor_id in neighbors_list.iter() {

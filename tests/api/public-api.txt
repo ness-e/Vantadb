@@ -3850,11 +3850,13 @@ pub fn vantadb::index::IndexBackend::mmap_path(&self) -> core::option::Option<&s
 pub fn vantadb::index::IndexBackend::mmap_resident_bytes(&self) -> core::option::Option<u64>
 pub fn vantadb::index::IndexBackend::sync_to_mmap(&mut self) -> core::io::error::Result<()>
 pub trait vantadb::index_port::VectorStoreRef: core::marker::Send + core::marker::Sync
+pub fn vantadb::index_port::VectorStoreRef::is_encrypted(&self) -> bool
 pub fn vantadb::index_port::VectorStoreRef::mmap_bytes(&self) -> &[u8]
 pub fn vantadb::index_port::VectorStoreRef::read_full_vector(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'_, [f32]>>
 pub fn vantadb::index_port::VectorStoreRef::read_full_vector_shared(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<vantadb::index_port::NodeVector<'_>>
 pub fn vantadb::index_port::VectorStoreRef::read_header(&self, u64) -> core::option::Option<vantadb::node::DiskNodeHeader>
 impl vantadb::index_port::VectorStoreRef for vantadb::storage::vfile::File
+pub fn vantadb::storage::vfile::File::is_encrypted(&self) -> bool
 pub fn vantadb::storage::vfile::File::mmap_bytes(&self) -> &[u8]
 pub fn vantadb::storage::vfile::File::read_full_vector(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'_, [f32]>>
 pub fn vantadb::storage::vfile::File::read_full_vector_shared(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<vantadb::index_port::NodeVector<'_>>
@@ -7801,11 +7803,13 @@ pub fn vantadb::storage::vfile::File::open(std::path::PathBuf, u64) -> vantadb::
 pub fn vantadb::storage::vfile::File::open_read_only(std::path::PathBuf) -> vantadb::error::Result<Self>
 pub fn vantadb::storage::vfile::File::read_header(&self, u64) -> core::option::Option<vantadb::node::DiskNodeHeader>
 pub fn vantadb::storage::vfile::File::save_cursor(&mut self) -> vantadb::error::Result<()>
+pub fn vantadb::storage::vfile::File::try_read_header(&self, u64) -> vantadb::error::Result<core::option::Option<vantadb::node::DiskNodeHeader>>
 pub fn vantadb::storage::vfile::File::warmup_top_layers(&self, usize)
 pub fn vantadb::storage::vfile::File::write_header(&mut self, u64, &vantadb::node::DiskNodeHeader) -> vantadb::error::Result<()>
 impl core::marker::Send for vantadb::storage::vfile::File
 impl core::marker::Sync for vantadb::storage::vfile::File
 impl vantadb::index_port::VectorStoreRef for vantadb::storage::vfile::File
+pub fn vantadb::storage::vfile::File::is_encrypted(&self) -> bool
 pub fn vantadb::storage::vfile::File::mmap_bytes(&self) -> &[u8]
 pub fn vantadb::storage::vfile::File::read_full_vector(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<alloc::borrow::Cow<'_, [f32]>>
 pub fn vantadb::storage::vfile::File::read_full_vector_shared(&self, u64, &vantadb::node::DiskNodeHeader) -> core::option::Option<vantadb::index_port::NodeVector<'_>>

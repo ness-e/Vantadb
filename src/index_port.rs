@@ -80,6 +80,17 @@ pub struct FreshHnswReport {
 pub trait VectorStoreRef: Send + Sync {
     /// Read a node header at `offset` (`None` = out of range / corrupt).
     fn read_header(&self, offset: u64) -> Option<DiskNodeHeader>;
+    /// Whether this store keeps its segment **encrypted** (ADR-0057).
+    ///
+    /// Search uses it to skip the `madvise` prefetch hint: in an encrypted
+    /// segment `DiskNodeHeader::vector_offset` is an **in-blob** offset
+    /// (`ENCRYPTED_PAYLOAD_OFFSET`, 64), not a file address, so the hint would
+    /// prefetch the cleartext file header instead of the payload — useless, and
+    /// it costs the header read (FIND-509). Default `false` keeps every
+    /// unencrypted implementor unchanged.
+    fn is_encrypted(&self) -> bool {
+        false
+    }
     /// Whole backing mapping (search rescans it for disk-resident vectors).
     fn mmap_bytes(&self) -> &[u8];
     /// The **FULL** vector payload of the node at `offset`, as `f32`s.
