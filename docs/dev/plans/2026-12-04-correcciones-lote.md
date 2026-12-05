@@ -235,6 +235,77 @@ wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
 - **Qué se arregló:** La fila estaba **refutada** (la rama `else` existia desde `82d518acb`): el fail-open real era la agregacion — manifiesto con listas vacias = cero verificaciones y `ALL GREEN`. Tres guardas fail-closed + 2 seams de test. Camino real identico: `-Tag v0.9.0` → 29 OK.
 - **Deuda:** La seccion de assets compara la **presencia** de los 5 `.sha256`, no su contenido (el contenido solo se compara para la plataforma del runner en `-Smoke`).
 
+
+### FIND-480 - docs(manifest): documenta que vantadb-wasm no se publica en crates.io
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `release-manifest.json`
+- **Commit:** `4c37f0f7a`
+- **Task file:** [FIND-480](../tasks/FIND-480.md)
+
+### FIND-474 - docs(publish): el runbook refleja el estado real de vantadb-node
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `docs/dev/workflow/PUBLISH.md`
+- **Commit:** `287d56553`
+- **Task file:** [FIND-474](../tasks/FIND-474.md)
+
+### FIND-245 - fix(memory): delete condicional en purge_expired
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/sdk/api/memory.rs`
+- **Commit:** `37d8a9396 + 9cb6b402c`
+- **Task file:** [FIND-245](../tasks/FIND-245.md)
+
+### FIND-286 - feat!(memory): RecallConfig expone y aplica los 4 filtros
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `vanta-memory/src/core/hooks/auto_recall.rs`
+- **Commit:** `78de05008`
+- **Task file:** [FIND-286](../tasks/FIND-286.md)
+
+### FIND-398 - docs(manifest): .opencode es repo separado, no submodule
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `.opencode/SKILLS-MANIFEST.md`
+- **Commit:** `7971be0c0`
+- **Task file:** [FIND-398](../tasks/FIND-398.md)
+
+### FIND-912 - fix(bench): el reporte local se explica solo
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `benchmarks/vantadb_local_bench.py`
+- **Commit:** `68f15efcf`
+- **Task file:** [FIND-912](../tasks/FIND-912.md)
+
+### FIND-209 - fix(tui): 'no data' en vez de un 0 que parece medicion
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/tui/monitor.rs`
+- **Commit:** `82bea8bfc`
+- **Task file:** [FIND-209](../tasks/FIND-209.md)
+
+### FIND-495 - fix!(index): IvfIndex::build recibe la dimension declarada
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/index/ivf.rs`
+- **Commit:** `b7fcfe1df`
+- **Task file:** [FIND-495](../tasks/FIND-495.md)
+
+### FIND-168 - fix(mcp): el estado no se escribe sin token y el rechazo no muta el plan
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `.opencode/task-system/mcp/campaign-server.mjs`
+- **Commit:** `dcd4748aa`
+- **Task file:** [FIND-168](../tasks/FIND-168.md)
+
+### FIND-566 - fix(executor): las lecturas respetan la presion de memoria real
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `src/executor.rs`
+- **Commit:** `50db060d6`
+- **Task file:** [FIND-566](../tasks/FIND-566.md)
+
 ## Hallazgos pendientes de registrar (5 filas, bloquedas por WIP ajeno en `Backlog.md`)
 
 > Redactadas y medidas el 2026-12-04 durante la ejecución de la wave 1-2. **No se
