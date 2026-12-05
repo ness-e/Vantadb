@@ -495,6 +495,15 @@ impl<'a> Executor<'a> {
             fields,
             vector,
         } = insert;
+        // FIND-570: `u128::MAX` is reserved for synthetic aggregate rows; a
+        // real node carrying it would be indistinguishable from an aggregate
+        // row on the read surface.
+        if node_id == crate::physical_plan::SYNTHETIC_ROW_ID {
+            return Err(Error::Validation {
+                field: "id".to_string(),
+                reason: "u128::MAX is reserved for synthetic aggregate rows".to_string(),
+            });
+        }
         let mut node = UnifiedNode::new(node_id);
         // Newly inserted nodes are immediately Hot: they just arrived and are
         // the highest-priority candidates for volatile_cache residence.
@@ -808,7 +817,21 @@ impl<'a> Executor<'a> {
         use crate::governor::ResourceGovernor;
 
         let governor = ResourceGovernor::new(2 * GIB, 50); // 2GB Soft Limit, 50ms timeout
-        governor.apply_temperature_limits(&mut plan);
+                                                           // FIND-569: `WITH TEMPERATURE` only ever caps `Traverse.max_depth`, and
+                                                           // `Traverse` has no physical operator — so for every plan this executor
+                                                           // can run the clause is a no-op. Say it (at debug level: it is not an
+                                                           // error) instead of letting the user believe the query was narrowed.
+                                                           // Keyed on the PLAN, not on `applied`: a `SIGUE` clause makes `applied`
+                                                           // true while the compiled plan still ignores the cap.
+        let temperature_applied = governor.apply_temperature_limits(&mut plan);
+        if plan.temperature > 0.0 {
+            tracing::debug!(
+                op = "iql_temperature",
+                temperature = plan.temperature,
+                temperature_applied,
+                "WITH TEMPERATURE has no effect on this plan: no physical Traverse operator consumes it (FIND-569)"
+            );
+        }
 
         // OLD-21: derive the admission budget from the semantic cost estimator
         // instead of a fixed 1MB heuristic. The plan is estimated AFTER
@@ -917,6 +940,26 @@ mod tests {
     }
 
     // ── Construction ──
+
+    /// FIND-570: the synthetic aggregate-row id is reserved — the IQL write
+    /// path must refuse to persist a real node carrying it, otherwise the read
+    /// surface could not tell an aggregate row from a stored node.
+    #[test]
+    fn find570_insert_rejects_the_reserved_synthetic_id() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        let query = format!(
+            "INSERT NODE#{} TYPE Note {{ a: 1 }}",
+            crate::physical_plan::SYNTHETIC_ROW_ID
+        );
+        match ex.execute_hybrid(&query).unwrap_err() {
+            Error::Validation { field, reason } => {
+                assert_eq!(field, "id");
+                assert!(reason.contains("reserved"), "reason names the contract");
+            }
+            other => panic!("expected Validation for the reserved id, got {other:?}"),
+        }
+    }
 
     #[test]
     fn test_new_executor_defaults() {

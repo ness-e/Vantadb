@@ -85,6 +85,32 @@ pub(crate) fn vector_candidate_window(limit: Option<usize>) -> usize {
     limit.map_or(64, |k| k.saturating_mul(4).clamp(16, 4096))
 }
 
+/// ANN candidate window for the IQL vector arm, honouring `PROFILE candidate_k`
+/// (FIND-527).
+///
+/// `candidate_k` was parsed by the grammar and consumed by the SDK search path,
+/// but the IQL planner never read it — while `docs/api/IQL.md` promised a
+/// "candidate budget" the query could not spend. An explicit value now **is**
+/// the window (never below the requested page, capped at 4096 like the derived
+/// one); without it the window keeps its `LIMIT` derivation
+/// ([`vector_candidate_window`]).
+pub(crate) fn candidate_window(
+    profile: Option<crate::search_profile::SearchProfileConfig>,
+    limit: Option<usize>,
+) -> usize {
+    profile.and_then(|profile| profile.candidate_k).map_or_else(
+        || vector_candidate_window(limit),
+        // FIND-527 review C1: an explicit value is capped at the same 4096 the
+        // derived window uses. Without the cap, `candidate_k 4294967295`
+        // (`parse_number` is u32) makes `search_nearest` allocate a HashSet of
+        // hundreds of GB (~256 GB at 2^32 capacity) BEFORE any data-dependent
+        // bound — the executor's cost model does not see `candidate_k`
+        // (VectorSearch is estimated as min(nodes,100) rows), so admission
+        // cannot stop it.
+        |k| k.max(limit.unwrap_or(1)).min(4096),
+    )
+}
+
 // ── Route enum ────────────────────────────────────────────────────────────
 
 /// The retrieval strategy selected by the planner.
@@ -414,8 +440,8 @@ fn optimize_and_compile_with<'a>(
     // Vector descarta los filtros de texto (queda solo el vector search).
     // WIRE-08: en modo Hybrid con ambos brazos presentes, `rrf_k` del profile
     // SÍ afecta el path IQL — alimenta el operador `PhysicalRrfFusion` de abajo.
-    // `candidate_k` sigue siendo exclusivo del path SDK (el CBO no deriva
-    // presupuestos de candidatos por brazo).
+    // FIND-527: `candidate_k` también — fija la ventana del brazo ANN del plan
+    // IQL vía `candidate_window` (antes se parseaba y se ignoraba aquí).
     if let Some(profile) = plan.search_profile {
         match profile.mode {
             SearchProfileMode::Keyword => vector_searches.clear(),
@@ -499,7 +525,8 @@ fn optimize_and_compile_with<'a>(
         // FIND-313: the ANN candidate window oversamples the plan's LIMIT so
         // the entity scope, tombstones and downstream filters cannot starve
         // the page (the window used to be a hardcoded 5).
-        let candidate_k = vector_candidate_window(limit);
+        // FIND-527: `PROFILE candidate_k` overrides that window.
+        let candidate_k = candidate_window(plan.search_profile, limit);
         if fuse_rrf {
             // FIND-553: the vector arm is scoped by the queried entity too —
             // the fusion is a UNION, an out-of-scope node would leak into it.
@@ -1197,6 +1224,50 @@ mod tests {
     /// part of the plan (the `WHERE` is an AND, so the row set is the
     /// INTERSECTION of the conditions), and the ANN candidate window is
     /// derived from the plan's `LIMIT`, not clamped to a hardcoded 5.
+    ///
+    /// FIND-527: `PROFILE candidate_k` overrides that derivation — it is the
+    /// window the IQL vector arm actually asks the index for.
+    #[test]
+    fn f527_profile_candidate_k_sets_the_iql_candidate_window() {
+        let limit = Some(10);
+        assert_eq!(
+            candidate_window(None, limit),
+            vector_candidate_window(limit),
+            "without a profile the window keeps its LIMIT derivation"
+        );
+        let explicit = crate::search_profile::SearchProfileConfig {
+            candidate_k: Some(96),
+            ..Default::default()
+        };
+        assert_eq!(
+            candidate_window(Some(explicit), limit),
+            96,
+            "PROFILE candidate_k is the window, not a parsed-and-ignored value"
+        );
+        // Mirror `hybrid_candidate_budget`: never below the requested page.
+        let starved = crate::search_profile::SearchProfileConfig {
+            candidate_k: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            candidate_window(Some(starved), limit),
+            10,
+            "a candidate budget below LIMIT would starve the page"
+        );
+        // Review C1: the explicit value shares the derived window's 4096 cap.
+        let absurd = crate::search_profile::SearchProfileConfig {
+            candidate_k: Some(usize::MAX),
+            ..Default::default()
+        };
+        assert_eq!(
+            candidate_window(Some(absurd), limit),
+            4096,
+            "an unbounded candidate_k would make the ANN allocate gigabytes"
+        );
+    }
+
+    // FIND-527's end-to-end test lives in `find563` below, where the storage
+    // and embedder helpers already exist.
     mod find563 {
         use super::*;
         use crate::config::Config;
@@ -1308,6 +1379,56 @@ mod tests {
                 ids,
                 vec![3],
                 "WHERE ~x AND ~y must keep only the node satisfying BOTH predicates"
+            );
+        }
+
+        /// FIND-527: the profile must reach the ANN **operator**, not just the
+        /// helper — reverting the wiring to `vector_candidate_window(limit)`
+        /// leaves the helper test green and this one red (five rows instead of
+        /// two).
+        #[test]
+        fn f527_candidate_k_is_observed_end_to_end() {
+            let (storage, _dir) = in_memory_storage();
+            for id in 1..=5u128 {
+                storage.insert(&node_with_vec(id, vec![1.0, 0.0])).unwrap();
+            }
+            let operators = vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                vector_sim("x", 0.0),
+                // No LIMIT: the default window is 64, so all five nodes flow.
+            ];
+            let plan_with = LogicalPlan {
+                operators: operators.clone(),
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: Some(crate::search_profile::SearchProfileConfig {
+                    candidate_k: Some(2),
+                    ..Default::default()
+                }),
+            };
+            let plan_without = LogicalPlan {
+                operators,
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: None,
+            };
+            let rows = |plan: &LogicalPlan| {
+                let mut op = optimize_and_compile_with(plan, &storage, Some(fixed_embedder()))
+                    .expect("compile");
+                op.open().expect("open");
+                let ids = drain(op.as_mut());
+                op.close().expect("close");
+                ids
+            };
+            assert_eq!(
+                rows(&plan_with).len(),
+                2,
+                "PROFILE candidate_k is the window the ANN is asked for"
+            );
+            assert_eq!(
+                rows(&plan_without).len(),
+                5,
+                "without a profile the LIMIT-derived window (64) admits every node"
             );
         }
 

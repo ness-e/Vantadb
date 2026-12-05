@@ -19,6 +19,7 @@ mod sort;
 mod vector;
 
 pub use aggregate::PhysicalAggregate;
+pub(crate) use aggregate::SYNTHETIC_ROW_ID;
 pub use dedup::PhysicalDedup;
 pub use filter::{PhysicalFilter, PhysicalTextFilter};
 pub use join::{PhysicalNestedLoopJoin, PhysicalSubqueryFilter};
@@ -277,31 +278,45 @@ mod tests {
     }
 
     #[test]
-    fn test_evaluate_condition_null_eq() {
+    fn test_evaluate_condition_null_never_matches() {
+        // FIND-568: SQL three-valued logic — a NULL operand makes the
+        // comparison UNKNOWN, so the row is discarded for EVERY operator
+        // (`x = NULL` and `x <> NULL` both match nothing). Before the fix
+        // `Null Eq Null` was true, contradicting the missing-field case.
         let node = node_with_field("empty", FieldValue::Null);
-        assert!(evaluate_condition(
-            &node,
-            "empty",
-            &RelOp::Eq,
-            &FieldValue::Null
-        ));
-        assert!(!evaluate_condition(
-            &node,
-            "empty",
-            &RelOp::Neq,
-            &FieldValue::Null
-        ));
+        for op in [
+            RelOp::Eq,
+            RelOp::Neq,
+            RelOp::Gt,
+            RelOp::Gte,
+            RelOp::Lt,
+            RelOp::Lte,
+        ] {
+            assert!(
+                !evaluate_condition(&node, "empty", &op, &FieldValue::Null),
+                "{op:?} over a NULL field must not match"
+            );
+        }
     }
 
     #[test]
-    fn test_evaluate_condition_missing_field_neq() {
+    fn test_evaluate_condition_missing_field_never_matches() {
+        // FIND-568: a missing field is the same "no value" case as an
+        // explicit NULL — including `Neq`, which used to match it.
         let node = UnifiedNode::new(1);
-        assert!(evaluate_condition(
-            &node,
-            "missing",
-            &RelOp::Neq,
-            &FieldValue::String("x".into())
-        ));
+        for op in [
+            RelOp::Eq,
+            RelOp::Neq,
+            RelOp::Gt,
+            RelOp::Gte,
+            RelOp::Lt,
+            RelOp::Lte,
+        ] {
+            assert!(
+                !evaluate_condition(&node, "missing", &op, &FieldValue::String("x".into())),
+                "{op:?} over a missing field must not match"
+            );
+        }
     }
 
     #[test]

@@ -115,9 +115,9 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
 | `WHERE <cond> AND <cond>...` | Filter conditions (see [Conditions](#conditions)). |
 | `FETCH <field1>, <field2>` | Projection: return these fields. The **system metadata** the engine filters on (`__vanta_valid_at_ms`, `__vanta_invalid_at_ms`, `__vanta_created_at_ms`, `type`, `_owner_role`) is kept: it is what `AS OF`, the confidence filter and `ROLE` read, so dropping it would silently disable those filters. |
 | `RANK BY <field> [DESC]` | Sort results by a field (applied before `LIMIT`/`OFFSET`). |
-| `WITH TEMPERATURE <float>` | Query temperature (0.0 = deterministic/exhaustive). |
+| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8`, and `Traverse` has no physical operator — the clause is parsed and kept on the plan for forward compatibility, and the engine logs a debug diagnostic when it could not apply it (FIND-569). |
 | `ROLE "<role>"` | RBAC owner role filter. The record must carry an `_owner_role` field equal to the role. A record **without** that field is **pruned**: the filter is **fail-closed**, so it never widens the visible set. A database whose records were never tagged with a role therefore returns **no rows** for any `ROLE` clause except `"admin"` — this is the intended behaviour, not an error. When the clause prunes **every** scanned record, the engine emits a diagnostic naming the missing `_owner_role` field; tag the records (it is part of the record's `metadata`) or drop the clause. The field survives `FETCH` projection. |
-| `PROFILE keyword\|vector\|hybrid [rrf_k <n>] [candidate_k <n>]` | Search profile: fusion mode + RRF k + candidate budget (MEM-01). `rrf_k` / `candidate_k` default to the core constants when omitted. |
+| `PROFILE keyword\|vector\|hybrid [rrf_k <n>] [candidate_k <n>]` | Search profile (MEM-01). `rrf_k` feeds RRF fusion when both arms run (default `RRF_K` = 60). `candidate_k` is the ANN candidate window of the vector arm (FIND-527): it is what the index is asked for, so a larger value trades latency for recall. When omitted the window is derived from `LIMIT` (×4, clamped to `[16, 4096]`) and defaults to 64 without `LIMIT`. An explicit `candidate_k` is raised to `LIMIT` (a window smaller than the page would starve it) and capped at 4096. It has **no effect** when a relational `WHERE` filter forces the exhaustive scan path (the ANN is not used there). |
 | `LIMIT <n>` | Result cap (minimum `IQL_VERSION_MIN_PAGINATION` = 3): keep at most `n` rows after filters/ranking. `LIMIT 0` returns an empty result. See [Pagination](#pagination-limit--offset). |
 | `OFFSET <m>` | Skip the first `m` rows of the result (minimum `IQL_VERSION_MIN_PAGINATION` = 3). Must follow `LIMIT` when both are present — the reversed order (`OFFSET` then `LIMIT`) is a parse error. See [Pagination](#pagination-limit--offset). |
 
@@ -154,7 +154,7 @@ SELECT <field>, ... | <aggregate>, ... | * FROM <entity> [<alias>] [AS OF <unix-
 | `AS OF <unix-ms>` | Valid-time point (SCH-03): same semantics as in `FROM`/`MATCH`. A subquery containing `AS OF` is a parse error — the clause is top-level only (no silent scoping). |
 | `JOIN <entity> <alias> ON <left> = <right>` | Chained joins; `ON` fields are alias-qualified (`p.addr_id = a.id`). Field merge on a name collision: the **left** field wins under the bare name, and the losing right-side field stays reachable under the qualified key `<alias>.<field>` (`a.name` — the qualifier is the prefix of the `ON` right field; FIND-657). A genuinely stored dotted key still wins over the synthesized alias. |
 | `WHERE` | Mixes regular conditions and scalar subqueries: `<field> <op> (SELECT ...)`. |
-| `WITH TEMPERATURE <float>` | Query temperature (0.0 = deterministic/exhaustive). |
+| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8`, and `Traverse` has no physical operator — the clause is parsed and kept on the plan for forward compatibility, and the engine logs a debug diagnostic when it could not apply it (FIND-569). |
 | `LIMIT <n> [OFFSET <m>]` | Pagination: same semantics as in `FROM`/`MATCH` (see [Pagination](#pagination-limit--offset)). |
 
 Example:
@@ -192,9 +192,10 @@ Functions (case-sensitive UPPERCASE):
 
 Semantics:
 
-- **Output rows** are synthetic result rows (node `id = 0`): the group key
-  (when `GROUP BY` is present) plus one field per aggregate, using the result
-  names above.
+- **Output rows** are synthetic result rows (node `id = 340282366920938463463374607431768211455`,
+  i.e. `u128::MAX` — reserved for synthetic rows; the `INSERT` and `insert_node` write paths reject
+  it, FIND-570): the group key (when `GROUP BY` is present) plus one field per aggregate, using the
+  result names above. A consumer must not re-insert such a row as a real node.
 - **Group order** is first-seen order (the order rows arrive from the scan),
   the same contract as the `dedup` operator.
 - **`GROUP BY <field>`** accepts a single field. Rows missing the field and rows
@@ -257,10 +258,11 @@ Semantics:
 - **Vector searches:** the cap applies to the stream produced by the search
   operators. The vector candidate window of the IQL execution path is
   derived from `LIMIT` — `4 × LIMIT` clamped to `[16, 4096]`, or 64 when
-  the plan carries no `LIMIT` (FIND-313). The oversampling keeps
-  post-filters (entity scope, tombstones, relational predicates, additional
-  `~` conditions) from starving the page; `LIMIT` still caps the final
-  stream.
+  the plan carries no `LIMIT` (FIND-313) — unless `PROFILE candidate_k`
+  fixes it (raised to `LIMIT`, capped at 4096; see [Components](#components)).
+  The oversampling keeps post-filters (entity scope, tombstones, relational
+  predicates, additional `~` conditions) from starving the page; `LIMIT` still
+  caps the final stream.
 - **Interaction with `AS OF` and `ROLE`:** the valid-time filter and RBAC role
   pruning run after plan execution, so a `LIMIT` page can shrink below `n` when
   those filters drop rows — the short page is the end of the walk (same
@@ -288,6 +290,17 @@ Conditions appear inside `WHERE` clauses, separated by `AND`.
 
 Values are strings, integers, floats, `true`, `false`, or `null` (see
 [Lexical Rules](#lexical-rules)).
+
+**Missing field and `null` (FIND-568).** The engine follows SQL
+three-valued logic: if the field is absent **or** holds `null`, the comparison
+is UNKNOWN and the row is discarded for **every** operator — `=` and `!=`
+included. `WHERE x = null` therefore matches nothing (it is never a null
+test), and `WHERE x != "v"` silently drops every document without `x`. Type
+mismatches (`Int` field vs `String` literal) are also a non-match: the engine
+never coerces, with the sole exception of `Int`↔`Float`, compared exactly in
+the real domain. This is the same "missing ≡ null" policy already documented
+for `GROUP BY` and `SUM`; there is no `IS NULL` / `IS NOT NULL` operator in
+this version.
 
 ### `~` — Vector Similarity vs Lexical Match (FIND-520)
 
@@ -319,12 +332,41 @@ queried entity, candidate window per [Pagination](#pagination-limit--offset))
 and every later `~` predicate wraps the stream in a `PhysicalVectorRefine`
 operator — brute-force cosine rescoring over the flowing rows, so the result
 is the intersection of all `~` conditions with recall bounded by a single
-candidate window. (When the CBO pushes selective relational filters first,
-**every** `~` predicate becomes a `PhysicalVectorRefine` over the filtered
-scan — same AND semantics.) A **failed** embedding is a query error, not 0
+candidate window. (When a relational `WHERE` filter is present, **every** `~`
+predicate becomes a `PhysicalVectorRefine` over the filtered scan — same AND
+semantics; that path uses no ANN candidate window, FIND-521/FIND-527.) A
+**failed** embedding is a query error, not 0
 hits (FIND-413); only a build compiled without any embedding feature passes
 `~` rows through unfiltered, with a loud one-shot notice. `PROFILE keyword`
 drops the vector arm entirely; `PROFILE vector` drops the lexical arm.
+
+---
+
+## Contract Differences vs the SDK Search API
+
+`db.query()` (this language) and `db.list()` / `db.search()` (the SDK search
+surface) read the same store, but they do **not** apply the same filters. This
+is a contract difference, not a bug in either path — and it is **silent**, so
+read it before mixing the two in one application (FIND-565).
+
+| SDK search filter | IQL equivalent | Effect of the difference |
+|---|---|---|
+| `as_of_ms` | `AS OF <unix-ms>` | Equivalent when `valid_at_ms` is set. Caveat: with no `valid_at_ms` the SDK treats the record as valid from epoch, while IQL falls back to `__vanta_created_at_ms` — an `AS OF` earlier than the creation time discards the row. |
+| `valid_window` (range) | none (point-in-time only) | IQL cannot express interval **overlap** with a window. Two `AS OF` probes are **not** equivalent: a record whose validity falls strictly between the probes is missed by both. Filter in the client. |
+| `confidence_threshold` (config) | none | The configurable abstention bar is **not** applied by IQL. The only confidence rule is the fixed `0.4` drop of `SemanticSummary` records — and only on the `FROM`/`MATCH` spelling; `SELECT` applies no confidence rule at all. |
+| `min_confidence` | none | No requested confidence threshold is applied. If you also use `FROM`/`MATCH`, the fixed `0.4` `SemanticSummary` drop above still applies; `SELECT` has no confidence rule. |
+| `include_quarantined` (default `false` → exclude) | none | **IQL does not know about quarantine**: a record in quarantine is returned by `db.query()` while `db.list()`/`db.search()` hide it. |
+| `exclude_superseded` (default `false` → keep) | none | Superseded records are returned by IQL exactly like the SDK default. The SDK hides them **only when the flag is on**; IQL has no such switch. |
+| `group_by` (max N per metadata value) | `GROUP BY <field>` (aggregation only) | Same word, different operation: IQL groups rows into aggregate output, it does not cap hits per group. |
+| `range` (score band) | none (floor only via `~ …, min = <score>`) | No **max**-score bound on the IQL surface; the `min` clause covers the floor. |
+| cursor (resumable page) | `LIMIT` / `OFFSET` only | IQL paging is positional; a write between pages shifts it. |
+| `mmr` | none | No diversity re-ranking on the IQL surface. |
+
+Practical consequence: `SELECT * FROM <namespace>` returns rows that the
+memory search surface would hide (quarantined, or beyond the configured
+confidence bar), and it applies no confidence rule at all. Do not treat an IQL
+scan as a memory recall — if you need the SDK's contract, use `db.list()` /
+`db.search()`.
 
 ---
 
@@ -485,9 +527,10 @@ Route selection (text-only, vector-only, hybrid) is automatic based on the reque
 
 ## Valid-Time Queries (`AS OF`)
 
-> Added in IQL version 2 (SCH-03, ADR-0046 §D3). The equivalent request params
-> are `as_of_ms` / `valid_window` on `search`/`list` (see
-> [`EMBEDDED_SDK.md`](EMBEDDED_SDK.md) and the SDK pages).
+> Added in IQL version 2 (SCH-03, ADR-0046 §D3). The equivalent request param is
+> `as_of_ms` on `search`/`list`; `valid_window` has **no** IQL clause — see
+> [Contract Differences vs the SDK Search API](#contract-differences-vs-the-sdk-search-api)
+> (see [`EMBEDDED_SDK.md`](EMBEDDED_SDK.md) and the SDK pages).
 
 ```sql
 -- What did the record say was true at a given instant?
@@ -652,7 +695,8 @@ window is widened by the offset so the post-chain `Offset` trims the front).
 extension — same pattern (variant + `src/physical_plan/aggregate.rs` + one
 `register` line, zero planner/executor match edits), with a real IQL producer:
 `COUNT`/`SUM`/`GROUP BY` in `SELECT`. It drains its child and emits one
-synthetic row per group (`id = 0`); without `GROUP BY`, exactly one row.
+synthetic row per group (`id = u128::MAX`, the reserved synthetic id — FIND-570);
+without `GROUP BY`, exactly one row.
 
 ## Related
 

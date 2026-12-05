@@ -31,6 +31,16 @@ impl Embedded {
     #[tracing::instrument(skip(self), err)]
     pub fn insert_node(&self, input: NodeInput) -> Result<()> {
         self.check_read_only()?;
+        // FIND-570: `u128::MAX` is reserved for synthetic aggregate rows. The
+        // id is caller-supplied and never validated, so without this guard a
+        // real node could carry the marker and a consumer could not tell it
+        // from an aggregate row.
+        if input.id == crate::physical_plan::SYNTHETIC_ROW_ID {
+            return Err(crate::error::Error::Validation {
+                field: "id".to_string(),
+                reason: "u128::MAX is reserved for synthetic aggregate rows".to_string(),
+            });
+        }
         let engine = self.engine_handle()?;
         let mut node = UnifiedNode::new(input.id);
 

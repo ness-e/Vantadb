@@ -82,18 +82,30 @@ impl ResourceGovernor {
         });
     }
 
-    /// Adapts the query plan based on TEMPERATURE
-    pub fn apply_temperature_limits(&self, plan: &mut LogicalPlan) {
+    /// Adapts the query plan based on TEMPERATURE.
+    ///
+    /// Returns `true` when a limit was actually applied, `false` when the plan
+    /// had nothing for the governor to limit.
+    ///
+    /// FIND-569: the only operator this touches is `Traverse`, and `Traverse`
+    /// has **no physical implementation** (`planner.rs` ignores it), so for
+    /// every plan the executor can actually run this is a no-op. Reporting it
+    /// is what lets `Executor::execute_plan` say so instead of leaving the
+    /// user to believe `WITH TEMPERATURE` narrowed the query.
+    pub fn apply_temperature_limits(&self, plan: &mut LogicalPlan) -> bool {
+        let mut applied = false;
         if plan.temperature > 0.8 {
-            // Aggressive pruning: modify traverse limits, reduce Top-K implicitly if large
+            // Cap the traversal depth at high temperature.
             for op in plan.operators.iter_mut() {
                 if let crate::query::LogicalOperator::Traverse { max_depth, .. } = op {
                     if *max_depth > 3 {
                         *max_depth = 3; // cap depth due to high heat
+                        applied = true;
                     }
                 }
             }
         }
+        applied
     }
 
     /// Estimate the peak memory cost of a logical plan (COMP-028).
@@ -212,7 +224,10 @@ mod tests {
             search_profile: None,
         };
         let gov = ResourceGovernor::new(1000, 5000);
-        gov.apply_temperature_limits(&mut plan);
+        assert!(
+            !gov.apply_temperature_limits(&mut plan),
+            "below the threshold no limit is applied"
+        );
         if let crate::query::LogicalOperator::Traverse { max_depth, .. } = &plan.operators[0] {
             assert_eq!(*max_depth, 10);
         } else {
@@ -233,9 +248,62 @@ mod tests {
             search_profile: None,
         };
         let gov = ResourceGovernor::new(1000, 5000);
-        gov.apply_temperature_limits(&mut plan);
+        assert!(
+            gov.apply_temperature_limits(&mut plan),
+            "a capped Traverse is an applied limit"
+        );
         if let crate::query::LogicalOperator::Traverse { max_depth, .. } = &plan.operators[0] {
             assert_eq!(*max_depth, 3);
+        } else {
+            panic!("Expected Traverse operator");
+        }
+    }
+
+    /// FIND-569: `WITH TEMPERATURE` used to be a silent no-op for every plan
+    /// the IQL planner can actually execute — the only operator the governor
+    /// touches (`Traverse`) has no physical implementation. The call now
+    /// **reports** that nothing was applied, so the executor can say so
+    /// instead of leaving the user to believe the query was narrowed.
+    #[test]
+    fn test_apply_temperature_limits_reports_no_effect_without_traverse() {
+        let mut plan = LogicalPlan {
+            operators: vec![crate::query::LogicalOperator::Scan {
+                entity: "Doc".to_string(),
+            }],
+            temperature: 0.9,
+            enforce_role: None,
+            search_profile: None,
+        };
+        let gov = ResourceGovernor::new(1000, 5000);
+        assert!(
+            !gov.apply_temperature_limits(&mut plan),
+            "a plan without Traverse has nothing for TEMPERATURE to limit"
+        );
+        assert_eq!(
+            plan.temperature, 0.9,
+            "the plan itself is untouched: nothing consumes it"
+        );
+    }
+
+    #[test]
+    fn test_apply_temperature_limits_reports_no_effect_when_depth_already_capped() {
+        let mut plan = LogicalPlan {
+            operators: vec![crate::query::LogicalOperator::Traverse {
+                min_depth: 1,
+                max_depth: 3,
+                edge_label: String::new(),
+            }],
+            temperature: 0.9,
+            enforce_role: None,
+            search_profile: None,
+        };
+        let gov = ResourceGovernor::new(1000, 5000);
+        assert!(
+            !gov.apply_temperature_limits(&mut plan),
+            "a depth already at the cap is not an applied limit"
+        );
+        if let crate::query::LogicalOperator::Traverse { max_depth, .. } = &plan.operators[0] {
+            assert_eq!(*max_depth, 3, "the cap is not re-applied or lowered");
         } else {
             panic!("Expected Traverse operator");
         }

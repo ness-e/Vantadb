@@ -3039,7 +3039,7 @@ pub struct vantadb::governor::ResourceGovernor
 pub vantadb::governor::ResourceGovernor::max_memory_bytes: usize
 pub vantadb::governor::ResourceGovernor::query_timeout_ms: u64
 impl vantadb::governor::ResourceGovernor
-pub fn vantadb::governor::ResourceGovernor::apply_temperature_limits(&self, &mut vantadb::query::LogicalPlan)
+pub fn vantadb::governor::ResourceGovernor::apply_temperature_limits(&self, &mut vantadb::query::LogicalPlan) -> bool
 pub fn vantadb::governor::ResourceGovernor::free_allocation(&self, usize)
 pub fn vantadb::governor::ResourceGovernor::new(usize, u64) -> Self
 pub fn vantadb::governor::ResourceGovernor::request_allocation(&self, usize) -> vantadb::error::Result<vantadb::governor::AllocationStatus>

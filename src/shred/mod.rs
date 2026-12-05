@@ -211,12 +211,12 @@ pub(crate) enum ShreddedFilterVerdict {
     ///
     /// For rows written by this encoder that means the field is absent
     /// from the document; parity with the document evaluators is then
-    /// the caller's policy (`matches_memory_filters` and
-    /// `matches_advanced_filters` treat an absent field as a non-match
-    /// for every op; `physical_plan::evaluate_condition` matches only
-    /// `RelOp::Neq`). Rows persisted **before** the omitted-field marker
-    /// existed cannot distinguish absent from omitted — a conservative
-    /// consumer of such legacy rows delegates `Absent` too.
+    /// the caller's policy (`matches_memory_filters`,
+    /// `matches_advanced_filters` and `physical_plan::evaluate_condition`
+    /// all treat an absent field as a non-match for every op — FIND-568).
+    /// Rows persisted **before** the omitted-field marker existed cannot
+    /// distinguish absent from omitted — a conservative consumer of such
+    /// legacy rows delegates `Absent` too.
     Absent,
 }
 

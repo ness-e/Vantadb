@@ -3,7 +3,8 @@
 //! Blocking Volcano wrapper: drains its child at `open()`, accumulates the
 //! registered aggregates per group (first-seen order, same contract as
 //! `PhysicalDedup`), and streams one synthetic `UnifiedNode` per group.
-//! `id = 0` for every synthetic row (they represent groups, not stored nodes).
+//! Synthetic rows carry [`SYNTHETIC_ROW_ID`] — a reserved id, never `0`, which
+//! is the auto-assignment sentinel for a node that does not exist yet.
 //!
 //! Leaf note: this file depends only on `query` / `node` / `error` — the
 //! registry compiler + cost model live in `operator_registry.rs`, so the
@@ -14,6 +15,19 @@ use std::collections::HashMap;
 use crate::error::Result;
 use crate::node::{FieldValue, UnifiedNode};
 use crate::query::{AggregateFunc, PhysicalOperator};
+
+/// Id carried by every synthetic aggregate row (FIND-570).
+///
+/// The aggregate output is not a stored node: reusing `0` made it
+/// indistinguishable from the auto-assignment sentinel (a record that does not
+/// exist yet) on the `db.query()` surface. `u128::MAX` is reserved for this
+/// marker: the SDK (`insert_node`) and IQL (`INSERT`) write paths reject it, so
+/// a consumer can tell an aggregate row from a node those paths stored.
+///
+/// ponytail: a reserved id, not a flag — `NodeRecord` is public and a
+/// `synthetic: bool` field would be an API change. Upgrade path: a typed flag
+/// on `NodeRecord` if consumers need the distinction to survive a re-insert.
+pub(crate) const SYNTHETIC_ROW_ID: u128 = u128::MAX;
 
 /// Physical aggregation operator: one output row per group.
 ///
@@ -176,7 +190,7 @@ impl PhysicalOperator for PhysicalAggregate<'_> {
         // Materialize one synthetic row per group.
         for key in order {
             let states = groups.remove(&key).unwrap_or_default();
-            let mut row = UnifiedNode::new(0);
+            let mut row = UnifiedNode::new(SYNTHETIC_ROW_ID);
             if let Some(field) = &self.group_by {
                 row.relational
                     .insert(field.clone(), key.clone().unwrap_or(FieldValue::Null));
@@ -286,7 +300,15 @@ mod tests {
         let rows = drain(&mut op);
         op.close().unwrap();
         assert_eq!(rows.len(), 1, "global aggregate yields one row");
-        assert_eq!(rows[0].id, 0, "synthetic rows carry id 0");
+        assert_eq!(
+            SYNTHETIC_ROW_ID,
+            u128::MAX,
+            "the documented decimal in docs/api/IQL.md is pinned to the constant"
+        );
+        assert_eq!(
+            rows[0].id, SYNTHETIC_ROW_ID,
+            "synthetic rows carry the reserved synthetic id, not the auto-assign sentinel 0"
+        );
         assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(3)));
     }
 

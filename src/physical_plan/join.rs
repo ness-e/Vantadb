@@ -279,58 +279,65 @@ impl PhysicalOperator for PhysicalSubqueryFilter<'_> {
 }
 
 /// Compare two field values using the given relational operator.
+///
+/// Delegates to the single comparison implementation shared with the `WHERE`
+/// path ([`super::filter::compare_values`]): SQL NULL semantics (a `Null`
+/// operand never matches, whatever the operator) and the exact `Int`↔`Float`
+/// ordering live in **one** place, so a JOIN `ON` cannot answer differently
+/// from the equivalent `WHERE` (FIND-568).
 fn compare_field_values(
     a: &crate::node::FieldValue,
     b: &crate::node::FieldValue,
     op: &crate::query::RelOp,
 ) -> bool {
-    match (a, b) {
-        (crate::node::FieldValue::String(a), crate::node::FieldValue::String(e)) => match op {
-            crate::query::RelOp::Eq => a == e,
-            crate::query::RelOp::Neq => a != e,
-            crate::query::RelOp::Gt => a > e,
-            crate::query::RelOp::Gte => a >= e,
-            crate::query::RelOp::Lt => a < e,
-            crate::query::RelOp::Lte => a <= e,
-        },
-        (crate::node::FieldValue::Int(a), crate::node::FieldValue::Int(e)) => match op {
-            crate::query::RelOp::Eq => a == e,
-            crate::query::RelOp::Neq => a != e,
-            crate::query::RelOp::Gt => a > e,
-            crate::query::RelOp::Gte => a >= e,
-            crate::query::RelOp::Lt => a < e,
-            crate::query::RelOp::Lte => a <= e,
-        },
-        (crate::node::FieldValue::Float(a), crate::node::FieldValue::Float(e)) => match op {
-            crate::query::RelOp::Eq => a == e,
-            crate::query::RelOp::Neq => a != e,
-            crate::query::RelOp::Gt => a > e,
-            crate::query::RelOp::Gte => a >= e,
-            crate::query::RelOp::Lt => a < e,
-            crate::query::RelOp::Lte => a <= e,
-        },
-        (crate::node::FieldValue::Bool(a), crate::node::FieldValue::Bool(e)) => match op {
-            crate::query::RelOp::Eq => a == e,
-            crate::query::RelOp::Neq => a != e,
-            _ => false,
-        },
-        (crate::node::FieldValue::Null, crate::node::FieldValue::Null) => match op {
-            crate::query::RelOp::Eq => true,
-            crate::query::RelOp::Neq => false,
-            _ => false,
-        },
-        // FIND-157: same mixed Int/Float coercion as `evaluate_condition` —
-        // exact `i64`↔`f64` ordering, non-finite ⇒ false for every op.
-        (crate::node::FieldValue::Int(a), crate::node::FieldValue::Float(e)) => {
-            super::cmp_int_float(*a, *e)
-                .map(|ord| super::rel_op_matches(ord, op))
-                .unwrap_or(false)
+    super::filter::compare_values(a, b, op)
+}
+
+#[cfg(test)]
+#[allow(missing_docs)]
+mod tests {
+    use super::compare_field_values;
+    use crate::node::FieldValue;
+    use crate::query::RelOp;
+
+    /// FIND-568: the JOIN `ON` comparison answers with the same table as the
+    /// `WHERE` filter, so `ON a = b` and the equivalent `WHERE` cannot
+    /// disagree. A `Null` key never matches, not even itself; a missing field
+    /// is never compared at all (the join only pairs `Some`/`Some`, see
+    /// `PhysicalNestedLoopJoin::next`).
+    #[test]
+    fn join_comparison_uses_the_shared_null_semantics() {
+        for op in [
+            RelOp::Eq,
+            RelOp::Neq,
+            RelOp::Gt,
+            RelOp::Gte,
+            RelOp::Lt,
+            RelOp::Lte,
+        ] {
+            assert!(
+                !compare_field_values(&FieldValue::Null, &FieldValue::Null, &op),
+                "{op:?} over two NULL keys must not match"
+            );
+            assert!(
+                !compare_field_values(&FieldValue::Null, &FieldValue::Int(1), &op),
+                "{op:?} over a NULL key must not match"
+            );
+            assert!(
+                !compare_field_values(&FieldValue::Int(1), &FieldValue::Null, &op),
+                "{op:?} against a NULL key must not match"
+            );
         }
-        (crate::node::FieldValue::Float(a), crate::node::FieldValue::Int(e)) => {
-            super::cmp_int_float(*e, *a)
-                .map(|ord| super::rel_op_matches(ord.reverse(), op))
-                .unwrap_or(false)
-        }
-        _ => false,
+        // Non-NULL keys keep the ordinary comparison.
+        assert!(compare_field_values(
+            &FieldValue::Int(7),
+            &FieldValue::Int(7),
+            &RelOp::Eq
+        ));
+        assert!(!compare_field_values(
+            &FieldValue::Int(7),
+            &FieldValue::Int(7),
+            &RelOp::Neq
+        ));
     }
 }

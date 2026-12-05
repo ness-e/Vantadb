@@ -56,6 +56,67 @@ impl PhysicalOperator for PhysicalFilter<'_> {
     }
 }
 
+/// Compare a stored value against the query's expected value.
+///
+/// **SQL three-valued logic (FIND-568):** a `Null` operand — on **either**
+/// side — makes the comparison UNKNOWN, so the row is discarded for **every**
+/// operator (including `Eq` and `Neq`). A type mismatch is also a non-match:
+/// the engine never coerces (exact `Int`↔`Float` ordering is the one exception,
+/// FIND-157). The same predicate backs the JOIN `ON` comparison so both paths
+/// answer identically.
+pub(crate) fn compare_values(
+    actual: &crate::node::FieldValue,
+    expected: &crate::node::FieldValue,
+    op: &crate::query::RelOp,
+) -> bool {
+    use crate::node::FieldValue;
+    use crate::query::RelOp;
+    match (actual, expected) {
+        // FIND-568: NULL is never equal, not even to NULL.
+        (FieldValue::Null, _) | (_, FieldValue::Null) => false,
+        (FieldValue::String(a), FieldValue::String(e)) => match op {
+            RelOp::Eq => a == e,
+            RelOp::Neq => a != e,
+            RelOp::Gt => a > e,
+            RelOp::Gte => a >= e,
+            RelOp::Lt => a < e,
+            RelOp::Lte => a <= e,
+        },
+        (FieldValue::Int(a), FieldValue::Int(e)) => match op {
+            RelOp::Eq => a == e,
+            RelOp::Neq => a != e,
+            RelOp::Gt => a > e,
+            RelOp::Gte => a >= e,
+            RelOp::Lt => a < e,
+            RelOp::Lte => a <= e,
+        },
+        (FieldValue::Float(a), FieldValue::Float(e)) => match op {
+            RelOp::Eq => a == e,
+            RelOp::Neq => a != e,
+            RelOp::Gt => a > e,
+            RelOp::Gte => a >= e,
+            RelOp::Lt => a < e,
+            RelOp::Lte => a <= e,
+        },
+        (FieldValue::Bool(a), FieldValue::Bool(e)) => match op {
+            RelOp::Eq => a == e,
+            RelOp::Neq => a != e,
+            _ => false,
+        },
+        // FIND-157: both variants are numeric — compare in the real
+        // domain via the exact `i64`↔`f64` ordering (no `as f64`
+        // precision loss above 2^53). `None` (non-finite float) ⇒
+        // false for every operator, including `Neq`.
+        (FieldValue::Int(a), FieldValue::Float(e)) => super::cmp_int_float(*a, *e)
+            .map(|ord| super::rel_op_matches(ord, op))
+            .unwrap_or(false),
+        (FieldValue::Float(a), FieldValue::Int(e)) => super::cmp_int_float(*e, *a)
+            .map(|ord| super::rel_op_matches(ord.reverse(), op))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
 pub(crate) fn evaluate_condition(
     node: &UnifiedNode,
     field: &str,
@@ -71,60 +132,11 @@ pub(crate) fn evaluate_condition(
         .get(field)
         .or_else(|| node.relational.get(super::strip_alias(field)));
 
-    if let Some(actual) = actual {
-        match (actual, expected) {
-            (crate::node::FieldValue::String(a), crate::node::FieldValue::String(e)) => match op {
-                crate::query::RelOp::Eq => a == e,
-                crate::query::RelOp::Neq => a != e,
-                crate::query::RelOp::Gt => a > e,
-                crate::query::RelOp::Gte => a >= e,
-                crate::query::RelOp::Lt => a < e,
-                crate::query::RelOp::Lte => a <= e,
-            },
-            (crate::node::FieldValue::Int(a), crate::node::FieldValue::Int(e)) => match op {
-                crate::query::RelOp::Eq => a == e,
-                crate::query::RelOp::Neq => a != e,
-                crate::query::RelOp::Gt => a > e,
-                crate::query::RelOp::Gte => a >= e,
-                crate::query::RelOp::Lt => a < e,
-                crate::query::RelOp::Lte => a <= e,
-            },
-            (crate::node::FieldValue::Float(a), crate::node::FieldValue::Float(e)) => match op {
-                crate::query::RelOp::Eq => a == e,
-                crate::query::RelOp::Neq => a != e,
-                crate::query::RelOp::Gt => a > e,
-                crate::query::RelOp::Gte => a >= e,
-                crate::query::RelOp::Lt => a < e,
-                crate::query::RelOp::Lte => a <= e,
-            },
-            (crate::node::FieldValue::Bool(a), crate::node::FieldValue::Bool(e)) => match op {
-                crate::query::RelOp::Eq => a == e,
-                crate::query::RelOp::Neq => a != e,
-                _ => false,
-            },
-            (crate::node::FieldValue::Null, crate::node::FieldValue::Null) => match op {
-                crate::query::RelOp::Eq => true,
-                crate::query::RelOp::Neq => false,
-                _ => false,
-            },
-            // FIND-157: both variants are numeric — compare in the real
-            // domain via the exact `i64`↔`f64` ordering (no `as f64`
-            // precision loss above 2^53). `None` (non-finite float) ⇒
-            // false for every operator, including `Neq`.
-            (crate::node::FieldValue::Int(a), crate::node::FieldValue::Float(e)) => {
-                super::cmp_int_float(*a, *e)
-                    .map(|ord| super::rel_op_matches(ord, op))
-                    .unwrap_or(false)
-            }
-            (crate::node::FieldValue::Float(a), crate::node::FieldValue::Int(e)) => {
-                super::cmp_int_float(*e, *a)
-                    .map(|ord| super::rel_op_matches(ord.reverse(), op))
-                    .unwrap_or(false)
-            }
-            _ => false,
-        }
-    } else {
-        matches!(op, crate::query::RelOp::Neq)
+    // FIND-568: a missing field is the same "no value" case as an explicit
+    // NULL — the row is discarded for every operator, `Neq` included.
+    match actual {
+        Some(actual) => compare_values(actual, expected, op),
+        None => false,
     }
 }
 

@@ -513,7 +513,9 @@ pub enum LogicalOperator {
     /// Aggregate rows into groups (WIRE-13). Registry extension (C2S6 pattern:
     /// variant + physical file + one register line): compiled post-chain by
     /// `OperatorRegistry`. Emits one synthetic `UnifiedNode` per group
-    /// (`id = 0`), carrying the group key plus one field per aggregate
+    /// (`id = u128::MAX`, the reserved synthetic-row id — never `0`, the
+    /// auto-assignment sentinel; FIND-570), carrying the group key plus one
+    /// field per aggregate
     /// ([`AggregateFunc::output_name`]). Without `group_by` it emits exactly
     /// one row over the whole input (SQL global-aggregate semantics).
     Aggregate {
