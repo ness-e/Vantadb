@@ -26,7 +26,9 @@ impl Embedded {
     ) -> Result<(Vec<MemorySearchHit>, EntityBoostReport)> {
         let started = Instant::now();
         if top_k == 0 {
-            crate::metrics::record_hybrid_query(0, 0);
+            // FIND-1007: nothing is fused, so no latency sample is published.
+            // This used to publish a literal `0` ms — a sample that looks
+            // exactly like a real query in the percentile.
             return Ok((Vec::new(), EntityBoostReport::default()));
         }
 
@@ -56,7 +58,61 @@ impl Embedded {
         };
         let candidates_fused = hits.len() as u64;
         hits.truncate(top_k);
-        crate::metrics::record_hybrid_query(started.elapsed().as_millis() as u64, candidates_fused);
+        crate::metrics::record_hybrid_query_measured(started.elapsed(), candidates_fused);
         Ok((hits, boost_report))
+    }
+}
+
+#[cfg(all(test, feature = "prometheus"))]
+mod tests {
+    use super::*;
+
+    /// `FIND-1007`: `top_k == 0` fuses nothing, so it publishes no latency
+    /// sample. It used to publish a literal `0` ms — a reading that never
+    /// happened, indistinguishable from a real query in the percentile.
+    ///
+    /// **Regression trap, not the live path.** `hybrid_search` is `pub(super)`
+    /// with zero callers (`#[allow(dead_code)]`), so this proves nothing about
+    /// what `/metrics` serves today. The assertion that guards the histogram
+    /// the engine actually writes lives on the live route:
+    /// `src/sdk/search/tests.rs::test_live_hybrid_search_observes_measured_latency`
+    /// (`src/sdk/search/mod.rs` `(Some(text), true, _)` arm). This test stays so
+    /// the dead twin cannot re-acquire the trap if it is ever wired up.
+    #[test]
+    #[serial_test::serial(metrics)]
+    fn hybrid_top_k_zero_observes_no_latency_sample() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Embedded::open_with_config(crate::config::Config {
+            storage_path: dir.path().join("db").to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .expect("open db");
+        let hist = crate::metrics::HYBRID_QUERY_LATENCY_MS
+            .as_ref()
+            .expect("histogram must be registered under the prometheus feature");
+        let samples = hist.get_sample_count();
+
+        let (hits, _report) = db
+            .hybrid_search(
+                "ns1",
+                &[],
+                "alpha",
+                &MemoryMetadata::default(),
+                0,
+                crate::node::DistanceMetric::Cosine,
+                None,
+                None,
+                60.0,
+                None,
+                None,
+            )
+            .expect("top_k 0 hybrid");
+
+        assert!(hits.is_empty(), "no window, no hits");
+        assert_eq!(
+            hist.get_sample_count(),
+            samples,
+            "no fusion ran → no latency sample, and certainly not a 0 ms one"
+        );
     }
 }

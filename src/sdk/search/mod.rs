@@ -485,10 +485,9 @@ impl Embedded {
                 };
                 let candidates_fused = hits.len() as u64;
                 hits.truncate(request.top_k);
-                crate::metrics::record_hybrid_query(
-                    started.elapsed().as_millis() as u64,
-                    candidates_fused,
-                );
+                // FIND-1007: measured, not `as_millis()` — a real sub-millisecond
+                // hybrid query must not publish the `0` that means "no sample".
+                crate::metrics::record_hybrid_query_measured(started.elapsed(), candidates_fused);
                 Ok((hits, boost_report))
             }
             (Some(text_query), false, Some(query_sparse)) => {

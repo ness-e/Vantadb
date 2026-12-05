@@ -356,7 +356,13 @@ mod tests {
 
     /// FIND-806: `refresh` must read the live process counters — the defect was
     /// a `refresh` that read nothing, so any reader of it stayed at zero.
+    ///
+    /// `serial(metrics)`: `record_text_lexical_query(1, 1)` observes a synthetic
+    /// 1 ms sample in the global `vanta_text_lexical_query_latency_ms`
+    /// histogram. Serialized against the other tests that assert on histogram
+    /// deltas so this fixture cannot land inside their window.
     #[test]
+    #[serial_test::serial(metrics)]
     fn refresh_reads_the_live_process_counters() {
         let before = operational_metrics_snapshot().text_lexical_queries;
         crate::metrics::record_text_lexical_query(1, 1);

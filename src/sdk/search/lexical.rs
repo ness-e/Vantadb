@@ -129,25 +129,27 @@ impl Embedded {
         let engine = self.engine_handle()?;
         text_index::ensure_text_index_query_ready(&engine)?;
 
+        // FIND-1007: a request that searches nothing publishes no latency
+        // sample. These two returns used to publish a literal `0` ms — a reading
+        // that never happened, and indistinguishable in any percentile from a
+        // real sub-millisecond query.
         if top_k == 0 {
-            crate::metrics::record_text_lexical_query(0, 0);
             return Ok(Vec::new());
         }
 
         let query_plan = crate::text_index::query_plan(query_text);
         if query_plan.terms.is_empty() {
-            crate::metrics::record_text_lexical_query(0, 0);
             return Ok(Vec::new());
         }
 
         let ns_stats_started = profile_on.then(Instant::now);
         let Some(namespace_stats) = Self::load_text_namespace_stats(&engine, namespace)? else {
-            crate::metrics::record_text_lexical_query(started.elapsed().as_millis() as u64, 0);
+            crate::metrics::record_text_lexical_query_measured(started.elapsed(), 0);
             return Ok(Vec::new());
         };
         TextProfile::add(&mut profile.ns_stats, ns_stats_started);
         if namespace_stats.doc_count == 0 {
-            crate::metrics::record_text_lexical_query(started.elapsed().as_millis() as u64, 0);
+            crate::metrics::record_text_lexical_query_measured(started.elapsed(), 0);
             return Ok(Vec::new());
         }
 
@@ -383,10 +385,7 @@ impl Embedded {
             engine.cache.warmer.record_co_access(&node_ids);
         }
 
-        crate::metrics::record_text_lexical_query(
-            started.elapsed().as_millis() as u64,
-            candidates_scored,
-        );
+        crate::metrics::record_text_lexical_query_measured(started.elapsed(), candidates_scored);
         if profile_on {
             profile.report(started);
         }
@@ -757,6 +756,124 @@ mod tests {
         let best: Vec<u128> = selected.iter().take(5).map(|(id, _)| *id).collect();
         assert_eq!(best, vec![0, 2, 4, 6, 8], "five survivors, none rejected");
         assert!(selected.iter().all(|(id, _)| id % 2 == 0));
+    }
+
+    /// `FIND-1007`: a request that searched nothing is not a query.
+    ///
+    /// `top_k == 0` and a term-less query both used to record `(0, 0)` into the
+    /// latency histogram — a sample indistinguishable from a real sub-millisecond
+    /// query, so every percentile over `vanta_text_lexical_query_latency_ms` was
+    /// dragged down by requests that never ran a search. They record nothing now.
+    #[test]
+    #[serial_test::serial(metrics)]
+    fn a_no_op_request_records_no_latency_sample() {
+        let (_dir, db) = open_base();
+        db.put(MemoryInput::new("ns1", "doc-1", "alpha beta"))
+            .expect("put");
+        let filters = MemoryMetadata::default();
+        let before = crate::metrics::operational_metrics_snapshot().text_lexical_queries;
+
+        // Nothing to rank: no window.
+        assert!(db
+            .lexical_search("ns1", "alpha", &filters, 0)
+            .expect("top_k 0")
+            .is_empty());
+        // Nothing to score: no terms.
+        assert!(db
+            .lexical_search("ns1", "", &filters, 10)
+            .expect("term-less query")
+            .is_empty());
+
+        let after = crate::metrics::operational_metrics_snapshot().text_lexical_queries;
+        assert_eq!(
+            after, before,
+            "a request that ran no search must publish no latency sample — `0 ms` is \
+             indistinguishable from a measurement and lands in the percentile"
+        );
+    }
+
+    /// `FIND-1007`: one real search publishes exactly one sample, and the sample
+    /// carries the work it measured. The duration comes from `started`, never
+    /// from a placeholder.
+    #[test]
+    #[serial_test::serial(metrics)]
+    fn a_real_query_records_exactly_one_measured_sample() {
+        let (_dir, db) = open_base();
+        for i in 0..8 {
+            db.put(MemoryInput::new(
+                "ns1",
+                format!("doc-{i}"),
+                "alpha beta gamma",
+            ))
+            .expect("put");
+        }
+        let before = crate::metrics::operational_metrics_snapshot();
+
+        let hits = text_search(&db, "alpha");
+
+        let after = crate::metrics::operational_metrics_snapshot();
+        assert!(!hits.is_empty(), "fixture must match: {hits:?}");
+        assert_eq!(
+            after.text_lexical_queries,
+            before.text_lexical_queries + 1,
+            "one search, one sample — no extra sample from a no-op path"
+        );
+        assert!(
+            after.text_candidates_scored > before.text_candidates_scored,
+            "the sample must carry the work it measured"
+        );
+    }
+
+    /// `FIND-1007`: the histogram itself, not just the counter.
+    ///
+    /// A no-op observes **nothing**, and a real search observes **one** sample
+    /// with a positive duration. `0` is reserved for "no measurement": the
+    /// duration is observed as fractional milliseconds, so a real sub-millisecond
+    /// query no longer floors to the same zero a literal did.
+    #[test]
+    #[cfg(feature = "prometheus")]
+    #[serial_test::serial(metrics)]
+    fn a_no_op_request_observes_no_latency_sample() {
+        let (_dir, db) = open_base();
+        for i in 0..8 {
+            db.put(MemoryInput::new(
+                "ns1",
+                format!("doc-{i}"),
+                "alpha beta gamma",
+            ))
+            .expect("put");
+        }
+        let hist = crate::metrics::TEXT_LEXICAL_QUERY_LATENCY_MS
+            .as_ref()
+            .expect("histogram must be registered under the prometheus feature");
+        let filters = MemoryMetadata::default();
+        let (samples, sum) = (hist.get_sample_count(), hist.get_sample_sum());
+
+        db.lexical_search("ns1", "alpha", &filters, 0)
+            .expect("top_k 0");
+        db.lexical_search("ns1", "", &filters, 10)
+            .expect("term-less query");
+        assert_eq!(
+            hist.get_sample_count(),
+            samples,
+            "a no-op must not observe a latency sample"
+        );
+        assert_eq!(
+            hist.get_sample_sum(),
+            sum,
+            "nothing observed, nothing summed"
+        );
+
+        assert!(!text_search(&db, "alpha").is_empty());
+        assert_eq!(
+            hist.get_sample_count(),
+            samples + 1,
+            "one real search, one observed sample"
+        );
+        assert!(
+            hist.get_sample_sum() > sum,
+            "the observed duration must be positive: 0 ms is not a measurement"
+        );
     }
 
     /// Ranking is by descending score, ties broken by node id — deterministic

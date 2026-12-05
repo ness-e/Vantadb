@@ -10,6 +10,7 @@ pub use registry::*;
 pub use snapshot::*;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 macro_rules! observe_histogram {
     ($hist:expr, $val:expr) => {
@@ -212,11 +213,33 @@ pub fn record_text_index_repair() {
 }
 
 /// Record a BM25 lexical query execution.
+///
+/// `duration_ms` is whole milliseconds — the shape bindings and tests already
+/// use. The crate-internal search path calls
+/// [`record_text_lexical_query_measured`] instead, which keeps the
+/// sub-millisecond part.
 pub fn record_text_lexical_query(duration_ms: u64, candidates_scored: u64) {
-    LAST_TEXT_LEXICAL_QUERY_MS.fetch_max(duration_ms, Ordering::Relaxed);
+    record_text_lexical_query_measured(Duration::from_millis(duration_ms), candidates_scored);
+}
+
+/// Record a BM25 lexical query whose duration was **measured** (`FIND-1007`).
+///
+/// The histogram is observed with fractional milliseconds. `Duration::as_millis`
+/// floors, so a real 0.4 ms query used to publish `0` — byte for byte the sample
+/// a caller who never measured anything published, and nothing downstream could
+/// tell the two apart. With this entry point the histogram holds no `0` sample
+/// for a query that ran, so no percentile can absorb a synthetic zero. (The
+/// `u64` snapshot high-water `text_lexical_query_ms` still flattens to whole ms
+/// — its own doc states what its `0` means.) Callers reaching a no-op return
+/// (nothing searched) must not record at all.
+pub(crate) fn record_text_lexical_query_measured(elapsed: Duration, candidates_scored: u64) {
+    LAST_TEXT_LEXICAL_QUERY_MS.fetch_max(elapsed.as_millis() as u64, Ordering::Relaxed);
     TEXT_LEXICAL_QUERIES_TOTAL.fetch_add(1, Ordering::Relaxed);
     TEXT_CANDIDATES_SCORED_TOTAL.fetch_add(candidates_scored, Ordering::Relaxed);
-    observe_histogram!(TEXT_LEXICAL_QUERY_LATENCY_MS, duration_ms);
+    #[cfg(feature = "prometheus")]
+    if let Some(hist) = TEXT_LEXICAL_QUERY_LATENCY_MS.as_ref() {
+        hist.observe(elapsed.as_secs_f64() * 1_000.0);
+    }
     inc_counter!(TEXT_LEXICAL_QUERIES);
     inc_counter_by!(TEXT_CANDIDATES_SCORED, candidates_scored);
 }
@@ -252,10 +275,26 @@ pub fn record_text_consistency_audit(failed: bool) {
 }
 
 /// Record a hybrid (text+vector) query execution.
+///
+/// `duration_ms` is whole milliseconds — the shape bindings and tests already
+/// use. The crate-internal search path calls [`record_hybrid_query_measured`]
+/// instead, which keeps the sub-millisecond part.
 pub fn record_hybrid_query(duration_ms: u64, candidates_fused: u64) {
-    LAST_HYBRID_QUERY_MS.fetch_max(duration_ms, Ordering::Relaxed);
+    record_hybrid_query_measured(Duration::from_millis(duration_ms), candidates_fused);
+}
+
+/// Record a hybrid query whose duration was **measured** (`FIND-1007`).
+///
+/// Same contract as [`record_text_lexical_query_measured`]: the histogram is
+/// observed in fractional milliseconds, so a real sub-millisecond query never
+/// lands in the `0` sample that only a caller who did not measure can publish.
+pub(crate) fn record_hybrid_query_measured(elapsed: Duration, candidates_fused: u64) {
+    LAST_HYBRID_QUERY_MS.fetch_max(elapsed.as_millis() as u64, Ordering::Relaxed);
     HYBRID_CANDIDATES_FUSED_TOTAL.fetch_add(candidates_fused, Ordering::Relaxed);
-    observe_histogram!(HYBRID_QUERY_LATENCY_MS, duration_ms);
+    #[cfg(feature = "prometheus")]
+    if let Some(hist) = HYBRID_QUERY_LATENCY_MS.as_ref() {
+        hist.observe(elapsed.as_secs_f64() * 1_000.0);
+    }
     inc_counter_by!(HYBRID_CANDIDATES_FUSED, candidates_fused);
 }
 
@@ -1063,6 +1102,32 @@ mod tests {
         // text_candidates_scored and text_lexical_queries use fetch_add
         assert!(snap.text_candidates_scored > before.text_candidates_scored + 499);
         assert!(snap.text_lexical_queries > before.text_lexical_queries);
+    }
+
+    #[test]
+    #[cfg(feature = "prometheus")]
+    #[serial(metrics)]
+    fn test_measured_lexical_latency_keeps_sub_millisecond() {
+        let hist = TEXT_LEXICAL_QUERY_LATENCY_MS
+            .as_ref()
+            .expect("histogram must be registered");
+
+        // The public whole-millisecond wrapper observes exactly what it was handed.
+        let before = hist.get_sample_sum();
+        record_text_lexical_query(42, 0);
+        let whole_ms = hist.get_sample_sum() - before;
+        assert!(
+            (whole_ms - 42.0).abs() < 1e-9,
+            "integer milliseconds must survive unchanged, got {whole_ms}"
+        );
+
+        // `FIND-1007`: a measured sub-millisecond query no longer floors to `0`,
+        // which is the value reserved for "no sample".
+        let before = hist.get_sample_sum();
+        record_text_lexical_query_measured(Duration::from_micros(400), 0);
+        let sub_ms = hist.get_sample_sum() - before;
+        assert!(sub_ms > 0.0, "0.4 ms must not floor to 0, got {sub_ms}");
+        assert!((sub_ms - 0.4).abs() < 1e-9, "got {sub_ms}");
     }
 
     #[test]

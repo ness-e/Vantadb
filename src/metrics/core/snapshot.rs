@@ -74,7 +74,11 @@ pub struct OperationalMetricsSnapshot {
     pub text_index_repairs: u64,
     /// Total BM25 lexical queries executed.
     pub text_lexical_queries: u64,
-    /// Cumulative time spent on BM25 lexical queries in milliseconds.
+    /// Highest BM25 lexical query duration observed, in whole milliseconds
+    /// (high-water mark, not a sum — `fetch_max`, `FIND-209`). `0` means **no
+    /// query reached 1 ms**: the high-water mark is flattened to an integer, so
+    /// a real 0.4 ms query also leaves `0` here. It does not mean "nothing was
+    /// timed" — the histogram keeps the fractional part.
     pub text_lexical_query_ms: u64,
     /// Total BM25 candidates scored across all queries.
     pub text_candidates_scored: u64,
@@ -93,7 +97,11 @@ pub struct OperationalMetricsSnapshot {
     /// Times a committed text-index write bumped the generation, invalidating
     /// every cached posting list (`FIND-121`).
     pub text_postings_cache_invalidations: u64,
-    /// Cumulative time spent on hybrid queries in milliseconds.
+    /// Highest hybrid query duration observed, in whole milliseconds
+    /// (high-water mark, not a sum — `fetch_max`, `FIND-209`). `0` means **no
+    /// query reached 1 ms**: the high-water mark is flattened to an integer, so
+    /// a real 0.4 ms query also leaves `0` here. It does not mean "nothing was
+    /// timed" — the histogram keeps the fractional part.
     pub hybrid_query_ms: u64,
     /// Total unique candidates fused across all hybrid queries.
     pub hybrid_candidates_fused: u64,
