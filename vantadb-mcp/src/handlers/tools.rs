@@ -818,7 +818,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "purge_expired",
-            "description": "Scans all memory records and physically deletes those whose TTL expiry has passed. Returns the number of records purged.",
+            "description": "Scans memory records and physically deletes those whose TTL expiry has passed. Returns the number of records actually purged: a record re-written between the expiry scan and the delete is skipped (deferred to a later sweep), so the count can be lower than the number of expired candidates.",
             "annotations": {
                 "title": "Purge Expired",
                 "readOnlyHint": false,
@@ -2422,6 +2422,10 @@ pub fn handle_tools_call(
                 // here (opt-in only — the MCP tool has not adopted the core
                 // hybrid path yet; default false = legacy byte-identical).
                 core_search: false,
+                // FIND-286: the filters exist on the hook; this tool's schema
+                // does not expose them yet, so they stay at their no-op
+                // defaults (byte-identical recall).
+                ..RecallConfig::default()
             };
             let params = AutoRecallParams {
                 user_text: query,

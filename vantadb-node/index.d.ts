@@ -674,8 +674,10 @@ export declare class VantaDb {
   /** Compact the WAL: flush, archive the current WAL file, and start fresh. */
   compactWal(): Promise<void>;
   /**
-   * Scan every memory record and physically delete those whose TTL has
-   * expired. Returns the number of records purged.
+   * Scan memory records and physically delete those whose TTL has expired.
+   * Returns the number of records actually purged: a record re-written between
+   * the expiry scan and the delete is skipped (deferred to a later sweep), so
+   * the count can be lower than the number of expired candidates.
    */
   purgeExpired(): Promise<bigint>;
   /**

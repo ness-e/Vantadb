@@ -183,7 +183,7 @@ Full typed surface: `index.d.ts` (auto-generated at build time by napi-rs — se
 | `rebuildIndex()` | Rebuild vector/derived/text/scalar indexes → `RebuildReport` |
 | `compactLayout()` | Compact vector store file → estimated bytes reclaimed (`bigint`) |
 | `compactWal()` | Flush, archive WAL, start fresh |
-| `purgeExpired()` | Delete TTL-expired records → count purged (`bigint`) |
+| `purgeExpired()` | Delete TTL-expired records → count actually purged (`bigint`; records re-written between the scan and the delete are deferred to a later sweep) |
 | `deleteByFilter(ns, filter)` | Delete by metadata filter (≥1 item) → count deleted (`bigint`) |
 | `count(ns, filter?)` | Count records, optionally filtered (`bigint`; `null` = all) |
 | `similarToKey(ns, key, topK)` | Records similar to an existing record's vector (source excluded) |

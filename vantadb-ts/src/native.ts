@@ -1154,7 +1154,9 @@ export class NativeVantaDB implements NativeClientBinding {
   }
 
   /**
-   * Purge expired records based on TTL. Returns count of purged records.
+   * Purge expired records based on TTL. Returns the count actually purged (a
+   * record re-written between the expiry scan and the delete is deferred to a
+   * later sweep).
    */
   async purgeExpired(): Promise<bigint> {
     this.ensureOpen();

@@ -576,8 +576,11 @@ Centrality/PageRank return a score object keyed by node id.
 
 ### `DELETE /api/v2/maintenance/expired-records`
 
-Removes all expired (TTL elapsed) records. Physically deletes the node plus its
-derived/scalar/text index entries — not just hiding it from reads.
+Removes expired (TTL elapsed) records. Physically deletes the node plus its
+derived/scalar/text index entries - not just hiding it from reads. `purged` is
+the number of records actually removed: a record re-written between the expiry
+scan and the delete is skipped and deferred to a later sweep (FIND-245), so the
+count can be lower than the number of expired records.
 
 ```json
 { "purged": 0 }

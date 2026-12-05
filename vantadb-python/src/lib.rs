@@ -2340,7 +2340,8 @@ impl Client {
     }
 
     /// Scan all memory records and physically delete expired ones.
-    /// Returns the number of records purged.
+    /// Returns the number of records actually purged (a record re-written
+    /// between the expiry scan and the delete is deferred to a later sweep).
     #[pyo3(signature = ())]
     fn purge_expired(&self, py: Python) -> PyResult<u64> {
         let _g = enter(&self.op_gate)?;

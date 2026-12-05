@@ -1852,7 +1852,9 @@ impl Client {
         self.inner.compact_wal().map_err(to_js_err)
     }
 
-    /// Purge all expired records and return the number removed.
+    /// Purge expired records and return the number actually removed (a record
+    /// re-written between the expiry scan and the delete is deferred to a later
+    /// sweep, so the count can be lower than the number of expired candidates).
     pub fn purge_expired(&self) -> Result<u64, JsValue> {
         let _g = enter(&self.op_gate)?;
         let removed = self.inner.purge_expired().map_err(to_js_err)?;

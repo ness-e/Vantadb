@@ -1150,7 +1150,7 @@ paths:
   /api/v2/maintenance/expired-records:
     delete:
       summary: Delete expired records
-      description: Removes all expired (TTL elapsed) records. Returns the count purged.
+      description: Removes expired (TTL elapsed) records. Returns the count actually purged — a record re-written between the expiry scan and the delete is skipped (deferred to a later sweep), so the count can be lower than the number of expired records.
       operationId: purgeExpired
       tags:
         - Maintenance

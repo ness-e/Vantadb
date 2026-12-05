@@ -930,8 +930,10 @@ impl VantaDB {
         spawn_blocking(move || engine.compact_wal()).await
     }
 
-    /// Scan every memory record and physically delete those whose TTL has
-    /// expired. Returns the number of records purged.
+    /// Scan memory records and physically delete those whose TTL has expired.
+    /// Returns the number of records actually purged: a record re-written
+    /// between the expiry scan and the delete is skipped (deferred to a later
+    /// sweep), so the count can be lower than the number of expired candidates.
     #[napi(ts_return_type = "Promise<bigint>")]
     pub async fn purge_expired(&self) -> napi::Result<u64> {
         let (gate, engine) = self.snapshot();

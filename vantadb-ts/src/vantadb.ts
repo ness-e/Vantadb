@@ -1341,9 +1341,13 @@ export class Client {
   }
 
   /**
-   * Purge all expired records (those past their TTL).
+   * Purge expired records (those past their TTL).
    *
-   * @returns Number of records purged (bigint).
+   * A record re-written between the expiry scan and the delete is skipped and
+   * deferred to a later sweep, so the returned count can be lower than the
+   * number of expired records.
+   *
+   * @returns Number of records actually purged (bigint).
    * @throws {DbError} If the instance is closed.
    *
    * @example

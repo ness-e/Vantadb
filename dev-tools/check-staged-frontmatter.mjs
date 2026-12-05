@@ -23,9 +23,9 @@ function frontmatter(text) {
   if (end < 0) return null;
   const body = text.slice(3, end);
   const out = {};
-  for (const line of body.split("\n")) {
+  for (const line of body.split(/\r?\n/)) {
     const m = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/);
-    if (m) out[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    if (m) out[m[1]] = m[2].replace(/\r$/, "").replace(/^["']|["']$/g, "");
   }
   return out;
 }

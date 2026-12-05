@@ -301,7 +301,7 @@ Notes:
 
 ### Maintenance Operations
 
-**purge_expired** - Scans all memory records and physically deletes those whose TTL expiry has passed
+**purge_expired** - Scans memory records and physically deletes those whose TTL expiry has passed. Returns the count actually purged (records re-written between the scan and the delete are deferred to a later sweep)
 - Parameters: None
 - Returns: `{"purged": <count>}`
 - Note: pairs with the `expires_at_ms` TTL of `memory_put` — an agent that uses TTL should call this periodically to reclaim space.

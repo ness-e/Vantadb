@@ -843,7 +843,11 @@ export class Client {
    */
   flush(): void;
 
-  /** Purge all expired records (TTL) and return the number removed. */
+  /**
+   * Purge expired records and return the number actually removed (a record
+   * re-written between the expiry scan and the delete is deferred to a later
+   * sweep, so the count can be lower than the number of expired candidates).
+   */
   purge_expired(): bigint;
 
   // ── Metrics / capabilities / IQL ───────────────────────────────────────

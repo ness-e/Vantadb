@@ -462,7 +462,7 @@ Model catalog source of truth: `embeddings/manifest.json` (9 ids, rev pinned). F
 | `snapshot_create` | Creates a filesystem snapshot under `<data_dir>/snapshots/<name>`; returns the path. |
 | `snapshot_restore` | DESTRUCTIVE: schedules snapshot `<name>` for the next writable open (requires `confirm: true`; `name` must be a plain identifier). Restart the server to apply; writes made before restart are discarded. Delete `<storage_root>/.restore_pending` to cancel. The response reports `scheduled: true` and `restored: false`. Data and backend are staged with rollback on I/O errors; this is not a crash-atomic two-tree transaction. If an interruption leaves staging directories, reopening fails and requires manual recovery. Legacy snapshots without either format marker restore data only. |
 | `list_snapshots` | Lists physical snapshot names under `<data_dir>/snapshots`. |
-| `purge_expired` | Scans all records and physically deletes those whose TTL expiry has passed. |
+| `purge_expired` | Scans memory records and physically deletes those whose TTL expiry has passed. Returns the number actually purged: a record re-written between the expiry scan and the delete is deferred to a later sweep. |
 | `rehydrate` | Recovers shadow-archived nodes that belonged to a summary node from TombstoneStorage. |
 | `vacuum` | Purges tombstoned nodes from the HNSW index; returns a report with scanned_nodes, removed_nodes, reclaimed_bytes, duration_ms, and success. |
 
