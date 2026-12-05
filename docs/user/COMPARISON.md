@@ -50,10 +50,11 @@ Every figure below is copied from [`docs/user/operations/BENCHMARKS.md`](operati
 > 5.01 s, vector 2.024 ms, hybrid 3.114 ms). Neither set appeared in
 > `BENCHMARKS.md`, so both violated the canonical-sources rule and were dropped
 > rather than cited against a source that did not contain them. The SDK numbers
-> published today are the [§2 regeneration of
-> 2026-09-30](operations/BENCHMARKS.md#latest-local-run--2026-09-30-regenerated-def-06),
-> cited in [§2.2](#22-python-sdk-operations-pyo3--gil-overhead-included) with its
-> environment and reproduction command.
+> published today are the [§2 runs of
+> 2026-12-05](operations/BENCHMARKS.md#current-runs--2026-12-05-vantadb-py-090),
+> cited in [§2.2](#22-python-sdk-operations-pyo3--gil-overhead-included) with their
+> environment and reproduction command; the 2026-09-30 `0.7.0` table remains in §2
+> as the historical record of the 10 000-record shape.
 
 ### 2.1 Core engine certification (pure Rust, 10K–100K scale)
 
@@ -71,20 +72,26 @@ From [BENCHMARKS.md §1](operations/BENCHMARKS.md#-1-core-engine-certification-r
 
 ### 2.2 Python SDK operations (PyO3 + GIL overhead included)
 
-From [BENCHMARKS.md §2](operations/BENCHMARKS.md#-2-sdk-operations-performance-python-wrapper) — regenerated single local run (`2026-09-30`, Windows 11, Intel i5-1235U, `vantadb-py` 0.7.0, synthetic 10,000 × 128d unit vectors, `top_k=10`):
+From [BENCHMARKS.md §2](operations/BENCHMARKS.md#-2-sdk-operations-performance-python-wrapper) — `vantadb-py` **0.9.0**, `2026-12-05`, Windows 11, Intel i5-1235U, seeded synthetic unit vectors, `top_k=10`. Measured with two Rust compile lanes running (declared in §2 — it inflates these latencies):
 
-| Operation | Dataset / Configuration | p50 | p95 | p99 | Throughput |
+| Operation | Shape | p50 | p95 | p99 | Throughput |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Ingestion (`PUT`) | 10,000 records, 128d | 13.510 ms | 18.153 ms | 19.454 ms | 75 ops/s |
-| Index rebuild | Hybrid rebuild (HNSW + BM25) | 6.00 s | *N/A (single batch)* | *N/A (single batch)* | 1,667 ops/s |
-| Vector search (HNSW) | 10,000 records, `top_k=10`, 128d | 2.372 ms | 3.016 ms | 3.329 ms | 422 qps (derived) |
-| Hybrid search (RRF) | 10,000 records, `top_k=10`, RRF | 5.593 ms | 6.931 ms | 12.025 ms | 179 qps (derived) |
+| Ingestion (`PUT`) | 2,000 × 128d, 200 q | 6.264 ms | 8.222 ms | 13.065 ms | 153 ops/s |
+| Index rebuild | 2,000 × 128d, hybrid (HNSW + BM25) | 1,506.4 ms | *N/A (single batch)* | *N/A (single batch)* | 1,328 ops/s |
+| Lexical search (BM25) | 2,000 × 128d, 200 q | 112.334 ms | 161.935 ms | 332.975 ms | 8.9 qps (derived) |
+| Vector search (HNSW) | 2,000 × 128d, 200 q | 1.877 ms | 11.200 ms | 23.691 ms | 533 qps (derived) |
+| Hybrid search (RRF) | 2,000 × 128d, 200 q | 113.744 ms | 147.434 ms | 209.991 ms | 8.8 qps (derived) |
 
-> Lexical (BM25) latency is excluded from §2 because the suite's synthetic queries (`token_N keyword_N`) match 0 records on that corpus. Do not subtract or divide across scopes (Regla 11): §2 includes PyO3 + GIL single-threaded overhead and is not comparable with §1 (raw Rust core). Regeneration command in [BENCHMARKS.md §3](operations/BENCHMARKS.md#️-3-reproducing-the-benchmark-locally):
+> **The 10,000 × 128d shape is not published for `0.9.0`:** the run did not finish within 15 minutes under two-lane load, and a number from an unfinished run is not a number. Its `0.7.0` measurement (`2026-09-30`: PUT `13.510 ms`/`75` ops/s, rebuild `6.00 s`, vector `2.372 ms`, hybrid `5.593 ms`) is kept in [BENCHMARKS.md §2](operations/BENCHMARKS.md#previous-run--2026-09-30-vantadb-py-070-historical) as a **historical record of that binary**, not as today's figure.
+>
+> **Vector p99 `23.691 ms` is an outlier of the 2 000 row, not a trend:** it was measured with two Rust compile lanes running, and the 5 000-row p99 on the same conditions is `5.210 ms`. Re-measure on an idle machine before quoting it as a p99 ([BENCHMARKS.md §2](operations/BENCHMARKS.md#current-runs--2026-12-05-vantadb-py-090)).
+>
+> **Lexical is no longer excluded.** §2 used to omit BM25 on the premise that the suite's queries (`token_N keyword_N`) match 0 records; on `0.9.0` they match (control: `zzzznotatoken` → 0 hits), and the lexical leg is now the dominant cost of the hybrid path — measured p50 `9.399` / `112.334` / `628.332 ms` at 300 / 2 000 / 5 000 documents ([§2](operations/BENCHMARKS.md#current-runs--2026-12-05-vantadb-py-090)). Do not subtract or divide across scopes (Regla 11): §2 includes PyO3 + GIL single-threaded overhead and is not comparable with §1 (raw Rust core). Regeneration command in [BENCHMARKS.md §3](operations/BENCHMARKS.md#️-3-reproducing-the-benchmark-locally), **naming the interpreter** — CPython 3.14.7 here, and cp311 vs cp314 differ by ~40× on the lexical leg:
 
 ```bash
 maturin develop --manifest-path vantadb-python/Cargo.toml --release
-.venv/Scripts/python benchmarks/vantadb_local_bench.py --size 10000 --dim 128 --queries 1000 --output metricas/benchmarks/vanta_benchmark_report.json
+# `python` = CPython 3.14.7, the interpreter these numbers came from (NOT .venv/Scripts/python, 3.11.9)
+python benchmarks/vantadb_local_bench.py --size 2000 --dim 128 --queries 200 --seed 42 --output metricas/benchmarks/vanta_benchmark_report.json
 ```
 
 ### 2.3 Batch vs sequential search (Python, GIL released)
