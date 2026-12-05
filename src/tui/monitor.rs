@@ -9,11 +9,21 @@
 //! It now renders the counters the engine *does* publish
 //! ([`OperationalMetricsSnapshot`]) under their exact field names, so every
 //! number on screen has a reader behind it and nothing is derived or guessed.
+//!
+//! A field whose `0` is a sentinel rather than a reading (`FIND-209`) — the two
+//! `*_ms` high-water marks, and the cache hit rate before any probe — says
+//! [`NO_DATA`] instead of a number. A counter's `0` **is** a reading (nothing
+//! happened yet) and stays a number.
 
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
 use crate::metrics::{operational_metrics_snapshot, OperationalMetricsSnapshot};
+
+/// What a row shows when the engine has no reading to show — including the `0`
+/// a field holds before anything writes it, which this snapshot cannot tell
+/// apart from a real zero (`FIND-209`).
+const NO_DATA: &str = "no data";
 
 /// Monitor state: the last operational-metrics snapshot.
 #[derive(Debug, Clone, Default)]
@@ -77,7 +87,20 @@ impl MonitorData {
         let m = &self.metrics;
         let hit_rate = match self.postings_cache_hit_rate() {
             Some(rate) => format!("{:.1}%", rate * 100.0),
-            None => "n/a (not probed)".to_string(),
+            None => format!("{NO_DATA} (not probed)"),
+        };
+        // Both duration fields are written with `fetch_max` (see
+        // `record_text_lexical_query` / `record_hybrid_query`), so `0` is the
+        // value they hold until a query is timed — and it is also what a real
+        // sub-millisecond query leaves behind. The two are indistinguishable
+        // from this snapshot, so only a positive value is a reading; printing
+        // "0 ms" would invent one (FIND-209).
+        let measured = |ms: u64| {
+            if ms > 0 {
+                ms.to_string()
+            } else {
+                NO_DATA.to_string()
+            }
         };
         let line = |label: &'static str, value: String| {
             Line::from(vec![
@@ -95,13 +118,13 @@ impl MonitorData {
                 "text_candidates_scored",
                 m.text_candidates_scored.to_string(),
             ),
-            line("text_lexical_query_ms", m.text_lexical_query_ms.to_string()),
+            line("text_lexical_query_ms", measured(m.text_lexical_query_ms)),
             line("text_postings_written", m.text_postings_written.to_string()),
             Line::from(Span::styled(
                 " Hybrid",
                 Style::default().add_modifier(Modifier::BOLD),
             )),
-            line("hybrid_query_ms", m.hybrid_query_ms.to_string()),
+            line("hybrid_query_ms", measured(m.hybrid_query_ms)),
             line(
                 "hybrid_candidates_fused",
                 m.hybrid_candidates_fused.to_string(),
@@ -214,6 +237,120 @@ mod tests {
         assert!(
             screen.contains("75.0%"),
             "3 hits / 4 probes must read as 75.0%: {screen}"
+        );
+    }
+
+    /// Render the panel and return the screen, one `String` per row.
+    fn rendered_lines(data: &MonitorData) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        terminal
+            .draw(|frame| data.render(frame))
+            .expect("draw monitor");
+        let buffer = terminal.backend().buffer();
+        let width = buffer.area.width as usize;
+        buffer
+            .content
+            .chunks(width)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    /// The rendered row that carries `label`.
+    fn line_with<'a>(lines: &'a [String], label: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("{label} must be rendered: {lines:?}"))
+    }
+
+    /// FIND-209: a duration the engine never measured must not read as `0`.
+    ///
+    /// `text_lexical_query_ms` / `hybrid_query_ms` are high-water marks — both
+    /// `record_*` functions store with `fetch_max` — so `0` means "no query was
+    /// ever timed", not "a query took 0 ms". The panel's promise (FIND-806) is
+    /// that no number on screen is guessed; a bare zero here reads as a reading.
+    /// A *count* of zero is a real reading and must stay a number.
+    #[test]
+    fn unmeasured_durations_render_as_no_data() {
+        let mut data = MonitorData::new();
+        data.apply_snapshot(&OperationalMetricsSnapshot::default());
+
+        let lines = rendered_lines(&data);
+
+        for label in ["text_lexical_query_ms", "hybrid_query_ms"] {
+            assert!(
+                line_with(&lines, label).contains("no data"),
+                "{label} was never measured and must say so instead of printing 0: {:?}",
+                line_with(&lines, label)
+            );
+        }
+        assert!(
+            line_with(&lines, "text_lexical_queries").contains('0'),
+            "a counter nobody probed is still a real count of zero: {:?}",
+            line_with(&lines, "text_lexical_queries")
+        );
+    }
+
+    /// FIND-209, other half: once a duration *was* measured, its number is shown.
+    #[test]
+    fn measured_durations_render_their_value() {
+        let mut data = MonitorData::new();
+        data.apply_snapshot(&OperationalMetricsSnapshot {
+            text_lexical_queries: 3,
+            text_lexical_query_ms: 12,
+            hybrid_query_ms: 40,
+            hybrid_candidates_fused: 2,
+            ..Default::default()
+        });
+
+        let lines = rendered_lines(&data);
+
+        assert!(
+            !line_with(&lines, "text_lexical_query_ms").contains("no data"),
+            "a timed lexical query has a duration to show: {:?}",
+            line_with(&lines, "text_lexical_query_ms")
+        );
+        assert!(
+            line_with(&lines, "text_lexical_query_ms").contains("12"),
+            "the measured lexical duration must be on screen: {:?}",
+            line_with(&lines, "text_lexical_query_ms")
+        );
+        assert!(
+            line_with(&lines, "hybrid_query_ms").contains("40"),
+            "the measured hybrid duration must be on screen: {:?}",
+            line_with(&lines, "hybrid_query_ms")
+        );
+    }
+
+    /// FIND-209, the state the "was a query timed" predicate missed: the
+    /// recorder *was* called, with `duration_ms = 0` and no timing
+    /// (`src/sdk/search/lexical.rs:133`, `:139` come in on an empty/`top_k == 0`
+    /// query). A counted-but-untimed query still has no duration to show, and a
+    /// sub-millisecond hybrid query is indistinguishable from the sentinel.
+    #[test]
+    fn counted_but_untimed_queries_stay_no_data() {
+        let mut data = MonitorData::new();
+        data.apply_snapshot(&OperationalMetricsSnapshot {
+            text_lexical_queries: 1,
+            text_lexical_query_ms: 0,
+            hybrid_candidates_fused: 5,
+            hybrid_query_ms: 0,
+            ..Default::default()
+        });
+
+        let lines = rendered_lines(&data);
+
+        for label in ["text_lexical_query_ms", "hybrid_query_ms"] {
+            assert!(
+                line_with(&lines, label).contains("no data"),
+                "{label} has no measured duration and must say so: {:?}",
+                line_with(&lines, label)
+            );
+        }
+        assert!(
+            line_with(&lines, "text_lexical_queries").contains('1'),
+            "the counter is still a real reading: {:?}",
+            line_with(&lines, "text_lexical_queries")
         );
     }
 
