@@ -19,7 +19,10 @@ tags: [vantadb, plan, backlog, correcciones]
 |----|-----------|
 | 73 | 1 |
 
-**Retirada:** `FIND-486` — su premisa murió con el directorio `feature-freez/` (ver tabla de Wave 0).
+**Retiradas (2):**
+
+- `FIND-486` — su premisa murió con el directorio `feature-freez/` (ver tabla de Wave 0).
+- `FIND-950` — **refutada**: `git log -S'update-homebrew-formula' -- Formula/README.md` devuelve 0 commits; la referencia colgante nunca existió en ese fichero. Evidencia en [FIND-950](../tasks/FIND-950.md).
 
 **Regla del lote:** **todas se ejecutan** en waves, pero ninguna se implementa sin
 re-verificar antes su premisa contra `HEAD` (el gate 1 del triage: *bug ya
@@ -37,7 +40,6 @@ y con commit local por `dev-tools/git-commit-isolated.ps1`.
 | ID | Sev | Hallazgo | Esfuerzo | Primera acción |
 |---|---|---|---|---|
 | `FIND-179` | Media | Probe de embeddings no detecta modelo presente-pero-corrupto |  | re-verificar premisa en `HEAD` |
-| `FIND-180` | Media | `$or` no representable en filtros de bindings |  | re-verificar premisa en `HEAD` |
 | `FIND-183` | Media | Cursor best-effort: duplicados/omisiones posibles en reorder BM25 a través del ancla |  | re-verificar premisa en `HEAD` |
 | `FIND-186` | Media | Crash/fallo transitorio entre grupos de shard de un `batch_append` deja counts del WAL shardeado incoherentes |  | re-verificar premisa en `HEAD` |
 | `FIND-188` | Media | Quarantine ops (T2/T4) + args de import quarantine no expuestos en HTTP/MCP/CLI |  | re-verificar premisa en `HEAD` |
@@ -110,7 +112,6 @@ y con commit local por `dev-tools/git-commit-isolated.ps1`.
 | `FIND-262` | Baja | `release-verify.yml`: el regex de tags no excluye pre-releases (p.ej. `v0.9.0-rc.1`) | 30min | re-verificar premisa en `HEAD` |
 | `FIND-479` | Baja | `transformNodeLockJson` usa un contador posicional frágil | 1h | re-verificar premisa en `HEAD` |
 | `FIND-480` | Baja | `documented_only` no menciona `crates.io vantadb-wasm` | 1h | re-verificar premisa en `HEAD` |
-| `FIND-950` | Baja | `Formula/README.md` referencia un script que ya no existe | 15 min | re-verificar premisa en `HEAD` |
 
 ## docs — 4 tareas
 
@@ -134,7 +135,7 @@ y con commit local por `dev-tools/git-commit-isolated.ps1`.
 
 | ID | Verificación | Veredicto |
 |---|---|---|
-| `FIND-486` | cita `feature-freez/desktop/src-tauri/.../embed.rs`; `feature-freez/` **no existe** desde el de-bloat | **SKIP** — el defecto desapareció con el directorio |
+| `FIND-486` | cita `feature-freez/desktop/src-tauri/.../embed.rs`; `Test-Path feature-freez` → `False` | **retirada** — el defecto desapareció con el de-bloat |
 | `FIND-398` | `.opencode/SKILLS-MANIFEST.md` dice "submodule" 3 veces; `AGENTS.md:7` dice *"local-only tooling (untracked)"*; `git submodule status` → ninguno | **DO** — contradicción viva (nota: vive en el repo `.opencode`, no en el padre) |
 | `FIND-210` | `OriginCollisionTracker` en `src/utils/confidence_metrics.rs:25` con doc-comment de ejemplo y **cero callers** | **DO** — dead code vivo |
 | `DEAD-01` | no nombra fichero porque es la auditoría de dead code/flags completa | **DO** — paraguas, se ejecuta al final de la wave de core |
@@ -150,3 +151,32 @@ y con commit local por `dev-tools/git-commit-isolated.ps1`.
 Cada wave: re-verificar → arreglar → `campaign_verify_cmd` → commit local →
 `skill progreso`. Al cerrar la wave, checkpoint de suite completa.
 
+## Completadas
+
+> Formato bloque del parser (`### Task N: ID` + `- **Estado:**`) porque la tabla de
+> tareas no lleva columna `Estado`: con 6 columnas el gate `H-02` la trata como tabla
+> de *claims* y exige `Medición:` en cada fila. El estado vive aquí y la evidencia en
+> `docs/dev/tasks/<ID>.md`.
+
+### Task 1: FIND-179 - el probe no distingue modelo ausente de modelo inutilizable
+
+- **Estado:** ✅ COMPLETED
+- **Contrato:** `cargo nextest run --profile audit -p vantadb --features embed-local -E 'test(llm) or test(embedding) or test(f100) or test(f414)' --build-jobs 2` → 58/58
+- **Commit:** `fba15a545`
+- **Review:** `vanta-review` — ronda 1 changes-required (4 must + 4 low), ronda 2 approve
+- **Task file:** [FIND-179](../tasks/FIND-179.md)
+- **Deuda declarada:** ONNX de tamaño plausible con cuerpo corrupto sigue `Ready` hasta la primera inferencia (exige inferencia real, vetada por `FIND-706`); el slot de fallo es de una entrada.
+
+## Requieren Gate D — decisión de diseño antes de codificar (1)
+
+> No son ejecutables por un agente: cambian contrato público. Necesitan ADR del
+> owner, no un fix.
+
+| ID | Por qué no entra a una wave |
+|---|---|
+| `FIND-180` | `$or` no representable: exige un modelo de filtros anidado (`$and`/`$or`) en el core + paridad en Py/TS/Node + tests espejo. Es capacidad nueva, no un defecto. |
+
+**`FIND-183` queda PENDIENTE con una condición:** `src/sdk/search/page.rs:18`
+**documenta** que la reanudación es *"best-effort, not a snapshot"*. Si el fix es
+deduplicar por id entre páginas sin prometer snapshot, es corrección y entra a una
+wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
