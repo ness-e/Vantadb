@@ -20,6 +20,23 @@
 //! present-but-corrupt model still degrades silently inside the provider;
 //! detecting that needs a real inference run, which a status probe must not do.
 //!
+//! FIND-179 narrows that gap on two fronts, and each is explicit about what it
+//! can prove:
+//!
+//! - **Cheap, always** — file-level sanity: a weights file too small to be a
+//!   model, an HTML/JSON/ZIP page where the ONNX protobuf should be, a missing
+//!   `tokenizer.json` (partial install). That is `ModelUnusable`, not `Ready`.
+//! - **After a failed inference in this process** — the provider records the
+//!   failure (`crate::llm::last_embedding_failure`) and it is reported here. A
+//!   fresh process still cannot see it without running inference (which a
+//!   status probe must not pay, FIND-706) — but the call that discovers it now
+//!   fails loudly instead of serving a synthetic vector, so nothing degrades
+//!   silently: `run_onnx` distinguishes "no model" from "model failed".
+//!
+//! What is left unverified is only the middle: a same-size, plausible ONNX with
+//! a corrupted body, in a process that has not embedded yet. Closing that needs
+//! a real forward pass in the probe (`ponytail:` ceiling, see `sniff_onnx`).
+//!
 //! Invariant: this module never mutates `src/llm.rs` state — it calls the same
 //! public `ort` API the provider calls and mirrors the provider's dylib
 //! resolution (`src/llm.rs:306-339`). `ort::init_from` only fills the same
@@ -54,15 +71,19 @@ pub struct EmbeddingHealth {
     pub detail: Option<String>,
     /// Model directory probed (local provider only).
     pub model_dir: Option<String>,
-    /// Whether `model.onnx` + `tokenizer.json` were found (local provider only).
+    /// Whether a model was found under `model_dir` (weights file present). A
+    /// partial install (weights without `tokenizer.json`) is `true` here and
+    /// `Unusable` in `status` — the `detail` names what is missing.
     pub model_present: Option<bool>,
     /// User-facing notice — present only when `fallback == true`.
     pub notice: Option<String>,
-    /// Diagnostic status: "Ready" (model loaded/verified), "StrictUnavailable" (model missing in strict mode),
-    /// "DegradedDummy" (model missing, non-strict — historical wire name kept
-    /// for compatibility; the engine still serves no synthetic embeddings:
-    /// nodes are stored without a vector), "NotApplicable" (no embed-local
-    /// feature or remote provider).
+    /// Diagnostic status: "Ready" (model files verified), "StrictUnavailable"
+    /// (model missing in strict mode), "DegradedDummy" (model missing,
+    /// non-strict — historical wire name kept for compatibility; the engine
+    /// still serves no synthetic embeddings: nodes are stored without a
+    /// vector), "ModelUnusable" (model present but not executable — corrupt or
+    /// truncated file, partial install, or a failed inference in this process;
+    /// FIND-179), "NotApplicable" (no embed-local feature or remote provider).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
 }
@@ -118,8 +139,9 @@ fn health_for(provider: &str, model_dir: &str, strict_embeddings: bool) -> Embed
         return local_health_with_strict(
             provider,
             model_dir,
-            model_files_present(model_dir),
+            model_presence(model_dir),
             ort_load_error(),
+            crate::llm::last_embedding_failure(model_dir),
             strict_embeddings,
         );
     }
@@ -130,6 +152,24 @@ fn health_for(provider: &str, model_dir: &str, strict_embeddings: bool) -> Embed
              not to a local dummy provider"
         ),
     )
+}
+
+/// What a cheap file probe can prove about the installed model (FIND-179).
+///
+/// Not "is it executable": that costs a session load (~2.4 s with the weights
+/// resident, FIND-706), which a status probe must not pay. The split that
+/// matters is "nothing installed" (the documented dummy path) vs "installed but
+/// not usable" (must be reported — never silent).
+#[cfg(feature = "embed-local")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModelFiles {
+    /// No weights at all: nothing installed here.
+    Absent,
+    /// Weights + tokenizer present and structurally plausible.
+    Present,
+    /// Weights present but not loadable: corrupt/truncated files, an HTML error
+    /// page saved as `model.onnx`, or a partial install with no tokenizer.
+    Unusable(String),
 }
 
 /// Routing mirror of `get_embedding_provider()` (src/llm.rs:57-111).
@@ -158,39 +198,58 @@ fn local_health(
     model_present: bool,
     ort_err: Option<String>,
 ) -> EmbeddingHealth {
-    local_health_with_strict(provider, model_dir, model_present, ort_err, false)
+    let files = if model_present {
+        ModelFiles::Present
+    } else {
+        ModelFiles::Absent
+    };
+    local_health_with_strict(provider, model_dir, files, ort_err, None, false)
 }
 
 #[cfg(feature = "embed-local")]
 fn local_health_with_strict(
     provider: &str,
     model_dir: &str,
-    model_present: bool,
+    files: ModelFiles,
     ort_err: Option<String>,
+    runtime_err: Option<String>,
     strict_embeddings: bool,
 ) -> EmbeddingHealth {
     let mut problems = Vec::new();
-    if !model_present {
+    if matches!(files, ModelFiles::Absent) {
         problems.push(format!(
             "model files missing under '{model_dir}' (model.onnx + tokenizer.json)"
         ));
     }
+    if let ModelFiles::Unusable(why) = &files {
+        problems.push(format!("model files present but not usable: {why}"));
+    }
     if let Some(err) = ort_err.as_deref() {
         problems.push(format!("ONNX Runtime unusable: {err}"));
     }
+    if let Some(err) = runtime_err.as_deref() {
+        problems.push(format!("in-process inference failed: {err}"));
+    }
     let degraded = !problems.is_empty();
+    // FIND-179: "present but broken" is its own verdict — it is NOT the
+    // "nothing installed" state, so it must not wear the same status.
+    let unusable = matches!(files, ModelFiles::Unusable(_)) || runtime_err.is_some();
     let status = if !degraded {
         Some("Ready".to_string())
+    } else if unusable {
+        Some("ModelUnusable".to_string())
     } else if strict_embeddings {
         Some("StrictUnavailable".to_string())
     } else {
         Some("DegradedDummy".to_string())
     };
-    let reason = if degraded {
-        // Closed vocabulary (DISTRIBUTION §6): prefer the actionable trigger.
-        Some(if model_present { "dylib" } else { "model" }.to_string())
-    } else {
+    let reason = if !degraded {
         None
+    } else if matches!(files, ModelFiles::Present) && runtime_err.is_none() {
+        // Files look fine and the files were never the problem: the runtime is.
+        Some("dylib".to_string())
+    } else {
+        Some("model".to_string())
     };
     let detail = if degraded {
         let base = problems.join("; ");
@@ -210,7 +269,7 @@ fn local_health_with_strict(
         reason,
         detail: detail.clone(),
         model_dir: Some(model_dir.to_string()),
-        model_present: Some(model_present),
+        model_present: Some(!matches!(files, ModelFiles::Absent)),
         notice: detail.as_ref().map(|d| build_notice(d)),
         status,
     }
@@ -247,31 +306,148 @@ fn not_applicable(provider: &str, detail: &str) -> EmbeddingHealth {
     }
 }
 
-/// `true` when `dir` looks like it can feed a real ONNX session.
+/// The weights file the loader would commit (FIND-179).
 ///
-/// Mirrors the candidate lists of `try_load_tokenizer` / `load_session_inner`
-/// (`src/llm.rs:272-304`, `src/llm.rs:421-466`), including their one-level scan
-/// over the model dir.
-///
-/// `pub(crate)`: the INSERT path (`src/executor.rs`) uses the same predicate to
-/// decide whether a provider vector is real or synthetic (FIND-485).
+/// Delegates to the provider's own resolution (FIND-703: a probe that disagrees
+/// with the loader is worse than no probe) instead of keeping a second copy of
+/// the candidate order.
 #[cfg(feature = "embed-local")]
-pub(crate) fn model_files_present(dir: &str) -> bool {
-    // FIND-703: reuse the provider's own candidate lists instead of keeping a
-    // second copy with a different policy. A health probe that disagrees with
-    // the loader is worse than no probe (it reported Ready while strict mode
-    // failed closed).
-    let onnx_candidates = crate::llm::LocalOnnxProvider::model_path_candidates(dir);
-    let tokenizer_candidates = crate::llm::LocalOnnxProvider::tokenizer_candidates(dir);
-    let entries = entries_one_level(dir);
-    let has_onnx = onnx_candidates.iter().any(|p| p.exists())
-        || entries.iter().any(|p| {
-            matches!(p.extension().and_then(|e| e.to_str()), Some("onnx"))
-                || p.join("onnx/model.onnx").exists()
-        });
-    let has_tokenizer = tokenizer_candidates.iter().any(|p| p.exists())
-        || entries.iter().any(|p| p.join("tokenizer.json").exists());
-    has_onnx && has_tokenizer
+fn onnx_file(dir: &str) -> Option<std::path::PathBuf> {
+    crate::llm::LocalOnnxProvider::resolve_model_path(dir)
+}
+
+/// First tokenizer file present under `dir` — same candidates + one-level scan
+/// as the loader.
+#[cfg(feature = "embed-local")]
+fn tokenizer_file(dir: &str) -> Option<std::path::PathBuf> {
+    crate::llm::LocalOnnxProvider::tokenizer_candidates(dir)
+        .into_iter()
+        .find(|p| p.exists())
+        .or_else(|| {
+            entries_one_level(dir)
+                .into_iter()
+                .map(|e| e.join("tokenizer.json"))
+                .find(|p| p.exists())
+        })
+}
+
+/// Classify the installed model from cheap file facts (FIND-179).
+#[cfg(feature = "embed-local")]
+fn model_presence(dir: &str) -> ModelFiles {
+    let Some(onnx) = onnx_file(dir) else {
+        return ModelFiles::Absent;
+    };
+    let Some(tokenizer) = tokenizer_file(dir) else {
+        return ModelFiles::Unusable(format!(
+            "model weights found ('{}') but tokenizer.json is missing (partial install)",
+            onnx.display()
+        ));
+    };
+    if let Some(problem) = sniff_onnx(&onnx) {
+        return ModelFiles::Unusable(problem);
+    }
+    if let Some(problem) = sniff_tokenizer(&tokenizer) {
+        return ModelFiles::Unusable(problem);
+    }
+    ModelFiles::Present
+}
+
+/// Real embedding models are tens of MB; this floor only catches a file
+/// truncated to nothing or to a stub. A minimal-but-valid `ModelProto` can be
+/// smaller, so the floor is a heuristic for shipped models, not a schema rule.
+#[cfg(feature = "embed-local")]
+const MIN_ONNX_BYTES: u64 = 512;
+
+/// `Some(problem)` only on *positive* evidence that a JSON tokenizer can't be.
+///
+/// `tokenizer.json` is normally hundreds of KB; the floor only catches a file
+/// truncated to nothing. The real signal is the leading `{` — a size floor high
+/// enough to prove "this is a tokenizer" would also reject hand-made fixtures.
+#[cfg(feature = "embed-local")]
+const MIN_TOKENIZER_BYTES: u64 = 8;
+
+/// The first bytes of `path`, or a problem describing why they can't be read.
+#[cfg(feature = "embed-local")]
+fn head_bytes(path: &std::path::Path) -> Result<[u8; 8], String> {
+    use std::io::Read;
+    let mut buf = [0u8; 8];
+    let read = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut buf))
+        .map_err(|e| format!("'{}' cannot be read: {e}", path.display()))?;
+    if read == 0 {
+        return Err(format!("'{}' is empty", path.display()));
+    }
+    Ok(buf)
+}
+
+/// `Some(problem)` when the weights file cannot be an ONNX model (FIND-179).
+///
+/// Only unambiguous signals are reported (wrong size, an HTML/JSON/ZIP body,
+/// unreadable file) and everything else is treated as usable: a false "corrupt"
+/// on a healthy install is worse than a missed detection, which the provider's
+/// loud load failure still covers.
+///
+/// ponytail: header sniff, not a protobuf parse — a plausible-size ONNX with a
+/// corrupted *body* is caught at session load (loud since FIND-179), not here.
+/// Upgrade path: parse the graph with an `onnx` crate if `status` ever gets a
+/// time budget (a full session is ~2.4 s, FIND-706).
+#[cfg(feature = "embed-local")]
+fn sniff_onnx(path: &std::path::Path) -> Option<String> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len < MIN_ONNX_BYTES {
+        return Some(format!(
+            "'{}' is {len} bytes — too small to be an ONNX model (truncated or failed download)",
+            path.display()
+        ));
+    }
+    let head = match head_bytes(path) {
+        Ok(head) => head,
+        Err(problem) => return Some(problem),
+    };
+    if head.starts_with(b"<") {
+        return Some(format!(
+            "'{}' starts with `<` — an HTML page saved as the model, not an ONNX file",
+            path.display()
+        ));
+    }
+    if head.starts_with(b"{") || head.starts_with(b"[") {
+        return Some(format!(
+            "'{}' starts with JSON — not an ONNX protobuf",
+            path.display()
+        ));
+    }
+    if head.starts_with(b"PK") {
+        return Some(format!(
+            "'{}' is a ZIP archive — not an ONNX protobuf",
+            path.display()
+        ));
+    }
+    None
+}
+
+/// `Some(problem)` when `tokenizer.json` can't be a tokenizer (FIND-179).
+#[cfg(feature = "embed-local")]
+fn sniff_tokenizer(path: &std::path::Path) -> Option<String> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len < MIN_TOKENIZER_BYTES {
+        return Some(format!(
+            "'{}' is {len} bytes — too small to be a tokenizer.json (truncated or failed download)",
+            path.display()
+        ));
+    }
+    let head = match head_bytes(path) {
+        Ok(head) => head,
+        Err(problem) => return Some(problem),
+    };
+    // A tokenizer.json is a JSON *object*: the first non-whitespace byte is `{`.
+    let first = head.iter().find(|b| !b.is_ascii_whitespace());
+    if !matches!(first, Some(b'{')) {
+        return Some(format!(
+            "'{}' does not start with `{{` — not a tokenizer.json",
+            path.display()
+        ));
+    }
+    None
 }
 
 #[cfg(feature = "embed-local")]
@@ -474,12 +650,20 @@ mod tests {
     #[test]
     fn def08_diagnostic_status_distinguishes_modes() {
         // 1. Ready
-        let ready = local_health_with_strict("local", "anywhere", true, None, true);
+        let ready =
+            local_health_with_strict("local", "anywhere", ModelFiles::Present, None, None, true);
         assert_eq!(ready.status.as_deref(), Some("Ready"));
         assert!(ready.is_ready());
 
         // 2. StrictUnavailable (model missing + strict mode active)
-        let strict = local_health_with_strict("local", &no_such_dir(), false, None, true);
+        let strict = local_health_with_strict(
+            "local",
+            &no_such_dir(),
+            ModelFiles::Absent,
+            None,
+            None,
+            true,
+        );
         assert_eq!(strict.status.as_deref(), Some("StrictUnavailable"));
         assert!(strict.is_strict_unavailable());
         assert!(strict
@@ -489,7 +673,14 @@ mod tests {
             .contains("strict mode active"));
 
         // 3. DegradedDummy (model missing + non-strict dummy allowed)
-        let dummy = local_health_with_strict("local", &no_such_dir(), false, None, false);
+        let dummy = local_health_with_strict(
+            "local",
+            &no_such_dir(),
+            ModelFiles::Absent,
+            None,
+            None,
+            false,
+        );
         assert_eq!(dummy.status.as_deref(), Some("DegradedDummy"));
         assert_eq!(dummy.fallback, Some(true));
 
@@ -497,5 +688,117 @@ mod tests {
         let na = not_applicable("openai", "remote");
         assert_eq!(na.status.as_deref(), Some("NotApplicable"));
         assert!(na.is_not_applicable());
+    }
+
+    // ── FIND-179: modelo presente-pero-inutilizable ──────────────────────
+
+    /// Dir con un `model.onnx` que en realidad es una página de error HTML y un
+    /// `tokenizer.json` que no es JSON: el resultado típico de una descarga
+    /// interrumpida. Existen ambos ficheros, así que la comprobación de mera
+    /// presencia decía "Ready".
+    fn corrupt_dir(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("vantadb-find179-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create corrupt model dir");
+        std::fs::write(
+            dir.join("model.onnx"),
+            b"<html><body>404 Not Found</body></html>",
+        )
+        .expect("write bogus onnx");
+        std::fs::write(dir.join("tokenizer.json"), b"<html>error</html>")
+            .expect("write bogus tokenizer");
+        dir.to_string_lossy().to_string()
+    }
+
+    // Prove-It (FIND-179): antes del fix `model_files_present` devolvía `true`
+    // para este dir, así que el probe reportaba `fallback: false` / `Ready`
+    // mientras el provider servía un vector determinista en silencio.
+    #[test]
+    fn find179_corrupt_model_file_is_reported_not_ready() {
+        let dir = corrupt_dir("probe-corrupt");
+        let presence = model_presence(&dir);
+        assert!(
+            matches!(presence, ModelFiles::Unusable(_)),
+            "a present-but-broken model must not be classified as usable: {presence:?}"
+        );
+
+        let health = local_health_with_strict("local", &dir, presence, None, None, false);
+        assert_eq!(health.fallback, Some(true), "must stop claiming health");
+        assert_eq!(health.status.as_deref(), Some("ModelUnusable"));
+        assert_eq!(health.model_present, Some(true), "the model IS present");
+        assert_eq!(health.reason.as_deref(), Some("model"));
+        let notice = health.notice.expect("degraded status must carry a notice");
+        assert!(
+            notice.contains("model files present but not usable"),
+            "notice: {notice}"
+        );
+        assert!(
+            notice.contains("NOT semantic"),
+            "notice must state the consequence: {notice}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // La composición que llaman `vanta status`/`vanta server` y el MCP
+    // (`health_for`) debe transportar el veredicto del modelo, no sólo el de la
+    // función de veredicto aislada.
+    #[test]
+    #[serial_test::serial]
+    fn find179_health_for_wires_presence_and_runtime_facts() {
+        let dir = corrupt_dir("probe-wiring");
+        let health = health_for("local", &dir, false);
+        assert_eq!(health.fallback, Some(true));
+        assert_eq!(health.status.as_deref(), Some("ModelUnusable"));
+        assert_eq!(health.reason.as_deref(), Some("model"));
+        assert_eq!(health.model_present, Some(true));
+        assert!(
+            health
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("model files present but not usable"),
+            "detail: {:?}",
+            health.detail
+        );
+        assert!(health.notice.is_some(), "degraded must carry a notice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // La otra mitad de la fila: el modelo existe, los ficheros parecen sanos y
+    // la inferencia falló en este proceso (el provider lo registra). El probe
+    // debe reportarlo en vez de decir `Ready`.
+    #[test]
+    fn find179_in_process_inference_failure_is_reported() {
+        let health = local_health_with_strict(
+            "local",
+            "embeddings/models/e5",
+            ModelFiles::Present,
+            None,
+            Some("local ONNX inference failed: session run: shape mismatch".to_string()),
+            false,
+        );
+        assert_eq!(health.fallback, Some(true));
+        assert_eq!(health.status.as_deref(), Some("ModelUnusable"));
+        assert_eq!(health.reason.as_deref(), Some("model"));
+        let notice = health.notice.expect("degraded status must carry a notice");
+        assert!(notice.contains("inference failed"), "notice: {notice}");
+    }
+
+    // Guarda contra el falso positivo: un ONNX de tamaño plausible (aunque el
+    // cuerpo no se parsee) NO se declara corrupto — el sniff solo reporta
+    // evidencia inequívoca, y el load del provider cubre el resto fallando.
+    #[test]
+    fn find179_sniff_does_not_flag_plausible_weights() {
+        let dir = std::env::temp_dir().join("vantadb-find179-plausible");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let weights = dir.join("model.onnx");
+        // Protobuf plausible: `0x08` (field 1 varint) + relleno de tamaño de modelo.
+        let mut body = vec![0x08u8, 0x08];
+        body.resize(4096, 0);
+        std::fs::write(&weights, &body).expect("write weights");
+        assert_eq!(sniff_onnx(&weights), None, "must not guess corruption");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

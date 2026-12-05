@@ -119,12 +119,20 @@ fn def08_status_reports_missing_model_fallback() {
 fn def08_status_reports_unusable_ort_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let db = init_db(dir.path());
-    // Model files "present" (the probe checks presence, not loadability) so the
-    // remaining trigger is the unusable runtime.
+    // A *plausible* install: the remaining trigger must be the unusable
+    // runtime. FIND-179 added a file-level sanity check, so a fixture made of a
+    // 15-byte fake `.onnx` would (correctly) report `ModelUnusable` first and
+    // this test would stop exercising the dylib path at all.
     let model = dir.path().join("model");
     std::fs::create_dir_all(model.join("onnx")).unwrap();
-    std::fs::write(model.join("onnx/model.onnx"), b"not-a-real-onnx").unwrap();
-    std::fs::write(model.join("tokenizer.json"), b"{}").unwrap();
+    let mut weights = vec![0x08u8, 0x08];
+    weights.resize(1024, 0);
+    std::fs::write(model.join("onnx/model.onnx"), &weights).unwrap();
+    std::fs::write(
+        model.join("tokenizer.json"),
+        br#"{"version":"1.0","model":{"type":"BPE","vocab":{},"merges":[]}}"#,
+    )
+    .unwrap();
     let json = status_json(
         dir.path(),
         &db,

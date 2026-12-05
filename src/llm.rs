@@ -64,6 +64,10 @@ pub trait EmbeddingProvider: Send + Sync {
     /// FIND-681 (VB-6): callers must inspect the live provider instance rather
     /// than guessing from model-file presence on disk, because files can exist
     /// while the ONNX Runtime shared library (`ORT_DYLIB_PATH`) is missing.
+    ///
+    /// FIND-179: an **installed-but-unusable** model is not synthetic — it never
+    /// serves a synthetic vector (calls fail loudly), so callers must attempt
+    /// the call instead of short-circuiting on this flag.
     fn is_synthetic(&self) -> bool {
         false
     }
@@ -221,10 +225,72 @@ pub struct LocalOnnxProvider {
     warm: std::sync::Arc<WarmLocal>,
     dim: usize,
     family: EmbedFamily,
-    // Reason: retained for ONNX provider diagnostics and reload introspection under embed-local.
-    #[allow(dead_code)]
+    /// Resolved model directory — named in every failure the provider reports
+    /// (FIND-179). Which directory failed is the first thing an operator needs.
     model_dir: String,
     allow_dummy: bool,
+}
+
+/// Last embedding failure recorded in this process, **keyed by model dir**
+/// (FIND-179).
+///
+/// Process-wide because the health probe (`crate::embedding_health`) builds no
+/// provider: it can only see what an actual `embed()` already discovered. Keyed
+/// because one process serves several models (the MCP builds a provider per
+/// model id): a success on model B must not erase model A's failure, and a
+/// failure on A must not mark B `ModelUnusable`.
+///
+/// Only the failure path writes it, and a successful real embed clears the
+/// entry when the model dir matches, so the hot path pays one relaxed
+/// `OnceLock::get()` and a lock only after a failure was recorded.
+///
+/// ponytail: single entry — a later failure on another model replaces the
+/// previous one, so only the most recent failing model is visible to a status
+/// probe. Upgrade path: a small `BTreeMap<model_dir, msg>` if a process ever
+/// needs to report several broken models at once.
+#[cfg(feature = "embed-local")]
+static LAST_EMBED_FAILURE: std::sync::OnceLock<parking_lot::Mutex<Option<(String, String)>>> =
+    std::sync::OnceLock::new();
+
+/// Why a real ONNX inference could not produce a vector (FIND-179).
+///
+/// `NotLoaded` is "no model": the documented dummy/CI path. `Inference` means
+/// the model is there and the run failed — corruption, not absence.
+#[cfg(feature = "embed-local")]
+#[derive(Debug)]
+enum OnnxError {
+    /// No session or tokenizer was built (model absent, or built dummy).
+    NotLoaded,
+    /// A session/tokenizer existed and the forward pass could not complete.
+    Inference(String),
+}
+
+/// `Some(msg)` when a previous `embed()` in this process failed on the model at
+/// `model_dir` (FIND-179) — the fact the status probe cannot derive from files.
+#[cfg(feature = "embed-local")]
+pub(crate) fn last_embedding_failure(model_dir: &str) -> Option<String> {
+    LAST_EMBED_FAILURE.get().and_then(|slot| {
+        slot.lock()
+            .as_ref()
+            .filter(|(dir, _)| dir == model_dir)
+            .map(|(_, msg)| msg.clone())
+    })
+}
+
+#[cfg(feature = "embed-local")]
+fn record_embedding_failure(model_dir: &str, msg: &str) {
+    let slot = LAST_EMBED_FAILURE.get_or_init(|| parking_lot::Mutex::new(None));
+    *slot.lock() = Some((model_dir.to_string(), msg.to_string()));
+}
+
+#[cfg(feature = "embed-local")]
+fn clear_embedding_failure(model_dir: &str) {
+    if let Some(slot) = LAST_EMBED_FAILURE.get() {
+        let mut guard = slot.lock();
+        if matches!(guard.as_ref(), Some((dir, _)) if dir == model_dir) {
+            *guard = None;
+        }
+    }
 }
 
 /// Bounded result cache: effective text → vector.
@@ -281,6 +347,11 @@ struct WarmLocal {
     /// a per-provider reservation counted every put path as its own session.
     reserved_bytes: u64,
     cache: parking_lot::Mutex<EmbedCache>,
+    /// FIND-179: weights are on disk but the session/tokenizer could not be
+    /// built and it was *not* the documented lenient memory-budget skip — the
+    /// model is installed-but-unusable. `embed_as` must fail loudly for this
+    /// state instead of serving the synthetic vector reserved for "no model".
+    unusable: Option<&'static str>,
 }
 
 #[cfg(feature = "embed-local")]
@@ -305,14 +376,31 @@ impl WarmLocal {
         let estimate = crate::memory_governor::estimate_onnx_session_bytes(
             LocalOnnxProvider::onnx_model_weights_bytes(model_dir),
         );
-        let session = match LocalOnnxProvider::onnx_budget_decision(
+        let budget_ok = LocalOnnxProvider::onnx_budget_decision(
             estimate,
             crate::config::Config::default().memory_limit,
             strict,
-        )? {
-            true => LocalOnnxProvider::try_load_session(model_dir),
-            false => None,
+        )?;
+        // A runtime that cannot load is DEF-08 trigger (a): it degrades to the
+        // dummy with the dylib notice, not to `ModelUnusable` (FIND-179 is about
+        // the *model* being broken, so an unusable runtime must not be blamed
+        // on the weights — `f100_incompatible_dylib_never_panics`). Gated on
+        // `budget_ok` so the documented memory-budget skip never pays (nor logs)
+        // a runtime init it will not use.
+        let ort_usable = budget_ok && LocalOnnxProvider::ensure_ort_ready();
+        let session = if ort_usable {
+            LocalOnnxProvider::try_load_session(model_dir)
+        } else {
+            None
         };
+        let weights_present = LocalOnnxProvider::resolve_model_path(model_dir).is_some();
+        let unusable = LocalOnnxProvider::classify_model(
+            weights_present,
+            budget_ok,
+            ort_usable,
+            session.is_some(),
+            tokenizer.is_some(),
+        );
         let reserved_bytes = if session.is_some() {
             crate::memory_governor::reserve_onnx_session(estimate);
             estimate
@@ -327,6 +415,7 @@ impl WarmLocal {
             tokenizer,
             reserved_bytes,
             cache: parking_lot::Mutex::new(EmbedCache::default()),
+            unusable,
         })
     }
 }
@@ -541,6 +630,7 @@ impl LocalOnnxProvider {
                 tokenizer: None,
                 reserved_bytes: 0,
                 cache: parking_lot::Mutex::new(EmbedCache::default()),
+                unusable: None,
             }),
             dim,
             family: EmbedFamily::Other,
@@ -845,7 +935,10 @@ impl LocalOnnxProvider {
     /// candidate order as `load_session_inner` — including the hardcoded
     /// default-model fallbacks (FIND-642: the budget estimate must price the
     /// file that actually loads).
-    fn resolve_model_path(model_dir: &str) -> Option<std::path::PathBuf> {
+    ///
+    /// `pub(crate)` for the health probe (FIND-179): "is a model installed here?"
+    /// must be the loader's answer, not a second copy of the candidate list.
+    pub(crate) fn resolve_model_path(model_dir: &str) -> Option<std::path::PathBuf> {
         for p in Self::model_path_candidates(model_dir) {
             if p.exists() {
                 return Some(p);
@@ -924,9 +1017,37 @@ impl LocalOnnxProvider {
         }
     }
 
+    /// Model-side health classification from facts `WarmLocal::build` already
+    /// has (FIND-179, pure — unit-tested without a session or a dylib).
+    ///
+    /// `Some(reason)` = weights are installed but no usable session exists, and
+    /// the cause is the model. The three documented degradations return `None`
+    /// so they keep their dummy path:
+    /// - no weights ⇒ nothing installed (the CI/no-model dummy path);
+    /// - `budget_ok == false` ⇒ the lenient memory-budget skip (FIND-642);
+    /// - `ort_usable == false` ⇒ DEF-08 trigger (a), unusable dylib (FIND-100).
+    fn classify_model(
+        weights_present: bool,
+        budget_ok: bool,
+        ort_usable: bool,
+        session_loaded: bool,
+        tokenizer_loaded: bool,
+    ) -> Option<&'static str> {
+        if !weights_present || !budget_ok || !ort_usable || (session_loaded && tokenizer_loaded) {
+            return None;
+        }
+        if !tokenizer_loaded {
+            Some("model weights found but tokenizer.json failed to load")
+        } else {
+            Some("model weights found but the ONNX session failed to load")
+        }
+    }
+
     fn try_load_session(model_dir: &str) -> Option<ort::session::Session> {
         // FIND-100: never let an `ort` panic (incompatible dylib, poisoned global)
         // escape — the factory contract is graceful dummy fallback.
+        // FIND-179: with weights on disk a failed load is `ModelUnusable`
+        // (`classify_model`), i.e. a loud `Err`, not a deterministic vector.
         if !Self::ensure_ort_ready() {
             return None;
         }
@@ -943,8 +1064,9 @@ impl LocalOnnxProvider {
                 tracing::warn!(
                     fallback = true,
                     panic = msg,
-                    "ONNX Runtime panicked while loading session; embedding calls fail closed (strict mode) \
-                     or degrade to deterministic vectors only if the dummy fallback is opted in"
+                    "ONNX Runtime panicked while loading a session; the model at this path is \
+                     treated as unusable (installed-but-not-executable) and embedding calls fail \
+                     closed instead of serving deterministic vectors"
                 );
                 None
             }
@@ -1043,6 +1165,12 @@ impl LocalOnnxProvider {
     /// Embed as query or document: prefix (e5) → real ONNX → deterministic
     /// fallback on the ORIGINAL text (keeps CI green without the 691MB model
     /// and preserves the dummy test contract).
+    ///
+    /// FIND-179: the synthetic fallback is reserved for **no model**. A model
+    /// that is installed but cannot execute (load failed, forward failed, shape
+    /// mismatch) returns `Error::Embedding` even when `allow_dummy` is set —
+    /// serving a deterministic vector for a broken install is the silent
+    /// degradation DEF-08 promised never to do.
     fn embed_as(&self, text: &str, kind: EmbedKind) -> Result<Vec<f32>> {
         if text.is_empty() {
             return Err(Error::InvalidInput("text must not be empty".to_string()));
@@ -1056,11 +1184,41 @@ impl LocalOnnxProvider {
         if let Some(v) = cached {
             return Ok(v);
         }
-        if let Some(v) = self.run_onnx(&effective) {
-            if v.len() == self.dim {
+        match self.run_onnx(&effective) {
+            Ok(v) if v.len() == self.dim => {
+                clear_embedding_failure(&self.model_dir);
+                // A synthetic vector is never cached: it must not outlive a
+                // transient ORT failure and shadow the real embedding afterwards.
                 self.warm.cache.lock().put(&effective, v.clone());
                 return Ok(v);
             }
+            Ok(v) => {
+                return Err(self.fail_embedding(format!(
+                    "ONNX session under '{}' returned a {}-dim vector, expected {} \
+                     (model/config dimension mismatch)",
+                    self.model_dir,
+                    v.len(),
+                    self.dim
+                )))
+            }
+            Err(OnnxError::NotLoaded) => {}
+            Err(OnnxError::Inference(msg)) => {
+                return Err(self.fail_embedding(format!(
+                    "local ONNX inference failed for the model at '{}': {msg}. \
+                     Refusing to serve a synthetic vector while the model is installed",
+                    self.model_dir
+                )))
+            }
+        }
+        // FIND-179: weights on disk but no usable session — an install that is
+        // broken, never the documented "no model, dummy allowed" CI path.
+        if let Some(why) = self.warm.unusable {
+            return Err(self.fail_embedding(format!(
+                "local embeddings unusable for the model at '{}': {why}. Reinstall it with \
+                 `vanta setup embeddings`; the synthetic fallback is only used when no model \
+                 is installed and VANTADB_STRICT_EMBEDDINGS=false",
+                self.model_dir
+            )));
         }
         if !self.allow_dummy {
             return Err(Error::Embedding(
@@ -1070,16 +1228,31 @@ impl LocalOnnxProvider {
                     .to_string(),
             ));
         }
-        // A synthetic vector is never cached: it must not outlive a transient
-        // ORT failure and shadow the real embedding afterwards.
         Ok(self.deterministic_embed(text))
     }
 
-    fn run_onnx(&self, text: &str) -> Option<Vec<f32>> {
-        let tokenizer = self.warm.tokenizer.as_ref()?;
-        let session_opt = self.warm.session.as_ref()?;
+    /// Record + log a loud embedding failure (FIND-179) and shape it as an error.
+    ///
+    /// The recording is what lets a *status* surface in this process say why the
+    /// setup is degraded instead of claiming `Ready` off file existence alone.
+    fn fail_embedding(&self, msg: String) -> Error {
+        tracing::warn!(
+            fallback = false,
+            model_dir = %self.model_dir,
+            detail = %msg,
+            "local embeddings unavailable: refusing the synthetic fallback"
+        );
+        record_embedding_failure(&self.model_dir, &msg);
+        Error::Embedding(msg)
+    }
+
+    fn run_onnx(&self, text: &str) -> std::result::Result<Vec<f32>, OnnxError> {
+        let tokenizer = self.warm.tokenizer.as_ref().ok_or(OnnxError::NotLoaded)?;
+        let session_opt = self.warm.session.as_ref().ok_or(OnnxError::NotLoaded)?;
         // tokenize
-        let encoding = tokenizer.encode(text, true).ok()?;
+        let encoding = tokenizer
+            .encode(text, true)
+            .map_err(|e| OnnxError::Inference(format!("tokenizer: {e}")))?;
         let ids: Vec<i64> = encoding.get_ids().iter().map(|&x| x as i64).collect();
         let mask: Vec<i64> = encoding
             .get_attention_mask()
@@ -1093,15 +1266,19 @@ impl LocalOnnxProvider {
             .map(|&x| x as f32)
             .collect();
         if ids.is_empty() {
-            return None;
+            return Err(OnnxError::Inference(
+                "tokenizer produced no token ids".to_string(),
+            ));
         }
         let seq_len = ids.len();
         // Build ndarray-like tensors via ort value API
         // Use ort::value::Tensor with shape [1, seq_len]
         // ort 2.0 expects ndarray or TensorRef; we use TensorRef via `ort::value::Tensor`
         use ort::value::Tensor;
-        let ids_tensor = Tensor::from_array(([1_usize, seq_len], ids)).ok()?;
-        let mask_tensor = Tensor::from_array(([1_usize, seq_len], mask)).ok()?;
+        let ids_tensor = Tensor::from_array(([1_usize, seq_len], ids))
+            .map_err(|e| OnnxError::Inference(format!("input_ids tensor: {e}")))?;
+        let mask_tensor = Tensor::from_array(([1_usize, seq_len], mask))
+            .map_err(|e| OnnxError::Inference(format!("attention_mask tensor: {e}")))?;
         let mut sess = session_opt.lock();
         // Determine input names dynamically
         let input_names: Vec<String> = sess.inputs().iter().map(|i| i.name().to_string()).collect();
@@ -1123,42 +1300,55 @@ impl LocalOnnxProvider {
                 .find(|n| n.contains("token_type"))
                 .cloned()
             {
-                let type_tensor =
-                    Tensor::from_array(([1_usize, seq_len], vec![0i64; seq_len])).ok()?;
+                let type_tensor = Tensor::from_array(([1_usize, seq_len], vec![0i64; seq_len]))
+                    .map_err(|e| OnnxError::Inference(format!("token_type_ids tensor: {e}")))?;
                 sess.run(ort::inputs![
                     ids_name => ids_tensor,
                     mask_name => mask_tensor,
                     tt_name => type_tensor
                 ])
-                .ok()?
+                .map_err(|e| OnnxError::Inference(format!("session run: {e}")))?
             } else {
                 // assume input_ids, attention_mask
                 sess.run(ort::inputs![
                     ids_name => ids_tensor,
                     mask_name => mask_tensor
                 ])
-                .ok()?
+                .map_err(|e| OnnxError::Inference(format!("session run: {e}")))?
             }
         } else if input_names.len() == 1 {
             sess.run(ort::inputs![input_names[0].clone() => ids_tensor])
-                .ok()?
+                .map_err(|e| OnnxError::Inference(format!("session run: {e}")))?
         } else {
-            return None;
+            return Err(OnnxError::Inference(
+                "session exposes no inputs".to_string(),
+            ));
         };
         // Extract last_hidden_state — first output
-        let output = outputs.iter().next()?.1;
-        let (_shape, data) = output.try_extract_tensor::<f32>().ok()?;
+        let output = outputs
+            .iter()
+            .next()
+            .ok_or_else(|| OnnxError::Inference("session returned no outputs".to_string()))?
+            .1;
+        let (_shape, data) = output
+            .try_extract_tensor::<f32>()
+            .map_err(|e| OnnxError::Inference(format!("output tensor: {e}")))?;
         // data is &[f32] with shape [1, seq_len, dim] or [seq_len, dim]
         // Infer dim from self.dim; assume layout contiguous
         if data.is_empty() {
-            return None;
+            return Err(OnnxError::Inference(
+                "session returned an empty tensor".to_string(),
+            ));
         }
         let dim = self.dim;
         // If shape is [1, seq_len, dim], data len = seq_len * dim
         let _seq = if data.len() % dim == 0 {
             data.len() / dim
         } else {
-            return None;
+            return Err(OnnxError::Inference(format!(
+                "output of {} floats is not a multiple of dim {dim}",
+                data.len()
+            )));
         };
         // Mean pooling with attention mask (reuses the first encoding)
         let mut pooled = vec![0.0f32; dim];
@@ -1187,7 +1377,7 @@ impl LocalOnnxProvider {
                 *x /= norm;
             }
         }
-        Some(pooled)
+        Ok(pooled)
     }
 }
 
@@ -1211,7 +1401,11 @@ impl EmbeddingProvider for LocalOnnxProvider {
     }
 
     fn is_synthetic(&self) -> bool {
-        !self.is_real()
+        // FIND-179: an installed-but-unusable model is NOT synthetic — it cannot
+        // produce a synthetic vector (calls fail loudly), so callers must attempt
+        // the call instead of short-circuiting on "synthetic". `true` is reserved
+        // for the documented no-model provider.
+        !self.is_real() && self.warm.unusable.is_none()
     }
 }
 
@@ -1952,6 +2146,189 @@ mod tests {
         let provider = LocalOnnxProvider::new("").expect("provider build");
 
         assert_eq!(provider.model_dir, "C:/models/find414/onnx");
+    }
+
+    // ── FIND-179: modelo presente-pero-inutilizable ≠ modelo ausente ────
+
+    /// Dir con pesos y tokenizer *presentes* pero ilegibles: lo que deja una
+    /// descarga fallida (página HTML guardada como `model.onnx`). El loader lo
+    /// resuelve (existe un `.onnx`), así que `model_files_present` diría `true`.
+    fn corrupt_model_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("vantadb-find179-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create corrupt model dir");
+        std::fs::write(
+            dir.join("model.onnx"),
+            b"<html><body>404 Not Found</body></html>",
+        )
+        .expect("write bogus onnx");
+        std::fs::write(dir.join("tokenizer.json"), b"<html>error</html>")
+            .expect("write bogus tokenizer");
+        dir
+    }
+
+    // Prove-It (FIND-179): antes del fix `embed()` devolvía `Ok(dummy)` — 384
+    // floats deterministas — con el modelo instalado pero ilegible, así que un
+    // vector sintético circulaba sin un solo aviso. El modelo AUSENTE conserva
+    // el dummy documentado (`f414_new_honors_allow_dummy_env`); el
+    // presente-pero-roto debe fallar fuerte.
+    //
+    // La decisión «modelo inutilizable» solo se puede observar con un runtime
+    // ORT usable (con el dylib roto aplica el trigger (a) de DEF-08 → dummy,
+    // `f100_incompatible_dylib_never_panics`); por eso este test es e2e cuando
+    // hay runtime y la versión determinista de la decisión vive en
+    // `find179_unusable_model_state_never_serves_dummy`.
+    #[test]
+    #[serial_test::serial]
+    fn find179_present_but_unloadable_model_errors_instead_of_dummy() {
+        let _strict = EnvGuard::unset("VANTADB_STRICT_EMBEDDINGS");
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        let _limit = EnvGuard::unset("VANTADB_MEMORY_LIMIT");
+        let dir = corrupt_model_dir("corrupt");
+        let dir_label = dir.to_string_lossy().to_string();
+        let cfg = crate::config::LlmCfg {
+            local_model_path: dir_label.clone(),
+            strict_embeddings: false, // lenient: el dummy está permitido…
+            ..Default::default()
+        };
+        let provider = LocalOnnxProvider::from_llm_cfg(&cfg).expect("provider build");
+        assert!(provider.allow_dummy, "lenient cfg must allow the dummy");
+
+        let outcome = provider.embed("texto");
+        if LocalOnnxProvider::ensure_ort_ready() {
+            // Con runtime usable, un install corrupto DEBE clasificarse inutilizable:
+            // si el gate de `classify_model` regresara a `None`, este assert (y no
+            // sólo el `ExpectErr`) cae.
+            assert!(
+                provider.warm.unusable.is_some(),
+                "with a usable runtime a corrupt install must be classified unusable"
+            );
+            let err = outcome.expect_err(
+                "a present-but-unloadable model must fail loudly, not return the synthetic vector",
+            );
+            assert!(matches!(err, Error::Embedding(_)), "got {err:?}");
+            assert!(
+                format!("{err}").contains(&dir_label),
+                "error must name the model dir: {err}"
+            );
+            // El fallo queda observable para el probe de salud del mismo proceso,
+            // y sólo para ESE modelo (varios modelos conviven en un proceso).
+            let recorded =
+                crate::llm::last_embedding_failure(&dir_label).expect("failure must be recorded");
+            assert!(
+                recorded.contains(&dir_label),
+                "recorded failure must name the model dir: {recorded}"
+            );
+            assert!(
+                crate::llm::last_embedding_failure("C:/models/some-other-model").is_none(),
+                "a failure recorded for one model must not mark another model degraded"
+            );
+        } else {
+            // Sin runtime ORT usable: el trigger (a) documentado manda y el
+            // dummy es la respuesta correcta — pero NUNCA se clasifica como modelo
+            // roto (eso culparía a los pesos de un fallo del runtime).
+            assert!(
+                provider.warm.unusable.is_none(),
+                "an unusable runtime is not a model fault"
+            );
+            assert!(
+                outcome.is_ok(),
+                "an unusable runtime must keep the documented dummy fallback: {outcome:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // FIND-179 (determinista, sin FS ni dylib): el estado «pesos presentes pero
+    // sesión inutilizable» nunca puede responder con el vector sintético, ni
+    // siquiera con `allow_dummy`.
+    #[test]
+    #[serial_test::serial]
+    fn find179_unusable_model_state_never_serves_dummy() {
+        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        let _strict = EnvGuard::unset("VANTADB_STRICT_EMBEDDINGS");
+        let provider = LocalOnnxProvider {
+            warm: std::sync::Arc::new(WarmLocal {
+                model_dir: "C:/models/find179".to_string(),
+                dim: 384,
+                family: EmbedFamily::E5,
+                session: None,
+                tokenizer: None,
+                reserved_bytes: 0,
+                cache: parking_lot::Mutex::new(EmbedCache::default()),
+                unusable: Some("model weights found but the ONNX session failed to load"),
+            }),
+            dim: 384,
+            family: EmbedFamily::E5,
+            model_dir: "C:/models/find179".to_string(),
+            allow_dummy: true,
+        };
+        // No es «synthetic»: no puede servir el dummy, falla fuerte.
+        assert!(
+            !provider.is_synthetic(),
+            "an installed-but-unusable model must not short-circuit as synthetic"
+        );
+        let err = provider
+            .embed("texto")
+            .expect_err("installed-but-unusable must fail loudly");
+        assert!(matches!(err, Error::Embedding(_)), "got {err:?}");
+        assert!(format!("{err}").contains("find179"), "got {err}");
+        assert!(
+            crate::llm::last_embedding_failure("C:/models/find179").is_some(),
+            "the failure must be observable by the status probe"
+        );
+        assert!(
+            crate::llm::last_embedding_failure("C:/models/other").is_none(),
+            "the failure must be scoped to its model"
+        );
+        // M2 (review ronda 2): el *clear* también es por modelo — un éxito en
+        // otro modelo no puede borrar el fallo registrado de éste.
+        super::clear_embedding_failure("C:/models/other");
+        assert!(
+            crate::llm::last_embedding_failure("C:/models/find179").is_some(),
+            "clearing another model's state must not erase this one's failure"
+        );
+        super::clear_embedding_failure("C:/models/find179");
+        assert!(
+            crate::llm::last_embedding_failure("C:/models/find179").is_none(),
+            "a successful embed on the same model must clear its failure"
+        );
+    }
+
+    // FIND-179: las tres degradaciones documentadas NO son «modelo roto».
+    #[test]
+    fn find179_classify_model_keeps_documented_degradations() {
+        let broken = Some("model weights found but the ONNX session failed to load");
+        // Modelo intacto.
+        assert_eq!(
+            LocalOnnxProvider::classify_model(true, true, true, true, true),
+            None
+        );
+        // Sin pesos: dummy de CI.
+        assert_eq!(
+            LocalOnnxProvider::classify_model(false, true, true, false, false),
+            None
+        );
+        // Skip documentado por presupuesto (FIND-642).
+        assert_eq!(
+            LocalOnnxProvider::classify_model(true, false, true, false, true),
+            None
+        );
+        // Trigger (a) DEF-08: dylib inutilizable, no culpa del modelo (FIND-100).
+        assert_eq!(
+            LocalOnnxProvider::classify_model(true, true, false, false, true),
+            None
+        );
+        // Pesos presentes, runtime sano, sesión/tokenizer fallidos: modelo roto.
+        assert_eq!(
+            LocalOnnxProvider::classify_model(true, true, true, false, true),
+            broken
+        );
+        assert_eq!(
+            LocalOnnxProvider::classify_model(true, true, true, true, false),
+            Some("model weights found but tokenizer.json failed to load")
+        );
     }
 
     // ── FIND-642: ONNX session accounted against the RAM budget ────────

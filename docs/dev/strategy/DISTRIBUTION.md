@@ -242,13 +242,19 @@ Contract: "fallback avisado (`fallback:true`), nunca silencioso" (`docs/specs/SP
 Existing behavior (`src/llm.rs`:341-419, regression test
 `f100_incompatible_dylib_never_panics` at `src/llm.rs`:1087):
 
-- ORT dylib missing/incompatible, API unavailable or session panic → the
-  provider keeps running with deterministic dummy embeddings and logs
+- ORT dylib missing/incompatible or API unavailable → the provider keeps
+  running with deterministic dummy embeddings and logs
   `tracing::warn!(fallback = true, ...)` (3 messages, e.g. "ONNX Runtime dylib
   unusable; using deterministic dummy embeddings").
 - Model files missing → the factory still succeeds (`from_llm_cfg`,
   `src/llm.rs`:206) and `embed_as` falls back deterministically
   (`src/llm.rs`:526-531) **without any warning** — currently silent.
+- Model files **present but not executable** (corrupt/truncated weights, partial
+  install, forward pass failing) → FIND-179: the provider refuses the synthetic
+  vector and returns `Error::Embedding` naming the model dir, and the probe
+  reports `status: "ModelUnusable"` / `fallback: true`. A *session panic* on a
+  usable runtime lands here too, so the remedy is "reinstall the model OR fix
+  the runtime", not an automatic dummy.
 
 The gap: the dylib path was log-only and the model-missing path was silent. The
 DEF-08 follow-up slice (2026-09-27) reports a user-visible notice covering
