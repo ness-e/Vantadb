@@ -60,13 +60,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_TAG: ${{ inputs.tag }}
+        # `[[ =~ ]]` below is bash-only. The Linux default is already bash, but
+        # declaring it makes the dependency explicit (a future `shell: sh` or a
+        # containerised job would break the gate at runtime, silently).
+        shell: bash
         run: |
           # -R: this job has no checkout, so gh cannot infer the repo from git
           # ("failed to run git: fatal: not a git repository") (FIND-789).
           # $GITHUB_REPOSITORY is a runner-provided default env var, so the repo
           # reaches the script through the environment, never interpolated.
           if [ -n "$TARGET_TAG" ]; then TAG="$TARGET_TAG"; else TAG="$(gh release list -R "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')"; fi
-          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) VER="${TAG#v}";; *) echo "FAIL invalid tag '$TAG' (expected vX.Y.Z)"; exit 1;; esac
+          # FIND-262: a shell glob cannot say "exactly three numeric parts". The old
+          # `case ... v[0-9]*.[0-9]*.[0-9]*` left the trailing `*` unanchored, so it
+          # swallowed pre-release and build suffixes (`v0.9.0-rc.1`, `v1.0.0-beta.2`,
+          # `v0.10.0-rc.1+meta`) and the stable gate admitted them. Anchored ERE
+          # instead: this job resolves a crates.io version, and a pre-release tag is
+          # not a version this project publishes.
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VER="${TAG#v}"
+          else
+            echo "FAIL invalid tag '$TAG' (expected stable vX.Y.Z, numeric parts only; pre-release/build suffixes are not verifiable here)"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
