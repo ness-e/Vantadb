@@ -271,6 +271,118 @@ def test_verify_check_structure_validates_parity_and_completeness(tmp_path: path
     assert verify.check_structure(manifest) is False
 
 
+def _model_dir_with_entry(tmp_path: pathlib.Path, tamper_tok: bool = False) -> tuple[pathlib.Path, dict, dict]:
+    """Fixture minimo: modelo en disco con tokenizer valido + entrada de lock que lo pina."""
+    good_tok = b'{"version":"1.0"}'
+    model_dir = tmp_path / "models" / "m1"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "tokenizer.json").write_bytes(b'{"tampered":true}' if tamper_tok else good_tok)
+    m = {"id": "m1", "repo": "org/m1", "rev": "1234567", "onnx": None}
+    entry = {
+        "id": "m1",
+        "repo": "org/m1",
+        "rev": "1234567",
+        "sha256": {"tokenizer.json": _sha256_bytes(good_tok)},
+    }
+    return model_dir, m, entry
+
+
+def _escape_decoys(tmp_path: pathlib.Path) -> list[pathlib.Path]:
+    """Ficheros del usuario fuera de models/m1 que el PoC de FIND-505 borraba."""
+    outside_model = tmp_path / "models" / "escape.txt"
+    outside_all = tmp_path / "escape.txt"
+    outside_model.parent.mkdir(parents=True, exist_ok=True)
+    outside_model.write_bytes(b"user data")
+    outside_all.write_bytes(b"user data")
+    return [outside_model, outside_all]
+
+
+# FIND-1002 / FIND-505 H1: `rel` sale del manifest.lock (dato no confiable) y
+# `local_dir / rel` + `unlink()` era borrado arbitrario de ficheros del usuario.
+@pytest.mark.parametrize(
+    "evil_rel",
+    ["../escape.txt", "a/../../escape.txt", r"..\escape.txt", "../../escape.txt"],
+)
+def test_verify_dir_against_lock_rejects_relative_escape(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, evil_rel: str
+) -> None:
+    decoys = _escape_decoys(tmp_path)
+    model_dir, m, entry = _model_dir_with_entry(tmp_path)
+    entry["sha256"][evil_rel] = "0" * 64  # hash elegido por el atacante -> mismatch garantizado
+
+    assert download.verify_dir_against_lock(m, model_dir, entry) is False
+    for decoy in decoys:
+        assert decoy.exists(), f"{evil_rel!r} escapo de local_dir y borro {decoy}"
+
+
+def test_verify_dir_against_lock_rejects_absolute_and_unc_paths(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    decoy = tmp_path / "escape.txt"
+    decoy.write_bytes(b"user data")
+    model_dir, m, entry = _model_dir_with_entry(tmp_path)
+    entry["sha256"][str(decoy)] = "0" * 64
+
+    assert download.verify_dir_against_lock(m, model_dir, entry) is False
+    assert decoy.exists(), "una ruta absoluta en el lock borro el fichero senuelo"
+    err = capsys.readouterr().err
+    assert str(decoy) in err, f"el error debe nombrar la ruta resuelta: {err!r}"
+    assert str(model_dir.resolve()) in err, f"el error debe nombrar local_dir: {err!r}"
+
+    # Literal del contrato (FIND-1002): ruta absoluta de Windows tal cual.
+    entry["sha256"] = {"C:/tmp/x": "0" * 64}
+    assert download.verify_dir_against_lock(m, model_dir, entry) is False
+
+
+def test_verify_dir_against_lock_does_not_unlink_onnx_outside_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir, m, entry = _model_dir_with_entry(tmp_path, tamper_tok=True)
+    decoy = tmp_path / "models" / "onnx_decoy.bin"
+    decoy.write_bytes(b"user data")
+    m["onnx"] = "../onnx_decoy.bin"  # tambien borrado por :181-182 en el PoC
+    entry["sha256"][m["onnx"]] = "0" * 64  # el atacante controla el hash -> mismatch garantizado
+
+    assert download.verify_dir_against_lock(m, model_dir, entry) is False
+    assert decoy.exists(), "m['onnx'] fuera de local_dir borro el fichero senuelo"
+
+
+def test_verify_dir_against_lock_accepts_legit_nested_relative_path(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    onnx_bytes = b"legit-onnx"
+    model_dir, m, entry = _model_dir_with_entry(tmp_path)
+    (model_dir / "onnx" / "model.onnx").write_bytes(onnx_bytes)
+    entry["sha256"]["onnx/model.onnx"] = _sha256_bytes(onnx_bytes)
+
+    assert download.verify_dir_against_lock(m, model_dir, entry) is True
+
+
+def test_verify_dir_against_lock_rejects_symlink_escape(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decoy = tmp_path / "escape.txt"
+    decoy.write_bytes(b"user data")
+    model_dir, m, entry = _model_dir_with_entry(tmp_path)
+    link = model_dir / "sub"
+    try:
+        link.symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks no disponibles en este host")
+    entry["sha256"]["sub/escape.txt"] = "0" * 64
+
+    assert download.verify_dir_against_lock(m, model_dir, entry) is False
+    assert decoy.exists(), "un symlink de directorio dentro de local_dir permitio borrar fuera"
+
+
+def test_verify_dir_against_lock_fails_cleanly_on_non_file_entries(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Entrada vacia, "." o un directorio: FAIL limpio, nunca traceback de sha256_file."""
+    model_dir, m, entry = _model_dir_with_entry(tmp_path)
+    for degenerate in ("", ".", "onnx"):
+        lock_entry = dict(entry, sha256={"tokenizer.json": entry["sha256"]["tokenizer.json"], degenerate: "0" * 64})
+        assert download.verify_dir_against_lock(m, model_dir, lock_entry) is False
+
+
 def test_download_fail_closed_without_update_lock(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     good_onnx = b"good-onnx-content"
     good_tok = b"good-tokenizer-content"

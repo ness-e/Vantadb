@@ -105,6 +105,27 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
+def _contained_path(local_dir: pathlib.Path, rel: object) -> pathlib.Path:
+    """FIND-1002: resuelve `rel` dentro de `local_dir` o falla si escapa.
+
+    `manifest.lock` es dato no confiable (PR/fork/mirror puede editarlo): un
+    `rel` con `..`, absoluto o UNC convertia `local_dir / rel` + `unlink()` en
+    borrado arbitrario de ficheros del usuario. La contencion se decide sobre la
+    ruta RESUELTA (symlinks de directorio incluidos), no sobre el string.
+    """
+    raw = str(rel)
+    base = local_dir.resolve()
+    if "\x00" in raw or pathlib.PureWindowsPath(raw).is_absolute() or pathlib.PurePosixPath(raw).is_absolute():
+        raise ValueError(f"entrada {raw} resuelve fuera de {base} (ruta resuelta: {raw} — absoluta/UNC)")
+    try:
+        resolved = (base / raw).resolve()
+    except (OSError, ValueError, RuntimeError) as e:
+        raise ValueError(f"entrada {raw} no resoluble bajo {base} ({e})") from e
+    if not resolved.is_relative_to(base):
+        raise ValueError(f"entrada {raw} resuelve fuera de {base} (ruta resuelta: {resolved})")
+    return resolved
+
+
 def hash_model_files(m: dict, model_dir: pathlib.Path) -> dict[str, str]:
     """SHA-256 por fichero del conjunto cerrado (para manifest.lock, FIND-641)."""
     return {
@@ -160,8 +181,13 @@ def verify_dir_against_lock(
             print(f"[integrity] FAIL {mid} {rel}: sha256 malformado en lock ({expected!r})", file=sys.stderr)
             ok = False
             continue
-        p = local_dir / rel
-        if not p.exists():
+        try:
+            p = _contained_path(local_dir, rel)
+        except ValueError as e:
+            print(f"[integrity] FAIL {mid}: {e}", file=sys.stderr)
+            ok = False
+            continue
+        if not p.is_file():
             print(f"[integrity] FAIL {mid}: fichero pinneado faltante: {rel}", file=sys.stderr)
             ok = False
             continue
@@ -175,11 +201,17 @@ def verify_dir_against_lock(
             ok = False
 
     if not ok and delete_on_mismatch:
-        # Eliminar ficheros corruptos/manipulados (y el onnx descargado si falló otro fichero)
+        # Eliminar ficheros corruptos/manipulados (y el onnx descargado si falló otro fichero).
+        # FIND-1002: solo se borra lo que resuelve dentro de local_dir.
         for bad_path in mismatched:
             bad_path.unlink(missing_ok=True)
         if m.get("onnx"):
-            (local_dir / m["onnx"]).unlink(missing_ok=True)
+            try:
+                onnx_path = _contained_path(local_dir, m["onnx"])
+            except ValueError as e:
+                print(f"[integrity] FAIL {mid}: {e}", file=sys.stderr)
+            else:
+                onnx_path.unlink(missing_ok=True)
     return ok
 
 
