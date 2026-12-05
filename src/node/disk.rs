@@ -13,7 +13,24 @@ pub struct DiskNodeHeader {
     pub id: u128,
     /// 128-bit fast filter (Offset 16)
     pub bitset: u128,
-    /// Offset to vector data in the MMap file (Offset 32)
+    /// Where the vector payload starts — **two meanings, decided by the
+    /// segment format** (ADR-0057 W3, FIND-545):
+    ///
+    /// * **Plaintext segment**: a byte address **in the MMap file**
+    ///   (`node_offset + 64`, the payload follows this 64-byte header). Read
+    ///   it as `mmap[vector_offset..]` —
+    ///   `index_port::full_vector_from_bytes` is the zero-copy path for it.
+    /// * **Encrypted segment**: an offset **inside the decrypted blob**, fixed
+    ///   at 64 (`vfile::ENCRYPTED_PAYLOAD_OFFSET`). The payload lives inside
+    ///   the AEAD envelope, so the value is *not* a file address: handing it
+    ///   to a function that expects one reads the wrong bytes (bounds-checked,
+    ///   no UB, no error).
+    ///
+    /// Branch on `VectorStoreRef::is_encrypted()` **before** treating the field
+    /// as an address; read the header with `File::try_read_header` (which
+    /// reports a decode failure with its cause) instead of parsing the mapping
+    /// yourself — the header call does **not** disambiguate the field, it only
+    /// tells you whether the header could be read at all.
     pub vector_offset: u64,
     /// Confidence score (Offset 40)
     pub confidence_score: f32,

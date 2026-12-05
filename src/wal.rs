@@ -48,6 +48,20 @@ pub const WAL_FORMAT_VERSION: u16 = 3;
 /// frame moved between sibling shards no longer authenticates. v4 (the same
 /// layout without the file identity) is refused on open — it was never
 /// published, so there is nothing to migrate: the database is rewritten.
+///
+/// **The limit of that binding (FIND-497).** The identity is per **segment
+/// lineage**, not per physical file: the rotation renames the active file
+/// (`vanta.shard0.wal` → `vanta.shard0.wal.<millis>`) and the stem does not
+/// change, so the archived file and the fresh one share it. The rotation does
+/// **not** roll the nonce epoch either — the epoch belongs to the artefact
+/// (every shard shares it) and a frame carries its epoch inside its own nonce,
+/// which travels with the frame — so a frame lifted from the archived segment
+/// and grafted into the fresh segment at the **same ordinal** still
+/// authenticates. That is the same limit the plaintext hash chain already has
+/// (SHA-256 has no key and the replay does not validate the chain), and
+/// closing it needs a per-file random identifier persisted in the header — a
+/// format change, not a fix. Pinned as a test by
+/// `wal_rotation_keeps_the_frame_bound_to_its_lineage_not_its_file`.
 pub const WAL_ENCRYPTED_FORMAT_VERSION: u16 = 5;
 
 /// The encrypted layout **before** FIND-586 (AAD without the file identity).
@@ -403,9 +417,25 @@ impl WalHeader {
 // encryption happens while the writer is held exclusively: the ordinal is the
 // number of frames already written to *that* file, so it is only known under
 // the writer's own lock. ADR-0057 D5 asks for "encrypt before the shard
-// mutex"; that is not reachable with an ordinal-bound AAD, and the deviation
-// is recorded in the wave report (the GCM cost of one small frame is
-// negligible next to its `write`).
+// mutex"; that is not reachable with an ordinal-bound AAD.
+//
+// The deviation is **kept, deliberately and measured** (FIND-498, option (a)
+// of the row) instead of redesigned. W7
+// (`docs/dev/reviews/2026-10-21-w7-cifrado-coste.md` §3.3) puts the whole
+// encrypted frame — AEAD + CRC32C + the chain SHA-256 over the ciphertext, all
+// of it inside the lock — at **+0.18 µs per record** at the bench size on the
+// buffered path (949 → 1124 ns/record), and up to **+0.71 µs** for the worst
+// case (a 24-byte record, where the AEAD amortises nothing). The durability
+// path is dominated by the `fsync`, not by the seal: the plaintext baseline is
+// 1.36 ms/record and the encrypted delta there is an **open question** in W7
+// (the cell was not publishable, I/O noise), so comparing 0.71 µs against it is
+// an **order-of-magnitude bound (~0.05 %)**, not a published figure. What W7
+// does establish is where the bytes go: the frame grows 32 → 124 B, and that
+// growth — not the seal — is what the flush pays for. Moving the seal out of
+// the lock needs a slot that does not depend on the ordinal (the file identity
+// is already in the AAD, FIND-586) — a concurrency change with its own
+// benchmark, and the measured headroom says it is not where the writes are
+// lost.
 
 #[cfg(feature = "encryption")]
 use crate::crypto::registry::NonceAllocator;
@@ -4211,6 +4241,84 @@ mod encryption_tests {
             wal_identifier(Path::new("vanta.shard0.wal")),
             wal_identifier(Path::new("vanta.shard1.wal")),
             "two shards must not share the AAD identity"
+        );
+    }
+
+    /// FIND-497: the AAD binds a frame to its **segment lineage**, which is
+    /// the file stem before `.wal` — stable across rotation on purpose
+    /// (FIND-586, [`wal_identifier`]). The consequence is the declared limit:
+    /// the rotation neither changes the identity nor rolls the nonce epoch, so
+    /// a frame lifted from the archived segment and grafted into the **fresh**
+    /// segment at the same ordinal still authenticates.
+    ///
+    /// This test **pins the limit**, it does not endorse it: it is the
+    /// executable form of the paragraph in
+    /// [`WAL_ENCRYPTED_FORMAT_VERSION`]. If a future format binds a frame to
+    /// its physical file (a per-file random identifier in the header) this
+    /// test must **fail** — that is the signal to update the docs, not to
+    /// relax the assertion.
+    #[test]
+    fn wal_rotation_keeps_the_frame_bound_to_its_lineage_not_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.shard0.wal");
+        let crypto = WalCrypto::open(dir.path(), &master(0x91)).unwrap();
+
+        // Segment A (the one that will be archived): one frame, node 1.
+        let mut w =
+            WalWriter::open_encrypted(&path, crate::config::SyncMode::Periodic, crypto.clone())
+                .unwrap();
+        w.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
+        w.sync().unwrap();
+        // `rotate` archives A as `vanta.shard0.wal.<millis>` and hands back a
+        // fresh writer over the same path, with the ordinal restarted at 0.
+        let mut w = w.rotate(crate::config::SyncMode::Periodic).unwrap();
+        assert_eq!(w.record_count(), 0, "the rotation restarts the ordinal");
+        w.append(&WalRecord::Insert(UnifiedNode::new(2))).unwrap();
+        w.sync().unwrap();
+        drop(w);
+
+        let archive = crate::wal_sharded::enumerate_rotated_segments(&path)
+            .pop()
+            .expect("the rotation archived the previous segment");
+
+        let a = std::fs::read(&archive).unwrap();
+        let fa = v4_frames(&a);
+        let active = std::fs::read(&path).unwrap();
+        let fb = v4_frames(&active);
+        assert_eq!(fa.len(), 1, "the archived segment holds one frame");
+        assert_eq!(fb.len(), 1, "the fresh segment holds one frame");
+        assert_eq!(
+            fa[0].1 - fa[0].0,
+            fb[0].1 - fb[0].0,
+            "same payload → same frame length (the two records are the same shape)"
+        );
+
+        // The rotation does **not** roll the epoch: the nonce's first 8 bytes
+        // (the epoch half) are the same on both segments. That is half of why
+        // the AAD of the grafted frame still matches.
+        assert_eq!(
+            v4_nonces(&a)[0][..8],
+            v4_nonces(&active)[0][..8],
+            "the rotation must keep the epoch (ADR-0057 D3: the epoch is per artefact)"
+        );
+
+        // Graft the archived frame over the fresh segment's only frame.
+        let mut grafted = active[..fb[0].0].to_vec();
+        grafted.extend_from_slice(&a[fa[0].0..fa[0].1]);
+        grafted.extend_from_slice(&active[fb[0].1..]);
+        std::fs::write(&path, &grafted).unwrap();
+
+        // The limit: same lineage + same ordinal + one shared epoch ⇒ the AAD
+        // is byte-identical and the grafted frame authenticates — the reader
+        // replays the **archived** payload (node 1), not the one written here
+        // (node 2, whose frame it replaced).
+        let replayed = replay_bytes(&path, Some(&crypto.key()));
+        assert_eq!(replayed.len(), 1, "the grafted frame authenticates");
+        let record: WalRecord = postcard::from_bytes(&replayed[0]).unwrap();
+        assert!(
+            matches!(&record, WalRecord::Insert(node) if node.id == 1),
+            "the declared limit: a frame moved between two segments of the same \
+             lineage at the same ordinal still authenticates (FIND-497) — got {record:?}"
         );
     }
 

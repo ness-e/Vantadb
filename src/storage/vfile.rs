@@ -3350,4 +3350,53 @@ mod encryption_tests {
             "lossy projection: the corruption is still invisible to read_header"
         );
     }
+
+    /// FIND-545: `DiskNodeHeader::vector_offset` carries **two** meanings and
+    /// the field's doc-comment now says both. The test makes the doc
+    /// executable: the plaintext segment stores a **file address**
+    /// (`node_offset + 64`), the encrypted one stores an **in-blob offset**
+    /// (64, the header size) that is *not* an address. Someone who treats the
+    /// second as the first reads the wrong bytes (the risk itself is documented
+    /// on the field, not exercised here: the reader they would call lives in
+    /// `index_port`, outside this module).
+    ///
+    /// If this starts failing, the field changed meaning again: update the
+    /// doc-comment and every reader before relaxing the assertion.
+    #[test]
+    fn vector_offset_is_a_file_address_in_plaintext_and_in_blob_when_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, _index, plain_offsets) =
+            segment(dir.path(), "plain.vanta", &vectors()[..1], false);
+        let (encrypted, _index, encrypted_offsets) =
+            segment(dir.path(), "enc.vanta", &vectors()[..1], true);
+
+        let plain_header = plain
+            .try_read_header(plain_offsets[0])
+            .expect("the plaintext header reads")
+            .expect("the plaintext record exists");
+        assert_eq!(
+            plain_header.vector_offset,
+            plain_offsets[0] + 64,
+            "plaintext: the payload follows the 64-byte header in the file"
+        );
+
+        let encrypted_header = encrypted
+            .try_read_header(encrypted_offsets[0])
+            .expect("the encrypted header reads")
+            .expect("the encrypted record exists");
+        assert_eq!(
+            encrypted_header.vector_offset, ENCRYPTED_PAYLOAD_OFFSET,
+            "encrypted: the offset is inside the decrypted blob, fixed at the header size"
+        );
+        assert_eq!(
+            ENCRYPTED_PAYLOAD_OFFSET,
+            std::mem::size_of::<DiskNodeHeader>() as u64,
+            "the in-blob offset is the header size by construction"
+        );
+        assert_ne!(
+            encrypted_header.vector_offset,
+            encrypted_offsets[0] + 64,
+            "encrypted: the value is NOT a file address"
+        );
+    }
 }
