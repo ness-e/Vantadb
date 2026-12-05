@@ -347,3 +347,51 @@ wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
 - **Qué (barrido, 5 documentos + 2 claims):** `docs/dev/workflow/gate-docs-21.md:22` · `docs/dev/architecture/adr/ADR-0045:40,125,136` y `ADR-0030:34,40` (**ADRs aceptados: inmutables → nota de supersesión, no edición**) · `docs/dev/avance/activo/ci-cd.md:476` · `docs/dev/strategy/VantaDB-Informe-Analisis-Completo.md:485` · `docs/dev/plans/artifacts/bnd-08-publish-checklist.md:18`. Además `docs/user/COMPARISON.md:143` cita `MAX_K = 1_000` en `vantadb-python/src/lib.rs:43` cuando el real es `src/config.rs:96` = `10_000`, y `:64` etiqueta `Recall@10 0.9560` como «10K vectors» cuando `BENCHMARKS.md:28` dice **50K**.
 - **Medición:** `npm view vantadb-node version dist-tags --json` → `0.9.0` (publicado) · `npm view vantadb-node time --json` → `0.9.0` el `2026-10-20T07:20:44Z` · `src/config.rs:96` → `MAX_K = 10_000` · `BENCHMARKS.md:28` → 50K.
 - **Por qué Media:** no rompe nada; hace que cinco documentos enseñen un estado falso. Clase ya cerrada en `FIND-474` para `PUBLISH.md`.
+
+### Hallazgos nuevos, medidos durante la ejecución (2026-12-05)
+
+> No ingresados al Backlog (sigue con WIP ajeno). Cada uno con su medición, listo para
+> pegar como fila. Agrupados por consecuencia.
+
+#### `FIND-1004` — Media — `pytest embeddings/` no corre en ningún workflow
+
+- **Qué:** 34 tests de seguridad (17 de `FIND-1002` y 17 de `FIND-1003`) no gatean nada. El `High` de path traversal vivió porque la suite que lo detecta nunca se ejecutó en CI.
+- **Medición:** `rg -n 'pytest embeddings' .github/workflows/` → 0 hits · `python -m pytest embeddings/test_supply_chain.py -q` → 34 passed (a mano, no en CI) · `docs/dev/tasks/FIND-505.md` §M2.
+
+#### `FIND-1005` — Media — `verify.py` es un oráculo de lectura sin contención
+
+- **Qué:** `embeddings/verify.py:92` usa `p = model_dir / rel` sin contención: no borra, pero hashea y reporta rutas que escapan. Deuda A1 declarada por `FIND-1002`.
+- **Medición:** `rg -n 'model_dir / rel' embeddings/verify.py` → 1 hit (`:92`).
+
+#### `FIND-1006` — Media — `--features tui` no está en default: verde vacío
+
+- **Qué:** `nextest -E 'test(monitor)'` ejecuta **0 tests** y sale verde; toda fila de TUI hereda el problema.
+- **Medición:** `src/lib.rs:166` (`cfg(feature="tui")`) · `Cargo.toml:156` sin `tui` · medido por `FIND-209` (worktree aislado).
+
+#### `FIND-1007` — Alta — `record_*_query(0, 0)` contamina los percentiles
+
+- **Qué:** 3 sitios registran 0 ms en los histogramas de query → p50/p95/p99 arrastrados hacia abajo. Cualquier latencia de búsqueda publicada es optimista (Regla 11).
+- **Medición:** `rg -n "record_(text_lexical|hybrid)_query\(0, 0\)" src/` → 3 hits (`src/sdk/search/lexical.rs:133,139` · `src/sdk/search/hybrid.rs:29`).
+
+#### `FIND-1008` — Media — `id` con punto/espacio final aliasa dentro del árbol
+
+- **Qué:** `id="bge-small-en-v1.5."` pasa la regla de `FIND-1003` y escribe en el dir legítimo. No escapa; contradice el docstring "componente único".
+- **Medición:** review adversarial de `FIND-1003` (~160 payloads): `EVIL.txt` apareció en `models/bge-small-en-v1.5/`; recomendado `rstrip(" .")` + nombres reservados.
+
+#### `FIND-1009` — Baja — `check_manifest` revienta con entradas malformadas
+
+- **Qué:** `id` ausente → `KeyError`; modelo no-dict → `AttributeError`. Pre-existente, no del diff.
+- **Medición:** review de `FIND-1003`: `check_manifest({"models": [{}]})` → excepción, no FAIL limpio (`:374`).
+
+#### `FIND-1010` — Media — `Semver Checks` solo corre en PRs a `main`
+
+- **Qué:** dos breaking (`FIND-286`, `FIND-495`) llevan horas en `develop` sin aviso; el golden de public-api sí los registra.
+- **Medición:** `.github/workflows/ci-rust.yml` (job `semver`, condicionado a `github.base_ref == 'main'`) · `tests/api/public-api.txt` con 1 línea cambiada por `FIND-495`.
+
+#### `FIND-1011` — Baja — residuo de submodule en `.opencode`
+
+- **Qué:** `.opencode/.git` es un fichero con `gitdir: ../.git/modules/.opencode` y ese directorio sigue en disco. Inerte, pero es la ambigüedad que originó `FIND-398`.
+- **Medición:** `Test-Path .git/modules/.opencode` → True · `git submodule status` → vacío · sin `.gitmodules`.
+
+**Prioridad sugerida:** `FIND-1007` (Alta: números publicados contaminados) y `FIND-1004`
+(Media: los tests de seguridad no gatean). El resto puede esperar al desbloqueo del Backlog.
