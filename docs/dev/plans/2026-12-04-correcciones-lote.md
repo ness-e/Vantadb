@@ -190,3 +190,47 @@ wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
 - **Task file:** [FIND-210](../tasks/FIND-210.md)
 - **Gate D respondido:** borrar era breaking (API pública en el golden, `production-ready`); se eligió deprecar con ventana v0.10.0 → v0.11.0 + gate de superficie.
 - **Deuda:** borrado físico agendado a v0.11.0; `compute_confidence_friction` tampoco tiene caller de producción.
+
+### Task 3: FIND-202 - COMPARISON afirmaba cosas que su fuente desmiente
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `docs/user/COMPARISON.md`
+- **Contrato:** `rg -n 'FROZEN|57 ms @10k|FND-10\.md' docs/user/COMPARISON.md` → 3 hits → 0
+- **Commit:** `99258b2b2`
+- **Review:** `vanta-review` — APPROVE (0 fixes)
+- **Task file:** [FIND-202](../tasks/FIND-202.md)
+- **Qué se arregló:** Retirados 3 claims sin fuente (57 ms @10k inexistente en §11, banner FROZEN ya retirado, rutas muertas a `FND-10.md`); la tabla §2.2 quedó intacta porque ya coincidía byte a byte.
+- **Deuda:** `FIND-1000` propuesta (`MAX_K` 1_000 vs 10_000) y `FIND-1001` (Recall@10 etiquetado 10K cuando `BENCHMARKS.md:28` dice 50K).
+
+### Task 4: FIND-479 - el bump de version escribia en el paquete equivocado
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `scripts/docs/sync-workspace-version.mjs`
+- **Contrato:** `node scripts/docs/sync-workspace-version.mjs --self-test` → 15/18 (RED) → 18/18
+- **Commit:** `e60fa4a2d`
+- **Review:** `vanta-review` — approve (reprodujo el RED por su cuenta)
+- **Task file:** [FIND-479](../tasks/FIND-479.md)
+- **Qué se arregló:** Identidad por clave (`version` raiz + `packages[""]`) en vez de por orden de aparicion. Sobre el lock real de 111 KB, HEAD escribia `9.9.9` en `packages["../vantadb-node"]` y dejaba la raiz en `0.10.0`. La fila citaba `:184-192`; el codigo estaba en `:223-231`.
+- **Deuda:** Drift real: `vantadb-ts/package-lock.json` declara `../vantadb-node` = 0.9.0 con el paquete en 0.10.0, y `--check` sale verde porque solo audita raiz + `packages[""]`.
+
+### Task 5: FIND-262 - el gate de release aceptaba pre-releases
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `.github/workflows/release-verify.yml`
+- **Contrato:** harness que extrae el `run:` del propio YAML: HEAD acepta 3/5 tags invalidos → 5/5 correctos
+- **Commit:** `9fe954092`
+- **Review:** `vanta-review` — CHANGES-REQUIRED → APPROVE
+- **Task file:** [FIND-262](../tasks/FIND-262.md)
+- **Qué se arregló:** El `*` final del glob no estaba anclado y absorbia `-rc.1`. Sustituido por ERE anclada; el revisor añadio `shell: bash` explicito porque `[[ =~ ]]` en `sh` fallaria en runtime y en silencio.
+- **Deuda:** Los workflows de publish siguen disparando con `startsWith(github.ref,'refs/tags/v')`: el gate rechaza y el publish arranca igual.
+
+### Task 6: FIND-261 - verify-release certificaba un release sin verificar nada
+
+- **Estado:** ✅ COMPLETED
+- **Zona:** `scripts/verify-release.ps1`
+- **Contrato:** `-FixtureAssets x -ManifestPath <listas vacias>` → antes exit 0 `ALL GREEN` (0 checks) → despues exit 1 con 3 FAIL
+- **Commit:** `76ed70e73`
+- **Review:** `vanta-review` — changes-required (3 Required) → APPROVE
+- **Task file:** [FIND-261](../tasks/FIND-261.md)
+- **Qué se arregló:** La fila estaba **refutada** (la rama `else` existia desde `82d518acb`): el fail-open real era la agregacion — manifiesto con listas vacias = cero verificaciones y `ALL GREEN`. Tres guardas fail-closed + 2 seams de test. Camino real identico: `-Tag v0.9.0` → 29 OK.
+- **Deuda:** La seccion de assets compara la **presencia** de los 5 `.sha256`, no su contenido (el contenido solo se compara para la plataforma del runner en `-Smoke`).
