@@ -112,10 +112,7 @@ export function parseOpenApiVersion(text) {
 }
 
 export function parseMcpVersion(text) {
-  return matchAllOccurrences(
-    text,
-    /Current MCP implementation version:\s*`?v?([^\s`\r\n]+)`?/g,
-  );
+  return matchAllOccurrences(text, /Current MCP implementation version:\s*`?v?([^\s`\r\n]+)`?/g);
 }
 
 export function parsePyprojectUpperBound(text) {
@@ -211,31 +208,55 @@ export function transformReleaseManifest(text, newVersion) {
 // (2 sitios: raiz y packages[""]) debe coincidir con package.json. npm ci
 // tolera el desajuste y ningun gate lo comprueba, pero publicar un
 // lockfile que dice 0.8.0 en un release 0.9.0 es drift.
+//
+// FIND-479: las dos versiones propias se leen por CLAVE, no contando
+// apariciones de `"version":`. En `package-lock.json` la raiz del proyecto es
+// `packages[""]` (npm docs: `packages` "maps package locations to an object
+// containing the information about that package. The root project is
+// typically listed with a key of `""`"); su vecino en el texto puede ser
+// cualquier dependencia.
+function nodeLockOwnVersions(text) {
+  let lock;
+  try {
+    lock = JSON.parse(String(text));
+  } catch {
+    return null;
+  }
+  if (!lock || typeof lock !== "object") return null;
+  const own = [lock.version, lock.packages?.[""]?.version].filter(
+    (v) => typeof v === "string" && v.length > 0,
+  );
+  return own.length === 0 ? null : own;
+}
+
 export function parseNodeLockVersion(text) {
-  const allMatches = [...String(text).matchAll(/^\s*"version":\s*"([^"]+)"/gm)].map((m) => m[1]);
-  const hasPackages = /"packages"\s*:\s*\{/.test(String(text));
-  const ownCount = hasPackages ? 2 : 1;
-  if (allMatches.length < ownCount) return null;
-  const ownMatches = allMatches.slice(0, ownCount);
-  return ownMatches.every((v) => v === ownMatches[0]) ? ownMatches[0] : ownMatches.join(", ");
+  const own = nodeLockOwnVersions(text);
+  if (own === null) return null;
+  return own.every((v) => v === own[0]) ? own[0] : own.join(", ");
 }
 
 export function transformNodeLockJson(text, newVersion) {
-  let seen = 0;
-  return String(text).replace(/^(\s*)"version":\s*"[^"]+"/gm, (match, indent) => {
-    seen += 1;
-    // Solo los 2 primeros: raiz y packages[""]. A partir de ahi son las
-    // versiones de las dependencias.
-    return seen <= 2 ? `${indent}"version": "${newVersion}"` : match;
-  });
+  let lock;
+  try {
+    lock = JSON.parse(String(text));
+  } catch {
+    // Un lockfile ilegible se deja intacto: el loop principal re-parsea el
+    // resultado y falla cerrado (FIND-468), asi que nunca se escribe a medias.
+    return String(text);
+  }
+  if (!lock || typeof lock !== "object") return String(text);
+  if (typeof lock.version === "string") lock.version = newVersion;
+  const ownEntry = lock.packages?.[""];
+  if (ownEntry && typeof ownEntry === "object") ownEntry.version = newVersion;
+  // Re-serializar es seguro para lockfileVersion 3: npm escribe 2 espacios +
+  // newline final, y el round-trip es byte-identico (medido sobre los dos
+  // locks del repo, 111 KB y 237 KB).
+  return JSON.stringify(lock, null, 2) + "\n";
 }
 
 export function parseNodeCargoVersion(text) {
   const pkgVer = parseCargoPkgVersion(text);
-  const depVer = matchAllOccurrences(
-    text,
-    /^vanta-memory\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"/gm,
-  );
+  const depVer = matchAllOccurrences(text, /^vanta-memory\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"/gm);
   if (!pkgVer || !depVer) return null;
   return pkgVer === depVer && !pkgVer.includes(", ")
     ? pkgVer
@@ -537,6 +558,47 @@ export function selfTest() {
     );
   });
 
+  // 9b. FIND-479: la identidad de una entrada del lockfile es su CLAVE
+  // (`packages[""]` es el proyecto raiz, npm docs: `packages` "maps package
+  // locations to an object"), no su posicion en el texto. Con un contador
+  // posicional, un `packages` reordenado escribe la version del workspace en
+  // la dependencia que ocupe el segundo lugar y deja el propio paquete atras.
+  check('package-lock.json: bumps by key when a dependency precedes packages[""]', () => {
+    const reordered =
+      '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "../vantadb-node": {\n      "version": "0.8.0"\n    },\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.7.0"\n    }\n  }\n}\n';
+    assert(parseNodeLockVersion(reordered) === "0.8.0", `got ${parseNodeLockVersion(reordered)}`);
+    const out = transformNodeLockJson(reordered, "0.9.0");
+    assert(parseNodeLockVersion(out) === "0.9.0", `got ${parseNodeLockVersion(out)}`);
+    assert(
+      out.includes('"": {\n      "name": "vantadb",\n      "version": "0.9.0"'),
+      'packages[""] not bumped',
+    );
+    assert(
+      !out.includes('"../vantadb-node": {\n      "version": "0.9.0"'),
+      "dependency version was overwritten (positional counter, not key)",
+    );
+  });
+
+  check('package-lock.json: leaves dependency versions alone when root "version" is absent', () => {
+    const noRoot =
+      '{\n  "name": "vantadb",\n  "packages": {\n    "": {\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
+    const out = transformNodeLockJson(noRoot, "0.9.0");
+    assert(
+      !out.includes('"node_modules/dep": {\n      "version": "0.9.0"'),
+      "dependency version was overwritten (positional counter, not key)",
+    );
+    assert(out.includes('"": {\n      "version": "0.9.0"'), 'packages[""] not bumped');
+    assert(parseNodeLockVersion(out) === "0.9.0", `got ${parseNodeLockVersion(out)}`);
+  });
+
+  check(
+    "package-lock.json: malformed lockfile is returned untouched (never a partial bump)",
+    () => {
+      const broken = '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n';
+      assert(transformNodeLockJson(broken, "0.9.0") === broken, "malformed lockfile was rewritten");
+    },
+  );
+
   // 10. Cargo.toml raiz: los requisitos literales de los path-deps internos
   // en [workspace.dependencies] deben seguir al workspace (FIND-468: los
   // miembros los heredan via `dep = { workspace = true }`).
@@ -560,146 +622,183 @@ export function selfTest() {
   });
 
   // 11. FIND-639: validate every own-package/workspace version occurrence (never third-party deps)
-  check("second occurrence: detects drift when a second own-package version occurrence disagrees", () => {
-    const lockDriftedSecond =
-      '{\n  "name": "vantadb",\n  "version": "0.9.0",\n  "packages": {\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.7.0"\n    }\n  }\n}\n';
-    assert(
-      parseNodeLockVersion(lockDriftedSecond) !== "0.9.0",
-      `package-lock.json second occurrence drift missed: got ${parseNodeLockVersion(lockDriftedSecond)}`,
-    );
-    const lockSynced = transformNodeLockJson(lockDriftedSecond, "0.9.0");
-    assert(
-      parseNodeLockVersion(lockSynced) === "0.9.0",
-      `package-lock.json after transform should be 0.9.0, got ${parseNodeLockVersion(lockSynced)}`,
-    );
+  check(
+    "second occurrence: detects drift when a second own-package version occurrence disagrees",
+    () => {
+      const lockDriftedSecond =
+        '{\n  "name": "vantadb",\n  "version": "0.9.0",\n  "packages": {\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.7.0"\n    }\n  }\n}\n';
+      assert(
+        parseNodeLockVersion(lockDriftedSecond) !== "0.9.0",
+        `package-lock.json second occurrence drift missed: got ${parseNodeLockVersion(
+          lockDriftedSecond,
+        )}`,
+      );
+      const lockSynced = transformNodeLockJson(lockDriftedSecond, "0.9.0");
+      assert(
+        parseNodeLockVersion(lockSynced) === "0.9.0",
+        `package-lock.json after transform should be 0.9.0, got ${parseNodeLockVersion(
+          lockSynced,
+        )}`,
+      );
 
-    const pyprojectDriftedSecondBound =
-      '[project]\nname = "vantadb-crewai"\nversion = "0.9.0"\ndependencies = [\n  "vantadb-py>=0.6.1,<0.10.0",\n]\n[project.optional-dependencies]\ndev = [\n  "vantadb-py>=0.6.1,<0.9.0",\n]\n';
-    assert(
-      parsePyprojectVersionAndBound(pyprojectDriftedSecondBound) !== "0.9.0 (<0.10.0)",
-      `pyproject.toml second occurrence drift missed: got ${parsePyprojectVersionAndBound(pyprojectDriftedSecondBound)}`,
-    );
-    const pyprojectSynced = transformPyprojectToml(pyprojectDriftedSecondBound, "0.9.0");
-    assert(
-      parsePyprojectVersionAndBound(pyprojectSynced) === "0.9.0 (<0.10.0)",
-      `pyproject.toml after transform should match, got ${parsePyprojectVersionAndBound(pyprojectSynced)}`,
-    );
+      const pyprojectDriftedSecondBound =
+        '[project]\nname = "vantadb-crewai"\nversion = "0.9.0"\ndependencies = [\n  "vantadb-py>=0.6.1,<0.10.0",\n]\n[project.optional-dependencies]\ndev = [\n  "vantadb-py>=0.6.1,<0.9.0",\n]\n';
+      assert(
+        parsePyprojectVersionAndBound(pyprojectDriftedSecondBound) !== "0.9.0 (<0.10.0)",
+        `pyproject.toml second occurrence drift missed: got ${parsePyprojectVersionAndBound(
+          pyprojectDriftedSecondBound,
+        )}`,
+      );
+      const pyprojectSynced = transformPyprojectToml(pyprojectDriftedSecondBound, "0.9.0");
+      assert(
+        parsePyprojectVersionAndBound(pyprojectSynced) === "0.9.0 (<0.10.0)",
+        `pyproject.toml after transform should match, got ${parsePyprojectVersionAndBound(
+          pyprojectSynced,
+        )}`,
+      );
 
-    const mcpDriftedSecond =
-      "# Header\nCurrent MCP implementation version: 0.9.0\nFooter: Current MCP implementation version: 0.8.0\n";
-    assert(
-      parseMcpVersion(mcpDriftedSecond) !== "0.9.0",
-      `MCP.md second occurrence drift missed: got ${parseMcpVersion(mcpDriftedSecond)}`,
-    );
-    assert(
-      parseMcpVersion(transformMcpMd(mcpDriftedSecond, "0.9.0")) === "0.9.0",
-      "MCP.md transform should synchronize all occurrences",
-    );
+      const mcpDriftedSecond =
+        "# Header\nCurrent MCP implementation version: 0.9.0\nFooter: Current MCP implementation version: 0.8.0\n";
+      assert(
+        parseMcpVersion(mcpDriftedSecond) !== "0.9.0",
+        `MCP.md second occurrence drift missed: got ${parseMcpVersion(mcpDriftedSecond)}`,
+      );
+      assert(
+        parseMcpVersion(transformMcpMd(mcpDriftedSecond, "0.9.0")) === "0.9.0",
+        "MCP.md transform should synchronize all occurrences",
+      );
 
-    const openApiDriftedSecond =
-      'openapi: "3.1.0"\ninfo:\n  title: VantaDB\n  version: "0.9.0"\n  version: "0.8.0"\n';
-    assert(
-      parseOpenApiVersion(openApiDriftedSecond) !== "0.9.0",
-      `openapi.yaml second occurrence drift missed: got ${parseOpenApiVersion(openApiDriftedSecond)}`,
-    );
-    assert(
-      parseOpenApiVersion(transformOpenApiYaml(openApiDriftedSecond, "0.9.0")) === "0.9.0",
-      "openapi.yaml transform should synchronize all occurrences",
-    );
+      const openApiDriftedSecond =
+        'openapi: "3.1.0"\ninfo:\n  title: VantaDB\n  version: "0.9.0"\n  version: "0.8.0"\n';
+      assert(
+        parseOpenApiVersion(openApiDriftedSecond) !== "0.9.0",
+        `openapi.yaml second occurrence drift missed: got ${parseOpenApiVersion(
+          openApiDriftedSecond,
+        )}`,
+      );
+      assert(
+        parseOpenApiVersion(transformOpenApiYaml(openApiDriftedSecond, "0.9.0")) === "0.9.0",
+        "openapi.yaml transform should synchronize all occurrences",
+      );
 
-    const surfaceDriftedSecond =
-      "> **workspace version: 0.9.0**\n> **workspace version: 0.8.0**\n";
-    assert(
-      parseSurfaceManifestVersion(surfaceDriftedSecond) !== "0.9.0",
-      `SURFACE_MANIFEST.md second occurrence drift missed: got ${parseSurfaceManifestVersion(surfaceDriftedSecond)}`,
-    );
+      const surfaceDriftedSecond =
+        "> **workspace version: 0.9.0**\n> **workspace version: 0.8.0**\n";
+      assert(
+        parseSurfaceManifestVersion(surfaceDriftedSecond) !== "0.9.0",
+        `SURFACE_MANIFEST.md second occurrence drift missed: got ${parseSurfaceManifestVersion(
+          surfaceDriftedSecond,
+        )}`,
+      );
 
-    const releaseDriftedSecond =
-      '{\n  "version": "0.9.0",\n  "tag": "v0.9.0",\n  "tag": "v0.8.0"\n}\n';
-    assert(
-      parseReleaseManifestVersionAndTag(releaseDriftedSecond) !== "0.9.0 (v0.9.0)",
-      `release-manifest.json second occurrence drift missed: got ${parseReleaseManifestVersionAndTag(releaseDriftedSecond)}`,
-    );
+      const releaseDriftedSecond =
+        '{\n  "version": "0.9.0",\n  "tag": "v0.9.0",\n  "tag": "v0.8.0"\n}\n';
+      assert(
+        parseReleaseManifestVersionAndTag(releaseDriftedSecond) !== "0.9.0 (v0.9.0)",
+        `release-manifest.json second occurrence drift missed: got ${parseReleaseManifestVersionAndTag(
+          releaseDriftedSecond,
+        )}`,
+      );
 
-    const nodeCargoDriftedSecond =
-      '[package]\nname = "vantadb-node"\nversion = "0.9.0"\n[dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.9.0" }\n[dev-dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.8.0" }\n';
-    assert(
-      parseNodeCargoVersion(nodeCargoDriftedSecond) !== "0.9.0",
-      `vantadb-node/Cargo.toml second occurrence drift missed: got ${parseNodeCargoVersion(nodeCargoDriftedSecond)}`,
-    );
-    assert(
-      parseNodeCargoVersion(transformNodeCargoToml(nodeCargoDriftedSecond, "0.9.0")) === "0.9.0",
-      "vantadb-node/Cargo.toml transform should synchronize all occurrences",
-    );
+      const nodeCargoDriftedSecond =
+        '[package]\nname = "vantadb-node"\nversion = "0.9.0"\n[dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.9.0" }\n[dev-dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.8.0" }\n';
+      assert(
+        parseNodeCargoVersion(nodeCargoDriftedSecond) !== "0.9.0",
+        `vantadb-node/Cargo.toml second occurrence drift missed: got ${parseNodeCargoVersion(
+          nodeCargoDriftedSecond,
+        )}`,
+      );
+      assert(
+        parseNodeCargoVersion(transformNodeCargoToml(nodeCargoDriftedSecond, "0.9.0")) === "0.9.0",
+        "vantadb-node/Cargo.toml transform should synchronize all occurrences",
+      );
 
-    const wsDepsDriftedSecond =
-      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.9.0" }\nvantadb = { path = ".", version = "0.8.0" }\n';
-    assert(
-      parseWorkspaceInternalDeps(wsDepsDriftedSecond) !== "0.9.0",
-      `Cargo.toml [workspace.dependencies] second occurrence drift missed: got ${parseWorkspaceInternalDeps(wsDepsDriftedSecond)}`,
-    );
-    assert(
-      parseWorkspaceInternalDeps(transformWorkspaceInternalDeps(wsDepsDriftedSecond, "0.9.0")) ===
-        "0.9.0",
-      "Cargo.toml [workspace.dependencies] transform should synchronize all occurrences",
-    );
+      const wsDepsDriftedSecond =
+        '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.9.0" }\nvantadb = { path = ".", version = "0.8.0" }\n';
+      assert(
+        parseWorkspaceInternalDeps(wsDepsDriftedSecond) !== "0.9.0",
+        `Cargo.toml [workspace.dependencies] second occurrence drift missed: got ${parseWorkspaceInternalDeps(
+          wsDepsDriftedSecond,
+        )}`,
+      );
+      assert(
+        parseWorkspaceInternalDeps(transformWorkspaceInternalDeps(wsDepsDriftedSecond, "0.9.0")) ===
+          "0.9.0",
+        "Cargo.toml [workspace.dependencies] transform should synchronize all occurrences",
+      );
 
-    const cargoWithThirdPartyTable =
-      '[package]\nname = "vantadb-openai"\nversion = "0.9.0"\n\n[dependencies.pyo3]\nversion = "0.30"\n';
-    assert(
-      parseCargoPkgVersion(cargoWithThirdPartyTable) === "0.9.0",
-      `third-party dependency table caused false positive: got ${parseCargoPkgVersion(cargoWithThirdPartyTable)}`,
-    );
-  });
+      const cargoWithThirdPartyTable =
+        '[package]\nname = "vantadb-openai"\nversion = "0.9.0"\n\n[dependencies.pyo3]\nversion = "0.30"\n';
+      assert(
+        parseCargoPkgVersion(cargoWithThirdPartyTable) === "0.9.0",
+        `third-party dependency table caused false positive: got ${parseCargoPkgVersion(
+          cargoWithThirdPartyTable,
+        )}`,
+      );
+    },
+  );
 
   // 12. FIND-639: fail closed on regeneration errors (gen-surface / gen-index)
-  check("gen-surface failure: fails closed when gen-surface-manifest.mjs or gen-index.mjs fails", () => {
-    const errors = [];
-    const surfaceFailCount = runRegenerationSteps({
-      existsFn: () => true,
-      resolveFn: (rel) => rel,
-      log: () => {},
-      errorLog: (msg) => errors.push(msg),
-      execFn: (scriptPath) => {
-        if (scriptPath.includes("gen-surface-manifest.mjs")) {
-          throw new Error("simulated gen-surface crash");
-        }
-      },
-    });
-    assert(surfaceFailCount === 1, `expected 1 failure on gen-surface crash, got ${surfaceFailCount}`);
-    assert(
-      errors.some((e) => e.includes("gen-surface-manifest.mjs") && e.includes("simulated gen-surface crash")),
-      `expected error log for gen-surface-manifest.mjs, got ${JSON.stringify(errors)}`,
-    );
+  check(
+    "gen-surface failure: fails closed when gen-surface-manifest.mjs or gen-index.mjs fails",
+    () => {
+      const errors = [];
+      const surfaceFailCount = runRegenerationSteps({
+        existsFn: () => true,
+        resolveFn: (rel) => rel,
+        log: () => {},
+        errorLog: (msg) => errors.push(msg),
+        execFn: (scriptPath) => {
+          if (scriptPath.includes("gen-surface-manifest.mjs")) {
+            throw new Error("simulated gen-surface crash");
+          }
+        },
+      });
+      assert(
+        surfaceFailCount === 1,
+        `expected 1 failure on gen-surface crash, got ${surfaceFailCount}`,
+      );
+      assert(
+        errors.some(
+          (e) =>
+            e.includes("gen-surface-manifest.mjs") && e.includes("simulated gen-surface crash"),
+        ),
+        `expected error log for gen-surface-manifest.mjs, got ${JSON.stringify(errors)}`,
+      );
 
-    const indexErrors = [];
-    const indexFailCount = runRegenerationSteps({
-      existsFn: () => true,
-      resolveFn: (rel) => rel,
-      log: () => {},
-      errorLog: (msg) => indexErrors.push(msg),
-      execFn: (scriptPath) => {
-        if (scriptPath.includes("gen-index.mjs")) {
-          throw new Error("simulated gen-index crash");
-        }
-      },
-    });
-    assert(indexFailCount === 1, `expected 1 failure on gen-index crash, got ${indexFailCount}`);
-    assert(
-      indexErrors.some((e) => e.includes("gen-index.mjs") && e.includes("simulated gen-index crash")),
-      `expected error log for gen-index.mjs, got ${JSON.stringify(indexErrors)}`,
-    );
+      const indexErrors = [];
+      const indexFailCount = runRegenerationSteps({
+        existsFn: () => true,
+        resolveFn: (rel) => rel,
+        log: () => {},
+        errorLog: (msg) => indexErrors.push(msg),
+        execFn: (scriptPath) => {
+          if (scriptPath.includes("gen-index.mjs")) {
+            throw new Error("simulated gen-index crash");
+          }
+        },
+      });
+      assert(indexFailCount === 1, `expected 1 failure on gen-index crash, got ${indexFailCount}`);
+      assert(
+        indexErrors.some(
+          (e) => e.includes("gen-index.mjs") && e.includes("simulated gen-index crash"),
+        ),
+        `expected error log for gen-index.mjs, got ${JSON.stringify(indexErrors)}`,
+      );
 
-    const missingErrors = [];
-    const missingFailCount = runRegenerationSteps({
-      existsFn: () => false,
-      resolveFn: (rel) => rel,
-      log: () => {},
-      errorLog: (msg) => missingErrors.push(msg),
-      execFn: () => {},
-    });
-    assert(missingFailCount === 2, `expected 2 failures when scripts missing, got ${missingFailCount}`);
-  });
+      const missingErrors = [];
+      const missingFailCount = runRegenerationSteps({
+        existsFn: () => false,
+        resolveFn: (rel) => rel,
+        log: () => {},
+        errorLog: (msg) => missingErrors.push(msg),
+        execFn: () => {},
+      });
+      assert(
+        missingFailCount === 2,
+        `expected 2 failures when scripts missing, got ${missingFailCount}`,
+      );
+    },
+  );
 
   const failed = results.filter((r) => !r.ok);
   for (const r of results) {
