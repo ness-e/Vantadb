@@ -73,7 +73,7 @@ Every receipt lists its limits; the summary:
 - **Point-in-time** — verification fails after an update or delete, by design.
 - **Content scope** — only the projection fields are covered; validity window, lineage, provenance class, `last_validated_at_ms`, system timestamps, quarantine state and derived index representations are not (see above).
 - **Finite floats only** — non-finite floats are rejected before a certified write commits and fail safe at verification (the JSON binding would be ambiguous).
-- **No digital signature** — integrity is an sha256 self-hash plus the live re-scan; an actor who recomputes the hashes is not detected (same class as VER-02; cryptographic signing is a `vanta-audit` decision).
+- **No digital signature; integrity, not authorship** — a receipt proves **non-alteration** of the attested projection (sha256 self-hash plus the live re-scan) and references the WAL chain; it does **not** prove who wrote the record. Nothing authenticates the writer, and an actor who recomputes the hashes is not detected (same class as VER-02; cryptographic signing is a `vanta-audit` decision).
 - **Not bound to a database instance** — verification matches `namespace`/`key` against whichever database is opened.
 - **Expired records read as absent** — the read path treats a passed deadline as gone; verification reports it as not present.
 - **Audit logs** — write events (namespace/key) survive in the audit JSONL until retention drops them.
