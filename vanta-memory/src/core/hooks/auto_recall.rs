@@ -24,7 +24,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vantadb::sdk::Embedded;
+use vantadb::sdk::{Embedded, MemoryMetadata, ValidWindow};
 
 use crate::core::abstractions::MemoryRecord;
 use crate::core::conversation::sanitize_key;
@@ -34,8 +34,8 @@ use crate::core::profile::profile_sync::{
 };
 use crate::core::record::l1_reader::{
     cosine_similarity, is_active_record, l1_namespace, overlap_score,
-    read_active_namespace_records, read_active_session_records, rrf_merge_scored,
-    sdk_to_memory_record, significant_terms, usable_vector_filter, MIN_COSINE_SIMILARITY,
+    read_active_namespace_records_with, rrf_merge_scored, sdk_to_memory_record, significant_terms,
+    usable_vector_filter, MIN_COSINE_SIMILARITY,
 };
 use crate::core::record::l1_writer::EmbedFn;
 use crate::core::record::scoring::{composite_rank, CompositeScoring};
@@ -298,7 +298,11 @@ pub enum RecallScope {
 }
 
 /// Configuration for the auto-recall hook (Vanta memory engine `cfg.recall` subset).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Eq` is intentionally absent (FIND-286): the opt-in record filters carry
+/// `f32`/`f64` values (`min_confidence`, metadata), which are `PartialEq` only.
+/// No caller uses this struct as a collection key.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecallConfig {
     /// Search strategy (default: hybrid, Vanta memory engine default).
     pub mode: RecallMode,
@@ -320,6 +324,37 @@ pub struct RecallConfig {
     /// Default `false`: the legacy path stays byte-identical (rollback =
     /// flip the flag back; dual-path migration).
     pub core_search: bool,
+    /// FIND-286 / SCH-04: opt-in confidence gate. When `Some(t)`, only records
+    /// whose stored `confidence >= t` are recalled (finite, within `[0, 1]` —
+    /// validated by the core, never clamped here). `None` = no filter: the
+    /// default path is byte-identical.
+    ///
+    /// Applied by the **core** query (`MemoryListOptions` on the legacy path,
+    /// `MemorySearchRequest` on the core path), not post-filtered here: the L1
+    /// payload carries no `confidence` field (`l1_reader` decodes the envelope
+    /// only), so the gate must run where the node metadata lives.
+    pub min_confidence: Option<f32>,
+    /// FIND-286 / SCH-03: valid-time point (unix ms). When `Some(t)`, only
+    /// records whose validity window contains `t` are recalled
+    /// (`valid_at_ms <= t < invalid_at_ms`, `None` end = open). `None` = no
+    /// temporal filter (byte-identical default).
+    ///
+    /// **Intersected with FIND-277, not a time machine:** the recall read is
+    /// current-only (`exclude_superseded: true`, forced by the reader), and the
+    /// core applies that gate *before* the temporal one. A record whose
+    /// validity already ended is dropped even if `t` falls inside its window.
+    /// `as_of_ms` narrows the current-valid pool; it never resurrects history.
+    pub as_of_ms: Option<u64>,
+    /// FIND-286 / SCH-03: valid-time window overlap. When `Some(w)`, only
+    /// records valid at some instant inside `[from_ms, to_ms)` are recalled.
+    /// Boundary validation (`from_ms < to_ms`) belongs to the core request.
+    /// `None` = no filter. Same FIND-277 intersection as [`Self::as_of_ms`]:
+    /// the pool is current-only first.
+    pub valid_window: Option<ValidWindow>,
+    /// FIND-286: metadata filters (AND). Empty map = no filter (default).
+    /// Same map the core `list`/`search` already evaluate against the record
+    /// metadata (`src/sdk/search/page.rs`, `src/sdk/api/namespaces.rs`).
+    pub filters: MemoryMetadata,
 }
 
 impl Default for RecallConfig {
@@ -332,6 +367,10 @@ impl Default for RecallConfig {
             max_chars_per_memory: None,
             max_total_recall_chars: None,
             core_search: false,
+            min_confidence: None,
+            as_of_ms: None,
+            valid_window: None,
+            filters: MemoryMetadata::new(),
         }
     }
 }
@@ -471,10 +510,13 @@ fn perform_auto_recall_inner(
             // agent/team metadata and must not vanish when the scope widens).
             let mut records = Vec::new();
             let current_ns = l1_namespace(params.session_key);
+            let list_filters = recall_list_filters(&config);
             if policy.allows(&current_ns) {
                 // FIND-277: recall only reads current records — superseded
                 // facts are audit lineage, never prompt context.
-                records = read_active_session_records(db, params.session_key)?;
+                // FIND-286: the opt-in core filters travel with the read.
+                records =
+                    read_active_namespace_records_with(db, &current_ns, list_filters.clone())?;
                 if !records.is_empty() {
                     governance.source(&current_ns);
                 }
@@ -489,6 +531,7 @@ fn perform_auto_recall_inner(
                     params.session_key,
                     policy,
                     &mut governance,
+                    &list_filters,
                 )?);
             }
             // PI-2 / MGR-23: Also include ADRs and conventions from dedicated namespaces
@@ -499,9 +542,12 @@ fn perform_auto_recall_inner(
                         // FIND-277: governance docs injected into context are
                         // current-only too (`is_adr_superseded` still covers
                         // metadata-level supersession signals downstream).
+                        // FIND-286: the same opt-in filters apply, so a recall
+                        // filtered by confidence/valid-time/metadata never
+                        // injects a governance doc that fails the filter.
                         vantadb::sdk::MemoryListOptions {
                             exclude_superseded: true,
-                            ..Default::default()
+                            ..list_filters.clone()
                         },
                     ) {
                         for item in page.records {
@@ -661,6 +707,7 @@ fn read_scoped_records(
     current_session: &str,
     policy: &InjectionPolicy,
     governance: &mut RecallGovernance,
+    filter: &vantadb::sdk::MemoryListOptions,
 ) -> Result<Vec<MemoryRecord>, RecallError> {
     let current_ns = l1_namespace(current_session);
     let mut out = Vec::new();
@@ -674,7 +721,8 @@ fn read_scoped_records(
         }
         let mut contributed = false;
         // FIND-277: cross-session recall also reads current records only.
-        for record in read_active_namespace_records(db, &ns)? {
+        // FIND-286: the opt-in core filters travel with the read.
+        for record in read_active_namespace_records_with(db, &ns, filter.clone())? {
             let visible = match scope {
                 RecallScope::Session => true,
                 RecallScope::Agent => {
@@ -692,6 +740,27 @@ fn read_scoped_records(
         }
     }
     Ok(out)
+}
+
+/// FIND-286: the opt-in record filters of [`RecallConfig`] in the shape the
+/// core `list` takes (`MemoryListOptions`). Empty defaults = the pre-FIND-286
+/// read, byte for byte.
+///
+/// `MemoryListOptions::filters` is deprecated in the core SDK in favour of
+/// `filter_ops` (operator-based); the recall surface still exposes the legacy
+/// metadata map because that is the contract this finding names. Wiring
+/// `filter_ops` is a separate capability, not a fix of this defect.
+// `filters` is the deprecated field of the core options: the mapping is the
+// whole point of this helper, so the lint is silenced here and nowhere else.
+#[allow(deprecated)]
+fn recall_list_filters(config: &RecallConfig) -> vantadb::sdk::MemoryListOptions {
+    vantadb::sdk::MemoryListOptions {
+        filters: config.filters.clone(),
+        min_confidence: config.min_confidence,
+        as_of_ms: config.as_of_ms,
+        valid_window: config.valid_window,
+        ..Default::default()
+    }
 }
 
 /// Parameters of one auto-recall pass.
@@ -1100,6 +1169,12 @@ fn search_records_core(
             // supersession — how L1 marks contradicted facts — is checked
             // after deserialization below.
             exclude_superseded: true,
+            // FIND-286: the four opt-in core filters. The core evaluates them
+            // at final assembly (ranking untouched); defaults are no-ops.
+            min_confidence: config.min_confidence,
+            as_of_ms: config.as_of_ms,
+            valid_window: config.valid_window,
+            filters: config.filters.clone(),
             ..Default::default()
         };
         let hits = db.search(request)?;

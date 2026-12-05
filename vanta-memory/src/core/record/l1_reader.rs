@@ -46,7 +46,7 @@ pub fn read_namespace_records(
     db: &vantadb::sdk::Embedded,
     namespace: &str,
 ) -> Result<Vec<MemoryRecord>, L1Error> {
-    read_namespace_records_impl(db, namespace, false)
+    read_namespace_records_impl(db, namespace, vantadb::sdk::MemoryListOptions::default())
 }
 
 /// Read all persisted L1 records of a session, **current records only**
@@ -77,7 +77,40 @@ pub fn read_active_namespace_records(
     db: &vantadb::sdk::Embedded,
     namespace: &str,
 ) -> Result<Vec<MemoryRecord>, L1Error> {
-    read_namespace_records_impl(db, namespace, true)
+    read_namespace_records_impl(
+        db,
+        namespace,
+        vantadb::sdk::MemoryListOptions {
+            exclude_superseded: true,
+            ..Default::default()
+        },
+    )
+}
+
+/// FIND-286: active read **plus the core record filters** (`min_confidence`,
+/// `as_of_ms`, `valid_window`, metadata `filters`) carried by `filter`.
+///
+/// Why the filters cannot be applied here: the L1 envelope
+/// ([`crate::core::abstractions::MemoryRecord`]) carries none of those fields —
+/// they live on the core record/node metadata, so only `db.list` can evaluate
+/// them. This function is the recall's way of asking the core to do it.
+///
+/// `exclude_superseded` is forced on and `include_quarantined`/`limit`/`cursor`
+/// are owned by the reader: a caller cannot widen the recall pool through this
+/// door (FIND-277 + SCH-05 stay hard gates).
+pub(crate) fn read_active_namespace_records_with(
+    db: &vantadb::sdk::Embedded,
+    namespace: &str,
+    filter: vantadb::sdk::MemoryListOptions,
+) -> Result<Vec<MemoryRecord>, L1Error> {
+    read_namespace_records_impl(
+        db,
+        namespace,
+        vantadb::sdk::MemoryListOptions {
+            exclude_superseded: true,
+            ..filter
+        },
+    )
 }
 
 /// Whether a decoded L1 record is still current (FIND-277): `superseded_by`
@@ -169,35 +202,41 @@ fn note_decode_failure(payload: &str) {
 }
 
 /// Shared paged read behind [`read_namespace_records`] (raw) and
-/// [`read_active_namespace_records`] (current-only). `active_only` adds the
-/// engine-level `exclude_superseded` filter plus the post-deserialization
-/// [`is_active_record`] gate for payload-level supersession.
+/// [`read_active_namespace_records`] (current-only) and
+/// [`read_active_namespace_records_with`] (current-only + core filters).
+///
+/// `base.exclude_superseded` selects the active variant (engine-level
+/// `exclude_superseded` filter plus the post-deserialization
+/// [`is_active_record`] gate for payload-level supersession). The remaining
+/// filter fields of `base` (`filters`, `min_confidence`, `as_of_ms`,
+/// `valid_window`) travel untouched to `db.list` — FIND-286: the core is the
+/// only layer that can evaluate them, because the L1 envelope carries none of
+/// those fields. `limit`/`cursor`/`include_quarantined` are owned here:
+/// SCH-05 makes `include_quarantined: false` a hard gate on every recall read.
+///
+/// # ponytail: 1000-candidate page window with filters
+/// The page is filled *after* the core filters (`src/sdk/api/namespaces.rs`):
+/// a page that loses candidates to the filters comes back short and ends the
+/// pagination even when a later record would match. Pre-existing property of
+/// `exclude_superseded`; count/confidence filters make it likelier. Fine at
+/// L1-session scale (one namespace = one session). Upgrade path: candidate-
+/// window pagination in the core if a namespace holds >1000 filtered records.
 fn read_namespace_records_impl(
     db: &vantadb::sdk::Embedded,
     namespace: &str,
-    active_only: bool,
+    mut base: vantadb::sdk::MemoryListOptions,
 ) -> Result<Vec<MemoryRecord>, L1Error> {
-    use vantadb::sdk::{MemoryListOptions, MemoryListPage};
+    use vantadb::sdk::MemoryListPage;
+
+    let active_only = base.exclude_superseded;
+    base.include_quarantined = false;
+    base.limit = 1000;
+    base.cursor = None;
 
     let mut records = Vec::new();
-    let mut cursor: Option<usize> = None;
 
     loop {
-        let options = MemoryListOptions {
-            limit: 1000,
-            cursor,
-            // SCH-05 (ADR-046 §D5, MGR-13 §5.2): hard injection gate — L1
-            // reads that feed auto-recall / context assembly never return
-            // quarantined records. This is the single choke point for every
-            // recall read path (`perform_auto_recall`, `context_assemble`).
-            include_quarantined: false,
-            // FIND-277: active reads also drop engine-invalidated records
-            // (node `superseded_by` + `invalid_at_ms <= now`, ADR-046 §D3-6).
-            // Payload-level supersession is filtered below after decoding.
-            exclude_superseded: active_only,
-            ..Default::default()
-        };
-        let page: MemoryListPage = db.list(namespace, options)?;
+        let page: MemoryListPage = db.list(namespace, base.clone())?;
         for record in page.records {
             match serde_json::from_str::<MemoryRecord>(&record.payload) {
                 Ok(mut mem) => {
@@ -220,7 +259,7 @@ fn read_namespace_records_impl(
             }
         }
         match page.next_cursor {
-            Some(next) => cursor = Some(next),
+            Some(next) => base.cursor = Some(next),
             None => break,
         }
     }

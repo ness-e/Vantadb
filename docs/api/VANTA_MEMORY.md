@@ -65,13 +65,31 @@ role-filters and sanitizes turns, then records them through the idempotent L0
 recorder honoring the persisted cursor or the plugin-start floor
 (`core/hooks/auto_capture.rs:67-88`).
 
-**recall** — `RecallConfig` (`core/hooks/auto_recall.rs:119`) carries the search
+**recall** — `RecallConfig` (`core/hooks/auto_recall.rs:306`) carries the search
 `mode` (default hybrid), `scope` (`RecallScope`, default `Agent` — accumulates
 across an agent's sessions without the cross-agent leak, D22), `max_results`
 (default 5), optional char budgets and `core_search` (default `false`; opts into
 ranking via the core hybrid engine — see §Recall). Empty `user_text` skips L1
 search but still injects persona + scene navigation; when nothing yields, returns
 `Ok(None)` — never an empty block (`core/hooks/auto_recall.rs:193-202`).
+
+Four opt-in record filters (FIND-286) narrow the recall pool on **both** routes
+(in-memory dual-pool and `core_search`): `min_confidence: Option<f32>` (SCH-04),
+`as_of_ms: Option<u64>` and `valid_window: Option<ValidWindow>` (SCH-03 valid
+time), and `filters: MemoryMetadata` (metadata map, AND). They are forwarded to
+the core query the recall already runs — `MemoryListOptions` on the legacy route,
+`MemorySearchRequest` on the `core_search` route — so the **core** evaluates them
+at final assembly (ranking untouched) and validates the boundaries
+(`min_confidence ∈ [0,1]`, `valid_window.from_ms < to_ms`). Defaults are
+`None`/empty: the unfiltered recall is byte-identical to the pre-FIND-286 path.
+The filters exist on the hook; the surfaces (`memory_recall`, `context_assemble`,
+Python/Node) do not expose them yet, so no host can pass them today.
+
+The temporal filters are **intersected with the current-only recall gate**
+(FIND-277): `as_of_ms`/`valid_window` narrow the pool of records that are
+current *now*, they do not time-travel — a record whose validity already ended
+is dropped before the temporal predicate runs (pinned by
+`vanta-memory/tests/recall_filters.rs::temporal_filters_do_not_time_travel_in_recall`).
 
 **seed** — idempotent by content-hash; `import_seed_str` / `import_seed` take
 JSON input and `import_md_dir` re-imports a directory exported via
@@ -197,7 +215,7 @@ is a host agent runtime via `DIST-19` (`VantaCognitiveAPI`) — e.g. Ego.
 | L1 decay pass + prune gate (`run_decay_pass`, `is_prune_eligible`) | Read-only pass delivered; auto-prune out of contract | `FIND-289` | Maintenance cycle of the host/scheduler |
 | Task checkpoints (`begin`/`advance`/`load`) | API + resume test delivered | `FIND-288` | Host wires `begin`/`advance`/`load` per task |
 | Tool-call offload hook (`AfterToolCallHook`) | Storage + cursor + reclaimer delivered | `FIND-295` | Host post-tool-call capture, or declared host-API |
-| Core filters in recall (`min_confidence`, `as_of_ms`, `filters`) | Partially consumed (cursor + quarantine already wired) | `FIND-286` | Concrete consumer + product decision (recall "as of T") |
+| Core filters in recall (`min_confidence`, `as_of_ms`, `valid_window`, `filters`) | **Wired in the hook** (FIND-286): forwarded to the core `list`/`search` on both routes, opt-in, default byte-identical | `FIND-286` | Surfaces must pass them (`memory_recall`, `context_assemble`, Python/Node) — no host consumer yet |
 | IQL from `vanta-memory` | Evaluated and deferred (would change ranking semantics) | `FIND-285` | Demand + dual-path by flag |
 | `governance.source` schema field | Zero hits (hygiene) | `FIND-282` | Remove or first caller |
 

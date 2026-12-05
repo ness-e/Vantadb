@@ -163,6 +163,8 @@ fn handler_config() -> RecallConfig {
         max_chars_per_memory: Some(HANDLER_BUDGET_CHARS),
         max_total_recall_chars: Some(HANDLER_BUDGET_CHARS),
         core_search: false,
+        // FIND-286: the handler passes no opt-in filters (defaults).
+        ..RecallConfig::default()
     }
 }
 

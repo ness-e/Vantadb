@@ -101,6 +101,7 @@ fn test_adr_recall_priority_and_superseded_exclusion() {
             max_chars_per_memory: None,
             max_total_recall_chars: None,
             core_search: false,
+            ..RecallConfig::default()
         },
     };
 
