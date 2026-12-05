@@ -65,6 +65,26 @@ fn node_to_f32_slice(vector: &VectorRepresentations) -> Option<Vec<f32>> {
     vector.as_f32_slice().map(|s| s.to_vec())
 }
 
+/// The flattened `(id, bitset, vector)` view the builder clusters.
+type IvfEntries = Vec<(u128, FilterBitset, Vec<f32>)>;
+
+/// Collect the non-empty vectors of a node map for k-means.
+fn collect_entries(nodes: &dashmap::DashMap<u128, crate::index::graph::HnswNode>) -> IvfEntries {
+    let mut entries: IvfEntries = Vec::new();
+    for r in nodes.iter() {
+        let node = r.value();
+        if let Some(v) = node_to_f32_slice(&node.vec_data) {
+            // A vector with no components is not a candidate for any
+            // metric — it would also pin the index dimension to 0.
+            if v.is_empty() {
+                continue;
+            }
+            entries.push((node.id, node.bitset.clone(), v));
+        }
+    }
+    entries
+}
+
 /// The most frequent dimension among the entries (`None` when there are none).
 ///
 /// Ties are broken by the smallest dimension so the result never depends on
@@ -82,20 +102,60 @@ fn most_frequent_dimension(entries: &[(u128, FilterBitset, Vec<f32>)]) -> Option
         .map(|(dim, _)| dim)
 }
 
+/// The smallest dimension in `entries` that differs from `dimension`.
+///
+/// Smallest (not first) so the value named by the error never depends on the
+/// iteration order of the node map — a DashMap order is not stable.
+fn smallest_mismatched_dimension(entries: &IvfEntries, dimension: usize) -> Option<usize> {
+    entries
+        .iter()
+        .map(|(_, _, v)| v.len())
+        .filter(|&dim| dim != dimension)
+        .min()
+}
+
 impl IvfIndex {
-    /// Build an IVF index from the nodes in a DashMap.
+    /// Build an IVF index at the index's canonical `dimension`.
     ///
-    /// The dimension of the index is the most frequent one among the
-    /// entries; entries of a different dimension are dropped.
+    /// `dimension` is the dimension the index declares — it is never inferred
+    /// from the data. Every node in `nodes` must carry it; a batch with any
+    /// vector of another dimension is rejected naming both (`expected` =
+    /// `dimension`, `got` = the smallest offending dimension — not every
+    /// offending one, so the message does not depend on `DashMap` iteration
+    /// order). Vectors with no components are skipped, not rejected: they are
+    /// not a candidate for any metric.
+    ///
+    /// The permissive variant — drop the entries of another dimension instead
+    /// of failing — is [`Self::build_with_dimension`], used by the lazy search
+    /// path, where a failure cannot be propagated.
+    ///
+    /// # Errors
+    /// [`crate::error::Error::DimensionMismatch`] when a node's vector length
+    /// is not `dimension`.
+    ///
+    /// FIND-495: this used to delegate with `None` and take the **most
+    /// frequent** dimension of the batch, so a heterogeneous batch — or a
+    /// single odd-sized vector — silently built the index at a dimension the
+    /// caller never declared, projecting every hit against the wrong centroids.
     pub fn build(
         nodes: &dashmap::DashMap<u128, crate::index::graph::HnswNode>,
         config: &IvfConfig,
-    ) -> Self {
-        Self::build_with_dimension(nodes, config, None)
+        dimension: usize,
+    ) -> crate::error::Result<Self> {
+        let entries = collect_entries(nodes);
+        if let Some(got) = smallest_mismatched_dimension(&entries, dimension) {
+            return Err(crate::error::Error::dimension_mismatch(dimension, got));
+        }
+        Ok(Self::build_entries(entries, config, dimension))
     }
 
     /// Build an IVF index over the entries whose dimension matches
     /// `dimension` (`None` → the most frequent dimension among the entries).
+    ///
+    /// Permissive by design: entries of another dimension are dropped instead
+    /// of failing, because the caller is the lazy search path and it cannot
+    /// propagate an error. Callers that know the index dimension use
+    /// [`Self::build`], which refuses a mismatched batch instead of guessing.
     ///
     /// FIND-411 (R3): a mixed-dimension index used to **panic** while
     /// accumulating the centroids (`new_centroids[c][d] += val` with
@@ -106,19 +166,7 @@ impl IvfIndex {
         config: &IvfConfig,
         dimension: Option<usize>,
     ) -> Self {
-        // Collect all valid vectors
-        let mut entries: Vec<(u128, FilterBitset, Vec<f32>)> = Vec::new();
-        for r in nodes.iter() {
-            let node = r.value();
-            if let Some(v) = node_to_f32_slice(&node.vec_data) {
-                // A vector with no components is not a candidate for any
-                // metric — it would also pin the index dimension to 0.
-                if v.is_empty() {
-                    continue;
-                }
-                entries.push((node.id, node.bitset.clone(), v));
-            }
-        }
+        let mut entries = collect_entries(nodes);
 
         // The dimension of the index: the canonical one when the caller
         // knows it (the index is the authority for it), else the most
@@ -127,13 +175,7 @@ impl IvfIndex {
             Some(dim) => dim,
             None => match most_frequent_dimension(&entries) {
                 Some(dim) => dim,
-                None => {
-                    return Self {
-                        centroids: Vec::new(),
-                        inverted_lists: Vec::new(),
-                        config: config.clone(),
-                    };
-                }
+                None => return Self::empty(config),
             },
         };
         // Drop the entries of a different dimension: the centroids hold
@@ -141,13 +183,27 @@ impl IvfIndex {
         // entry's own dimension.
         entries.retain(|(_, _, v)| v.len() == dim);
 
+        Self::build_entries(entries, config, dim)
+    }
+
+    /// An index with no centroids and no lists, carrying `config`.
+    fn empty(config: &IvfConfig) -> Self {
+        Self {
+            centroids: Vec::new(),
+            inverted_lists: Vec::new(),
+            config: config.clone(),
+        }
+    }
+
+    /// Cluster `entries` into `config.nlist` centroids of `dim` components.
+    ///
+    /// Precondition (validated by both callers): every vector has exactly
+    /// `dim` components — the accumulation below indexes the centroids with
+    /// the entry's own dimension.
+    fn build_entries(entries: IvfEntries, config: &IvfConfig, dim: usize) -> Self {
         let n = entries.len();
         if n == 0 {
-            return Self {
-                centroids: Vec::new(),
-                inverted_lists: Vec::new(),
-                config: config.clone(),
-            };
+            return Self::empty(config);
         }
 
         // Clamp nlist to [1, n]
@@ -574,6 +630,27 @@ mod tests {
         nodes
     }
 
+    /// A single `HnswNode` carrying `vector`.
+    fn node_with(id: u128, vector: Vec<f32>) -> HnswNode {
+        HnswNode {
+            id,
+            bitset: FilterBitset::new(),
+            vec_data: VectorRepresentations::Full(vector),
+            storage_offset: 0,
+            inv_cached_norm: 0.0,
+            norm_sq: 0.0,
+            flags: 0,
+            neighbor_lists: Vec::new(),
+        }
+    }
+
+    /// Build over a homogeneous 2d batch — the dimension every fixture in this
+    /// module uses. FIND-495: `build` takes the dimension from the index, so
+    /// the fixtures declare it instead of letting the batch decide.
+    fn build_2d(nodes: &DashMap<u128, HnswNode>, config: &IvfConfig) -> IvfIndex {
+        IvfIndex::build(nodes, config, 2).expect("fixtures are a homogeneous 2d batch")
+    }
+
     /// Build a toy CPIndex for integration tests (using the real index
     /// but with flat_threshold = None to disable flat search interfering).
     #[allow(dead_code)]
@@ -606,7 +683,7 @@ mod tests {
     #[test]
     fn test_ivf_build_empty() {
         let nodes = DashMap::new();
-        let ivf = IvfIndex::build(&nodes, &IvfConfig::default());
+        let ivf = build_2d(&nodes, &IvfConfig::default());
         assert!(ivf.centroids.is_empty());
         assert!(ivf.inverted_lists.is_empty());
     }
@@ -614,7 +691,7 @@ mod tests {
     #[test]
     fn test_ivf_build_single_node() {
         let nodes = make_nodes(1);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 3,
@@ -634,7 +711,7 @@ mod tests {
         // With 8 points around a circle and nlist=4, each centroid should
         // have at least one entry.
         let nodes = make_nodes(8);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 4,
@@ -646,6 +723,121 @@ mod tests {
         assert_eq!(ivf.inverted_lists.len(), 4);
         let total: usize = ivf.inverted_lists.iter().map(|l| l.len()).sum();
         assert_eq!(total, 8);
+    }
+
+    // ── FIND-495: the dimension comes from the index, never from the batch ──
+
+    /// A batch whose **majority** dimension (3d) is not the declared one (2d)
+    /// used to build a 3d index without a word: every hit was projected
+    /// against the wrong centroids.
+    #[test]
+    fn test_ivf_build_rejects_a_batch_of_another_dimension() {
+        let nodes = DashMap::new();
+        for (id, vector) in [
+            (0u128, vec![1.0, 0.0, 0.0]),
+            (1u128, vec![0.0, 1.0, 0.0]),
+            (2u128, vec![1.0, 0.0]),
+        ] {
+            nodes.insert(id, node_with(id, vector));
+        }
+
+        let err = IvfIndex::build(&nodes, &IvfConfig::default(), 2)
+            .expect_err("a 3d majority must not override the declared 2d index");
+        assert!(
+            matches!(
+                err,
+                crate::error::Error::DimensionMismatch {
+                    expected: 2,
+                    got: 3
+                }
+            ),
+            "the error must name both dimensions, got {err:?}"
+        );
+
+        // The permissive variant still builds at the majority dimension — that
+        // is exactly why `build` must not delegate to it.
+        let permissive = IvfIndex::build_with_dimension(&nodes, &IvfConfig::default(), None);
+        assert_eq!(permissive.centroids[0].len(), 3);
+    }
+
+    /// One odd-sized vector among ten is the case the majority rule hid best.
+    #[test]
+    fn test_ivf_build_rejects_a_single_vector_of_another_dimension() {
+        let nodes = make_nodes(10);
+        nodes.insert(99, node_with(99, vec![1.0, 0.0, 0.0, 0.0, 0.0]));
+
+        let err = IvfIndex::build(&nodes, &IvfConfig::default(), 2)
+            .expect_err("a single odd-sized vector must not be dropped in silence");
+        assert_eq!(
+            err.code(),
+            "VANTADB_VALIDATION_ERROR",
+            "a dimension mismatch is a validation error, not a corrupt index"
+        );
+        assert!(
+            matches!(
+                err,
+                crate::error::Error::DimensionMismatch {
+                    expected: 2,
+                    got: 5
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains("expected 2") && text.contains("got 5"),
+            "the message must name both dimensions: {text}"
+        );
+    }
+
+    /// Two different offending dimensions: the error names the **smallest**
+    /// one, because the batch order of a `DashMap` is not stable and the
+    /// message must not change between runs.
+    #[test]
+    fn test_ivf_build_error_names_the_smallest_offending_dimension() {
+        let nodes = DashMap::new();
+        for (id, vector) in [
+            (0u128, vec![1.0, 0.0, 0.0, 0.0]), // 4d
+            (1u128, vec![1.0, 0.0, 0.0]),      // 3d
+            (2u128, vec![1.0, 0.0]),           // 2d, the declared one
+        ] {
+            nodes.insert(id, node_with(id, vector));
+        }
+
+        let err = IvfIndex::build(&nodes, &IvfConfig::default(), 2)
+            .expect_err("a 4d/3d batch is not a 2d index");
+        assert!(
+            matches!(
+                err,
+                crate::error::Error::DimensionMismatch {
+                    expected: 2,
+                    got: 3
+                }
+            ),
+            "expected the smallest offending dimension (3), got {err:?}"
+        );
+    }
+
+    /// The declared dimension wins over the batch: declaring the minority
+    /// (2d) yields a 2d index, not the 3d majority's.
+    #[test]
+    fn test_ivf_build_with_dimension_wins_over_the_majority() {
+        let nodes = DashMap::new();
+        for (id, vector) in [
+            (0u128, vec![1.0, 0.0, 0.0]),
+            (1u128, vec![0.0, 1.0, 0.0]),
+            (2u128, vec![1.0, 0.0]),
+        ] {
+            nodes.insert(id, node_with(id, vector));
+        }
+
+        let ivf = IvfIndex::build_with_dimension(&nodes, &IvfConfig::default(), Some(2));
+        assert_eq!(ivf.len(), 1, "only the 2d entry belongs to a 2d index");
+        assert_eq!(
+            ivf.centroids[0].len(),
+            2,
+            "the centroids must have the declared dimension, not the majority's"
+        );
     }
 
     // ── search tests ────────────────────────────────────────────────
@@ -665,7 +857,7 @@ mod tests {
     fn test_ivf_search_small_vs_flat() {
         let n = 20;
         let nodes = make_nodes(n);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 4,
@@ -730,7 +922,7 @@ mod tests {
                 },
             );
         }
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 1,
@@ -750,7 +942,7 @@ mod tests {
     #[test]
     fn test_ivf_serialize_roundtrip() {
         let nodes = make_nodes(10);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 3,
@@ -822,7 +1014,7 @@ mod tests {
     #[test]
     fn test_ivf_serialize_euclidean() {
         let nodes = make_nodes(10);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 2,
@@ -859,7 +1051,7 @@ mod tests {
                 },
             );
         }
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 2,
@@ -886,7 +1078,7 @@ mod tests {
     #[test]
     fn test_ivf_nprobe_clamped() {
         let nodes = make_nodes(10);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 3,
@@ -1031,7 +1223,7 @@ mod tests {
     #[test]
     fn test_ivf_topk_zero() {
         let nodes = make_nodes(10);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 2,
@@ -1047,7 +1239,7 @@ mod tests {
     fn test_ivf_many_nodes() {
         // 100 nodes, nlist = sqrt(100) = 10
         let nodes = make_nodes(100);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 10,
@@ -1092,18 +1284,21 @@ mod tests {
 
     /// FIND-411 (R3.2): a mixed-dimension index used to **panic** while
     /// accumulating the centroids (`new_centroids[c][d] += val` with
-    /// `d >= dim` → index out of bounds). The entries of another dimension
-    /// are dropped instead.
+    /// `d >= dim` → index out of bounds). On the permissive variant the
+    /// entries of another dimension are dropped instead (FIND-495: `build`
+    /// would now reject the batch — see
+    /// `test_ivf_build_rejects_a_batch_of_another_dimension`).
     #[test]
     fn test_ivf_build_drops_the_entries_of_another_dimension() {
         let nodes = mixed_dimension_nodes();
-        let ivf = IvfIndex::build(
+        let ivf = IvfIndex::build_with_dimension(
             &nodes,
             &IvfConfig {
                 nlist: 2,
                 nprobe: 2,
                 distance_metric: DistanceMetric::Cosine,
             },
+            Some(3),
         );
 
         let total: usize = ivf.inverted_lists.iter().map(|l| l.len()).sum();
@@ -1125,13 +1320,14 @@ mod tests {
     #[test]
     fn test_ivf_search_drops_the_dimension_mismatched_candidate() {
         let nodes = mixed_dimension_nodes();
-        let ivf = IvfIndex::build(
+        let ivf = IvfIndex::build_with_dimension(
             &nodes,
             &IvfConfig {
                 nlist: 1,
                 nprobe: 1,
                 distance_metric: DistanceMetric::Euclidean,
             },
+            Some(3),
         );
 
         let results = ivf.search(&[1.0, 0.0, 0.0], 5, &FilterBitset::all_set());
@@ -1153,7 +1349,7 @@ mod tests {
     #[test]
     fn test_ivf_euclidean_score_uses_the_distance_scale() {
         let nodes = make_nodes(10);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 2,
@@ -1204,7 +1400,7 @@ mod tests {
         // ERR-031: IVF is read-only after build; add must surface as Err
         // (replaced the old panic) so callers can propagate the rejection.
         let nodes = make_nodes(10);
-        let ivf = IvfIndex::build(
+        let ivf = build_2d(
             &nodes,
             &IvfConfig {
                 nlist: 3,

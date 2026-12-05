@@ -3339,7 +3339,7 @@ pub vantadb::index::ivf::IvfIndex::centroids: alloc::vec::Vec<alloc::vec::Vec<f3
 pub vantadb::index::ivf::IvfIndex::config: vantadb::index::ivf::IvfConfig
 pub vantadb::index::ivf::IvfIndex::inverted_lists: alloc::vec::Vec<alloc::vec::Vec<vantadb::index::ivf::IvfEntry>>
 impl vantadb::index::ivf::IvfIndex
-pub fn vantadb::index::ivf::IvfIndex::build(&dashmap::DashMap<u128, vantadb::index::HnswNode>, &vantadb::index::ivf::IvfConfig) -> Self
+pub fn vantadb::index::ivf::IvfIndex::build(&dashmap::DashMap<u128, vantadb::index::HnswNode>, &vantadb::index::ivf::IvfConfig, usize) -> vantadb::error::Result<Self>
 pub fn vantadb::index::ivf::IvfIndex::build_with_dimension(&dashmap::DashMap<u128, vantadb::index::HnswNode>, &vantadb::index::ivf::IvfConfig, core::option::Option<usize>) -> Self
 pub fn vantadb::index::ivf::IvfIndex::deserialize_from_bytes(&[u8]) -> core::option::Option<Self>
 pub fn vantadb::index::ivf::IvfIndex::search(&self, &[f32], usize, &vantadb::index::FilterBitset) -> alloc::vec::Vec<(u128, f32)>

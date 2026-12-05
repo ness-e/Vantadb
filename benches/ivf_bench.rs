@@ -180,7 +180,9 @@ fn bench_ivf(c: &mut Criterion) {
                         distance_metric: DistanceMetric::Cosine,
                     };
                     let t0 = Instant::now();
-                    let _ = black_box(IvfIndex::build(&nodes, &cfg));
+                    let _ = black_box(
+                        IvfIndex::build(&nodes, &cfg, DIMS).expect("homogeneous dataset"),
+                    );
                     total += t0.elapsed();
                 }
                 total
@@ -193,7 +195,7 @@ fn bench_ivf(c: &mut Criterion) {
             distance_metric: DistanceMetric::Cosine,
         };
         let t0 = Instant::now();
-        let _ = IvfIndex::build(&nodes, &cfg);
+        let _ = IvfIndex::build(&nodes, &cfg, DIMS).expect("homogeneous dataset");
         let build_s = t0.elapsed().as_secs_f64();
         println!("  {:<12} {:<16.3}", nlist, build_s);
     }
@@ -220,7 +222,7 @@ fn bench_ivf(c: &mut Criterion) {
                 nprobe,
                 distance_metric: DistanceMetric::Cosine,
             };
-            let index = IvfIndex::build(&nodes, &cfg);
+            let index = IvfIndex::build(&nodes, &cfg, DIMS).expect("homogeneous dataset");
             let recall = compute_recall(&index, &queries, &dataset, TOP_K);
             let (p50, p99, mean, cand_q) = measure_latency(&index, &queries, TOP_K);
             let qps = 1_000_000.0 / mean;
