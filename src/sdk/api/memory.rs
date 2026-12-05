@@ -98,6 +98,26 @@ impl QuarantineState {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// FIND-245 test seam: a one-shot hook invoked between the expiry scan and
+    /// the delete phase of `purge_expired`, so a test can inject the
+    /// interleaving a writer that does not take `purge_lock` would produce.
+    /// `cfg(test)`-only: it never ships and costs nothing in release.
+    static PURGE_INTERLEAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// FIND-245: 128-bit digest of a node payload, used as the compare token of the
+/// purge's conditional delete. A collision would make the sweep delete a record
+/// rewritten in the scan→delete window (the pre-fix behaviour), never the
+/// reverse: the token only proves "unchanged", it never proves "changed".
+fn payload_digest(bytes: &[u8]) -> u128 {
+    let mut hasher = twox_hash::XxHash3_128::default();
+    hasher.write(bytes);
+    hasher.finish_128()
+}
+
 /// Reject non-finite (`NaN`, `+Inf`, `-Inf`) components in a dense vector (FIND-535).
 pub(crate) fn validate_dense_vector_finiteness(vector: &[f32], context: &str) -> Result<()> {
     if let Some((idx, val)) = vector.iter().enumerate().find(|(_, x)| !x.is_finite()) {
@@ -3020,7 +3040,16 @@ impl Embedded {
         Ok(deleted)
     }
 
-    /// Scan all memory records and physically delete those whose expiry deadline has passed.
+    /// Scan memory records and physically delete those whose expiry deadline
+    /// has passed, returning how many were **actually** removed.
+    ///
+    /// FIND-245 conditional delete: each candidate is re-read at delete time and
+    /// skipped when its node payload changed since the expiry scan (a writer
+    /// that does not hold the purge generation guard — the state-only
+    /// `supersede`/`reinforce`/`quarantine_*` ops — can re-insert it in that
+    /// window). A skipped record stays in storage with its index entries intact
+    /// and is retried by a later sweep, so the return value can be lower than
+    /// the number of expired candidates (and `0` also covers "all contested").
     #[tracing::instrument(skip(self), err)]
     pub fn purge_expired(&self) -> Result<u64> {
         self.check_read_only()?;
@@ -3038,7 +3067,10 @@ impl Embedded {
             return Ok(0);
         }
         let now = now_ms();
-        let mut to_delete: Vec<MemoryRecord> = Vec::new();
+        // FIND-245: keep a digest of the payload the scan decided on (not the
+        // bytes themselves — a large sweep would retain two copies of every
+        // candidate and `MAX_PERSISTED_NODE_BYTES` is 128 MiB per node).
+        let mut to_delete: Vec<(MemoryRecord, u128)> = Vec::new();
 
         // MOD-04: select expired candidates via the scalar index
         // (`expires_at_ms <= now`) instead of a full O(N) engine scan that
@@ -3097,40 +3129,58 @@ impl Embedded {
                         metadata_fields.insert(fk.clone(), fv.clone().into());
                     }
                 }
-                to_delete.push(MemoryRecord {
-                    namespace,
-                    key,
-                    payload,
-                    metadata: metadata_fields,
-                    created_at_ms,
-                    updated_at_ms,
-                    version,
-                    node_id,
-                    // The delete loop only reads node_id/namespace/key/payload/
-                    // metadata — skip materializing the dense vector (full
-                    // Vec<f32> clone, dead allocation in this path).
-                    vector: None,
-                    // FIND-251: the sparse vector MUST be decoded for expired
-                    // records (only this `now > expires` branch reaches
-                    // `to_delete`, so non-expired candidates never pay the
-                    // parse): `sparse_delete_ops` keys the posting deletes off
-                    // it. Skipping it left stale
-                    // `BackendPartition::SparseIndex` postings behind.
-                    sparse_vector: super::super::serialization::sparse_vector_from_stored_field(
-                        fields.get(SPARSE_VECTOR_EXT_KEY),
+                to_delete.push((
+                    MemoryRecord {
+                        namespace,
+                        key,
+                        payload,
+                        metadata: metadata_fields,
+                        created_at_ms,
+                        updated_at_ms,
+                        version,
                         node_id,
-                    ),
-                    expires_at_ms: Some(expires),
-                    superseded_by: None,
-                    superseded_at_ms: None,
-                    ..Default::default()
-                });
+                        // The delete loop only reads node_id/namespace/key/payload/
+                        // metadata — skip materializing the dense vector (full
+                        // Vec<f32> clone, dead allocation in this path).
+                        vector: None,
+                        // FIND-251: the sparse vector MUST be decoded for expired
+                        // records (only this `now > expires` branch reaches
+                        // `to_delete`, so non-expired candidates never pay the
+                        // parse): `sparse_delete_ops` keys the posting deletes off
+                        // it. Skipping it left stale
+                        // `BackendPartition::SparseIndex` postings behind.
+                        sparse_vector: super::super::serialization::sparse_vector_from_stored_field(
+                            fields.get(SPARSE_VECTOR_EXT_KEY),
+                            node_id,
+                        ),
+                        expires_at_ms: Some(expires),
+                        superseded_by: None,
+                        superseded_at_ms: None,
+                        ..Default::default()
+                    },
+                    // FIND-245: digest of the exact payload the scan decided
+                    // on — the delete phase compares it against the current
+                    // bytes before removing the node (conditional delete).
+                    payload_digest(&bytes),
+                ));
             }
         }
 
-        let count = to_delete.len() as u64;
-        if count == 0 {
-            return Ok(0);
+        // FIND-245: the scan above is a snapshot. A writer that does not take
+        // `purge_lock` (the state-only ops: `supersede`/`reinforce`/
+        // `quarantine_apply`/`quarantine_promote`) can re-insert the same node
+        // before the delete phase. Test-only seam to inject that interleaving
+        // deterministically (see
+        // `purge_expired_skips_record_rewritten_between_scan_and_delete`).
+        #[cfg(test)]
+        {
+            // Take the hook out of the cell BEFORE running it: the temporary
+            // borrow must not outlive the `if let`, or a re-entrant sweep from
+            // the hook would panic on a double borrow.
+            let hook = PURGE_INTERLEAVE.with(|slot| slot.borrow_mut().take());
+            if let Some(hook) = hook {
+                hook();
+            }
         }
 
         let mut all_ops = Vec::new();
@@ -3141,8 +3191,29 @@ impl Embedded {
         let mut term_deltas: BTreeMap<(String, String), i64> = BTreeMap::new();
         let mut namespace_deltas: BTreeMap<String, (i64, i64)> = BTreeMap::new();
 
-        for record in &to_delete {
+        // FIND-245 conditional delete: only the records whose payload digest is
+        // still the scan's are removed. Comparing the digest (not just
+        // `version`) also catches the state-only writers, which deliberately do
+        // not bump `version`. A skipped record gets no delete, no index/stats
+        // cleanup and no counter — it remains for the next sweep.
+        let mut count = 0u64;
+        let mut skipped = 0u64;
+        for (record, scanned) in &to_delete {
+            let current = engine
+                .get_from_partition(BackendPartition::Default, &record.node_id.to_le_bytes())?;
+            let unchanged = match current {
+                // Gone between the scan and the delete (an engine-direct
+                // deleter, or a duplicate id the scalar index returned twice):
+                // nothing to remove and nothing "deferred" to report.
+                None => continue,
+                Some(bytes) => payload_digest(&bytes) == *scanned,
+            };
+            if !unchanged {
+                skipped += 1;
+                continue;
+            }
             engine.delete(record.node_id, "purge_expired")?;
+            count += 1;
             // Purge version history of the expired key (VS-CORE-07) — best-effort.
             let _ =
                 super::super::version_history::purge_key(&engine, &record.namespace, &record.key);
@@ -3186,6 +3257,24 @@ impl Embedded {
                 .or_insert((0, 0));
             ns_delta.0 -= 1;
             ns_delta.1 -= i64::from(terms.doc_len);
+        }
+
+        // G2/G3: deferral is a documented normal outcome, and this runs from a
+        // periodic sweeper — a contested record must not log a warning every
+        // tick. `skipped` counts rewritten records only (a vanished node is not
+        // a deferral).
+        if skipped > 0 {
+            tracing::debug!(
+                skipped,
+                purged = count,
+                "purge_expired deferred records rewritten since the scan"
+            );
+        }
+
+        // Every candidate was rewritten since the scan: nothing was removed, so
+        // there is no index/stats work to do.
+        if count == 0 {
+            return Ok(0);
         }
 
         let mut term_stats_delta: i64 = 0;
@@ -4196,6 +4285,195 @@ mod tests {
         assert_eq!(
             state.posting_entries, 1,
             "state must reflect only the live record's posting"
+        );
+    }
+
+    /// FIND-245: a record re-written between the expiry scan and the delete
+    /// phase must survive the sweep **without its index entries being touched**,
+    /// in the same sweep that still purges an untouched expired record. The
+    /// writer is injected at the seam with a raw `engine.insert` that takes no
+    /// `purge_lock` — the class the finding names (the state-only ops skip the
+    /// generation guard). The node is built on top of the same
+    /// `enter_quarantine` helper `quarantine_apply` uses, so the state shape is
+    /// production-identical. A real op cannot be driven here: every one starts
+    /// with `get()`, which hides expired records, so the reachable order is
+    /// op-resolves-live → deadline lapses → purge scans → op-inserts.
+    #[test]
+    fn purge_expired_skips_record_rewritten_between_scan_and_delete() {
+        use crate::node::SparseVector;
+
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "ttl";
+        let survivor = MemoryRecord {
+            namespace: ns.into(),
+            key: "racy".into(),
+            payload: "alpha survivor".into(),
+            node_id: memory_node_id(ns, "racy"),
+            sparse_vector: Some(SparseVector(BTreeMap::from([(1, 0.5)]))),
+            // Deadline already passed at write time (epoch + 1 ms) —
+            // deterministic expiry, no clock wait.
+            expires_at_ms: Some(1),
+            ..Default::default()
+        };
+        db.put_record_exact(survivor.clone())
+            .expect("seed contested record");
+        db.put_record_exact(MemoryRecord {
+            namespace: ns.into(),
+            key: "gone".into(),
+            payload: "beta deleted".into(),
+            node_id: memory_node_id(ns, "gone"),
+            sparse_vector: Some(SparseVector(BTreeMap::from([(2, 0.25)]))),
+            expires_at_ms: Some(1),
+            ..Default::default()
+        })
+        .expect("seed purgeable record");
+
+        let df = |engine: &crate::storage::StorageEngine, token: &str| {
+            Embedded::load_text_term_stats(engine, ns, token)
+                .expect("load term stats")
+                .map(|stats| stats.df)
+                .unwrap_or(0)
+        };
+        let doc_count = |engine: &crate::storage::StorageEngine| {
+            Embedded::load_text_namespace_stats(engine, ns)
+                .expect("load namespace stats")
+                .map(|stats| stats.doc_count)
+                .unwrap_or(0)
+        };
+        let sparse_postings = |engine: &crate::storage::StorageEngine| {
+            engine
+                .scan_partition(BackendPartition::SparseIndex)
+                .expect("scan sparse index")
+                .len()
+        };
+
+        // Arm the seam: the node `quarantine_apply` would write for this key.
+        fn arm_interleave(db: &Embedded, mut record: MemoryRecord, stamp: u64) {
+            db.enter_quarantine(
+                &mut record,
+                "explicit_write",
+                "system:quarantine_apply",
+                stamp,
+            );
+            record.updated_at_ms = stamp;
+            let (node, _) = memory_record_to_node_owned(record);
+            let engine = db.engine_handle().expect("engine");
+            PURGE_INTERLEAVE.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    engine.insert(&node).expect("injected rewrite");
+                }));
+            });
+        }
+
+        let engine = db.engine_handle().expect("engine");
+        assert_eq!(df(&engine, "alpha"), 1);
+        assert_eq!(df(&engine, "beta"), 1);
+        assert_eq!(doc_count(&engine), 2);
+        assert_eq!(sparse_postings(&engine), 2);
+
+        // Sweep 1: `gone` is purged, `racy` is contested and skipped.
+        arm_interleave(&db, survivor.clone(), 1);
+        assert_eq!(db.purge_expired().expect("purge"), 1);
+        assert_eq!(
+            df(&engine, "beta"),
+            0,
+            "the purged record's term stats are gone"
+        );
+        assert_eq!(
+            df(&engine, "alpha"),
+            1,
+            "the skipped record's df must not drift"
+        );
+        assert_eq!(
+            doc_count(&engine),
+            1,
+            "the skipped record still counts as a document"
+        );
+        assert_eq!(
+            sparse_postings(&engine),
+            1,
+            "the skipped record keeps its sparse postings"
+        );
+        // G5: the aggregate index-state counters use the deleted count, not the
+        // candidate count — assert them so a `to_delete.len()` regression
+        // cannot hide behind `saturating_sub`.
+        assert_eq!(
+            Embedded::load_text_index_state(&engine)
+                .expect("text index state")
+                .expect("text index state present")
+                .record_count,
+            1,
+            "text index state counts only the surviving record"
+        );
+        assert_eq!(
+            Embedded::load_derived_index_state(&engine)
+                .expect("derived index state")
+                .expect("derived index state present")
+                .record_count,
+            1,
+            "derived index state counts only the surviving record"
+        );
+        assert_eq!(
+            Embedded::load_sparse_index_state(&engine)
+                .expect("sparse index state")
+                .expect("sparse index state present")
+                .record_count,
+            1,
+            "sparse index state counts only the surviving record"
+        );
+        let survivor_node = engine
+            .get(survivor.node_id)
+            .expect("read node")
+            .expect("the rewritten record must survive the sweep");
+        let survivor_record =
+            memory_record_from_node_include_expired(&survivor_node).expect("memory record");
+        assert_eq!(survivor_record.quarantined_at_ms, Some(1));
+        assert_eq!(survivor_record.updated_at_ms, 1);
+
+        // Sweep 2: contested again — still zero removals, still zero drift.
+        arm_interleave(&db, survivor.clone(), 2);
+        assert_eq!(
+            db.purge_expired().expect("second purge"),
+            0,
+            "a contested candidate is not reported as purged"
+        );
+        assert_eq!(df(&engine, "alpha"), 1);
+        assert_eq!(doc_count(&engine), 1);
+        assert_eq!(sparse_postings(&engine), 1);
+
+        // Sweep 3 (no interleaving): the deferral is not a leak.
+        assert_eq!(
+            db.purge_expired().expect("third purge"),
+            1,
+            "the next uncontested sweep purges the record"
+        );
+        assert_eq!(df(&engine, "alpha"), 0);
+        assert_eq!(doc_count(&engine), 0);
+        assert_eq!(sparse_postings(&engine), 0);
+        assert_eq!(
+            Embedded::load_text_index_state(&engine)
+                .expect("text index state")
+                .map(|state| state.record_count)
+                .unwrap_or(0),
+            0
+        );
+        assert_eq!(
+            Embedded::load_derived_index_state(&engine)
+                .expect("derived index state")
+                .map(|state| state.record_count)
+                .unwrap_or(0),
+            0
+        );
+        assert_eq!(
+            Embedded::load_sparse_index_state(&engine)
+                .expect("sparse index state")
+                .map(|state| state.record_count)
+                .unwrap_or(0),
+            0
+        );
+        assert!(
+            engine.get(survivor.node_id).expect("read node").is_none(),
+            "expired record is physically gone after the deferring sweeps"
         );
     }
 
