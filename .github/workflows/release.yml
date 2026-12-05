@@ -158,13 +158,15 @@ jobs:
             echo "All monorepo manifests already synchronized."
           fi
 
-  # FIND-342/F1: fan-out explicito a los lanes tag-triggered (wheels, npm-61,
-  # npm-node, sbom, binaries). Los tags creados por release-plz con GITHUB_TOKEN
+  # FIND-342/F1: fan-out explicito a los lanes tag-triggered (wheels, npm-wasm,
+  # npm-node, binaries). Los tags creados por release-plz con GITHUB_TOKEN
   # no disparan esos workflows (GitHub suprime eventos derivados); este job los
   # dispara por API SOBRE el tag, asi que cada downstream ve
   # `github.ref == refs/tags/v*` y publica SIN tocar ningun `if:`.
   # El PAT queda como credencial del dispatch + cascada implicita de fallback
-  # (PUBLISH.md). pypi/npm siguen tras su `environment:` (aprueba el owner).
+  # (PUBLISH.md). pypi/npm declaran `environment: release`, pero el repo no tiene
+  # environments configurados (0 protection rules, medido 2026-12-05): hoy NO hay
+  # aprobacion humana en el camino de publish.
   # Prueba real imposible sin release (declarado): validacion mecanica maxima.
   fanout:
     name: Fan-out downstream release workflows
@@ -191,11 +193,14 @@ jobs:
             echo "::error::Could not derive the released tag from release-plz outputs: $RELEASES_JSON"
             exit 1
           fi
-          echo "Fanning out on tag $TAG (PRE-PUB: solo nucleo automatico)"
+          echo "Fanning out on tag $TAG"
           gh workflow run release-wheels.yml -R "${{ github.repository }}" --ref "$TAG"
           gh workflow run release-npm-wasm.yml -R "${{ github.repository }}" --ref "$TAG" -f package=both
-          # PRE-PUB lanes manuales (dispatch): al lanzar, reactivar estas 5 lineas.
-          # gh workflow run release-npm-node.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
+          # FIND-977 (decision del owner: opcion A): el binding nativo publica con
+          # el tren. Su matriz esta restaurada a las 7 entradas de `napi.targets` y
+          # el step `Verify all targets present` se rehusa a publicar recortado.
+          gh workflow run release-npm-node.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
+          # PRE-PUB lanes manuales (dispatch): al lanzar, reactivar estas 3 lineas.
           # gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
           # gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
           # (sbom fusionado como step en release-binaries.yml)

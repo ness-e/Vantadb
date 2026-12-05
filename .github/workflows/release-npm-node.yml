@@ -12,8 +12,9 @@ on:
         description: "Dry run (no actual publish)"
         required: false
         default: "false"
-  # PRE-PUB lane manual: sin trigger de tags (el fanout ya no lo llama).
-  # Se publica solo por workflow_dispatch.
+  # Sin trigger de tags: el fan-out de release.yml la despacha por API con
+  # `--ref <tag>` (workflow_dispatch), asi que github.ref sigue siendo el tag
+  # y el gate de publish aplica igual. FIND-977.
   pull_request:
     paths:
       - "vantadb-node/**"
@@ -47,8 +48,21 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runs-on: ubuntu-latest
             rust-target: x86_64-unknown-linux-gnu
-          # PRE-PUB: musl/darwin recortados (eran 7). Al lanzar, reactivar
-          # la matriz completa.
+          - target: x86_64-unknown-linux-musl
+            runs-on: ubuntu-latest
+            rust-target: x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-latest
+            rust-target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-musl
+            runs-on: ubuntu-latest
+            rust-target: aarch64-unknown-linux-musl
+          - target: x86_64-apple-darwin
+            runs-on: macos-latest
+            rust-target: x86_64-apple-darwin
+          - target: aarch64-apple-darwin
+            runs-on: macos-latest
+            rust-target: aarch64-apple-darwin
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +78,13 @@ jobs:
         with:
           toolchain: 1.95.0
           targets: ${{ matrix.rust-target }}
+
+      # napi-rs: musl y aarch64-gnu desde ubuntu-latest van por `cargo zigbuild`
+      # (`--cross-compile`); el CLI no instala `zig`, solo cargo-zigbuild.
+      # https://napi.rs/docs/cross-build
+      - name: Install cross-compilation toolchain (Linux cross/musl targets)
+        if: runner.os == 'Linux' && matrix.rust-target != 'x86_64-unknown-linux-gnu'
+        run: python3 -m pip install --break-system-packages ziglang cargo-zigbuild
 
       - name: Build vantadb-node (${{ matrix.target }})
         working-directory: vantadb-node
@@ -183,20 +204,22 @@ jobs:
           echo "Checking for required native binaries..."
           ls -la vantadb-node/*.node
           # FIND-977: el numero esperado sale de `napi.targets` (una sola fuente),
-          # no de un literal. La matriz de este job esta recortada a 2 de 7
-          # (PRE-PUB, :50-51): publicar asi entrega un paquete que el loader
+          # no de un literal. La matriz de este job se restauro a las 7 entradas
+          # (decision del owner): si alguien la vuelve a recortar, este step
+          # rehusa publicar en vez de entregar un paquete que el loader
           # (`index.cjs`) no puede resolver en darwin/arm64/musl, porque
           # `package.json` no declara optionalDependencies como fallback.
-          # Este gate no publica nada: solo impide que la lane manual publique
-          # recortada.
+          # Este gate no publica nada: solo impide publicar recortado.
           # ponytail: la fuente es `napi.targets`; si alguien recorta ese array
           # junto con la matriz, el gate pasa y el loader sigue sin poder
           # cargar. Techo declarado hasta que exista un gate unico de matriz.
+          # -maxdepth 1: el paso no instala node_modules hoy; sin el limite, un
+          # `npm ci` previo inflaria el conteo y el gate pasaria en silencio.
           want=$(node -p "require('./vantadb-node/package.json').napi.targets.length")
-          count=$(find vantadb-node -name "*.node" | wc -l)
+          count=$(find vantadb-node -maxdepth 1 -name "*.node" | wc -l)
           echo "Found $count native binaries; package.json declares $want targets"
           if [ "$count" -lt "$want" ]; then
-            echo "::error::Build matrix is trimmed ($count of $want napi targets). Publishing now would ship a vantadb-node that cannot load on the missing platforms (no optionalDependencies fallback; index.cjs throws). Restore the matrix in release-npm-node.yml:40-51, or trim napi.targets deliberately in the same change."
+            echo "::error::Build matrix is trimmed ($count of $want napi targets). Publishing now would ship a vantadb-node that cannot load on the missing platforms (no optionalDependencies fallback; index.cjs throws). Restore the full matrix in release-npm-node.yml (build.strategy.matrix), or drop the platform from napi.targets and from the loader's expectations in the same change."
             exit 1
           fi
 
