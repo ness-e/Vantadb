@@ -1,7 +1,7 @@
 ---
 title: "FIND-595: el AEAD del backend casi nunca se ejerce — el test existe, pero no gatea"
 kind: task
-status: in-progress
+status: completed
 description: "`backend_corrupted_value_is_detected` existe y pasa, pero solo con `--features encryption`, que no esta en default ni la activa ninguna lane de CI: 80 tests de cifrado no gatean. La premisa sigue VIVA; el cierre es el gate, no el test."
 ---
 
@@ -13,7 +13,7 @@ description: "`backend_corrupted_value_is_detected` existe y pasa, pero solo con
 - **Esfuerzo:** 🟡 1 d · **Prioridad:** 🟡 Baja
 - **Tipo:** re-verificación de premisa (resultado: **test presente, verificación sin gate**)
 - **Creado / cerrado:** 2026-12-05
-- **Estado:** ⏳ IN PROGRESS — premisa VIVA: el test existe pero no gatea
+- **Estado:** ✅ COMPLETED — el test ahora GATEA: `FIND-1015` puso `--features encryption` en la lane `test` de `ci-rust.yml:777` (con `-p vantadb`), y el test esta en el conjunto feature-gated que corre esa lane. Cierre verificado 2026-12-05.
 - **PROXIMO_STEP:** hacer que `--features encryption` entre en alguna lane de CI para que los 80 tests gateen → `FIND-1015`
 - **GATEA:** **no** — `--features encryption` (fuera de default, sin lane en CI ni en pre-push); selector sin la feature → 0 tests
 - **Medición:** `cargo nextest run --profile audit -p vantadb --features encryption --build-jobs 4 -E 'test(backend_corrupted_value_is_detected)'` → **1/1 passed en HEAD**. Sin `--features encryption`: `cargo nextest list` con el mismo selector → **lista vacía**; `cargo nextest run` → `0 tests run` + `error: no tests to run` (exit 4). `git show HEAD:src/backends/kv_crypto.rs` contiene el test y la línea `envelope[NONCE_LEN] ^= 0x01` (`src/backends/kv_crypto.rs:794-824`).

@@ -2686,4 +2686,5 @@ el propio SDK ya usa— los arregla a los tres.
 | `FIND-566` | las lecturas respetan la presion de memoria real | `50db060d6` |
 | `FIND-568` | filtros unificados a 3VL en compare_values | `0c1b04466` |
 | `FIND-569` | TEMPERATURE ya no es un no-op silencioso | `0c1b04466` |
+| `FIND-595` | el AEAD del backend se ejerce de verdad: el test existe y ahora GATEA (FIND-1015 puso `--features encryption` en la lane `test`) | `eb6fcb170` + `c7e82e956` |
 | `FIND-570` | fila agregada con SYNTHETIC_ROW_ID reservado | `0c1b04466` |

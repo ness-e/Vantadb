@@ -1,7 +1,7 @@
 ---
 title: "FIND-500: el AAD del VantaFile ata el blob a su offset y no a su segmento — fix en HEAD, pero el test no gatea"
 kind: task
-status: in-progress
+status: completed
 description: "El fix de la fila YA está en HEAD (FIND-586: identifier del segmento en el AAD; el test L0->L1 pasa 1/1). PERO el test vive en un módulo #[cfg(all(test, feature = \"encryption\"))], la feature no está en default y ninguna lane la SELECCIONA (Miri filtra por nombre, snapshot por selector): sin la feature el selector corre 0 tests. GATEA: no. La fila sigue viva como 'el test no gatea'."
 ---
 
@@ -13,7 +13,7 @@ description: "El fix de la fila YA está en HEAD (FIND-586: identifier del segme
 - **Esfuerzo:** 🟡 1 d · **Prioridad:** 🟡 Baja
 - **Tipo:** re-verificación de premisa (resultado: **fix presente, verificación sin gate**)
 - **Creado / cerrado:** 2026-12-05
-- **Estado:** ⏳ IN PROGRESS — premisa VIVA: el test existe pero no gatea
+- **Estado:** ✅ COMPLETED — el test ahora GATEA: `FIND-1015` puso `--features encryption` en la lane `test` de `ci-rust.yml:777` (con `-p vantadb`), y el test esta en el conjunto feature-gated que corre esa lane. Cierre verificado 2026-12-05.
 - **PROXIMO_STEP:** hacer que `--features encryption` entre en alguna lane de CI para que los 80 tests gateen → `FIND-1015`
 - **GATEA:** **no** — `--features encryption` (fuera de default, sin lane en CI ni en pre-push); selector sin la feature → 0 tests
 - **Medición:** `cargo nextest run --profile audit -p vantadb --features encryption --build-jobs 4 -E 'test(vfile_v3_node_blob_cannot_be_moved_to_another_segment)'` → **1/1 passed en HEAD, sin tocar una línea**. `rg -n 'identifier\(segment\)' src/storage/vfile_crypto.rs` → 2 hits (`:188` en `seal_node`, `:243` en `open_node`).
