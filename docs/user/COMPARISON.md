@@ -44,16 +44,16 @@ This page answers "why not X?" (sqlite-vec, LanceDB, Qdrant, Chroma) with three 
 
 Every figure below is copied from [`docs/user/operations/BENCHMARKS.md`](operations/BENCHMARKS.md), which is the single canonical source for benchmark numbers. **They are measurements of specific runs on specific machines — mostly local Windows hardware — not universal guarantees.** Reproduce them with the cited commands before drawing conclusions for your workload.
 
-> **Removed (2026-09-29):** this page previously carried a "Canonical P99 baseline"
-> table (insert 322.59 s, p50/p95/p99 = 1.4786 / 2.3708 / 3.0746 ms) and a second
-> SDK table (PUT 13.174 ms / 74 ops/s, index rebuild 5.01 s, vector 2.024 ms,
-> hybrid 3.114 ms). Neither set appears in `BENCHMARKS.md`, so both violated the
-> canonical-sources rule; the numbers survive only in `docs/dev/tasks/FND-10.md`
-> and `FND-13-F1.md`. Nothing is cited here rather than cite a source that does
-> not contain it. `BENCHMARKS.md §11` records the `canonical_p99` p50 as
-> 57 ms @10k for the anti-regression policy, and the current `vantadb_local_bench`
-> run is explicitly **FROZEN pre-SIMD pending regeneration** (§2) — regenerate it
-> before quoting any Python-SDK per-op number.
+> **Removed 2026-09-29 — re-checked 2026-12-04:** this page previously carried a
+> "Canonical P99 baseline" table (insert 322.59 s, p50/p95/p99 = 1.4786 / 2.3708 /
+> 3.0746 ms) and a second SDK table (PUT 13.174 ms / 74 ops/s, index rebuild
+> 5.01 s, vector 2.024 ms, hybrid 3.114 ms). Neither set appeared in
+> `BENCHMARKS.md`, so both violated the canonical-sources rule and were dropped
+> rather than cited against a source that did not contain them. The SDK numbers
+> published today are the [§2 regeneration of
+> 2026-09-30](operations/BENCHMARKS.md#latest-local-run--2026-09-30-regenerated-def-06),
+> cited in [§2.2](#22-python-sdk-operations-pyo3--gil-overhead-included) with its
+> environment and reproduction command.
 
 ### 2.1 Core engine certification (pure Rust, 10K–100K scale)
 
