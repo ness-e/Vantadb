@@ -49,7 +49,7 @@ governance semantics are excluded from the default fast lane.
 |-----|-------------|
 | `fmt` | Format Check — `cargo fmt --check` |
 | `clippy` | Clippy Lints — `cargo clippy -- -D warnings` |
-| `test` | Tests (Linux) — nextest audit profile. **The only *required* lane built with `encryption` (FIND-1015):** 169 tests exist *only* with the feature (`src/lib.rs:62`→`crypto`, `backends/mod.rs:6`→`kv_crypto`, `storage/engine/tests/mod.rs:27`→`encryption`, two whole-file test files, the inline `#[cfg(all(test, feature = "encryption"))]` modules and 20 per-test gated) and they gated nothing: `miri` (`:1609/:1651`) compiles the feature but filters by the `miri` test name, and CERT (`snapshot-certification.yml:259,:264,:313`) runs a 14-test slice, path-filtered and not required. 149 tests now gate. Cost: **+1.5-4 min once** (`aes-gcm` + `ring` if absent + the rebuild of `vantadb` and `vantadb-server`) and **≤1 min warm**; a dedicated job would cost **+6-12 min per push** (1.5-3 min of setup plus a cold graph or cache thrash on `linux-stable`). Windows/macOS keep the plaintext combination on purpose: 4 `cfg(not(feature = "encryption"))` tests (`index/serialize/file.rs:964`, `src/server/bootstrap.rs:1106`) assert the "encrypted file without the feature" path |
+| `test` | Tests (Linux) — nextest audit profile. **The only *required* lane built with `encryption` (FIND-1015):** 169 tests exist *only* with the feature (`src/lib.rs:62`→`crypto`, `backends/mod.rs:6`→`kv_crypto`, `storage/engine/tests/mod.rs:27`→`encryption`, two whole-file test files, the inline `#[cfg(all(test, feature = "encryption"))]` modules and 20 per-test gated) and they gated nothing: `miri` (`:1609/:1651`) compiles the feature but filters by the `miri` test name, and CERT (`snapshot-certification.yml:259,:264,:313`) runs a 14-test slice, path-filtered and not required. 149 tests now gate. Cost: **+1.5-4 min once** (`aes-gcm` + `ring` if absent + the rebuild of `vantadb` and `vantadb-server`) and **≤1 min warm**; a dedicated job would cost **+6-12 min per push** (1.5-3 min of setup plus a cold graph or cache thrash on `linux-stable`). Windows/macOS keep the plaintext combination on purpose: 4 `cfg(not(feature = "encryption"))` tests (`index/serialize/file.rs:964`, `src/server/bootstrap.rs:1106`) assert the "encrypted file without the feature" path. **Además, desde 2026-12-06 el step `Feature-gated suites` ejecuta las dos suites que ningún gate corría:** los 2 tests del witness ERR-011 (`chaos_migration`, `FIND-1017`) y los 13 de la TUI (`FIND-1006`), en una única huella de features (`tui,failpoints`, **+31** crates normales medidos con `cargo tree`: 132→163) y con `--no-tests=fail` para que una selección vacía enrojezca. Verificado por ejecución (review de `FIND-1006`): `Summary 15 tests run: 15 passed`, **12.178 s**; el fingerprint nuevo recompila la lib y re-linkea los 106 targets de test (~**+1.5-4 min once**, análogo `FIND-1015`; medir en el primer run verde) |
 | `test-windows` | Tests (Windows) — nextest ci-windows profile |
 | `test-macos` | Tests (macOS) — nextest audit profile |
 | `msrv` | MSRV Check (1.94.1) |
@@ -57,7 +57,7 @@ governance semantics are excluded from the default fast lane.
 | `coverage` | Code Coverage (`cargo-llvm-cov`, gate root crate ≥80% por ADR-0018) |
 | `audit` | Security Audit (`cargo audit`) |
 | `deny` | License & Policy (`cargo deny check`) |
-| `semver-checks` | Public API Semver (RELEASE-01) — `cargo semver-checks -p vantadb --release-type minor` vs última publicada en crates.io. `continue-on-error` retirado el 2026-11-28: **puede** ponerse rojo, y el PR `develop→main` es su primera víctima legítima — comando y lectura por resultado en `docs/dev/workflow/PUBLISH.md` § "El check Semver Checks en el PR develop→main" |
+| `semver-checks` | Public API Semver (RELEASE-01) — `cargo semver-checks -p vantadb` (sin flag: el bump se deriva del par de versiones; `--release-type minor` lo reintrodujo `FIND-960` como falso verde) vs última publicada en crates.io. `continue-on-error` retirado el 2026-11-28: **puede** ponerse rojo, y el PR `develop→main` es su primera víctima legítima — comando y lectura por resultado en `docs/dev/workflow/PUBLISH.md` § "El check Semver Checks en el PR develop→main". **Scope: `main` solamente.** El aviso en `develop` lo da `API delta` del job `public-api-golden` (ver § «API pública en `develop`» abajo) |
 | `miri` | Miri UB Detection (nightly) — dos alcances: `-p vantadb` (patrones unsafe del core, sin `roaring`) y `-p vanta-memory --test cascade_compaction_count` (FIND-826 D3; hasta 2026-11-29 ese test **nunca** pasó por el checker) |
 | `deny` | Dependency Policy Check (`cargo deny`) |
 | `experimental-check` | Experimental Crates Check (continue-on-error, non-blocking) |
@@ -239,6 +239,37 @@ finding. The exit status is not the gate; the rule above is.
    `multi_namespace_stress`, 265 s vs its 60 s assert), the first run names it and it joins the
    existing RESOURCE-GUARD table instead of being silently skipped.
 
+
+#### API pública en `develop` — el aviso barato (FIND-1010, 2026-12-06)
+
+El único job con veredicto de API (`semver-checks`) tiene `if:` de `main`: un breaking que
+entra en `develop` no avisa hasta el PR `develop→main`. Dos (`FIND-286`, `FIND-495`) llevaban
+horas ahí sin que ningún check se pusiera amarillo.
+
+**El aviso vive en `public-api-golden`** (job de `develop`), en el step `API delta since the
+base`, que ya existía como informativo desde `FIND-967`:
+
+| | |
+|---|---|
+| Regla | `check-api-delta.mjs --base <base del cambio> --strict` → exit 1 con breaking. Si el delta **está registrado** (`docs/api/COMPATIBILITY.md` aparece como **A**gregado o **M**odificado en el diff **y** aporta al menos una línea añadida con contenido) → `::notice::` y verde; si no → `::error::` y rojo |
+| Base | `pull_request.base.sha` en PR · `event.before` en push (antes: `HEAD~1`, que en un push de varios commits sólo mira el último) · `HEAD~1` si el base no resuelve, con `::notice::` |
+| Coste medido | **0.176 s** (`node scripts/docs/check-api-delta.mjs --base v0.9.0`, 2026-12-06). Sin job nuevo, sin compilación |
+| Por qué no `semver-checks` en `develop` | **14.6 min** de runner por push (cifra del propio workflow, `ci-rust.yml:447`) compilando dos revisiones — y contra `v0.9.0` **daría verde igual**: `develop` ya es `0.10.0` y el tool deriva el bump del par de versiones (`Checking vantadb v0.9.0 -> v0.10.0 (major change)` → `no semver update required`, `FIND-960`). 14.6 min para no decir nada |
+| Por qué no se gatea el acumulado | `--base v0.9.0` mide **217 breaking / 855 additive** (2026-12-06): pre-release el acumulado siempre es breaking ⇒ rojo permanente, el ruido que motivó el scope a `main`. Se juzga el delta del cambio |
+
+**Bypass declarado:** el gate pide *registro*, no calidad del registro — un PR puede escribir una
+línea de prosa cualquiera en `docs/api/COMPATIBILITY.md` y pasar. Lo que **no** pasa es un toque
+vacío (`--diff-filter=AM` + «una línea añadida con contenido», verificado en bash: `+   ` y `+\t`
+dan 0, `+texto` da 1, el header `+++` no cuenta). Cerrar del todo la calidad exige parsear la
+tabla (frágil) o comparar nombres con el delta (el script no expone nombres en formato estable).
+La entrada la revisa el PR; el gate sólo impide el «nadie se enteró».
+
+**`public-api-golden` sigue NO siendo required** (`ci-rust.yml:555-564` documenta la historia que
+le falta). El rojo es visible desde hoy y se vuelve bloqueante el día que el owner lo agregue al
+ruleset `23692587`, sin tocar una línea.
+
+**Exit 2 (`CANNOT EVALUATE`) es ROJO**, no verde: si la base no resuelve o el golden no está, el
+step propaga el código y el job falla. Un gate que no puede evaluar no certifica nada.
 
 ### Fast Gate Test Exclusions
 
@@ -765,9 +796,12 @@ is **154 tests in the six binaries, of which 118 (77 %) had no lane that execute
 after `FIND-766`**, in three steps: `FIND-768` recovered the 14 that `snapshot_certification`'s
 selector silently skipped, `FIND-767` wired the 6 of `security_audit`, and `FIND-766` took the
 remaining 98 (96 `cli_tests` + 2 benchmarks) out from behind a dataset gate they never consumed.
+A seventh row, `chaos_migration`, did not come from that count: it joined on 2026-12-06 with
+`FIND-1017`, because its exclusion had *one* lane (weekly) and none in development.
 "Wired", not "measured": none of the three has produced a run at the time of writing, so the
-three rows below state what the lane now selects, and the task file of each one says what is
-still unproven. No row says "does not run" any more — that is the whole point of the ledger.
+rows of those three below state what the lane now selects, and the task file of each one says
+what is still unproven. No row says "does not run" any more — that is the whole point of the
+ledger.
 
 | Binary | Tests | Lane today | Last real result | Verdict |
 |---|---:|---|---|---|
@@ -777,6 +811,7 @@ still unproven. No row says "does not run" any more — that is the whole point 
 | `concurrency_parity` | 5 | `certification.yml` → job `memory_concurrency` | run `45598671538`: **success** → 36 success / 0 failure / 3 skipped in 30 d | **runs** 5 of 5 — `test_triple_backend_parity_validation` is `#[cfg_attr(not(feature = "rocksdb"), ignore)]` and this lane passes `--features rocksdb`, so the ignore is not applied |
 | `snapshot_certification` | 56 with `--features failpoints` (59 in phase 04, which adds 3 `encryption`-gated tests) | `snapshot-certification.yml` phases 03/04/05 | run `45802050950` (2026-11-26): **success** → 39 success / 6 failure / 3 cancelled in 30 d | **runs the whole binary** since `FIND-768` (2026-11-26): phases 03/04 select `binary(snapshot_certification)` instead of `test(snapshot) or test(pending_restore) or test(schedule)`, which matched only 42 of 56 and left 14 unexecuted (4 `export_format_*`, `find319_child_flag_ignores_empty_values`, 5 `vantafile_*`, 4 `wal_*`). `run_phase` now counts the **target** with `nextest list` before running and fails when the phase's JUnit reports a different number (`listed == executed`, one line per phase in `listed-vs-executed.txt` — that file, not this cell, is the authoritative per-phase count); `--no-tests fail` only ever covered the empty selection |
 | `security_audit` | 6 | `certification.yml` → job `security-audit` (`FIND-767`) | new lane, weekly (Sun 03:00) + dispatch; first run pending | **runs** 6 of 6 - own job at the end of the file, isolated from `other-heavy`; `--ignore-default-filter` cancels the exclusion and `--no-tests fail` turns an empty selection **red**. Measured 63-89 s, which is why it is not a per-PR lane |
+| `chaos_migration` | 2 (`--features failpoints`) | `ci-rust.yml` → job `test` (Linux, **required**), step `Feature-gated suites`, `--profile chaos` — **since `FIND-1017`**; `certification.yml:1249` keeps the weekly copy | before `FIND-1017`: **0 executions in any `develop` gate**; the only lane was the weekly one | **runs** 2 of 2 on every Rust push. Cost, measured 2026-12-06: `+1` crate (`fail`, 132→133 normal deps by `cargo tree`), **4.1 s** of execution (3.7 + 0.4, measured by `FIND-186`), **+1.5-4 min once** for its feature fingerprint (the `FIND-1015` analog), shared with the TUI suite (`FIND-1006`) so only one rebuild is paid. `retries = 1` in the profile because `certification.yml:1233` records the suite as flaky-prone. `--no-tests=fail` is explicit so an emptied selection reds instead of passing |
 
 **How these numbers were obtained** (repeatable; the full evidence lives in
 [`docs/dev/tasks/FIND-752.md`](../tasks/FIND-752.md)):

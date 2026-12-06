@@ -361,6 +361,13 @@ jobs:
     # SCOPE: main pushes + PRs targeting main only (base_ref guards PRs aimed
     # at develop). On develop the baseline comparison is permanently red while
     # features accumulate pre-release — pure noise that hides real regressions.
+    # FIND-1010 (2026-12-06): the develop half lives in `public-api-golden`
+    # (`:501`, step at `:666`), whose `API delta` step now FAILS when a change
+    # breaks the published surface and does not register it in
+    # `docs/api/COMPATIBILITY.md`. Cost there: 0.176 s measured, versus the
+    # 14.6 min this job spends compiling two revisions (`:447`) — and against
+    # `v0.9.0` this job would exit 0 anyway while `develop` is versioned 0.10.0
+    # (`FIND-960`), i.e. 14.6 min to say nothing.
     # The release decision (major vs minor) is made once, at the develop→main
     # PR. The count of accrued deltas is NOT cited here (a frozen number rots:
     # this comment said "13 majors heading into 0.6.0" while the crate was
@@ -624,14 +631,89 @@ jobs:
       # `git diff` del golden y ningun paso la leia. Medido en el PR #295: 14
       # clases de breaking descubiertas solo al llegar a `main`, 1 193 commits
       # despues. Este step las nombra AQUI, en develop, donde arreglarlas es
-      # barato. Es informativo (`--strict` no se pasa): en develop romper es
-      # trabajo normal pre-release; el veredicto bloqueante lo da `Semver Checks`
-      # en el PR a main.
-      - name: API delta since the base (named, not just "changed")
+      # barato.
+      #
+      # ── FIND-1010 (2026-12-06): y ahora GATEA ──────────────────────────────
+      # Hasta hoy este step era `--strict`-less: imprimia las rupturas y salia
+      # verde. Un log no es un aviso — `FIND-286` y `FIND-495` llevaban horas
+      # en `develop` sin que nada se pusiera amarillo, porque el unico job con
+      # veredicto (`Semver Checks`, `:354`) tiene `if:` de `main`
+      # (`github.ref == 'refs/heads/main' || github.base_ref == 'main'`).
+      # NO se mueve `semver-checks` a `develop`: son 14.6 min de runner por
+      # push (cifra del `:447`) compilando dos revisiones, y contra `v0.9.0`
+      # daria VERDE igual — `develop` ya es 0.10.0, y el tool deriva el bump
+      # del par de versiones: medido en FIND-960,
+      # `Checking vantadb v0.9.0 -> v0.10.0 (major change)` ->
+      # `no semver update required`, exit 0. Este step cuesta **0.176 s**
+      # medidos (2026-12-06) sobre el mismo job y si dice algo.
+      #
+      # Y NO se gatea el ACUMULADO: `--base v0.9.0` da **217 breaking /
+      # 855 additive** (medido 2026-12-06). Pre-release, el acumulado siempre
+      # es breaking => rojo permanente, el ruido que motivo el scope de
+      # `Semver Checks` a `main`. Se juzga el delta **de este cambio**
+      # (`base..HEAD`), que es lo que el contribuyente puede arreglar hoy.
+      #
+      # Regla: un breaking se permite en develop, pero TIENE que quedar
+      # triado en `docs/api/COMPATIBILITY.md` (§Pre-release deltas). Es la
+      # misma frase que el mensaje de `cargo semver-checks` imprime y que
+      # `:399` le pide al PR develop->main, ahora con veredicto y antes de
+      # que el cambio viaje.
+      #
+      # Base: el PR da `base.sha`; un push da `event.before`. Antes el push
+      # caia a `HEAD~1`, que en un push de varios commits solo mira el ultimo
+      # — asi se cuela un breaking. Un base que no resuelve (branch nuevo,
+      # SHA de ceros) vuelve a `HEAD~1` y lo dice.
+      - name: API delta since the base (named, and gated)
         if: always()
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
-        run: node scripts/docs/check-api-delta.mjs --base "$BASE_SHA"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD~1' }}
+        run: |
+          set -euo pipefail
+
+          base="${BASE_SHA:-HEAD~1}"
+          if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null; then
+            echo "::notice::base '${base}' no resuelve en este clon; cae a HEAD~1 (delta de un solo commit)"
+            base=HEAD~1
+          fi
+
+          status=0
+          node scripts/docs/check-api-delta.mjs --base "$base" --strict || status=$?
+
+          case "$status" in
+            0)
+              exit 0
+              ;;
+            1)
+              # El registro solo cuenta si el fichero se AGREGA o MODIFICA
+              # (`--diff-filter=AM`: un borrado o un renombrado no es un
+              # registro) y si aporta al menos una linea anadida con contenido
+              # — un `echo >>` vacio no documenta nada. Sigue sin parsear la
+              # tabla: se pide REGISTRO, no calidad del registro.
+              #
+              # `cut -c2-` (review R3, 2026-12-06): sin el, el `+` del diff
+              # cuenta como caracter no-espacio y `[^[:space:]]` da 1 sobre
+              # `+   ` — medido: el filtro era un no-op y `echo " " >>` seguia
+              # abriendo el bypass. Y `^\+\s*\S` NO sirve como patron unico:
+              # casa con el header `+++ b/...` (medido). Secuencia verificada
+              # en bash: `+   `/`+\t` -> 0; `+texto`/`+| fila |` -> >=1;
+              # `+++ b/x` -> 0.
+              # Here-string en vez de `printf | grep -q` (el SIGPIPE 141 que
+              # documenta `:186-190`, con su here-string en `:196`): el
+              # pathspec emite <=1 linea hoy, pero el patron no depende de eso.
+              if grep -q . <<<"$(git diff --name-only --diff-filter=AM "$base" HEAD -- docs/api/COMPATIBILITY.md)" \
+                 && [ "$(git diff -U0 "$base" HEAD -- docs/api/COMPATIBILITY.md | grep -E '^\+[^+]' | cut -c2- | grep -cE '[^[:space:]]' || true)" -gt 0 ]; then
+                echo "::notice::breaking delta registrado en docs/api/COMPATIBILITY.md (HARD-01) - permitido en pre-release"
+                exit 0
+              fi
+              echo "::error::este cambio rompe la API publica publicada y docs/api/COMPATIBILITY.md no registra el delta (FIND-1010). Registra el delta con su nota de migracion en docs/api/COMPATIBILITY.md §Pre-release deltas, o hazlo aditivo. Ningun otro gate lo ve hoy: \`cargo semver-checks\` contra 0.9.0 deriva un bump major del par de versiones y sale VERDE con la 0.10.0 en el manifiesto (FIND-960, medido) - este step es la unica senal antes del PR develop->main."
+              exit 1
+              ;;
+            *)
+              # CANNOT EVALUATE (2) y cualquier otro: un gate que no puede
+              # evaluar no es verde. Mismo comportamiento que antes del gate.
+              exit "$status"
+              ;;
+          esac
 
   adr-gate:
     # REGLA-5: public API changes require an ADR. Without this job the rule
@@ -777,6 +859,65 @@ jobs:
           cargo nextest run --profile audit --features encryption,cli,arrow,tls,opentelemetry
           -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
           --locked
+
+      - name: Feature-gated suites (chaos witness + TUI)
+        # FIND-1017 (2026-12-06): el witness ERR-011 (`tests/chaos_migration.rs`,
+        # el guard de `verify_shard_counts`) existia y lo ejecutaba UN solo
+        # sitio: `certification.yml:1249`, semanal y sobre `main`. En `develop`
+        # no corria en ningun gate, y no por un verde vacio: el
+        # `default-filter` que `[profile.audit]` **hereda** de
+        # `[profile.default]` (`.config/nextest.toml:25-82`; `audit` no declara
+        # la clave) excluye `binary(chaos_migration)` (`.config/nextest.toml:69`),
+        # y todo `-E` se INTERSECTA con el `default-filter` del perfil elegido
+        # (doc de nextest, `--ignore-default-filter`), asi que
+        # `--profile audit --features failpoints -E 'test(chaos_migration)'`
+        # deja `Summary 0 tests run` y exit 4 (medido en FIND-186).
+        #
+        # HERENCIA DE PERFILES (corregido en review, 2026-12-06): desde nextest
+        # 0.9.115 TODOS los perfiles custom heredan de `default`, `chaos`
+        # incluido. Lo que hace distinto a `chaos` no es "no heredar" — es que
+        # DECLARA su propio `default-filter` (`.config/nextest.toml:168`), que
+        # PISA el heredado y selecciona los 2 tests del binario. Si no lo
+        # declarara, heredaria la lista de exclusiones de `default` y el
+        # witness seguiria sin correr.
+        # COSTE, medido 2026-12-06: `failpoints` agrega **1** crate al grafo
+        # resuelto (132 -> 133 deps normales, `cargo tree`). El subconjunto de
+        # caos son 2 tests / 4.1 s (3.7 + 0.4, medido por FIND-186 con
+        # `--profile chaos --features failpoints`, SIN `tui`); el step completo
+        # ejecuta 15 (2 caos + 13 TUI) y tardo 12.178 s de punta a punta en
+        # Windows local (`Summary 15 tests run: 15 passed`, medido por el
+        # review). El fingerprint nuevo recompila la lib **y re-linkea los
+        # targets de test de `vantadb`** (nextest reporta 106 binaries): el
+        # "+1.5-4 min once" es el analogo de FIND-1015, no una medicion de CI.
+        # `retries = 1` en `[profile.chaos]`: `certification.yml:1233` documenta
+        # que esta suite salio de los PRs por "flaky-prone"; en una lane que
+        # corre en cada push, un flake no puede bloquear un merge.
+        #
+        # `--no-tests=fail` es EXPLICITO aunque nextest >= 0.9.85 ya lo pone en
+        # `fail` por defecto (`--no-tests=auto` -> fail, doc oficial): un
+        # `NEXTEST_NO_TESTS=pass` en el entorno no puede convertir este step en
+        # verde. Es el contrato del gate, no un detalle de la version.
+        #
+        # FIND-1006 (2026-12-06): la misma huella lleva `tui`, y por eso el
+        # step se llama "Feature-gated suites" en vez de "chaos witness". Los
+        # 13 tests de `src/tui/` (`src/lib.rs:170` tras `cfg(feature = "tui")`)
+        # los ejecutaba **cero** gates: `rg -n "tui" .github/workflows/` daba 0
+        # hits. `tui` NO entra en `default` (Cargo.toml:156) a proposito: medido
+        # con `cargo tree`, agrega **30** crates normales (132 -> 162:
+        # `ratatui 0.30.2`, `crossterm 0.29` y transitivas) a CADA build de
+        # cada lane y de cada maquina; aca se pagan UNA vez por run.
+        # `--ignore-default-filter` es imprescindible con la union: todo `-E` se
+        # INTERSECTA con el `default-filter` del perfil, y el de `chaos` solo
+        # admite los dos tests de caos — sin el flag la seleccion de la TUI
+        # quedaria vacia y `--no-tests=fail` no lo veria (no esta vacia: esta
+        # vacia *para esos nombres*). Por eso el `-E` repite los 4 patrones.
+        # Dos steps separados habrian pagado DOS fingerprints de `vantadb` por
+        # los mismos ~5 s de tests (regla de una combinacion por wave,
+        # `pipeline-full.md`).
+        run: >-
+          cargo nextest run -p vantadb --profile chaos --ignore-default-filter
+          --features "tui,failpoints" --locked --no-tests=fail
+          -E 'test(chaos_integrity_failpoints) or test(chaos_migration) or test(tui) or test(monitor)'
 
       - name: Upload test report (failures only)
         if: failure()

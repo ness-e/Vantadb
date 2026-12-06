@@ -144,7 +144,29 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 leak-timeout = { period = "500ms", result = "fail" }
 
 [profile.chaos]
+# FIND-1017 (2026-12-06): a este perfil lo seleccionan, ademas de
+# `certification.yml` (semanal/dispatch), el step "Feature-gated suites" del job
+# `test` de `ci-rust.yml` (la lane required de Linux segun
+# `docs/dev/operations/CI_POLICY.md`; el ruleset vive en GitHub, no en el repo).
+# Antes, el witness ERR-011 solo corria los domingos.
+#
+# HERENCIA (corregido en review, 2026-12-06): desde nextest 0.9.115 **todos los
+# perfiles custom heredan de `default`** (doc oficial, §Profile inheritance) —
+# este perfil TAMBIEN. Lo que lo hace distinto es que DECLARA su propio
+# `default-filter`, que PISA el heredado (si no lo declarara, heredaria la lista
+# de exclusiones de `default` y `chaos_migration` seguiria sin correr). Y porque
+# el `-E` de la linea de comandos se INTERSECTA con el `default-filter` del
+# perfil elegido — el propio de `chaos` incluido — la lane que quiera la union
+# con otra suite necesita `--ignore-default-filter` y repetir los patrones en el
+# `-E` (lo hace `FIND-1006` en el mismo step).
+#
+# `retries = 1` (review R3, 2026-12-06): `certification.yml:1233` documenta que
+# esta suite salio de los PRs por "flaky-prone". Ahora que un push a `develop`
+# la ejecuta en una lane required, un flake no puede bloquear un merge: el
+# reintento separa FLAKY de rojo real y el JUnit sigue marcando el intento que
+# fallo (mismo criterio y mismo remedio que `[profile.audit]`, `FIND-968`).
 default-filter = "test(chaos_integrity_failpoints) or test(chaos_migration)"
+retries = 1
 fail-fast = false
 failure-output = "immediate-final"
 test-threads = 1
