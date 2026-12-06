@@ -91,3 +91,57 @@ Medium es documental: **un bloque `unsafe` de produccion sin invariante `SAFETY:
 | `W1-08` | Info | `src/sdk/search/fusion.rs` |
 | `W1-09` | Info | `src/**` |
 | `W1-10` | Info | `src/sdk/**` |
+
+## Disposición (FIND-457, re-medida 2026-12-05)
+
+`FIND-457` entró al Backlog con el título «9 hallazgos P2/P3 de la wave W1»,
+pero la propia fila declara severidad 🟢 Baja y «0 Medium + 9 Low/Info». Medido,
+**los nueve son `Info`** y **ocho de los nueve dicen «Sin accion»** en la tabla
+de arriba — son verificaciones positivas (lo que el core hace bien), no
+defectos. El `Medium` de esta wave es `FIND-396` (el bloque `unsafe` de
+`txn.rs:612` sin `SAFETY:`), absorbido hoy por `FIND-591`
+(`docs/dev/avance/auditoria/seguridad.md` §FIND-591): no tiene fila propia ni
+forma parte de esta fila.
+
+Clases y disposición:
+
+| Clase | IDs | Disposición |
+|---|---|---|
+| **Verificación positiva, sin acción** | `W1-02`, `W1-03`, `W1-04`, `W1-06`, `W1-07`, `W1-08`, `W1-09`, `W1-10` | Cerradas. Nada que corregir: el reporte ya declara el resultado y su evidencia. `W1-08` queda anotada como zona sensible a Regla 9 (fan-in del iterador), no como defecto; `W1-06` tampoco era una hipótesis viva — no hay dead code que borrar. |
+| **Deuda de mantenibilidad (código)** | `W1-05` | Abierta como deuda: partir por subdominio los ficheros que hoy superan 2 000 líneas (abajo). Bloqueada: `src/**` está tomado por dos carriles Rust vivos; es refactor de 2-3 d, no un bug. |
+
+Re-medición contra `HEAD` (2026-12-05, comandos reproducibles). Las líneas se
+leen del blob de `HEAD` con `git show HEAD:<f>`, **no** del working tree (que
+puede llevar WIP de otro carril: `src/sdk/search/tests.rs` está en 2 944 en el
+árbol y en 2 895 en `HEAD`):
+
+```powershell
+# W1-05 — todos los .rs de src/, líneas a HEAD (no solo los 9 que el reporte nombró)
+git ls-tree -r --name-only HEAD -- src | Where-Object { $_ -like '*.rs' } | ForEach-Object {
+  $n = @(git show "HEAD:$_").Count
+  if ($n -gt 2000) { "{0}`t{1}" -f $n, $_ }
+} | Sort-Object { [int](($_ -split "`t")[0]) } -Descending
+# W1-04 — stubs de funcionalidad
+rg -n 'todo!\(|unimplemented!\(' src/ -g '*.rs'          # → 0
+# W1-06 — los 3 candidatos no-test siguen teniendo call-sites
+rg -n 'hit_to_json|rate_limit_error_response|apply_hot_reload_from_value' src/ -g '*.rs'
+```
+
+| ID | Medido 2026-10-20 | Medido 2026-12-05 | Lectura |
+|---|---|---|---|
+| `W1-05` | 4 ficheros > 2 000 líneas | **12** de los 289 `.rs` de `src/` superan 2 000 (y 32 superan 1 300) | La deuda creció, no se cerró sola: `memory.rs`, `wal.rs`, `vfile.rs`, `config.rs` y `executor.rs` superan 3 000 líneas. Solo 8 de los 9 ficheros que el reporte nombró siguen en la lista: `src/server/handlers.rs` bajó a 1 754. Los otros cuatro (`storage/vfile.rs`, `llm.rs`, `storage/engine/mod.rs`, `planner.rs`) nunca estuvieron en el bucle del comando anterior, que solo medía los 9 nombrados |
+| `W1-04` | 0 `todo!`/`unimplemented!` | **0** | Sin cambio |
+| `W1-06` | 3 candidatos, todos con call-sites | `hit_to_json` 4 refs · `rate_limit_error_response` 2 · `apply_hot_reload_from_value` 2 | Sin cambio: sigue sin haber dead code de producción |
+
+Los 12 ficheros > 2 000 líneas (líneas a `HEAD`): `src/sdk/api/memory.rs` 5 025
+· `src/wal.rs` 4 495 · `src/storage/vfile.rs` 3 402 · `src/config.rs` 3 319 ·
+`src/executor.rs` 3 147 · `src/sdk/search/tests.rs` 2 895 (2 944 en el working
+tree) · `src/llm.rs` 2 666 · `src/sdk/serialization/mod.rs` 2 594 ·
+`src/storage/engine/mod.rs` 2 368 · `src/parser/mod.rs` 2 227 ·
+`src/planner.rs` 2 182 · `src/sdk/api.rs` 2 037.
+
+`W1-02`/`W1-07`/`W1-09` no se re-midieron con el mismo método (el reporte separó
+producción de test por el primer `#[cfg(test)]` de cada fichero y contó
+`unsafe {` + `unsafe fn` + `unsafe impl`; un `rg` crudo no es comparable). No se
+publica un número nuevo para ellas: su disposición es «sin acción», no un claim
+numérico que pueda envejecer mal.

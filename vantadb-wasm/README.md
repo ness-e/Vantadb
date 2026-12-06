@@ -15,9 +15,11 @@
 > 2026-10-04 from `pkg/vantadb_wasm_bg.wasm` — see §1 for the
 > repro command), which is **~31× the size of Orama**
 > (23.8 KB gzipped per [bundlephobia](https://bundlephobia.com/package/@orama/orama)).
-> That gap is real and intentional: VantaDB ships persistence (OPFS/WAL/fjall),
-> HNSW vector index, BM25 full-text, RRF hybrid fusion, capability graphs, and
-> WASM-bindgen FFI glue — features Orama does not include. This document is the
+> That gap is real and intentional: this bundle ships OPFS persistence (atomic
+> writes + CRC-32, **no WAL** — see [3](#3-build-feature-flags-cargo-features)),
+> an HNSW vector index, BM25 full-text, RRF hybrid fusion, capability graphs, and
+> WASM-bindgen FFI glue — features Orama does not include. The WAL and the fjall
+> backend are native-only (they cannot run in a browser). This document is the
 > honest engineering brief for adoption: what gets shipped, why it is that size,
 > how lazy loading works in each runtime, and where the feature gap lives.
 
@@ -231,6 +233,26 @@ When the Web Locks API is unavailable (Safari 15.2–15.3), OPFS **writes fail
 with a descriptive error** rather than risk multi-tab corruption — reads keep
 working. On those browsers use `connect_idb` (IndexedDB) if you need writes.
 
+### Durability in the browser (no WAL)
+
+The WASM client always opens the engine with `BackendKind::InMemory`
+(`build_config` in `vantadb-wasm/src/lib.rs`), and the engine installs **no WAL
+writer** for that backend (`src/storage/engine/init.rs`, `wal_writer = None`).
+Durability in the browser therefore comes from three explicit mechanisms, not
+from a write-ahead log:
+
+- **`save()` / `enable_auto_save()`** — writes the whole snapshot through
+  `OpfsStorage::write_file`: temp file, then atomic rename, with a CRC-32 footer
+  that `read_file` verifies (`vantadb-wasm/src/opfs.rs`).
+- **`append_file`** — read-modify-write under the per-file Web Lock, keeping the
+  same CRC footer. It rewrites the file per append; a streaming WAL layout is
+  declared future work in the code, not shipped.
+- **`export` / `import`** — JSONL round-trip for backup and PITR.
+
+`compact_wal()` stays on the client because the surface is shared with
+`vantadb-node`, but with `self.wal == None` the rotation step is skipped: it
+does not compact a log that does not exist.
+
 ---
 
 ## 4. Honest comparison vs JavaScript-only search engines
@@ -257,13 +279,13 @@ Sources:
 
 VantaDB's ~739 KB gzipped transfer includes things Orama does not ship:
 
-1. **OPFS persistence** — `connect_persistent`, `connect_idb`, `connect_worker` (worker-backed, durable across reloads)
+1. **OPFS persistence** — `connect_persistent`, `connect_idb` (IndexedDB fallback), `connect_worker` (worker-backed) — durable across reloads
 2. **HNSW vector index** — sub-millisecond k-NN at 100K scale ([p99 441 µs, SIFT1M Balanced Cos](https://github.com/ness-e/Vantadb/blob/main/docs/user/operations/BENCHMARKS.md#-5-impact-of-loop-and-hnsw-distance-optimization-phase-2)), vs Orama's linear-scan `searchVector` (10.3 KB gzipped per bundlephobia export breakdown — for `search`/`searchVector` together)
 3. **BM25 + RRF hybrid** — fused vector + text search, not "or", actually combined with reciprocal rank fusion
 4. **Capability graphs** — typed nodes + edges (`BFS`, `DFS`, `topological_sort`)
 5. **TTL auto-expiry** — records can expire automatically (`expires_at_ms`)
 6. **WASM persistence parity with Node** — same API surface as `vantadb-node` (Node has 24 native methods including `compact_wal`, `purge_expired`, `similar_to_key`; WASM subset ships 47 methods)
-7. **PITR + WAL** — `export`/`import` JSONL for round-trips; OPFS worker logs writes through a WAL before flushing
+7. **PITR + durable OPFS** — `export`/`import` JSONL for round-trips; every OPFS write publishes atomically (temp file + rename) with a CRC-32 footer, and appends serialize through a per-file Web Lock. There is **no WAL in the browser** — see [3](#durability-in-the-browser-no-wal)
 
 If you only need full-text + RAG in-memory with no persistence and ≤1k docs,
 Orama at 23.8 KB gzipped is a better fit. If you need any of (1)–(7), the

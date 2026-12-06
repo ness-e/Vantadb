@@ -523,7 +523,7 @@ VantaDB includes a formal Python-native performance benchmark suite to capture i
 
 ### In-Process Performance Baseline (10K Vectors, 128d, Cosine)
 
-Measured baselines are published in [docs/user/operations/BENCHMARKS.md](docs/user/operations/BENCHMARKS.md): the certified Rust stress-protocol results (10K–100K, recall, memory, scaling — §1) plus the Python-SDK operation table (`put`, rebuild, HNSW, hybrid — §2, single local run 2026-09-30 with documented environment). Numbers depend on hardware and build — regenerate locally with the suite below to reproduce them on your machine.
+Measured baselines are published in [docs/user/operations/BENCHMARKS.md](docs/user/operations/BENCHMARKS.md): the certified Rust stress-protocol results (10K–100K, recall, memory, scaling — §1) plus the Python-SDK operation tables (`put`, rebuild, lexical, HNSW, hybrid — §2: the current `vantadb-py` 0.9.0 runs of 2026-12-05 at 300 × 32d / 2 000 × 128d / 5 000 × 128d, and the `0.7.0` 10 000 × 128d run kept below them as history). Numbers depend on hardware, binary **and interpreter** — regenerate locally with the suite below to reproduce them on your machine.
 
 | Metric | Canonical baseline (BENCHMARKS.md §1 — Rust core 10K×128d, no PyO3/GIL) |
 | :--- | :--- |
@@ -531,7 +531,7 @@ Measured baselines are published in [docs/user/operations/BENCHMARKS.md](docs/us
 | **Scaling** (10K → 50K) | 4.88x sub-linear (p50 6.1 ms @50K) |
 | **Recall@10** | 0.9560 @50K (Bloque 1) / 0.9980 @10K & @100K (scaling) |
 
-*Source: [BENCHMARKS.md §1](docs/user/operations/BENCHMARKS.md) — Stress Protocol on AVX2 CI hardware (Regla 11: bench file + environment versioned in-repo).* SDK-scope latencies (`put` p50 13.5 ms · HNSW p50 2.4 ms · hybrid RRF p50 5.6 ms — PyO3/GIL, single-thread) are published in [§2](docs/user/operations/BENCHMARKS.md), regenerated 2026-09-30 with its environment documented; never compare or subtract across §1/§2 scopes. Regenerate locally with `python benchmarks/vantadb_local_bench.py --size 10000 --dim 128 --queries 1000` (output `metricas/benchmarks/vanta_benchmark_report.json` is gitignored — machine-local; published numbers live in §2 with their environment). BM25 lexical latency is not claimed here: on this synthetic corpus the suite's queries match no records (see the §2 note).
+*Source: [BENCHMARKS.md §1](docs/user/operations/BENCHMARKS.md) — Stress Protocol on AVX2 CI hardware (Regla 11: bench file + environment versioned in-repo).* SDK-scope latencies (`put` p50 6.264 ms · lexical BM25 p50 112.334 ms · HNSW p50 1.877 ms · hybrid RRF p50 113.744 ms, at 2 000 × 128d, `vantadb-py` 0.9.0 — PyO3/GIL, single-thread) are published in [§2](docs/user/operations/BENCHMARKS.md) with their environment, commands and shapes; never compare or subtract across §1/§2 scopes. The hybrid row tracks the lexical leg, not the vector leg: at 2 000 records lexical search is the dominant cost of the hybrid path (see the §2 reading). Regenerate locally with `python benchmarks/vantadb_local_bench.py --size 2000 --dim 128 --queries 200 --seed 42` (output `metricas/benchmarks/vanta_benchmark_report.json` is gitignored — machine-local; published numbers live in §2 with their environment).
 
 ### SIFT-1M Competitive Benchmarks (100K Subset Scale) — Phase 2
 
@@ -582,10 +582,13 @@ To measure performance baseline on your local hardware:
 2. **Execute the benchmark script:**
 
    ```bash
-   python benchmarks/vantadb_local_bench.py --size 10000 --dim 128 --queries 1000
+   # 2 000 × 128d is the shape published in BENCHMARKS.md §2. For 10 000 × 128d,
+   # budget the run: the query loop alone exceeds 15 minutes at the measured
+   # per-query cost — see §2 "Why these are not the 10,000 × 128d shape".
+   python benchmarks/vantadb_local_bench.py --size 2000 --dim 128 --queries 200 --seed 42
    ```
 
-Results are printed to the console and written to `metricas/benchmarks/vanta_benchmark_report.json` (gitignored, machine-local — the published record lives in [BENCHMARKS.md §2](docs/user/operations/BENCHMARKS.md)).
+Results are printed to the console and written to `metricas/benchmarks/vanta_benchmark_report.json` (gitignored, machine-local — the published record lives in [BENCHMARKS.md §2](docs/user/operations/BENCHMARKS.md), where the interpreter is named next to every number: the §2 tables are CPython 3.14.7, and the same command under CPython 3.11.9 measures ~40× lower lexical latency).
 
 ---
 

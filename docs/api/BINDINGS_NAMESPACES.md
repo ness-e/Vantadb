@@ -321,7 +321,7 @@ so the bare `get`/`delete` collision is gone.
 
 **Not exposed in TS (wasm-only or Python-only), deferred per D43/D42:** `graph_page_rank`/`graph_degree_centrality` (Python-only), `bulk_import`/`bulk_import_bytes` (wasm/Python-only), `hardware_profile` (Python-only). `recover_archived_nodes` was deferred by SDKB-02 ("Do NOT add wrappers — v1 is grouping only") and **exposed in TS-11 slice 1 (2026-10-04)**; the remaining wiki/pages + conversation/skills surfaces follow §Sub-Client Roadmap.
 
-## Python (`vantadb-python/src/lib.rs`) — 50 pyclass methods (+ module-level `connect()`)
+## Python (`vantadb-python/src/lib.rs`) — 53 pyclass methods (+ module-level `connect()`)
 
 | Method | Domain | Exposed today | Notes |
 |---|---|---|---|
@@ -342,6 +342,7 @@ so the bare `get`/`delete` collision is gone.
 | `put_batch` | memory | ✅ | array-of-objects `[{...}]` (W1/API-02), also on `db.memory` |
 | `put_batch_raw` | memory | ✅ | Python-only, also on `db.memory` |
 | `delete_by_filter` | memory | ✅ | operator filter_ops (flat → `$eq`, or `{"$op": value}`), also on `db.memory` |
+| `forget` | memory | ✅ | scope purge with certificate — `target` is a key string or a non-empty dict: `{text, top_k, min_score}` (semantic query), `{key}` (single key), or any other dict (metadata filter); `mode` is `soft` (default) \| `hard` \| `certified`, anything else raises `ValueError` |
 | `count` | memory | ✅ | optional operator filter, also on `db.memory` |
 | `similar_to_key` | memory | ✅ | vector search from an existing key, also on `db.memory` |
 | `search` | memory | ✅ | hybrid (ex-`search_memory`, AST-008), also on `db.memory` |
@@ -358,9 +359,11 @@ so the bare `get`/`delete` collision is gone.
 | `memory_recall` | memory | ✅ | cognitive layer — recall with scope (DIST-02; sync + async) |
 | `list_namespaces` | memory | ✅ | |
 | `capabilities` | system | ✅ | |
+| `memory_node_id` | system | ✅ | `@staticmethod` `(namespace, key) -> int` — deterministic `u128` (`XxHash3_128`), the memory-record ↔ graph-node bridge (also module-level `vantadb.memory_node_id`) |
 | `hardware_profile` | system | ✅ | Python-only |
 | `operational_metrics` | system | ✅ | |
-| `query` | system | ✅ | IQL |
+| `query` | system | ✅ | IQL, returns the formatted text rendering |
+| `query_structured` | system | ✅ | IQL, returns a `dict` with a `kind` discriminator (`read`/`write`/…); additive — `query()` unchanged (MOD-20) |
 | `parse` | system | ✅ | AST JSON of an IQL statement, no execution; pure (works closed), **flat only** (not `db.system`); errors carry `line`/`col` (1-based) — FIND-156, FIND-722 |
 | `flush` | system | ✅ | |
 | `compact_wal` | system | ✅ | |
@@ -377,7 +380,7 @@ so the bare `get`/`delete` collision is gone.
 | `recover_archived_nodes` | wiki | ✅ | summary-node shadow archive recovery |
 | `close` | system | ✅ | lifecycle |
 
-**Totals:** memory 19 · graph 11 · wiki 1 · system 19 = 50 pyclass methods ✔ (+ module-level `connect()` → system, 51 total surface)
+**Totals:** memory 20 · graph 11 · wiki 1 · system 21 = 53 pyclass methods ✔ (+ module-level `connect()` → system, 54 total surface)
 
 > **AST-012 (anti-stutter, TS `MemoryClient` parity):** flat `get_memory` /
 > `list_memory` / `delete_memory` were REMOVED (direct rename, no aliases).
@@ -479,7 +482,8 @@ path (`NativeVantaDB` → `vantadb-node`) does not forward the facade methods.
 (DIST-02) has **landed**; this matrix and `VANTA_MEMORY.md` reflect the landed
 surface. The Python section counts above include `memory_capture`/`memory_recall`
 (46 → 48 pyclass methods; + `graphrag_search` from DIST-15 → 49; + `parse` from
-FIND-156 → 50). Since
+FIND-156 → 50; + `forget`, `query_structured` and `memory_node_id`, which the
+table had never listed — **53**, corrected in `FIND-260`). Since
 DIST-19 S3, `vantadb-node` also carries the `VantaCognitiveAPI` facade —
 `vantadb-node` is deliberately **out** of the invariant below.
 

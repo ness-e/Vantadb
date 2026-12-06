@@ -127,7 +127,7 @@ db.system.flush()
 Notes:
 
 - Each attribute returns a lightweight delegate that holds a reference to the parent `Client`; calls are forwarded with identical signatures and results.
-- The full member lists per sub-client are fixed by [`BINDINGS_NAMESPACES.md`](BINDINGS_NAMESPACES.md) (Python section). Counts by sub-client: memory 19 (16 forwards + 3 real) · graph 11 · system 18 · wiki 1; the flat `Client` surface totals 48 methods (18 memory + 11 graph + 18 system + 1 wiki — the two extra are the cognitive-layer methods below, which are flat-only).
+- The full member lists per sub-client — and the authoritative counts — are fixed by [`BINDINGS_NAMESPACES.md`](BINDINGS_NAMESPACES.md) (Python section); this page deliberately does not restate them (one fact, one file). Some methods are flat-only (for example the cognitive-layer methods documented below) and are not reachable through a sub-client delegate.
 - `AsyncClient` exposes `db.memory` (`get`/`list`/`delete`); all other
   async methods stay flat.
 
