@@ -14,6 +14,9 @@ import type {
   CountInput,
   DeleteByFilterInput,
   DeleteInput,
+  EmbeddingHealth,
+  EmbedTextsResult,
+  ExportIntegrityVerification,
   ExportReport,
   FilterSpec,
   FlatValue,
@@ -140,6 +143,9 @@ export interface SystemClient {
   exportNamespace(path: string, namespace: string, filter?: FilterSpec): ExportReport;
   importRecords(records: MemoryInput[]): ImportReport;
   importFile(path: string): ImportReport;
+  verifyExportIntegrity(path: string): ExportIntegrityVerification;
+  embedTexts(texts: string[]): EmbedTextsResult;
+  embeddingHealth(): EmbeddingHealth;
 }
 
 /**
@@ -171,6 +177,9 @@ function toWireString(value: unknown, field: string): string {
   const got = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
   throw new DbError(ERROR_CODES.INVALID_ARGUMENT, `${field} must be a string (got ${got})`);
 }
+
+/** Same batch ceiling the MCP `embed_texts` tool enforces (FIND-326). */
+const MAX_EMBED_BATCH = 128;
 
 export class Client {
   private inner: WasmClient;
@@ -276,6 +285,21 @@ export class Client {
     if (this._closed) {
       throw new DbError(ERROR_CODES.CLOSED, "Client instance is closed");
     }
+  }
+
+  /**
+   * Resolve an OPTIONAL primitive on the active binding (FIND-326): the WASM
+   * and Node surfaces do not all expose the same methods yet, and a missing
+   * primitive must fail loudly instead of silently returning nothing.
+   * Returns `null` when the binding does not implement it.
+   */
+  private _optionalPrimitive<A extends unknown[], R>(
+    name: string,
+  ): ((this: WasmClient, ...args: A) => R) | null {
+    const candidate = (this.inner as unknown as Record<string, unknown>)[name];
+    return typeof candidate === "function"
+      ? (candidate as (this: WasmClient, ...args: A) => R)
+      : null;
   }
 
   /**
@@ -403,6 +427,9 @@ export class Client {
         this.exportNamespace(path, namespace, filter),
       importRecords: (records: MemoryInput[]) => this.importRecords(records),
       importFile: (path: string) => this.importFile(path),
+      verifyExportIntegrity: (path: string) => this.verifyExportIntegrity(path),
+      embedTexts: (texts: string[]) => this.embedTexts(texts),
+      embeddingHealth: () => this.embeddingHealth(),
     }));
   }
   private _system?: Readonly<SystemClient>;
@@ -1209,6 +1236,144 @@ export class Client {
   }
 
   /**
+   * Verify a JSONL export against its `<path>.manifest.json` sidecar (MEMG-15).
+   *
+   * @param path - Path to the JSONL export file (its sidecar is read next to it).
+   * @returns `{status: "ok" | "mismatch" | "no_manifest", ...}` — integrity,
+   *   not authenticity (see `limits`); `no_manifest` is never reported as `ok`.
+   * @throws {DbError} `VANTADB_NOT_SUPPORTED` when the active binding has no
+   *   `verify_export_integrity` primitive, or if it fails.
+   *
+   * @example
+   * ```ts
+   * db.verifyExportIntegrity("./backup.jsonl").status; // "ok"
+   * ```
+   */
+  verifyExportIntegrity(path: string): ExportIntegrityVerification {
+    this._assertOpen();
+    const wirePath = toWireString(path, "verifyExportIntegrity: path");
+    const impl = this._optionalPrimitive<[string], unknown>("verify_export_integrity");
+    if (impl == null) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "verifyExportIntegrity: this Client wraps the WASM binding, which exposes no export-integrity " +
+          "primitive (it never writes a sidecar). Use `vantadb/native` (NativeVantaDB over " +
+          "vantadb-node) for verifiable file exports (FIND-310).",
+      );
+    }
+    return this._wasm("verifyExportIntegrity", () => {
+      const out = impl.call(this.inner, wirePath) as ExportIntegrityVerification | null;
+      if (out == null || typeof out.status !== "string") {
+        throw new DbError(
+          ERROR_CODES.NOT_SUPPORTED,
+          "verifyExportIntegrity: the binding returned no verification report ({status})",
+        );
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Embed a batch of texts with the active embedding provider (FIND-326).
+   *
+   * Returns the same envelope as the MCP `embed_texts` tool (EMB-13):
+   * `{embeddings, model, dim, dimensions, count, fallback}` plus `warning`
+   * when `fallback` is true. Deterministic dummy vectors are never served
+   * silently (FIND-681).
+   *
+   * @param texts - Batch of non-empty strings (max 128 per call).
+   * @returns Embedding envelope.
+   * @throws {DbError} `VANTADB_VALIDATION_ERROR` for an empty/oversized batch
+   *   or an empty item; `VANTADB_NOT_SUPPORTED` when the binding has no
+   *   embedding primitive.
+   *
+   * @example
+   * ```ts
+   * const { embeddings, dim, fallback } = db.embedTexts(["hola"]);
+   * ```
+   */
+  embedTexts(texts: string[]): EmbedTextsResult {
+    this._assertOpen();
+    if (!Array.isArray(texts) || texts.length === 0) {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "embedTexts: texts must be a non-empty array",
+      );
+    }
+    if (texts.length > MAX_EMBED_BATCH) {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `embedTexts: texts exceeds the maximum of ${MAX_EMBED_BATCH} items per call`,
+      );
+    }
+    texts.forEach((text, index) => {
+      if (typeof text !== "string" || text.trim() === "") {
+        throw new DbError(
+          ERROR_CODES.VALIDATION_ERROR,
+          `embedTexts: texts[${index}] must be a non-empty string`,
+        );
+      }
+      if (text.includes("\u0000")) {
+        throw new DbError(
+          ERROR_CODES.VALIDATION_ERROR,
+          `embedTexts: texts[${index}] contains a NUL byte`,
+        );
+      }
+    });
+    const impl = this._optionalPrimitive<[string[]], unknown>("embed_texts");
+    if (impl == null) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "embedTexts: this Client wraps the WASM binding, which ships no embedding provider " +
+          "(FIND-255). Use `vantadb/native` (NativeVantaDB over vantadb-node) for embeddings " +
+          "(FIND-326); deterministic dummy vectors are never served.",
+      );
+    }
+    return this._wasm("embedTexts", () => {
+      const out = impl.call(this.inner, texts) as EmbedTextsResult | null;
+      if (out == null || !Array.isArray(out.embeddings)) {
+        throw new DbError(
+          ERROR_CODES.NOT_SUPPORTED,
+          "embedTexts: the binding returned no EMB-13 envelope ({embeddings, model, dim, fallback})",
+        );
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Probe the embedding setup (DEF-08 visible-fallback probe, FIND-326).
+   *
+   * @returns `{provider, fallback, reason, detail, model_dir, model_present,
+   *   notice, status, ready}` — the same snapshot the MCP `capabilities` tool
+   *   exposes under `embedding`.
+   * @throws {DbError} `VANTADB_NOT_SUPPORTED` when the binding has no
+   *   `embedding_health` primitive.
+   */
+  embeddingHealth(): EmbeddingHealth {
+    this._assertOpen();
+    const impl = this._optionalPrimitive<[], unknown>("embedding_health");
+    if (impl == null) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "embeddingHealth: this Client wraps the WASM binding, which exposes no embedding probe " +
+          "(FIND-255). Use `vantadb/native` (NativeVantaDB over vantadb-node) for the DEF-08 " +
+          "probe (FIND-326).",
+      );
+    }
+    return this._wasm("embeddingHealth", () => {
+      const out = impl.call(this.inner) as EmbeddingHealth | null;
+      if (out == null || typeof out.provider !== "string") {
+        throw new DbError(
+          ERROR_CODES.NOT_SUPPORTED,
+          "embeddingHealth: the binding returned no {provider} probe",
+        );
+      }
+      return out;
+    });
+  }
+
+  /**
    * Rebuild the ANN index from scratch.
    *
    * @returns Engine-specific rebuild result.
@@ -1886,6 +2051,9 @@ export {
 } from "./guards.js";
 export type {
   AstJson,
+  EmbeddingHealth,
+  EmbedTextsResult,
+  ExportIntegrityVerification,
   ForgetMode,
   ForgetOptions,
   PurgeCertificate,

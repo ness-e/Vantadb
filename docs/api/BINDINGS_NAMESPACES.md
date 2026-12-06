@@ -264,7 +264,7 @@ so the bare `get`/`delete` collision is gone.
 
 **Totals:** memory 18 · graph 11 · wiki 1 · system 22 = 52 listed (+3 auto-save helpers not listed) = 55 ✔ (matches the 55 `pub fn` in `impl Client`)
 
-## TypeScript (`vantadb-ts/src/vantadb.ts`) — 46 public methods (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24)
+## TypeScript (`vantadb-ts/src/vantadb.ts`) — 49 public methods (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24; +`verifyExportIntegrity`/`embedTexts`/`embeddingHealth` FIND-310/FIND-326 2026-12-06)
 
 (`native.ts` implements the `vantadb-node` backend — `capabilities`, `close`, `reopen`, `flush`, `put`, `putBatch`, `get`, `delete`, `forget`, `list`, `scan`, `listNamespaces`, `search`, `query` (FIND-268, optional `AbortHandle`), `explainSearch`, `similarToKey`, `searchMulti`, `searchWithMethod`, `graphragSearch`, `versions`/`listRecordVersions`, `getVersion`/`getRecordAtVersion`, `supersede`, `count`, `deleteByFilter`, `compactLayout`, `compactWal`, `purgeExpired`, `rebuildIndex`, `vacuum`, `insertNode`, `getNode`, `deleteNode`, `addEdge`, `removeEdge`, `getEdges`, `graphBfs`, `graphDfs`, `graphTopologicalSort`, `graphIsDag`, `graphFilteredTraversal`, `graphDegree`. `findNodesByLabel`, `graphShortestPath` and `metricsPrometheus` have no primitive in `vantadb-node` and throw `VANTADB_NOT_SUPPORTED` (FIND-536) instead of fabricating a result.)
 
@@ -316,12 +316,15 @@ so the bare `get`/`delete` collision is gone.
 | `exportNamespace` | system | ✅ | |
 | `importRecords` | system | ✅ | |
 | `importFile` | system | ✅ | |
+| `verifyExportIntegrity` | system | ⚠️ | `Client` wraps WASM → fails closed `VANTADB_NOT_SUPPORTED`; native path is `NativeVantaDB.verifyExportIntegrity` over `vantadb-node` (FIND-310) |
+| `embedTexts` | system | ⚠️ | same split: WASM `Client` fails closed; `NativeVantaDB.embedTexts` forwards `embed_texts` (EMB-13) (FIND-326) |
+| `embeddingHealth` | system | ⚠️ | `NativeVantaDB.embeddingHealth` forwards `embedding_health` (DEF-08) (FIND-326) |
 
-**Totals:** memory 17 · graph 11 · wiki 1 · system 17 = 46 ✔
+**Totals:** memory 17 · graph 11 · wiki 1 · system 20 = 49 ✔
 
-**Not exposed in TS (wasm-only or Python-only), deferred per D43/D42:** `graph_page_rank`/`graph_degree_centrality` (Python-only), `bulk_import`/`bulk_import_bytes` (wasm/Python-only), `hardware_profile` (Python-only). `recover_archived_nodes` was deferred by SDKB-02 ("Do NOT add wrappers — v1 is grouping only") and **exposed in TS-11 slice 1 (2026-10-04)**; the remaining wiki/pages + conversation/skills surfaces follow §Sub-Client Roadmap.
+**Not exposed in TS (wasm-only or Python-only), deferred per D43/D42:** `graph_page_rank`/`graph_degree_centrality` (Python-only), `bulk_import`/`bulk_import_bytes` (wasm/Python-only), `hardware_profile` (Python-only). `verifyExportIntegrity`/`embedTexts`/`embeddingHealth` exist on `Client` but fail closed with `VANTADB_NOT_SUPPORTED` because `Client` wraps the WASM binding (no provider, no sidecar — FIND-255); their working implementations live in `NativeVantaDB` (`vantadb/native`, over `vantadb-node`) and also fail closed until the addon forwards the primitive (FIND-310/FIND-326). `recover_archived_nodes` was deferred by SDKB-02 ("Do NOT add wrappers — v1 is grouping only") and **exposed in TS-11 slice 1 (2026-10-04)**; the remaining wiki/pages + conversation/skills surfaces follow §Sub-Client Roadmap.
 
-## Python (`vantadb-python/src/lib.rs`) — 53 pyclass methods (+ module-level `connect()`)
+## Python (`vantadb-python/src/lib.rs`) — 56 pyclass methods (+ module-level `connect()`)
 
 | Method | Domain | Exposed today | Notes |
 |---|---|---|---|
@@ -374,13 +377,16 @@ so the bare `get`/`delete` collision is gone.
 | `audit_text_index` | system | ✅ | deep variant absent in Python |
 | `export_namespace` | system | ✅ | |
 | `export_all` | system | ✅ | |
+| `verify_export_integrity` | system | ✅ | MEMG-15 verify against the sidecar; `no_manifest` never reported as `ok` (FIND-310) |
+| `embed_texts` | system | ✅ | EMB-13 envelope `{embeddings, model, dim, dimensions, count, fallback, warning?}`; needs `--features embed-local`/`remote-inference`, else fails closed with the remedy (FIND-325) |
+| `embedding_health` | system | ✅ | DEF-08 probe (same dict as MCP `capabilities.embedding`) (FIND-325) |
 | `import_file` | system | ✅ | |
 | `bulk_import` | system | ✅ | |
 | `bulk_import_bytes` | system | ✅ | |
 | `recover_archived_nodes` | wiki | ✅ | summary-node shadow archive recovery |
 | `close` | system | ✅ | lifecycle |
 
-**Totals:** memory 20 · graph 11 · wiki 1 · system 21 = 53 pyclass methods ✔ (+ module-level `connect()` → system, 54 total surface)
+**Totals:** memory 20 · graph 11 · wiki 1 · system 24 = 56 pyclass methods ✔ (+ module-level `connect()` → system, 57 total surface)
 
 > **AST-012 (anti-stutter, TS `MemoryClient` parity):** flat `get_memory` /
 > `list_memory` / `delete_memory` were REMOVED (direct rename, no aliases).

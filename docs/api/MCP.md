@@ -243,24 +243,25 @@ debt, API-04).
 
 ## Tool Families
 
-**90 unique listed tools across profiles (`84` in `full` + `6` `brain`-exclusive in `tools/list`; `96` defined = `55` in `handle_tools_list()` + `41` extended, minus `6` WIRE-02 absorbed `code_*` projections; spec 2025-06-18, every tool carries `annotations` with `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` per [MCP Tool Annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) / [blog 2026-03-16](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations)):**
+**Listed tools are profile-scoped (`handlers::tools::profile_allowed_tools`): `full` = every listed family + the 6 `brain`-exclusive tools. The authoritative count is derived, never a literal in this doc — `initialize` interpolates `handlers::tools::listed_tool_count()` and `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list` fails if it diverges from `tools/list`. Every tool carries `annotations` with `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` per [MCP Tool Annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) / [blog 2026-03-16](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations):**
 
 > **Who quotes which number (`FIND-908`).** Only one of these is a *contract*
-> with the client: the length of `tools/list`. `initialize` now interpolates
+> with the client: the length of `tools/list`. `initialize` interpolates
 > that length from the registry (`handlers::tools::listed_tool_count`) instead
 > of stating a literal, so a client that connects, reads `initialize`, and then
-> counts `tools/list` always sees the same figure — `84` in `full`, `16` in
-> `brain` — and `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list`
+> counts `tools/list` always sees the same figure — measured on 2026-12-06 as
+> `85` in `full`, `16` in `brain` — and `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list`
 > fails if they ever diverge. The `vanta://tools/catalog` resource counts its
-> own families into `total_tools` (**93** names). The `90` / `96` / `98` above
-> describe the *universe*, not a profile: `90` listable across profiles, `96`
-> defined (`90` + `6` absorbed `code_*` projections), `98` reachable through
-> `vanta_dispatch` (`90` + `8` absorbed dispatch-only names: the 2 API-04
-> aliases and the 6 `code_*` projections).
+> own families into `total_tools` (**94** names after `verify_export_integrity`,
+> FIND-310). The `91` / `97` / `99` below describe the *universe*, not a
+> profile: `91` listable across profiles, `97` defined (`91` + `6` absorbed
+> `code_*` projections), `99` reachable through `vanta_dispatch` (`91` + `8`
+> absorbed dispatch-only names: the 2 API-04 aliases and the 6 `code_*`
+> projections).
 
 | Family | Count | Source module |
 |--------|-------|---------------|
-| Core | 55 defined (49 in `full` + 6 `brain`-exclusive in `tools/list`) | `handlers/tools.rs` — defined in `handle_tools_list()` |
+| Core | 56 defined (50 in `full` + 6 `brain`-exclusive in `tools/list`) | `handlers/tools.rs` — defined in `handle_tools_list()` |
 | `code_*` | 3 listed (9 defined) | `code.rs` + `code_index.rs` — 6 projections absorbed dispatch-only (WIRE-02) |
 | `skill_*` / `bugfix_*` | 9 | `skills.rs` |
 | `wiki_*` | 6 | `wiki.rs` |
@@ -380,7 +381,8 @@ VANTADB_MCP_PROFILE=memory vanta-cli server --mcp --db ~/.vantadb
 | `search_multi` | Run one search request across multiple namespaces and merge results (sorted by score, capped at `top_k` globally). Same request params as `memory_search` (temporal/quarantine/confidence included); the multi-namespace merge has no page-level abstention signal (N/A). Response is bounded by `byte_budget` (default 40 KB); see [Output budgeting](#output-budgeting-byte_budget-mcp-39). |
 | `query_iql` | Executes an IQL statement against typed graph nodes and memory namespaces (each namespace is queryable as a table named by its sanitized form: `/` and `-` → `_`, leading digit/`.` gets a `_` prefix). LISP not supported. Param-level failures (empty/NUL/oversize query) are JSON-RPC `invalid_params` (-32602). |
 | `memory_recall` | MEM-59: High-level recall mirroring vanta-memory's auto-recall hook (MEM-18) over the public MCP surface. Runs keyword/embedding/hybrid search over L1 records visible under the given scope (session/agent/team), ranks with D38 dual-pool + RRF logic, and returns structured hits plus prepended context block (`{prepend_context, recalled, effective_mode, byte_count, truncated}`; hits carry `source_namespace`/`source_key`). Budgeted and ACL-governed — see [Injection governance](#injection-governance-ver-04). Read-only; idempotent; does not require a session_key. Param-level failures are JSON-RPC `invalid_params`. |
-| `embed_texts` | Embeds a batch of texts into dense float vectors with the active provider (local ONNX real; `ollama`/`openai` when configured) and an explicit deterministic fallback. Inputs: `texts` (required, 1–128 items of 1–8000 chars), optional `model` (manifest id override, EMB-17), `cursor` pagination offset. Response always carries `fallback: false` (real vectors) or `fallback: true` + `warning` (deterministic hash, no semantic signal — never silent, Q5). Supports `max_embed_tokens` (25k) / `max_embed_batch_size` (128) budgeting. Read-only; idempotent. Verified EMB-19 (`a5d549af`): `multilingual-e5-small` dim 384 `fallback:false`, `s(par)=0.9158` vs `0.8427/0.8423` gap `0.0732`. See [Embeddings](#embeddings-providers-model-selection-and-dim-gate) below. |
+| `verify_export_integrity` | MEMG-15 (FIND-310): verifies a JSONL export file on the host filesystem against its `<path>.manifest.json` sidecar. Returns `{status: "ok" \| "mismatch" \| "no_manifest", path, expected_sha256, actual_sha256, records, namespaces, limits}` — `no_manifest` means a pre-manifest export and is never reported as `ok`. Integrity, not authenticity (an actor who edits the file and recomputes the manifest is not detected). The inline `export` tool returns JSONL as text and carries **no** sidecar, so only a CLI/SDK file export is verifiable. Read-only; idempotent. |
+| `embed_texts` | Embeds a batch of texts into dense float vectors with the active provider (local ONNX real; `ollama`/`openai` when configured) and an explicit deterministic fallback. Inputs: `texts` (required, 1-128 items of 1-8000 chars), optional `model` (manifest id override, EMB-17), `cursor` pagination offset. Response always carries `fallback: false` (real vectors) or `fallback: true` + `warning` (deterministic hash, no semantic signal - never silent, Q5). Supports `max_embed_tokens` (25k) / `max_embed_batch_size` (128) budgeting. Read-only; idempotent. Verified EMB-19 (`a5d549af`): `multilingual-e5-small` dim 384 `fallback:false`, `s(par)=0.9158` vs `0.8427/0.8423` gap `0.0732`. See [Embeddings](#embeddings-providers-model-selection-and-dim-gate) below. |
 
 ## Embeddings — providers, model selection, and dim gate
 

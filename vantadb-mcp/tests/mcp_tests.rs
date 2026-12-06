@@ -5323,8 +5323,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        84,
-        "expected 84 listed tools (90 defined − 6 WIRE-02 absorbed), got {}",
+        85,
+        "expected 85 listed tools (91 defined − 6 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5346,7 +5346,7 @@ fn test_mcp_tool_annotations_coverage() {
     .into_iter()
     .collect();
     let open_world_set: std::collections::HashSet<&str> =
-        ["wiki_ingest", "bulk_import_file", "code_index"]
+        ["wiki_ingest", "bulk_import_file", "verify_export_integrity", "code_index"]
             .into_iter()
             .collect();
 
@@ -5500,7 +5500,7 @@ fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
     // Full profile — 84 listed tools (49 base + 41 extend − 6 WIRE-02 absorbed
-    // code_* projections; 90 defined total).
+    // code_* projections; 91 defined total).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5509,8 +5509,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        84,
-        "Full profile should list 84 tools (90 defined − 6 WIRE-02 absorbed), got {}",
+        85,
+        "Full profile should list 85 tools (91 defined − 6 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
@@ -6394,8 +6394,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        84,
-        "expected 84 listed tools after WIRE-02 absorption, got {}",
+        85,
+        "expected 85 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }

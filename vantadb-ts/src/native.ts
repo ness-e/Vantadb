@@ -8,6 +8,9 @@ import type {
   CountInput,
   DeleteByFilterInput,
   DeleteInput,
+  EmbeddingHealth,
+  EmbedTextsResult,
+  ExportIntegrityVerification,
   FilterSpec,
   ForgetOptions,
   GetInput,
@@ -38,6 +41,25 @@ import type {
   SearchExplanation,
   SearchRequest as NativeSearchRequest,
 } from "vantadb-node";
+
+/** Same batch ceiling the MCP `embed_texts` tool enforces (FIND-326). */
+const MAX_EMBED_BATCH = 128;
+
+/**
+ * Validate the EMB-13 envelope before handing it to the caller: a binding that
+ * returns some other shape must fail here, not produce `undefined.dim` three
+ * frames later (review M4).
+ */
+function assertEmbeddingEnvelope(out: unknown, method: string): unknown {
+  const envelope = out as Partial<EmbedTextsResult> | null;
+  if (!envelope || !Array.isArray(envelope.embeddings)) {
+    throw new DbError(
+      ERROR_CODES.NOT_SUPPORTED,
+      `${method}: the native binding returned no EMB-13 envelope ({embeddings, model, dim, fallback})`,
+    );
+  }
+  return envelope;
+}
 
 /**
  * Options accepted by `NativeVantaDB.connect()`.
@@ -347,6 +369,135 @@ export class NativeVantaDB implements NativeClientBinding {
 
   private ensureOpen(): void {
     this._assertOpen();
+  }
+
+  /**
+   * Resolve an OPTIONAL primitive on the Node addon (FIND-326): the addon does
+   * not expose every method yet, and a missing one must fail loudly instead of
+   * returning a fabricated result. Returns `null` when it is not exposed.
+   */
+  private _optionalNode<A extends unknown[], R>(
+    name: string,
+  ): ((...args: A) => Promise<R> | R) | null {
+    const candidate = (this.inner as unknown as Record<string, unknown>)[name];
+    return typeof candidate === "function"
+      ? (candidate as (...args: A) => Promise<R> | R).bind(this.inner)
+      : null;
+  }
+
+  /**
+   * Verify a JSONL export against its `<path>.manifest.json` sidecar
+   * (MEMG-15, FIND-310), through `vantadb-node`'s `verify_export_integrity`.
+   *
+   * Fails closed with `VANTADB_NOT_SUPPORTED` while the addon does not expose
+   * the primitive — `no_manifest` is a status, never an invented `ok`.
+   *
+   * @param path - Path to the JSONL export file.
+   * @throws {DbError} `VANTADB_NOT_SUPPORTED` when the addon has no verify
+   *   primitive, or the propagated engine error.
+   */
+  async verifyExportIntegrity(path: string): Promise<ExportIntegrityVerification> {
+    this._assertOpen();
+    const impl = this._optionalNode<[string], unknown>("verify_export_integrity");
+    if (impl == null) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "verifyExportIntegrity: vantadb-node does not expose `verify_export_integrity(path)` yet " +
+          "(FIND-310); it must forward `Embedded::verify_export_integrity` from the Rust SDK.",
+      );
+    }
+    return this._native("verifyExportIntegrity", async () => {
+      const out = await impl(path);
+      const report = out as Partial<ExportIntegrityVerification> | null;
+      if (!report || typeof report.status !== "string") {
+        throw new DbError(
+          ERROR_CODES.NOT_SUPPORTED,
+          "verifyExportIntegrity: the native binding returned no verification report ({status})",
+        );
+      }
+      return report as ExportIntegrityVerification;
+    });
+  }
+
+  /**
+   * Embed a batch of texts with the active provider (FIND-326).
+   *
+   * Forwards to `vantadb-node`'s `embed_texts`, which must return the EMB-13
+   * envelope `{embeddings, model, dim, dimensions, count, fallback, warning?}`
+   * (same contract as the MCP tool and the Python SDK). Fails closed with
+   * `VANTADB_NOT_SUPPORTED` while the addon does not expose the primitive —
+   * embeddings are never fabricated.
+   *
+   * @param texts - Batch of 1-128 non-empty strings.
+   * @throws {DbError} `VANTADB_VALIDATION_ERROR` for a bad batch,
+   *   `VANTADB_NOT_SUPPORTED` when the addon has no embedding primitive.
+   */
+  async embedTexts(texts: string[]): Promise<EmbedTextsResult> {
+    this._assertOpen();
+    if (!Array.isArray(texts) || texts.length === 0) {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        "embedTexts: texts must be a non-empty array",
+      );
+    }
+    if (texts.length > MAX_EMBED_BATCH) {
+      throw new DbError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `embedTexts: texts exceeds the maximum of ${MAX_EMBED_BATCH} items per call`,
+      );
+    }
+    texts.forEach((text, index) => {
+      if (typeof text !== "string" || text.trim() === "") {
+        throw new DbError(
+          ERROR_CODES.VALIDATION_ERROR,
+          `embedTexts: texts[${index}] must be a non-empty string`,
+        );
+      }
+    });
+    const impl = this._optionalNode<[string[]], unknown>("embed_texts");
+    if (impl == null) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "embedTexts: vantadb-node does not expose `embed_texts(texts)` yet (EGO-07 / FIND-326). " +
+          "It must return the EMB-13 envelope {embeddings, model, dim, fallback, warning?}; " +
+          "deterministic dummy vectors are never served.",
+      );
+    }
+    return this._native("embedTexts", async () => {
+      const out = await impl(texts);
+      return assertEmbeddingEnvelope(out, "embedTexts") as EmbedTextsResult;
+    });
+  }
+
+  /**
+   * Probe the embedding setup (DEF-08) through `vantadb-node`'s
+   * `embedding_health` (FIND-326). Fails closed with `VANTADB_NOT_SUPPORTED`
+   * while the addon does not expose the probe.
+   */
+  async embeddingHealth(): Promise<EmbeddingHealth> {
+    this._assertOpen();
+    const impl = this._optionalNode<[], unknown>("embedding_health");
+    if (impl == null) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        "embeddingHealth: vantadb-node does not expose `embedding_health()` yet (EGO-07 / FIND-326); " +
+          "it must forward `vantadb::embedding_health`.",
+      );
+    }
+    return this._native("embeddingHealth", async () => {
+      const out = await impl();
+      if (
+        out == null ||
+        typeof out !== "object" ||
+        typeof (out as EmbeddingHealth).provider !== "string"
+      ) {
+        throw new DbError(
+          ERROR_CODES.NOT_SUPPORTED,
+          "embeddingHealth: the native probe returned no {provider} envelope",
+        );
+      }
+      return out as EmbeddingHealth;
+    });
   }
 
   /**

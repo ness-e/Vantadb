@@ -269,43 +269,7 @@ impl Embedded {
         validate_namespace(namespace)?;
         let resolved = self.resolve_export_path(path.as_ref())?;
         let started = Instant::now();
-        let records = match filter {
-            Some(ops) if !ops.is_empty() => {
-                // Reuse list()'s filter_ops path (index-accelerated via the
-                // first Eq op + matches_advanced_filters) — same paginated
-                // scan as delete_by_filter. Some(vec![]) == None == full export.
-                const PAGE_SIZE: usize = 500;
-                let mut cursor: Option<usize> = None;
-                let mut records: Vec<super::super::types::MemoryRecord> = Vec::new();
-                loop {
-                    let page = self.list(
-                        namespace,
-                        super::super::types::MemoryListOptions {
-                            #[allow(deprecated)]
-                            filters: super::super::types::MemoryMetadata::new(),
-                            filter_ops: Some(ops.clone()),
-                            limit: PAGE_SIZE,
-                            cursor,
-                            exclude_superseded: false,
-                            as_of_ms: None,
-                            valid_window: None,
-                            include_quarantined: true,
-                            min_confidence: None,
-                        },
-                    )?;
-                    records.extend(page.records);
-                    cursor = page.next_cursor;
-                    if cursor.is_none() {
-                        break;
-                    }
-                }
-                records
-            }
-            _ => {
-                self.records_for_namespace(namespace, &super::super::types::MemoryMetadata::new())?
-            }
-        };
-        self.write_export_file(&resolved, records, vec![namespace.to_string()], started)
+        self.write_export_file(&resolved, &[namespace.to_string()], filter, started)
     }
 
     /// Export all records (every namespace) to a JSONL file, plus its
@@ -331,22 +295,26 @@ impl Embedded {
         let resolved = self.resolve_export_path(path.as_ref())?;
         let started = Instant::now();
         let namespaces = self.list_namespaces()?;
-        let mut records = Vec::new();
-        for namespace in &namespaces {
-            records.extend(
-                self.records_for_namespace(namespace, &super::super::types::MemoryMetadata::new())?,
-            );
-        }
-        self.write_export_file(&resolved, records, namespaces, started)
+        self.write_export_file(&resolved, &namespaces, None, started)
     }
 
+    /// Write the JSONL export + integrity manifest, **page by page**.
+    ///
+    /// FIND-310 review (H1): the CLI `export` used to stream page-by-page and
+    /// this path materialized the whole base first (`records_for_namespace` →
+    /// one `Vec<MemoryRecord>`), so delegating the CLI to the SDK would have
+    /// turned a bounded backup into an O(whole-base) allocation spike. Paging
+    /// here keeps peak memory at one page (500 records) for every caller.
     fn write_export_file(
         &self,
         path: &Path,
-        records: Vec<super::super::types::MemoryRecord>,
-        namespaces: Vec<String>,
+        namespaces: &[String],
+        filter: Option<super::super::types::MemoryFilter>,
         started: Instant,
     ) -> Result<super::super::types::ExportReport> {
+        /// Records per page — same bound the CLI export used before the refactor.
+        const PAGE_SIZE: usize = 500;
+
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(Error::Io)?;
         }
@@ -354,26 +322,57 @@ impl Embedded {
         let file = File::create(path).map_err(Error::Io)?;
         let mut writer = BufWriter::new(file);
         let mut hasher = Sha256::new();
-        let records_exported = records.len() as u64;
+        let mut records_exported: u64 = 0;
 
         // One reusable line buffer: hash and write the exact same bytes.
         let mut buffer: Vec<u8> = Vec::with_capacity(256);
-        for record in records {
-            let line = export_line_from_record(record);
-            buffer.clear();
-            serde_json::to_writer(&mut buffer, &line).map_err(Error::serialization)?;
-            buffer.push(b'\n');
-            hasher.update(&buffer);
-            writer.write_all(&buffer).map_err(Error::Io)?;
+        // `Some(vec![])` == `None` == full export (same rule as `list`).
+        let filter_ops = filter.filter(|ops| !ops.is_empty());
+
+        for namespace in namespaces {
+            let mut cursor: Option<usize> = None;
+            loop {
+                let page = self.list(
+                    namespace,
+                    super::super::types::MemoryListOptions {
+                        #[allow(deprecated)]
+                        filters: super::super::types::MemoryMetadata::new(),
+                        filter_ops: filter_ops.clone(),
+                        limit: PAGE_SIZE,
+                        cursor,
+                        exclude_superseded: false,
+                        as_of_ms: None,
+                        valid_window: None,
+                        include_quarantined: true,
+                        min_confidence: None,
+                    },
+                )?;
+                let next_cursor = page.next_cursor;
+                let page_len = page.records.len();
+                for record in page.records {
+                    let line = export_line_from_record(record);
+                    buffer.clear();
+                    serde_json::to_writer(&mut buffer, &line).map_err(Error::serialization)?;
+                    buffer.push(b'\n');
+                    hasher.update(&buffer);
+                    writer.write_all(&buffer).map_err(Error::Io)?;
+                }
+                records_exported = records_exported.saturating_add(page_len as u64);
+                cursor = next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
         }
+
         writer.flush().map_err(Error::Io)?;
         let sha256 = crate::attestation::hex_lower(&hasher.finalize());
-        let manifest_path = write_export_manifest(path, &sha256, records_exported, &namespaces)?;
+        let manifest_path = write_export_manifest(path, &sha256, records_exported, namespaces)?;
         crate::metrics::record_export(records_exported);
 
         Ok(super::super::types::ExportReport {
             records_exported,
-            namespaces,
+            namespaces: namespaces.to_vec(),
             path: path.to_string_lossy().into_owned(),
             duration_ms: started.elapsed().as_millis() as u64,
             sha256,
@@ -1006,6 +1005,29 @@ mod tests {
             .limits
             .iter()
             .any(|l| l.contains("not authenticity")));
+    }
+
+    #[test]
+    fn export_all_streams_across_pages_with_a_matching_manifest() {
+        // FIND-310 review (H1): the export must not materialize the whole base.
+        // 1200 records cross the 500-record page bound more than once; the
+        // count, the file and the manifest must still agree.
+        let db = in_memory_db();
+        for i in 0..1200 {
+            db.put(sample_input("big", &format!("k{i:04}"))).unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jsonl");
+        let report = db.export_all(&path).unwrap();
+        assert_eq!(report.records_exported, 1200);
+
+        let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+        assert_eq!(lines, 1200, "page boundaries must not drop or duplicate");
+
+        let verification = db.verify_export_integrity(&path).unwrap();
+        assert_eq!(verification.status, "ok");
+        assert_eq!(verification.records, 1200);
     }
 
     #[test]

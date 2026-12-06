@@ -9,10 +9,10 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use vantadb::graph::TraversalDirection;
 use vantadb::sdk::{
-    Bm25TermContribution, Capabilities, ExportReport, FilterOp, HybridFusionReport, ImportReport,
-    IndexRebuildReport, MemoryFilter, MemoryFilterItem, NodeRecord, OperationalMetrics,
-    QueryResult, RuntimeProfile, SearchExplanation, SearchExplanationHit, StorageTier,
-    TextIndexAuditReport, TextIndexRepairReport, Value,
+    Bm25TermContribution, Capabilities, ExportIntegrityVerification, ExportReport, FilterOp,
+    HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
+    NodeRecord, OperationalMetrics, QueryResult, RuntimeProfile, SearchExplanation,
+    SearchExplanationHit, StorageTier, TextIndexAuditReport, TextIndexRepairReport, Value,
 };
 use vantadb::{SparseVector, MAX_VEC_DIM};
 
@@ -568,6 +568,62 @@ pub(crate) fn export_report_to_pydict(py: Python, report: &ExportReport) -> PyRe
         "duration_ms" => report.duration_ms,
         "sha256" => &report.sha256,
         "manifest_path" => &report.manifest_path,
+    )
+}
+
+pub(crate) fn embed_texts_to_pydict(
+    py: Python,
+    embeddings: Vec<Vec<f32>>,
+    model: &str,
+    fallback: bool,
+    warning: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    let dim = embeddings.first().map(|v| v.len()).unwrap_or(0);
+    let count = embeddings.len();
+    let dict = PyDict::new(py);
+    dict.set_item("embeddings", embeddings)?;
+    dict.set_item("model", model)?;
+    dict.set_item("dim", dim)?;
+    dict.set_item("dimensions", dim)?;
+    dict.set_item("count", count)?;
+    dict.set_item("fallback", fallback)?;
+    // `warning` travels only with a degraded provider (never a `null` key).
+    if let Some(warning) = warning {
+        dict.set_item("warning", warning)?;
+    }
+    Ok(dict.unbind().into())
+}
+
+pub(crate) fn embedding_health_to_pydict(
+    py: Python,
+    health: &vantadb::embedding_health::EmbeddingHealth,
+) -> PyResult<Py<PyAny>> {
+    pydict_set!(py,
+        "provider" => &health.provider,
+        "fallback" => health.fallback,
+        "reason" => health.reason.clone(),
+        "detail" => health.detail.clone(),
+        "model_dir" => health.model_dir.clone(),
+        "model_present" => health.model_present,
+        "notice" => health.notice.clone(),
+        "status" => health.status.clone(),
+        "ready" => health.is_ready(),
+    )
+}
+
+pub(crate) fn export_verification_to_pydict(
+    py: Python,
+    verification: &ExportIntegrityVerification,
+) -> PyResult<Py<PyAny>> {
+    pydict_set!(py,
+        "schema_version" => verification.schema_version,
+        "path" => &verification.path,
+        "status" => &verification.status,
+        "expected_sha256" => verification.expected_sha256.clone(),
+        "actual_sha256" => &verification.actual_sha256,
+        "records" => verification.records,
+        "namespaces" => verification.namespaces.clone(),
+        "limits" => verification.limits.clone(),
     )
 }
 

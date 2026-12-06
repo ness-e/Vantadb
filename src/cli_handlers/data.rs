@@ -4,9 +4,6 @@
 //! Data command handlers — export, import, query.
 
 use console::Term;
-use indicatif::{ProgressBar, ProgressStyle};
-use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 use crate::cli_handlers::fmt::{error_style, header_style, success_style};
 use crate::cli_handlers::{
@@ -23,30 +20,19 @@ pub fn cmd_export(
     output_path: &str,
     json_output: bool,
 ) -> Result<()> {
-    use std::io::Write;
-
     let spinner = create_spinner("Opening database...");
     let embedded = open_embedded(db_path, true)?;
     spinner.finish_and_clear();
 
     let term = Term::stdout();
 
-    if let Some(parent) = std::path::Path::new(output_path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let file = std::fs::File::create(output_path)?;
-    let mut writer = std::io::BufWriter::new(file);
-
-    const BATCH_SIZE: usize = 500;
-    let mut total: u64 = 0;
-
+    // Quick emptiness check before writing: `export_namespace`/`export_all`
+    // always create the file, and the CLI keeps its current UX (warning, no
+    // file) for an empty export.
     let namespaces: Vec<String> = match namespace {
         Some(ns) => vec![ns.to_string()],
         None => embedded.list_namespaces()?,
     };
-
-    // Quick emptiness check before writing
     let any_data = namespaces.iter().any(|ns| {
         embedded
             .list(
@@ -79,68 +65,18 @@ pub fn cmd_export(
         return Ok(());
     }
 
-    let bar = ProgressBar::new_spinner();
-    bar.set_style(
-        ProgressStyle::default_spinner()
-            .template("{spinner:.cyan} Exporting... {pos} records written")
-            // INVARIANT (B2b, cat. (b)): hardcoded template, valid by
-            // construction — verified by the crate's CLI smoke tests.
-            .expect("valid spinner template"),
-    );
-    bar.enable_steady_tick(Duration::from_millis(100));
-
-    let mut hasher = Sha256::new();
-    let mut buffer: Vec<u8> = Vec::with_capacity(256);
-    for ns in &namespaces {
-        let mut cursor: Option<usize> = None;
-        loop {
-            let opts = crate::sdk::MemoryListOptions {
-                #[allow(deprecated)]
-                filters: crate::sdk::MemoryMetadata::new(),
-                filter_ops: None,
-                limit: BATCH_SIZE,
-                cursor,
-                exclude_superseded: false,
-                as_of_ms: None,
-                valid_window: None,
-                include_quarantined: true,
-                min_confidence: None,
-            };
-            let page = embedded.list(ns, opts)?;
-            if page.records.is_empty() {
-                break;
-            }
-            for record in &page.records {
-                let line = crate::sdk::export_line_from_record(record.clone());
-                buffer.clear();
-                serde_json::to_writer(&mut buffer, &line)
-                    .map_err(crate::error::Error::serialization)?;
-                buffer.push(b'\n');
-                // Hash the exact bytes written (MEMG-15 integrity manifest).
-                hasher.update(&buffer);
-                writer.write_all(&buffer)?;
-            }
-            let n = page.records.len() as u64;
-            total += n;
-            bar.inc(n);
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                break;
-            }
-        }
-    }
-
-    writer.flush()?;
+    // FIND-310: the write path (pagination + JSONL serialization + sha256 +
+    // manifest sidecar) lives once, in the SDK — the CLI delegates to it.
+    let bar = create_spinner("Exporting...");
+    let report = match namespace {
+        Some(ns) => embedded.export_namespace(output_path, ns, None)?,
+        None => embedded.export_all(output_path)?,
+    };
     bar.finish_and_clear();
 
-    // Integrity manifest sidecar (MEMG-15) — same contract as the SDK export.
-    let sha256 = crate::attestation::hex_lower(&hasher.finalize());
-    let manifest_path = crate::sdk::serialization::write_export_manifest(
-        std::path::Path::new(output_path),
-        &sha256,
-        total,
-        &namespaces,
-    )?;
+    let total = report.records_exported;
+    let sha256 = report.sha256.clone();
+    let manifest_path = report.manifest_path.clone();
 
     if json_output {
         return print_json(&serde_json::json!({
@@ -148,7 +84,7 @@ pub fn cmd_export(
             "out": output_path,
             "format": "jsonl",
             "sha256": sha256,
-            "manifest": manifest_path.display().to_string(),
+            "manifest": manifest_path,
         }));
     }
 
@@ -171,7 +107,7 @@ pub fn cmd_export(
         "{}",
         header_style().apply_to("╰─────────────────────────────────────────╯")
     ));
-    print_info(&format!("Integrity manifest: {}", manifest_path.display()));
+    print_info(&format!("Integrity manifest: {manifest_path}"));
 
     Ok(())
 }

@@ -814,6 +814,30 @@ mod tests {
     }
 
     #[test]
+    fn test_bulk_import_stream_jsonl_export_hints_import_file() {
+        // FIND-240: a JSONL export (export_all/export_namespace output) fed to
+        // bulk_import must name `import_file` in the reason — the magic error
+        // alone leaves the user without the inverse operation.
+        let db = make_embedded_real();
+        let mut jsonl: &[u8] = b"{\"namespace\":\"a\",\"key\":\"k\",\"payload\":\"p\"}\n";
+        let err = db.bulk_import_stream(&mut jsonl).unwrap_err();
+        match err {
+            Error::Validation { field, reason } => {
+                assert_eq!(field, "header");
+                assert!(
+                    reason.contains("import_file"),
+                    "magic error must point at import_file for a JSONL export, got: {reason}"
+                );
+                assert!(
+                    reason.contains("invalid magic bytes"),
+                    "the original magic error must stay intact, got: {reason}"
+                );
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_bulk_import_stream_empty_no_engine() {
         // Empty payload is valid format but no records: should succeed with
         // zero counts.

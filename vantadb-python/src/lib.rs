@@ -44,7 +44,8 @@ use types::{FlatBufferView, VantaPyListResult, VantaPyMemoryRecord, VantaPySearc
 use vector::{Vector, VectorIter};
 
 use crate::convert::{
-    bulk_import_report_to_pydict, capabilities_to_pydict, check_lens, export_report_to_pydict,
+    bulk_import_report_to_pydict, capabilities_to_pydict, check_lens, embed_texts_to_pydict,
+    embedding_health_to_pydict, export_report_to_pydict, export_verification_to_pydict,
     extract_vector, format_query_result, import_report_to_pydict, map_vanta_error, node_to_pydict,
     operational_metrics_to_pydict, py_any_to_value, py_dict_to_filter_ops, py_dict_to_metadata,
     py_dict_to_sparse_vector, query_result_to_pydict, rebuild_report_to_pydict,
@@ -66,9 +67,86 @@ fn clamp_top_k(requested: usize) -> usize {
     effective
 }
 
+// ── FIND-325: embedding surface (EMB-13 envelope, parity with MCP) ─────────
+// `embed_texts` returns `(embeddings, fallback, warning)` — the same envelope
+// the MCP `embed_texts` tool returns, so a Python agent and an MCP agent see
+// one contract. Two hard rules inherited from the core (FIND-681/VB-6):
+//   * synthetic vectors are NEVER served silently — `fallback: true` always
+//     travels with a `warning`;
+//   * in strict mode (`VANTADB_STRICT_EMBEDDINGS`, default true, FIND-692) a
+//     degraded provider is an error, never a disguised dummy vector.
+
+/// Same batch ceiling the MCP `embed_texts` tool enforces.
+const MAX_EMBED_BATCH: usize = 128;
+
+/// `(embeddings, fallback, warning)` — the EMB-13 envelope payload.
+type EmbedTextsOutcome = (Vec<Vec<f32>>, bool, Option<String>);
+
+/// Embed a batch through the provider selected by `VANTADB_EMBEDDING_PROVIDER`.
+///
+/// Only compiled when the crate is built with `--features embed-local` and/or
+/// `--features remote-inference` (see `vantadb-python/Cargo.toml`); otherwise
+/// `embed_texts` reports that this build has no provider instead of serving
+/// deterministic dummy vectors (a default build must never fake semantic
+/// signal).
+#[cfg(any(feature = "embed-local", feature = "remote-inference"))]
+fn embed_texts_via_provider(texts: &[String]) -> Result<EmbedTextsOutcome, String> {
+    let cfg = vantadb::config::Config::default().llm_cfg();
+    let provider_name =
+        std::env::var("VANTADB_EMBEDDING_PROVIDER").unwrap_or_else(|_| "ollama".to_string());
+    let provider = vantadb::llm::get_embedding_provider();
+    let synthetic = provider.is_synthetic();
+    let warning = || {
+        format!(
+            "Embedding provider '{provider_name}' is not serving real vectors in this build \
+             (missing model files / ONNX Runtime dylib / unavailable remote endpoint). \
+             Start the configured provider or set VANTADB_EMBEDDING_PROVIDER=local with the \
+             model files present. [EMB-13 Q5]"
+        )
+    };
+    match provider.embed_batch(texts) {
+        Ok(vectors) => {
+            if vectors.len() != texts.len() {
+                return Err(format!(
+                    "embedding provider '{provider_name}' returned {} vectors for {} texts",
+                    vectors.len(),
+                    texts.len()
+                ));
+            }
+            if synthetic && cfg.strict_embeddings {
+                Err(format!(
+                    "strict embeddings mode: provider '{provider_name}' has no usable session"
+                ))
+            } else {
+                Ok((vectors, synthetic, synthetic.then(warning)))
+            }
+        }
+        Err(e) => {
+            if cfg.strict_embeddings {
+                Err(format!("embedding provider '{provider_name}' failed: {e}"))
+            } else {
+                Err(format!(
+                    "embedding provider '{provider_name}' failed: {e} (this binding never \
+                     substitutes deterministic dummy vectors — see FIND-681)"
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(not(any(feature = "embed-local", feature = "remote-inference")))]
+fn embed_texts_via_provider(_texts: &[String]) -> Result<EmbedTextsOutcome, String> {
+    Err(
+        "this vantadb_py build has no embedding provider compiled in. Rebuild with \
+         `--features embed-local` (local ONNX) or `--features remote-inference` \
+         (ollama/openai), then select one with VANTADB_EMBEDDING_PROVIDER. \
+         Deterministic dummy vectors are never served (FIND-681)."
+            .to_string(),
+    )
+}
+
 #[pyclass]
 /// Python-accessible embedded VantaDB engine.
-///
 /// Create or open a database with ``Client(db_path, ...)``:
 ///
 /// Args:
@@ -507,6 +585,9 @@ forward_to_db!(SystemClient {
     audit_text_index,
     export_namespace,
     export_all,
+    verify_export_integrity,
+    embed_texts,
+    embedding_health,
     import_file,
     bulk_import,
     bulk_import_bytes,
@@ -1918,6 +1999,138 @@ impl Client {
             .detach(move || engine.export_all(&path))
             .map_err(map_vanta_error)?;
         export_report_to_pydict(py, &report)
+    }
+
+    /// Verify a JSONL export against its integrity manifest sidecar (MEMG-15).
+    ///
+    /// GIL Policy: RELEASED — allows Python threads to run during verification.
+    ///
+    /// Reads ``<path>.manifest.json`` when present and recomputes the sha256
+    /// over the file bytes. ``status`` is ``"ok"`` (digest match),
+    /// ``"mismatch"`` (digest diverged) or ``"no_manifest"`` (pre-manifest
+    /// export — not verifiable, never reported as ``"ok"``). Integrity, not
+    /// authenticity: an actor who edits the file and recomputes the manifest
+    /// is not detected (see ``limits``).
+    ///
+    /// Args:
+    ///     path: Path to a JSONL file previously produced by
+    ///         ``export_namespace()`` or ``export_all()``.
+    ///
+    /// Returns:
+    ///     dict: Verification report with keys ``schema_version``, ``path``,
+    ///     ``status``, ``expected_sha256``, ``actual_sha256``, ``records``,
+    ///     ``namespaces``, and ``limits``.
+    ///
+    /// Raises:
+    ///     StorageError: If the export file cannot be read.
+    ///     ValueError: If the sidecar is not a VantaDB export manifest.
+    ///     RuntimeError: For any other engine-level failure.
+    ///
+    /// Example:
+    ///     ```python
+    ///     >>> import tempfile
+    ///     >>> from vantadb_py import Client
+    ///     >>> db = Client(":memory:", backend="memory")
+    ///     >>> db.put("agent/main", "task-1", "alpha")
+    ///     >>> with tempfile.TemporaryDirectory() as tmp:
+    ///     ...     path = f"{tmp}/export.jsonl"
+    ///     ...     db.export_all(path)
+    ///     ...     db.verify_export_integrity(path)["status"]
+    ///     'ok'
+    ///     ```
+    fn verify_export_integrity(&self, py: Python, path: &str) -> PyResult<Py<PyAny>> {
+        let _g = enter(&self.op_gate)?;
+        let engine = self.engine.clone();
+        let path = path.to_string();
+        let verification = py
+            .detach(move || engine.verify_export_integrity(&path))
+            .map_err(map_vanta_error)?;
+        export_verification_to_pydict(py, &verification)
+    }
+
+    /// Embed a batch of texts with the active embedding provider.
+    ///
+    /// GIL Policy: RELEASED — inference (local ONNX or HTTP) runs detached.
+    ///
+    /// Returns the same envelope as the MCP ``embed_texts`` tool:
+    /// ``{embeddings, model, dim, dimensions, count, fallback}`` plus
+    /// ``warning`` when ``fallback`` is true (a degraded provider is always
+    /// announced, never silent).
+    ///
+    /// Args:
+    ///     texts: Batch of non-empty strings (max 128 per call).
+    ///
+    /// Returns:
+    ///     dict: ``embeddings`` (list of float lists), ``model`` (effective
+    ///     provider name), ``dim``/``dimensions``, ``count``, ``fallback``
+    ///     (bool, ``true`` = provider unavailable), and ``warning``.
+    ///
+    /// Raises:
+    ///     UnsupportedError: This build has no embedding provider compiled in,
+    ///         the provider is degraded while ``VANTADB_STRICT_EMBEDDINGS`` is
+    ///         true (the default), or the provider call failed.
+    ///     ValueError: ``texts`` is empty, has more than 128 items, or an item
+    ///         is empty / contains a NUL byte.
+    ///
+    /// Example:
+    ///     ```python
+    ///     >>> from vantadb_py import Client
+    ///     >>> db = Client(":memory:", backend="memory")
+    ///     >>> db.embed_texts(["hola"])  # doctest: +SKIP
+    ///     {'embeddings': [[...]], 'model': 'local', 'dim': 384, ...}
+    ///     ```
+    fn embed_texts(&self, py: Python, texts: Vec<String>) -> PyResult<Py<PyAny>> {
+        if texts.is_empty() {
+            return Err(ValidationError::new_err("texts must not be empty"));
+        }
+        if texts.len() > MAX_EMBED_BATCH {
+            return Err(ValidationError::new_err(format!(
+                "texts exceeds the maximum of {MAX_EMBED_BATCH} items per call"
+            )));
+        }
+        for (idx, text) in texts.iter().enumerate() {
+            if text.trim().is_empty() {
+                return Err(ValidationError::new_err(format!(
+                    "texts[{idx}] must not be empty"
+                )));
+            }
+            if text.contains('\0') {
+                return Err(ValidationError::new_err(format!(
+                    "texts[{idx}] contains a NUL byte"
+                )));
+            }
+        }
+        // No `op_gate` here: inference touches the process-global provider, not
+        // this handle's engine, and holding the gate for seconds would make
+        // every other call on the same client fail with a misleading
+        // "database is closing" (review M3).
+        let (embeddings, fallback, warning) = py
+            .detach(move || embed_texts_via_provider(&texts))
+            .map_err(UnsupportedError::new_err)?;
+        // The reported model is the one the factory ACTUALLY built: an
+        // `embed-local`-only build ignores `VANTADB_EMBEDDING_PROVIDER` and
+        // always uses the local ONNX provider (`src/llm.rs:139-149`), so
+        // echoing the env var there would name a different vector space
+        // (review M5).
+        #[cfg(all(feature = "embed-local", not(feature = "remote-inference")))]
+        let model = "local".to_string();
+        #[cfg(not(all(feature = "embed-local", not(feature = "remote-inference"))))]
+        let model =
+            std::env::var("VANTADB_EMBEDDING_PROVIDER").unwrap_or_else(|_| "ollama".to_string());
+        embed_texts_to_pydict(py, embeddings, &model, fallback, warning)
+    }
+
+    /// Probe the embedding setup (DEF-08 visible-fallback probe).
+    ///
+    /// Returns the same snapshot the MCP ``capabilities`` tool exposes under
+    /// ``embedding``: ``{provider, fallback, reason, detail, model_dir,
+    /// model_present, notice, status, ready}``. ``fallback`` is ``None`` when
+    /// not applicable (remote provider, or a build without ``embed-local``);
+    /// ``status`` distinguishes ``Ready`` / ``StrictUnavailable`` /
+    /// ``DegradedDummy`` / ``ModelUnusable`` / ``NotApplicable``.
+    fn embedding_health(&self, py: Python) -> PyResult<Py<PyAny>> {
+        let health = vantadb::embedding_health::embedding_health();
+        embedding_health_to_pydict(py, &health)
     }
 
     /// Import records from a VantaDB memory JSONL export.

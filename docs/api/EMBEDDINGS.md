@@ -174,8 +174,9 @@ VANTADB_LOCAL_MODEL=embeddings/models/multilingual-e5-small/onnx
 | **Hybrid** `src/search/` | `query_vector` + `text_query` → RRF; dim must match docs |
 | **SQL** `src/physical_plan/vector.rs` (`PhysicalVectorSearch`) | The IQL vector condition `<field> ~ "hola mundo", min = 0.88` embeds through the provider selected by `VANTADB_EMBEDDING_PROVIDER` (`ollama` / `openai` / `local`); a provider failure is an **error**, not 0 hits (FIND-413). There is **no** `VECTOR_SEARCH(...)` function in the IQL grammar (`src/parser/grammar.rs`) |
 | **vanta-memory L1** | `L1DedupConfig::with_local_provider(Arc<dyn EmbeddingProvider>)` uses `LocalOnnxProvider` instead of hash dim=8 |
-| **MCP** `vantadb-mcp` | `embed_texts { texts: string[], model?: string } -> { embeddings: float[][] }` reuses `embed_batch` |
-| **Python/TS SDK** | BYO-vector remains; `embed-local` is Rust-side (Python can call via `maturin` + bench `benchmarks/embed_bench.py`) |
+| **MCP** `vantadb-mcp` | `embed_texts { texts: string[], model?: string } -> { embeddings, model, dim, count, fallback, warning? }` reuses `embed_batch` (EMB-13 envelope) |
+| **Python SDK** `vantadb-python` | `Client.embed_texts(texts)` returns the same EMB-13 envelope; `Client.embedding_health()` is the DEF-08 probe. Needs the crate built with `--features embed-local` or `--features remote-inference` (off by default): without one it fails closed with the remedy and serves **no** deterministic vectors (FIND-325) |
+| **TS SDK** `vantadb-ts` | `Client.embedTexts` / `Client.embeddingHealth` keep the WASM `Client` honest (it ships no provider → `VANTADB_NOT_SUPPORTED`, FIND-255); `NativeVantaDB.embedTexts` (the `vantadb-node` adapter) is the path that actually forwards `embed_texts` once the addon exposes it (EGO-07 / FIND-326) |
 
 ## `embed_on_put` — inferir el vector al escribir (opt-in, apagado por defecto)
 

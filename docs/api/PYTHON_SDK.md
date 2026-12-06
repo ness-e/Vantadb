@@ -1132,6 +1132,41 @@ report = db.export_all("/tmp/full_backup.jsonl")
 print(f"All-namespace export: {report}")
 ```
 
+#### `verify_export_integrity()`
+
+```python
+db.verify_export_integrity(path: str) -> dict
+```
+
+Verify a JSONL export against its `<path>.manifest.json` sidecar (MEMG-15, FIND-310). Returns `schema_version`, `path`, `status`, `expected_sha256`, `actual_sha256`, `records`, `namespaces`, and `limits`. `status` is `"ok"` (digest match), `"mismatch"` (digest diverged) or `"no_manifest"` (pre-manifest export — not verifiable, never reported as `"ok"`). Integrity, not authenticity: an actor who edits the file and recomputes the manifest is not detected (the declared boundary travels in `limits`). GIL-released.
+
+```python
+db.export_all("/tmp/full_backup.jsonl")
+print(db.verify_export_integrity("/tmp/full_backup.jsonl")["status"])  # "ok"
+```
+
+#### `embed_texts()`
+
+```python
+db.embed_texts(texts: list[str]) -> dict
+```
+
+Embed a batch of 1-128 non-empty texts with the active embedding provider. Returns the same envelope as the MCP `embed_texts` tool (EMB-13): `embeddings`, `model` (effective provider), `dim`/`dimensions`, `count`, `fallback`, and `warning` when `fallback` is true — a degraded provider always announces itself, and deterministic dummy vectors are never served (FIND-681). GIL-released.
+
+The provider is selected once per process with `VANTADB_EMBEDDING_PROVIDER`, so a build with no embedding feature (`--features embed-local` or `--features remote-inference`) raises `UnsupportedError` naming the remedy instead of returning fake vectors (FIND-325). In strict mode (`VANTADB_STRICT_EMBEDDINGS`, default on — FIND-692) a degraded provider is an error too.
+
+```python
+vectors = db.embed_texts(["hola"]).get("embeddings")  # requires an embedding feature
+```
+
+#### `embedding_health()`
+
+```python
+db.embedding_health() -> dict
+```
+
+The DEF-08 visible-fallback probe, identical to the MCP `capabilities` tool's `embedding` object: `provider`, `fallback` (`true` degraded / `false` verified / `None` not applicable), `reason`, `detail`, `model_dir`, `model_present`, `notice`, `status` (`Ready` | `StrictUnavailable` | `DegradedDummy` | `ModelUnusable` | `NotApplicable`) and `ready`.
+
 #### `import_file()`
 
 ```python

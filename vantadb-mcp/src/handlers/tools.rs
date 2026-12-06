@@ -22,16 +22,16 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools.
 // Defaults are pessimistic (readOnlyHint false, destructiveHint true,
 // idempotentHint false, openWorldHint true) — we set them explicitly.
-// Summary (90 tool definitions, 49 base + 41 extend; WIRE-02 lists 84 across
+// Summary (91 tool definitions, 50 base + 41 extend; WIRE-02 lists 85 across
 // profiles and absorbs 6 `code_*` projections as dispatch-only, on top of the
 // 2 API-04 aliases `search_memory`/`collection_list` — all 8 absorbed names
 // stay dispatchable through their canonical listed tool):
-// - readOnlyHint true (49 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
+// - readOnlyHint true (50 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
 // - readOnlyHint false (41 tools): memory_put, memory_put_batch, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index
 // - destructiveHint true (13 tools): memory_delete, memory_delete_by_filter, memory_supersede, remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote
-// - destructiveHint false (77 tools): all others — additive or read-only
-// - idempotentHint true (67 tools): all readOnly true (49) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index); idempotentHint false (23 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
-// - openWorldHint true (3 tools): wiki_ingest, bulk_import_file, code_index — host filesystem path
+// - destructiveHint false (78 tools): all others — additive or read-only
+// - idempotentHint true (68 tools): all readOnly true (50) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index); idempotentHint false (23 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
+// - openWorldHint true (4 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index — host filesystem path
 // - openWorldHint false (87 tools): closed embedded DB
 // This comment intentionally contains readOnlyHint, destructiveHint, idempotentHint, openWorldHint literals for grep coverage verification (MCP-38 contract: every listed tool carries the 4 hints; `rg -o` reaches ≥70 hits across src — no hand-maintained grand totals: measure with `rg -o "readOnlyHint|destructiveHint|idempotentHint|openWorldHint" <paths> | measure` at review time).
 // Example annotation block per tool: {"title":"...","readOnlyHint":bool,"destructiveHint":bool,"idempotentHint":bool,"openWorldHint":bool}
@@ -1037,6 +1037,24 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
             }
         },
         {
+            "name": "verify_export_integrity",
+            "description": "Verifies a JSONL export file on the host filesystem against its `<path>.manifest.json` integrity sidecar (MEMG-15). Returns {status: 'ok'|'mismatch'|'no_manifest', path, expected_sha256, actual_sha256, records, namespaces, limits} — 'no_manifest' means a pre-manifest export and is never reported as 'ok'. Integrity, not authenticity: an actor who edits the file and recomputes the manifest is not detected. Note: the inline 'export' tool returns JSONL as text and carries no sidecar, so it cannot be verified — use the CLI/SDK file export for verifiable exports.",
+            "annotations": {
+                "title": "Verify Export Integrity",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to the JSONL export file on the host running the MCP server (its .manifest.json sidecar is read next to it)" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
             "name": "bulk_import_file",
             "description": "Bulk-imports records from a binary .vdbdump file on the host filesystem (bypasses per-record validation for raw throughput). Returns a report with total_records, batches_committed, and duration_ms.",
             "annotations": {
@@ -1399,8 +1417,9 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             set
         }
         Full => {
-            // Full profile (82 listed tools): all listed base + extended
-            // families. The 6 absorbed `code_*` projections stay dispatch-only
+            // Full profile (85 listed tools, measured 2026-12-06 —
+            // `initialize` derives the count from `listed_tool_count`, never
+            // from this comment): all listed base + extended families. The 6 absorbed `code_*` projections stay dispatch-only
             // (WIRE-02) — the listed code surface is `code_search` + `code_explore`.
             // Add all base tools (already in memory_tools) plus extended modules
             let dev_tools = [
@@ -1428,6 +1447,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
                 "snapshot_restore",
                 "export",
                 "import",
+                "verify_export_integrity",
                 "bulk_import_file",
                 "bulk_import_stream",
                 "inject_context",
@@ -3407,6 +3427,51 @@ pub fn handle_tools_call(
                 ))));
             }
             Ok(text_content(jsonl))
+        }
+
+        // MEMG-15 (FIND-310): verify a JSONL export against its manifest
+        // sidecar. Read-only; `no_manifest` is a status, not an error.
+        "verify_export_integrity" => {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| McpError::invalid_params("Missing 'path'").to_json())?;
+            // Surface-level shape check (MCP-34 spirit): a null byte or a `..`
+            // segment is refused before touching the filesystem. `validate_safe_path`
+            // is NOT used here on purpose — it goes through `validate_identifier`,
+            // which rejects `:` and therefore every Windows absolute path.
+            if path.contains('\0')
+                || path.split(['/', '\\']).any(|segment| segment == "..")
+            {
+                return Err(McpError::invalid_params(
+                    "'path' must be a safe filesystem path (no '..' or null bytes)",
+                )
+                .to_json());
+            }
+            // A directory, device or FIFO would block `sha256_file` (it reads to
+            // EOF with no size cap) and a stdio server would hang with it.
+            match std::fs::metadata(path) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => {
+                    return Ok(error_content_mcp(McpError::invalid_params(format!(
+                        "'{path}' is not a regular file"
+                    ))));
+                }
+                Err(e) => {
+                    return Ok(error_content_mcp(McpError::invalid_params(format!(
+                        "cannot read '{path}': {e}"
+                    ))));
+                }
+            }
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.verify_export_integrity(path) {
+                Ok(verification) => match serde_json::to_value(&verification) {
+                    Ok(v) => Ok(text_content(serialize_content(&v))),
+                    Err(e) => Ok(error_content_mcp(McpError::internal_error(format!(
+                        "Verify Export Error: {e}"
+                    )))),
+                },
+                Err(e) => Ok(error_content_vanta(e)),
+            }
         }
 
         "import" => {
@@ -5427,11 +5492,11 @@ mod tests {
             );
         }
 
-        // Full profile should still list 84 tools (WIRE-02 invariant)
+        // Full profile should still list 85 tools (WIRE-02 invariant)
         let full_set = profile_allowed_tools(McpProfile::Full);
         assert_eq!(
             full_set.len(),
-            84,
+            85,
             "Full profile count drift: {}",
             full_set.len()
         );

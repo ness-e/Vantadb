@@ -227,7 +227,7 @@ fn test_bugfix_mcp_tools_list_exposure() {
     };
     let full_res = handle_tools_list(&full_config).unwrap();
     let full_tools = full_res["tools"].as_array().unwrap();
-    assert_eq!(full_tools.len(), 84, "Full profile must list 84 tools");
+    assert_eq!(full_tools.len(), 85, "Full profile must list 85 tools");
     assert!(full_tools.iter().any(|t| t["name"] == "bugfix_record"));
     assert!(full_tools.iter().any(|t| t["name"] == "bugfix_query"));
 

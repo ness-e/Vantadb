@@ -3523,10 +3523,19 @@ impl Embedded {
         let mut magic = [0u8; 8];
         reader.read_exact(&mut magic)?;
         if &magic != b"VDBJSON\n" {
+            // FIND-240: a JSONL export (`export_all` / `export_namespace`
+            // output) starts with `{` — name its inverse instead of leaving
+            // the user with the expected magic and nothing to do about it.
+            let hint = if magic[0] == b'{' {
+                " — this looks like a JSONL export (one object per line, export_all/export_namespace \
+                 output); import it with import_file instead of bulk_import"
+            } else {
+                ""
+            };
             return Err(Error::Validation {
                 field: "header".into(),
                 reason: format!(
-                    "invalid magic bytes: expected VDBJSON\\n, got {:?}",
+                    "invalid magic bytes: expected VDBJSON\\n, got {:?}{hint}",
                     std::str::from_utf8(&magic).unwrap_or("??")
                 ),
             });

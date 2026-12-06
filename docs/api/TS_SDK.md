@@ -509,6 +509,9 @@ Check whether the subgraph reachable from the given roots is a Directed Acyclic 
 |--------|-------------|
 | `exportNamespace(path, namespace)` | Export a namespace as JSONL |
 | `exportAll(path)` | Export all namespaces as JSONL |
+| `verifyExportIntegrity(path)` | Verify a JSONL export against its `.manifest.json` sidecar (`ok`/`mismatch`/`no_manifest`); `VANTADB_NOT_SUPPORTED` until the native binding forwards it (FIND-310) |
+| `embedTexts(texts)` | Embed a batch (≤128) with the active provider — EMB-13 envelope `{embeddings, model, dim, count, fallback, warning?}`; fails closed with `VANTADB_NOT_SUPPORTED` until the native binding forwards `embed_texts` (FIND-326) |
+| `embeddingHealth()` | Embedding setup probe (DEF-08); same fail-closed contract (FIND-326) |
 | `importRecords(records)` | Import records from a `MemoryRecord[]` array |
 | `importFile(path)` | Import records from a JSONL file |
 

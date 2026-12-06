@@ -360,6 +360,59 @@ export interface ExportReport {
   duration_ms: number;
 }
 
+/**
+ * Result of an export integrity verification (MEMG-15, FIND-310).
+ *
+ * Mirrors the Rust `ExportIntegrityVerification`. `status` is `"ok"` (digest
+ * match), `"mismatch"` (digest diverged) or `"no_manifest"` (pre-manifest
+ * export — not verifiable, never reported as `"ok"`). Integrity, not
+ * authenticity — see `limits`.
+ */
+export interface ExportIntegrityVerification {
+  schema_version: number;
+  path: string;
+  status: "ok" | "mismatch" | "no_manifest";
+  expected_sha256: string | null;
+  actual_sha256: string;
+  records: number;
+  namespaces: string[];
+  limits: string[];
+}
+
+/**
+ * Embedding envelope (FIND-325/FIND-326) — identical shape to the MCP
+ * `embed_texts` tool result (EMB-13): `fallback: true` always travels with a
+ * `warning`, and deterministic dummy vectors are never served silently.
+ */
+export interface EmbedTextsResult {
+  embeddings: number[][];
+  /** Effective provider name (`VANTADB_EMBEDDING_PROVIDER`, default `ollama`). */
+  model: string;
+  dim: number;
+  dimensions: number;
+  count: number;
+  /** `true` = the provider is degraded; `warning` explains why. */
+  fallback: boolean;
+  warning?: string;
+}
+
+/**
+ * Embedding setup probe (DEF-08 visible-fallback probe, FIND-326) — mirrors
+ * the Rust `EmbeddingHealth` exposed by the MCP `capabilities` tool.
+ */
+export interface EmbeddingHealth {
+  provider: string;
+  /** `true` = degraded, `false` = verified, `null` = not applicable. */
+  fallback: boolean | null;
+  reason: string | null;
+  detail: string | null;
+  model_dir: string | null;
+  model_present: boolean | null;
+  notice: string | null;
+  status: string | null;
+  ready: boolean;
+}
+
 /** Filter operators (PascalCase — wire-compatible with the core `FilterOp`). */
 export type FilterOp = "Eq" | "Neq" | "Gt" | "Gte" | "Lt" | "Lte";
 

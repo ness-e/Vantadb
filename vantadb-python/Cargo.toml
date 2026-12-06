@@ -32,3 +32,12 @@ vanta-memory = { workspace = true }
 
 [lints]
 workspace = true
+
+[features]
+# FIND-325: embedding surface. Off by default — a default build (`maturin
+# develop`) reports "no embedding provider compiled in" from `embed_texts`
+# instead of serving deterministic dummy vectors (FIND-681). Enabling either
+# feature is a packaging decision (local ONNX ships ort + ~470 MB of weights;
+# `remote-inference` pulls reqwest/rustls for ollama/openai).
+embed-local = ["vantadb/embed-local"]
+remote-inference = ["vantadb/remote-inference"]
