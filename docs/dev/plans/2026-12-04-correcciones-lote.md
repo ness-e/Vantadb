@@ -471,3 +471,16 @@ Retirarlas del Backlog como "completadas" sería premiar el test que no corre.
 
 **Prioridad sugerida:** `FIND-1007` (Alta: números publicados contaminados) y `FIND-1004`
 (Media: los tests de seguridad no gatean). El resto puede esperar al desbloqueo del Backlog.
+
+## Hallazgos del cierre (2026-12-06) — 5, a ejecutar en este plan
+
+> Descubiertos al cerrar la tanda anterior. Los cinco entran al mismo lote: el objetivo
+> sigue siendo no hacer crecer la cola.
+
+| ID | Sev | Qué | Zona |
+|---|---|---|---|
+| `FIND-1017` | 🟡 Media | el witness de caos no corre en el gate de desarrollo (solo `--profile chaos`, semanal) | `.config/nextest.toml`, `.github/workflows/` |
+| `FIND-1018` | 🟡 Media | arista `derived_from` colgante tras `forget` Hard | `src/sdk/api/memory.rs` |
+| `FIND-1019` | 🟢 Baja | `error.rs:523` llama «repair» a un comando destructivo | `src/error.rs` |
+| `FIND-1020` | 🟡 Media | 9 de ~26 parámetros de `FIND-243` siguen con `&str` y trapean | `vantadb-wasm/src/lib.rs` |
+| `FIND-1021` | 🟢 Baja | tercera copia del N+1 de tombstones | `src/sdk/api/graph.rs` |
