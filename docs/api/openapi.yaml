@@ -512,6 +512,75 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v2/records/{ns}/{key}/quarantine:
+    post:
+      summary: Review the quarantine queue
+      description: >-
+        FIND-188 (ADR-046 §D5): the way **out** of quarantine over HTTP. `POST /records` already
+        accepts the T1 write flag (`quarantine`) and `POST /search` the T3
+        `include_quarantined` view, so without these ops a client could create and see quarantined
+        content but never resolve it — and a quarantined record is excluded from the default
+        **search/list/recall** paths and is **never** purged by TTL, i.e. retained forever. (The
+        point-read `GET /records/{ns}/{key}` still returns it with the quarantine state visible.)
+
+        `op=apply` (T1d) quarantines an existing record post-hoc and is idempotent (an already
+        quarantined record is returned as-is); the applier is `system:quarantine_apply` and the
+        review deadline comes from config (never auto-promotes). `op=promote` (T2) clears the four
+        quarantine fields so the record becomes visible to default retrieval again — a state
+        change, the `version` is untouched; if its TTL already lapsed the next sweep may purge it.
+        `op=reject` (T4) **deletes** the record — destructive, and the call itself is the
+        confirmation. Both transitions are audited.
+      operationId: recordQuarantine
+      tags:
+        - Records
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/NamespacePath"
+        - $ref: "#/components/parameters/KeyPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [op]
+              properties:
+                op:
+                  type: string
+                  enum: [apply, promote, reject]
+                  description: apply (T1d) | promote (T2) | reject (T4, deletes)
+                reason:
+                  type: string
+                  description: >-
+                    Stable reason code for `op=apply` — `explicit_write` (default) |
+                    `unreviewed_import` | `derived_promotion` | `policy_match`. Ignored by
+                    promote/reject.
+      responses:
+        "200":
+          description: >-
+            Resulting quarantine state for apply/promote
+            (`namespace`, `key`, `op`, `quarantined_at_ms`, `quarantine_reason`,
+            `quarantined_by`, `quarantine_review_due_ms`, `version`) or
+            `{namespace, key, op: "reject", rejected}` for reject.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v2/list:
     get:
       summary: List records
@@ -549,6 +618,16 @@ paths:
           description: JSON-encoded filter ops
           schema:
             type: string
+        - name: include_quarantined
+          in: query
+          description: >-
+            FIND-188: opt in to the quarantine view. Default false excludes quarantined records
+            from list (the point-read `GET /records/{ns}/{key}` still returns them with state
+            visible); `list` is the only enumeration path (search needs a query), so this is how
+            the review queue is discovered before `POST /records/{ns}/{key}/quarantine`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Page of records
@@ -2135,6 +2214,16 @@ components:
           nullable: true
           enum: [jsonl, bulk]
           description: File format when `path` is set; default jsonl
+        quarantine:
+          type: boolean
+          nullable: true
+          default: false
+          description: >-
+            FIND-188 (ADR-046 §D5, T1c): mark every imported record that does not already carry
+            quarantine state as `unreviewed_import` (applier `system:import`). Records imported
+            with their own state keep it verbatim (roundtrip fidelity). Rejected with `400` on
+            `format: "bulk"` (raw engine-path ingest, no per-record validation) rather than
+            silently ignored: an unhonoured trust control must not return 200.
 
     # ── Generic envelopes ──
 

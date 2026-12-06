@@ -195,6 +195,10 @@ pub fn app_with_cors(state: Arc<ServerState>, rpm: u32, allowed_origins: &[Strin
             "/api/v2/records/{ns}/{key}/versions",
             get(super::handlers::records_versions),
         )
+        .route(
+            "/api/v2/records/{ns}/{key}/quarantine",
+            post(super::handlers::records_quarantine),
+        )
         .route("/api/v2/list", get(super::handlers::records_list))
         .route("/api/v2/search", post(super::handlers::records_search))
         .route(

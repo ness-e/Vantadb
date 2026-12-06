@@ -91,6 +91,7 @@ Two clarifications on the semantics:
 | Surface | Namespace source | Scoped credential |
 |---|---|---|
 | `GET /api/v2/records/{ns}/{key}` (+`/versions`) | path | enforced |
+| `POST /api/v2/records/{ns}/{key}/quarantine` | path | enforced (`apply`/`promote`/`reject` are namespace-scoped like the record ops) |
 | `POST /api/v2/records` | body (`namespace`) | enforced |
 | `POST /api/v2/records/batch` | body (every item) | enforced — any foreign namespace denies the whole batch |
 | `DELETE /api/v2/records/{ns}/{key}` | path | enforced |
@@ -405,10 +406,65 @@ use — and break every array consumer, to guard a configuration the operator
 opted into. Use `?version=<n>` for a point-read. Revisit if a deployment with
 the cap disabled shows histories large enough to matter.
 
-### `GET /api/v2/list?namespace=<ns>&limit=100&cursor=<cursor>&filter_ops=<json>`
+### `POST /api/v2/records/{ns}/{key}/quarantine`
+
+The way **out** of quarantine (`FIND-188`, ADR-0046 §D5). `POST /records` already
+accepts the write flag (`quarantine: true`, T1) and `POST /search` the
+`include_quarantined` view (T3), so without these ops a client could create and
+see quarantined content but never resolve it — and a quarantined record is
+excluded from the default **search/list/recall** paths **and never purged by
+TTL**, i.e. retained forever (the point-read `GET` still returns it with the
+state visible; ADR-0046 §D5).
+
+Body: `op` (required) plus an optional `reason` for `apply`.
+
+| `op` | Clause | Effect |
+|------|--------|--------|
+| `apply` | T1d | Quarantines an existing record post-hoc. `reason` defaults to `explicit_write` (`unreviewed_import`, `derived_promotion`, `policy_match` are the other stable codes); the applier is `system:quarantine_apply` and the review deadline comes from config. Idempotent: an already-quarantined record is returned as-is. |
+| `promote` | T2 | Clears the four quarantine fields so the record is visible to default retrieval again. A **state** change, not a content change: `version` is untouched. If its TTL already lapsed, the next sweep may purge it. |
+| `reject` | T4 | **Deletes** the record (destructive — the call itself is the confirmation). Both the delete and the rejection are audited. |
+
+`reject` is not a duplicate of `DELETE /api/v2/records/{ns}/{key}`: the generic
+DELETE also removes a quarantined record, but `reject` is the only path that
+**guards** on the state (a non-quarantined record is an error, not a silent
+delete) and resolves a record hidden by a lapsed TTL (`get_including_expired`,
+`FIND-250`) so T4 stays a real exit for the pathological case. The audit trail
+differs too (`quarantine_reject` on top of `delete`).
+
+```json
+{ "op": "apply", "reason": "policy_match" }
+```
+
+`apply`/`promote` respond with the resulting state; `reject` reports the deletion:
+
+```json
+{
+  "namespace": "agent/main",
+  "key": "imported-note",
+  "op": "apply",
+  "quarantined_at_ms": 1765000000000,
+  "quarantine_reason": "policy_match",
+  "quarantined_by": "system:quarantine_apply",
+  "quarantine_review_due_ms": 1767592000000,
+  "version": 3
+}
+```
+
+An unknown `op` is a `400` with the supported list — never a silent no-op. The
+response shape matches the MCP `memory_quarantine` tool.
+
+### `GET /api/v2/list?namespace=<ns>&limit=100&cursor=<cursor>&filter_ops=<json>&include_quarantined=<bool>`
 
 Cursor-paginated listing of records in a namespace. `cursor` is the opaque
 `next_cursor` from the previous page; `has_more` mirrors `next_cursor != null`.
+
+`include_quarantined` (`FIND-188`, ADR-0046 §D5; default `false`) opts in to the
+quarantine view: quarantined records are excluded from the default **search,
+list and recall** paths. `GET /api/v2/records/{ns}/{key}` still returns such a
+record with its quarantine state visible — never a 404 by design. This
+is the enumeration path for the review queue — `list` is the only endpoint that
+enumerates without a query — and the records it surfaces are resolved with
+`POST /api/v2/records/{ns}/{key}/quarantine`.
 
 ```json
 {
@@ -451,6 +507,13 @@ Export records to a JSONL file on the server. Body: `path` (required), optional
 Import records inline (`records`) or from a server-side file (`path`). With a file, set
 `format` to `jsonl` (default) or `bulk` for `.vdbdump` bulk files. `records` and `path`
 are mutually exclusive.
+
+`quarantine` (`FIND-188`, ADR-0046 §D5, T1c; default `false`): mark every imported
+record that does not already carry quarantine state as `unreviewed_import`
+(applier `system:import`). Records imported with their own state keep it verbatim —
+an export/import roundtrip reproduces the state exactly. Rejected with `400` on
+`format: "bulk"` (raw engine-path ingest, no per-record validation): a trust
+control that cannot be honoured fails closed instead of returning 200.
 
 Both `POST /api/v2/export` and `POST /api/v2/import` keep a **verb path, by
 decision** (`FIND-158`): they are one-shot actions around data that crosses the
@@ -933,6 +996,7 @@ refuses to start without a key regardless of host.
 | `GET` | `/api/v2/records/{ns}/{key}` | Bearer (if configured) | Records | Get record |
 | `DELETE` | `/api/v2/records/{ns}/{key}` | Bearer (if configured) | Records | Delete record (tombstone) |
 | `GET` | `/api/v2/records/{ns}/{key}/versions` | Bearer (if configured) | Records | List record versions |
+| `POST` | `/api/v2/records/{ns}/{key}/quarantine` | Bearer (if configured) | Records | Quarantine ops: apply (T1d) / promote (T2) / reject (T4) |
 | `GET` | `/api/v2/list` | Bearer (if configured) | Records | Paginated record list |
 | `POST` | `/api/v2/export` | Bearer (if configured) | Records | Export records to JSONL file |
 | `POST` | `/api/v2/import` | Bearer (if configured) | Records | Import records (inline/file) |

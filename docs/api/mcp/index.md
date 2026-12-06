@@ -19,7 +19,7 @@ To avoid overwhelming an agent's context window with dozens of granular database
 | Profile | Target Environment | Tools | Description |
 |---|---|:---:|---|
 | **`McpProfile::Brain`** (default) | AI IDEs / Coding Agents | 16 | Cognitive memory surface including the meta-dispatch router. |
-| **`McpProfile::Full`** | DB Administration | 84 | Complete engine introspection, raw queries, and index maintenance. |
+| **`McpProfile::Full`** | DB Administration | 86 | Complete engine introspection, raw queries, and index maintenance. |
 | Other profiles (`agent`, `dev`, `memory`) | Scoped integrations | varies | Additional profiles exist; tool counts are reported by the server at startup. |
 
 Tool counts are build-dependent and reported by the server itself at
@@ -43,7 +43,7 @@ Graph & dispatch: `vanta_graph`, `vanta_dispatch`
 Bugfix context: `bugfix_record`, `bugfix_query`
 Assembly & threads: `context_assemble`, `thread_send`
 
-## 3. `McpProfile::Full` Tool Surface (84 tools)
+## 3. `McpProfile::Full` Tool Surface (86 tools)
 
 Structured JSON schemas are advertised per tool via `tools/list` — tool
 names are listed here, schemas are not repeated to avoid drift:

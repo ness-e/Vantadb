@@ -227,7 +227,7 @@ fn test_bugfix_mcp_tools_list_exposure() {
     };
     let full_res = handle_tools_list(&full_config).unwrap();
     let full_tools = full_res["tools"].as_array().unwrap();
-    assert_eq!(full_tools.len(), 85, "Full profile must list 85 tools");
+    assert_eq!(full_tools.len(), 86, "Full profile must list 86 tools");
     assert!(full_tools.iter().any(|t| t["name"] == "bugfix_record"));
     assert!(full_tools.iter().any(|t| t["name"] == "bugfix_query"));
 
@@ -238,7 +238,7 @@ fn test_bugfix_mcp_tools_list_exposure() {
     };
     let agent_res = handle_tools_list(&agent_config).unwrap();
     let agent_tools = agent_res["tools"].as_array().unwrap();
-    assert_eq!(agent_tools.len(), 39, "Agent profile must list 39 tools");
+    assert_eq!(agent_tools.len(), 40, "Agent profile must list 40 tools");
     assert!(!agent_tools.iter().any(|t| t["name"] == "bugfix_record"));
     assert!(!agent_tools.iter().any(|t| t["name"] == "bugfix_query"));
 }

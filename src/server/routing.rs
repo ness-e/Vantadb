@@ -61,3 +61,7 @@ mod auth_tests;
 #[cfg(test)]
 #[path = "ttl_tests.rs"]
 mod ttl_tests;
+
+#[cfg(test)]
+#[path = "quarantine_tests.rs"]
+mod quarantine_tests;

@@ -281,6 +281,101 @@ pub async fn records_get(
     }
 }
 
+/// Body of `POST /api/v2/records/{ns}/{key}/quarantine` (FIND-188).
+#[derive(Deserialize, Debug)]
+pub struct QuarantineOpRequest {
+    /// `apply` (T1d: quarantine now) | `promote` (T2: back to active) |
+    /// `reject` (T4: delete — destructive, the call is the confirmation).
+    op: String,
+    /// Stable reason code for `op=apply` (`explicit_write` |
+    /// `unreviewed_import` | `derived_promotion` | `policy_match`; default
+    /// `explicit_write`). Validated by the core; ignored by promote/reject.
+    reason: Option<String>,
+}
+
+/// `POST /api/v2/records/{ns}/{key}/quarantine` (FIND-188, ADR-046 §D5).
+///
+/// The way OUT of quarantine over HTTP. `POST /records` already accepts the T1
+/// write flag and `POST /search` the T3 `include_quarantined` view, so without
+/// these three ops a client could create and see quarantined content but never
+/// resolve it — and a quarantined record is excluded from the default
+/// search/list/recall paths and never purged by TTL, i.e. retained forever.
+/// (The point-read `GET /records/{ns}/{key}` still returns it with its state
+/// visible; ADR-0046 §D5.) Thin wrapper over the SDK ops: the state machine,
+/// the reason-code validation and the review deadline stay in the core.
+#[tracing::instrument(skip(state))]
+pub async fn records_quarantine(
+    State(state): State<Arc<ServerState>>,
+    AxumPath((ns, key)): AxumPath<(String, String)>,
+    Json(req): Json<QuarantineOpRequest>,
+) -> Response {
+    // FIND-188: `op` is matched verbatim and case-sensitively — the MCP tool
+    // does the same, and both surfaces document `apply|promote|reject`. Owned
+    // because the DB closure must be `'static`.
+    let op = req.op.trim().to_string();
+    if !matches!(op.as_str(), "apply" | "promote" | "reject") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "success": false,
+                "error": format!(
+                    "invalid op '{}' — supported: apply, promote, reject",
+                    req.op
+                ),
+            })),
+        )
+            .into_response();
+    }
+    let reason = req.reason;
+    match run_db_op(&state, move |db| -> Result<serde_json::Value> {
+        let value = match op.as_str() {
+            "apply" => {
+                let record = db.quarantine_apply(&ns, &key, reason.as_deref())?;
+                quarantine_state_json(&record, "apply")
+            }
+            "promote" => {
+                let record = db.quarantine_promote(&ns, &key)?;
+                quarantine_state_json(&record, "promote")
+            }
+            _ => {
+                let rejected = db.quarantine_reject(&ns, &key)?;
+                serde_json::json!({
+                    "namespace": ns,
+                    "key": key,
+                    "op": "reject",
+                    "rejected": rejected,
+                })
+            }
+        };
+        Ok(value)
+    })
+    .await
+    {
+        Ok(value) => Json(value).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// Wire shape of the `apply`/`promote` replies of the quarantine endpoint
+/// (FIND-188). Kept field-for-field with the MCP `memory_quarantine` payload
+/// **today** — that is a convention, not a tested invariant: nothing forces the
+/// two to move together, so a new field must be added in both places
+/// (`src/server/handlers.rs` here and the `state` closure in
+/// `vantadb-mcp/src/handlers/tools.rs`). Unifying them behind one accessor on
+/// `MemoryRecord` is the declared follow-up.
+fn quarantine_state_json(record: &MemoryRecord, op: &str) -> serde_json::Value {
+    serde_json::json!({
+        "namespace": record.namespace,
+        "key": record.key,
+        "op": op,
+        "quarantined_at_ms": record.quarantined_at_ms,
+        "quarantine_reason": record.quarantine_reason,
+        "quarantined_by": record.quarantined_by,
+        "quarantine_review_due_ms": record.quarantine_review_due_ms,
+        "version": record.version,
+    })
+}
+
 /// Query params for `GET /api/v2/records/{ns}/{key}/versions`.
 ///
 /// **No `limit`/`cursor`, and that is a decision, not a gap** (FIND-158 /
@@ -407,6 +502,11 @@ pub struct ListParams {
     cursor: Option<String>,
     /// JSON array of `MemoryFilterItem`.
     filter_ops: Option<String>,
+    /// FIND-188 (ADR-046 §D5): opt in to the quarantine view. Default false —
+    /// quarantined records are excluded from list, and `list` is the only
+    /// enumeration path (search needs a query), so without this the review
+    /// queue could not be discovered over HTTP.
+    include_quarantined: Option<bool>,
 }
 
 #[tracing::instrument(skip(state))]
@@ -486,6 +586,7 @@ pub async fn records_list(
         // `has_more`); the response trims back to `limit` below.
         limit: limit.saturating_add(1),
         cursor,
+        include_quarantined: params.include_quarantined.unwrap_or(false),
     };
     match run_db_op(&state, move |db| {
         ListRecordsUseCase::execute(&ServerListPorts { db }, cmd)
@@ -780,6 +881,13 @@ pub struct ImportRequest {
     path: Option<String>,
     /// File format when `path` is set: `"jsonl"` (default) or `"bulk"`.
     format: Option<String>,
+    /// FIND-188 (ADR-046 §D5, T1c): mark every imported record that does not
+    /// already carry quarantine state as `unreviewed_import`. Records imported
+    /// with their own state keep it verbatim (roundtrip fidelity). Rejected
+    /// with `400` on `format: "bulk"` (raw engine-path ingest with no per-record
+    /// validation) — an unhonoured trust control must not return 200. Default
+    /// false.
+    quarantine: Option<bool>,
 }
 
 /// FIND-347: Enforce that HTTP `/api/v2/export` and `/api/v2/import` never read
@@ -826,6 +934,24 @@ pub async fn import_v2(
     State(state): State<Arc<ServerState>>,
     Json(req): Json<ImportRequest>,
 ) -> Response {
+    // FIND-188 (ADR-046 §D5, T1c): import-level quarantine flag. Fail closed on
+    // the one path that cannot honour it — `bulk` is a raw engine-path ingest
+    // with no per-record validation (MCP-25), so accepting the flag there would
+    // return 200 while the untrusted records stay ACTIVE: a silent no-op on a
+    // trust control. Same posture as an invalid quarantine op (400), not a
+    // prose-only caveat.
+    let quarantine = req.quarantine.unwrap_or(false);
+    if quarantine && req.format.as_deref() == Some("bulk") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "quarantine is not supported for format=\"bulk\" \
+                          (raw engine-path ingest, no per-record validation); use format=\"jsonl\"",
+            })),
+        )
+            .into_response();
+    }
     let records = req.records.clone();
     let path = req.path.clone();
     let format = req.format.clone();
@@ -833,14 +959,15 @@ pub async fn import_v2(
     // BulkImportReport); normalize to a JSON value to keep one response path.
     match run_db_op(&state, move |db| -> Result<serde_json::Value> {
         let value = if let Some(records) = records {
-            serde_json::to_value(db.import_records(records, false)?)
+            serde_json::to_value(db.import_records(records, quarantine)?)
                 .map_err(Error::serialization)?
         } else if let Some(path) = path {
             validate_http_export_import_path(db, &path)?;
             if format.as_deref() == Some("bulk") {
                 serde_json::to_value(db.bulk_import_file(&path)?).map_err(Error::serialization)?
             } else {
-                serde_json::to_value(db.import_file(&path, false)?).map_err(Error::serialization)?
+                serde_json::to_value(db.import_file(&path, quarantine)?)
+                    .map_err(Error::serialization)?
             }
         } else {
             return Err(Error::InvalidInput(

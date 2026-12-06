@@ -5306,7 +5306,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 84 listed tools (90 defined − 6 WIRE-02 absorbed code_*
+/// Verifies: 86 listed tools (92 defined − 6 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -5323,8 +5323,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        85,
-        "expected 85 listed tools (91 defined − 6 WIRE-02 absorbed), got {}",
+        86,
+        "expected 86 listed tools (92 defined − 6 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5332,6 +5332,7 @@ fn test_mcp_tool_annotations_coverage() {
         "memory_delete",
         "memory_delete_by_filter",
         "memory_supersede",
+        "memory_quarantine",
         "remove_edge",
         "delete_axiom",
         "collection_delete",
@@ -5503,8 +5504,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 84 listed tools (49 base + 41 extend − 6 WIRE-02 absorbed
-    // code_* projections; 91 defined total).
+    // Full profile — 86 listed tools (51 base + 41 extend − 6 WIRE-02 absorbed
+    // code_* projections; 92 defined total).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5513,8 +5514,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        85,
-        "Full profile should list 85 tools (91 defined − 6 WIRE-02 absorbed), got {}",
+        86,
+        "Full profile should list 86 tools (92 defined − 6 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
@@ -5536,8 +5537,8 @@ fn test_mcp_tool_profiles() {
         "Brain profile must include query_iql"
     );
 
-    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 39 tools
-    // (22 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
+    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 40 tools
+    // (23 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
     let agent_config = McpConfig {
         profile: McpProfile::Agent,
         ..McpConfig::default()
@@ -5546,13 +5547,13 @@ fn test_mcp_tool_profiles() {
     let agent_tools = agent_res["tools"].as_array().unwrap();
     assert_eq!(
         agent_tools.len(),
-        39,
-        "Agent profile should have 39 tools (22 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
+        40,
+        "Agent profile should have 40 tools (23 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
         agent_tools.len()
     );
 
-    // Dev profile — exact count after API-04 canonicalization: memory set (22)
-    // + dev-only tools (16) = 38. The original 35 cap was a Cursor budget
+    // Dev profile — exact count after API-04 canonicalization: memory set (23)
+    // + dev-only tools (16) = 39. The original 35 cap was a Cursor budget
     // heuristic, not a contract.
     let dev_config = McpConfig {
         profile: McpProfile::Dev,
@@ -5562,13 +5563,13 @@ fn test_mcp_tool_profiles() {
     let dev_tools = dev_res["tools"].as_array().unwrap();
     assert_eq!(
         dev_tools.len(),
-        38,
-        "Dev profile should have 38 tools (22 memory + 16 dev-only), got {}",
+        39,
+        "Dev profile should have 39 tools (23 memory + 16 dev-only), got {}",
         dev_tools.len()
     );
 
-    // Memory profile — exact count: 22 tools (core memory CRUD + search +
-    // list + recall + reinforce + embed_texts + verify_certificate; API-04
+    // Memory profile — exact count: 23 tools (core memory CRUD + search +
+    // list + recall + reinforce + quarantine + embed_texts + verify_certificate; API-04
     // removed 2 duplicate listings).
     let memory_config = McpConfig {
         profile: McpProfile::Memory,
@@ -5578,8 +5579,8 @@ fn test_mcp_tool_profiles() {
     let memory_tools = memory_res["tools"].as_array().unwrap();
     assert_eq!(
         memory_tools.len(),
-        22,
-        "Memory profile should have 22 tools, got {}",
+        23,
+        "Memory profile should have 23 tools, got {}",
         memory_tools.len()
     );
 
@@ -5832,7 +5833,7 @@ fn test_mcp_agent_default_surface() {
         "agent smoke: tools/list must stay ≤45, got {}",
         tools.len()
     );
-    assert_eq!(tools.len(), 39, "agent surface drift: {}", tools.len());
+    assert_eq!(tools.len(), 40, "agent surface drift: {}", tools.len());
 
     let names: std::collections::HashSet<&str> =
         tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -6398,8 +6399,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        85,
-        "expected 85 listed tools after WIRE-02 absorption, got {}",
+        86,
+        "expected 86 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }
@@ -7192,5 +7193,189 @@ fn test_mcp_search_abstention_signal_in_structured_content() {
     assert_eq!(
         out["structuredContent"]["abstention_reason"], "no_candidates_above_threshold",
         "{out}"
+    );
+}
+
+/// FIND-188: the quarantine review loop must be closable over MCP. `memory_put`
+/// accepts `quarantine:true` (T1) and `memory_list`/`memory_search` accept
+/// `include_quarantined` (T3), so without the T1d/T2/T4 ops an agent can create
+/// and see quarantined content but never resolve it — and a quarantined record
+/// is excluded from default retrieval and never purged by TTL (ADR-046 §D5),
+/// i.e. retained forever. `import` needs the T1c flag too.
+#[test]
+fn test_mcp_quarantine_lifecycle_ops_and_import_flag() {
+    use vantadb_mcp::{handle_tools_list, McpProfile};
+
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    let run = |name: &str, args: Value| {
+        handle_tools_call(
+            &Some(json!({"name": name, "arguments": args})),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect("tools/call")
+    };
+    let listed_keys = |include_quarantined: bool| -> Vec<String> {
+        let out = run(
+            "memory_list",
+            json!({"namespace": "find188", "limit": 50,
+                   "include_quarantined": include_quarantined}),
+        );
+        assert!(out["isError"].is_null(), "{out}");
+        out["content"][0]["text"]
+            .as_str()
+            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+            .and_then(|p| {
+                p["records"].as_array().map(|rs| {
+                    rs.iter()
+                        .filter_map(|r| r["key"].as_str().map(String::from))
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    };
+
+    // T1 over MCP: a quarantined write is invisible by default, visible on opt-in.
+    let out = run(
+        "memory_put",
+        json!({"namespace": "find188", "key": "untrusted", "payload": "alpha",
+               "quarantine": true}),
+    );
+    assert!(out["isError"].is_null(), "{out}");
+    assert!(
+        listed_keys(false).is_empty(),
+        "quarantined hidden by default"
+    );
+    assert_eq!(listed_keys(true), vec!["untrusted".to_string()]);
+
+    // T2: promote clears the state without bumping the version (state != content).
+    let before = run(
+        "memory_get",
+        json!({"namespace": "find188", "key": "untrusted"}),
+    );
+    let version_before = before["content"][0]["text"]
+        .as_str()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .and_then(|v| v["version"].as_u64())
+        .expect("version before promote");
+    let out = run(
+        "memory_quarantine",
+        json!({"namespace": "find188", "key": "untrusted", "op": "promote"}),
+    );
+    assert!(out["isError"].is_null(), "{out}");
+    assert_eq!(
+        out["structuredContent"]["quarantined_at_ms"],
+        Value::Null,
+        "promote clears the timestamp: {out}"
+    );
+    assert_eq!(
+        out["structuredContent"]["version"].as_u64(),
+        Some(version_before),
+        "T2 is a state change, not a content change: {out}"
+    );
+    assert_eq!(listed_keys(false), vec!["untrusted".to_string()]);
+
+    // T1d: apply quarantines an existing record post-hoc with the caller reason.
+    let out = run(
+        "memory_quarantine",
+        json!({"namespace": "find188", "key": "untrusted", "op": "apply",
+               "reason": "policy_match"}),
+    );
+    assert!(out["isError"].is_null(), "{out}");
+    let at = out["structuredContent"]["quarantined_at_ms"]
+        .as_u64()
+        .expect("apply sets the timestamp");
+    assert_eq!(
+        out["structuredContent"]["quarantine_reason"], "policy_match",
+        "{out}"
+    );
+    assert_eq!(
+        out["structuredContent"]["quarantined_by"], "system:quarantine_apply",
+        "{out}"
+    );
+    assert_eq!(
+        out["structuredContent"]["quarantine_review_due_ms"].as_u64(),
+        Some(at + 30 * 24 * 60 * 60 * 1000),
+        "D5d default review deadline is 30 days: {out}"
+    );
+    assert!(listed_keys(false).is_empty(), "apply hides it again");
+
+    // T4: reject deletes — destructive, and the call itself is the confirmation.
+    let out = run(
+        "memory_quarantine",
+        json!({"namespace": "find188", "key": "untrusted", "op": "reject"}),
+    );
+    assert!(out["isError"].is_null(), "{out}");
+    assert_eq!(out["structuredContent"]["rejected"], true, "{out}");
+    let got = run(
+        "memory_get",
+        json!({"namespace": "find188", "key": "untrusted"}),
+    );
+    assert_eq!(got["isError"], true, "rejected record is gone: {got}");
+
+    // Boundary: an unknown op is a validation error, not a silent no-op.
+    let invalid = handle_tools_call(
+        &Some(json!({"name": "memory_quarantine",
+                     "arguments": {"namespace": "find188", "key": "x", "op": "escalate"}})),
+        &executor,
+        &storage,
+        &cfg,
+    );
+    let err = invalid.expect_err("unknown op must fail");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("apply, promote, reject"),
+        "validation names the supported ops: {err}"
+    );
+
+    // T1c over MCP: `import` can mark a whole batch unreviewed_import.
+    let line = concat!(
+        r#"{"schema_version":1,"namespace":"find188","key":"imported","payload":"beta","#,
+        r#""metadata":{},"vector":null,"created_at_ms":1000,"updated_at_ms":1000,"#,
+        r#""version":1,"expires_at_ms":null}"#
+    );
+    let out = run(
+        "import",
+        json!({"content": format!("{line}\n"), "quarantine": true}),
+    );
+    assert!(out["isError"].is_null(), "{out}");
+    let report: Value = out["content"][0]["text"]
+        .as_str()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .expect("import report");
+    assert_eq!(report["quarantined"].as_u64(), Some(1), "{report}");
+    assert_eq!(report["inserted"].as_u64(), Some(1), "{report}");
+    assert!(listed_keys(false).is_empty(), "imported record is hidden");
+    assert_eq!(listed_keys(true), vec!["imported".to_string()]);
+
+    // The tool is listed, and it sits in the Memory profile (it writes the
+    // quarantine state of a memory record).
+    let listed = handle_tools_list(&cfg).expect("tools/list");
+    assert!(
+        listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "memory_quarantine"),
+        "memory_quarantine must be listed in the default profile"
+    );
+    let memory_cfg = McpConfig {
+        profile: McpProfile::Memory,
+        ..McpConfig::default()
+    };
+    let memory_listed = handle_tools_list(&memory_cfg).expect("memory tools/list");
+    assert!(
+        memory_listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "memory_quarantine"),
+        "memory_quarantine must be in the Memory profile"
     );
 }

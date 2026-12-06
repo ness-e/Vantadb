@@ -28,6 +28,10 @@ pub struct ListRecordsCommand {
     pub limit: usize,
     /// Zero-based offset into the merged (all-ns) or single-ns window.
     pub cursor: Option<usize>,
+    /// FIND-188 (ADR-046 §D5): opt-in quarantine view, passed straight to
+    /// `MemoryListOptions::include_quarantined`. Default false — quarantined
+    /// records stay out of the default list.
+    pub include_quarantined: bool,
 }
 
 /// Output of [`ListRecordsUseCase::execute`].
@@ -95,6 +99,7 @@ impl ListRecordsUseCase {
                 filter_ops: cmd.filter_ops,
                 limit: cmd.limit,
                 cursor: cmd.cursor,
+                include_quarantined: cmd.include_quarantined,
                 ..Default::default()
             };
             let page = ports.list_in(&ns, options)?;
@@ -114,6 +119,7 @@ impl ListRecordsUseCase {
                 filter_ops: cmd.filter_ops.clone(),
                 limit: fetch_limit,
                 cursor: None,
+                include_quarantined: cmd.include_quarantined,
                 ..Default::default()
             };
             let page = ports.list_in(&ns, options)?;
@@ -206,6 +212,7 @@ mod tests {
                 filter_ops: None,
                 limit,
                 cursor,
+                include_quarantined: false,
             }
         }
     }
@@ -371,6 +378,7 @@ mod tests {
             filter_ops: Some(filter.clone()),
             limit: 10,
             cursor: None,
+            include_quarantined: false,
         };
         // Act
         let _ = ListRecordsUseCase::execute(&ports, cmd).unwrap();
