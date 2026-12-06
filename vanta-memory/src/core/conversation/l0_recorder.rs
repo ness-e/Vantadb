@@ -360,6 +360,9 @@ impl L0Recorder {
                 metadata.insert("ai_generated".into(), Value::Bool(false));
             }
 
+            // MGR-09: L0 raw messages carry no TTL by policy — retention is the
+            // capture cursor + the `l0_consolidated/` marker (see
+            // `docs/dev/research/MGR-09-retention-policy.md`).
             self.db.put(MemoryInput {
                 namespace: session_ns.clone(),
                 key,

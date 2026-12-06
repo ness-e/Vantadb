@@ -13,18 +13,20 @@
 //! messages at indices `< protected_prefix` are already offloaded and are
 //! NEVER modified or deleted by any pass.
 //!
-//! Spill integration (MEMG-06): the engine also stays store-free for spill —
-//! the caller may pass an optional [`SpillSink`] and the mild cascade reports
-//! every message it replaces (with its full pre-compaction content) BEFORE
-//! the `[compacted N chars]` stub lands. Persistence lives outside the engine
-//! (`crate::context_engine::spill`).
+//! Spill integration (MEMG-06, extended by FIND-294): the engine also stays
+//! store-free for spill - the caller may pass an optional [`SpillSink`] and
+//! every pass that loses a payload (mild replacement, aggressive/emergency
+//! deletion, emergency truncation) reports it before the loss lands.
+//! Persistence lives outside the engine (`crate::context_engine::spill`).
 
 use crate::context_engine::compressor::{
     score_message, AggressiveBoundary, MemoryScoreMap, FLOOR_THRESHOLD, INITIAL_THRESHOLD,
     MIN_REPLACEMENTS_PER_PASS,
 };
 use crate::context_engine::mmd::TaskMemory;
-use crate::context_engine::token_estimator::{build_units, emergency_truncate, TokenEstimator};
+use crate::context_engine::token_estimator::{
+    build_units, emergency_truncate_with_spill, TokenEstimator,
+};
 use crate::context_engine::types::{
     ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError,
 };
@@ -59,22 +61,37 @@ pub struct AssembleOutput {
     pub boundary: Option<AggressiveBoundary>,
 }
 
-/// Outbound port for spill-to-disk of compacted content (MEMG-06).
+/// Outbound port for spill-to-disk of compacted content (MEMG-06, extended by
+/// FIND-294).
 ///
-/// The engine reports every message it is about to replace with a
-/// `[compacted N chars]` stub — carrying the full pre-compaction content —
-/// immediately BEFORE the replacement lands. Implementations persist that
-/// payload (see `crate::context_engine::SpillStorage` / `DbSpillSink`); the
-/// engine itself stays pure (no store access, no offload import).
+/// The engine reports every payload a compaction pass is about to lose —
+/// carrying the full pre-compaction content — immediately BEFORE the loss
+/// lands. Three cases reach the sink:
 ///
-/// Contract: called at most once per replaced message, never for messages
-/// that survive untouched. Implementations must not panic and should
-/// log-and-continue on persistence failures — the assembled context is the
-/// primary artifact, the spill is the recovery copy.
+/// 1. **replaced** (mild cascade): the message keeps its identity and its
+///    `content` becomes the `[compacted N chars]` stub; `original` has the
+///    payload that was replaced.
+/// 2. **deleted** (aggressive / emergency): the message leaves the history.
+///    `message.content` is still the full original (unless an earlier mild pass
+///    stubbed it, in which case that pass already reported it and this one does
+///    not).
+/// 3. **truncated** (emergency): the message SURVIVES with its `content` cut to
+///    the ceiling. `message.content` is still the original at call time and
+///    `original` holds the whole pre-truncation content — the engine reports
+///    before the cut lands.
+///
+/// Implementations persist that payload (see `crate::context_engine::SpillStorage`
+/// / `DbSpillSink`); the engine itself stays pure (no store access, no offload
+/// import).
+///
+/// Contract: called at most once per lost payload. Implementations must not
+/// panic and should log-and-continue on persistence failures — the assembled
+/// context is the primary artifact, the spill is the recovery copy.
 pub trait SpillSink {
-    /// One replaced message. `message` is the in-flight message (its
-    /// `content` is already the stub); `original` is the full content that
-    /// was replaced.
+    /// One lost payload. `message` is the in-flight message: its `content` is
+    /// the stub when case 1, and still the original when cases 2 and 3 (the
+    /// engine reports before mutating); `original` is always the full content
+    /// lost.
     fn spill(&mut self, message: &ChatMessage, original: &str);
 }
 
@@ -86,7 +103,7 @@ pub trait SpillSink {
 ///    stubs until under budget (thresholds INITIAL→FLOOR, max
 ///    `MIN_REPLACEMENTS_PER_PASS` replacements).
 /// 3. Aggressive one-shot: delete leading whole units until under budget.
-/// 4. Emergency: [`emergency_truncate`] fallback.
+/// 4. Emergency: drop-from-front + truncate the largest survivor (spill-aware).
 ///
 /// # Errors
 /// [`ContextError::InvalidConfig`] if `token_budget_tokens == 0`.
@@ -98,7 +115,7 @@ pub fn assemble(
     cfg: &AssembleConfig,
     memory_scores: Option<&MemoryScoreMap>,
 ) -> Result<AssembleOutput, ContextError> {
-    assemble_inner(
+    assemble_inner::<dyn SpillSink>(
         msgs,
         token_budget_tokens,
         estimator,
@@ -110,16 +127,17 @@ pub fn assemble(
 }
 
 /// [`assemble`] with the optional spill sink threaded down to the mild
-/// cascade (MEMG-06). Kept private so the public `assemble` signature stays
-/// stable; [`assemble_with_recall`] is the spill-aware entry point.
-fn assemble_inner(
+/// cascade and, since FIND-294, to the aggressive/emergency passes too. Kept
+/// private so the public `assemble` signature stays stable;
+/// [`assemble_with_recall`] is the spill-aware entry point.
+fn assemble_inner<S: SpillSink + ?Sized>(
     msgs: Vec<ChatMessage>,
     token_budget_tokens: u64,
     estimator: &TokenEstimator,
     protected_prefix: usize,
     cfg: &AssembleConfig,
     memory_scores: Option<&MemoryScoreMap>,
-    spill: Option<&mut dyn SpillSink>,
+    mut spill: Option<&mut S>,
 ) -> Result<AssembleOutput, ContextError> {
     if token_budget_tokens == 0 {
         return Err(ContextError::InvalidConfig);
@@ -156,7 +174,7 @@ fn assemble_inner(
         protected_prefix,
         cfg.min_keep,
         memory_scores,
-        spill,
+        as_sink(&mut spill),
     );
     if estimator.estimate_messages(&mild) <= token_budget_tokens {
         return Ok(AssembleOutput {
@@ -179,6 +197,7 @@ fn assemble_inner(
         estimator,
         protected_prefix,
         cfg.min_keep,
+        as_sink(&mut spill),
     );
     if estimator.estimate_messages(&aggressive) <= token_budget_tokens {
         return Ok(AssembleOutput {
@@ -202,8 +221,13 @@ fn assemble_inner(
         let p = protected_prefix.min(aggressive.len());
         aggressive.split_at(p)
     };
-    let (compacted, mut report) =
-        emergency_truncate(tail.to_vec(), token_budget_tokens, estimator, cfg.min_keep);
+    let (compacted, mut report) = emergency_truncate_with_spill(
+        tail.to_vec(),
+        token_budget_tokens,
+        estimator,
+        cfg.min_keep,
+        as_sink(&mut spill),
+    );
     let mut messages = head.to_vec();
     messages.extend(compacted);
     report.mode = CompactionMode::Emergency;
@@ -243,9 +267,10 @@ pub struct IntegratedContext {
 /// [`ChatMessage::id`] equals `cursor_tool_call_id` is already compacted — it
 /// is folded into the protected prefix so no pass touches or duplicates it.
 ///
-/// Spill (MEMG-06): when `spill` is `Some`, every message the mild cascade
-/// replaces is reported to the sink with its full pre-compaction content
-/// BEFORE the stub lands. `None` keeps the assembly byte-identical.
+/// Spill (MEMG-06, extended by FIND-294): when `spill` is `Some`, every payload
+/// a pass is about to lose (mild replacement, aggressive/emergency deletion,
+/// emergency truncation) is reported to the sink with its full content BEFORE
+/// the loss lands. `None` keeps the assembly byte-identical.
 ///
 /// # Errors
 /// [`ContextError::InvalidConfig`] if `budget_tokens == 0`.
@@ -365,7 +390,7 @@ fn unit_score(
 }
 
 /// Replaces one message's content with a stub, unless the stub would be as
-/// long as the original (Vanta memory engine guard llm-input-l3.ts:530-538 — revert).
+/// long as the original (Vanta memory engine guard llm-input-l3.ts:530-538 - revert).
 /// Returns the full original content when the replacement happened.
 fn stub_message(msg: &mut ChatMessage) -> Option<String> {
     let original = std::mem::take(&mut msg.content);
@@ -379,6 +404,34 @@ fn stub_message(msg: &mut ChatMessage) -> Option<String> {
     Some(original)
 }
 
+/// Reborrow a spill sink so one `Option<&mut S>` can be threaded through
+/// several passes in sequence (FIND-294). With a generic `S`, `as_deref_mut()`
+/// is the identity and clippy rejects it as `needless_option_as_deref`; the
+/// equivalent `.as_mut().map(|s| &mut **s)` is rejected as
+/// `option_as_ref_deref`. The `match` spells the same reborrow in a way both
+/// lints accept.
+pub(crate) fn as_sink<'a, S: SpillSink + ?Sized>(
+    spill: &'a mut Option<&mut S>,
+) -> Option<&'a mut S> {
+    match spill {
+        Some(s) => Some(&mut **s),
+        None => None,
+    }
+}
+
+/// Is `content` the placeholder [`stub_message`] writes (`[compacted N chars]`)?
+///
+/// Used by the spill capture of the later passes (FIND-294): a stubbed message
+/// was already reported to the sink with its ORIGINAL payload by the mild
+/// cascade, so the aggressive/emergency passes must not report the stub as if
+/// it were content — that would store the placeholder instead of the payload.
+pub(crate) fn is_compaction_stub(content: &str) -> bool {
+    content
+        .strip_prefix("[compacted ")
+        .and_then(|rest| rest.strip_suffix(" chars]"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Mild cascade: sort candidate units by score desc, walk thresholds from
 /// [`INITIAL_THRESHOLD`] down to [`FLOOR_THRESHOLD`], stubbing units with
 /// `score >= threshold` until under budget or
@@ -390,14 +443,14 @@ fn stub_message(msg: &mut ChatMessage) -> Option<String> {
 ///
 /// Every replaced message is reported to `spill` (when present) with its
 /// full original content, immediately before the stub lands (MEMG-06).
-fn mild_cascade(
+fn mild_cascade<S: SpillSink + ?Sized>(
     msgs: Vec<ChatMessage>,
     budget: u64,
     est: &TokenEstimator,
     protected_prefix: usize,
     min_keep: usize,
     memory_scores: Option<&MemoryScoreMap>,
-    mut spill: Option<&mut dyn SpillSink>,
+    mut spill: Option<&mut S>,
 ) -> Vec<ChatMessage> {
     let total: usize = msgs.len();
     let units = build_units(msgs);
@@ -444,7 +497,7 @@ fn mild_cascade(
             let mut changed = false;
             for msg in &mut current[ui] {
                 if let Some(original) = stub_message(msg) {
-                    if let Some(sink) = spill.as_deref_mut() {
+                    if let Some(sink) = as_sink(&mut spill) {
                         sink.spill(msg, &original);
                     }
                     changed = true;
@@ -471,12 +524,13 @@ fn mild_cascade(
 ///
 /// Units are atomic, so no orphaned tool_results can exist past the cut —
 /// the Vanta memory engine orphan-extension step (:655-660) is subsumed by `build_units`.
-fn aggressive_one_shot(
+fn aggressive_one_shot<S: SpillSink + ?Sized>(
     msgs: Vec<ChatMessage>,
     budget: u64,
     est: &TokenEstimator,
     protected_prefix: usize,
     min_keep: usize,
+    mut spill: Option<&mut S>,
 ) -> (Vec<ChatMessage>, Option<AggressiveBoundary>) {
     let total = msgs.len();
     if total == 0 {
@@ -521,6 +575,18 @@ fn aggressive_one_shot(
 
     if cut_unit == 0 {
         return (units.concat(), None);
+    }
+    // FIND-294: every message this pass deletes is reported to the sink with
+    // its content, immediately before it is dropped. Messages the mild cascade
+    // already stubbed were spilled there (their ORIGINAL payload was reported),
+    // so only intact ones are reported here - see `is_compaction_stub`.
+    if let Some(sink) = as_sink(&mut spill) {
+        for msg in units[..cut_unit].iter().flatten() {
+            if is_compaction_stub(&msg.content) {
+                continue;
+            }
+            sink.spill(msg, &msg.content);
+        }
     }
     let kept: Vec<ChatMessage> = units[cut_unit..].concat();
     let boundary = AggressiveBoundary::new(starts[cut_unit], &kept);
@@ -660,5 +726,53 @@ mod tests {
         .expect("valid budget");
         assert_eq!(out.report.mode, CompactionMode::None);
         assert!(sink.events.is_empty());
+    }
+
+    /// FIND-294: the aggressive pass deletes leading units — every message it
+    /// drops must reach the sink with its content, or the compaction is not
+    /// reversible for hosts that keep their history nowhere else.
+    #[test]
+    fn spill_sink_captures_messages_deleted_by_aggressive_pass() {
+        let originals: Vec<ChatMessage> = (0..30)
+            .map(|i| ChatMessage::new(ChatRole::User, format!("m{i:02} {}", "y".repeat(90))))
+            .collect();
+        let mut sink = CollectSink::default();
+        let out = assemble_with_recall(
+            originals.clone(),
+            150,
+            &est(),
+            0,
+            &cfg(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut sink),
+        )
+        .expect("valid budget");
+
+        assert_eq!(out.report.mode, CompactionMode::Aggressive);
+        let mut absent = 0;
+        for orig in &originals {
+            if out.messages.iter().any(|m| m.content == orig.content) {
+                continue;
+            }
+            absent += 1;
+            assert!(
+                sink.events
+                    .iter()
+                    .any(|(_, role, content)| *role == orig.role && content == &orig.content),
+                "message dropped by the aggressive pass was not spilled"
+            );
+        }
+        assert!(absent > 0, "fixture must delete messages to prove capture");
+        // A stub must never be stored in place of the payload it stands for.
+        assert!(
+            sink.events
+                .iter()
+                .all(|(_, _, content)| !is_compaction_stub(content)),
+            "the sink received a [compacted N chars] placeholder as content"
+        );
     }
 }

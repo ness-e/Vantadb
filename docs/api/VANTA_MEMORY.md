@@ -213,8 +213,8 @@ is a host agent runtime via `DIST-19` (`VantaCognitiveAPI`) — e.g. Ego.
 | Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb-node/src/lib.rs:48,1227`) — the knob is the host's |
 | Reflection (`reflect_session`, `load_reflection_run`) | **Host API by decision** (2026-12-01): no in-repo caller, retained on purpose | `FIND-290` | A host calls it and owns retention of `reflection/` + promotion to L1 (`WIRE-15`) |
 | L1 decay pass + prune gate (`run_decay_pass`, `is_prune_eligible`) | Read-only pass delivered; auto-prune out of contract | `FIND-289` | Maintenance cycle of the host/scheduler |
-| Task checkpoints (`begin`/`advance`/`load`) | API + resume test delivered | `FIND-288` | Host wires `begin`/`advance`/`load` per task |
-| Tool-call offload hook (`AfterToolCallHook`) | Storage + cursor + reclaimer delivered | `FIND-295` | Host post-tool-call capture, or declared host-API |
+| Task checkpoints (`begin`/`advance`/`load`) | **Host API by decision** (2026-12-06): API + resume test delivered, no in-repo consumer — the pipeline already recovers in-band (consolidated marker + L1 cursor + per-task retry) | `FIND-288` | Host wires `begin`/`advance`/`load` per task; resume-after-compaction stays its concern |
+| Tool-call offload hook (`AfterToolCallHook`) | **Host API by decision** (2026-12-06): storage + cursor + reclaimer delivered, no in-repo caller; contract pinned by `vanta-memory/tests/offload_wiring.rs`. **Ceiling:** the entry is a pointer — `summary` is a 200-char placeholder and `result_ref` holds the record's coordinates, the payload is NOT retained (no recall-by-id) | `FIND-295` | A host calls `handle` after each tool call (session identity + size threshold are its policy) and keeps the payload itself |
 | Core filters in recall (`min_confidence`, `as_of_ms`, `valid_window`, `filters`) | **Wired in the hook** (FIND-286): forwarded to the core `list`/`search` on both routes, opt-in, default byte-identical | `FIND-286` | Surfaces must pass them (`memory_recall`, `context_assemble`, Python/Node) — no host consumer yet |
 | IQL from `vanta-memory` | Evaluated and deferred (would change ranking semantics) | `FIND-285` | Demand + dual-path by flag |
 | `governance.source` schema field | Zero hits (hygiene) | `FIND-282` | Remove or first caller |
@@ -595,8 +595,10 @@ completed step; mid-step progress is not persisted. Resume is
 step — host steps should be idempotent (or reconciled) under resume.
 `task_id`s are sanitized (`[A-Za-z0-9._-]`, ≤512 bytes); keep them in the safe
 set to avoid silent key collisions. In-repo consumers today:
-**none** — the pipeline worker tasks (L1/L2/L3/Dream) are single-pass; the
-natural consumer is an agent host (dim 1 proposal) → FIND-288 (Backlog).
+**none** — the pipeline recovers in-band (consolidated marker + L1 cursor +
+per-task retry), so a second resume mechanism would be redundant; the clearest
+in-repo candidate is the wiki ingest build, which needs an idempotency design
+first. The natural consumer is an agent host (dim 1 proposal) → FIND-288 (Backlog).
 
 ## Forgetting curve (MEMG-07)
 
@@ -863,11 +865,12 @@ SpillStorage::{spill, recall(session, id), recall_session(session), reclaim, rec
 ContextAssemblyConfig { spill_enabled: bool /* default false */, .. }
 ```
 
-- With `spill_enabled: true`, every message replaced by a `[compacted N chars]` stub
-  persists its full payload under `spill/<session>` **before** the replacement lands
-  (get-before-put dedup, D19; key = sanitized message id, or `anon-<fnv1a64>` for
-  id-less messages). The engine itself stays store-free: hosts pass a `SpillSink`
-  (the worker wires `DbSpillSink`).
+- With `spill_enabled: true`, every payload a compaction pass loses is persisted
+  under `spill/<session>` **before** the loss lands (get-before-put dedup, D19;
+  key = sanitized message id, or `anon-<fnv1a64>` for id-less messages): mild
+  replacements, messages deleted by the aggressive/emergency passes, and content
+  cut by an emergency truncation (FIND-294). The engine itself stays store-free:
+  hosts pass a `SpillSink` (the worker wires `DbSpillSink`).
 - Recall is explicit — `recall(session, id)` / `recall_session(session)` — and is
   never mixed into the L1 recall path (`perform_auto_recall`).
 - GC reuses the offload reclaimer rules: `reclaim_as_of` skips passes below
@@ -1006,7 +1009,8 @@ merges requeridos se registran como skipped.
    in production by `run_context_assembly`. *Residual (founded DEFER):* messages without
    linked memories (and the module's upstream ceiling) keep the deterministic heuristic —
    upgrade path: consume persisted offload-entry scores (`context_engine/compressor.rs:7-9`);
-   trigger: those scores land in the store.
+   trigger: those scores land in the store, which also needs a host that calls the
+   offload hook at all (FIND-295: declared host API).
 
 ### Open (trigger-gated DEFER)
 

@@ -20,6 +20,17 @@
 //! [`crate::context_engine`]). Checkpoint granularity is one entry per
 //! completed step; mid-step progress is not persisted.
 //!
+//! **No in-repo consumer (FIND-288):** nothing in this repo drives this
+//! manager. The pipeline already recovers without it (`mark_l0_consolidated` +
+//! the L1 cursor, plus per-task retry/requeue), so a second resume mechanism
+//! would be redundant; the one multi-phase job that has no resume is the wiki
+//! ingest build (`crate::ingest::worker`: scan → chunk → extract → merge →
+//! complete), and it needs an idempotency design before a checkpoint buys it
+//! anything. So this module is a **declared host API**: the host wires `begin`
+//! at task start, `advance` per step and `load` after a restart. The executable
+//! form of the contract is `vanta-memory/tests/task_checkpoint.rs`
+//! (interruption → Fjall reopen → resume without repeating completed steps).
+//!
 //! **At-least-once resume:** a crash between a step's side effect and its
 //! `advance` re-runs that step on resume — host steps should be idempotent
 //! (or reconciled) under resume. Task ids are sanitized like every key in

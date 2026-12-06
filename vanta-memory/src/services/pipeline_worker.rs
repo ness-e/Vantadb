@@ -896,6 +896,9 @@ impl<'a, R: LlmRunner> MemoryTaskHandler<'a, R> {
         );
 
         let payload = serde_json::to_string(&out).map_err(|e| e.to_string())?;
+        // MGR-09: no TTL by policy — `__assembled` is a one-key upsert, so the
+        // record cannot accumulate; history lives in the append-only
+        // CompactionReport (see `docs/dev/research/MGR-09-retention-policy.md`).
         self.db
             .put(vantadb::sdk::MemoryInput {
                 namespace: assembled_namespace(session_id),

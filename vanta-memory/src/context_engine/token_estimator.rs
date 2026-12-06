@@ -10,6 +10,7 @@
 //! and code at the cost of ~2-6MB binary weight paid only by builds that
 //! enable it.
 
+use crate::context_engine::engine::{as_sink, is_compaction_stub, SpillSink};
 use crate::context_engine::types::{
     ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError,
 };
@@ -119,6 +120,20 @@ pub fn emergency_truncate(
     estimator: &TokenEstimator,
     min_keep: usize,
 ) -> (Vec<ChatMessage>, CompactionReport) {
+    emergency_truncate_with_spill::<dyn SpillSink>(msgs, budget_tokens, estimator, min_keep, None)
+}
+
+/// [`emergency_truncate`] reporting every payload it discards to `spill`
+/// before it is lost (FIND-294). Messages the earlier passes already turned
+/// into `[compacted N chars]` stubs were spilled there with their original
+/// payload, so they are not reported again.
+pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
+    msgs: Vec<ChatMessage>,
+    budget_tokens: u64,
+    estimator: &TokenEstimator,
+    min_keep: usize,
+    mut spill: Option<&mut S>,
+) -> (Vec<ChatMessage>, CompactionReport) {
     let msgs_before = msgs.len();
     let tokens_before = estimator.estimate_messages(&msgs);
     let mode = CompactionMode::Emergency;
@@ -158,11 +173,32 @@ pub fn emergency_truncate(
     }
     let mut kept: Vec<ChatMessage> = units[idx..].concat();
 
+    // FIND-294: report every payload the drop step discards, before it is
+    // gone. Stubs were already reported by the mild cascade with their
+    // original payload (see `is_compaction_stub`).
+    if let Some(sink) = as_sink(&mut spill) {
+        for msg in units[..idx].iter().flatten() {
+            if is_compaction_stub(&msg.content) {
+                continue;
+            }
+            sink.spill(msg, &msg.content);
+        }
+    }
+
     // Still over? Truncate the largest remaining message's content.
     let mut tokens_after = estimator.estimate_messages(&kept);
     if tokens_after > budget_tokens {
         if let Some(largest) = kept.iter_mut().max_by_key(|m| m.content.chars().count()) {
-            largest.content = truncate_content(&largest.content, MAX_CONTENT_CHARS);
+            let original = largest.content.clone();
+            let truncated = truncate_content(&original, MAX_CONTENT_CHARS);
+            if truncated != original {
+                if let Some(sink) = as_sink(&mut spill) {
+                    if !is_compaction_stub(&original) {
+                        sink.spill(largest, &original);
+                    }
+                }
+                largest.content = truncated;
+            }
         }
         tokens_after = estimator.estimate_messages(&kept);
     }
@@ -291,6 +327,52 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert!(kept[0].content.contains(TRUNCATION_MARKER));
         assert!(report.tokens_after < report.tokens_before);
+    }
+
+    /// Test sink: records every payload reported before it is lost.
+    #[derive(Default)]
+    struct CollectSink {
+        events: Vec<(ChatRole, String)>,
+    }
+
+    impl crate::context_engine::engine::SpillSink for CollectSink {
+        fn spill(&mut self, message: &ChatMessage, original: &str) {
+            self.events.push((message.role, original.to_string()));
+        }
+    }
+
+    /// FIND-294: the emergency pass both drops leading units and truncates the
+    /// largest survivor — each lost payload must reach the sink, or the
+    /// compaction is not reversible for hosts with no other copy.
+    #[test]
+    fn emergency_capture_reports_dropped_and_truncated_messages() {
+        let e = est();
+        let originals: Vec<ChatMessage> = (0..6)
+            .map(|i| ChatMessage::new(ChatRole::User, format!("{i} {}", "y".repeat(600))))
+            .chain(std::iter::once(ChatMessage::new(
+                ChatRole::Assistant,
+                "z".repeat(10_000),
+            )))
+            .collect();
+
+        let mut sink = CollectSink::default();
+        let (kept, _) =
+            emergency_truncate_with_spill(originals.clone(), 10, &e, 1, Some(&mut sink));
+
+        let mut absent = 0;
+        for orig in &originals {
+            if kept.iter().any(|m| m.content == orig.content) {
+                continue;
+            }
+            absent += 1;
+            assert!(
+                sink.events
+                    .iter()
+                    .any(|(role, content)| *role == orig.role && content == &orig.content),
+                "message lost by the emergency pass was not spilled"
+            );
+        }
+        assert!(absent > 0, "fixture must drop or truncate to prove capture");
     }
 
     // D21 amendment: exact cl100k golden counts. Values pinned against

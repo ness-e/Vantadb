@@ -553,6 +553,9 @@ pub fn write_dream_run(
     let ns = dream_namespace(&run.session_id, &run.run_id);
     let payload = serde_json::to_string(run)
         .map_err(|e| ConsolidationError::Store(format!("serialize dream run: {e}")))?;
+    // MGR-09: dream runs are audit artifacts and carry no TTL by policy — one
+    // key per run, never expires on its own (see
+    // `docs/dev/research/MGR-09-retention-policy.md`).
     db.put(vantadb::sdk::MemoryInput {
         namespace: ns,
         key: "run.json".into(),

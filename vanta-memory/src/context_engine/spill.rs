@@ -78,8 +78,9 @@ impl SpillStorage {
     /// treat that as a no-op (idempotency, D19: first spill wins).
     ///
     /// `message` supplies identity (id/role); `original` is the full
-    /// pre-compaction content (the message's own `content` is already the
-    /// stub when called from a [`SpillSink`]).
+    /// pre-compaction content. `message.content` is the stub for a mild
+    /// replacement and still the original for a deletion or a truncation, so
+    /// never read the payload from it — use `original` (FIND-294).
     pub fn spill(
         &self,
         session_id: &str,

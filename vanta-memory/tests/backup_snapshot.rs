@@ -108,11 +108,56 @@ fn snapshot_round_trips_l1_records() {
     );
 }
 
-/// FIND-287 legacy canary: `snapshot_restore` swaps `data/` only — the live backend
-/// KV (Fjall LSM) is intentionally left in place (FIND-33 decision, archived
-/// plan 2026-08-29 §1308), so post-snapshot DELETE and supersession metadata
-/// keep their backend state and are NOT rolled back. Deleting both format
-/// markers exercises the legacy contract even though new snapshots restore backend.
+/// FIND-287 (closed by the backend-aware restore): a COMPLETE snapshot (both
+/// `snapshot.format` and `backend.manifest` present) rolls the backend KV back
+/// too — a post-snapshot delete, a post-snapshot supersession and a
+/// post-snapshot addition are all undone. Pins the memory layer to the core
+/// contract (`StorageEngine::restore_locked` stages and copies both `data/` and
+/// `backend/`).
+#[test]
+fn complete_snapshot_restore_rolls_back_post_snapshot_deletes_and_supersessions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("db").to_string_lossy().to_string();
+    let config = fjall_config(&db_path);
+
+    {
+        let db = Embedded::open_with_config(config.clone()).expect("open fjall");
+        put_l1(&db, &record("m1", "alpha"));
+        put_l1(&db, &record("m2", "beta"));
+        create_snapshot(&db, "snap-full").expect("create snapshot");
+
+        // Post-snapshot mutations: an addition, a delete, a supersession.
+        put_l1(&db, &record("m3", "gamma"));
+        db.supersede(&l1_namespace(SESSION), "m2", "m3")
+            .expect("supersede m2");
+        db.delete(&l1_namespace(SESSION), "m1").expect("delete m1");
+        db.close().expect("close before restore");
+    }
+
+    let db = restore_snapshot(config, "snap-full").expect("restore");
+    assert_eq!(
+        read_contents(&db),
+        vec!["alpha".to_string(), "beta".to_string()],
+        "complete restore rolls back the post-snapshot delete and addition"
+    );
+    let m2 = db
+        .get(&l1_namespace(SESSION), "m2")
+        .expect("get m2")
+        .expect("m2 present");
+    assert_eq!(
+        m2.superseded_by, None,
+        "complete restore rolls back the post-snapshot supersession metadata"
+    );
+}
+
+/// FIND-287 legacy canary: `snapshot_restore` swaps `data/` only for snapshots
+/// WITHOUT the two format markers — the live backend KV (Fjall LSM) is then
+/// intentionally left in place (FIND-33 decision, archived plan 2026-08-29
+/// §1308), so post-snapshot DELETE and supersession metadata keep their backend
+/// state and are NOT rolled back. Deleting both format markers exercises the
+/// legacy contract even though new snapshots restore backend; the coupling to
+/// those two internal filenames is deliberate (the core does the same in
+/// `tests/core/snapshot_certification.rs`).
 #[test]
 fn restore_does_not_roll_back_post_snapshot_deletes() {
     let dir = tempfile::tempdir().expect("tempdir");
