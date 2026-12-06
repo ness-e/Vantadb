@@ -21,8 +21,15 @@
 //! write, so the anchor's *position* can move. Guaranteed: writes that rank
 //! **before** the anchor are never duplicated by the resumed page (the anchor
 //! identity is skipped wherever it now sits), and deleting the anchor advances
-//! from its former offset. A stronger cursor (result-set snapshot or
-//! server-side session) is tracked as FIND-183 (owner: vanta-engine).
+//! from its former offset.
+//!
+//! This contract is the **accepted design**, not an open defect (FIND-183,
+//! closed WONTFIX 2026-12-06). An exact cursor needs the identities already
+//! returned, and the fetch window is `MAX_PAGE_WINDOW` = 10 000: up to ~400 KB
+//! of JSON in the token, or a server-side session with TTL and invalidation on
+//! write. A partial dedupe (e.g. a bloom filter over returned ids) trades
+//! duplicates for false-positive omissions — one declared failure mode for
+//! another.
 //!
 //! Tokens are session-scoped (fingerprint uses a process-local hasher) and
 //! must never be persisted or parsed by clients.

@@ -195,7 +195,7 @@ Common causes:
 1. Stop all processes accessing the database.
 2. Delete or move the `vanta.wal` file (the engine can replay from a clean state).
 3. Run `db.rebuild_index()` to rebuild the HNSW, derived, and text indexes from canonical storage.
-4. Call `db.compact_wal()` to start a fresh WAL.
+4. Call `db.compact_wal()` to re-open the WAL shard files and reset `checkpoint_seq` to `0` (a stale checkpoint would make the next recovery skip records written after the WAL was replaced).
 
 If the backend KV store (Fjall/RocksDB) is also corrupt, restore from a JSONL backup created via `db.export_namespace()` or `db.export_all()`.
 

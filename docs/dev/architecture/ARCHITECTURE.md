@@ -134,10 +134,17 @@ Per-record format:
 ### WAL Compaction
 
 Manual via `compact_wal()`:
-- Flushes all pending data + saves `checkpoint_seq`
-- Rotates all N shard files atomically
+- Flushes all pending data, then resets `checkpoint_seq` to `0` (the next
+  recovery replays the full WAL)
+- Re-opens the N shard files one at a time at the same paths — it does **not**
+  archive or truncate them. Archival comes from automatic rotation at 256 MiB
+  per shard (`src/wal.rs::try_auto_rotate`), and rotated segments are never
+  pruned
+- Compacts the backend and physically erases the payloads of deleted nodes
+  (`redact_erased`)
 - Exposed via `vanta-cli wal compact`
-- Zero interruption to read/write operations
+- Holds the engine's `insert_lock` for the whole pipeline: in-process writers
+  block up to `insert_lock_timeout_ms` and then fail with a retriable `Timeout`
 
 ### Crash Recovery (Multi-Shard Sort-Based)
 

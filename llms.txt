@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-601 documentation pages; it deliberately omits the 469 task files,
+601 documentation pages; it deliberately omits the 470 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -586,7 +586,7 @@ is in docs/index.md in the repository.
 
 - [Backup & Restore Guide](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/BACKUP_RESTORE.md): How to back up your embedded VantaDB data and restore it. This is the
 - [Chaos Testing in VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/operations/chaos-testing.md): Chaos testing validates that VantaDB survives injected I/O failures without
-- [Durability Guarantees](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/DURABILITY_GUARANTEES.md): VantaDB is an embedded database, not a client-server DBMS. Durability is
+- [Durability Guarantees](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/DURABILITY_GUARANTEES.md): What happens when the power goes out, the process crashes, or the disk corrupts — and what VantaDB promises in each scenario
 - [Error Observability — VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/OBSERVABILITY.md): Every vantadb::Error (the Rust core error enum; surfaced to Python as an
 - [Experimental Features and Product Boundary](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/EXPERIMENTAL_FEATURES.md): This document classifies the current v0.9.0 repository surface. It is the operational reference for
 - [Garbage Collection & TTL Guide](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/GC_TTL.md): VantaDB uses a TTL-based garbage collector implemented in src/gc.rs. The GcWorker tracks node expiration timestamps via a BTreeMap<u64, Vec<u64>> that maps expiration timestamps (seconds since UNIX epoch) to lists of node IDs

@@ -667,13 +667,15 @@ impl ShardedWal {
         Ok(())
     }
 
-    /// Rotate all shards (flush, archive, and start fresh WAL files).
+    /// Rotate all shards: flush, then re-open the same segment files.
     ///
-    /// The rotation itself is a re-open of the same segment (the history stays
-    /// in one file so the recovery can replay it), so this is also the place
-    /// where the **physical erasure** of the deleted payloads happens
-    /// (FIND-343): the deleted nodes' records are replaced by payload-free
-    /// tombstones before the segment is re-opened.
+    /// This does **not** archive and does **not** truncate: the file at each
+    /// shard path is synced and replaced by a fresh `WalWriter` on the *same*
+    /// path, so the history is kept in place (`test_rotate_all_reopens_files`
+    /// pins that behaviour). Archival only happens in [`WalWriter`]'s automatic
+    /// rotation at 256 MiB, and in [`Self::force_rotate_to_archive`] — which has
+    /// no production caller. Consequently no WAL bytes are freed here, except
+    /// the deleted nodes' payloads erased by [`Self::redact_erased`] (FIND-343).
     ///
     /// The erasure is opportunistic: a failure never fails the rotation (it
     /// is a privacy improvement, not a durability step).
@@ -722,6 +724,10 @@ impl ShardedWal {
     }
 
     /// Archive current WAL segments to `<shard>.wal.<timestamp>` and start fresh WAL segments (CRASH-01).
+    ///
+    /// Not wired into `compact_wal`: the engine's compaction path re-opens the
+    /// same segments ([`Self::rotate_all`]). Kept for tests and for callers that
+    /// need a real segment swap (0 production callers as of 2026-12-06).
     #[allow(dead_code)]
     pub fn force_rotate_to_archive(&self) -> Result<()> {
         let now = web_time::SystemTime::now()

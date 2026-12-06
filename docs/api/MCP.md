@@ -454,7 +454,7 @@ Model catalog source of truth: `embeddings/manifest.json` (9 ids, rev pinned). F
 | Tool | Description |
 |------|-------------|
 | `flush` | Flushes WAL and memory-mapped files to disk as a manual durability checkpoint. |
-| `compact_wal` | Archives the current WAL file and starts a fresh one to reclaim WAL space. |
+| `compact_wal` | Flushes, resets `checkpoint_seq` to `0`, re-opens the WAL shard files (same paths) and compacts the backend. It does **not** archive or truncate segments: rotation to `<shard>.wal.<millis>` happens automatically at 256 MiB per shard, and rotated segments are never deleted. The only WAL space it reclaims is the deleted nodes' payloads it physically erases (`redact_erased`). |
 | `compact_layout` | Compacts the vector store file grouping nodes in BFS order from the HNSW entry point; returns bytes reclaimed. |
 | `rebuild_index` | Rebuilds the HNSW vector index, derived indexes, and text index from scratch (recovery primitive). |
 | `audit_text_index` | Read-only integrity audit of the derived persistent text index vs canonical records; `deep=true` verifies postings/tf/stats. |

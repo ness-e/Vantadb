@@ -2,10 +2,8 @@
 title: Durability Guarantees
 kind: runbook
 status: active
-description: "VantaDB is an embedded database, not a client-server DBMS. Durability is"
+description: "What happens when the power goes out, the process crashes, or the disk corrupts — and what VantaDB promises in each scenario"
 tags: [vantadb, operations]
-type: operations
-last_reviewed: "2026-07-01"
 ---
 
 # Durability Guarantees
@@ -152,7 +150,8 @@ This is validated by `test_wal_replay_idempotence` in
 | **Multi-process isolation** | Exclusive `.vanta.lock` prevents concurrent write access. | `src/storage/engine/init.rs:262-305` (`acquire_db_lock` / `.vanta.lock`) |
 | **Middle corruption recovery** | If WAL is partially corrupt, Scan-Forward skips corrupt bytes and recovers subsequent records. | `test_wal_middle_corruption_auto_healing` |
 | **CRC corruption detection** | Selective CRC corruption discards only the corrupt record; adjacent records survive. | `test_wal_selective_crc_corruption_recovery` |
-| **WAL compaction safety** | `compact_wal()` flushes all data before rotating WAL shard files. | `src/wal_sharded.rs` |
+| **WAL compaction safety** | `compact_wal()` flushes all data before re-opening the WAL shard files; the re-open keeps the history (`test_rotate_all_reopens_files`). | `src/wal_sharded.rs` (`rotate_all`) |
+| **WAL segment rotation** | A shard file that reaches 256 MiB is archived as `<shard>.wal.<millis>` and replayed on recovery; a fresh segment starts at the same path. | `src/wal.rs` (`try_auto_rotate`, `max_segment_size`) |
 | **HNSW index recovery** | If `vector_index.bin` is missing or corrupt, HNSW is rebuilt from `vector_store.vanta`. | `src/storage/engine/init.rs` (rebuild HNSW from `vector_store.vanta`) |
 
 ### ❌ What VantaDB Does NOT Guarantee
@@ -163,7 +162,7 @@ This is validated by `test_wal_replay_idempotence` in
 | **Replication** | VantaDB is embedded; no primary/replica WAL shipping. | Backup `vanta.wal` + data directory externally. |
 | **Cross-region durability** | All data is local to the filesystem. | Use volume replication (e.g. EBS Multi-AZ). |
 | **Zero data loss on `SyncMode::Periodic`** | OS page cache may lose the last few writes on power loss. | Use `SyncMode::Always` for maximum durability. |
-| **Automatic WAL archival** | `compact_wal()` must be called explicitly. | Schedule periodic `compact_wal()` via cron / scheduler. |
+| **WAL retention / pruning** | Rotated segments (`vanta.shard*.wal.<millis>`) are never deleted, and `compact_wal()` does not archive or truncate them — WAL disk usage grows with write history. | There is no built-in retention and no online pruning: recovery recomputes the checkpoint offsets from the files present, so a deleted segment shifts every later offset. Reclaim disk only offline after a clean shutdown (everything is already in the backend), never while the engine is running. |
 
 ---
 
@@ -191,7 +190,7 @@ This is validated by `test_wal_replay_idempotence` in
 
 - WAL `append()` returns `IoError`. The mutation is rejected.
 - Existing data is intact. The database can still be opened read-only.
-- Free disk space and retry, or call `compact_wal()` to rotate the WAL.
+- Free disk space and retry. `compact_wal()` does **not** reclaim WAL bytes — it re-opens the same segments and resets `checkpoint_seq` to `0` (the next recovery replays the whole WAL).
 
 ### 6.4 WAL file deleted externally
 
@@ -247,9 +246,14 @@ values increase throughput.
 
 ### Compact WAL
 
-`compact_wal()` calls `flush()` internally then rotates the WAL file.
-Scheduling it periodically (e.g. every N writes or every hour) keeps the
-WAL file small and reduces recovery time after a crash.
+`compact_wal()` flushes, resets `checkpoint_seq` to `0`, re-opens the WAL
+shard files (same paths, history kept) and compacts the backend. Nothing is
+archived or truncated, and no segment is freed: the only WAL bytes it reclaims
+are the deleted nodes' payloads it physically erases (`redact_erased`,
+FIND-343). Scheduling it periodically does not reclaim disk, and the checkpoint
+reset makes the next recovery replay the **full** WAL rather than a shorter one.
+Segment size is bounded by automatic rotation at 256 MiB per shard, and rotated
+segments are kept forever (see §5, "WAL retention / pruning").
 
 ---
 
@@ -264,18 +268,22 @@ cp -r /path/to/vantadb/ /backup/location/
 Copy the entire data directory while the database is closed, or use
 filesystem snapshots (ZFS, btrfs, LVM) for point-in-time consistency.
 
-### With WAL archival
+### With rotated segments
+
+Automatic rotation already leaves `vanta.shard*.wal.<millis>` segments in the
+data directory (256 MiB per shard, `src/wal.rs::try_auto_rotate`). They are part
+of the journal and recovery replays them, so any backup that includes the data
+directory includes them. `compact_wal()` does not create archives; do not move
+or delete those segments — recovery recomputes the checkpoint offsets from the
+files present.
 
 ```
-# 1. Compact WAL to archive current state
-db.compact_wal()
+# 1. Flush so checkpoint_seq covers every record written so far
+db.flush()
 
 # 2. Copy data directory (atomically if possible)
 cp -r /path/to/vantadb/ /backup/location/
 ```
-
-The archived `vanta.wal.<timestamp>` files contain the journal up to the
-compaction point. Keep them if you need historical replay.
 
 ### Testing backups
 
@@ -295,7 +303,7 @@ If it opens and queries return expected data, the backup is valid.
 | `vector_store.vanta` | Yes | Vector data (mmap) |
 | `vector_index.bin` | Optional | Rebuilt on open if missing |
 | `internal.db/` | Yes | Fjall LSM tree (relational data) |
-| `vanta.wal.*` (archived) | Optional | Previous WAL segments |
+| `vanta.wal.*` (rotated) | Recommended | Segments from automatic 256 MiB rotation; recovery replays them |
 | `.vanta.lock` | No | Created on open |
 
 ---

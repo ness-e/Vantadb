@@ -182,7 +182,7 @@ Full typed surface: `index.d.ts` (auto-generated at build time by napi-rs — se
 | `vacuum()` | Purge HNSW tombstones → `VacuumReport` |
 | `rebuildIndex()` | Rebuild vector/derived/text/scalar indexes → `RebuildReport` |
 | `compactLayout()` | Compact vector store file → estimated bytes reclaimed (`bigint`) |
-| `compactWal()` | Flush, archive WAL, start fresh |
+| `compactWal()` | Flush, reset the WAL checkpoint, re-open the shard files and compact the backend (no segment archival) |
 | `purgeExpired()` | Delete TTL-expired records → count actually purged (`bigint`; records re-written between the scan and the delete are deferred to a later sweep; quarantined records are never purged by TTL — only `quarantinePromote`/`quarantineReject` take them out) |
 | `deleteByFilter(ns, filter)` | Delete by metadata filter (≥1 item) → count deleted (`bigint`) |
 | `count(ns, filter?)` | Count records, optionally filtered (`bigint`; `null` = all) |
@@ -403,7 +403,7 @@ const rebuild = await db.rebuildIndex();
 // { scanned_nodes, indexed_vectors, skipped_tombstones, duration_ms, derived_rebuild_ms, index_path, success }
 
 const reclaimed = await db.compactLayout(); // bigint: estimated bytes reclaimed
-await db.compactWal();                      // flush + archive WAL + fresh start
+await db.compactWal();                      // flush + checkpoint reset + backend compaction
 const purged = await db.purgeExpired();     // bigint: TTL-expired records removed
 ```
 

@@ -1033,10 +1033,10 @@ db.flush()  # ensure data is durably on disk
 db.compact_wal() -> None
 ```
 
-Flush, archive the current WAL as `vanta.wal.<timestamp>`, and start a fresh WAL. Prevents unbounded WAL growth under heavy write load. GIL-released.
+Flush, reset `checkpoint_seq` to `0`, re-open the WAL shard files (same paths, history kept) and compact the backend. It **does not archive or truncate** WAL segments: a segment is archived automatically when it reaches 256 MiB (`<shard>.wal.<millis>`, replayed on recovery) and rotated segments are never deleted. The only WAL space it reclaims is the deleted nodes' payloads it physically erases (`redact_erased`). GIL-released.
 
 ```python
-db.compact_wal()  # archive the current WAL
+db.compact_wal()  # flush + checkpoint reset + backend compaction
 ```
 
 #### `purge_expired()`
