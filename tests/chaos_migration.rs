@@ -16,13 +16,14 @@
 //! 2. `wal_append_fail` on the **first** batch-append group (`return`): the
 //!    write path fails inside chunk 0 before any group lands → the sharded
 //!    WAL stays coherent → reopen + re-run must be whole.
-//! 3. Witness (documented limitation, FIND in the task file): a transient
-//!    failure **between** shard groups (`1*off->return`) — the shape a real
-//!    crash mid-batch can leave — makes the ERR-011 guard refuse to recover
+//! 3. Witness of the ERR-011 guard: a failure **between** shard groups
+//!    (`2*off->return` — `Begin` + shard 0's group land, shard 1's group
+//!    fails) leaves an incoherent round-robin layout, so recovery refuses
 //!    ("aborting recovery instead of silently dropping data") until the
 //!    opt-in `vanta-cli wal salvage` path (FIND-109) truncates each shard to
 //!    the coherent prefix. The guard is deliberate: the test pins that the
-//!    failure is loud, never a silent data drop.
+//!    failure is loud, never a silent data drop, and that the message names
+//!    the shard, the incoherence, and the (destructive) repair command.
 //!
 //! Requires the `failpoints` feature (`required-features` on the `[[test]]`).
 
@@ -242,33 +243,63 @@ fn chaos_migration_failpoint_aborts_and_recovers_with_index_integrity() {
     assert_indexes_serve_all_records(dir_b.path(), SMALL_RECORDS);
 
     // ── Scenario 3: failure BETWEEN shard groups (ERR-011 witness) ──────
-    // `1*off->return` lets shard 0's group land and fails shard 1's — the
-    // shape a real crash mid-batch-append can leave. The ERR-011 guard then
-    // refuses recovery (loud, explicit) instead of silently replaying a
-    // truncated shard; the documented recovery path is the opt-in
-    // `vanta-cli wal salvage` (FIND-109). Witnessed here so the behaviour
+    // `2*off->return` spends the first two failpoint hits on the batch's
+    // `Begin` frame marker and on shard 0's group, and fails shard 1's group —
+    // the shape a real crash mid-batch-append leaves (FIND-186: with
+    // `1*off->return` the `Begin` alone consumed the "off" and the residue was
+    // the coherent `[3, 3, 2, 2]`, so the guard was never reached). Measured
+    // residue here: `[5, 3, 2, 2]` against a 4-shard WAL.
+    //
+    // The ERR-011 guard then refuses recovery (loud, explicit) instead of
+    // silently replaying a truncated shard; the documented recovery path is the
+    // opt-in `vanta-cli wal salvage` (FIND-109). Witnessed here so the behaviour
     // cannot silently change.
     let dir_c = TempDir::new().expect("tempdir c");
     build_v1_database(dir_c.path(), SMALL_RECORDS);
-    fail::cfg("wal_append_fail", "1*off->return").expect("arm wal_append_fail");
+    fail::cfg("wal_append_fail", "2*off->return").expect("arm wal_append_fail");
     let aborted = MigrationEngine::new(dir_c.path()).migrate_records();
     fail::remove("wal_append_fail");
     assert!(
         aborted.is_err(),
         "the inter-group WAL failure must abort the migration, got {aborted:?}"
     );
-    let reopen = open_engine(dir_c.path());
-    match reopen {
+    let msg = match open_engine(dir_c.path()) {
         Ok(_) => panic!(
             "ERR-011 witness moved: the incoherent shard layout was recovered \
              automatically — remove this witness and re-verify the guard tests"
         ),
-        Err(err) => {
-            let msg = err.to_string();
-            assert!(
-                msg.contains("WAL shard") && msg.contains("aborting recovery"),
-                "expected the ERR-011 fail-loud message, got: {msg}"
-            );
-        }
+        Err(err) => err.to_string(),
+    };
+    // The guard aborts (it never repairs), so the message is the only place an
+    // operator learns the layout is broken and that a repair path exists
+    // (FIND-186). Every clause is pinned: shard, kind, command, inspection
+    // step, and the fact that the command destroys data.
+    for (needle, why) in [
+        ("WAL shard 1", "the offending shard must be named"),
+        ("truncated", "the kind of incoherence must be named"),
+        (
+            "3 durable records",
+            "the measured shard count must be reported",
+        ),
+        (
+            "requires at least 4",
+            "the required round-robin count must be reported",
+        ),
+        ("aborting recovery", "the guard must fail loud"),
+        ("vanta-cli wal salvage", "the repair command must be named"),
+        ("--dry-run", "the inspection step must be named"),
+        (
+            "on a copy",
+            "the command is destructive: try it on a copy first",
+        ),
+        (
+            "quarantin",
+            "the discarded tail is quarantined, not deleted",
+        ),
+    ] {
+        assert!(
+            msg.contains(needle),
+            "ERR-011 message is not actionable ({why}): expected {needle:?}, got: {msg}"
+        );
     }
 }
