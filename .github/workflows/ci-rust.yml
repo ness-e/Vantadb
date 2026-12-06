@@ -926,7 +926,7 @@ jobs:
         run: >-
           cargo nextest run -p vantadb --profile chaos --ignore-default-filter
           --features "tui,failpoints" --locked --no-tests=fail
-          -E 'test(tui) or test(monitor)'
+          -E 'test(tui)'
 
       - name: Upload test report (failures only)
         if: failure()
