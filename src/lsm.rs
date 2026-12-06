@@ -196,26 +196,6 @@ impl SegmentRegistry {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
-
-    /// Get the segment_id for the given level.
-    #[allow(dead_code)]
-    pub fn segment_id_for_level(&self, level: SegmentLevel) -> Option<u8> {
-        self.segments
-            .iter()
-            .find(|s| s.level == level.as_u8())
-            .map(|s| s.segment_id)
-    }
-
-    /// Get the level for the given segment_id.
-    #[allow(dead_code)]
-    pub fn level_for_segment(&self, segment_id: u8) -> Option<u8> {
-        self.by_id
-            .get(segment_id as usize)
-            .copied()
-            .flatten()
-            .and_then(|idx| self.segments.get(idx))
-            .map(|s| s.level)
-    }
 }
 
 impl Default for SegmentRegistry {

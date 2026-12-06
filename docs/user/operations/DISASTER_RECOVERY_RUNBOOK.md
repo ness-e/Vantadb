@@ -444,6 +444,43 @@ After every incident:
 | Engineering lead | Phone (if SEV-1) | Escalation, stakeholder communication |
 | Security team | [GitHub Security Advisories](https://github.com/ness-e/Vantadb/security/advisories) | If data loss involves PII or credentials |
 
+### Before you escalate: the support bundle
+
+VantaDB ships **no telemetry**. To open a useful issue without attaching your
+database, generate a support bundle:
+
+```bash
+vanta-cli support-bundle --db /var/lib/vantadb/data --out ./vanta-support.json
+```
+
+It writes one JSON file with the engine build, the compile-time features, the
+platform, record/vector counts, payload **byte** totals, a disk footprint, and
+one entry per namespace identified by a SHA-256 prefix (never its name). A store
+that cannot be opened still produces a bundle (`opened: false` plus the redacted
+error) — that is the case it exists for.
+
+**Stop the server (or any writer) first.** A store open for writing holds an
+**exclusive** lock, so a second — even read-only — open cannot take its *shared*
+lock. Against a live process the `database` section comes back `opened: false`
+with `Database busy` and the bundle carries only the build, platform and disk
+sections — not the counts you are after.
+
+What it never contains, and why (the same list is repeated inside the file):
+
+| Absent | Reason |
+|---|---|
+| Payloads, record text | The user's data; only byte counts are reported |
+| Vectors and embeddings | Invertible enough to reconstruct content |
+| Raw namespace and key names | They name tenants and accounts; a SHA-256 prefix is reported instead |
+| Absolute paths, hostname, username, environment | The path alone identifies a person and a machine |
+| Database files, WAL segments, snapshots | Copying them is a backup, not a diagnostic |
+| API keys, JWT secrets, connection strings | Credentials are never diagnostics |
+
+A **guessable** namespace (a domain, a project name) is recoverable from its
+hash prefix by dictionary — the prefix protects names that are not already
+public knowledge, so review the file before posting it if your namespaces are
+identifiable.
+
 ---
 
 ## 8. Appendices

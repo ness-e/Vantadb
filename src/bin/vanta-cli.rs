@@ -315,6 +315,10 @@ fn run(args: Cli) -> anyhow::Result<()> {
 
         Commands::Stats => cli_handlers::cmd_stats(&args.db, args.json, args.verbose)?,
 
+        Commands::SupportBundle { out } => {
+            cli_handlers::cmd_support_bundle(&args.db, out.as_deref(), args.json)?
+        }
+
         Commands::Snapshot(cmd) => match cmd {
             vantadb::cli::SnapshotCommand::Create { name } => {
                 cli_handlers::cmd_snapshot_create(&args.db, &name, args.verbose, args.json)?

@@ -118,6 +118,9 @@ _vanta__cli() {
             vanta__cli,status)
                 cmd="vanta__cli__subcmd__status"
                 ;;
+            vanta__cli,support-bundle)
+                cmd="vanta__cli__subcmd__support__subcmd__bundle"
+                ;;
             vanta__cli,verify)
                 cmd="vanta__cli__subcmd__verify"
                 ;;
@@ -298,6 +301,9 @@ _vanta__cli() {
             vanta__cli__subcmd__help,status)
                 cmd="vanta__cli__subcmd__help__subcmd__status"
                 ;;
+            vanta__cli__subcmd__help,support-bundle)
+                cmd="vanta__cli__subcmd__help__subcmd__support__subcmd__bundle"
+                ;;
             vanta__cli__subcmd__help,verify)
                 cmd="vanta__cli__subcmd__help__subcmd__verify"
                 ;;
@@ -464,7 +470,7 @@ _vanta__cli() {
 
     case "${cmd}" in
         vanta__cli)
-            opts="-d -v -h -V --db --verbose --memory-limit --json --help --version put get list rebuild-index audit-index repair-text-index export import query status backup restore doctor inspect stats verify completions search delete delete-by-filter certificate audit count similar-to-key migrate namespace snapshot wal encryption search-multi search-all server mcp-call config mcp help"
+            opts="-d -v -h -V --db --verbose --memory-limit --json --help --version put get list rebuild-index audit-index repair-text-index export import query status backup restore doctor inspect stats support-bundle verify completions search delete delete-by-filter certificate audit count similar-to-key migrate namespace snapshot wal encryption search-multi search-all server mcp-call config mcp help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1332,7 +1338,7 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__help)
-            opts="put get list rebuild-index audit-index repair-text-index export import query status backup restore doctor inspect stats verify completions search delete delete-by-filter certificate audit count similar-to-key migrate namespace snapshot wal encryption search-multi search-all server mcp-call config mcp help"
+            opts="put get list rebuild-index audit-index repair-text-index export import query status backup restore doctor inspect stats support-bundle verify completions search delete delete-by-filter certificate audit count similar-to-key migrate namespace snapshot wal encryption search-multi search-all server mcp-call config mcp help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2032,6 +2038,20 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__help__subcmd__status)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__help__subcmd__support__subcmd__bundle)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -3196,6 +3216,36 @@ _vanta__cli() {
                 return 0
             fi
             case "${prev}" in
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -d)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --memory-limit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__support__subcmd__bundle)
+            opts="-d -v -h --out --db --verbose --memory-limit --json --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --out)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --db)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

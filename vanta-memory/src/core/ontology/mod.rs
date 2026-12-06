@@ -241,24 +241,36 @@ pub fn apply_triplet_with_source(
 }
 
 /// Best-effort lineage edge (TEC-15): create `from → to` only when **both**
-/// endpoints are already graph nodes.
+/// endpoints are already graph nodes, and only once.
 ///
-/// Why the guard (FIND-747): `add_edge` requires both endpoints to exist
-/// (`Embedded::add_edge`, `sdk/api/graph.rs`) and fails with
-/// `NodeNotFound` otherwise — logged at ERROR by its `#[instrument(err)]`.
-/// The lineage ids this crate computes — `entity_node_id("scene:…")`,
-/// `"episode:…"`, `"persona:…"`, `"record:…"` — name nodes that nothing in
-/// the workspace ever inserts (the only `insert_node` calls in
-/// `vanta-memory` are the triplet entity nodes above), so the edge could
-/// never succeed: every L2 and L3 pass wrote one `ERROR add_edge … Node not
-/// found` to stderr for a condition that is structural, not a failure.
+/// The endpoints are memory record nodes addressed with
+/// [`vantadb::sdk::memory_node_id`] (ADR-0066): `put` already created them, so
+/// nothing here materializes a node. The precondition still matters for
+/// genuinely absent targets — a raw conversation turn id, or an episode
+/// removed by a **Hard** forget (ADR-0066 D9) — because `add_edge` fails with
+/// `NodeNotFound` and its `#[instrument(err)]` would log one ERROR per pass
+/// for a structural condition (FIND-747).
 ///
 /// A skip is recorded at `debug!` with the reason, never as an error: the
 /// lineage stays canonical in the record metadata (`source_episode_ids`,
-/// `derived_from`), and the edge becomes real for free the day those nodes
-/// are materialized.
+/// `derived_from`).
 ///
-/// Returns `true` when the edge was created (or already existed).
+/// Idempotency (ADR-0066 D7): `add_edge` appends unconditionally
+/// (`graph.rs`, no dedup), and two producers can create the same edge — `put`
+/// from the node field `__vanta_derived_from` and this function from metadata
+/// — plus a `put` that returns early on dedup skips the reconcile that would
+/// have dropped the old copy. The source node is already in hand, so skipping
+/// a duplicate is free.
+///
+/// **Ceiling:** this is check-then-act. The read happens outside the write
+/// lock `add_edge` takes, so two writers that both see "absent" both append —
+/// the same lost-update shape `FIND-773` closed inside `add_edge`, one level
+/// up. Safe with the single writer a `.vanta.lock`-held store has today; the
+/// atomic form is `ensure_edge` in the core (`pub(crate)`, so out of reach
+/// under ADR-0066 D8).
+///
+/// Returns `true` when the edge exists after the call (created, or already
+/// present); `false` when an endpoint is missing.
 pub(crate) fn ensure_lineage_edge(
     db: &Embedded,
     from: u128,
@@ -266,9 +278,14 @@ pub(crate) fn ensure_lineage_edge(
     label: &str,
     created_at_ms: u64,
 ) -> bool {
+    let mut source = None;
     for endpoint in [from, to] {
         match db.get_node(endpoint) {
-            Ok(Some(_)) => {}
+            Ok(Some(node)) => {
+                if endpoint == from {
+                    source = Some(node);
+                }
+            }
             Ok(None) => {
                 tracing::debug!(
                     edge = label,
@@ -291,6 +308,17 @@ pub(crate) fn ensure_lineage_edge(
                 );
                 return false;
             }
+        }
+    }
+    // ADR-0066 D7: the forward edge may already exist (node field producer,
+    // or a `put` that skipped its reconcile). Never append a second copy.
+    if let Some(node) = &source {
+        if node
+            .edges
+            .iter()
+            .any(|e| !e.reverse && e.target == to && e.label == label)
+        {
+            return true;
         }
     }
     match db.add_edge(from, to, label, None, Some(created_at_ms)) {
@@ -378,6 +406,52 @@ mod tests {
                 .any(|e| e.target == to && e.label == "derived_from"),
             "edge must be present: {:?}",
             node.edges
+        );
+    }
+
+    /// ADR-0066 D7: `add_edge` appends unconditionally, so the guard — which
+    /// already holds the source node — must refuse to duplicate the same
+    /// forward edge. This is the assertion A4 cannot make: a `put` reconcile
+    /// drops the old copy first, which would hide a missing dedup.
+    #[test]
+    fn lineage_edge_is_not_duplicated() {
+        let db = open_test_db();
+        let from = entity_node_id("from");
+        let to = entity_node_id("to");
+        for id in [from, to] {
+            db.insert_node(NodeInput {
+                id,
+                content: None,
+                vector: None,
+                fields: BTreeMap::new(),
+            })
+            .unwrap();
+        }
+
+        assert!(ensure_lineage_edge(&db, from, to, "derived_from", 1000));
+        assert!(
+            ensure_lineage_edge(&db, from, to, "derived_from", 2000),
+            "an existing edge counts as success"
+        );
+
+        let node = db.get_node(from).unwrap().expect("source node");
+        let copies = node
+            .edges
+            .iter()
+            .filter(|e| e.target == to && e.label == "derived_from" && !e.reverse)
+            .count();
+        assert_eq!(copies, 1, "the guard must not append a duplicate edge");
+
+        // A different label is a different relation, not a duplicate.
+        assert!(ensure_lineage_edge(&db, from, to, "supersedes_edge", 3000));
+        let node = db.get_node(from).unwrap().expect("source node");
+        assert_eq!(
+            node.edges
+                .iter()
+                .filter(|e| e.target == to && !e.reverse)
+                .count(),
+            2,
+            "label is part of the edge identity"
         );
     }
 

@@ -240,23 +240,6 @@ impl HnswNeighborIndex {
         self.inbound.remove(&id);
     }
 
-    /// Replace a node's ID while keeping its neighbor data.
-    /// Used during reindex.
-    #[allow(dead_code)]
-    pub fn replace_id(&self, old_id: u128, new_id: u128) {
-        if let Some((_, num_layers)) = self.id_to_meta.remove(&old_id) {
-            self.id_to_meta.insert(new_id, num_layers);
-            for layer in 0..num_layers {
-                if let Some((_, neighbors)) = self.lists.remove(&(old_id, layer)) {
-                    self.lists.insert((new_id, layer), neighbors);
-                }
-            }
-            if let Some((_, cnt)) = self.inbound.remove(&old_id) {
-                self.inbound.insert(new_id, cnt);
-            }
-        }
-    }
-
     /// Remove a specific neighbor from a layer's list (used in repair_orphan_links).
     #[allow(dead_code)]
     pub fn remove_neighbor(&self, id: u128, layer: usize, neighbor_id: u128) -> bool {

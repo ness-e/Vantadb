@@ -1,7 +1,7 @@
 ---
 title: "FIND-756 - los extremos del linaje son los nodos de la memoria: `memory_node_id(namespace, key)`, sin crear nodos"
 kind: task
-status: proposed
+status: completed
 description: "`scene:`/`persona:`/`episode:`/`record:` son un espacio de ids fantasma que nada materializa; el fix los proyecta a `memory_node_id(ns, key)` — la dirección que `put` ya asigna a todo record — en 5 sitios, sin tocar `src/`, sin re-index y sin migrar aristas"
 tags: [vantadb, vanta-memory, graph, contract-first]
 ---
@@ -345,3 +345,105 @@ esta tarea es sólo el ADR y este archivo. Pegar bajo la sección
 ```markdown
 | `FIND-___` | 🟡 Media | **`add_edge` es get-modify-insert sin lock: con el linaje ya creado, dos escritores concurrentes pierden aristas en silencio** | `src/sdk/api/graph.rs:129-151,186-…` | 🟡 1d | 🟡 Media | 🟡 Pendiente (2026-11-26) | Hasta `FIND-756`/ADR-0066 ninguna arista de linaje llegaba a crearse (el guard de `FIND-747` las saltaba todas), así que el lost-update de `add_edge` —`engine.get`, `push`, `engine.insert`, dos veces, sin candado— estaba dormido. Ahora se crean dos `add_edge` por arista y por rewrite, y el fallo pasa a ser posible: el segundo escritor reinserta un nodo leído antes del primero y borra la arista recién puesta. **No medido**: no se demostró que dos pases puedan solaparse en un proceso (hay un solo `tokio::spawn` en `services/scheduler.rs:314` y `.vanta.lock` deja un escritor por base, pero el path on-demand de ADR-0065 puede llamar a `run_pass` fuera del bucle). Qué: decidir entre un candado por nodo en `add_edge`/`ensure_edge`, el patrón `crossbeam`/CAS sobre `edges`, o serializar los pases; y demostrar el solape antes de elegir. · Por qué: una arista perdida no deja rastro — es exactamente el modo de fallo que `FIND-747` acaba de hacer visible. | Origen: `FIND-756` (2026-11-26) | Ver: `FIND-756`, `ADR-0066`, `ADR-0065` |
 ```
+
+---
+
+## Cierre (2026-12-06)
+
+- **Estado:** ✅ COMPLETED
+- **Medición:** `cargo nextest run -p vanta-memory --test lineage_graph` →
+  **1/8 con HEAD, 7 fallos** (`record → source episode edge: left 0, right 1`) →
+  **9/9** con el fix (8 + A10). El número es la arista que la fila afirmaba que
+  nunca se crea, medida por el mismo instrumento antes y después.
+- **Contrato cumplido:** `cargo nextest run -p vanta-memory` → **797/797** ·
+  `cargo clippy -p vanta-memory --all-targets -- -D warnings` → 0 ·
+  `cargo fmt -p vanta-memory -- --check` → 0 · `cargo check -p vantadb` → 0 y
+  **sin diff en `src/`** (D8 del ADR, confirmado: el cambio vive entero en
+  `vanta-memory/`).
+
+### Los seis sitios, implementados
+
+| # | Sitio | Proyección |
+|---|---|---|
+| 1 | `scene_index::write_scene_block` | escena → episodios: `memory_node_id(l1_namespace(s), sanitize_key(ep))` |
+| 2 | `persona_generator::write_persona` | persona → episodios (l1) **y** → escenas (scene) |
+| 3 | `profile_sync::sync_persona_to_scope` | **arista nueva** (este sitio no tenía ninguna) |
+| 4 | `l1_writer::put_record_with_options` | `memory_node_id(ns, sanitize_key(id))`; padres desde `record.session_key`, no desde `ns` |
+| 5 | `l1_writer::apply_dedup_batch` | post-loop tras `put_batch` — **el path que usa el pipeline** |
+| 6 | `ontology::ensure_lineage_edge` | idempotencia (D7): no duplica una arista forward ya presente |
+
+Se extrajo `provenance_ids()` en `l1_writer` para que los sitios 4 y 5
+proyecten `source_episode_ids` ∪ `source_message_ids` con **una** regla (D4): los
+dos campos no son disjuntos (`put_l3_axiom` los iguala), y ramificar por origen
+sería el bug siguiente.
+
+### Tests nuevos
+
+`vanta-memory/tests/lineage_graph.rs` (9 tests): A1/A2/A3/A5 (escena), A4 (sin
+duplicados al reescribir), A7 (record → episodio), **A9 y A10** (padre ausente y
+episodio borrado con `Hard`: skip declarado, sin panic, sin nodo inventado),
+A11 (**batch flush**, el path real del pipeline), A12 (`Soft` forget sigue siendo
+destino válido) y A6+A8 juntos (persona → episodios/escenas, persona con scope →
+episodios). A4b — idempotencia **sin** el drop del reconcile — vive como test
+unitario en `ontology/mod.rs::lineage_edge_is_not_duplicated`, porque
+`ensure_lineage_edge` es `pub(crate)` y un test externo no lo alcanza.
+
+Todas las aserciones leen el **grafo** (`get_node(id).edges`), ninguna el log: el
+log lleva callado desde `FIND-747`, que es exactamente lo que hizo invisible el
+defecto.
+
+### Deuda (lo que este cierre NO resuelve)
+
+- **Sin backfill** → es la fila `FIND-772`, ya en el Backlog.
+- **Churn por rewrite** (D3): el `put` reconcilia contra el campo del nodo y
+  borra las aristas cross-namespace; el `ensure` posterior las recrea. Vía de
+  escape O5 del ADR.
+- **Arista colgante tras un `Hard` forget (consecuencia nueva, medida).** Lo que
+  hasta hoy no existía ahora existe en una dirección: `delete_inner`
+  (`src/sdk/api/memory.rs`) purga las aristas del nodo borrado y **no** las
+  mitades counterpart de los nodos que sobreviven. `hard_forgotten_episode_produces_no_edge`
+  lo fija: tras borrar el episodio, la escena que ya tenía su arista forward
+  conserva una apuntando a un nodo inexistente. **No se limpia aquí** porque la
+  limpieza vive en `src/sdk/api/memory.rs` (`delete_inner`), path prohibido a
+  esta fila y con otro carril vivo. Dueño: el carril de `src/sdk`; el test es la
+  red que avisará cuando se arregle.
+- **Coste del bucle de aristas del batch, no medido.** Por cada
+  `(record, source)` son 2 `get_node` en el guard + los 2 get / 2 insert de
+  `add_edge` bajo el lock global de escritura, **después** del commit atómico por
+  lotes. Un flush de 100 records × 2 fuentes ≈ 800 gets, 400 inserts y 200
+  adquisiciones del lock. El ADR declara el churn y la no-atomicidad de
+  `add_edge`, no este coste. Se mide con `canonical_p99` cuando alguien lo pida.
+- **`ensure_lineage_edge` es check-then-act.** El `get_node` previo corre fuera
+  del lock que toma `add_edge`, así que dos escritores que vean "ausente"
+  appendean los dos. Seguro con el escritor único que hoy garantiza
+  `.vanta.lock`; la forma atómica es `ensure_edge` del core, `pub(crate)` y por
+  tanto fuera de alcance (D8).
+- **Fila propuesta 2 (`add_edge` sin lock): ya no aplica.** `FIND-773` cerró el
+  read-modify-write con el `purge_lock` del engine (medición del defecto previo
+  en el comentario de `src/sdk/api/graph.rs`: 636 de 800 aristas perdidas con 8
+  escritores). No se pega esa fila.
+
+## Review (GATE — agente distinto, P2-01)
+
+- **Tier:** `vanta-memory/**` → no matchea ningún glob adversarial → **Fast
+  tier**, revisado igualmente por `vanta-review` (contexto fresco).
+- **Revisor:** sesión `ses_db59dcbe2ffe8e42wEodMffSJC` (distinta de la del autor).
+- **Enfoque:** re-ejecutó la premisa con el árbol a HEAD (backup/restore) →
+  `8 tests run: 1 passed, 7 failed`; con el fix → `8 tests run: 8 passed`.
+  Reprodujo la suite del crate (796/796), `fmt` y `clippy`.
+- **Ronda 1 — `changes-required`** (3 media sobre esta fila):
+  1. **A10 ausente** (el ADR lo exige literalmente: el caso "episodio ausente"
+     es un `Hard` forget y hay que probarlo como tal) → **cerrado**: test
+     `hard_forgotten_episode_produces_no_edge`, más la consecuencia medida de la
+     arista colgante declarada en §Deuda.
+  2. **Sin sección `## Review`** → **cerrado** (este bloque).
+  3. **Doc de idempotencia prometía de más** (`check-then-act`) → **cerrado**:
+     el doc-comment declara el techo y la forma atómica inalcanzable.
+  - *Opcional aplicado también:* el bucle de aristas del batch se movió **después**
+    de Phase 3 (el prune), para que una fuente que el mismo flush poda no deje
+    media arista; y su coste quedó declarado. `provenance_ids` deduplica ahora
+    también dentro del array de episodios.
+- **Veredicto:** `changes-required` → ver ronda 2 en el bloque RESULTADO de la
+  tanda G10.
+
+

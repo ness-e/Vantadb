@@ -770,6 +770,8 @@ pub vantadb::cli::Commands::SimilarToKey::namespace: alloc::string::String
 pub vantadb::cli::Commands::Snapshot(vantadb::cli::SnapshotCommand)
 pub vantadb::cli::Commands::Stats
 pub vantadb::cli::Commands::Status
+pub vantadb::cli::Commands::SupportBundle
+pub vantadb::cli::Commands::SupportBundle::out: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Verify
 pub vantadb::cli::Commands::Wal(vantadb::cli::WalCommand)
 impl clap_builder::derive::FromArgMatches for vantadb::cli::Commands
@@ -1337,6 +1339,8 @@ pub fn vantadb::cli_handlers::server::cmd_status(&str, bool, bool) -> vantadb::e
 pub mod vantadb::cli_handlers::snapshot
 pub fn vantadb::cli_handlers::snapshot::cmd_snapshot_create(&str, &str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::snapshot::cmd_snapshot_list(&str, bool) -> vantadb::error::Result<()>
+pub mod vantadb::cli_handlers::support_bundle
+pub fn vantadb::cli_handlers::support_bundle::cmd_support_bundle(&str, core::option::Option<&str>, bool) -> vantadb::error::Result<()>
 pub mod vantadb::cli_handlers::util
 pub fn vantadb::cli_handlers::util::dir_size(&std::path::Path) -> core::io::error::Result<usize>
 pub fn vantadb::cli_handlers::util::human_readable_size(u64) -> alloc::string::String
@@ -1597,6 +1601,7 @@ pub fn vantadb::cli_handlers::cmd_snapshot_create(&str, &str, bool, bool) -> van
 pub fn vantadb::cli_handlers::cmd_snapshot_list(&str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_stats(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_status(&str, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_support_bundle(&str, core::option::Option<&str>, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_verify(&str, bool) -> vantadb::error::Result<i32>
 pub fn vantadb::cli_handlers::cmd_wal_compact(&str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_wal_salvage(&str, bool, bool) -> vantadb::error::Result<()>
@@ -8314,6 +8319,26 @@ impl core::marker::Unpin for vantadb::utils::duplicate_prevention::FastGateDecis
 impl core::marker::UnsafeUnpin for vantadb::utils::duplicate_prevention::FastGateDecision
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::utils::duplicate_prevention::FastGateDecision
 impl core::panic::unwind_safe::UnwindSafe for vantadb::utils::duplicate_prevention::FastGateDecision
+pub struct vantadb::utils::duplicate_prevention::BloomSaturation
+pub vantadb::utils::duplicate_prevention::BloomSaturation::bits: usize
+pub vantadb::utils::duplicate_prevention::BloomSaturation::checks: u64
+pub vantadb::utils::duplicate_prevention::BloomSaturation::duplicate_hits: u64
+pub vantadb::utils::duplicate_prevention::BloomSaturation::fill_ratio: f32
+impl core::clone::Clone for vantadb::utils::duplicate_prevention::BloomSaturation
+pub fn vantadb::utils::duplicate_prevention::BloomSaturation::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::utils::duplicate_prevention::BloomSaturation
+pub fn vantadb::utils::duplicate_prevention::BloomSaturation::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::utils::duplicate_prevention::BloomSaturation
+pub fn vantadb::utils::duplicate_prevention::BloomSaturation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::marker::StructuralPartialEq for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::marker::Freeze for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::marker::Send for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::marker::Sync for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::marker::Unpin for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::marker::UnsafeUnpin for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::utils::duplicate_prevention::BloomSaturation
+impl core::panic::unwind_safe::UnwindSafe for vantadb::utils::duplicate_prevention::BloomSaturation
 pub struct vantadb::utils::duplicate_prevention::DuplicatePreventionFilter
 impl vantadb::utils::duplicate_prevention::DuplicatePreventionFilter
 pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::block_role(&self, &str)
@@ -8325,6 +8350,7 @@ pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::mark_pro
 pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::new(usize) -> Self
 pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::new_with_bits(usize) -> Self
 pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::register_exact(&self, &str, u64, &str)
+pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::saturation(&self) -> vantadb::utils::duplicate_prevention::BloomSaturation
 impl core::default::Default for vantadb::utils::duplicate_prevention::DuplicatePreventionFilter
 pub fn vantadb::utils::duplicate_prevention::DuplicatePreventionFilter::default() -> Self
 impl !core::marker::Freeze for vantadb::utils::duplicate_prevention::DuplicatePreventionFilter

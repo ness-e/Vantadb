@@ -241,6 +241,19 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(support-bundle)
+_arguments "${_arguments_options[@]}" : \
+'--out=[Destination file (default\: ./vanta-support-<ms>.json)]:OUT:_default' \
+'-d+[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
+'--db=[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
+'--memory-limit=[Optional memory limit for the database engine, in bytes. Accepts suffixes\: KB, MB, GB (also KiB, MiB, GiB), e.g. \`500MB\` or \`2GB\`. Defaults to the value of the VANTADB_MEMORY_LIMIT environment variable]:MEMORY_LIMIT:_default' \
+'-v[Enable verbose output]' \
+'--verbose[Enable verbose output]' \
+'--json[Output complete, machine-readable JSON on stdout (never truncated). Errors still go to stderr and exit codes are unchanged. Applies to every subcommand that produces data output]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (verify)
 _arguments "${_arguments_options[@]}" : \
 '-d+[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
@@ -1211,6 +1224,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(support-bundle)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (verify)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1506,6 +1523,7 @@ _vanta-cli_commands() {
 'doctor:Run comprehensive health diagnostics on the database' \
 'inspect:Inspect a single record showing all fields, vectors, and metadata' \
 'stats:Display detailed database statistics in human-readable or JSON format' \
+'support-bundle:Write an anonymised diagnostic bundle (engine facts, counts and platform) that is safe to attach to a bug report. Never includes payloads, vectors, key names or the database path' \
 'verify:Verify the WAL hash-chain integrity (tamper-evident, VER-01)\: detects altered or removed records with their exact position. Read-only and offline — no engine open. Exit code ≠0 when integrity fails' \
 'completions:Generate shell completion scripts' \
 'search:Search records semantically across a namespace' \
@@ -1519,7 +1537,7 @@ _vanta-cli_commands() {
 'namespace:Manage namespaces' \
 'snapshot:Manage instant filesystem snapshots' \
 'wal:Manage the Write-Ahead Log (compact, vacuum)' \
-'encryption:Manage the at-rest encryption of a database (rotate the master key)' \
+'encryption:Manage the at-rest encryption of a database (rotate the master key, verify a candidate key against the registry)' \
 'search-multi:Search across multiple namespaces and merge results by score' \
 'search-all:Search across ALL known namespaces and merge results by score' \
 'server:Start the HTTP or MCP server wrapper' \
@@ -1765,6 +1783,7 @@ _vanta-cli__subcmd__help_commands() {
 'doctor:Run comprehensive health diagnostics on the database' \
 'inspect:Inspect a single record showing all fields, vectors, and metadata' \
 'stats:Display detailed database statistics in human-readable or JSON format' \
+'support-bundle:Write an anonymised diagnostic bundle (engine facts, counts and platform) that is safe to attach to a bug report. Never includes payloads, vectors, key names or the database path' \
 'verify:Verify the WAL hash-chain integrity (tamper-evident, VER-01)\: detects altered or removed records with their exact position. Read-only and offline — no engine open. Exit code ≠0 when integrity fails' \
 'completions:Generate shell completion scripts' \
 'search:Search records semantically across a namespace' \
@@ -1778,7 +1797,7 @@ _vanta-cli__subcmd__help_commands() {
 'namespace:Manage namespaces' \
 'snapshot:Manage instant filesystem snapshots' \
 'wal:Manage the Write-Ahead Log (compact, vacuum)' \
-'encryption:Manage the at-rest encryption of a database (rotate the master key)' \
+'encryption:Manage the at-rest encryption of a database (rotate the master key, verify a candidate key against the registry)' \
 'search-multi:Search across multiple namespaces and merge results by score' \
 'search-all:Search across ALL known namespaces and merge results by score' \
 'server:Start the HTTP or MCP server wrapper' \
@@ -2063,6 +2082,11 @@ _vanta-cli__subcmd__help__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'vanta-cli help status commands' commands "$@"
 }
+(( $+functions[_vanta-cli__subcmd__help__subcmd__support-bundle_commands] )) ||
+_vanta-cli__subcmd__help__subcmd__support-bundle_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli help support-bundle commands' commands "$@"
+}
 (( $+functions[_vanta-cli__subcmd__help__subcmd__verify_commands] )) ||
 _vanta-cli__subcmd__help__subcmd__verify_commands() {
     local commands; commands=()
@@ -2343,6 +2367,11 @@ _vanta-cli__subcmd__stats_commands() {
 _vanta-cli__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'vanta-cli status commands' commands "$@"
+}
+(( $+functions[_vanta-cli__subcmd__support-bundle_commands] )) ||
+_vanta-cli__subcmd__support-bundle_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli support-bundle commands' commands "$@"
 }
 (( $+functions[_vanta-cli__subcmd__verify_commands] )) ||
 _vanta-cli__subcmd__verify_commands() {

@@ -134,6 +134,9 @@ pub fn sync_persona_to_scope(
 
     let ns = profile_namespace(&build_profile_isolation_scope(isolation));
     let key = crate::core::conversation::sanitize_key(PERSONA_KEY);
+    // ADR-0066 (D5): the scoped persona is a record too, so it already has a
+    // node at `memory_node_id(ns, key)`. Computed before `ns`/`key` move.
+    let profile_node_id = vantadb::sdk::memory_node_id(&ns, &key);
     if let Some(existing) = db.get(&ns, &key)? {
         if let Ok(record) = serde_json::from_str::<ScopedPersonaRecord>(&existing.payload) {
             if record.content == body {
@@ -171,6 +174,22 @@ pub fn sync_persona_to_scope(
         ttl_ms: None,
         ..Default::default()
     })?;
+    // Lineage: the scoped persona descends from the episodes the session
+    // persona was synthesized from (ADR-0066 D5 — this site had no edge at
+    // all). After the `put`: its reconcile drops pre-existing `derived_from`.
+    let now_ms = crate::core::conversation::now_ms();
+    let l1_ns = crate::core::record::l1_reader::l1_namespace(session_key);
+    for ep_id in &persona.source_episode_ids {
+        let ep_node_id =
+            vantadb::sdk::memory_node_id(&l1_ns, &crate::core::conversation::sanitize_key(ep_id));
+        crate::core::ontology::ensure_lineage_edge(
+            db,
+            profile_node_id,
+            ep_node_id,
+            "derived_from",
+            now_ms,
+        );
+    }
     Ok(PersonaSyncOutcome {
         updated: true,
         skipped_no_persona: false,

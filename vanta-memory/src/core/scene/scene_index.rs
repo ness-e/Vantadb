@@ -194,6 +194,10 @@ pub fn write_scene_block(
 
     let ns = scene_namespace(session_key);
     let key = sanitize_key(&block.scene_name);
+    // ADR-0066: the lineage endpoints are memory record nodes. The scene's own
+    // node id is `memory_node_id(ns, key)` — the address `put` assigns below —
+    // so it is computed before `ns`/`key` move into `MemoryInput`.
+    let scene_node_id = vantadb::sdk::memory_node_id(&ns, &key);
     let payload = serde_json::to_string(block)?;
     let mut meta = MemoryMetadata::new();
     meta.insert("ai_generated".into(), vantadb::sdk::Value::Bool(true));
@@ -226,16 +230,15 @@ pub fn write_scene_block(
         ..Default::default()
     })?;
 
-    // Lineage: register graph edges derived_from (TEC-15). Guarded: neither
-    // endpoint is materialized as a node today, so this is a declared skip
-    // logged at `debug!` — not an `ERROR` per pass (FIND-747). See
-    // `ontology::ensure_lineage_edge`.
+    // Lineage: `derived_from` edges scene → episode (TEC-15, ADR-0066). The
+    // parent ids are L1 record ids, so they live in the session's `l1/`
+    // namespace and are addressed with the same `sanitize_key` the L1 writer
+    // used for their key. The edge goes **after** the `put`: `insert_one_internal`
+    // reconciles `derived_from` against the node field and would drop it.
     let now_ms = crate::core::conversation::now_ms();
-    let scene_node_id =
-        crate::core::ontology::entity_node_id(&format!("scene:{session_key}:{key}"));
+    let l1_ns = crate::core::record::l1_reader::l1_namespace(session_key);
     for ep_id in &block.source_episode_ids {
-        let ep_node_id =
-            crate::core::ontology::entity_node_id(&format!("episode:{session_key}:{ep_id}"));
+        let ep_node_id = vantadb::sdk::memory_node_id(&l1_ns, &sanitize_key(ep_id));
         crate::core::ontology::ensure_lineage_edge(
             db,
             scene_node_id,

@@ -40,7 +40,7 @@ use crate::core::prompts::l1_extraction::{epoch_ms_to_rfc3339, PromptMode};
 use crate::core::prompts::persona_generation::{
     build_persona_prompt, persona_char_limit, PersonaPromptParams,
 };
-use crate::core::scene::scene_index::{get_scene, list_scenes};
+use crate::core::scene::scene_index::{get_scene, list_scenes, scene_namespace};
 use crate::core::scene::scene_navigation::{generate_scene_navigation, strip_scene_navigation};
 
 /// Record key of the persona inside the `persona/<session>` namespace.
@@ -438,6 +438,9 @@ fn write_persona(
 
     let ns = persona_namespace(session_key);
     let key = crate::core::conversation::sanitize_key(PERSONA_KEY);
+    // ADR-0066: lineage endpoints are memory record nodes; the persona's own
+    // address is `memory_node_id(ns, key)`, computed before `ns`/`key` move.
+    let persona_node_id = vantadb::sdk::memory_node_id(&ns, &key);
     let payload = serde_json::to_string(record)?;
     let mut meta = MemoryMetadata::new();
     meta.insert("ai_generated".into(), vantadb::sdk::Value::Bool(true));
@@ -470,15 +473,17 @@ fn write_persona(
         ..Default::default()
     })?;
 
-    // Lineage: register graph edges derived_from (TEC-15). Guarded: the ids
-    // name nodes nothing materializes today, so this is a declared skip
-    // logged at `debug!`, not an `ERROR` (FIND-747).
+    // Lineage: `derived_from` edges persona → episode and persona → scene
+    // (TEC-15, ADR-0066). Parents are records: episodes in the session's `l1/`
+    // namespace, scenes in its `scene/` namespace, keyed by the same
+    // `sanitize_key` their writer used. Created after the `put` — the reconcile
+    // in `insert_one_internal` drops pre-existing `derived_from` edges.
     let now_ms = crate::core::conversation::now_ms();
-    let persona_node_id =
-        crate::core::ontology::entity_node_id(&format!("persona:{session_key}:{key}"));
+    let l1_ns = crate::core::record::l1_reader::l1_namespace(session_key);
+    let scene_ns = scene_namespace(session_key);
     for ep_id in &record.source_episode_ids {
         let ep_node_id =
-            crate::core::ontology::entity_node_id(&format!("episode:{session_key}:{ep_id}"));
+            vantadb::sdk::memory_node_id(&l1_ns, &crate::core::conversation::sanitize_key(ep_id));
         crate::core::ontology::ensure_lineage_edge(
             db,
             persona_node_id,
@@ -488,8 +493,10 @@ fn write_persona(
         );
     }
     for scene_name in &record.source_scene_names {
-        let scene_node_id =
-            crate::core::ontology::entity_node_id(&format!("scene:{session_key}:{scene_name}"));
+        let scene_node_id = vantadb::sdk::memory_node_id(
+            &scene_ns,
+            &crate::core::conversation::sanitize_key(scene_name),
+        );
         crate::core::ontology::ensure_lineage_edge(
             db,
             persona_node_id,

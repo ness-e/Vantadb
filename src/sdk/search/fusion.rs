@@ -234,15 +234,6 @@ pub(crate) fn apply_rrf_contributions_weighted(
     }
 }
 
-#[allow(dead_code)]
-fn apply_rrf_contributions(
-    fused: &mut BTreeMap<(String, String), MemorySearchHit>,
-    hits: Vec<MemorySearchHit>,
-    rrf_k: f32,
-) {
-    apply_rrf_contributions_weighted(fused, hits, rrf_k, 1.0);
-}
-
 // ── Entity boost (WIRE-05) ────────────────────────────────────────────────
 
 /// Opt-in deterministic entity-cluster boost for RRF fusion (WIRE-05).

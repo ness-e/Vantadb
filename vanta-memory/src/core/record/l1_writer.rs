@@ -549,6 +549,39 @@ pub fn apply_dedup_batch(
         }
     }
 
+    // Phase 3b — lineage edges (ADR-0066 D1b): the batch path is the one the
+    // pipeline uses, and `put_batch_inner` reconciles only the parents declared
+    // in the node **field**, so without this loop every L1 record flushed here
+    // stays unlinked while the tests pass. After both the commit and the prune:
+    // the reconcile drops a pre-commit edge, and a source this same flush prunes
+    // would leave a dangling half if the edge were written before the delete.
+    //
+    // Cost, not measured: per (record, source) this is 2 `get_node` in the
+    // guard plus `add_edge`'s 2 get + 2 insert under the engine's global write
+    // lock — paid after the atomic group commit, not inside it.
+    for planned in &planned_writes {
+        let node_id = vantadb::sdk::memory_node_id(
+            &ns,
+            &crate::core::conversation::sanitize_key(&planned.record.id),
+        );
+        // Parents are records of the same session: `l1/<session>` keyed by the
+        // sanitized record id (the write namespace per record, not per batch).
+        let parent_ns = l1_namespace(&planned.record.session_key);
+        for src_id in provenance_ids(&planned.record) {
+            let parent_node_id = vantadb::sdk::memory_node_id(
+                &parent_ns,
+                &crate::core::conversation::sanitize_key(&src_id),
+            );
+            crate::core::ontology::ensure_lineage_edge(
+                db,
+                node_id,
+                parent_node_id,
+                "derived_from",
+                now_ms,
+            );
+        }
+    }
+
     // Phase 4 — post-commit per-record side effects (generation log +
     // contradiction marking), same semantics as the sequential path.
     let mut written = Vec::with_capacity(planned_writes.len());
@@ -786,33 +819,21 @@ pub(crate) fn put_record_with_options(
         dedup_policy_override,
     )?)?;
 
-    // Graph edges for derived records/axioms (TEC-15). Guarded: the targets
-    // are episode/message ids that no node is materialized for, so this is a
-    // declared skip logged at `debug!`, not an `ERROR` (FIND-747).
+    // Graph edges for derived records/axioms (TEC-15, ADR-0066): the record's
+    // own node is the one `put` just wrote, and the parents are records too —
+    // episodes/messages in the session's `l1/` namespace. Created after the
+    // `put` because `insert_one_internal` reconciles `derived_from` against the
+    // node field and would drop an edge created earlier.
     let now_ms = crate::core::conversation::now_ms();
-    let session_key = ns.strip_prefix("l1/").unwrap_or(ns);
     let node_id =
-        crate::core::ontology::entity_node_id(&format!("record:{session_key}:{}", record.id));
-    let mut sources = Vec::new();
-    if let Some(arr) = record
-        .metadata
-        .get("source_episode_ids")
-        .and_then(|v| v.as_array())
-    {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                sources.push(s.to_string());
-            }
-        }
-    }
-    for src in &record.source_message_ids {
-        if !sources.contains(src) {
-            sources.push(src.clone());
-        }
-    }
-    for src_id in sources {
+        vantadb::sdk::memory_node_id(ns, &crate::core::conversation::sanitize_key(&record.id));
+    // No `session_key` in this signature: it comes from the record (passing
+    // `l1_namespace(ns)` here would double the `l1/` prefix and the guard would
+    // skip every edge silently).
+    let l1_ns = crate::core::record::l1_reader::l1_namespace(&record.session_key);
+    for src_id in provenance_ids(record) {
         let parent_node_id =
-            crate::core::ontology::entity_node_id(&format!("episode:{session_key}:{src_id}"));
+            vantadb::sdk::memory_node_id(&l1_ns, &crate::core::conversation::sanitize_key(&src_id));
         crate::core::ontology::ensure_lineage_edge(
             db,
             node_id,
@@ -823,6 +844,36 @@ pub(crate) fn put_record_with_options(
     }
 
     Ok(stored)
+}
+
+/// The provenance ids of a record, in one list: `source_episode_ids` (metadata)
+/// ∪ `source_message_ids` (ADR-0066 D4).
+///
+/// The two fields are **not** disjoint — `put_l3_axiom` sets
+/// `source_message_ids = source_episode_ids` (`cascade_forget.rs`) — so they
+/// must be projected by the same rule and never branched on. Ids that are not
+/// records (raw conversation turns) are dropped by the lineage guard.
+fn provenance_ids(record: &MemoryRecord) -> Vec<String> {
+    let mut sources: Vec<String> = Vec::new();
+    if let Some(arr) = record
+        .metadata
+        .get("source_episode_ids")
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if !sources.iter().any(|seen| seen == s) {
+                    sources.push(s.to_string());
+                }
+            }
+        }
+    }
+    for src in &record.source_message_ids {
+        if !sources.contains(src) {
+            sources.push(src.clone());
+        }
+    }
+    sources
 }
 
 /// Inverse of [`epoch_ms_to_rfc3339`]: the L1 record's `created_at` is the

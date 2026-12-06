@@ -651,33 +651,6 @@ mod tests {
         IvfIndex::build(nodes, config, 2).expect("fixtures are a homogeneous 2d batch")
     }
 
-    /// Build a toy CPIndex for integration tests (using the real index
-    /// but with flat_threshold = None to disable flat search interfering).
-    #[allow(dead_code)]
-    fn make_toy_cpindex(n: usize) -> crate::index::CPIndex {
-        use crate::index::graph::CPIndex;
-        let config = HnswConfig {
-            m: 8,
-            m_max0: 16,
-            ef_construction: 50,
-            ef_search: 50,
-            ml: 1.0 / (8_f64).ln(),
-            distance_metric: DistanceMetric::Cosine,
-            flat_threshold: None,
-            index_type: crate::index::IndexType::Hnsw,
-            auto_tune: false,
-        };
-        let index = CPIndex::new_with_config(config);
-        for i in 0u128..(n as u128) {
-            let angle = (i as f32) * std::f32::consts::TAU / (n as f32);
-            let v = vec![angle.cos(), angle.sin()];
-            index
-                .add(i, FilterBitset::new(), VectorRepresentations::Full(v), 0)
-                .expect("test vectors are non-zero-norm");
-        }
-        index
-    }
-
     // ── build tests ─────────────────────────────────────────────────
 
     #[test]

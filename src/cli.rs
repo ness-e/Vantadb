@@ -192,6 +192,15 @@ pub enum Commands {
     /// Display detailed database statistics in human-readable or JSON format
     Stats,
 
+    /// Write an anonymised diagnostic bundle (engine facts, counts and
+    /// platform) that is safe to attach to a bug report. Never includes
+    /// payloads, vectors, key names or the database path.
+    SupportBundle {
+        /// Destination file (default: ./vanta-support-<ms>.json)
+        #[arg(long)]
+        out: Option<String>,
+    },
+
     /// Launch the interactive TUI (requires `tui` feature)
     #[cfg(feature = "tui")]
     Tui,
