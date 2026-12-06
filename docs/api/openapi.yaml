@@ -1150,7 +1150,7 @@ paths:
   /api/v2/maintenance/expired-records:
     delete:
       summary: Delete expired records
-      description: Removes expired (TTL elapsed) records. Returns the count actually purged — a record re-written between the expiry scan and the delete is skipped (deferred to a later sweep), so the count can be lower than the number of expired records. Records in quarantine are never purged by TTL (ADR-046 §D5: only quarantine_promote/quarantine_reject take a record out) and stay hidden from reads while the deadline is lapsed.
+      description: Removes expired (TTL elapsed) records. Returns the count actually purged — a record re-written between the expiry scan and the delete is skipped (deferred to a later sweep), so the count can be lower than the number of expired records. Records in quarantine are never purged by TTL (ADR-046 §D5 — only quarantine_promote/quarantine_reject take a record out) and stay hidden from reads while the deadline is lapsed.
       operationId: purgeExpired
       tags:
         - Maintenance
