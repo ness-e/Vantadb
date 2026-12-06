@@ -122,6 +122,13 @@ impl Accumulator {
     }
 }
 
+/// Cap for the distinct groups a `PhysicalAggregate` may accumulate.
+///
+/// `memory-budget.md` R-4 (FIND-561): the group map is data-dependent and had
+/// no ceiling. ~1M groups ≈ 100 MB (key + one accumulator per function); past
+/// it the query fails instead of growing until the process dies.
+pub(crate) const MAX_AGGREGATE_GROUPS: usize = 1_000_000;
+
 impl<'a> PhysicalAggregate<'a> {
     /// Create a new aggregation operator over `child`.
     pub fn new(
@@ -152,6 +159,10 @@ impl PhysicalOperator for PhysicalAggregate<'_> {
         // Drain the child into per-group accumulators (first-seen order).
         let mut order: Vec<Option<FieldValue>> = Vec::new();
         let mut groups: HashMap<Option<FieldValue>, Vec<Accumulator>> = HashMap::new();
+        // FIND-561 (P2-01 R2): the key cap counts keys, and a 10 MB string key
+        // counted as one. Group keys are resident twice (map key + `order`
+        // clone), so both copies are charged.
+        let mut key_bytes = 0usize;
         while let Some(node) = self.child.next()? {
             let key: Option<FieldValue> = match &self.group_by {
                 Some(field) => Some(
@@ -162,6 +173,19 @@ impl PhysicalOperator for PhysicalAggregate<'_> {
                 ),
                 None => None,
             };
+            if !groups.contains_key(&key) {
+                if let Some(k) = &key {
+                    key_bytes =
+                        key_bytes.saturating_add(2 * crate::physical_plan::field_value_heap(k));
+                }
+                crate::physical_plan::ensure_materialization_cap("GROUP BY keys", key_bytes)?;
+            }
+            if !groups.contains_key(&key) && groups.len() >= MAX_AGGREGATE_GROUPS {
+                return Err(crate::error::Error::ResourceLimit(format!(
+                    "GROUP BY exceeded the {MAX_AGGREGATE_GROUPS} group cap (FIND-561): \
+                     narrow the query with WHERE/LIMIT"
+                )));
+            }
             let states = groups.entry(key.clone()).or_insert_with(|| {
                 order.push(key.clone());
                 (0..self.funcs.len())

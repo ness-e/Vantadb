@@ -41,7 +41,13 @@ impl PhysicalOperator for PhysicalSort<'_> {
         self.nodes.clear();
         self.cursor = 0;
 
+        // FIND-561: a blocking sort must hold every row, so it declares its
+        // ceiling (`memory-budget.md` R-4) instead of draining an unbounded
+        // child into RAM.
+        let mut bytes = 0usize;
         while let Some(node) = self.child.next()? {
+            bytes = bytes.saturating_add(crate::physical_plan::resident_bytes(&node));
+            crate::physical_plan::ensure_materialization_cap("ORDER BY", bytes)?;
             self.nodes.push(node);
         }
 

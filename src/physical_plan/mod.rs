@@ -39,6 +39,81 @@ pub use vector::{PhysicalVectorRefine, PhysicalVectorSearch};
 /// Query-embedder seam (FIND-413) — `pub(crate)`: test-only injection point.
 pub(crate) use vector::QueryEmbedder;
 
+// ─── Declared materialization ceilings (FIND-561) ──────────────────────
+
+/// Cap for the rows a blocking operator may hold at once.
+///
+/// `memory-budget.md` R-3 (back-pressure before the OOM) and R-4 (every
+/// resident structure declares its ceiling). A node costs ~9 KB (relational
+/// fields + a 1536-d f32 vector), so this ceiling is ~55k rows. The unguarded
+/// path held the whole result of `SELECT *` over 100k nodes (≈0.9 GB); past
+/// this cap the operator fails with `ResourceLimit` naming the ceiling and the
+/// fix instead of growing until the governor or the OS kills the process.
+pub(crate) const MATERIALIZATION_CAP_BYTES: usize = 512 * 1024 * 1024;
+
+/// Fail when a blocking operator's resident buffer passed the shared cap.
+///
+/// Single authority for the message and the comparison (FIND-561): `Sort`,
+/// `Join` and `RrfFusion` all route here, so the ceiling is one number.
+pub(crate) fn ensure_materialization_cap(context: &str, bytes: usize) -> crate::error::Result<()> {
+    if bytes > MATERIALIZATION_CAP_BYTES {
+        return Err(crate::error::Error::ResourceLimit(format!(
+            "{context} exceeded the {} MiB materialization cap ({bytes} bytes held): \
+             narrow the query with WHERE/LIMIT or raise the cap deliberately",
+            MATERIALIZATION_CAP_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
+/// Heap that a relational value keeps outside `size_of::<FieldValue>()`.
+///
+/// `UnifiedNode::size()` charges a flat 64 B per field, so a 10 MB string
+/// payload counted as 64 B and any cap measured with it was evadible
+/// (P2-01 review, FIND-561). Shared by [`resident_bytes`] and by the key caps
+/// of `DISTINCT`/`GROUP BY` (`pub(crate)`: a key is a `FieldValue` too).
+pub(crate) fn field_value_heap(value: &crate::node::FieldValue) -> usize {
+    use crate::node::FieldValue as V;
+    match value {
+        V::String(s) => s.capacity(),
+        V::ListString(v) => {
+            v.capacity() * std::mem::size_of::<String>()
+                + v.iter().map(String::capacity).sum::<usize>()
+        }
+        V::ListInt(v) => v.capacity() * std::mem::size_of::<i64>(),
+        V::ListFloat(v) => v.capacity() * std::mem::size_of::<f64>(),
+        V::ListBool(v) => v.capacity(),
+        V::ListDateTime(v) => v.capacity() * std::mem::size_of::<jiff::Timestamp>(),
+        V::Int(_) | V::Float(_) | V::Bool(_) | V::DateTime(_) | V::Null => 0,
+    }
+}
+
+/// Bytes a materialized node actually keeps resident, string payloads included.
+///
+/// `UnifiedNode::size()` is the eviction-score estimate (it charges `64 B` per
+/// relational entry and ignores the string heap). Memory caps must use this
+/// function: a memory record's `payload` is a string, which is exactly the
+/// case the materialization ceiling exists for.
+pub(crate) fn resident_bytes(node: &crate::node::UnifiedNode) -> usize {
+    let mut bytes = std::mem::size_of::<crate::node::UnifiedNode>()
+        + node.vector.size()
+        + node.edges.capacity() * std::mem::size_of::<crate::node::Edge>();
+    for (key, value) in &node.relational {
+        bytes += key.capacity() + std::mem::size_of::<crate::node::FieldValue>() + 64;
+        bytes += field_value_heap(value);
+    }
+    bytes
+}
+
+/// Resident bytes of a materialized window (saturating; one authority for the
+/// scan window and the vector-candidate window).
+pub(crate) fn nodes_resident_bytes(nodes: &[crate::node::UnifiedNode]) -> usize {
+    nodes
+        .iter()
+        .map(resident_bytes)
+        .fold(0usize, usize::saturating_add)
+}
+
 #[cfg(test)]
 pub(crate) use filter::evaluate_condition;
 
@@ -120,6 +195,88 @@ mod tests {
         let mut node = UnifiedNode::new(1);
         node.relational.insert(key.into(), val);
         node
+    }
+
+    /// FIND-561: `UnifiedNode::size()` charges 64 B per relational field and
+    /// ignores the string heap, so a 10 MB `payload` cost 64 B and the cap was
+    /// evadible. `resident_bytes` counts it; that is what the ceiling measures.
+    #[test]
+    fn f561_resident_bytes_counts_string_payloads() {
+        let mut node = UnifiedNode::new(1);
+        node.relational.insert(
+            "payload".into(),
+            FieldValue::String("x".repeat(1024 * 1024)),
+        );
+        let measured = resident_bytes(&node);
+        assert!(
+            measured >= 1024 * 1024,
+            "a 1 MiB string payload must count as >= 1 MiB resident, got {measured}"
+        );
+        assert!(
+            measured > node.size(),
+            "UnifiedNode::size() under-counts the payload ({}) — caps must use resident_bytes ({measured})",
+            node.size()
+        );
+    }
+
+    /// FIND-561 (P2-01 R3): the byte accounting must cover every heap variant —
+    /// a typo in `ListString`/`ListDateTime` would silently under-count.
+    #[test]
+    fn f561_field_value_heap_covers_every_heap_variant() {
+        assert!(field_value_heap(&FieldValue::String("x".repeat(1000))) >= 1000);
+        assert!(
+            field_value_heap(&FieldValue::ListString(vec!["y".repeat(1000)])) >= 1000,
+            "ListString must charge the strings it owns"
+        );
+        assert!(field_value_heap(&FieldValue::ListInt(vec![0; 100])) >= 800);
+        assert!(field_value_heap(&FieldValue::ListFloat(vec![0.0; 100])) >= 800);
+        assert!(field_value_heap(&FieldValue::ListBool(vec![true; 100])) >= 100);
+        assert_eq!(
+            field_value_heap(&FieldValue::ListDateTime(vec![])),
+            0,
+            "an empty list has no out-of-line heap"
+        );
+        assert_eq!(field_value_heap(&FieldValue::Int(1)), 0);
+        assert_eq!(field_value_heap(&FieldValue::Null), 0);
+    }
+
+    /// FIND-561 (P2-01 R3): one authority for the window measurement (scan and
+    /// vector candidates). Empty window = 0; payloads are summed.
+    #[test]
+    fn f561_nodes_resident_bytes_sums_the_window() {
+        fn payload_node(id: u128) -> UnifiedNode {
+            let mut node = UnifiedNode::new(id);
+            node.relational.insert(
+                "payload".into(),
+                FieldValue::String("x".repeat(1024 * 1024)),
+            );
+            node
+        }
+
+        assert_eq!(nodes_resident_bytes(&[]), 0, "an empty window is 0 bytes");
+        let window = [payload_node(1), payload_node(2)];
+        assert!(
+            nodes_resident_bytes(&window) >= 2 * 1024 * 1024,
+            "two 1 MiB payloads must sum to >= 2 MiB, got {}",
+            nodes_resident_bytes(&window)
+        );
+    }
+
+    /// FIND-561: the materialization ceiling is one number for every blocking
+    /// operator (Sort/Join/RRF); the boundary is inclusive-below, exclusive-above.
+    #[test]
+    fn f561_materialization_cap_boundary() {
+        assert!(ensure_materialization_cap("test", MATERIALIZATION_CAP_BYTES).is_ok());
+        let err = ensure_materialization_cap("test", MATERIALIZATION_CAP_BYTES + 1)
+            .expect_err("one byte over the ceiling must fail");
+        assert!(
+            matches!(err, crate::error::Error::ResourceLimit(_)),
+            "the cap must be a ResourceLimit (back-pressure), got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("materialization cap"),
+            "the error must name the cap: {err}"
+        );
     }
 
     // ── evaluate_condition ──

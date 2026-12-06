@@ -212,6 +212,7 @@ impl crate::query::PhysicalOperator for PhysicalRrfFusion<'_> {
         self.cursor = 0;
         let mut scores: BTreeMap<u128, f32> = BTreeMap::new();
         let mut nodes: BTreeMap<u128, UnifiedNode> = BTreeMap::new();
+        let mut fused_bytes = 0usize;
         let mut failures = 0usize;
         let mut first_failure: Option<crate::error::Error> = None;
         for (index, arm) in self.arms.iter_mut().enumerate() {
@@ -227,6 +228,15 @@ impl crate::query::PhysicalOperator for PhysicalRrfFusion<'_> {
             while let Some(node) = arm.next()? {
                 let contribution = 1.0 / (self.rrf_k + rank as f32 + 1.0);
                 *scores.entry(node.id).or_insert(0.0) += contribution;
+                // FIND-561: the fused map is data-dependent. The lexical arm is
+                // a full entity scan, so without a ceiling this re-materialized
+                // every matching node in RAM — the cap fails the query with an
+                // actionable `ResourceLimit` instead.
+                if !nodes.contains_key(&node.id) {
+                    fused_bytes =
+                        fused_bytes.saturating_add(crate::physical_plan::resident_bytes(&node));
+                    crate::physical_plan::ensure_materialization_cap("RRF fusion", fused_bytes)?;
+                }
                 nodes.entry(node.id).or_insert(node);
                 rank += 1;
             }

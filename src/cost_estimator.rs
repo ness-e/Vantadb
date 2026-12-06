@@ -49,13 +49,17 @@ pub(crate) fn adaptive_ef_search(base_ef: usize, top_k: usize, selectivity: f32)
     }
 }
 
-/// Average estimated size of a materialized node row, in bytes.
+/// Fixed per-row cost that is not the vector payload: the `UnifiedNode`
+/// struct, its relational map and its edge buffer.
 ///
-/// Heuristic used to convert estimated row counts into byte costs. Not derived
-/// from live data (no scans allowed) — a constant floor keeps estimates stable.
-const AVG_NODE_BYTES: usize = 1024;
+/// FIND-562: the old constant was a flat 1024 B/row, while a real node is
+/// ~6.5 KB — a 1536-d f32 vector is 6144 B on its own. That 6.4× underestimate
+/// (measured: 1024 B vs 6560 B in `f562_scan_estimate_tracks_the_measured_node_size`)
+/// is why the 2 GiB admission guard (`governor.rs`) admitted plans whose real
+/// peak was an order of magnitude larger.
+const NODE_FIXED_BYTES: usize = 2048;
 
-/// Default embedding dimension used for vector search byte estimates.
+/// Fallback embedding dimension when the index reports none (empty index).
 const DEFAULT_EMBEDDING_DIMS: usize = 128;
 
 /// Node-count threshold above which IVF lazy-build is preferred over HNSW.
@@ -248,16 +252,38 @@ impl<'a> CostEstimator<'a> {
         }
     }
 
+    /// Dimension the live index reports (fallback: the default embedding size).
+    ///
+    /// Single lookup for both byte estimates (Scan and VectorSearch) so they
+    /// cannot diverge (P2-01 R2, FIND-562).
+    fn live_dims(&self) -> usize {
+        self.storage
+            .hnsw
+            .load()
+            .vector_dimension()
+            .unwrap_or(DEFAULT_EMBEDDING_DIMS)
+    }
+
+    /// Bytes one materialized node costs at the index's dimension (FIND-562).
+    ///
+    /// Reads `vector_dimension()` from the live index — data already in memory,
+    /// so no scan is needed (the module contract). The fallback keeps the
+    /// estimate stable before the first vector is indexed.
+    fn node_bytes(&self) -> usize {
+        NODE_FIXED_BYTES + self.live_dims() * std::mem::size_of::<f32>()
+    }
+
     /// Estimate the cost of a single operator given the incoming row count.
     ///
     /// Rows flow top-down through the operator chain; `in_rows` is the output
     /// row estimate of the previous operator (0 for the first operator).
     fn estimate_operator(&self, op: &LogicalOperator, in_rows: f64) -> OperatorCost {
+        let row_bytes = self.node_bytes() as f64;
         match op {
             LogicalOperator::Scan { .. } => {
                 let rows = self.storage.hnsw.load().node_count() as f64;
                 // Floor at 1 row so a scan always yields a positive byte cost.
-                let bytes = (rows.max(1.0) * AVG_NODE_BYTES as f64) as usize;
+                let bytes = (rows.max(1.0) * row_bytes) as usize;
                 OperatorCost {
                     estimated_rows: rows,
                     estimated_bytes: bytes,
@@ -272,14 +298,15 @@ impl<'a> CostEstimator<'a> {
                 let rows = in_rows * sel;
                 OperatorCost {
                     estimated_rows: rows,
-                    estimated_bytes: (rows * AVG_NODE_BYTES as f64) as usize,
+                    estimated_bytes: (rows * row_bytes) as usize,
                 }
             }
             LogicalOperator::VectorSearch { .. } => {
                 // No top-k on the operator itself (Limit follows); assume a
                 // default candidate pool capped by the index size.
                 let rows = (self.storage.hnsw.load().node_count() as f64).min(100.0);
-                let bytes = (rows * DEFAULT_EMBEDDING_DIMS as f64 * 4.0) as usize;
+                let bytes =
+                    (rows * self.live_dims() as f64 * std::mem::size_of::<f32>() as f64) as usize;
                 OperatorCost {
                     estimated_rows: rows,
                     estimated_bytes: bytes,
@@ -291,14 +318,14 @@ impl<'a> CostEstimator<'a> {
                 let rows = in_rows * 0.1;
                 OperatorCost {
                     estimated_rows: rows,
-                    estimated_bytes: (rows * AVG_NODE_BYTES as f64) as usize,
+                    estimated_bytes: (rows * row_bytes) as usize,
                 }
             }
             LogicalOperator::Limit { top_k } => {
                 let rows = in_rows.min(*top_k as f64);
                 OperatorCost {
                     estimated_rows: rows,
-                    estimated_bytes: (rows * AVG_NODE_BYTES as f64) as usize,
+                    estimated_bytes: (rows * row_bytes) as usize,
                 }
             }
             LogicalOperator::Traverse { max_depth, .. } => {
@@ -306,7 +333,7 @@ impl<'a> CostEstimator<'a> {
                 let rows = in_rows * (*max_depth as f64).powi(2);
                 OperatorCost {
                     estimated_rows: rows,
-                    estimated_bytes: (rows * AVG_NODE_BYTES as f64) as usize,
+                    estimated_bytes: (rows * row_bytes) as usize,
                 }
             }
             // Sort/Project pass rows through; Join/SubqueryFilter are estimated
@@ -317,7 +344,7 @@ impl<'a> CostEstimator<'a> {
             | LogicalOperator::Join { .. }
             | LogicalOperator::SubqueryFilter { .. } => OperatorCost {
                 estimated_rows: in_rows,
-                estimated_bytes: (in_rows * AVG_NODE_BYTES as f64) as usize,
+                estimated_bytes: (in_rows * row_bytes) as usize,
             },
             // C2S6: the extension exemplar costs through its registered model
             // (today: passthrough — see `DedupCost`). Single authority, no
@@ -446,6 +473,74 @@ mod tests {
             cost.estimated_bytes
         );
         assert_eq!(cost.estimated_rows, 1.0);
+    }
+
+    /// FIND-562: the scan estimate must track the **measured** size of a real
+    /// node within a factor of 2, including the vector payload. The old flat
+    /// `1024` B/row understated a 1536-d node 6.4× (measured).
+    #[test]
+    fn f562_scan_estimate_tracks_the_measured_node_size() {
+        let engine = in_memory_engine();
+        let mut node = UnifiedNode::new(1);
+        node.vector = VectorRepresentations::Full(vec![0.25; 1536]);
+        node.relational
+            .insert("type".into(), FieldValue::String("Doc".into()));
+        node.relational
+            .insert("title".into(), FieldValue::String("x".repeat(512)));
+        engine.insert(&node).expect("insert");
+
+        let measured = node.size();
+        let plan = LogicalPlan {
+            operators: vec![LogicalOperator::Scan {
+                entity: "Doc".into(),
+            }],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: None,
+        };
+        let estimated = CostEstimator::new(&engine)
+            .estimate_plan(&plan)
+            .estimated_bytes;
+
+        assert!(
+            estimated >= measured / 2 && estimated <= measured * 2,
+            "estimate {estimated} B must be within factor 2 of the measured {measured} B"
+        );
+        assert!(
+            estimated > 4 * 1024,
+            "the old flat 1024 B/row understated a 1536-d node 6.4x (1024 vs 6560 measured), got {estimated} B"
+        );
+    }
+
+    /// FIND-562: the per-row estimate follows the index dimension instead of a
+    /// constant, so a 1536-d store is not costed like a 128-d one.
+    #[test]
+    fn f562_estimate_scales_with_the_index_dimension() {
+        fn one_node_engine(dims: usize) -> StorageEngine {
+            let engine = in_memory_engine();
+            let mut node = UnifiedNode::new(1);
+            node.vector = VectorRepresentations::Full(vec![0.1; dims]);
+            engine.insert(&node).expect("insert");
+            engine
+        }
+        fn scan_bytes(engine: &StorageEngine) -> usize {
+            let plan = LogicalPlan {
+                operators: vec![LogicalOperator::Scan { entity: "*".into() }],
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: None,
+            };
+            CostEstimator::new(engine)
+                .estimate_plan(&plan)
+                .estimated_bytes
+        }
+
+        let low = scan_bytes(&one_node_engine(128));
+        let high = scan_bytes(&one_node_engine(1536));
+        assert!(
+            high > low + 5_000,
+            "a 1536-d row must cost ~6 KB more than a 128-d one (low {low}, high {high})"
+        );
     }
 
     #[test]

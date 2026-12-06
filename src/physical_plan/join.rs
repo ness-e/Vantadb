@@ -62,9 +62,14 @@ impl PhysicalOperator for PhysicalNestedLoopJoin<'_> {
         self.left_child.open()?;
         self.right_child.open()?;
 
-        // Buffer all right-side nodes (needed for repeated probing per left row)
+        // Buffer all right-side nodes (needed for repeated probing per left row).
+        // FIND-561: the buffer declares its ceiling (`memory-budget.md` R-4) —
+        // the join used to hold the whole right side with no bound.
         self.right_nodes.clear();
+        let mut bytes = 0usize;
         while let Some(node) = self.right_child.next()? {
+            bytes = bytes.saturating_add(crate::physical_plan::resident_bytes(&node));
+            crate::physical_plan::ensure_materialization_cap("JOIN right side", bytes)?;
             self.right_nodes.push(node);
         }
         self.right_child.close()?;

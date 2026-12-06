@@ -29,6 +29,9 @@ pub struct PhysicalDedup<'a> {
     field: String,
     /// Values already emitted (`None` = row missing the field).
     seen: HashSet<Option<FieldValue>>,
+    /// Heap bytes of the distinct keys (FIND-561 P2-01 R2: a 10 MB string key
+    /// counted as **one** key, so the count cap alone was evadible).
+    key_bytes: usize,
 }
 
 impl<'a> PhysicalDedup<'a> {
@@ -38,21 +41,42 @@ impl<'a> PhysicalDedup<'a> {
             child,
             field,
             seen: HashSet::new(),
+            key_bytes: 0,
         }
     }
 }
+
+/// Cap for the distinct keys a `PhysicalDedup` may remember.
+///
+/// `memory-budget.md` R-4 (FIND-561): the `HashSet` grows with the number of
+/// distinct values in the dataset. ~1M keys ≈ 40 MB, small next to the shared
+/// 512 MiB node cap; past it the query fails instead of growing silently.
+pub(crate) const MAX_DEDUP_KEYS: usize = 1_000_000;
 
 impl PhysicalOperator for PhysicalDedup<'_> {
     fn open(&mut self) -> Result<()> {
         self.child.open()?;
         self.seen.clear();
+        self.key_bytes = 0;
         Ok(())
     }
 
     fn next(&mut self) -> Result<Option<UnifiedNode>> {
         while let Some(node) = self.child.next()? {
             let key: Option<FieldValue> = node.relational.get(&self.field).cloned();
+            // Charge the key's heap BEFORE the insert: cloning the key only to
+            // charge it after would allocate once per row (P2-01 R3).
+            let key_heap = key
+                .as_ref()
+                .map_or(0, crate::physical_plan::field_value_heap);
             if self.seen.insert(key) {
+                self.key_bytes = self.key_bytes.saturating_add(key_heap);
+                if self.seen.len() > MAX_DEDUP_KEYS {
+                    return Err(crate::error::Error::ResourceLimit(format!(
+                        "DISTINCT exceeded the {MAX_DEDUP_KEYS} key cap (FIND-561): narrow the query with WHERE/LIMIT"
+                    )));
+                }
+                crate::physical_plan::ensure_materialization_cap("DISTINCT keys", self.key_bytes)?;
                 return Ok(Some(node));
             }
         }
@@ -61,6 +85,7 @@ impl PhysicalOperator for PhysicalDedup<'_> {
 
     fn close(&mut self) -> Result<()> {
         self.seen.clear();
+        self.key_bytes = 0;
         self.child.close()
     }
 }

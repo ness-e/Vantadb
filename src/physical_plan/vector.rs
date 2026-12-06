@@ -234,6 +234,12 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
         }
 
         self.prefetched = self.storage.get_many(&self.results)?;
+        // FIND-561: the candidate window is bounded in rows by `candidate_k`,
+        // but a row can carry a large payload (memory records). Charge the
+        // decoded window in bytes too, so this buffer cannot silently grow to
+        // `candidate_k × payload`.
+        let bytes = crate::physical_plan::nodes_resident_bytes(&self.prefetched);
+        crate::physical_plan::ensure_materialization_cap("vector candidates", bytes)?;
 
         Ok(())
     }
@@ -243,9 +249,10 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
             let node = &self.prefetched[self.cursor];
             self.cursor += 1;
 
-            if self.storage.is_deleted(node.id)? {
-                continue;
-            }
+            // FIND-567: no per-node `is_deleted` probe. `get_many` already
+            // drops tombstoned rows (cache flag + vstore `FLAG_TOMBSTONE`) and
+            // the search ids come from the HNSW index, which removes deleted
+            // nodes on `delete`.
 
             // FIND-553: the vector arm is scoped by the queried entity. The
             // scope is applied AFTER the top-k truncation, so the scoped row

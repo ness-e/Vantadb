@@ -20,6 +20,46 @@ use crate::sdk::serialization::{EMBED_STATUS_UNAVAILABLE, FIELD_EMBED_STATUS};
 
 const GIB: usize = 1024 * 1024 * 1024;
 
+/// Running byte budget for the result rows of one query (FIND-561).
+///
+/// The ceiling is [`crate::physical_plan::MATERIALIZATION_CAP_BYTES`] — the
+/// same declared number Sort/Join/RRF use (single authority). `memory-budget.md`
+/// R-3/R-4: the result `Vec` is the structure that holds user data, so it must
+/// fail with `ResourceLimit` before the governor (or the OS) has to intervene.
+pub(crate) struct ResultBudget {
+    limit: usize,
+    used: usize,
+}
+
+impl ResultBudget {
+    /// Budget with an explicit ceiling (tests use small values).
+    pub(crate) fn new(limit: usize) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    /// Charge one materialized row; fails when the ceiling is crossed.
+    pub(crate) fn add(&mut self, node_bytes: usize) -> Result<()> {
+        self.used = self.used.saturating_add(node_bytes);
+        if self.used > self.limit {
+            // Format MiB only when the cap is >= 1 MiB: a test cap of 1 byte
+            // used to print "0 MiB" (P2-01 R2).
+            let cap = if self.limit >= 1024 * 1024 {
+                format!("{} MiB", self.limit / (1024 * 1024))
+            } else if self.limit == 1 {
+                "1 byte".to_string()
+            } else {
+                format!("{} bytes", self.limit)
+            };
+            return Err(Error::ResourceLimit(format!(
+                "query result exceeded the {cap} materialization cap \
+                 ({} bytes held): add a WHERE or LIMIT",
+                self.used
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Result of executing a statement against the storage engine.
 #[derive(Debug)]
 pub enum ExecutionResult {
@@ -811,9 +851,22 @@ impl<'a> Executor<'a> {
         }
     }
 
-    /// Evaluates the Logical Plan over the underlying storage engine
+    /// Evaluates the Logical Plan over the underlying storage engine.
+    ///
+    /// FIND-561: the result set is capped by measurement (see
+    /// [`crate::physical_plan::MATERIALIZATION_CAP_BYTES`]); the injectable
+    /// form is `execute_plan_with_cap` (tests prove the wiring).
     #[tracing::instrument(skip(self), err)]
-    pub fn execute_plan(&self, mut plan: LogicalPlan) -> Result<Vec<UnifiedNode>> {
+    pub fn execute_plan(&self, plan: LogicalPlan) -> Result<Vec<UnifiedNode>> {
+        self.execute_plan_with_cap(plan, crate::physical_plan::MATERIALIZATION_CAP_BYTES)
+    }
+
+    /// [`Self::execute_plan`] with an explicit result ceiling.
+    fn execute_plan_with_cap(
+        &self,
+        mut plan: LogicalPlan,
+        result_cap: usize,
+    ) -> Result<Vec<UnifiedNode>> {
         use crate::governor::ResourceGovernor;
 
         let governor = ResourceGovernor::new(2 * GIB, 50); // 2GB Soft Limit, 50ms timeout
@@ -863,6 +916,8 @@ impl<'a> Executor<'a> {
         let mut physical_op = crate::planner::optimize_and_compile(&plan, self.storage)?;
 
         let mut results = Vec::new();
+        // FIND-561: the result set is bounded by measurement, not by hope.
+        let mut result_budget = ResultBudget::new(result_cap);
         // FIND-559: bookkeeping of the `ROLE` prune. The prune keeps its
         // fail-closed semantics (a record without `_owner_role` is discarded);
         // these counters only exist so the executor can explain an empty
@@ -892,6 +947,7 @@ impl<'a> Executor<'a> {
                 }
             }
 
+            result_budget.add(crate::physical_plan::resident_bytes(&node))?;
             results.push(node);
         }
 
@@ -3142,6 +3198,53 @@ mod tests {
             ro_storage.label_intern.lock().len(),
             before_labels,
             "read-only RELATE must not mutate label_intern in memory"
+        );
+    }
+
+    /// FIND-561: the result ceiling is enforced by **measurement** (the bytes of
+    /// the rows actually materialized), not by the plan estimate — a `LIMIT`
+    /// after a big scan must not be rejected by a pessimistic estimate.
+    #[test]
+    fn f561_result_budget_trips_above_the_ceiling() {
+        let mut budget = ResultBudget::new(100);
+        budget.add(60).expect("60 of 100 fits");
+        let err = budget
+            .add(60)
+            .expect_err("120 > 100 must fail (back-pressure)");
+        assert!(
+            matches!(err, Error::ResourceLimit(_)),
+            "the ceiling must be a ResourceLimit, got {err:?}"
+        );
+        assert!(err.to_string().contains("materialization cap"), "{err}");
+    }
+
+    /// FIND-561 (P2-01 Required): proving the struct is not proving the wiring —
+    /// a change that drops `result_budget.add` from `execute_plan` must fail.
+    #[test]
+    fn f561_execute_plan_rejects_a_result_above_the_injected_cap() {
+        use crate::query::{LogicalOperator, LogicalPlan};
+
+        let (storage, _dir) = setup_storage();
+        let mut node = UnifiedNode::new(1);
+        node.relational
+            .insert("type".into(), FieldValue::String("Doc".into()));
+        storage.insert(&node).expect("insert");
+
+        let ex = Executor::new(&storage);
+        let plan = LogicalPlan {
+            operators: vec![LogicalOperator::Scan {
+                entity: "Doc".into(),
+            }],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: None,
+        };
+        let err = ex
+            .execute_plan_with_cap(plan, 1)
+            .expect_err("a 1-byte cap must reject one materialized row");
+        assert!(
+            matches!(err, Error::ResourceLimit(_)),
+            "the real execute path must charge the budget, got {err:?}"
         );
     }
 }
