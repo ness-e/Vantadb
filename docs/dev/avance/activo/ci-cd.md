@@ -1690,3 +1690,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 ### Cierres del lote (2026-12-06)
 
 - `FIND-1007`
+
+### Cierres de la ola C (2026-12-06)
+
+- `FIND-1006`
+- `FIND-1010`
+- `FIND-1017`

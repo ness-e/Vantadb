@@ -2700,3 +2700,10 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-548`
 - `FIND-549`
 - `FIND-630`
+
+### Cierres de la ola C (2026-12-06)
+
+- `FIND-1016`
+- `FIND-1018`
+- `FIND-1019`
+- `FIND-1021`

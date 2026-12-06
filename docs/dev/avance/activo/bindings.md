@@ -1904,3 +1904,7 @@ resultado aunque el codigo "funcione".
 - `FIND-310`
 - `FIND-325`
 - `FIND-326`
+
+### Cierres de la ola C (2026-12-06)
+
+- `FIND-1020`

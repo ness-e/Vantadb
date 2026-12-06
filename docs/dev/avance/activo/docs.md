@@ -148,3 +148,7 @@ tags: [vantadb, avance, docs]
 - `FIND-1009`
 - `FIND-1014`
 - `FIND-1015`
+
+### Cierres de la ola C (2026-12-06)
+
+- `FIND-1013`
