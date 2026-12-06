@@ -8,13 +8,27 @@
  * Contract. `node_id` / graph ids travel as decimal strings (u128 > 2^53).
  */
 
+/**
+ * A metadata value **as the engine returns it** (the read shape).
+ *
+ * The `Null` unit variant crosses the wire **wrapper-less**, as the bare string
+ * `"Null"`: `serde_wasm_bindgen` serializes a unit variant as its own name.
+ * Measured 2026-12-06 against `vantadb-wasm/pkg` — `put({metadata:{a:null}})`
+ * then `get()` returns `metadata.a === "Null"` (the tolerant input deserializer
+ * normalizes `null`, `"Null"` and `{ Null: null }` to the same variant, and the
+ * filter with `{Null: null}` matched all three). The previous `{ Null: null }`
+ * member described a shape the engine never emits: it lied to anyone narrowing
+ * on it and made `npx tsc --noEmit` red on four call sites (FIND-1022). Same
+ * shape the napi path already uses (`native.ts` → `normalizeMetadataForNative`
+ * writes `"Null"`).
+ */
 export type Value =
   | { String: string }
   | { Int: number }
   | { Float: number }
   | { Bool: boolean }
   | { DateTime: string }
-  | { Null: null }
+  | "Null"
   | { ListString: string[] }
   | { ListInt: number[] }
   | { ListFloat: number[] }
@@ -26,10 +40,25 @@ export type Metadata = Record<string, Value>;
 /** Plain JS value accepted as metadata/filter input (normalized internally to `Value`). */
 export type FlatValue = string | number | boolean | null;
 
-/** Caller-provided input value: plain JS value, a JS `Date` (normalized to the
- * tagged `DateTime` wire form), or the tagged `Value` form itself. */
-export type UntrustedInput = FlatValue | Value | Date;
+/**
+ * Caller-provided input value: plain JS value, a JS `Date` (normalized to the
+ * tagged `DateTime` wire form), or the tagged `Value` form itself.
+ *
+ * {@link LegacyNullInput} keeps the pre-FIND-1022 spelling of the `Null`
+ * variant typifying: the engine still accepts `{ Null: null }` on write and
+ * normalizes it to `"Null"`.
+ */
+export type UntrustedInput = FlatValue | Value | Date | LegacyNullInput;
 
+/**
+ * The legacy, tagged spelling of the `Null` variant as **input**.
+ *
+ * @deprecated write plain `null` — it is the only spelling that stays `Null`.
+ * Writing the string `"Null"` here does NOT mean `Null`: a plain string is
+ * normalized to `{ String: "Null" }` (`normalizeValue`), which is a different
+ * value.
+ */
+export type LegacyNullInput = { Null: null };
 /**
  * Graph node id accepted by the public API: a safe-integer `number` or a
  * `bigint` for ids above 2^53 (JS numbers lose integer precision there).

@@ -587,7 +587,7 @@ type Value =
   | { Float: number }
   | { Bool: boolean }
   | { DateTime: string }
-  | { Null: null }
+  | "Null"
   | { ListString: string[] }
   | { ListInt: number[] }
   | { ListFloat: number[] }
@@ -598,7 +598,11 @@ type Value =
 `Value` is an **externally-tagged** union: the variant name is the sole key and
 the value sits directly under it (`{ String: "dark" }`), not a
 `{ type, value }` pair. The variant names match the Rust `Value` enum in
-`src/sdk/types.rs` and are what crosses the WASM/native boundary.
+`src/sdk/types.rs` and are what crosses the WASM/native boundary — with one
+exception: `Null` is a **unit variant**, so it has no payload wrapper and
+crosses as the bare string `"Null"` (the same shape the native binding always
+used). Writing `{ Null: null }` still works as input (it is normalized to
+`"Null"`), but the engine never returns it (FIND-1022).
 
 **Input accepts three shapes** (`MetadataInput` = `Record<string, UntrustedInput>`),
 normalized to the tagged form on the way in:
@@ -607,7 +611,7 @@ normalized to the tagged form on the way in:
 | :--- | :--- |
 | Plain JS value — `{ lang: "en" }`, `{ n: 3 }`, `{ ok: true }`, `{ x: null }` | `String` / `Int` · `Float` / `Bool` / `Null` (number → `Float` unless integral) |
 | JS `Date` | `DateTime` (RFC 3339 string) |
-| Already-tagged `Value` — `{ lang: { String: "en" } }` | passed through unchanged |
+| Already-tagged `Value` — `{ lang: { String: "en" } }` | passed through unchanged (`{ Null: null }` too, normalized to `"Null"`) |
 
 So `{ theme: "dark" }` and `{ theme: { String: "dark" } }` are equivalent inputs;
 **records returned by the engine always use the tagged form**. `normalizeValue()`

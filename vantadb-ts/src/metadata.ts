@@ -14,8 +14,10 @@ import type {
  * expects (externally-tagged serde enum: `{"String": "x"}`, `{"Int": 1}`, ...).
  *
  * Plain JS values map by type: string → String, boolean → Bool, integer → Int,
- * other number → Float, null → Null. Already-tagged values pass through
- * untouched (backward compat).
+ * other number → Float, null → `Null`. Already-tagged values pass through
+ * untouched (backward compat) — including the legacy `{ Null: null }`, which is
+ * canonicalized to the wire truth `"Null"` (FIND-1022: `Null` is a unit
+ * variant, so it has no payload wrapper).
  */
 export function normalizeMetadata(m?: MetadataInput | null): Metadata | undefined {
   if (m === undefined || m === null) return undefined;
@@ -107,7 +109,10 @@ function assertTaggedValue(v: Record<string, unknown>): Value {
           "normalizeValue: { Null } payload must be null",
         );
       }
-      return { Null: null };
+      // FIND-1022: `Null` is a unit variant — on the wire it is the bare
+      // string `"Null"`, not `{ Null: null }` (that object is only tolerated
+      // on input). Canonicalizing here keeps one shape end to end.
+      return "Null";
     case "ListString":
       if (!Array.isArray(payload) || !payload.every((e: unknown) => typeof e === "string")) {
         throw new DbError(
@@ -165,7 +170,7 @@ function assertTaggedValue(v: Record<string, unknown>): Value {
 }
 
 export function normalizeValue(v: unknown): Value {
-  if (v === null) return { Null: null };
+  if (v === null) return "Null";
   if (v instanceof Date) {
     // py↔js parity: Python accepts `datetime` objects; JS accepts `Date`
     // instances (wire form is the RFC 3339 tagged `DateTime`).

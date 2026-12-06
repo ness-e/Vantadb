@@ -80,12 +80,19 @@ const VALID_VALUE_TYPES = [
 ] as const;
 
 /**
- * Type guard for a tagged `Value` (single-key object with a known variant tag).
+ * Type guard for a tagged `Value` (single-key object with a known variant tag,
+ * or the bare string `"Null"` — the unit variant crosses the wire
+ * wrapper-less, FIND-1022).
  *
  * @param v - Unknown value (typically a metadata field value).
- * @returns True when `v` is a single-key object whose key is a known variant (`Null` requires a nullish payload).
+ * @returns True for `"Null"` or a single-key object with a known variant tag;
+ *   the legacy input form `{ Null: null }` is still accepted (canonicalized to
+ *   `"Null"` by `normalizeValue`).
  */
 export function isValidValue(v: unknown): v is Value {
+  // FIND-1022: `Null` is a unit variant → `serde_wasm_bindgen` emits the bare
+  // string, which is a `Value` too (the engine's own read shape).
+  if (v === "Null") return true;
   if (v === null || typeof v !== "object") return false;
   const obj = v as Record<string, unknown>;
   const keys = Object.keys(obj);

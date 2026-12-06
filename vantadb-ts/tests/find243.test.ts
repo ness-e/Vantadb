@@ -71,7 +71,12 @@ describe("FIND-243: non-string arguments on the direct wasm surface", () => {
     [
       "similar_to_key",
       "namespace",
-      () => (db.similar_to_key as unknown as (ns: unknown) => unknown)(5),
+      () =>
+        (db.similar_to_key as unknown as (ns: unknown, k: unknown, topK: unknown) => unknown)(
+          5,
+          "k",
+          10,
+        ),
     ],
     ["delete_node", "id", () => (db.delete_node as unknown as (id: unknown) => unknown)(5)],
     [
@@ -98,7 +103,9 @@ describe("FIND-243: non-string arguments on the direct wasm surface", () => {
 
   it("generate_snippet is best-effort: a non-string argument yields no snippet, not a throw", () => {
     expect.hasAssertions();
-    const snippet = (db.generate_snippet as unknown as (a: unknown, b: unknown) => unknown)(5, "x");
+    const snippet = (
+      db.generate_snippet as unknown as (a: unknown, b: unknown, c: unknown) => unknown
+    )(5, "x", false);
     expect(snippet ?? null).toBeNull();
   });
 

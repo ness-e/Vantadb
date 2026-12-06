@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import type { MemoryRecord, SearchHit, NodeRecord, EdgeRecord, QueryResult, Value } from "../types.js";
+import type {
+  MemoryRecord,
+  SearchHit,
+  NodeRecord,
+  EdgeRecord,
+  QueryResult,
+  Value,
+} from "../types.js";
 
 describe("TypeScript types are correctly defined", () => {
   it("MemoryRecord type has all required fields", () => {
@@ -82,13 +89,14 @@ describe("TypeScript types are correctly defined", () => {
     const intVal: Value = { Int: 42 };
     const floatVal: Value = { Float: 3.14 };
     const boolVal: Value = { Bool: true };
-    const nullVal: Value = { Null: null };
+    // FIND-1022: `Null` is a unit variant — the wire form is the bare string.
+    const nullVal: Value = "Null";
 
     expect(stringVal.String).toBe("hello");
     expect(intVal.Int).toBe(42);
     expect(floatVal.Float).toBe(3.14);
     expect(boolVal.Bool).toBe(true);
-    expect(nullVal.Null).toBeNull();
+    expect(nullVal).toBe("Null");
   });
 });
 

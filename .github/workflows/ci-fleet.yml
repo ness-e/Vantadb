@@ -1,4 +1,4 @@
-name: 'CI: Fleet - examples, bindings parity, adapters, providers'
+name: "CI: Fleet - examples, bindings parity, adapters, providers"
 
 # CI-08 Step 4 (SRV-10.md tabla migracion): consolida 4 workflows (5 jobs 1:1).
 # Origenes: ci-examples.yml, ci-bindings-parity.yml, adapters-compat.yml,
@@ -11,57 +11,57 @@ on:
   push:
     branches: [main, develop]
     paths:
-      - 'examples/**'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'vantadb-python/**'
-      - 'vantadb-ts/**'
-      - 'vantadb-node/**'
-      - 'vantadb-wasm/**'
-      - 'vantadb-ffi-core/**'
-      - 'tests/parity/**'
-      - 'dev-tools/parity-compare.mjs'
-      - 'providers/**'
-      - '.github/scripts/verify_pyi.py'
-      - '.github/workflows/ci-fleet.yml'
+      - "examples/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "vantadb-python/**"
+      - "vantadb-ts/**"
+      - "vantadb-node/**"
+      - "vantadb-wasm/**"
+      - "vantadb-ffi-core/**"
+      - "tests/parity/**"
+      - "dev-tools/parity-compare.mjs"
+      - "providers/**"
+      - ".github/scripts/verify_pyi.py"
+      - ".github/workflows/ci-fleet.yml"
       # El ruleset de `main` exige el check "Cross-language conformance
       # (Py/Node/WASM)", que produce este workflow. Con el filtro de paths
       # anterior, un PR que solo tocara CI/docs nunca lo disparaba, el check
       # no reportaba nunca y el merge quedaba bloqueado para siempre
       # (PR #242 y #257, ambos resueltos con bypass de admin). Cubrir los
       # ficheros de workflow y de release hace que el check reporte siempre.
-      - '.github/workflows/**'
-      - '.github/actions/rust-setup/**'
-      - '.cargo/**'
-      - 'release-plz.toml'
-      - 'integrations/**'
-      - 'cliff.toml'
+      - ".github/workflows/**"
+      - ".github/actions/rust-setup/**"
+      - ".cargo/**"
+      - "release-plz.toml"
+      - "integrations/**"
+      - "cliff.toml"
   pull_request:
     branches: [main, develop]
     paths:
-      - 'examples/**'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'vantadb-python/**'
-      - 'vantadb-ts/**'
-      - 'vantadb-node/**'
-      - 'vantadb-wasm/**'
-      - 'vantadb-ffi-core/**'
-      - 'tests/parity/**'
-      - 'dev-tools/parity-compare.mjs'
-      - 'providers/**'
-      - '.github/scripts/verify_pyi.py'
-      - '.github/workflows/ci-fleet.yml'
-      - '.github/workflows/**'
-      - '.github/actions/rust-setup/**'
-      - '.cargo/**'
-      - 'release-plz.toml'
-      - 'integrations/**'
-      - 'cliff.toml'
+      - "examples/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "vantadb-python/**"
+      - "vantadb-ts/**"
+      - "vantadb-node/**"
+      - "vantadb-wasm/**"
+      - "vantadb-ffi-core/**"
+      - "tests/parity/**"
+      - "dev-tools/parity-compare.mjs"
+      - "providers/**"
+      - ".github/scripts/verify_pyi.py"
+      - ".github/workflows/ci-fleet.yml"
+      - ".github/workflows/**"
+      - ".github/actions/rust-setup/**"
+      - ".cargo/**"
+      - "release-plz.toml"
+      - "integrations/**"
+      - "cliff.toml"
   schedule:
-    - cron: '0 3 * * 0'
+    - cron: "0 3 * * 0"
   workflow_dispatch:
 
 env:
@@ -96,7 +96,7 @@ jobs:
           # FIND-963: restore-only. Este job compila ejemplos y no tiene ningun
           # contexto required; guardaba 3 entradas (436 + 435 + 373 MB) para
           # ahorrar minutos que no estan en el camino critico.
-          save-if: 'false'
+          save-if: "false"
           install-system-deps: true
           swap-mb: 4096
 
@@ -143,7 +143,7 @@ jobs:
         with:
           # FIND-963: restore-only. 4 entradas (231 + 231 + 228 + 227 MB) para un
           # job que construye una wheel y corre 4 imports; 0 contextos required.
-          save-if: 'false'
+          save-if: "false"
           install-system-deps: true
 
       - name: Set up Python
@@ -252,6 +252,17 @@ jobs:
       - name: Install TS dependencies
         working-directory: vantadb-ts
         run: npm ci
+
+      # FIND-1023: el typecheck de `vantadb-ts` vivia SOLO en
+      # release-npm-wasm.yml y en el pre-push (salteable con SKIP=ts, y se
+      # saltea justo cuando falta `vantadb-wasm/pkg/`), asi que una regresion
+      # de tipos llegaba a develop sin que ningun gate la viera: `c129fa47d`
+      # dejo 4 x TS2345 en `src/vantadb.ts` y paso verde (FIND-1022).
+      # Precondiciones ya resueltas arriba en este job: el pkg del wasm esta
+      # construido y el .d.ts a mano ya inyectado (WSM-05). Coste: ~3 s.
+      - name: Typecheck TypeScript (FIND-1023)
+        working-directory: vantadb-ts
+        run: npx --no-install tsc --noEmit
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -506,7 +517,7 @@ jobs:
           # cada una (hashes 8469144e, d0281fd5, 9399e940) = 1,4 GB, el mayor
           # desperdicio del repo para un job que solo hace `clippy` de tres
           # providers. Con save-if off la clave colapsa y no vuelve a crecer.
-          save-if: 'false'
+          save-if: "false"
           workspaces: |
             . -> target
             providers/openai -> target

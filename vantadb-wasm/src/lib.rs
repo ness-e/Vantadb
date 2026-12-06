@@ -557,10 +557,11 @@ impl Client {
     }
 
     /// Open a Client at the given storage path.
-    pub fn open(path: &str) -> Result<Client, JsValue> {
+    pub fn open(path: JsValue) -> Result<Client, JsValue> {
+        let path = js_string_arg(path, "path")?;
         init();
         let wasm_cfg = WasmConfig {
-            storage_path: path.to_string(),
+            storage_path: path,
             ..WasmConfig::default()
         };
         let config = build_config(wasm_cfg);
@@ -586,9 +587,10 @@ impl Client {
     /// the call now rejects with a descriptive `JsValue` so the caller never
     /// gets a silent in-memory DB under the illusion of persistence (capabilities
     /// would otherwise still claim `persistence:true`).
-    pub async fn connect_persistent(path: &str) -> Result<Client, JsValue> {
+    pub async fn connect_persistent(path: JsValue) -> Result<Client, JsValue> {
+        let path = js_string_arg(path, "path")?;
         init();
-        let opfs = OpfsStorage::open(path).await.map_err(|e| {
+        let opfs = OpfsStorage::open(&path).await.map_err(|e| {
             let detail = js_sys::Error::from(e)
                 .message()
                 .as_string()
@@ -598,7 +600,7 @@ impl Client {
             )))
         })?;
         let wasm_cfg = WasmConfig {
-            storage_path: path.to_string(),
+            storage_path: path,
             ..WasmConfig::default()
         };
         let config = build_config(wasm_cfg);
@@ -619,10 +621,11 @@ impl Client {
     }
 
     /// Open a Client with IndexedDB-based persistent storage (fallback when OPFS is unavailable).
-    pub async fn connect_idb(path: &str) -> Result<Client, JsValue> {
+    pub async fn connect_idb(path: JsValue) -> Result<Client, JsValue> {
+        let path = js_string_arg(path, "path")?;
         init();
         let wasm_cfg = WasmConfig {
-            storage_path: path.to_string(),
+            storage_path: path,
             ..WasmConfig::default()
         };
         let config = build_config(wasm_cfg);
@@ -663,7 +666,8 @@ impl Client {
     /// globalThis.spawnOpfsWorker = spawnOpfsWorker;
     /// ```
     #[cfg(feature = "opfs")]
-    pub async fn connect_worker(path: &str) -> Result<Client, JsValue> {
+    pub async fn connect_worker(path: JsValue) -> Result<Client, JsValue> {
+        let path = js_string_arg(path, "path")?;
         init();
         let worker_proxy = {
             let global = js_sys::global();
@@ -676,11 +680,11 @@ impl Client {
                 .map_err(|_| JsValue::from_str("spawnOpfsWorker is not a function"))?
                 .call0(&global)?;
             let proxy = worker::OpfsWorkerProxy::new(worker);
-            proxy.init(path).await?;
+            proxy.init(&path).await?;
             proxy
         };
         let wasm_cfg = WasmConfig {
-            storage_path: path.to_string(),
+            storage_path: path,
             ..WasmConfig::default()
         };
         let config = build_config(wasm_cfg);
@@ -696,7 +700,7 @@ impl Client {
             auto_save_enabled: AtomicBool::new(false),
         };
         // Load from worker-backed storage
-        let data = db.worker_read("db_state.json").await?;
+        let data = db.worker_read("db_state.json".into()).await?;
         if let Some(d) = data {
             let records: Vec<MemoryRecord> = serde_json::from_slice(&d)
                 .map_err(|e| JsValue::from(js_sys::Error::new(&e.to_string())))?;
@@ -706,7 +710,7 @@ impl Client {
             }
         }
         // CORE-02: restore the graph store alongside the memory records.
-        if let Some(graph) = db.worker_read("graph_state.json").await? {
+        if let Some(graph) = db.worker_read("graph_state.json".into()).await? {
             db.restore_graph_payload(&graph)?;
         }
         Ok(db)
@@ -717,9 +721,10 @@ impl Client {
     /// **Optional capability:** only available when built with the `opfs`
     /// feature and the instance was opened via `connect_worker`.
     #[cfg(feature = "opfs")]
-    pub async fn worker_read(&self, path: &str) -> Result<Option<Vec<u8>>, JsValue> {
+    pub async fn worker_read(&self, path: JsValue) -> Result<Option<Vec<u8>>, JsValue> {
+        let path = js_string_arg(path, "path")?;
         match &self.worker {
-            Some(w) => w.read(path).await,
+            Some(w) => w.read(&path).await,
             None => Err(JsValue::from_str("worker not initialized")),
         }
     }
@@ -729,9 +734,10 @@ impl Client {
     /// **Optional capability:** only available when built with the `opfs`
     /// feature and the instance was opened via `connect_worker`.
     #[cfg(feature = "opfs")]
-    pub async fn worker_write(&self, path: &str, data: Vec<u8>) -> Result<(), JsValue> {
+    pub async fn worker_write(&self, path: JsValue, data: Vec<u8>) -> Result<(), JsValue> {
+        let path = js_string_arg(path, "path")?;
         match &self.worker {
-            Some(w) => w.write(path, &data).await,
+            Some(w) => w.write(&path, &data).await,
             None => Err(JsValue::from_str("worker not initialized")),
         }
     }
@@ -741,9 +747,10 @@ impl Client {
     /// **Optional capability:** only available when built with the `opfs`
     /// feature and the instance was opened via `connect_worker`.
     #[cfg(feature = "opfs")]
-    pub async fn worker_delete(&self, path: &str) -> Result<(), JsValue> {
+    pub async fn worker_delete(&self, path: JsValue) -> Result<(), JsValue> {
+        let path = js_string_arg(path, "path")?;
         match &self.worker {
-            Some(w) => w.delete(path).await,
+            Some(w) => w.delete(&path).await,
             None => Err(JsValue::from_str("worker not initialized")),
         }
     }
@@ -1264,10 +1271,11 @@ impl Client {
         &self,
         namespace: JsValue,
         key: JsValue,
-        mode: Option<String>,
+        mode: JsValue,
     ) -> Result<JsValue, JsValue> {
         let namespace = js_string_arg(namespace, "namespace")?;
         let key = js_string_arg(key, "key")?;
+        let mode = js_optional_string_arg(mode, "mode")?;
         let _g = enter(&self.op_gate)?;
         let forget_mode = match mode
             .as_deref()
@@ -1452,12 +1460,14 @@ impl Client {
     pub fn graphrag_search(
         &self,
         namespace: JsValue,
-        query: Option<String>,
-        query_vector: Option<Vec<f32>>,
+        query: JsValue,
+        query_vector: JsValue,
         max_degree_per_node: Option<usize>,
         min_edge_weight: Option<f32>,
     ) -> Result<JsValue, JsValue> {
         let namespace = js_string_arg(namespace, "namespace")?;
+        let query = js_optional_string_arg(query, "query")?;
+        let query_vector = js_optional_f32_array_arg(query_vector, "query_vector")?;
         let _g = enter(&self.op_gate)?;
         if let Some(v) = &query_vector {
             if v.len() > MAX_F32_VEC_LEN {
@@ -1573,11 +1583,13 @@ impl Client {
     }
 
     /// Export all records in a namespace to a JSON file at the given path.
-    pub fn export_namespace(&self, path: &str, namespace: &str) -> Result<JsValue, JsValue> {
+    pub fn export_namespace(&self, path: JsValue, namespace: JsValue) -> Result<JsValue, JsValue> {
+        let path = js_string_arg(path, "path")?;
+        let namespace = js_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let report = self
             .inner
-            .export_namespace(path, namespace, None)
+            .export_namespace(&path, &namespace, None)
             .map_err(to_js_err)?;
         to_js(&report)
     }
@@ -1586,15 +1598,17 @@ impl Client {
     /// (list of `{field, op, value}` items) to a JSON file at the given path.
     pub fn export_namespace_filtered(
         &self,
-        path: &str,
-        namespace: &str,
+        path: JsValue,
+        namespace: JsValue,
         filter: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let _g = enter(&self.op_gate)?;
+        let path = js_string_arg(path, "path")?;
+        let namespace = js_string_arg(namespace, "namespace")?;
         let filter: Vec<MemoryFilterItem> = from_js(filter)?;
+        let _g = enter(&self.op_gate)?;
         let report = self
             .inner
-            .export_namespace(path, namespace, Some(filter))
+            .export_namespace(&path, &namespace, Some(filter))
             .map_err(to_js_err)?;
         to_js(&report)
     }
@@ -1736,9 +1750,10 @@ impl Client {
     }
 
     /// Export all records across all namespaces to the given path.
-    pub fn export_all(&self, path: &str) -> Result<JsValue, JsValue> {
+    pub fn export_all(&self, path: JsValue) -> Result<JsValue, JsValue> {
+        let path = js_string_arg(path, "path")?;
         let _g = enter(&self.op_gate)?;
-        let report = self.inner.export_all(path).map_err(to_js_err)?;
+        let report = self.inner.export_all(&path).map_err(to_js_err)?;
         to_js(&report)
     }
 
@@ -1762,18 +1777,20 @@ impl Client {
     }
 
     /// Import records from a JSON file at the given path.
-    pub fn import_file(&self, path: &str) -> Result<JsValue, JsValue> {
+    pub fn import_file(&self, path: JsValue) -> Result<JsValue, JsValue> {
+        let path = js_string_arg(path, "path")?;
         let _g = enter(&self.op_gate)?;
-        let report = self.inner.import_file(path, false).map_err(to_js_err)?;
+        let report = self.inner.import_file(&path, false).map_err(to_js_err)?;
         self.mark_invalid();
         to_js(&report)
     }
 
     /// Bulk-import records from a binary .vdbdump file.
     /// Returns a report object with total_records, batches_committed, duration_ms.
-    pub fn bulk_import(&self, path: &str) -> Result<JsValue, JsValue> {
+    pub fn bulk_import(&self, path: JsValue) -> Result<JsValue, JsValue> {
+        let path = js_string_arg(path, "path")?;
         let _g = enter(&self.op_gate)?;
-        let report = self.inner.bulk_import_file(path).map_err(to_js_err)?;
+        let report = self.inner.bulk_import_file(&path).map_err(to_js_err)?;
         self.mark_invalid();
         to_js(&report)
     }
@@ -1824,7 +1841,8 @@ impl Client {
     }
 
     /// Run a text index consistency audit for an optional namespace.
-    pub fn audit_text_index(&self, namespace: Option<String>) -> Result<JsValue, JsValue> {
+    pub fn audit_text_index(&self, namespace: JsValue) -> Result<JsValue, JsValue> {
+        let namespace = js_optional_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let report = self
             .inner
@@ -1834,7 +1852,8 @@ impl Client {
     }
 
     /// Run a deep text index consistency audit for an optional namespace.
-    pub fn audit_text_index_deep(&self, namespace: Option<String>) -> Result<JsValue, JsValue> {
+    pub fn audit_text_index_deep(&self, namespace: JsValue) -> Result<JsValue, JsValue> {
+        let namespace = js_optional_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let report = self
             .inner
@@ -1936,11 +1955,13 @@ impl Client {
     pub fn insert_node(
         &self,
         id: JsValue,
-        content: Option<String>,
-        vector: Option<Vec<f32>>,
+        content: JsValue,
+        vector: JsValue,
         fields: JsValue,
     ) -> Result<(), JsValue> {
         let id = js_string_arg(id, "id")?;
+        let content = js_optional_string_arg(content, "content")?;
+        let vector = js_optional_f32_array_arg(vector, "vector")?;
         if let Some(ref v) = vector {
             if v.len() > MAX_F32_VEC_LEN {
                 return Err(to_js_err(Error::InvalidInput(format!(
@@ -1992,18 +2013,21 @@ impl Client {
     /// and creation timestamp (Unix ms).
     pub fn add_edge(
         &self,
-        source_id: &str,
-        target_id: &str,
-        label: &str,
+        source_id: JsValue,
+        target_id: JsValue,
+        label: JsValue,
         weight: Option<f32>,
         created_at_ms: Option<u64>,
     ) -> Result<(), JsValue> {
+        let source_id = js_string_arg(source_id, "source_id")?;
+        let target_id = js_string_arg(target_id, "target_id")?;
+        let label = js_string_arg(label, "label")?;
         let _g = enter(&self.op_gate)?;
         self.inner
             .add_edge(
-                parse_node_id(source_id)?,
-                parse_node_id(target_id)?,
-                label,
+                parse_node_id(&source_id)?,
+                parse_node_id(&target_id)?,
+                &label,
                 weight,
                 created_at_ms,
             )
@@ -2014,13 +2038,20 @@ impl Client {
     /// (both directions).
     pub fn remove_edge(
         &self,
-        source_id: &str,
-        target_id: &str,
-        label: &str,
+        source_id: JsValue,
+        target_id: JsValue,
+        label: JsValue,
     ) -> Result<(), JsValue> {
+        let source_id = js_string_arg(source_id, "source_id")?;
+        let target_id = js_string_arg(target_id, "target_id")?;
+        let label = js_string_arg(label, "label")?;
         let _g = enter(&self.op_gate)?;
         self.inner
-            .remove_edge(parse_node_id(source_id)?, parse_node_id(target_id)?, label)
+            .remove_edge(
+                parse_node_id(&source_id)?,
+                parse_node_id(&target_id)?,
+                &label,
+            )
             .map_err(to_js_err)?;
         self.mark_invalid();
         Ok(())
@@ -2045,20 +2076,12 @@ impl Client {
     /// Perform a breadth-first traversal from the given root node IDs.
     pub fn graph_bfs(
         &self,
-        roots: Vec<String>,
+        roots: JsValue,
         max_depth: usize,
-        direction: String,
+        direction: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let dir = match direction.as_str() {
-            "Forward" => TraversalDirection::Forward,
-            "Reverse" => TraversalDirection::Reverse,
-            "Both" => TraversalDirection::Both,
-            _ => {
-                return Err(JsValue::from_str(&format!(
-                    "invalid direction '{direction}': expected 'Forward', 'Reverse', or 'Both'"
-                )))
-            }
-        };
+        let roots = js_string_array_arg(roots, "roots")?;
+        let dir = parse_direction(&js_string_arg(direction, "direction")?)?;
         let roots: Vec<u128> = roots
             .into_iter()
             .map(|r| parse_node_id(&r))
@@ -2074,20 +2097,12 @@ impl Client {
     /// Perform a depth-first traversal from the given root node IDs.
     pub fn graph_dfs(
         &self,
-        roots: Vec<String>,
+        roots: JsValue,
         max_depth: usize,
-        direction: String,
+        direction: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let dir = match direction.as_str() {
-            "Forward" => TraversalDirection::Forward,
-            "Reverse" => TraversalDirection::Reverse,
-            "Both" => TraversalDirection::Both,
-            _ => {
-                return Err(JsValue::from_str(&format!(
-                    "invalid direction '{direction}': expected 'Forward', 'Reverse', or 'Both'"
-                )))
-            }
-        };
+        let roots = js_string_array_arg(roots, "roots")?;
+        let dir = parse_direction(&js_string_arg(direction, "direction")?)?;
         let roots: Vec<u128> = roots
             .into_iter()
             .map(|r| parse_node_id(&r))
@@ -2101,7 +2116,8 @@ impl Client {
     }
 
     /// Compute a topological sort order starting from the given root node IDs.
-    pub fn graph_topological_sort(&self, roots: Vec<String>) -> Result<JsValue, JsValue> {
+    pub fn graph_topological_sort(&self, roots: JsValue) -> Result<JsValue, JsValue> {
+        let roots = js_string_array_arg(roots, "roots")?;
         let roots: Vec<u128> = roots
             .into_iter()
             .map(|r| parse_node_id(&r))
@@ -2115,7 +2131,8 @@ impl Client {
     }
 
     /// Return whether the subgraph reachable from the given roots forms a DAG.
-    pub fn graph_is_dag(&self, roots: Vec<String>) -> Result<bool, JsValue> {
+    pub fn graph_is_dag(&self, roots: JsValue) -> Result<bool, JsValue> {
+        let roots = js_string_array_arg(roots, "roots")?;
         let roots: Vec<u128> = roots
             .into_iter()
             .map(|r| parse_node_id(&r))
@@ -2134,21 +2151,13 @@ impl Client {
     /// `graph_bfs_filtered`; returns visited node ids in BFS order.
     pub fn graph_filtered_traversal(
         &self,
-        roots: Vec<String>,
+        roots: JsValue,
         max_depth: usize,
-        direction: String,
+        direction: JsValue,
         filter: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let dir = match direction.as_str() {
-            "Forward" => TraversalDirection::Forward,
-            "Reverse" => TraversalDirection::Reverse,
-            "Both" => TraversalDirection::Both,
-            _ => {
-                return Err(JsValue::from_str(&format!(
-                    "invalid direction '{direction}': expected 'Forward', 'Reverse', or 'Both'"
-                )))
-            }
-        };
+        let roots = js_string_array_arg(roots, "roots")?;
+        let dir = parse_direction(&js_string_arg(direction, "direction")?)?;
         let roots: Vec<u128> = roots
             .into_iter()
             .map(|r| parse_node_id(&r))
@@ -2170,7 +2179,8 @@ impl Client {
     /// Degree centrality (in/out counts) for the subgraph reachable from the
     /// given root node IDs (GRAFO-01). Returns an array of
     /// `{id, in_degree, out_degree}` entries (u128 ids as strings).
-    pub fn graph_degree(&self, roots: Vec<String>) -> Result<JsValue, JsValue> {
+    pub fn graph_degree(&self, roots: JsValue) -> Result<JsValue, JsValue> {
+        let roots = js_string_array_arg(roots, "roots")?;
         let roots: Vec<u128> = roots
             .into_iter()
             .map(|r| parse_node_id(&r))
@@ -2342,7 +2352,7 @@ mod core02_graph_persist_tests {
             .expect("insert#1");
         db.query(r#"INSERT NODE#2 TYPE Person {}"#.into())
             .expect("insert#2");
-        db.add_edge("1", "2", "knows", Some(0.75), None)
+        db.add_edge("1".into(), "2".into(), "knows".into(), Some(0.75), None)
             .expect("add_edge");
     }
 
@@ -2424,7 +2434,11 @@ mod core02_graph_persist_tests {
 
         // Directional traversal intact after restore (reverse flag preserved).
         let bfs = db2
-            .graph_bfs(vec!["1".to_string()], 1, "Forward".to_string())
+            .graph_bfs(
+                js_sys::Array::of1(&JsValue::from_str("1")).into(),
+                1,
+                JsValue::from_str("Forward"),
+            )
             .expect("bfs");
         let visited = js_sys::Array::from(&bfs);
         assert!(
@@ -2527,7 +2541,7 @@ mod wsm01_persistence_tests {
             "return Promise.reject(new TypeError('OPFS blocked for WSM-01 test'));",
         );
         Reflect::set(&storage, &"getDirectory".into(), &stub).expect("set stub");
-        let result = Client::connect_persistent("wsm01_fail_test").await;
+        let result = Client::connect_persistent("wsm01_fail_test".into()).await;
         // Restore before asserting so later tests are not poisoned.
         if orig.is_undefined() {
             let _ = Reflect::set(&storage, &"getDirectory".into(), &JsValue::UNDEFINED);
@@ -2562,7 +2576,7 @@ mod wsm01_persistence_tests {
             serde_json::Value::Bool(false),
             "Client::new in-memory must report persistence:false, got {caps}"
         );
-        let db2 = Client::open("wsm01_open_test").expect("open");
+        let db2 = Client::open("wsm01_open_test".into()).expect("open");
         let caps2_js = db2.capabilities().expect("caps2");
         let caps2: serde_json::Value =
             serde_wasm_bindgen::from_value(caps2_js).expect("deserialize caps2");
@@ -2578,7 +2592,7 @@ mod wsm01_persistence_tests {
         if !IdbStorage::is_available() {
             return;
         }
-        let db = Client::connect_idb("wsm01_idb_caps")
+        let db = Client::connect_idb("wsm01_idb_caps".into())
             .await
             .expect("connect_idb");
         let caps_js = db.capabilities().expect("caps");
@@ -2605,7 +2619,7 @@ mod wsm01_persistence_tests {
                        // If probe succeeded, the real connect should also succeed and report true.
                        // Use a fresh path to avoid probe leftovers.
         let path = "wsm01_persist_true_probe";
-        let db = match Client::connect_persistent(path).await {
+        let db = match Client::connect_persistent(path.into()).await {
             Ok(d) => d,
             Err(_) => return, // OPFS present but failed for this path — skip
         };
@@ -2623,6 +2637,101 @@ mod wsm01_persistence_tests {
             let _ = s.delete_file("db_state.json").await;
             let _ = s.delete_file("graph_state.json").await;
         }
+    }
+}
+
+/// FIND-1020: the `worker_*` routes validate `path` **before** touching the
+/// worker (or the gate), so a non-string is a catchable `TypeError` naming the
+/// argument instead of a wasm-bindgen trap. These four methods only exist when
+/// the `opfs` feature is compiled in, hence the extra `cfg`.
+#[cfg(all(test, target_arch = "wasm32", feature = "opfs"))]
+mod find1020_worker_arg_tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    fn message_of(err: JsValue) -> String {
+        js_sys::Error::from(err)
+            .message()
+            .as_string()
+            .unwrap_or_default()
+    }
+
+    #[wasm_bindgen_test]
+    async fn worker_routes_reject_a_non_string_path() {
+        let db = Client::new(None).expect("client");
+        let err = db
+            .worker_read(JsValue::from_f64(5.0))
+            .await
+            .expect_err("worker_read must reject a number");
+        assert!(
+            message_of(err).contains("path must be a string"),
+            "worker_read must name the argument"
+        );
+        let err = db
+            .worker_write(JsValue::from_f64(5.0), Vec::new())
+            .await
+            .expect_err("worker_write must reject a number");
+        assert!(
+            message_of(err).contains("path must be a string"),
+            "worker_write must name the argument"
+        );
+        let err = db
+            .worker_delete(JsValue::from_f64(5.0))
+            .await
+            .expect_err("worker_delete must reject a number");
+        assert!(
+            message_of(err).contains("path must be a string"),
+            "worker_delete must name the argument"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn connect_worker_rejects_a_non_string_path() {
+        // Validation runs before the `spawnOpfsWorker` lookup, so this rejects
+        // with the type error even with no bridge registered.
+        let err = Client::connect_worker(JsValue::from_f64(5.0))
+            .await
+            .err()
+            .expect("connect_worker must reject a number");
+        assert!(
+            message_of(err).contains("path must be a string"),
+            "connect_worker must name the argument"
+        );
+    }
+}
+
+/// Decode an `Option<Vec<f32>>` argument (a `Float32Array` or a plain
+/// `number[]`; `null`/`undefined` mean absent), rejecting anything else with a
+/// `TypeError` naming the argument (FIND-1020).
+///
+/// `Option<Vec<f32>>` used to be **silently dropped** for a non-array: the glue
+/// read a length of 0 and the engine stored/ran with no vector at all
+/// (`insert_node(1, null, 5)` → `vector_dimensions: 0`, measured 2026-12-06), so
+/// a wrong argument looked like a valid one.
+fn js_optional_f32_array_arg(value: JsValue, arg: &str) -> Result<Option<Vec<f32>>, JsValue> {
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    if !js_sys::Array::is_array(&value) && !value.is_instance_of::<js_sys::Float32Array>() {
+        return Err(js_sys::TypeError::new(&format!(
+            "{arg} must be a Float32Array or a number[] (got {})",
+            typeof_name(&value)
+        ))
+        .into());
+    }
+    Ok(Some(js_sys::Float32Array::from(value).to_vec()))
+}
+
+/// Parse a traversal direction string (FIND-1020: `direction` used to be a
+/// `&str` parameter, so it trapped before this match could run).
+fn parse_direction(direction: &str) -> Result<TraversalDirection, JsValue> {
+    match direction {
+        "Forward" => Ok(TraversalDirection::Forward),
+        "Reverse" => Ok(TraversalDirection::Reverse),
+        "Both" => Ok(TraversalDirection::Both),
+        _ => Err(JsValue::from_str(&format!(
+            "invalid direction '{direction}': expected 'Forward', 'Reverse', or 'Both'"
+        ))),
     }
 }
 
@@ -2812,15 +2921,67 @@ fn js_string_arg(value: JsValue, arg: &str) -> Result<String, JsValue> {
     // ponytail: an `&str` param borrowed the JS string (zero alloc); this path
     // allocates one Rust `String` per arg. Acceptable — it buys a correct
     // error instead of a trap.
-    let got = value
-        .js_typeof()
-        .as_string()
-        .unwrap_or_else(|| "unknown".to_string());
+    let got = typeof_name(&value);
     Err(js_sys::TypeError::new(&format!(
-        "{arg} must be a string (got {got}); a non-string here used to trap with \
-         'memory access out of bounds' inside the wasm-bindgen glue (FIND-243)"
+        "{arg} must be a string (got {got}); wasm-bindgen decodes string arguments in the glue \
+         before any Rust code runs, so a non-string never reaches a guard inside the function \
+         (FIND-243, FIND-1020)"
     ))
     .into())
+}
+
+/// `typeof` of a JS value as a `String`, for error messages.
+fn typeof_name(value: &JsValue) -> String {
+    value
+        .js_typeof()
+        .as_string()
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Coerce an **optional** JS argument to `Option<String>` (FIND-1020).
+///
+/// `undefined`/`null` mean "absent"; anything else must be a string. A
+/// `namespace: Option<String>` parameter would trap exactly like `&str`: the
+/// glue decodes the string before Rust runs (`audit_text_index(5)` →
+/// `memory access out of bounds`, measured 2026-12-06).
+fn js_optional_string_arg(value: JsValue, arg: &str) -> Result<Option<String>, JsValue> {
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    js_string_arg(value, arg).map(Some)
+}
+
+/// Decode a `string[]` argument (graph roots), rejecting a non-array or a
+/// non-string element with a `TypeError` naming the argument and the index
+/// (FIND-1020).
+///
+/// `Vec<String>` is **worse than a trap**: for a non-array the glue reads a
+/// length of 0 and the function runs over an empty root set, so
+/// `graph_degree(5)` answered over the whole graph instead of failing
+/// (measured 2026-12-06). A wrong answer is not a diagnosis.
+fn js_string_array_arg(value: JsValue, arg: &str) -> Result<Vec<String>, JsValue> {
+    if !js_sys::Array::is_array(&value) {
+        return Err(js_sys::TypeError::new(&format!(
+            "{arg} must be an array of strings (got {})",
+            typeof_name(&value)
+        ))
+        .into());
+    }
+    let arr = js_sys::Array::from(&value);
+    let mut out = Vec::with_capacity(arr.length() as usize);
+    for (i, item) in arr.iter().enumerate() {
+        match item.as_string() {
+            Some(s) => out.push(s),
+            None => {
+                return Err(js_sys::TypeError::new(&format!(
+                    "{arg}[{i}] must be a string (got {})",
+                    typeof_name(&item)
+                ))
+                .into())
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn to_js<T: serde::Serialize>(val: &T) -> Result<JsValue, JsValue> {
@@ -3176,8 +3337,8 @@ mod tests {
         let big_id = "18446744073709551616"; // 2^64
         db.insert_node(
             big_id.into(),
-            Some("big id node".to_string()),
-            None,
+            "big id node".into(),
+            JsValue::UNDEFINED,
             JsValue::UNDEFINED,
         )
         .expect("insert node with u128 id");

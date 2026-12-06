@@ -116,8 +116,9 @@ export interface MemoryRecord {
  * set as `VantaValue` in `vantadb-node/dts-header.d.ts`. `Null` is the only
  * unit variant, so it serializes wrapper-less as the string `"Null"`.
  *
- * `vantadb-ts/src/types.ts:17` declares `{ Null: null }` for the same variant —
- * a divergence in that SDK, not in this wire (see `FIND-541` debt).
+ * `vantadb-ts/src/types.ts` now declares the same `"Null"` (FIND-1022 — it used
+ * to say `{ Null: null }`, which this wire never emits; the napi binding
+ * already used `"Null"` in `vantadb-ts/src/native.ts`).
  *
  * Reading a record with this type is the contract; writing with it always
  * works. To *write* you may also use `MetadataValueInput`.
@@ -547,12 +548,18 @@ export type TaggedFieldValue =
   | { Float: number }
   | { Bool: boolean }
   | { DateTime: string }
-  | { Null: null }
   | { ListString: string[] }
   | { ListInt: number[] }
   | { ListFloat: number[] }
   | { ListBool: boolean[] }
-  | { ListDateTime: string[] };
+  | { ListDateTime: string[] }
+  /**
+   * `Null` is a unit variant, so it serializes wrapper-less as the string
+   * `"Null"` (same serde enum as memory metadata: `Fields = BTreeMap<String,
+   * Value>` and `MemoryMetadata = Fields`, `src/sdk/types.rs:507-510`).
+   * `{ Null: null }` was never emitted (FIND-1022).
+   */
+  | "Null";
 
 /** Core `NodeRecord` wire shape emitted by `Client.query` (`src/sdk/serialization/graph_types.rs`). */
 export interface QueryNodeRecord {

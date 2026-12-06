@@ -1095,7 +1095,7 @@ fn test_export_all_empty_db() {
     let db = create_db();
     // Path-based export needs a filesystem; the standalone in-memory build
     // reports "operation not supported" — skip in that case.
-    match db.export_all("/tmp/export_test") {
+    match db.export_all("/tmp/export_test".into()) {
         Ok(report) => {
             assert!(!report.is_null());
             let records = js_sys::Reflect::get(&report, &"records_exported".into()).unwrap();
@@ -1819,11 +1819,11 @@ async fn test_save_clears_dirty_flag() {
     }
 
     let db = if has_opfs {
-        Client::connect_persistent("autosave_test_save_clear")
+        Client::connect_persistent("autosave_test_save_clear".into())
             .await
             .unwrap()
     } else {
-        Client::connect_idb("autosave_test_save_clear")
+        Client::connect_idb("autosave_test_save_clear".into())
             .await
             .unwrap()
     };
@@ -2031,14 +2031,20 @@ fn test_graphrag_search_honours_the_pipeline_knobs() {
         ))
         .unwrap(),
     );
-    db.add_edge(&seed, &reachable, "uses", Some(1.0), None)
-        .unwrap();
+    db.add_edge(
+        seed.as_str().into(),
+        reachable.as_str().into(),
+        "uses".into(),
+        Some(1.0),
+        None,
+    )
+    .unwrap();
 
     let search = |max_degree: Option<usize>, min_weight: Option<f32>| {
         db.graphrag_search(
             KNOBS_NAMESPACE.into(),
-            Some("vector database".to_string()),
-            None,
+            Some("vector database".to_string()).into(),
+            JsValue::UNDEFINED,
             max_degree,
             min_weight,
         )

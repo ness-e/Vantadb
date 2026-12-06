@@ -20,7 +20,7 @@ describe("D5a: normalizeValue estricta", () => {
     expect(normalizeValue(true)).toEqual({ Bool: true });
     expect(normalizeValue(3)).toEqual({ Int: 3 });
     expect(normalizeValue(0.5)).toEqual({ Float: 0.5 });
-    expect(normalizeValue(null)).toEqual({ Null: null });
+    expect(normalizeValue(null)).toEqual("Null");
   });
 
   it("acepta formas taggeadas válidas (backward compat)", () => {
@@ -28,7 +28,9 @@ describe("D5a: normalizeValue estricta", () => {
     expect(normalizeValue({ Int: 1 })).toEqual({ Int: 1 });
     expect(normalizeValue({ Float: 2.5 })).toEqual({ Float: 2.5 });
     expect(normalizeValue({ Bool: false })).toEqual({ Bool: false });
-    expect(normalizeValue({ Null: null })).toEqual({ Null: null });
+    // FIND-1022: `Null` es una unit variant → viaja como la string `"Null"`
+    // (el objeto `{ Null: null }` se acepta en input y se canonicaliza acá).
+    expect(normalizeValue({ Null: null })).toEqual("Null");
     expect(normalizeValue({ ListString: ["a"] })).toEqual({
       ListString: ["a"],
     });
