@@ -242,6 +242,22 @@ What is still missing on this channel:
   vantadb-node time`). No dist-tag selects it, so `npm install vantadb-node`
   still resolves `latest` = `0.9.0`, but the placeholder stays visible on the
   package page. See FIND-454.
+
+  **Removal is an owner action, not a CI one** (measured 2026-12-06:
+  `npm view vantadb-node time --json` still lists it). The publish lane
+  authenticates with OIDC trusted publishing (`release-npm-node.yml:25` and the publish job's `:168`), and
+  npm trusted publishing cannot unpublish; the call needs an interactive npm
+  session with the owner's 2FA:
+
+  ```bash
+  npm whoami                       # must be an owner of the package
+  npm unpublish vantadb-node@0.0.0-stage --force
+  npm view vantadb-node time --json   # the key 0.0.0-stage must be gone; 0.9.0 stays
+  ```
+
+  Recurrence is already prevented on the repo side: the publish job runs plain
+  `npm publish` (`release-npm-node.yml:266`), never `npm stage publish`, which
+  is what created the placeholder (post-mortem 0.9.0, §npm).
 - npm is at `0.9.0` while the workspace is at `0.10.0`
   (`vantadb-node/package.json`; `npm view vantadb-node@0.10.0 version` → `E404`,
   and no `v0.10.0` tag exists yet). This lane is **manual**: nothing on the core

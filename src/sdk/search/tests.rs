@@ -558,6 +558,55 @@ fn test_search_hybrid_both_text_and_vector() {
     assert_eq!(results[0].record.key, "k1");
 }
 
+/// `FIND-1007`: the **live** hybrid route — `src/sdk/search/mod.rs`,
+/// `(Some(text_query), true, _)` arm — must publish a measured sample. With
+/// `as_millis()`, a real sub-millisecond query floored to `0`: the exact value
+/// a caller who never measured publishes, which the percentile then absorbs.
+/// The `hybrid.rs` twin is dead code (`pub(super)`, zero callers); this is the
+/// histogram `/metrics` actually serves.
+#[cfg(feature = "prometheus")]
+#[test]
+#[serial_test::serial(metrics)]
+fn test_live_hybrid_search_observes_measured_latency() {
+    let db = setup();
+    insert(
+        &db,
+        "test",
+        "k1",
+        "hello world",
+        Some(vec![0.1, 0.2, 0.3]),
+        MemoryMetadata::new(),
+    );
+
+    let hist = crate::metrics::HYBRID_QUERY_LATENCY_MS
+        .as_ref()
+        .expect("histogram must be registered under the prometheus feature");
+    let samples_before = hist.get_sample_count();
+    let sum_before = hist.get_sample_sum();
+
+    let hits = db
+        .search(MemorySearchRequest {
+            namespace: "test".into(),
+            text_query: Some("hello".into()),
+            query_vector: vec![0.1, 0.2, 0.3],
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("hybrid search");
+    assert!(!hits.is_empty(), "need a real fused query, not a no-op");
+
+    assert!(
+        hist.get_sample_count() > samples_before,
+        "the live hybrid route must publish a latency sample"
+    );
+    let observed = hist.get_sample_sum() - sum_before;
+    assert!(
+        observed > 0.0,
+        "a real hybrid query must never publish 0 ms — that is the \
+         'nothing was measured' value, got {observed}"
+    );
+}
+
 // ── explain mode ───────────────────────────────────────────
 
 #[test]
