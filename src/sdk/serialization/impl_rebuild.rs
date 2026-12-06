@@ -20,13 +20,15 @@ impl Embedded {
 
         let rows = engine.scan_rows_for_rebuild()?;
         let corrupt_rows = Self::report_rebuild_gaps("derived", &rows);
-        for (key, _value) in engine.scan_partition(BackendPartition::NamespaceIndex)? {
+        // FIND-515: the rebuild deletes the derived partitions by key; the
+        // values are re-derived below from the row set, never read here.
+        for key in engine.backend.scan_keys(BackendPartition::NamespaceIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::NamespaceIndex,
                 key,
             });
         }
-        for (key, _value) in engine.scan_partition(BackendPartition::PayloadIndex)? {
+        for key in engine.backend.scan_keys(BackendPartition::PayloadIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::PayloadIndex,
                 key,
@@ -127,7 +129,9 @@ impl Embedded {
         let rows = engine.scan_rows_for_rebuild()?;
         let corrupt_rows = Self::report_rebuild_gaps("text", &rows);
 
-        for (key, _value) in engine.scan_partition(BackendPartition::TextIndex)? {
+        // FIND-515: the rebuild deletes the postings by key; the values are
+        // re-derived from the row set below, never read here.
+        for key in engine.backend.scan_keys(BackendPartition::TextIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::TextIndex,
                 key,

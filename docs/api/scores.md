@@ -58,6 +58,38 @@ locally, or (current adapters) feed MMR the raw similarity score directly
 (`integrations/langchain/vantadb_langchain/vectorstore.py`,
 `integrations/llamaindex/vantadb_llamaindex/vectorstore.py`).
 
+## Approximate backends — the score is an estimate (FIND-492)
+
+`IndexType::Scann` (SQ8 scalar quantization) is the one backend whose **score
+value** is approximate even after the full-precision re-rank. Both of its
+search arms decompress the stored code back to `f32` before computing the
+metric (`src/index/scann.rs`, `full_distance` / `approximate_distance`): the
+index keeps the codes, not the original vector, so there is nothing exacter to
+re-rank against.
+
+| Backend | Scale (FIND-411) | Value |
+|---------|------------------|-------|
+| `Flat` / `Hnsw` | cosine similarity / `-d` | **exact** — computed on the stored f32 vector |
+| `Ivf` | cosine similarity / `-d` | **exact** on the candidates it visits; the *candidate set* is approximate (nprobe) |
+| `Scann` | cosine similarity / `-d` | **approximate** — exact metric evaluated on the reconstruction; error bounded by the per-dimension step `(max - min) / 255` |
+
+Practical rules:
+
+- Two records' SCANN scores are comparable **with each other** (same grid) and
+  in the same order of magnitude as `flat`/`HNSW`; a SCANN score is **not**
+  equal to a `flat`/`HNSW` score for the same record, so do not diff them,
+  do not assert equality in a test, and do not publish one as an exact
+  distance (e.g. in a benchmark table).
+- Filtering by an absolute score threshold works on SCANN, but the threshold
+  must be calibrated against SCANN output — a threshold tuned on `flat` shifts
+  by up to the quantization step.
+- The gap shrinks to zero only for a vector that sits exactly on the SQ8 grid.
+
+Behavior is pinned by `src/index/scann.rs` →
+`find492_scann_score_is_an_estimate_over_the_decompressed_code`: if that test
+ever fails, the backend started keeping the original vectors and this section
+must be rewritten — not deleted.
+
 ## Zero-Norm Contract (ERR-028)
 
 - **Core:** `src/sdk/search/mod.rs:234-245` (and the HTTP-side mirror `src/sdk/api/search.rs:23-31`) rejects **zero-norm cosine query vectors** (`f32_l2_norm < EPSILON`) with `Error::InvalidInput("zero-norm cosine query vector is undefined; use a non-zero vector or the euclidean distance metric (AUDREP-55, ERR-028)")`.

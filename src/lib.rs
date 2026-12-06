@@ -160,6 +160,10 @@ pub mod schema;
 /// and is removed together with the stream.
 #[allow(deprecated)]
 pub mod storage;
+/// FIND-491: process-environment isolation for tests (test-only, no cost in a
+/// release build).
+#[cfg(test)]
+pub(crate) mod test_env;
 pub(crate) mod text_index;
 #[cfg(feature = "advanced-tokenizer")]
 pub mod tokenizer;

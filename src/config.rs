@@ -1444,6 +1444,11 @@ where
 
 impl Default for Config {
     fn default() -> Self {
+        // FIND-491: the whole body reads the process environment, so a test
+        // that is reading this config must not run while another test has the
+        // environment mutated. Test-only; a release build pays nothing.
+        #[cfg(test)]
+        let _env = crate::test_env::read_guard();
         let default_max_blocking = std::thread::available_parallelism()
             .map(|n| n.get() * 2)
             .unwrap_or(16);
@@ -3059,34 +3064,10 @@ mod tests {
 
     // ── FIND-414: la config del provider local se lee del entorno ──
 
-    /// Guarda/restaura una env var (el entorno del proceso es global).
-    struct EnvGuard {
-        key: &'static str,
-        saved: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let saved = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, saved }
-        }
-
-        fn unset(key: &'static str) -> Self {
-            let saved = std::env::var(key).ok();
-            std::env::remove_var(key);
-            Self { key, saved }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.saved {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
+    // FIND-491: el entorno del proceso es global y los tests corren en
+    // paralelo, así que cada test que lo muta toma un `EnvScope` (lock de
+    // escritura + snapshot de TODAS las claves del provider + limpieza inicial);
+    // los lectores (`Config::default`) toman el lock de lectura.
 
     // Prove-It (FIND-414): antes del fix, `LocalOnnxProvider::new` construía el
     // `LlmCfg` desde `LlmCfg::default()` (valores hardcodeados) → las env vars
@@ -3095,12 +3076,13 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f414_local_model_cfg_reads_environment() {
-        let _provider = EnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "local");
-        let _model = EnvGuard::set(
+        let env = crate::test_env::EnvScope::new();
+        env.set("VANTADB_EMBEDDING_PROVIDER", "local");
+        env.set(
             "VANTADB_LOCAL_MODEL",
             "C:/models/multilingual-e5-small/onnx",
         );
-        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
+        env.set("VANTADB_STRICT_EMBEDDINGS", "false");
 
         let cfg = LlmCfg::for_local_model("");
 
@@ -3123,7 +3105,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f414_local_model_cfg_explicit_dir_overrides_env() {
-        let _model = EnvGuard::set("VANTADB_LOCAL_MODEL", "C:/models/from-env/onnx");
+        let env = crate::test_env::EnvScope::new();
+        env.set("VANTADB_LOCAL_MODEL", "C:/models/from-env/onnx");
 
         let cfg = LlmCfg::for_local_model("C:/models/explicit/onnx");
 
@@ -3261,7 +3244,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f414_local_model_cfg_falls_back_to_default_model_dir() {
-        let _model = EnvGuard::unset("VANTADB_LOCAL_MODEL");
+        let env = crate::test_env::EnvScope::new();
+        env.unset("VANTADB_LOCAL_MODEL");
 
         let cfg = LlmCfg::for_local_model("");
 

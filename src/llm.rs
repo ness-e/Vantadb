@@ -1831,9 +1831,10 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f100_incompatible_dylib_never_panics() {
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
-        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
-        let _dylib = EnvGuard::set(
+        let env = crate::test_env::EnvScope::new();
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        env.set("VANTADB_STRICT_EMBEDDINGS", "false");
+        env.set(
             "ORT_DYLIB_PATH",
             "C:/nonexistent-dir-find100/onnxruntime.dll",
         );
@@ -1851,7 +1852,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f100_resolve_ort_dylib_path_honors_env() {
-        let _dylib = EnvGuard::set("ORT_DYLIB_PATH", "C:/custom/onnxruntime.dll");
+        let env = crate::test_env::EnvScope::new();
+        env.set("ORT_DYLIB_PATH", "C:/custom/onnxruntime.dll");
         let resolved = super::LocalOnnxProvider::resolve_ort_dylib_path();
         assert_eq!(
             resolved,
@@ -1977,11 +1979,12 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_strict_embeddings_policy() {
+        let env = crate::test_env::EnvScope::new();
         // FIND-698: the environment is process-wide, so another (non-serial)
         // test that sets VANTADB_MEMORY_LIMIT could make the provider build
         // fail before the strict-mode assertion is reached.
-        let _limit = EnvGuard::unset("VANTADB_MEMORY_LIMIT");
-        let _local_model = EnvGuard::unset("VANTADB_LOCAL_MODEL");
+        env.unset("VANTADB_MEMORY_LIMIT");
+        env.unset("VANTADB_LOCAL_MODEL");
         let mut cfg = crate::config::LlmCfg {
             local_model_path: "nonexistent_dir_for_test".to_string(),
             strict_embeddings: true,
@@ -2005,68 +2008,50 @@ mod tests {
 
     // ── FIND-414: `LocalOnnxProvider::new` lee la configuración real ──
 
-    /// Guarda/restaura una env var (el entorno del proceso es global).
-    struct EnvGuard {
-        key: &'static str,
-        saved: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let saved = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, saved }
-        }
-
-        /// FIND-698: clear a variable for the duration of the test and restore
-        /// it on drop (an unset variable is process-wide state too).
-        fn unset(key: &'static str) -> Self {
-            let saved = std::env::var(key).ok();
-            std::env::remove_var(key);
-            Self { key, saved }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.saved {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
     #[test]
     #[serial_test::serial]
     fn find491_env_vars_restored_cleanly() {
-        let key = "VANTADB_STRICT_EMBEDDINGS";
-        let original = std::env::var(key).ok();
+        // FIND-491: the machine may already export these — the scope must
+        // restore what it found, byte for byte, and never leave a value of
+        // this test behind for the next one.
+        let machine_strict = std::env::var("VANTADB_STRICT_EMBEDDINGS").ok();
+        let machine_allow = std::env::var("VANTADB_ALLOW_DUMMY_EMBEDDINGS").ok();
         {
-            let _g = EnvGuard::set(key, "dummy_value_for_test");
+            let env = crate::test_env::EnvScope::new();
+
+            // Inside the scope the whole provider set starts pristine, even if
+            // the machine exported it: a test never inherits a neighbour's
+            // half-applied environment (FIND-491).
+            for key in crate::test_env::PROVIDER_ENV_KEYS {
+                assert!(
+                    std::env::var(key).is_err(),
+                    "{key} must be cleared by the scope, it was {:?}",
+                    std::env::var(key)
+                );
+            }
+
+            env.set("VANTADB_STRICT_EMBEDDINGS", "dummy_value_for_test");
+            env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "dummy_value_for_test2");
             assert_eq!(
-                std::env::var(key).ok().as_deref(),
+                std::env::var("VANTADB_STRICT_EMBEDDINGS").ok().as_deref(),
                 Some("dummy_value_for_test")
             );
-        }
-        assert_eq!(
-            std::env::var(key).ok(),
-            original,
-            "env var must be restored after guard drops"
-        );
-
-        let key2 = "VANTADB_ALLOW_DUMMY_EMBEDDINGS";
-        let original2 = std::env::var(key2).ok();
-        {
-            let _g = EnvGuard::set(key2, "dummy_value_for_test2");
             assert_eq!(
-                std::env::var(key2).ok().as_deref(),
+                std::env::var("VANTADB_ALLOW_DUMMY_EMBEDDINGS")
+                    .ok()
+                    .as_deref(),
                 Some("dummy_value_for_test2")
             );
         }
         assert_eq!(
-            std::env::var(key2).ok(),
-            original2,
-            "env var must be restored after guard drops"
+            std::env::var("VANTADB_STRICT_EMBEDDINGS").ok(),
+            machine_strict,
+            "every key is restored, not only the one under test"
+        );
+        assert_eq!(
+            std::env::var("VANTADB_ALLOW_DUMMY_EMBEDDINGS").ok(),
+            machine_allow,
+            "every key is restored, not only the one under test"
         );
     }
 
@@ -2087,13 +2072,14 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f414_new_honors_allow_dummy_env() {
+        let env = crate::test_env::EnvScope::new();
         // `VANTADB_STRICT_EMBEDDINGS` tiene PRECEDENCIA sobre el opt-out
         // (`Config::default().llm_cfg()`): hay que desactivarlo explícitamente
         // para que la variable probada sea la que manda — si no, este test
         // falla en una máquina con `VANTADB_STRICT_EMBEDDINGS=true` en el
         // entorno del proceso.
-        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        env.set("VANTADB_STRICT_EMBEDDINGS", "false");
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
 
         let provider = LocalOnnxProvider::new("embeddings/models/find414-missing/onnx")
             .expect("provider build");
@@ -2118,8 +2104,9 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f414_new_stays_strict_without_opt_out() {
-        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "true");
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "false");
+        let env = crate::test_env::EnvScope::new();
+        env.set("VANTADB_STRICT_EMBEDDINGS", "true");
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "false");
 
         let provider = LocalOnnxProvider::new("embeddings/models/find414-missing/onnx")
             .expect("provider build");
@@ -2141,7 +2128,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn f414_new_uses_env_model_dir() {
-        let _model = EnvGuard::set("VANTADB_LOCAL_MODEL", "C:/models/find414/onnx");
+        let env = crate::test_env::EnvScope::new();
+        env.set("VANTADB_LOCAL_MODEL", "C:/models/find414/onnx");
 
         let provider = LocalOnnxProvider::new("").expect("provider build");
 
@@ -2181,9 +2169,10 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn find179_present_but_unloadable_model_errors_instead_of_dummy() {
-        let _strict = EnvGuard::unset("VANTADB_STRICT_EMBEDDINGS");
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
-        let _limit = EnvGuard::unset("VANTADB_MEMORY_LIMIT");
+        let env = crate::test_env::EnvScope::new();
+        env.unset("VANTADB_STRICT_EMBEDDINGS");
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        env.unset("VANTADB_MEMORY_LIMIT");
         let dir = corrupt_model_dir("corrupt");
         let dir_label = dir.to_string_lossy().to_string();
         let cfg = crate::config::LlmCfg {
@@ -2246,8 +2235,9 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn find179_unusable_model_state_never_serves_dummy() {
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
-        let _strict = EnvGuard::unset("VANTADB_STRICT_EMBEDDINGS");
+        let env = crate::test_env::EnvScope::new();
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        env.unset("VANTADB_STRICT_EMBEDDINGS");
         let provider = LocalOnnxProvider {
             warm: std::sync::Arc::new(WarmLocal {
                 model_dir: "C:/models/find179".to_string(),
@@ -2413,13 +2403,14 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn onnx_budget_over_limit_lenient_yields_dummy_provider() {
+        let env = crate::test_env::EnvScope::new();
         // Fake model.onnx + tiny memory_limit + non-strict -> provider builds,
         // session is skipped (degraded), nothing is reserved.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("model.onnx"), vec![0u8; 4096]).unwrap();
-        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "false");
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
-        let _limit = EnvGuard::set("VANTADB_MEMORY_LIMIT", "1MB");
+        env.set("VANTADB_STRICT_EMBEDDINGS", "false");
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "true");
+        env.set("VANTADB_MEMORY_LIMIT", "1MB");
         let before = crate::memory_governor::onnx_session_reserved();
         let provider = LocalOnnxProvider::new(dir.path().to_str().unwrap())
             .expect("provider build must not error in lenient mode");
@@ -2437,12 +2428,13 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn onnx_budget_over_limit_strict_errors() {
+        let env = crate::test_env::EnvScope::new();
         // Same setup but strict -> typed Error::Embedding, never a dummy.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("model.onnx"), vec![0u8; 4096]).unwrap();
-        let _strict = EnvGuard::set("VANTADB_STRICT_EMBEDDINGS", "true");
-        let _allow = EnvGuard::set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "false");
-        let _limit = EnvGuard::set("VANTADB_MEMORY_LIMIT", "1MB");
+        env.set("VANTADB_STRICT_EMBEDDINGS", "true");
+        env.set("VANTADB_ALLOW_DUMMY_EMBEDDINGS", "false");
+        env.set("VANTADB_MEMORY_LIMIT", "1MB");
         let res = LocalOnnxProvider::new(dir.path().to_str().unwrap());
         let err = match res {
             Err(e) => e,
@@ -2637,21 +2629,11 @@ mod openai_provider_tests {
     #[test]
     #[serial_test::serial]
     fn missing_api_key_is_error_not_panic() {
-        struct KeyGuard {
-            saved: Option<String>,
-        }
-        impl Drop for KeyGuard {
-            fn drop(&mut self) {
-                match &self.saved {
-                    Some(key) => std::env::set_var("VANTADB_OPENAI_API_KEY", key),
-                    None => std::env::remove_var("VANTADB_OPENAI_API_KEY"),
-                }
-            }
-        }
-        let _guard = KeyGuard {
-            saved: std::env::var("VANTADB_OPENAI_API_KEY").ok(),
-        };
-        std::env::remove_var("VANTADB_OPENAI_API_KEY");
+        // FIND-491: the shared scope takes the process-wide environment lock
+        // and restores every provider key — this test used to bring its own
+        // guard and mutate the environment outside the protocol.
+        let env = crate::test_env::EnvScope::new();
+        env.unset("VANTADB_OPENAI_API_KEY");
 
         let cfg = crate::config::Config::default();
         let provider = OpenAIProvider::new(&cfg.llm_cfg());

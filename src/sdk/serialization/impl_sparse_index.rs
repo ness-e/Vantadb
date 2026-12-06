@@ -273,7 +273,7 @@ impl Embedded {
 
     pub(crate) fn current_sparse_index_counts(engine: &StorageEngine) -> Result<SparseIndexCounts> {
         let mut counts = SparseIndexCounts::default();
-        for (_key, _value) in engine.scan_partition(BackendPartition::SparseIndex)? {
+        for _key in engine.backend.scan_keys(BackendPartition::SparseIndex)? {
             counts.posting_entries += 1;
         }
         Ok(counts)
@@ -286,7 +286,7 @@ impl Embedded {
         let mut ops = Vec::new();
         let mut counts = SparseIndexCounts::default();
 
-        for (key, _value) in engine.scan_partition(BackendPartition::SparseIndex)? {
+        for key in engine.backend.scan_keys(BackendPartition::SparseIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::SparseIndex,
                 key,

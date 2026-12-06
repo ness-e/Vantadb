@@ -7,6 +7,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use twox_hash::XxHash64;
 
 const DEFAULT_BLOOM_BITS: usize = 100_000;
@@ -15,6 +16,29 @@ const DEFAULT_BLOOM_BITS: usize = 100_000;
 pub const MAX_BLOOM_BITS: usize = 64 * 1024 * 1024 * 8;
 
 const K_SALTS: [u64; 3] = [0x5A5A5A5A5A5A5A5A, 0x3C3C3C3C3C3C3C3C, 0x1E1E1E1E1E1E1E1E];
+
+/// Aggregate occupancy of a [`DuplicatePreventionFilter`] (FIND-805).
+///
+/// A Bloom filter has no "full" error: as bits fill, *every* query starts
+/// answering "seen", and the only observable is the false-positive rate. These
+/// three numbers are that observable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BloomSaturation {
+    /// How many admissions were asked for ([`DuplicatePreventionFilter::check_and_mark`]).
+    pub checks: u64,
+    /// How many of them answered "already seen" — true duplicates **plus**
+    /// false positives; a Bloom filter cannot tell them apart.
+    pub duplicate_hits: u64,
+    /// Fraction of the allocatable bit array that is set, in `[0, 1]`.
+    ///
+    /// With `k = 3` hashes the false-positive rate is `fill_ratio³`: at
+    /// `fill_ratio = 0.79` it is ≈50 %, at `0.5` it is ≈12 %. A caller that
+    /// needs a bound on false positives picks the threshold from that curve,
+    /// it is not a "half full = half wrong" signal.
+    pub fill_ratio: f32,
+    /// The bit count the hint actually produced (after the clamp).
+    pub bits: usize,
+}
 
 /// Bloom filter for preventing duplicate record ingestion.
 ///
@@ -64,10 +88,34 @@ pub struct DuplicatePreventionFilter {
     bit_array: RwLock<Vec<u8>>,
     bits_count: usize,
     exact_registry: RwLock<std::collections::HashMap<(String, u64), String>>,
+    /// Admissions asked for (FIND-805). Relaxed: a counter for diagnostics, it
+    /// never orders anything.
+    checks: AtomicU64,
+    /// Admissions that answered "already seen" (FIND-805).
+    duplicate_hits: AtomicU64,
 }
 
 impl DuplicatePreventionFilter {
     /// Create a new bloom filter with capacity hint for expected number of records.
+    ///
+    /// # What the hint does — and does not do (FIND-805)
+    ///
+    /// `capacity_hint` only **sizes** the bit array: `9.585` bits per record
+    /// (≈ 1 % false positives at 3 hashes). It does **not** cap how many records
+    /// you insert, and it is not enforced afterwards — passing a bigger hint
+    /// buys a bigger array and nothing else.
+    ///
+    /// The size is clamped on **both** sides:
+    /// * below `DEFAULT_BLOOM_BITS` (100 000 bits, ~12 KB) — a tiny hint does
+    ///   not buy a tiny (saturated) filter;
+    /// * above [`MAX_BLOOM_BITS`] (64 MiB) — no hint can make the allocation
+    ///   unbounded (the `usize::MAX/2` abort that motivated this clamp is gone).
+    ///
+    /// Because the hint is advisory, saturation is reported instead of
+    /// prevented: [`Self::saturation`] returns the fill ratio and the
+    /// duplicate-hit count, and a caller that sees the filter saturate picks
+    /// its fallback threshold from the `fill_ratio³` curve (≈50 % false
+    /// positives at `0.79`, ≈12 % at `0.5`).
     ///
     /// # Arguments
     /// * `capacity_hint` - Expected number of unique records
@@ -80,6 +128,8 @@ impl DuplicatePreventionFilter {
             bit_array: RwLock::new(vec![0; size_bytes]),
             bits_count,
             exact_registry: RwLock::new(std::collections::HashMap::new()),
+            checks: AtomicU64::new(0),
+            duplicate_hits: AtomicU64::new(0),
         }
     }
 
@@ -91,6 +141,36 @@ impl DuplicatePreventionFilter {
             bit_array: RwLock::new(vec![0; size_bytes]),
             bits_count,
             exact_registry: RwLock::new(std::collections::HashMap::new()),
+            checks: AtomicU64::new(0),
+            duplicate_hits: AtomicU64::new(0),
+        }
+    }
+
+    /// Occupancy of the filter: how many admissions were asked for, how many
+    /// answered "already seen", and how full the bit array is (FIND-805).
+    ///
+    /// The fill ratio costs one pass over the array (`bits_count / 8` bytes) —
+    /// call it from diagnostics, not from the ingest hot path.
+    pub fn saturation(&self) -> BloomSaturation {
+        // Denominator is the **allocated** capacity (`len * 8`), not
+        // `bits_count`: the array is `bits_count.div_ceil(8)` bytes, so
+        // `bits_count` is not a power-of-two-aligned quantity and dividing by
+        // it would describe a fraction of a quantity the array does not have.
+        // (The padding bits are unreachable — every position is `% bits_count`
+        // — so the ratio could not exceed 1 either way; the denominator is
+        // chosen so that the bound is structural, not a property of the hash.)
+        let bit_array = self.bit_array.read();
+        let allocated_bits = bit_array.len() * 8;
+        let filled: u32 = bit_array.iter().map(|b| b.count_ones()).sum();
+        // Read `duplicate_hits` first: it is always ≤ `checks`, so a concurrent
+        // reader can never observe the impossible `hits > checks`.
+        let duplicate_hits = self.duplicate_hits.load(Ordering::Relaxed);
+        let checks = self.checks.load(Ordering::Relaxed);
+        BloomSaturation {
+            checks,
+            duplicate_hits,
+            fill_ratio: filled as f32 / allocated_bits.max(1) as f32,
+            bits: self.bits_count,
         }
     }
 
@@ -191,6 +271,7 @@ impl DuplicatePreventionFilter {
     pub fn check_and_mark(&self, content: &[u8]) -> bool {
         let idxs = self.calculate_dual_hashes_bytes(content);
         let mut bit_array = self.bit_array.write();
+        self.checks.fetch_add(1, Ordering::Relaxed);
         let mut is_dup = true;
         for &idx in &idxs {
             let byte_idx = idx / 8;
@@ -201,6 +282,7 @@ impl DuplicatePreventionFilter {
             }
         }
         if is_dup {
+            self.duplicate_hits.fetch_add(1, Ordering::Relaxed);
             return true;
         }
         for &idx in &idxs {
@@ -431,6 +513,63 @@ mod tests {
     fn test_max_bloom_bits_bound() {
         let filter = DuplicatePreventionFilter::new(usize::MAX / 2);
         assert!(filter.bits_count <= MAX_BLOOM_BITS);
+    }
+
+    /// FIND-805: the hint is advisory and the clamp is on both sides — and
+    /// saturation is now an aggregate figure instead of an invisible state.
+    #[test]
+    fn find805_saturation_is_reportable_and_the_hint_is_bounded() {
+        // A tiny hint does not buy a tiny (saturated) filter…
+        let tiny = DuplicatePreventionFilter::new(1);
+        assert_eq!(tiny.saturation().bits, DEFAULT_BLOOM_BITS);
+        // …and no hint can grow the allocation past the ceiling.
+        let huge = DuplicatePreventionFilter::new(usize::MAX / 2);
+        assert_eq!(huge.saturation().bits, MAX_BLOOM_BITS);
+
+        // A fresh filter reports zero, and a small one fills measurably.
+        let filter = DuplicatePreventionFilter::new_with_bits(1 << 12);
+        let start = filter.saturation();
+        assert_eq!((start.checks, start.duplicate_hits), (0, 0));
+        assert_eq!(start.fill_ratio, 0.0);
+
+        for i in 0..100u32 {
+            assert!(
+                !filter.check_and_mark(&i.to_le_bytes()),
+                "record {i} is fresh"
+            );
+        }
+        let filled = filter.saturation();
+        assert_eq!(filled.checks, 100);
+        assert_eq!(filled.duplicate_hits, 0);
+        assert!(
+            filled.fill_ratio > 0.0,
+            "the bit array must report occupancy: {filled:?}"
+        );
+
+        // The second sighting of the same content is counted as a hit.
+        assert!(filter.check_and_mark(&7u32.to_le_bytes()), "already seen");
+        let saturated = filter.saturation();
+        assert_eq!(saturated.checks, 101);
+        assert_eq!(saturated.duplicate_hits, 1);
+        assert!(
+            saturated.duplicate_hits <= saturated.checks,
+            "hits can never exceed checks: {saturated:?}"
+        );
+
+        // The ratio is over the **allocated** array (`len * 8`), so the bound is
+        // structural: 9 requested bits live in 2 bytes, and a fully saturated
+        // filter still reports ≤ 1.0 (the padding bits are unreachable, every
+        // position is `% bits_count`; the denominator just stops describing a
+        // fraction of a quantity the array does not have).
+        let padded = DuplicatePreventionFilter::new_with_bits(9);
+        for i in 0..200u32 {
+            let _ = padded.check_and_mark(&i.to_le_bytes());
+        }
+        let padded_saturation = padded.saturation();
+        assert!(
+            padded_saturation.bits == 9 && padded_saturation.fill_ratio <= 1.0,
+            "the ratio is a fraction of the allocated array: {padded_saturation:?}"
+        );
     }
 
     #[test]

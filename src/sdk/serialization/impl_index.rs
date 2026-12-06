@@ -107,10 +107,18 @@ impl Embedded {
     }
 
     fn current_derived_index_counts(engine: &StorageEngine) -> Result<(u64, u64)> {
+        // FIND-515: this is the "count" surface the row named — both counts are
+        // the **length of a key listing**, and on an encrypted backend the
+        // values are AEAD envelopes, so `scan` would open (and discard) one
+        // envelope per entry of two whole partitions at every SDK open.
         let namespace_entries = engine
-            .scan_partition(BackendPartition::NamespaceIndex)?
+            .backend
+            .scan_keys(BackendPartition::NamespaceIndex)?
             .len() as u64;
-        let payload_entries = engine.scan_partition(BackendPartition::PayloadIndex)?.len() as u64;
+        let payload_entries = engine
+            .backend
+            .scan_keys(BackendPartition::PayloadIndex)?
+            .len() as u64;
         Ok((namespace_entries, payload_entries))
     }
 

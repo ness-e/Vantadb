@@ -6,7 +6,25 @@
 //!
 //! Each dimension of a vector is quantized from f32 to u8 using per-dimension
 //! min/max bounds. Search first scores all candidates with approximate SQ8
-//! distance, then re-ranks the top candidates with full f32 precision.
+//! distance, then re-ranks the top candidates with **more precise arithmetic
+//! over the same SQ8 codes**.
+//!
+//! # The score is an estimate, by construction (FIND-492)
+//!
+//! "Full-precision re-rank" here means full-precision *arithmetic*, not a read
+//! of the original vector: the index stores only the codebook codes, so both
+//! [`ScannIndex::search`] arms decompress `code → f32` first
+//! ([`full_distance`], [`approximate_distance`]). The re-ranked score is
+//! therefore a correct-distance-of-the-reconstruction: same scale and sign as
+//! the exact backends (FIND-411: cosine similarity, Euclidean `-d`), but
+//! **not numerically equal** to a `flat`/`HNSW` score on the same vector. The
+//! gap is bounded by the quantization step `(max - min) / 255` per dimension
+//! and is zero only for a vector that happens to sit on the grid.
+//!
+//! Do not compare a SCANN score against an exact backend, and do not publish it
+//! as an exact distance. Making it exact would require keeping the original
+//! f32 vectors, i.e. dropping the compression that is this backend's only
+//! reason to exist. Contract: `docs/api/scores.md` § "Approximate backends".
 //!
 //! ## ponytail
 //! Simplified SQ8 only — no anisotropic quantization, no PQ, no GPU.
@@ -174,7 +192,13 @@ impl ScannIndex {
         }
     }
 
-    /// Full-precision distance between query and a stored vector (decompressed).
+    /// Re-rank distance: the exact metric evaluated on the **decompressed**
+    /// code, not on the original vector (FIND-492).
+    ///
+    /// The decompression below is the whole point of the name being misleading:
+    /// there is no stored f32 vector to read. The result is the true distance
+    /// to the reconstruction, so it is a *better ranked* estimate than
+    /// [`approximate_distance`] — and still an estimate (see the module docs).
     fn full_distance(
         query: &[f32],
         code: &[u8],
@@ -430,6 +454,50 @@ mod tests {
             DistanceMetric::Cosine,
         );
         assert_eq!(results.len(), 3);
+    }
+
+    /// FIND-492: the returned score is the exact metric evaluated on the
+    /// **decompressed** code — same scale as `flat`/`HNSW`, never the same
+    /// number. A vector that does not sit on the SQ8 grid gets a different
+    /// score than the true cosine, and the module doc declares it.
+    ///
+    /// If this assertion ever fails it means the backend started keeping the
+    /// original f32 vectors: update the contract in `docs/api/scores.md`
+    /// § "Approximate backends" instead of deleting it.
+    #[test]
+    fn find492_scann_score_is_an_estimate_over_the_decompressed_code() {
+        let idx = ScannIndex::new(DistanceMetric::Cosine);
+        // The bounds of dimension 0 and 1 come from vectors 2 and 3, so the
+        // stored `0.123` / `0.9` of vector 1 land **between** grid steps: their
+        // reconstruction moves, and the re-ranked score moves with it.
+        for (id, vec) in [
+            (1u128, vec![0.123_f32, 0.9, 0.0]),
+            (2u128, vec![0.0, 0.0, 1.0]),
+            (3u128, vec![1.0, 1.0, 0.0]),
+        ] {
+            let _ = idx.add(id, FilterBitset::new(), VectorRepresentations::Full(vec), 0);
+        }
+
+        let query = [0.5_f32, 0.5, 0.0];
+        let results = idx.search(&query, &ALL_BITSET, 5, None, DistanceMetric::Cosine);
+        let approx = results
+            .iter()
+            .find(|(id, _)| *id == 1)
+            .expect("vector 1 is within the candidate window")
+            .1;
+        let exact = crate::index::distance::cosine_sim_f32(&query, &[0.123, 0.9, 0.0]);
+
+        assert!(
+            (approx - exact).abs() > 1e-4,
+            "the SCANN score must differ from the exact cosine - it is computed \
+             on the decompressed code (score {approx}, exact {exact}); if they \
+             match, the backend keeps the original vectors and the doc is stale"
+        );
+        assert!(
+            approx > 0.0 && approx <= 1.0,
+            "same scale as the exact backends (cosine similarity, higher is \
+             closer); the **value** is what is approximate: {approx}"
+        );
     }
 
     #[test]

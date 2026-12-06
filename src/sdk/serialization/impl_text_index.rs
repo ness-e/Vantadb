@@ -149,7 +149,8 @@ impl Embedded {
 
     fn current_text_index_counts(engine: &StorageEngine) -> Result<super::TextIndexCounts> {
         let mut counts = super::TextIndexCounts::default();
-        for (key, _value) in engine.scan_partition(BackendPartition::TextIndex)? {
+        // FIND-515: the counts are derived from the keys alone.
+        for key in engine.backend.scan_keys(BackendPartition::TextIndex)? {
             if !crate::text_index::is_internal_key(&key) {
                 counts.posting_entries += 1;
                 continue;

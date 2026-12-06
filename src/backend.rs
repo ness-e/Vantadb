@@ -204,6 +204,27 @@ pub(crate) trait Scannable: Send + Sync {
         prefix: &'a [u8],
     ) -> Result<Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a>>;
 
+    /// Return the **keys** of the given partition, without materializing or
+    /// validating their values (FIND-515).
+    ///
+    /// The trait's other two methods answer with `(key, value)` pairs, so a
+    /// consumer that only needs the keys — a count, an index rebuild, an id
+    /// listing — pays for every value anyway. On a backend whose values are
+    /// AEAD envelopes (`EncryptedBackend`, `backends::kv_crypto.rs`) that is
+    /// one decryption per entry; here it is one key per entry.
+    ///
+    /// The default implementation delegates to [`scan`](Scannable::scan) and
+    /// drops the values: correct everywhere, and no cheaper than before.
+    /// Backends (and decorators that pay per value) override it when the
+    /// saving is real.
+    fn scan_keys(&self, partition: BackendPartition) -> Result<Vec<Vec<u8>>> {
+        Ok(self
+            .scan(partition)?
+            .into_iter()
+            .map(|(key, _value)| key)
+            .collect())
+    }
+
     /// Materialized version of [`scan_prefix_iter`](Scannable::scan_prefix_iter).
     ///
     /// The default implementation collects from the streaming iterator.

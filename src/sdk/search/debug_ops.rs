@@ -49,13 +49,15 @@ impl Embedded {
     pub fn debug_clear_derived_indexes_for_tests(&self) -> Result<()> {
         let engine = self.engine_handle()?;
         let mut ops = Vec::new();
-        for (key, _value) in engine.scan_partition(BackendPartition::NamespaceIndex)? {
+        // FIND-515: `ops` only carries the keys — the values (the ids they
+        // index) are being thrown away, so a keys-only scan is the honest call.
+        for key in engine.backend.scan_keys(BackendPartition::NamespaceIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::NamespaceIndex,
                 key,
             });
         }
-        for (key, _value) in engine.scan_partition(BackendPartition::PayloadIndex)? {
+        for key in engine.backend.scan_keys(BackendPartition::PayloadIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::PayloadIndex,
                 key,
@@ -80,7 +82,7 @@ impl Embedded {
     pub fn debug_clear_text_index_for_tests(&self) -> Result<()> {
         let engine = self.engine_handle()?;
         let mut ops = Vec::new();
-        for (key, _value) in engine.scan_partition(BackendPartition::TextIndex)? {
+        for key in engine.backend.scan_keys(BackendPartition::TextIndex)? {
             ops.push(BackendWriteOp::Delete {
                 partition: BackendPartition::TextIndex,
                 key,

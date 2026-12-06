@@ -23,7 +23,10 @@ impl Embedded {
     pub fn list_namespaces(&self) -> Result<Vec<String>> {
         let engine = self.engine_handle()?;
         let mut namespaces = std::collections::BTreeSet::new();
-        let entries = engine.scan_partition(BackendPartition::NamespaceIndex)?;
+        // FIND-515: only the key carries the namespace, so the listing takes
+        // the keys-only scan — no value is decrypted (the paired value is the
+        // node id, which this surface never reads).
+        let entries = engine.backend.scan_keys(BackendPartition::NamespaceIndex)?;
 
         if entries.is_empty() {
             for node in engine.scan_nodes()? {
@@ -32,7 +35,7 @@ impl Embedded {
                 }
             }
         } else {
-            for (key, _value) in entries {
+            for key in entries {
                 if let Some(separator) = key.iter().position(|byte| *byte == 0) {
                     if let Ok(namespace) = String::from_utf8(key[..separator].to_vec()) {
                         namespaces.insert(namespace);

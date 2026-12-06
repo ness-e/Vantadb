@@ -316,11 +316,14 @@ impl Embedded {
     /// `db_state.json` so the graph store survives an OPFS/IDB reopen.
     pub fn collect_graph_nodes(&self) -> Result<Vec<NodeRecord>> {
         let engine = self.engine_handle()?;
+        // FIND-515: the id **is** the key; the value is the node payload, which
+        // `get_many` below fetches anyway — decrypting it here too would be one
+        // wasted AEAD per node on an encrypted database.
         let ids: Vec<u128> = engine
             .backend
-            .scan(BackendPartition::Default)?
+            .scan_keys(BackendPartition::Default)?
             .iter()
-            .filter_map(|(key_bytes, _)| {
+            .filter_map(|key_bytes| {
                 let arr: [u8; 16] = key_bytes.as_slice().try_into().ok()?;
                 Some(u128::from_le_bytes(arr))
             })

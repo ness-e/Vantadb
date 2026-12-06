@@ -401,6 +401,13 @@ impl Scannable for EncryptedBackend {
             .collect()
     }
 
+    /// FIND-515: the keys are cleartext by design (ADR-0057 §5.3), so a
+    /// keys-only listing skips the AEAD entirely instead of opening — and
+    /// then discarding — every envelope.
+    fn scan_keys(&self, partition: BackendPartition) -> Result<Vec<Vec<u8>>> {
+        self.inner.scan_keys(partition)
+    }
+
     fn scan_prefix_iter<'a>(
         &'a self,
         partition: BackendPartition,
@@ -894,6 +901,57 @@ mod tests {
                 "the envelope is the nonce plus the tag around the plaintext"
             );
         }
+    }
+
+    /// FIND-515: a keys-only scan costs **no** AEAD open.
+    ///
+    /// One of the stored envelopes is corrupted in place: anything that
+    /// decrypts it fails with [`Error::EncryptionKeyRejected`]. The key
+    /// listing must still answer — the keys were never encrypted (ADR-0057
+    /// §5.3) — while `scan` on the same fixture must fail, which is what
+    /// proves the corrupted value is really undecryptable.
+    #[test]
+    fn find515_scan_keys_never_decrypts_a_value() {
+        let f = fjall_fixture(0xaa);
+        for i in 0u32..3 {
+            f.backend
+                .put(
+                    BackendPartition::NamespaceIndex,
+                    format!("ns\0key-{i}").as_bytes(),
+                    &(i as u128).to_le_bytes(),
+                )
+                .unwrap();
+        }
+
+        // Corrupt the second envelope in place on the raw backend.
+        let mut raw = f.raw.scan(BackendPartition::NamespaceIndex).unwrap();
+        raw.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut broken = raw[1].1.clone();
+        broken[NONCE_LEN] ^= 0x01;
+        f.raw
+            .put(BackendPartition::NamespaceIndex, &raw[1].0, &broken)
+            .unwrap();
+
+        // The keys-only listing never touches the value: 3 keys, no error.
+        let keys = f
+            .backend
+            .scan_keys(BackendPartition::NamespaceIndex)
+            .expect("a keys-only scan must not decrypt");
+        assert_eq!(keys.len(), 3, "every key is listed, got {keys:?}");
+        // Order is the backend's, not this test's: sort before asserting.
+        let mut keys = keys;
+        keys.sort();
+        assert_eq!(keys[0], b"ns\0key-0".to_vec());
+
+        // …and the value scan of the same fixture does decrypt, and fails.
+        let err = f
+            .backend
+            .scan(BackendPartition::NamespaceIndex)
+            .expect_err("the corrupted value must be undecryptable");
+        assert!(
+            matches!(err, Error::EncryptionKeyRejected { .. }),
+            "the fixture must really hold an undecryptable value, got: {err}"
+        );
     }
 
     /// ADR-0057 W4: the keys stay in cleartext, so the ordered prefix scans
