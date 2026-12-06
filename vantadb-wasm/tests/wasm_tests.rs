@@ -571,7 +571,7 @@ async fn test_opfs_write_fails_loud_without_web_locks() {
 fn test_put_and_get() {
     let db = create_db();
     db.put(make_put("test", "hello", "world")).unwrap();
-    let got = db.get("test", "hello").unwrap();
+    let got = db.get("test".into(), "hello".into()).unwrap();
     assert!(!got.is_null());
     assert_eq!(record_payload(&got), "world");
 }
@@ -579,7 +579,7 @@ fn test_put_and_get() {
 #[wasm_bindgen_test]
 fn test_get_nonexistent() {
     let db = create_db();
-    let got = db.get("nosuch", "nonexistent").unwrap();
+    let got = db.get("nosuch".into(), "nonexistent".into()).unwrap();
     assert!(got.is_null());
 }
 
@@ -587,16 +587,16 @@ fn test_get_nonexistent() {
 fn test_delete_record() {
     let db = create_db();
     db.put(make_put("test", "todelete", "bye")).unwrap();
-    let deleted = db.delete("test", "todelete").unwrap();
+    let deleted = db.delete("test".into(), "todelete".into()).unwrap();
     assert!(deleted);
-    let got = db.get("test", "todelete").unwrap();
+    let got = db.get("test".into(), "todelete".into()).unwrap();
     assert!(got.is_null());
 }
 
 #[wasm_bindgen_test]
 fn test_delete_nonexistent() {
     let db = create_db();
-    let deleted = db.delete("test", "ghost").unwrap();
+    let deleted = db.delete("test".into(), "ghost".into()).unwrap();
     assert!(!deleted);
 }
 
@@ -611,7 +611,7 @@ fn test_empty_vector_put() {
     }));
     let record = db.put(input).unwrap();
     assert!(!record.is_null());
-    let got = db.get("test", "empty_vec").unwrap();
+    let got = db.get("test".into(), "empty_vec".into()).unwrap();
     assert!(!got.is_null());
 }
 
@@ -625,7 +625,7 @@ fn test_put_and_get_with_vector() {
         vec![0.1, 0.2, 0.3, 0.4],
     ))
     .unwrap();
-    let got = db.get("test", "vec_key").unwrap();
+    let got = db.get("test".into(), "vec_key".into()).unwrap();
     assert!(!got.is_null());
     let vec_val = js_sys::Reflect::get(&got, &"vector".into()).unwrap();
     assert!(!vec_val.is_undefined());
@@ -640,7 +640,7 @@ fn test_put_and_get_multiple_namespaces() {
             .unwrap();
     }
     for ns in &["ns_a", "ns_b", "ns_c"] {
-        let got = db.get(ns, "key1").unwrap();
+        let got = db.get((*ns).into(), "key1".into()).unwrap();
         assert!(!got.is_null());
         assert_eq!(record_payload(&got), format!("payload_{}", ns));
     }
@@ -775,21 +775,21 @@ fn test_search_vector_with_different_k() {
 #[wasm_bindgen_test]
 fn test_error_empty_namespace() {
     let db = create_db();
-    let result = db.get("", "key");
+    let result = db.get("".into(), "key".into());
     assert!(result.is_err());
 }
 
 #[wasm_bindgen_test]
 fn test_error_empty_key() {
     let db = create_db();
-    let result = db.get("ns", "");
+    let result = db.get("ns".into(), "".into());
     assert!(result.is_err());
 }
 
 #[wasm_bindgen_test]
 fn test_error_delete_empty_namespace() {
     let db = create_db();
-    let result = db.delete("", "key");
+    let result = db.delete("".into(), "key".into());
     assert!(result.is_err());
 }
 
@@ -821,7 +821,7 @@ fn test_error_namespace_not_found() {
     let opts = json_to_js(&serde_json::json!({
         "limit": 10
     }));
-    let result = db.list("nonexistent_namespace", opts);
+    let result = db.list("nonexistent_namespace".into(), opts);
     assert!(result.is_ok());
     let page = result.unwrap();
     let records = js_sys::Reflect::get(&page, &"records".into()).unwrap();
@@ -843,7 +843,7 @@ fn test_error_list_invalid_limit() {
     let opts = json_to_js(&serde_json::json!({
         "limit": -1
     }));
-    let result = db.list("test", opts);
+    let result = db.list("test".into(), opts);
     assert!(result.is_err());
 }
 
@@ -876,7 +876,9 @@ fn test_put_batch_multiple() {
     let batch = json_to_js(&items);
     db.put_batch(batch).unwrap();
     for i in 0..10 {
-        let got = db.get("batch", &format!("item_{}", i)).unwrap();
+        let got = db
+            .get("batch".into(), format!("item_{}", i).into())
+            .unwrap();
         assert!(!got.is_null());
         assert_eq!(record_payload(&got), format!("batch item {}", i));
     }
@@ -906,7 +908,7 @@ fn test_list_with_filters() {
         "filters": {"type": {"String": "test"}},
         "limit": 10
     }));
-    let page = db.list("filter_test", opts).unwrap();
+    let page = db.list("filter_test".into(), opts).unwrap();
     let records = js_sys::Reflect::get(&page, &"records".into()).unwrap();
     let arr = js_sys::Array::from(&records);
     assert!(arr.length() > 0);
@@ -927,7 +929,7 @@ fn test_list_pagination() {
     let opts_10 = json_to_js(&serde_json::json!({
         "limit": 10
     }));
-    let page1 = db.list("pagination", opts_10).unwrap();
+    let page1 = db.list("pagination".into(), opts_10).unwrap();
     let records1 = js_sys::Array::from(&js_sys::Reflect::get(&page1, &"records".into()).unwrap());
     assert_eq!(records1.length(), 10);
 
@@ -943,7 +945,7 @@ fn test_list_pagination() {
         "limit": 10,
         "cursor": cursor_val
     }));
-    let page2 = db.list("pagination", opts_next).unwrap();
+    let page2 = db.list("pagination".into(), opts_next).unwrap();
     let records2 = js_sys::Array::from(&js_sys::Reflect::get(&page2, &"records".into()).unwrap());
     assert_eq!(records2.length(), 10);
 }
@@ -962,7 +964,7 @@ fn test_list_max_limit() {
     let opts = json_to_js(&serde_json::json!({
         "limit": 10000
     }));
-    let page = db.list("max_limit", opts).unwrap();
+    let page = db.list("max_limit".into(), opts).unwrap();
     let records = js_sys::Array::from(&js_sys::Reflect::get(&page, &"records".into()).unwrap());
     assert_eq!(records.length(), 5);
 }
@@ -1037,7 +1039,9 @@ fn test_concurrent_put_get() {
             "vector": [i as f32 * 0.05, 0.1, 0.2, 0.3]
         }));
         db.put(input).unwrap();
-        let got = db.get("concurrent", &format!("key_{}", i)).unwrap();
+        let got = db
+            .get("concurrent".into(), format!("key_{}", i).into())
+            .unwrap();
         assert!(!got.is_null());
     }
 }
@@ -1060,7 +1064,7 @@ fn test_large_metadata() {
     });
     let input = json_to_js(&input_val);
     db.put(input).unwrap();
-    let got = db.get("test", "large_meta").unwrap();
+    let got = db.get("test".into(), "large_meta".into()).unwrap();
     assert!(!got.is_null());
 }
 
@@ -1351,11 +1355,11 @@ async fn test_wasm_persistence_roundtrip() {
     db2.load_idb().await.unwrap();
 
     // Verify records survived
-    let result1 = db2.get("persist_ns", "k1").unwrap();
+    let result1 = db2.get("persist_ns".into(), "k1".into()).unwrap();
     assert!(!result1.is_null());
     assert_eq!(record_payload(&result1), "data1");
 
-    let result2 = db2.get("persist_ns", "k2").unwrap();
+    let result2 = db2.get("persist_ns".into(), "k2".into()).unwrap();
     assert!(!result2.is_null());
     assert_eq!(record_payload(&result2), "data2");
 
@@ -1377,7 +1381,7 @@ async fn test_wasm_persistence_roundtrip_empty() {
     db2.load_idb().await.unwrap();
 
     // No state persisted, so get returns null.
-    let result = db2.get("persist_empty", "anything").unwrap();
+    let result = db2.get("persist_empty".into(), "anything".into()).unwrap();
     assert!(result.is_null());
 
     db2.delete_idb().await.unwrap();
@@ -1783,7 +1787,7 @@ fn test_dirty_flag_set_on_delete() {
     db.enable_auto_save();
 
     db.put(make_put("dirty_delete", "key1", "data1")).unwrap();
-    db.delete("dirty_delete", "key1").unwrap();
+    db.delete("dirty_delete".into(), "key1".into()).unwrap();
 
     // Delete should also set dirty flag
 }
@@ -1851,7 +1855,7 @@ fn test_confidence_fields_exposed_on_records() {
     let db = create_db();
     db.put(make_put("sch04", "k1", "confidence probe")).unwrap();
 
-    let got = db.get("sch04", "k1").unwrap();
+    let got = db.get("sch04".into(), "k1".into()).unwrap();
     assert!(!got.is_null());
     let class = js_sys::Reflect::get(&got, &"confidence_class".into()).unwrap();
     assert_eq!(class.as_string().as_deref(), Some("Asserted"));
@@ -1897,7 +1901,7 @@ fn test_v2_fields_and_temporal_params_on_the_wire() {
 
     // Record fields: v1 normalization `valid_at := created_at`; open window
     // and active quarantine state omit their optional fields.
-    let got = db.get("sch07", "k1").unwrap();
+    let got = db.get("sch07".into(), "k1".into()).unwrap();
     let valid_at = js_sys::Reflect::get(&got, &"valid_at_ms".into()).unwrap();
     let created = js_sys::Reflect::get(&got, &"created_at_ms".into()).unwrap();
     assert_eq!(
@@ -1953,7 +1957,7 @@ fn test_v2_fields_and_temporal_params_on_the_wire() {
         "min_confidence": 0.5,
         "valid_window": {"from_ms": 0, "to_ms": 9_000_000_000_000_u64}
     }));
-    let page = db.list("sch07", opts).unwrap();
+    let page = db.list("sch07".into(), opts).unwrap();
     let records = js_sys::Reflect::get(&page, &"records".into()).unwrap();
     assert_eq!(js_sys::Array::from(&records).length(), 1);
 
@@ -1962,7 +1966,7 @@ fn test_v2_fields_and_temporal_params_on_the_wire() {
     let opts_zero = json_to_js(&serde_json::json!({
         "as_of_ms": 0
     }));
-    let page = db.list("sch07", opts_zero).unwrap();
+    let page = db.list("sch07".into(), opts_zero).unwrap();
     let records = js_sys::Reflect::get(&page, &"records".into()).unwrap();
     assert_eq!(
         js_sys::Array::from(&records).length(),
@@ -1974,7 +1978,10 @@ fn test_v2_fields_and_temporal_params_on_the_wire() {
     let bad = json_to_js(&serde_json::json!({
         "valid_window": {"from_ms": 10, "to_ms": 1}
     }));
-    assert!(db.list("sch07", bad).is_err(), "inverted window rejected");
+    assert!(
+        db.list("sch07".into(), bad).is_err(),
+        "inverted window rejected"
+    );
 }
 
 // ── EGO-15: GraphRAG pipeline knobs (max_degree_per_node / min_edge_weight) ──
@@ -2029,7 +2036,7 @@ fn test_graphrag_search_honours_the_pipeline_knobs() {
 
     let search = |max_degree: Option<usize>, min_weight: Option<f32>| {
         db.graphrag_search(
-            KNOBS_NAMESPACE,
+            KNOBS_NAMESPACE.into(),
             Some("vector database".to_string()),
             None,
             max_degree,

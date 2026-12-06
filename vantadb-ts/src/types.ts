@@ -85,9 +85,10 @@ export interface MemoryRecord {
   updated_at_ms: string | number;
   version: string | number;
   node_id: string | number;
-  // PERF-08: the WASM layer now emits record vectors as a zero-copy Float32Array
-  // (previously a number[] built via serde_wasm_bindgen). Both are indexable/
-  // iterable; consumers must accept either form.
+  // PERF-08: the WASM layer emits record vectors as a `Float32Array` (one
+  // allocation + bulk memcpy) instead of a `number[]` built element-by-element
+  // via serde_wasm_bindgen. It is a fresh buffer per record, not a view
+  // (FIND-549). Both are indexable/iterable; consumers must accept either form.
   vector?: Float32Array | number[];
   expires_at_ms?: string | number;
   /** Key (same namespace) of the record that supersedes this one (ADR-028);
@@ -311,7 +312,8 @@ export interface NodeInput {
 export interface NodeRecord {
   id: string;
   fields: Record<string, Value>;
-  // PERF-08: zero-copy Float32Array from the WASM layer (was number[]).
+  // PERF-08: `Float32Array` from the WASM layer (was number[]) — a fresh
+  // buffer per record, not a view over the wasm heap (FIND-549).
   vector?: Float32Array | number[];
   vector_dimensions: number;
   edges: EdgeRecord[];

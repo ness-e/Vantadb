@@ -123,9 +123,11 @@ export function isValidVector(v: unknown): v is number[] {
 }
 
 /**
- * Validate a vector input. Accepts a plain `number[]` (copied downstream
- * into a `Float32Array`) or a `Float32Array` (passed through zero-copy —
- * prefer it on hot paths). Throws `DbError` with the canonical
+ * Validate a vector input. Accepts a plain `number[]` or a `Float32Array`
+ * (the guard forwards either unchanged — no copy happens here). On the WASM
+ * backend both are deserialized element-by-element into a `Vec<f32>` by
+ * serde-wasm-bindgen: there is no input-side bulk copy, and no heap zero-copy
+ * in either direction (FIND-549). Throws `DbError` with the canonical
  * `VANTADB_VALIDATION_ERROR` code (ERR-TS-01 — previously raw
  * `TypeError`/`RangeError`, which bypassed the uniform error contract).
  * BREAKING for callers catching `TypeError` by name: catch `DbError` and

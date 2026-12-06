@@ -20,7 +20,7 @@ use napi::Error;
 use napi_derive::napi;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -175,20 +175,57 @@ fn open_path_key(path: &str) -> Option<PathBuf> {
     std::path::absolute(path).ok()
 }
 
+/// `VANTADB_BUSY` payload for a path that already has a live handle.
+fn busy_error(key: &Path, holder_reader: bool) -> vantadb::error::Error {
+    vantadb::error::Error::DatabaseBusy(format!(
+        "database at {} is already open in this process ({}); \
+         close the existing handle before reopening",
+        key.display(),
+        if holder_reader { "reader" } else { "writer" },
+    ))
+}
+
 /// Reserve a path before opening. Fails fast with `DatabaseBusy`
 /// (`VANTADB_BUSY`) when the path already has a live handle in this process.
 fn reserve_open_path(key: &PathBuf, read_only: bool) -> vantadb::error::Result<()> {
     let mut map = open_paths().lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(holder_reader) = map.get(key) {
-        return Err(vantadb::error::Error::DatabaseBusy(format!(
-            "database at {} is already open in this process ({}); \
-             close the existing handle before reopening",
-            key.display(),
-            if *holder_reader { "reader" } else { "writer" },
-        )));
+        return Err(busy_error(key, *holder_reader));
     }
     map.insert(key.clone(), read_only);
     Ok(())
+}
+
+/// Move this handle's reservation from `old` to `new` in ONE critical section
+/// (FIND-548). Releasing `old` and then reserving `new` in two steps left a
+/// window in which another thread could take the path, and the `reopen` then
+/// failed with `VANTADB_BUSY` on a path this very handle had just closed.
+///
+/// Equal keys are a no-op: a same-path `reopen` never drops its reservation,
+/// so there is no window at all in the common case. On error the old
+/// reservation is left untouched (the handle still owns the path it is
+/// closing) and `new` is not claimed.
+fn swap_open_path(
+    old: Option<PathBuf>,
+    new: Option<PathBuf>,
+    read_only: bool,
+) -> vantadb::error::Result<Option<PathBuf>> {
+    if old == new {
+        return Ok(new);
+    }
+    let mut map = open_paths().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(ref key) = new {
+        if let Some(holder_reader) = map.get(key) {
+            return Err(busy_error(key, *holder_reader));
+        }
+    }
+    if let Some(ref key) = old {
+        map.remove(key);
+    }
+    if let Some(ref key) = new {
+        map.insert(key.clone(), read_only);
+    }
+    Ok(new)
 }
 
 /// Release a reservation. Each handle takes its slot exactly once
@@ -296,30 +333,29 @@ impl VantaDB {
     /// same path by default, or `path` to switch directories.
     ///
     /// The gate is replaced (fresh durability barrier); in-flight ops drain
-    /// before the swap (R-4). On open failure the handle is left cleanly
-    /// closed (reservation freed) rather than half-open.
+    /// before the swap (R-4). The path reservation moves in one critical
+    /// section (FIND-548), so a concurrent open can never take the path this
+    /// handle is reopening. On open failure the handle is left cleanly closed
+    /// (reservation freed) rather than half-open.
     #[napi]
     pub async fn reopen(
         &self,
         #[napi(ts_arg_type = "string | undefined | null")] path: Option<String>,
     ) -> napi::Result<()> {
-        let (gate, engine, mut config) = {
-            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        // The slot is TAKEN, not cloned (EGO-06 contract: each handle takes
+        // its slot exactly once). Taking it makes this invocation the single
+        // owner of the release, so a concurrent `close()`/finalizer cannot
+        // free a path that another handle has since reserved — the clone
+        // version of this code could release someone else's entry (P2-01).
+        let (gate, engine, mut config, old_slot) = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             (
                 inner.gate.clone(),
                 inner.engine.clone(),
                 inner.config.clone(),
+                inner.slot.take(),
             )
         };
-        // FIND-534: runtime-aware drain — never blocks the only thread able
-        // to drive the guard-holding op futures (1-worker/current_thread).
-        drain_gate(gate).await;
-        spawn_blocking(move || engine.close()).await?;
-        if let Ok(mut inner) = self.inner.lock() {
-            if let Some(key) = inner.slot.take() {
-                release_open_path(&key);
-            }
-        }
         if let Some(p) = path {
             // Same backend selection as `connect`: explicit memory paths stay
             // in-memory, anything else opens persistent (Fjall default).
@@ -331,10 +367,34 @@ impl VantaDB {
             config.storage_path = p;
         }
         let read_only = config.read_only;
-        let key = open_path_key(&config.storage_path);
-        if let Some(ref k) = key {
-            reserve_open_path(k, read_only).map_err(map_err)?;
+        let new_key = open_path_key(&config.storage_path);
+        // FIND-534: runtime-aware drain — never blocks the only thread able
+        // to drive the guard-holding op futures (1-worker/current_thread).
+        drain_gate(gate).await;
+        if let Err(e) = spawn_blocking(move || engine.close()).await {
+            // The close failed: put the reservation back so the next
+            // `close()`/finalizer still owns (and frees) it — but never
+            // clobber a slot another `reopen()` has already installed here.
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if inner.slot.is_none() {
+                inner.slot = old_slot;
+            }
+            return Err(e);
         }
+        // FIND-548: move the reservation in ONE critical section. The old path
+        // is never freed before the new one is held, so a same-path reopen
+        // cannot be beaten to its own path by another thread.
+        let key = match swap_open_path(old_slot.clone(), new_key, read_only) {
+            Ok(key) => key,
+            Err(e) => {
+                // The engine is already closed and this invocation owns the
+                // (taken) slot: free it and leave the handle cleanly closed.
+                if let Some(k) = old_slot.as_ref() {
+                    release_open_path(k);
+                }
+                return Err(map_err(e));
+            }
+        };
         let engine = match spawn_blocking({
             let open_config = config.clone();
             move || Embedded::open_with_config(open_config)
@@ -343,20 +403,18 @@ impl VantaDB {
         {
             Ok(engine) => engine,
             Err(e) => {
-                if let Some(k) = key {
-                    release_open_path(&k);
+                if let Some(k) = key.as_ref() {
+                    release_open_path(k);
                 }
                 return Err(e);
             }
         };
-        if let Ok(mut inner) = self.inner.lock() {
-            *inner = VantaInner {
-                engine,
-                gate: OpGate::new(),
-                slot: key,
-                config,
-            };
-        }
+        *self.inner.lock().unwrap_or_else(PoisonError::into_inner) = VantaInner {
+            engine,
+            gate: OpGate::new(),
+            slot: key,
+            config,
+        };
         Ok(())
     }
 
@@ -2751,21 +2809,27 @@ mod tests {
                 panic!("memory db connects");
             };
             let seed = db
-                .put(json!({
-                    "namespace": "knobs",
-                    "key": "a",
-                    "payload": "vector database for agents",
-                    "vector": [0.1, 0.2, 0.3],
-                }))
+                .put(
+                    json!({
+                        "namespace": "knobs",
+                        "key": "a",
+                        "payload": "vector database for agents",
+                        "vector": [0.1, 0.2, 0.3],
+                    }),
+                    None,
+                )
                 .await
                 .expect("seed put");
             let reachable = db
-                .put(json!({
-                    "namespace": "knobs-other",
-                    "key": "b",
-                    "payload": "graph expansion uses edges",
-                    "vector": [0.9, 0.9, 0.9],
-                }))
+                .put(
+                    json!({
+                        "namespace": "knobs-other",
+                        "key": "b",
+                        "payload": "graph expansion uses edges",
+                        "vector": [0.9, 0.9, 0.9],
+                    }),
+                    None,
+                )
                 .await
                 .expect("reachable put");
             db.add_edge(
@@ -2958,5 +3022,164 @@ mod tests {
                 panic!("db closes cleanly");
             };
         });
+    }
+
+    fn slot(name: &str) -> PathBuf {
+        // Lexical key only: `open_path_key` never touches the filesystem, so
+        // these tests need no temp dir on disk.
+        std::env::temp_dir().join(format!("vantadb-node-find548-{name}"))
+    }
+
+    /// FIND-548 end-to-end: `reopen()` on the default path is transparent and
+    /// keeps the reservation; switching to a path another handle holds fails
+    /// with `VANTADB_BUSY` and leaves this handle cleanly closed.
+    ///
+    /// The unit tests above cover the swap in isolation; this one covers the
+    /// ORDER inside `reopen()` (drain → close → swap → open), which is where a
+    /// future edit could silently re-open the window.
+    #[test]
+    fn reopen_moves_the_reservation_end_to_end() {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            panic!("runtime builds");
+        };
+        let dir = unique_temp_dir("find548-reopen");
+        let path_str = dir.to_string_lossy().into_owned();
+        let other = unique_temp_dir("find548-other");
+        let other_str = other.to_string_lossy().into_owned();
+
+        rt.block_on(async {
+            let Ok(db) = VantaDB::connect(path_str.clone(), None).await else {
+                panic!("connect");
+            };
+            // (a) same-path reopen: works, and the path stays ours.
+            let Ok(()) = db.reopen(None).await else {
+                panic!("same-path reopen succeeds");
+            };
+            let Ok(rec) = db
+                .put(
+                    json!({"namespace": "ns", "key": "k1", "payload": "after reopen"}),
+                    None,
+                )
+                .await
+            else {
+                panic!("put after reopen");
+            };
+            assert_eq!(rec["key"], "k1", "the handle is usable after reopen");
+            match VantaDB::connect(path_str.clone(), None).await {
+                Err(e) => assert!(
+                    e.reason.contains("VANTADB_BUSY"),
+                    "the reopened handle must still own its path, got: {}",
+                    e.reason
+                ),
+                Ok(_) => panic!("the reopened handle lost its path reservation"),
+            }
+
+            // (b) switching onto a path another handle holds: BUSY, and this
+            // handle is left closed (engine closed, reservation freed).
+            let Ok(other_db) = VantaDB::connect(other_str.clone(), None).await else {
+                panic!("other handle connects");
+            };
+            let Err(err) = db.reopen(Some(other_str.clone())).await else {
+                panic!("reopening onto a held path must fail");
+            };
+            assert!(
+                err.reason.contains("VANTADB_BUSY"),
+                "expected VANTADB_BUSY, got: {}",
+                err.reason
+            );
+            let Err(closed) = db
+                .put(
+                    json!({"namespace": "ns", "key": "k2", "payload": "x"}),
+                    None,
+                )
+                .await
+            else {
+                panic!("the handle must be closed after a failed reopen");
+            };
+            assert!(
+                closed.reason.contains("VANTADB_CLOSED"),
+                "expected VANTADB_CLOSED, got: {}",
+                closed.reason
+            );
+
+            // The failed reopen must not have stolen the other handle's path:
+            // it is still reserved until that handle closes.
+            assert!(
+                VantaDB::connect(other_str.clone(), None).await.is_err(),
+                "the failed reopen released a reservation it never owned"
+            );
+            // …and the path this handle was on is now free (the handle is
+            // closed, the reservation was freed).
+            let Ok(old_path_free) = VantaDB::connect(path_str.clone(), None).await else {
+                panic!("the failed reopen left the old path reserved");
+            };
+            let Ok(()) = old_path_free.close().await else {
+                panic!("old-path handle closes");
+            };
+            let Ok(()) = other_db.close().await else {
+                panic!("other handle closes");
+            };
+            let Ok(freed) = VantaDB::connect(other_str.clone(), None).await else {
+                panic!("the other path is free once its handle closes");
+            };
+            let Ok(()) = freed.close().await else {
+                panic!("freed handle closes");
+            };
+        });
+    }
+
+    /// FIND-548: moving the reservation must never free the old path before
+    /// the new one is held. Release-then-reserve left a window in which
+    /// another thread could take the path, and the `reopen` then failed with
+    /// `VANTADB_BUSY` on a path this handle had just closed.
+    #[test]
+    fn swap_keeps_the_old_reservation_when_the_new_path_is_taken() {
+        let old = slot("old-taken");
+        let taken = slot("taken");
+        if let Err(e) = reserve_open_path(&old, false) {
+            panic!("fresh temp slot must reserve: {e}");
+        }
+        if let Err(e) = reserve_open_path(&taken, false) {
+            panic!("fresh temp slot must reserve: {e}");
+        }
+
+        match swap_open_path(Some(old.clone()), Some(taken.clone()), false) {
+            Err(vantadb::error::Error::DatabaseBusy(_)) => {}
+            Err(other) => panic!("expected VANTADB_BUSY, got {other:?}"),
+            Ok(_) => panic!("the target path is held by another handle: the swap must fail"),
+        }
+        // The property the two-step sequence violated: `old` is still ours
+        // while this reopen unwinds, so nobody else can take it.
+        assert!(
+            reserve_open_path(&old, false).is_err(),
+            "the swap released the old reservation before securing the new one"
+        );
+
+        release_open_path(&old);
+        release_open_path(&taken);
+    }
+
+    /// FIND-548: a same-path reopen (the default `reopen()`) never drops its
+    /// reservation, so there is no window at all.
+    #[test]
+    fn swap_with_the_same_path_keeps_the_reservation() {
+        let path = slot("same");
+        if let Err(e) = reserve_open_path(&path, false) {
+            panic!("fresh temp slot must reserve: {e}");
+        }
+
+        match swap_open_path(Some(path.clone()), Some(path.clone()), false) {
+            Ok(key) => assert_eq!(key.as_ref(), Some(&path)),
+            Err(e) => panic!("a same-path swap must not fail against ourselves: {e}"),
+        }
+        assert!(
+            reserve_open_path(&path, false).is_err(),
+            "the same-path swap dropped the reservation"
+        );
+
+        release_open_path(&path);
     }
 }

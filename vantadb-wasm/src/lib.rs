@@ -1231,9 +1231,11 @@ impl Client {
     }
 
     /// Retrieve a single record by namespace and key.
-    pub fn get(&self, namespace: &str, key: &str) -> Result<JsValue, JsValue> {
+    pub fn get(&self, namespace: JsValue, key: JsValue) -> Result<JsValue, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
+        let key = js_string_arg(key, "key")?;
         let _g = enter(&self.op_gate)?;
-        let record: Option<MemoryRecord> = self.inner.get(namespace, key).map_err(to_js_err)?;
+        let record: Option<MemoryRecord> = self.inner.get(&namespace, &key).map_err(to_js_err)?;
         match record {
             Some(rec) => Ok(memory_record_to_js(rec)),
             None => Ok(JsValue::null()),
@@ -1241,11 +1243,13 @@ impl Client {
     }
 
     /// Delete a single record by namespace and key. Returns whether a record was deleted.
-    pub fn delete(&self, namespace: &str, key: &str) -> Result<bool, JsValue> {
+    pub fn delete(&self, namespace: JsValue, key: JsValue) -> Result<bool, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
+        let key = js_string_arg(key, "key")?;
         let _g = enter(&self.op_gate)?;
-        let deleted = self.inner.delete(namespace, key).map_err(to_js_err)?;
+        let deleted = self.inner.delete(&namespace, &key).map_err(to_js_err)?;
         if deleted {
-            self.mark_deleted(namespace, key);
+            self.mark_deleted(&namespace, &key);
         }
         Ok(deleted)
     }
@@ -1258,10 +1262,12 @@ impl Client {
     /// - `"certified"`: deletion with cryptographic purge certificate. Returns `PurgeCertificate`.
     pub fn forget(
         &self,
-        namespace: &str,
-        key: &str,
+        namespace: JsValue,
+        key: JsValue,
         mode: Option<String>,
     ) -> Result<JsValue, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
+        let key = js_string_arg(key, "key")?;
         let _g = enter(&self.op_gate)?;
         let forget_mode = match mode
             .as_deref()
@@ -1283,10 +1289,10 @@ impl Client {
             vantadb::ForgetMode::Certified => {
                 let cert = self
                     .inner
-                    .delete_certified(namespace, key)
+                    .delete_certified(&namespace, &key)
                     .map_err(to_js_err)?;
                 if cert.status != "not_found" {
-                    self.mark_deleted(namespace, key);
+                    self.mark_deleted(&namespace, &key);
                 }
                 let js_val = cert
                     .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
@@ -1297,17 +1303,17 @@ impl Client {
                 let report = self
                     .inner
                     .forget(
-                        namespace,
-                        vantadb::ForgetTarget::Key(key.to_string()),
+                        &namespace,
+                        vantadb::ForgetTarget::Key(key.clone()),
                         forget_mode,
                     )
                     .map_err(to_js_err)?;
                 let modified = report.forgotten_count > 0;
                 if modified {
                     if forget_mode == vantadb::ForgetMode::Soft {
-                        self.mark_dirty(namespace, key);
+                        self.mark_dirty(&namespace, &key);
                     } else {
-                        self.mark_deleted(namespace, key);
+                        self.mark_deleted(&namespace, &key);
                     }
                 }
                 Ok(JsValue::from_bool(modified))
@@ -1323,7 +1329,8 @@ impl Client {
     }
 
     /// List records in a namespace with optional filters, limit, and cursor pagination.
-    pub fn list(&self, namespace: &str, options: JsValue) -> Result<JsValue, JsValue> {
+    pub fn list(&self, namespace: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let opts: ListOptions = from_js(options)?;
         let vanta_opts = MemoryListOptions {
@@ -1340,7 +1347,7 @@ impl Client {
             include_quarantined: opts.include_quarantined,
             min_confidence: opts.min_confidence,
         };
-        let page = self.inner.list(namespace, vanta_opts).map_err(to_js_err)?;
+        let page = self.inner.list(&namespace, vanta_opts).map_err(to_js_err)?;
         let obj = js_sys::Object::new();
         let arr = js_sys::Array::new();
         for rec in page.records {
@@ -1444,12 +1451,13 @@ impl Client {
     /// passing neither is byte-identical to the pre-EGO-15 call.
     pub fn graphrag_search(
         &self,
-        namespace: &str,
+        namespace: JsValue,
         query: Option<String>,
         query_vector: Option<Vec<f32>>,
         max_degree_per_node: Option<usize>,
         min_edge_weight: Option<f32>,
     ) -> Result<JsValue, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         if let Some(v) = &query_vector {
             if v.len() > MAX_F32_VEC_LEN {
@@ -1473,14 +1481,14 @@ impl Client {
         });
         let result = match pipeline {
             Some(pipeline) => self.inner.graphrag_search_with_pipeline(
-                namespace,
+                &namespace,
                 query.as_deref(),
                 query_vector.as_deref(),
                 &pipeline,
             ),
             None => {
                 self.inner
-                    .graphrag_search(namespace, query.as_deref(), query_vector.as_deref())
+                    .graphrag_search(&namespace, query.as_deref(), query_vector.as_deref())
             }
         }
         .map_err(to_js_err)?;
@@ -1597,12 +1605,13 @@ impl Client {
     ///
     /// The core rejects an empty filter to prevent accidental full-namespace
     /// deletion — that error propagates to the caller unchanged.
-    pub fn delete_by_filter(&self, namespace: &str, filter: JsValue) -> Result<u64, JsValue> {
+    pub fn delete_by_filter(&self, namespace: JsValue, filter: JsValue) -> Result<u64, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let filter: Vec<MemoryFilterItem> = from_js(filter)?;
         let deleted = self
             .inner
-            .delete_by_filter(namespace, filter)
+            .delete_by_filter(&namespace, filter)
             .map_err(to_js_err)?;
         self.mark_invalid();
         Ok(deleted)
@@ -1611,7 +1620,8 @@ impl Client {
     /// Count records in a namespace, optionally matching an AND-combined
     /// metadata filter (list of `{field, op, value}` items). Pass an empty
     /// filter array / `null` to count every record in the namespace.
-    pub fn count(&self, namespace: &str, filter: JsValue) -> Result<u64, JsValue> {
+    pub fn count(&self, namespace: JsValue, filter: JsValue) -> Result<u64, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let filter: Vec<MemoryFilterItem> = from_js(filter)?;
         let filter_opt = if filter.is_empty() {
@@ -1619,7 +1629,7 @@ impl Client {
         } else {
             Some(filter)
         };
-        self.inner.count(namespace, filter_opt).map_err(to_js_err)
+        self.inner.count(&namespace, filter_opt).map_err(to_js_err)
     }
 
     /// Mark an existing record as superseded by another existing record.
@@ -1627,10 +1637,18 @@ impl Client {
     /// See `src/sdk/api.rs::supersede` for full semantics. Returns
     /// `Err` if either key is missing, `old_key == new_key`, or the old
     /// record is already superseded.
-    pub fn supersede(&self, namespace: &str, old_key: &str, new_key: &str) -> Result<(), JsValue> {
+    pub fn supersede(
+        &self,
+        namespace: JsValue,
+        old_key: JsValue,
+        new_key: JsValue,
+    ) -> Result<(), JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
+        let old_key = js_string_arg(old_key, "old_key")?;
+        let new_key = js_string_arg(new_key, "new_key")?;
         let _g = enter(&self.op_gate)?;
         self.inner
-            .supersede(namespace, old_key, new_key)
+            .supersede(&namespace, &old_key, &new_key)
             .map_err(to_js_err)?;
         self.mark_invalid();
         Ok(())
@@ -1641,14 +1659,16 @@ impl Client {
     /// itself is excluded from the results.
     pub fn similar_to_key(
         &self,
-        namespace: &str,
-        key: &str,
+        namespace: JsValue,
+        key: JsValue,
         top_k: usize,
     ) -> Result<JsValue, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
+        let key = js_string_arg(key, "key")?;
         let _g = enter(&self.op_gate)?;
         let hits = self
             .inner
-            .similar_to_key(namespace, key, clamp_top_k_warn(top_k))
+            .similar_to_key(&namespace, &key, clamp_top_k_warn(top_k))
             .map_err(to_js_err)?;
         let arr = js_sys::Array::new();
         for hit in hits {
@@ -1784,13 +1804,14 @@ impl Client {
     /// cursor-based list() API to prevent OOM on large namespaces.
     pub fn reindex_hnsw_from_text(
         &self,
-        namespace: &str,
+        namespace: JsValue,
         page_size: Option<usize>,
     ) -> Result<JsValue, JsValue> {
+        let namespace = js_string_arg(namespace, "namespace")?;
         let _g = enter(&self.op_gate)?;
         let report = self
             .inner
-            .reindex_hnsw_from_text(namespace, page_size)
+            .reindex_hnsw_from_text(&namespace, page_size)
             .map_err(to_js_err)?;
         self.mark_invalid();
         to_js(&report)
@@ -1873,9 +1894,10 @@ impl Client {
     }
 
     /// Execute a raw DSL query string and return the result.
-    pub fn query(&self, query: &str) -> Result<JsValue, JsValue> {
+    pub fn query(&self, query: JsValue) -> Result<JsValue, JsValue> {
+        let query = js_string_arg(query, "query")?;
         let _g = enter(&self.op_gate)?;
-        let result = self.inner.query(query).map_err(to_js_err)?;
+        let result = self.inner.query(&query).map_err(to_js_err)?;
         to_js(&result)
     }
 
@@ -1897,7 +1919,8 @@ impl Client {
     /// `vantadb_wasm.d.ts`).
     ///
     /// Pure: never touches the engine, so it works on a closed client.
-    pub fn parse(&self, query: &str) -> Result<JsValue, JsValue> {
+    pub fn parse(&self, query: JsValue) -> Result<JsValue, JsValue> {
+        let query = js_string_arg(query, "query")?;
         // FIND-722: the core owns the parse-error formatter, so this surface
         // reports the same positioned `Error::IqlParse` as `query()`.
         let statement = vantadb::executor::parse_iql(query.trim_start()).map_err(to_js_err)?;
@@ -1912,11 +1935,12 @@ impl Client {
     /// Insert a graph node with optional content, vector, and fields.
     pub fn insert_node(
         &self,
-        id: &str,
+        id: JsValue,
         content: Option<String>,
         vector: Option<Vec<f32>>,
         fields: JsValue,
     ) -> Result<(), JsValue> {
+        let id = js_string_arg(id, "id")?;
         if let Some(ref v) = vector {
             if v.len() > MAX_F32_VEC_LEN {
                 return Err(to_js_err(Error::InvalidInput(format!(
@@ -1933,7 +1957,7 @@ impl Client {
             from_js(fields)?
         };
         let input = NodeInput {
-            id: parse_node_id(id)?,
+            id: parse_node_id(&id)?,
             content,
             vector,
             fields,
@@ -1943,19 +1967,24 @@ impl Client {
     }
 
     /// Retrieve a graph node by its numeric ID (decimal string).
-    pub fn get_node(&self, id: &str) -> Result<JsValue, JsValue> {
+    pub fn get_node(&self, id: JsValue) -> Result<JsValue, JsValue> {
+        let id = js_string_arg(id, "id")?;
         let _g = enter(&self.op_gate)?;
-        let node: Option<NodeRecord> =
-            self.inner.get_node(parse_node_id(id)?).map_err(to_js_err)?;
+        let node: Option<NodeRecord> = self
+            .inner
+            .get_node(parse_node_id(&id)?)
+            .map_err(to_js_err)?;
         let js: Option<JsNodeRecord> = node.map(Into::into);
         to_js(&js)
     }
 
     /// Delete a graph node by ID with an associated reason string.
-    pub fn delete_node(&self, id: &str, reason: &str) -> Result<(), JsValue> {
+    pub fn delete_node(&self, id: JsValue, reason: JsValue) -> Result<(), JsValue> {
+        let id = js_string_arg(id, "id")?;
+        let reason = js_string_arg(reason, "reason")?;
         let _g = enter(&self.op_gate)?;
         self.inner
-            .delete_node(parse_node_id(id)?, reason)
+            .delete_node(parse_node_id(&id)?, &reason)
             .map_err(to_js_err)
     }
 
@@ -2001,11 +2030,12 @@ impl Client {
     /// lifecycle): scans the tombstone partition for nodes with a
     /// `belonged_to` edge targeting `summary_id`, re-activates them, and
     /// returns the recovered records (empty array when none match).
-    pub fn recover_archived_nodes(&self, summary_id: &str) -> Result<JsValue, JsValue> {
+    pub fn recover_archived_nodes(&self, summary_id: JsValue) -> Result<JsValue, JsValue> {
+        let summary_id = js_string_arg(summary_id, "summary_id")?;
         let _g = enter(&self.op_gate)?;
         let records = self
             .inner
-            .recover_archived_nodes(parse_node_id(summary_id)?)
+            .recover_archived_nodes(parse_node_id(&summary_id)?)
             .map_err(to_js_err)?;
         let js: Vec<JsNodeRecord> = records.into_iter().map(Into::into).collect();
         self.mark_invalid();
@@ -2164,13 +2194,17 @@ impl Client {
     /// Generate a text snippet with optional highlighting for a given query.
     pub fn generate_snippet(
         &self,
-        payload: &str,
-        text_query: &str,
+        payload: JsValue,
+        text_query: JsValue,
         with_highlighting: bool,
     ) -> Option<String> {
+        // Best-effort API (`Option`, not `Result`): a bad argument is a
+        // "no snippet", never a trap.
+        let payload = js_string_arg(payload, "payload").ok()?;
+        let text_query = js_string_arg(text_query, "text_query").ok()?;
         let _g = enter(&self.op_gate).ok()?;
         self.inner
-            .generate_snippet(payload, text_query, with_highlighting)
+            .generate_snippet(&payload, &text_query, with_highlighting)
     }
 }
 
@@ -2304,9 +2338,9 @@ mod core02_graph_persist_tests {
 
     /// Nodes created via IQL (typed), edges via the binding graph API.
     fn seed_graph(db: &Client) {
-        db.query(r#"INSERT NODE#1 TYPE Person {}"#)
+        db.query(r#"INSERT NODE#1 TYPE Person {}"#.into())
             .expect("insert#1");
-        db.query(r#"INSERT NODE#2 TYPE Person {}"#)
+        db.query(r#"INSERT NODE#2 TYPE Person {}"#.into())
             .expect("insert#2");
         db.add_edge("1", "2", "knows", Some(0.75), None)
             .expect("add_edge");
@@ -2362,7 +2396,7 @@ mod core02_graph_persist_tests {
         seed_graph(&db);
 
         // In-session: IQL FROM sees the edge (MCP-29 scan path).
-        let nodes = read_nodes(db.query("SELECT * FROM Person").expect("query"));
+        let nodes = read_nodes(db.query("SELECT * FROM Person".into()).expect("query"));
         assert_eq!(nodes.len(), 2, "both persons visible in-session");
         let (_, alice_edges) = nodes.iter().find(|(id, _)| id == "1").expect("alice");
         assert!(
@@ -2377,7 +2411,7 @@ mod core02_graph_persist_tests {
         let db2 = Client::new(None).expect("db2");
         db2.restore_graph_payload(&payload).expect("restore");
 
-        let nodes2 = read_nodes(db2.query("SELECT * FROM Person").expect("query2"));
+        let nodes2 = read_nodes(db2.query("SELECT * FROM Person".into()).expect("query2"));
         assert_eq!(nodes2.len(), 2, "graph store must survive the snapshot");
         let (_, restored_edges) = nodes2.iter().find(|(id, _)| id == "1").expect("alice2");
         let edge = restored_edges
@@ -2625,11 +2659,17 @@ fn memory_record_to_js(rec: MemoryRecord) -> JsValue {
     js_sys::Reflect::set(&obj, &"version".into(), &rec.version.to_string().into()).ok();
     js_sys::Reflect::set(&obj, &"node_id".into(), &rec.node_id.to_string().into()).ok();
     if let Some(ref vector) = rec.vector {
-        // PERF-08 / P2-7: zero-copy vector. Sanitize NaN/Inf → 0.0
-        // (JSON/JS cannot represent NaN or Infinity as f32), then bulk-copy
-        // into a Float32Array instead of letting serde_wasm_bindgen build a
-        // JS number[] element-by-element (one Reflect call + alloc per f32).
-        // This is the hot path hit on every search/list/put record.
+        // PERF-08 / P2-7: sanitize NaN/Inf → 0.0 (JSON/JS cannot represent
+        // NaN or Infinity as f32), then bulk-copy into a Float32Array instead
+        // of letting serde_wasm_bindgen build a JS number[] element-by-element
+        // (one `Array::new()` + one push per f32). This is the hot path hit on
+        // every search/list/put record.
+        //
+        // This is a COPY, not a view (FIND-549): `Float32Array::new_with_length`
+        // allocates a fresh ArrayBuffer and `copy_from` memcpys into it. A real
+        // view (`Float32Array::view`, unsafe) would alias the wasm heap and
+        // dangle on the next memory growth, so it is not an option for a value
+        // that outlives this call.
         //
         // WSM-12: count replaced elements in a single fetch_add to keep the
         // hot path branch-light. NaN/Inf from upstream embeddings is the bug
@@ -2751,13 +2791,50 @@ fn from_js<T: serde::de::DeserializeOwned>(val: JsValue) -> Result<T, JsValue> {
     serde_wasm_bindgen::from_value(val).map_err(|e| js_sys::Error::new(&e.to_string()).into())
 }
 
+/// Coerce a JS argument to a Rust `String`, rejecting non-strings with a JS
+/// `TypeError` (FIND-243).
+///
+/// `&str` parameters are decoded by the wasm-bindgen glue (`passStringToWasm0`)
+/// *before* any Rust code runs: a non-string argument is read as a pointer +
+/// `undefined` length, so the glue traps with `memory access out of bounds`
+/// instead of reporting a type error. Taking `JsValue` and validating here
+/// turns that memory corruption into a normal, catchable `TypeError` while the
+/// hand-written `.d.ts` (`src/vantadb_wasm.d.ts`) keeps the `string` type.
+fn js_string_arg(value: JsValue, arg: &str) -> Result<String, JsValue> {
+    if let Some(s) = value.as_string() {
+        return Ok(s);
+    }
+    // Reject everything else with a precise error. Note: a boxed `String`
+    // (`new String("x")`, a lint-level mistake in TS) is refused too — the old
+    // `&str` glue happened to accept it, but it is not a `string`, and
+    // detecting it would mean Reflect-walking `String.prototype` on every
+    // rejected argument. Documented + tested as intentional (FIND-243).
+    // ponytail: an `&str` param borrowed the JS string (zero alloc); this path
+    // allocates one Rust `String` per arg. Acceptable — it buys a correct
+    // error instead of a trap.
+    let got = value
+        .js_typeof()
+        .as_string()
+        .unwrap_or_else(|| "unknown".to_string());
+    Err(js_sys::TypeError::new(&format!(
+        "{arg} must be a string (got {got}); a non-string here used to trap with \
+         'memory access out of bounds' inside the wasm-bindgen glue (FIND-243)"
+    ))
+    .into())
+}
+
 fn to_js<T: serde::Serialize>(val: &T) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(val).map_err(|e| js_sys::Error::new(&e.to_string()).into())
 }
 // ponytail: P2-7 RESUELTO por PERF-08 — memory_record_to_js emite `vector` como
-// Float32Array zero-copy (js_sys::Float32Array + copy_from) en vez de
-// serde_wasm_bindgen::to_value(&Vec<f32>). Mismo shape; evita N allocs/Reflect
-// por vector en el hot path de search/list/put.
+// Float32Array con un memcpy (js_sys::Float32Array + copy_from) en vez de
+// serde_wasm_bindgen::to_value(&Vec<f32>), que arma un `Array::new()` + un push
+// por elemento en el hot path de search/list/put. Mismo shape.
+// NO es zero-copy (FIND-549): el ArrayBuffer es nuevo en cada record. Lo que
+// cuesta por vector es un `Vec<f32>` saneado + el Float32Array + 1 memcpy; un
+// `Float32Array::view` sobre el heap wasm quedaría colgando en el próximo
+// memory.grow, así que ese techo es el definitivo mientras el valor sobreviva
+// al call.
 // Input zero-copy (from_js) queda pendiente: requiere tocar el parseo de
 // MemoryInput/NodeInput (fuera del scope de PERF-08).
 
@@ -2793,7 +2870,7 @@ mod tests {
             "payload": "world"
         }));
         db.put(input).unwrap();
-        let got = db.get("test", "hello").unwrap();
+        let got = db.get("test".into(), "hello".into()).unwrap();
         assert!(!got.is_null());
     }
 
@@ -2802,7 +2879,7 @@ mod tests {
     #[wasm_bindgen_test]
     fn test_get_nonexistent() {
         let db = create_db();
-        let got = db.get("nosuch", "nonexistent").unwrap();
+        let got = db.get("nosuch".into(), "nonexistent".into()).unwrap();
         assert!(got.is_null());
     }
 
@@ -2815,16 +2892,16 @@ mod tests {
             "payload": "bye"
         }));
         db.put(input).unwrap();
-        let deleted = db.delete("test", "todelete").unwrap();
+        let deleted = db.delete("test".into(), "todelete".into()).unwrap();
         assert!(deleted);
-        let got = db.get("test", "todelete").unwrap();
+        let got = db.get("test".into(), "todelete".into()).unwrap();
         assert!(got.is_null());
     }
 
     #[wasm_bindgen_test]
     fn test_delete_nonexistent() {
         let db = create_db();
-        let deleted = db.delete("test", "ghost").unwrap();
+        let deleted = db.delete("test".into(), "ghost".into()).unwrap();
         assert!(!deleted);
     }
 
@@ -2851,17 +2928,17 @@ mod tests {
         let filter = json_to_js(&serde_json::json!([
             { "field": "tier", "op": "Eq", "value": { "String": "hot" } }
         ]));
-        let deleted = db.delete_by_filter("filterdel", filter).unwrap();
+        let deleted = db.delete_by_filter("filterdel".into(), filter).unwrap();
         assert_eq!(deleted, 3);
         // Non-matching record survives.
-        assert!(!db.get("filterdel", "keep").unwrap().is_null());
+        assert!(!db.get("filterdel".into(), "keep".into()).unwrap().is_null());
     }
 
     #[wasm_bindgen_test]
     fn test_delete_by_filter_empty_rejected() {
         let db = create_db();
         let empty = json_to_js(&serde_json::json!([]));
-        let err = db.delete_by_filter("filterdel", empty).unwrap_err();
+        let err = db.delete_by_filter("filterdel".into(), empty).unwrap_err();
         let msg = err
             .as_string()
             .or_else(|| js_sys::Error::from(err).message().as_string())
@@ -2883,7 +2960,7 @@ mod tests {
         }));
         let record = db.put(input).unwrap();
         assert!(!record.is_null());
-        let got = db.get("test", "empty_vec").unwrap();
+        let got = db.get("test".into(), "empty_vec".into()).unwrap();
         assert!(!got.is_null());
     }
 
@@ -2897,7 +2974,7 @@ mod tests {
             "vector": [0.1, 0.2, 0.3, 0.4]
         }));
         db.put(input).unwrap();
-        let got = db.get("test", "vec_key").unwrap();
+        let got = db.get("test".into(), "vec_key".into()).unwrap();
         assert!(!got.is_null());
     }
 
@@ -2919,7 +2996,7 @@ mod tests {
         });
         let input = json_to_js(&input_val);
         db.put(input).unwrap();
-        let got = db.get("test", "large_meta").unwrap();
+        let got = db.get("test".into(), "large_meta".into()).unwrap();
         assert!(!got.is_null());
     }
 
@@ -2948,7 +3025,9 @@ mod tests {
         let batch = json_to_js(&items);
         db.put_batch(batch).unwrap();
         for i in 0..10 {
-            let got = db.get("batch", &format!("item_{}", i)).unwrap();
+            let got = db
+                .get("batch".into(), format!("item_{}", i).into())
+                .unwrap();
             assert!(!got.is_null());
         }
     }
@@ -2966,7 +3045,9 @@ mod tests {
                 "vector": [i as f32 * 0.05, 0.1, 0.2, 0.3]
             }));
             db.put(input).unwrap();
-            let got = db.get("concurrent", &format!("key_{}", i)).unwrap();
+            let got = db
+                .get("concurrent".into(), format!("key_{}", i).into())
+                .unwrap();
             assert!(!got.is_null());
         }
     }
@@ -3094,13 +3175,13 @@ mod tests {
         let db = create_db();
         let big_id = "18446744073709551616"; // 2^64
         db.insert_node(
-            big_id,
+            big_id.into(),
             Some("big id node".to_string()),
             None,
             JsValue::UNDEFINED,
         )
         .expect("insert node with u128 id");
-        let got = db.get_node(big_id).expect("get node by string id");
+        let got = db.get_node(big_id.into()).expect("get node by string id");
         let val: serde_json::Value =
             serde_wasm_bindgen::from_value(got).expect("deserialize node record");
         assert_eq!(
@@ -3166,7 +3247,7 @@ mod api01_wire_u128_tests {
     fn query_write_node_id_above_2_53_is_decimal_string() {
         let db = Client::new(None).expect("db");
         let result = db
-            .query("INSERT NODE#9007199254740993 TYPE Person {}")
+            .query("INSERT NODE#9007199254740993 TYPE Person {}".into())
             .expect("INSERT with u128 id");
 
         let write = js_sys::Reflect::get(&result, &"Write".into()).expect("Write variant");
