@@ -860,7 +860,17 @@ jobs:
           -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
           --locked
 
-      - name: Feature-gated suites (chaos witness + TUI)
+      # ── Dos invocaciones, UNA huella de features ───────────────────────────
+      # FIND-1006 review O1, PROBADO por el reviewer (2026-12-06): con un solo
+      # `-E` que une las dos suites, `--no-tests=fail` cubre la UNION.
+      #   `-E 'test(chaos_migration) or test(zzz_impossible_zzz)'` + fail
+      #   -> `1 test run: 1 passed`, exit 0.
+      # Es decir: si `tui` sale de `--features` (o el modulo se renombra), este
+      # gate pierde los 13 tests de la TUI **en verde** — exactamente la clase
+      # que FIND-1006 viene a cerrar. Dos `nextest run` sobre la MISMA huella
+      # comparten el build: la segunda invocacion no compila nada (~2 s de
+      # arranque a lo sumo). Es el patron `listed == executed` de FIND-768.
+      - name: Feature-gated suite — chaos witness (ERR-011)
         # FIND-1017 (2026-12-06): el witness ERR-011 (`tests/chaos_migration.rs`,
         # el guard de `verify_shard_counts`) existia y lo ejecutaba UN solo
         # sitio: `certification.yml:1249`, semanal y sobre `main`. En `develop`
@@ -881,14 +891,11 @@ jobs:
         # declarara, heredaria la lista de exclusiones de `default` y el
         # witness seguiria sin correr.
         # COSTE, medido 2026-12-06: `failpoints` agrega **1** crate al grafo
-        # resuelto (132 -> 133 deps normales, `cargo tree`). El subconjunto de
-        # caos son 2 tests / 4.1 s (3.7 + 0.4, medido por FIND-186 con
-        # `--profile chaos --features failpoints`, SIN `tui`); el step completo
-        # ejecuta 15 (2 caos + 13 TUI) y tardo 12.178 s de punta a punta en
-        # Windows local (`Summary 15 tests run: 15 passed`, medido por el
-        # review). El fingerprint nuevo recompila la lib **y re-linkea los
-        # targets de test de `vantadb`** (nextest reporta 106 binaries): el
-        # "+1.5-4 min once" es el analogo de FIND-1015, no una medicion de CI.
+        # resuelto (132 -> 133 deps normales, `cargo tree`); estos 2 tests son
+        # 4.1 s (3.7 + 0.4, medido por FIND-186). El fingerprint nuevo (con
+        # `tui`) recompila la lib **y re-linkea los targets de test de
+        # `vantadb`** (nextest reporta 106 binaries): el "+1.5-4 min once" es el
+        # analogo de FIND-1015, no una medicion de CI.
         # `retries = 1` en `[profile.chaos]`: `certification.yml:1233` documenta
         # que esta suite salio de los PRs por "flaky-prone"; en una lane que
         # corre en cada push, un flake no puede bloquear un merge.
@@ -896,28 +903,30 @@ jobs:
         # `--no-tests=fail` es EXPLICITO aunque nextest >= 0.9.85 ya lo pone en
         # `fail` por defecto (`--no-tests=auto` -> fail, doc oficial): un
         # `NEXTEST_NO_TESTS=pass` en el entorno no puede convertir este step en
-        # verde. Es el contrato del gate, no un detalle de la version.
-        #
-        # FIND-1006 (2026-12-06): la misma huella lleva `tui`, y por eso el
-        # step se llama "Feature-gated suites" en vez de "chaos witness". Los
-        # 13 tests de `src/tui/` (`src/lib.rs:170` tras `cfg(feature = "tui")`)
-        # los ejecutaba **cero** gates: `rg -n "tui" .github/workflows/` daba 0
-        # hits. `tui` NO entra en `default` (Cargo.toml:156) a proposito: medido
-        # con `cargo tree`, agrega **30** crates normales (132 -> 162:
-        # `ratatui 0.30.2`, `crossterm 0.29` y transitivas) a CADA build de
-        # cada lane y de cada maquina; aca se pagan UNA vez por run.
-        # `--ignore-default-filter` es imprescindible con la union: todo `-E` se
-        # INTERSECTA con el `default-filter` del perfil, y el de `chaos` solo
-        # admite los dos tests de caos — sin el flag la seleccion de la TUI
-        # quedaria vacia y `--no-tests=fail` no lo veria (no esta vacia: esta
-        # vacia *para esos nombres*). Por eso el `-E` repite los 4 patrones.
-        # Dos steps separados habrian pagado DOS fingerprints de `vantadb` por
-        # los mismos ~5 s de tests (regla de una combinacion por wave,
-        # `pipeline-full.md`).
+        # verde. Y con una suite por invocacion, el chequeo cubre ESTA suite.
         run: >-
           cargo nextest run -p vantadb --profile chaos --ignore-default-filter
           --features "tui,failpoints" --locked --no-tests=fail
-          -E 'test(chaos_integrity_failpoints) or test(chaos_migration) or test(tui) or test(monitor)'
+          -E 'test(chaos_integrity_failpoints) or test(chaos_migration)'
+
+      - name: Feature-gated suite — TUI
+        # FIND-1006 (2026-12-06): los 13 tests de `src/tui/` (`src/lib.rs:170`
+        # tras `cfg(feature = "tui")`) los ejecutaba **cero** gates:
+        # `rg -n "tui" .github/workflows/` daba 0 hits en `HEAD`. `tui` NO entra
+        # en `default` (Cargo.toml:156) a proposito: medido con `cargo tree`,
+        # agrega **30** crates normales (132 -> 162 (+1 con failpoints, 163)) a
+        # CADA build de cada lane y de cada maquina; aca se pagan UNA vez.
+        # `--ignore-default-filter` es imprescindible: todo `-E` se INTERSECTA
+        # con el `default-filter` del perfil elegido, y el de `chaos` solo
+        # admite los dos tests de caos — sin el flag esta invocacion daria 0 y
+        # `--no-tests=fail` (que con una suite por invocacion YA cubre esta
+        # mitad) la pondria en ROJO. Medido por el review: `Summary 15 tests
+        # run: 15 passed` con la union, 13 de ellos `tui::*`, 2.14 s de
+        # test-time.
+        run: >-
+          cargo nextest run -p vantadb --profile chaos --ignore-default-filter
+          --features "tui,failpoints" --locked --no-tests=fail
+          -E 'test(tui) or test(monitor)'
 
       - name: Upload test report (failures only)
         if: failure()
