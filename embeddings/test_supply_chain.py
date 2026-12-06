@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import sys
 from types import SimpleNamespace
@@ -655,6 +656,250 @@ def test_check_manifest_rejects_unsafe_onnx(
     assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is False
     err = capsys.readouterr().err
     assert f"FAIL {models[0]['id']!r}: onnx" in err, err
+
+
+# FIND-1008: `id="bge-small-en-v1.5."` pasaba la regla de componente unico pero
+# Windows normaliza el punto final y el nombre aliasa el directorio legitimo
+# (`MODELS_DIR / "bge-small-en-v1.5." == MODELS_DIR / "bge-small-en-v1.5"`), asi que
+# escribia ahi sin cruzar el guard. Igual `CON`/`NUL`/`PRN`/`AUX` (dispositivos).
+@pytest.mark.parametrize(
+    "evil_id",
+    ["m-en-1.", "m-en-1 ", "m-en-1..", "m-en-1. ", "CON", "con", "CON.txt", "NUL", "PRN", "AUX", "COM1", "LPT9", "CONIN$", "COM¹", "CLOCK$", "m1:evil"],
+)
+def test_path_component_error_rejects_trailing_dot_space_and_reserved(
+    evil_id: str,
+) -> None:
+    reason = download._path_component_error(evil_id)
+    assert reason is not None, f"{evil_id!r} aceptado como componente de ruta"
+    assert any(k in reason for k in ("punto o espacio", "reservado", "separador")), reason
+
+    # El mismo valor tiene que tumbar el manifest completo, nombrando el id.
+    models = _sample_models()
+    models[0]["id"] = evil_id
+    assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is False
+
+
+def test_legit_ids_still_pass_component_rule() -> None:
+    """Contraprueba: el punto INTERNO y los nombres normales siguen siendo validos."""
+    for ok_id in ("bge-small-en-v1.5", "multilingual-e5-small", "m-en-1"):
+        assert download._path_component_error(ok_id) is None, ok_id
+
+
+def test_download_rejects_trailing_dot_id_without_writing_in_legit_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Contrato FIND-1008: `id="m1."` se RECHAZA y no toca `models/m1`."""
+    legit = tmp_path / "models" / "m1"
+    legit.mkdir(parents=True)
+    marker = legit / "tokenizer.json"
+    marker.write_bytes(b"{}")
+
+    models = _sample_models()
+    models[0]["id"] = "m1."
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(_minimal_manifest(models, default="m-co-1")), encoding="utf-8")
+
+    monkeypatch.setattr(download, "MANIFEST", manifest_file)
+    monkeypatch.setattr(download, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(download, "LOCK", tmp_path / "missing.lock")
+    downloaded: list[dict] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        SimpleNamespace(
+            HfApi=lambda: SimpleNamespace(repo_info=lambda *_a, **_kw: SimpleNamespace(sha="0" * 40)),
+            snapshot_download=lambda **kw: downloaded.append(kw),
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["download.py", "--only", "m1."])
+
+    assert download.main() == 1
+    assert downloaded == [], "no debe descargar con un id que Windows normaliza"
+    assert marker.read_bytes() == b"{}", "escribio en el directorio legitimo via alias"
+    assert [p.name for p in legit.iterdir()] == ["tokenizer.json"], "dejo ficheros en el dir legitimo"
+    err = capsys.readouterr().err
+    assert "FAIL id 'm1.'" in err, err
+
+
+# FIND-1008 (B2 del review P2-01): NTFS pliega mayusculas, asi que el string del id
+# NO identifica el directorio. Dos ids que solo difieren en case resuelven al mismo
+# sitio: `check_manifest` los aceptaba como distintos y la rama
+# `delete_on_mismatch=True` borraba y rellenaba el dir legitimo con el repo del
+# atacante. La comprobacion es sobre la ruta RESUELTA (casefold), no sobre una
+# lista de payloads: cubre el par, el case-variant contra un dir existente y 8.3.
+def test_manifest_case_variant_ids_collide_and_fail(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Par `bge-small-en-v1.5` + `BGE-SMALL-EN-V1.5` en el manifest -> rechazo."""
+    monkeypatch.setattr(download, "MODELS_DIR", tmp_path / "models")
+    models = _sample_models()
+    models[0]["id"] = "bge-small-en-v1.5"
+    models[1]["id"] = "BGE-SMALL-EN-V1.5"
+
+    assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is False
+    err = capsys.readouterr().err
+    assert "BGE-SMALL-EN-V1.5" in err and "colisionan" in err, err
+
+    # Contraprueba: el par sin colision de case sigue verde.
+    models[1]["id"] = "bge-base-en-v1.5"
+    assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="el plegado de mayusculas es de NTFS/APFS, no de ext4")
+def test_download_rejects_case_variant_id_without_writing_in_legit_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Contrato: un id case-variant de un dir existente no escribe en el legitimo."""
+    legit = tmp_path / "models" / "bge-small-en-v1.5"
+    legit.mkdir(parents=True)
+    marker = legit / "tokenizer.json"
+    marker.write_bytes(b"{}")
+
+    models = _sample_models()
+    models[0]["id"] = "BGE-SMALL-EN-V1.5"
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(_minimal_manifest(models, default="m-co-1")), encoding="utf-8")
+
+    monkeypatch.setattr(download, "MANIFEST", manifest_file)
+    monkeypatch.setattr(download, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(download, "LOCK", tmp_path / "missing.lock")
+    downloaded: list[dict] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        SimpleNamespace(
+            HfApi=lambda: SimpleNamespace(repo_info=lambda *_a, **_kw: SimpleNamespace(sha="0" * 40)),
+            snapshot_download=lambda **kw: downloaded.append(kw),
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["download.py", "--only", "BGE-SMALL-EN-V1.5"])
+
+    assert download.main() == 1
+    assert downloaded == [], "no debe descargar con un id que NTFS pliega al dir legitimo"
+    assert marker.read_bytes() == b"{}", "escribio en el directorio legitimo via alias de case"
+    assert [p.name for p in legit.iterdir()] == ["tokenizer.json"], "dejo ficheros en el dir legitimo"
+    err = capsys.readouterr().err
+    assert "aliasa el directorio existente" in err, err
+
+
+# FIND-1009: `check_manifest` indexaba `manifest["models"]`/`m["id"]`/`m["group"]`
+# sobre dato no confiable: `models: [{}]` -> KeyError 'group', `models: ["x"]` ->
+# AttributeError, manifest `None` -> AttributeError. Todo eso es FAIL, no traceback.
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        None,
+        {},
+        {"models": None},
+        {"models": "nope"},
+        {"models": [{}]},
+        {"models": [{"id": "m1"}]},
+        {"models": ["x"]},
+        {"models": [{}] * 9},
+        # B1 del review P2-01: `(manifest.get("models") or [])` con 42/3.5/True
+        # devolvia el escalar y la comprehension reventaba con TypeError.
+        {"models": 42},
+        {"models": 3.5},
+        {"models": True},
+        3.5,
+        True,
+    ],
+)
+def test_check_manifest_fails_cleanly_on_malformed_manifest(
+    malformed: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert download.check_manifest(malformed) is False  # type: ignore[arg-type]
+    assert capsys.readouterr().err, "el FAIL debe explicarse en stderr"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"version": 1, "models": [{}]}',
+        '{"version": 1, "models": 42}',
+        "3.5",
+        "true",
+    ],
+)
+def test_check_manifest_malformed_manifest_has_no_traceback_via_check_flag(
+    raw: str,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """End-to-end `--check` con manifest roto: rc 1, mensaje, sin excepcion."""
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(raw, encoding="utf-8")
+    monkeypatch.setattr(download, "MANIFEST", manifest_file)
+    monkeypatch.setattr(download, "LOCK", tmp_path / "missing.lock")
+    monkeypatch.setattr(sys, "argv", ["download.py", "--check", "--only", "m-co-1"])
+
+    assert download.main() == 1
+    err = capsys.readouterr().err
+    assert "FAIL" in err, err
+
+
+def test_check_flag_fails_cleanly_on_malformed_lock_entries(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """FIND-1009 adyacente: una entrada no-dict en `manifest.lock` daba AttributeError."""
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps({"version": 1, "models": [{}]}), encoding="utf-8")
+    lock_file = tmp_path / "manifest.lock"
+    lock_file.write_text(json.dumps({"version": 1, "models": ["x", 7]}), encoding="utf-8")
+    monkeypatch.setattr(download, "MANIFEST", manifest_file)
+    monkeypatch.setattr(download, "LOCK", lock_file)
+    monkeypatch.setattr(sys, "argv", ["download.py", "--check"])
+
+    assert download.main() == 1
+    err = capsys.readouterr().err
+    assert "lock inválido" in err, err
+
+
+# R1 del review P2-01: `Counter(m.get("group") for m in models)` con `group` no
+# hasheable (lista/dict) -> TypeError: unhashable type, en vez de FAIL limpio.
+@pytest.mark.parametrize("bad_group", [["x"], {"a": 1}, 7, None])
+def test_check_manifest_fails_cleanly_on_unhashable_group(
+    bad_group: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    models = _sample_models()
+    models[0]["group"] = bad_group
+    assert download.check_manifest(_minimal_manifest(models, default="m-co-1")) is False
+    err = capsys.readouterr().err
+    assert "grupos" in err or "falta 'group'" in err, err
+
+
+# R2 del review P2-01: `merge_lock` era el cuarto consumidor del lock y lo leia
+# crudo (`e["id"]`), asi que `--update-lock` reventaba con TypeError/KeyError en
+# vez de regenerar. Ahora pasa por `load_lock_strict`.
+@pytest.mark.parametrize(
+    "raw",
+    ['{"models": ["x", 7]}', "null", "[{}]", '{"models": [{}]}', "no-json", '{"version": 1}'],
+)
+def test_merge_lock_survives_malformed_previous_lock(
+    raw: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_file = tmp_path / "manifest.lock"
+    lock_file.write_text(raw, encoding="utf-8")
+    monkeypatch.setattr(download, "LOCK", lock_file)
+
+    merged = download.merge_lock({"version": 1, "models": [{"id": "m1"}]})
+    assert [e["id"] for e in merged["models"]] == ["m1"]
+
+
+def test_merge_lock_still_merges_a_valid_previous_lock(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Contraprueba: el merge legitimo (lock previo valido) sigue acumulando."""
+    lock_file = tmp_path / "manifest.lock"
+    lock_file.write_text(
+        json.dumps({"version": 1, "models": [{"id": "m0", "repo": "o/m0", "rev": "1234567", "sha256": {}}]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(download, "LOCK", lock_file)
+
+    merged = download.merge_lock({"version": 1, "models": [{"id": "m1"}]})
+    assert [e["id"] for e in merged["models"]] == ["m0", "m1"]
 
 
 def test_download_rejects_unsafe_id_before_touching_disk(

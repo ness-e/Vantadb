@@ -126,8 +126,20 @@ def _contained_path(local_dir: pathlib.Path, rel: object) -> pathlib.Path:
     return resolved
 
 
+# FIND-1008: Windows normaliza el punto/espacio final y reserva nombres de
+# dispositivo, asi que `MODELS_DIR / "bge-small-en-v1.5."` aliasa el directorio
+# legitimo (escribe ahi sin pasar el guard) y `CON` resuelve a la consola. El
+# docstring prometia un componente unico en disco; estos dos casos lo rompian.
+_WIN_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
+    | {f"{prefix}{n}" for prefix in ("COM", "LPT") for n in range(1, 10)}
+    # Windows trata los digitos en superindice como digitos: COM¹ == COM1.
+    | {f"{prefix}{n}" for prefix in ("COM", "LPT") for n in ("¹", "²", "³")}
+)
+
+
 def _path_component_error(value: object) -> str | None:
-    """FIND-1003: motivo por el que `value` NO es un componente de ruta unico, o None.
+    """FIND-1003/1008: motivo por el que `value` NO es un componente de ruta unico, o None.
 
     `m["id"]` se une a MODELS_DIR sin guard (`local_dir = MODELS_DIR / mid` en `main`):
     un id con `..` mueve la BASE fuera del arbol de modelos y `_contained_path`
@@ -140,8 +152,12 @@ def _path_component_error(value: object) -> str | None:
         return "vacío"
     if value in (".", ".."):
         return f"es el segmento relativo {value!r}"
-    if "\x00" in value or "/" in value or "\\" in value:
-        return "contiene un separador de ruta o NUL"
+    if "\x00" in value or "/" in value or "\\" in value or ":" in value:
+        return "contiene un separador de ruta, NUL o ':' (ADS / unidad relativa)"
+    if value.rstrip(" .") != value:
+        return "termina en punto o espacio (Windows los normaliza: aliasa otro componente)"
+    if value.split(".")[0].upper() in _WIN_RESERVED:
+        return "es un nombre de dispositivo reservado de Windows"
     pure = pathlib.PurePath(value)
     win = pathlib.PureWindowsPath(value)
     if win.drive or win.root:
@@ -151,20 +167,80 @@ def _path_component_error(value: object) -> str | None:
     return None
 
 
-def validate_manifest_paths(manifest: dict) -> bool:
+def _model_entries(manifest: object) -> tuple[list[dict], int]:
+    """FIND-1009: entradas `models` que son dict, y cuantas cosas del molde estan mal.
+
+    `manifest` es dato no confiable (`manifest.json` de un fork/mirror): `models`
+    ausente/no-lista o entradas no-dict hacian reventar el chequeo con
+    `AttributeError` en vez de un FAIL limpio. El parseo vive aca, una sola vez.
+    """
+    if not isinstance(manifest, dict):
+        print(f"[check] FAIL manifest no es un objeto (got {type(manifest).__name__})", file=sys.stderr)
+        return [], 1
+    models = manifest.get("models")
+    if not isinstance(models, list):
+        print(f"[check] FAIL 'models' no es una lista (got {type(models).__name__})", file=sys.stderr)
+        return [], 1
+    entries: list[dict] = []
+    bad = 0
+    for i, m in enumerate(models):
+        if isinstance(m, dict):
+            entries.append(m)
+        else:
+            print(f"[check] FAIL models[{i}] no es un objeto (got {type(m).__name__})", file=sys.stderr)
+            bad += 1
+    return entries, bad
+
+
+def validate_manifest_paths(manifest: dict, models: list[dict] | None = None) -> bool:
     """FIND-1003: valida los campos del manifest que se convierten en rutas de disco.
 
     `id` es componente unico (medido: los 10 ids reales no traen separador) y `onnx`
     es ruta relativa contenida en el dir del modelo (sus valores legitimos traen
     subdirectorio, p.ej. `onnx/model.onnx`). No hay otros campos de ruta: el
     tokenizer se asume literal (`tokenizer.json`) y no existe clave `files`.
+
+    FIND-1008: la identidad de un modelo en disco no es el string del `id` sino la
+    ruta RESUELTA. NTFS pliega mayusculas y recorta el punto final, asi que dos ids
+    distintos (`bge-small-en-v1.5` / `BGE-SMALL-EN-V1.5`, o `m1` / `m1.`) apuntan al
+    MISMO directorio; con `delete_on_mismatch=True` eso borra y rellena el directorio
+    legitimo con el repo de otro manifest. Una sola comprobacion de colision sobre la
+    ruta resuelta cubre el caso de dos ids y el de un id que aliasa un dir existente.
     """
-    ok = True
-    for m in manifest.get("models", []):
+    if models is None:
+        models, bad = _model_entries(manifest)
+        ok = bad == 0
+    else:
+        ok = True
+    seen: dict[str, str] = {}
+    for m in models:
         mid = m.get("id")
         reason = _path_component_error(mid)
         if reason:
             print(f"[check] FAIL id {mid!r}: {reason}", file=sys.stderr)
+            ok = False
+            continue
+        try:
+            local = (MODELS_DIR / mid).resolve()
+        except (OSError, ValueError, RuntimeError) as e:
+            print(f"[check] FAIL id {mid!r}: ruta no resoluble ({e})", file=sys.stderr)
+            ok = False
+            continue
+        key = str(local).casefold()
+        if key in seen:
+            print(
+                f"[check] FAIL ids {seen[key]!r} y {mid!r} colisionan en la misma ruta de disco "
+                f"{local} (casefold: NTFS pliega mayusculas)",
+                file=sys.stderr,
+            )
+            ok = False
+        else:
+            seen[key] = mid
+        if local.exists() and local.name != mid:
+            print(
+                f"[check] FAIL id {mid!r} aliasa el directorio existente {local.name!r} ({local})",
+                file=sys.stderr,
+            )
             ok = False
             continue
         onnx_rel = m.get("onnx")
@@ -203,6 +279,10 @@ def load_lock_strict() -> dict:
     data = json.loads(LOCK.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise ValueError(f"manifest.lock inválido (falta lista 'models'): {LOCK}")
+    # FIND-1009 (adyacente): el lock es dato no confiable; una entrada no-dict hacia
+    # reventar a todos sus consumidores con AttributeError. Se rechaza en la raiz.
+    if not all(isinstance(e, dict) for e in data["models"]):
+        raise ValueError(f"manifest.lock inválido (entradas 'models' deben ser objetos): {LOCK}")
     return data
 
 
@@ -272,15 +352,19 @@ def verify_dir_against_lock(
 
 
 def merge_lock(new_entries: dict) -> dict:
-    """Lock acumulativo: lee lock previo, merge por id (reemplaza si duplicado)."""
+    """Lock acumulativo: lee lock previo, merge por id (reemplaza si duplicado).
+
+    FIND-1009 adyacente: el lock previo es dato no confiable y este era el cuarto
+    consumidor que lo leia crudo (`e["id"]` -> TypeError/KeyError con `[{}]`, `None`
+    o entradas no-dict). Pasa por el mismo parseo fail-closed que los otros tres.
+    """
     existing: list[dict] = []
     if LOCK.exists():
         try:
-            prev = json.loads(LOCK.read_text(encoding="utf-8"))
-            existing = prev.get("models", [])
-        except Exception:
-            existing = []
-    by_id = {e["id"]: e for e in existing}
+            existing = load_lock_strict()["models"]
+        except (OSError, ValueError) as e:
+            print(f"[warn] manifest.lock previo invalido, se regenera sin merge ({e})", file=sys.stderr)
+    by_id = {e["id"]: e for e in existing if isinstance(e.get("id"), str)}
     for e in new_entries["models"]:
         by_id[e["id"]] = e
     return {"version": new_entries["version"], "models": list(by_id.values())}
@@ -322,23 +406,24 @@ def filter_models(manifest: dict, args: argparse.Namespace) -> list[dict]:
     return models
 
 
-def check_manifest(manifest: dict) -> bool:
+def check_manifest(manifest: dict, models: list[dict] | None = None) -> bool:
     ok = True
-    ids = set()
-    # FIND-1003: primero la forma de los campos que se usan como ruta en disco.
-    if not validate_manifest_paths(manifest):
+    # FIND-1009: `manifest` es dato no confiable. El parseo vive en `_model_entries`
+    # (una sola vez); `main --check` reusa el mismo resultado en vez de repetirlo.
+    if models is None:
+        models, malformed = _model_entries(manifest)
+        if malformed:
+            ok = False
+    manifest = manifest if isinstance(manifest, dict) else {}
+    # FIND-1003/1008: la forma de los campos que se usan como ruta en disco, y la
+    # colision de ids sobre la ruta resuelta (casefold / punto final / 8.3).
+    if not validate_manifest_paths(manifest, models):
         ok = False
-    for m in manifest.get("models", []):
+    for m in models:
         for field in ("id", "repo", "rev", "dim", "langs", "license", "group"):
             if field not in m:
                 print(f"[check] FAIL {m.get('id','?')}: falta '{field}'", file=sys.stderr)
                 ok = False
-        mid = m.get("id")
-        if isinstance(mid, str):
-            if mid in ids:
-                print(f"[check] FAIL duplicado id {mid}", file=sys.stderr)
-                ok = False
-            ids.add(mid)
         if not isinstance(m.get("dim"), int) or m["dim"] not in (384, 512, 768, 1024, 4096):
             print(f"[check] FAIL {m.get('id')}: dim inválida {m.get('dim')}", file=sys.stderr)
             ok = False
@@ -350,29 +435,33 @@ def check_manifest(manifest: dict) -> bool:
             print(f"[check] FAIL {m.get('id')}: onnx debe ser str o null", file=sys.stderr)
             ok = False
     # Al menos 9 modelos esperados
-    num_models = len(manifest.get("models", []))
+    num_models = len(models)
     if num_models < 9:
         print(f"[check] FAIL manifest debe tener al menos 9 modelos, tiene {num_models}", file=sys.stderr)
         ok = False
     # FIND-384: default se valida contra los ids del propio manifest (fuente
     # única de verdad), sin literal duplicado del modelo por defecto.
     default_id = manifest.get("default")
-    model_ids = {m.get("id") for m in manifest.get("models", []) if isinstance(m.get("id"), str)}
+    model_ids = {m.get("id") for m in models if isinstance(m.get("id"), str)}
     if not isinstance(default_id, str) or default_id not in model_ids:
         print(f"[check] FAIL default '{default_id}' no existe entre los ids del manifest", file=sys.stderr)
         ok = False
-    elif any(m.get("id") == default_id and "exception" in m for m in manifest.get("models", [])):
+    elif any(m.get("id") == default_id and "exception" in m for m in models):
         print(f"[check] FAIL default '{default_id}' apunta a un modelo con exception", file=sys.stderr)
         ok = False
     # balance grupos base (en>=3, es>=3, combined>=3)
+    # FIND-1009 adyacente: `group` es dato no confiable; un valor no-hashable
+    # (lista/dict) daba `TypeError: unhashable type` en el Counter. Solo cuenta strs
+    # (el campo faltante ya se reporto arriba).
     from collections import Counter
-    cnt = Counter(m["group"] for m in manifest.get("models", []))
+
+    cnt = Counter(g for g in (m.get("group") for m in models) if isinstance(g, str))
     if cnt["en"] < 3 or cnt["es"] < 3 or cnt["combined"] < 3:
         print(f"[check] FAIL balance grupos en={cnt['en']} es={cnt['es']} combined={cnt['combined']} (esperado en>=3, es>=3, combined>=3)", file=sys.stderr)
         ok = False
     # Qwen3 exception
-    qwen = [m for m in manifest.get("models", []) if m["id"] == "qwen3-embedding-8b"]
-    if not qwen or "exception" not in qwen[0] or qwen[0]["onnx"] is not None:
+    qwen = [m for m in models if m.get("id") == "qwen3-embedding-8b"]
+    if not qwen or "exception" not in qwen[0] or qwen[0].get("onnx") is not None:
         print("[check] FAIL qwen3-embedding-8b debe tener exception y onnx=null", file=sys.stderr)
         ok = False
     if ok:
@@ -385,12 +474,18 @@ def main() -> int:
     manifest = load_manifest()
 
     if args.check:
-        ok = check_manifest(manifest)
+        # FIND-1009: un solo parseo para todo el camino `--check` (el FAIL del molde
+        # roto lo emite `_model_entries`, no una comprehension que revienta con
+        # `TypeError` cuando `models` es `42`).
+        models, malformed = _model_entries(manifest)
+        ok = check_manifest(manifest, models)
+        if malformed:
+            ok = False
         # --only: check por modelo, no global (pre-mortem FIND-71)
         if args.only:
             raw_wanted = {s.strip() for s in args.only.split(",") if s.strip()}
             wanted = {ALIAS_MAP.get(k, k) for k in raw_wanted}
-            targets = [m for m in manifest.get("models", []) if isinstance(m["id"], str) and m["id"] in wanted]
+            targets = [m for m in models if isinstance(m.get("id"), str) and m["id"] in wanted]
             missing = wanted - {m["id"] for m in targets}
             if missing:
                 print(f"[check] FAIL ids no encontrados: {sorted(missing)}", file=sys.stderr)
@@ -405,7 +500,7 @@ def main() -> int:
         # lock: fail-closed — manifest.lock obligatorio, 1:1 para todos los modelos ONNX
         try:
             lock = load_lock_strict()
-            by_id = {m["id"]: m for m in manifest.get("models", []) if isinstance(m["id"], str)}
+            by_id = {m["id"]: m for m in models if isinstance(m.get("id"), str)}
             lock_by_id = {e.get("id"): e for e in lock.get("models", []) if e.get("id")}
             bad = 0
             for e in lock.get("models", []):
@@ -425,16 +520,16 @@ def main() -> int:
                             print(f"[check] FAIL lock {e.get('id')} sha256[{rel}] no es hex-64: {h!r}", file=sys.stderr)
                             bad += 1
                             ok = False
-            for m in manifest.get("models", []):
+            for m in models:
                 if m.get("onnx") is None:
                     continue
-                entry = lock_by_id.get(m["id"])
+                entry = lock_by_id.get(m.get("id"))
                 if entry is None:
-                    print(f"[check] FAIL modelo ONNX '{m['id']}' falta en manifest.lock", file=sys.stderr)
+                    print(f"[check] FAIL modelo ONNX '{m.get('id')}' falta en manifest.lock", file=sys.stderr)
                     bad += 1
                     ok = False
                 elif m["onnx"] not in (entry.get("sha256") or {}):
-                    print(f"[check] FAIL lock '{m['id']}': falta '{m['onnx']}' en sha256", file=sys.stderr)
+                    print(f"[check] FAIL lock '{m.get('id')}': falta '{m['onnx']}' en sha256", file=sys.stderr)
                     bad += 1
                     ok = False
             if bad == 0:
