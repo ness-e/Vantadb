@@ -58,6 +58,19 @@ pub(crate) fn detect_shard_count(base_path: &Path) -> Option<usize> {
     max_idx.map(|m| m + 1)
 }
 
+/// FIND-186: the guard aborts instead of repairing, so the message is the only
+/// place an operator can learn that a repair path exists. Both incoherence
+/// branches share this hint so the command cannot drift between them.
+///
+/// It names the command shape, not a path: `verify_shard_counts` only receives
+/// counts, and the operator already has the `--db` they passed in.
+///
+/// Salvage is **destructive** — [`salvage`] truncates every shard to the
+/// coherent prefix and quarantines the tail — so the hint carries the same
+/// "on a copy first" warning as [`Error::recovery_hint`], and says out loud
+/// what gets discarded instead of calling it a plain repair.
+const SALVAGE_HINT: &str = " Inspect first with `vanta-cli wal salvage --dry-run` on a copy, with the same --db; the non-dry run truncates each shard to the coherent prefix (the discarded tail is quarantined next to the shard, not deleted).";
+
 /// Validate that per-shard record counts are consistent with round-robin
 /// distribution (ERR-011). Writes land round-robin: shard `s` receives a new
 /// record only after every shard `< s` has reached the same local position, so
@@ -72,7 +85,7 @@ pub(crate) fn verify_shard_counts(shard_counts: &[u64]) -> Option<String> {
         for (i, &count) in shard_counts.iter().enumerate() {
             if count + 1 < max_count {
                 return Some(format!(
-                    "WAL shard {i} is truncated: {count} durable records, but round-robin requires at least {}; aborting recovery instead of silently dropping data",
+                    "WAL shard {i} is truncated: {count} durable records, but round-robin requires at least {}; aborting recovery instead of silently dropping data.{SALVAGE_HINT}",
                     max_count - 1
                 ));
             }
@@ -82,7 +95,7 @@ pub(crate) fn verify_shard_counts(shard_counts: &[u64]) -> Option<String> {
         for i in 1..shard_counts.len() {
             if shard_counts[i] > shard_counts[i - 1] {
                 return Some(format!(
-                    "WAL shard {i} has {} records, more than the {} in shard {}; round-robin order broken (truncated tail); aborting recovery instead of silently dropping data",
+                    "WAL shard {i} has {} records, more than the {} in shard {}; round-robin order broken (truncated tail); aborting recovery instead of silently dropping data.{SALVAGE_HINT}",
                     shard_counts[i],
                     shard_counts[i - 1],
                     i - 1
@@ -1052,6 +1065,60 @@ mod tests {
                 "expected shard {shard} in error for {counts:?}: {message}"
             );
         }
+    }
+
+    /// FIND-186: the guard aborts (it does not repair), so the message is the
+    /// only place an operator learns that a repair path exists. It must name
+    /// the offending shard, the kind of incoherence, and the command — a bare
+    /// "aborting recovery" leaves the opt-in salvage undiscoverable.
+    ///
+    /// It must also warn that the command is **destructive** and to try it on a
+    /// copy first: salvage truncates every shard to the coherent prefix. A hint
+    /// that just says "repair" invites paste-and-run against production.
+    #[test]
+    fn test_shard_incoherence_message_is_actionable() {
+        // Shard 1 lost its tail: 2 in shard 0, 0 in shard 1.
+        let truncated = verify_shard_counts(&[2, 0]).expect("incoherent");
+        assert!(
+            truncated.contains("shard 1"),
+            "shard not named: {truncated}"
+        );
+        assert!(
+            truncated.contains("truncated"),
+            "kind not named: {truncated}"
+        );
+        assert!(
+            truncated.contains("vanta-cli wal salvage"),
+            "repair command not named: {truncated}"
+        );
+        assert!(
+            truncated.contains("--dry-run"),
+            "inspect step not named: {truncated}"
+        );
+        assert!(
+            truncated.contains("on a copy"),
+            "the destructive command needs a dry run on a copy first: {truncated}"
+        );
+        assert!(
+            truncated.contains("quarantin"),
+            "the discarded tail must be reported as quarantined, not deleted: {truncated}"
+        );
+
+        // Shard 1 ahead of shard 0: round-robin order broken.
+        let broken = verify_shard_counts(&[1, 2]).expect("incoherent");
+        assert!(broken.contains("shard 1"), "shard not named: {broken}");
+        assert!(
+            broken.contains("round-robin order broken"),
+            "kind not named: {broken}"
+        );
+        assert!(
+            broken.contains("vanta-cli wal salvage"),
+            "repair command not named: {broken}"
+        );
+        assert!(
+            broken.contains("on a copy"),
+            "destructive-command warning missing: {broken}"
+        );
     }
 
     /// Helper: remove shard files for cleanup.

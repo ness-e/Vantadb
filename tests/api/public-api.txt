@@ -3956,6 +3956,53 @@ impl core::marker::Unpin for vantadb::metrics::RecallStrategy
 impl core::marker::UnsafeUnpin for vantadb::metrics::RecallStrategy
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::metrics::RecallStrategy
 impl core::panic::unwind_safe::UnwindSafe for vantadb::metrics::RecallStrategy
+pub struct vantadb::metrics::DiagnosticsPolicy
+pub vantadb::metrics::DiagnosticsPolicy::local_metrics_enabled: bool
+pub vantadb::metrics::DiagnosticsPolicy::remote_upload_enabled: bool
+impl core::clone::Clone for vantadb::metrics::DiagnosticsPolicy
+pub fn vantadb::metrics::DiagnosticsPolicy::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::metrics::DiagnosticsPolicy
+impl core::cmp::PartialEq for vantadb::metrics::DiagnosticsPolicy
+pub fn vantadb::metrics::DiagnosticsPolicy::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::metrics::DiagnosticsPolicy
+pub fn vantadb::metrics::DiagnosticsPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::metrics::DiagnosticsPolicy
+impl core::marker::StructuralPartialEq for vantadb::metrics::DiagnosticsPolicy
+impl serde_core::ser::Serialize for vantadb::metrics::DiagnosticsPolicy
+pub fn vantadb::metrics::DiagnosticsPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::metrics::DiagnosticsPolicy
+impl core::marker::Send for vantadb::metrics::DiagnosticsPolicy
+impl core::marker::Sync for vantadb::metrics::DiagnosticsPolicy
+impl core::marker::Unpin for vantadb::metrics::DiagnosticsPolicy
+impl core::marker::UnsafeUnpin for vantadb::metrics::DiagnosticsPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::metrics::DiagnosticsPolicy
+impl core::panic::unwind_safe::UnwindSafe for vantadb::metrics::DiagnosticsPolicy
+pub struct vantadb::metrics::DiagnosticsSnapshot
+pub vantadb::metrics::DiagnosticsSnapshot::arch: &'static str
+pub vantadb::metrics::DiagnosticsSnapshot::engine_version: &'static str
+pub vantadb::metrics::DiagnosticsSnapshot::memory: vantadb::metrics::MemoryBreakdownSnapshot
+pub vantadb::metrics::DiagnosticsSnapshot::operational: vantadb::metrics::OperationalMetricsSnapshot
+pub vantadb::metrics::DiagnosticsSnapshot::os: &'static str
+pub vantadb::metrics::DiagnosticsSnapshot::policy: vantadb::metrics::DiagnosticsPolicy
+pub vantadb::metrics::DiagnosticsSnapshot::schema_version: &'static str
+impl core::clone::Clone for vantadb::metrics::DiagnosticsSnapshot
+pub fn vantadb::metrics::DiagnosticsSnapshot::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::metrics::DiagnosticsSnapshot
+impl core::cmp::PartialEq for vantadb::metrics::DiagnosticsSnapshot
+pub fn vantadb::metrics::DiagnosticsSnapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::metrics::DiagnosticsSnapshot
+pub fn vantadb::metrics::DiagnosticsSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::metrics::DiagnosticsSnapshot
+impl core::marker::StructuralPartialEq for vantadb::metrics::DiagnosticsSnapshot
+impl serde_core::ser::Serialize for vantadb::metrics::DiagnosticsSnapshot
+pub fn vantadb::metrics::DiagnosticsSnapshot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::metrics::DiagnosticsSnapshot
+impl core::marker::Send for vantadb::metrics::DiagnosticsSnapshot
+impl core::marker::Sync for vantadb::metrics::DiagnosticsSnapshot
+impl core::marker::Unpin for vantadb::metrics::DiagnosticsSnapshot
+impl core::marker::UnsafeUnpin for vantadb::metrics::DiagnosticsSnapshot
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::metrics::DiagnosticsSnapshot
+impl core::panic::unwind_safe::UnwindSafe for vantadb::metrics::DiagnosticsSnapshot
 pub struct vantadb::metrics::MemoryBreakdownSnapshot
 pub vantadb::metrics::MemoryBreakdownSnapshot::hnsw_logical_bytes: u64
 pub vantadb::metrics::MemoryBreakdownSnapshot::hnsw_nodes_count: u64
@@ -3981,6 +4028,8 @@ impl core::fmt::Debug for vantadb::metrics::MemoryBreakdownSnapshot
 pub fn vantadb::metrics::MemoryBreakdownSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for vantadb::metrics::MemoryBreakdownSnapshot
 impl core::marker::StructuralPartialEq for vantadb::metrics::MemoryBreakdownSnapshot
+impl serde_core::ser::Serialize for vantadb::metrics::MemoryBreakdownSnapshot
+pub fn vantadb::metrics::MemoryBreakdownSnapshot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl core::marker::Freeze for vantadb::metrics::MemoryBreakdownSnapshot
 impl core::marker::Send for vantadb::metrics::MemoryBreakdownSnapshot
 impl core::marker::Sync for vantadb::metrics::MemoryBreakdownSnapshot
@@ -4060,6 +4109,8 @@ impl core::fmt::Debug for vantadb::metrics::OperationalMetricsSnapshot
 pub fn vantadb::metrics::OperationalMetricsSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for vantadb::metrics::OperationalMetricsSnapshot
 impl core::marker::StructuralPartialEq for vantadb::metrics::OperationalMetricsSnapshot
+impl serde_core::ser::Serialize for vantadb::metrics::OperationalMetricsSnapshot
+pub fn vantadb::metrics::OperationalMetricsSnapshot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl core::marker::Freeze for vantadb::metrics::OperationalMetricsSnapshot
 impl core::marker::Send for vantadb::metrics::OperationalMetricsSnapshot
 impl core::marker::Sync for vantadb::metrics::OperationalMetricsSnapshot
@@ -4067,8 +4118,11 @@ impl core::marker::Unpin for vantadb::metrics::OperationalMetricsSnapshot
 impl core::marker::UnsafeUnpin for vantadb::metrics::OperationalMetricsSnapshot
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::metrics::OperationalMetricsSnapshot
 impl core::panic::unwind_safe::UnwindSafe for vantadb::metrics::OperationalMetricsSnapshot
+pub const vantadb::metrics::DIAGNOSTICS_SCHEMA_VERSION: &str
 pub fn vantadb::metrics::brute_fallback_queries() -> u64
 pub fn vantadb::metrics::check_brute_fallback_ratio()
+pub fn vantadb::metrics::dump_diagnostics() -> vantadb::metrics::DiagnosticsSnapshot
+pub fn vantadb::metrics::dump_diagnostics_from(core::option::Option<&str>, core::option::Option<&str>) -> vantadb::metrics::DiagnosticsSnapshot
 pub fn vantadb::metrics::export_metrics_text() -> alloc::string::String
 pub fn vantadb::metrics::memory_breakdown_snapshot() -> vantadb::metrics::MemoryBreakdownSnapshot
 pub fn vantadb::metrics::operational_metrics_snapshot() -> vantadb::metrics::OperationalMetricsSnapshot
@@ -4117,6 +4171,7 @@ pub fn vantadb::metrics::record_text_postings_written(u64)
 pub fn vantadb::metrics::record_vanta_error(&str)
 pub fn vantadb::metrics::record_vector_index_routing(vantadb::index_port::IndexType)
 pub fn vantadb::metrics::total_filtered_vector_queries() -> u64
+pub fn vantadb::metrics::write_diagnostics_snapshot(&std::path::Path) -> vantadb::error::Result<()>
 pub mod vantadb::migration
 pub enum vantadb::migration::FormatKind
 pub vantadb::migration::FormatKind::File

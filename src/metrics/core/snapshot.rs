@@ -1,5 +1,7 @@
 //! Metric snapshot types for runtime introspection.
 
+use serde::Serialize;
+
 /// Per-subsystem memory breakdown snapshot.
 ///
 /// These values are **observational**, not accounting-grade. RSS and virtual
@@ -9,7 +11,7 @@
 /// `core::_get_rss_virt`); `sysinfo::Process` is only the fallback when the
 /// native call fails. HNSW node count and cache entries are logical counters
 /// maintained by the engine.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct MemoryBreakdownSnapshot {
     /// Process resident set size in bytes (OS-reported).
     pub process_rss_bytes: u64,
@@ -40,7 +42,7 @@ pub struct MemoryBreakdownSnapshot {
 }
 
 /// Point-in-time snapshot of all operational metrics counters and latencies.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct OperationalMetricsSnapshot {
     /// Engine startup duration in milliseconds.
     pub startup_ms: u64,
