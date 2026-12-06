@@ -137,3 +137,14 @@ tags: [vantadb, avance, docs]
 | `FIND-1002` | path traversal en el lock cerrado | `142356d63` |
 | `FIND-1003` | id del manifest validado como componente | `57d8bffa1` |
 | `FIND-912` | bench local reproducible (meta con seed/params/entorno) | `68f15efcf` |
+
+### Cierres del lote (2026-12-06)
+
+- `FIND-260`
+- `FIND-270`
+- `FIND-457`
+- `FIND-1005`
+- `FIND-1008`
+- `FIND-1009`
+- `FIND-1014`
+- `FIND-1015`

@@ -1355,3 +1355,11 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 |---|---|---|
 | `FIND-479` | el node lock se transforma por clave, no por posicion | `e60fa4a2d` |
 | `FIND-673` | benchmarks con version, fecha e interprete en cada tabla | `5f4282a1a` |
+
+### Cierres del lote (2026-12-06)
+
+- `FIND-240`
+- `FIND-254`
+- `FIND-945`
+- `FIND-977`
+- `FIND-978`

@@ -662,3 +662,12 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 |---|---|---|
 | `FIND-285` | vanta-memory consulta con IQL delegando en el core | `35785354c` |
 | `FIND-286` | RecallConfig expone y aplica los 4 filtros | `78de05008` |
+
+### Cierres del lote (2026-12-06)
+
+- `FIND-223`
+- `FIND-279`
+- `FIND-287`
+- `FIND-288`
+- `FIND-294`
+- `FIND-295`

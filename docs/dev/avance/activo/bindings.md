@@ -1897,3 +1897,10 @@ resultado aunque el codigo "funcione".
 | ID | Qué se cerró | Commit |
 |---|---|---|
 | `FIND-168` | el MCP no reporta exito sin escribir estado | `dcd4748aa` |
+
+### Cierres del lote (2026-12-06)
+
+- `FIND-243`
+- `FIND-310`
+- `FIND-325`
+- `FIND-326`

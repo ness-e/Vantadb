@@ -1686,3 +1686,7 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 | `FIND-262` | el gate de release rechaza pre-releases | `9fe954092` |
 | `FIND-1004` | pytest embeddings/ corre en cada PR | `6266a0800` |
 | `FIND-1012` | el check de supply chain entra en REQUIRED | `40b910a7d` |
+
+### Cierres del lote (2026-12-06)
+
+- `FIND-1007`

@@ -2688,3 +2688,15 @@ el propio SDK ya usa— los arregla a los tres.
 | `FIND-569` | TEMPERATURE ya no es un no-op silencioso | `0c1b04466` |
 | `FIND-595` | el AEAD del backend se ejerce de verdad: el test existe y ahora GATEA (FIND-1015 puso `--features encryption` en la lane `test`) | `eb6fcb170` + `c7e82e956` |
 | `FIND-570` | fila agregada con SYNTHETIC_ROW_ID reservado | `0c1b04466` |
+
+### Cierres del lote (2026-12-06)
+
+- `FIND-220`
+
+- `FIND-183`
+- `FIND-186`
+- `FIND-188`
+- `FIND-247`
+- `FIND-548`
+- `FIND-549`
+- `FIND-630`
