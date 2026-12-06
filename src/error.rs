@@ -517,11 +517,18 @@ impl Error {
                 Some("Delete records or increase the namespace quota limit")
             }
             // FIND-109: truncated-shard abort (ERR-011) is fail-closed by
-            // design; point the operator at the explicit opt-in repair path.
+            // design; point the operator at the explicit opt-in salvage path.
             // `code()` stays VANTADB_IO_ERROR (no wire compat change).
-            Error::Wal(_) => {
-                Some("Run 'vanta-cli wal salvage --dry-run' on a copy, then without it to repair")
-            }
+            //
+            // FIND-1019: salvage is **destructive** - it truncates the segment
+            // to its coherent prefix and quarantines the discarded tail. The
+            // hint used to call that "repair", which reads as lossless. Same
+            // wording as `SALVAGE_HINT` in `wal_sharded.rs`.
+            Error::Wal(_) => Some(
+                "Run 'vanta-cli wal salvage --dry-run' on a copy with the same --db first: \
+                 the non-dry run truncates the WAL to its coherent prefix and quarantines \
+                 the discarded tail",
+            ),
             _ => None,
         }
     }
@@ -1037,10 +1044,31 @@ mod tests {
 
     #[test]
     fn recovery_hint_for_wal_points_at_salvage() {
-        // FIND-109: ERR-011 abort must guide to the opt-in repair path.
+        // FIND-109: ERR-011 abort must guide to the opt-in salvage path.
         let e = Error::wal_error("WAL shard 1 is truncated: 39 durable records");
         assert!(e.recovery_hint().unwrap().contains("wal salvage"));
         assert_eq!(e.code(), "VANTADB_IO_ERROR");
+    }
+
+    #[test]
+    fn recovery_hint_for_wal_states_that_salvage_is_destructive() {
+        // FIND-1019: `wal salvage` truncates the segment and quarantines the
+        // discarded tail. The hint called that "repair", which an operator
+        // reads as lossless - both facts have to be in the text.
+        let e = Error::wal_error("WAL shard 0 is truncated");
+        let hint = e.recovery_hint().expect("WAL errors carry a hint");
+        assert!(
+            !hint.to_ascii_lowercase().contains("repair"),
+            "salvage is destructive, the hint must not call it repair: {hint}"
+        );
+        assert!(
+            hint.contains("truncat"),
+            "the hint must name the truncation: {hint}"
+        );
+        assert!(
+            hint.contains("quarantin"),
+            "the hint must name the quarantine of the discarded tail: {hint}"
+        );
     }
 
     // ── ChainedError ──

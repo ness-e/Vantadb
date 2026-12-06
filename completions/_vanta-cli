@@ -2097,7 +2097,7 @@ _vanta-cli__subcmd__help__subcmd__wal_commands() {
     local commands; commands=(
 'compact:Compact the WAL\: flush all data, archive the current WAL file, and start a fresh one' \
 'vacuum:Remove tombstoned nodes from HNSW and reclaim space' \
-'salvage:Salvage a truncated sharded WAL (FIND-109, opt-in)\: replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit repair path' \
+'salvage:Salvage a truncated sharded WAL (FIND-109, opt-in)\: replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit salvage path, and it is **destructive**\: it truncates the segment to the coherent prefix and quarantines the discarded tail (FIND-1019)' \
     )
     _describe -t commands 'vanta-cli help wal commands' commands "$@"
 }
@@ -2383,7 +2383,7 @@ _vanta-cli__subcmd__wal_commands() {
     local commands; commands=(
 'compact:Compact the WAL\: flush all data, archive the current WAL file, and start a fresh one' \
 'vacuum:Remove tombstoned nodes from HNSW and reclaim space' \
-'salvage:Salvage a truncated sharded WAL (FIND-109, opt-in)\: replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit repair path' \
+'salvage:Salvage a truncated sharded WAL (FIND-109, opt-in)\: replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit salvage path, and it is **destructive**\: it truncates the segment to the coherent prefix and quarantines the discarded tail (FIND-1019)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vanta-cli wal commands' commands "$@"
@@ -2398,7 +2398,7 @@ _vanta-cli__subcmd__wal__subcmd__help_commands() {
     local commands; commands=(
 'compact:Compact the WAL\: flush all data, archive the current WAL file, and start a fresh one' \
 'vacuum:Remove tombstoned nodes from HNSW and reclaim space' \
-'salvage:Salvage a truncated sharded WAL (FIND-109, opt-in)\: replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit repair path' \
+'salvage:Salvage a truncated sharded WAL (FIND-109, opt-in)\: replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit salvage path, and it is **destructive**\: it truncates the segment to the coherent prefix and quarantines the discarded tail (FIND-1019)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vanta-cli wal help commands' commands "$@"

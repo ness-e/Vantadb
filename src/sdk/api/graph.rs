@@ -26,6 +26,29 @@ pub(crate) const LABEL_SUPERSEDED_BY: &str = "superseded_by";
 pub(crate) const LABEL_SUPERSEDES_EDGE: &str = "supersedes_edge";
 pub(crate) const LABEL_DERIVED_FROM: &str = "derived_from";
 
+/// Ids marked in the Tombstones partition, resolved **once** per traversal.
+///
+/// FIND-1021: `get_many` already drops rows whose vector-store header is
+/// tombstoned, but the ids of a graph export come from a raw
+/// `scan_keys(Default)`, so the partition is the second (legacy) marker and has
+/// to be consulted. Once per traversal, not once per node.
+///
+/// ponytail: no cap — the partition is only read here and only
+/// `purge_permanent` deletes from it (same ceiling `physical_plan::scan`
+/// declares); a writer that starts filling it needs a declared limit
+/// (`memory-budget.md` R-4).
+fn tombstone_ids(
+    engine: &crate::storage::StorageEngine,
+) -> Result<std::collections::HashSet<u128>> {
+    let mut ids = std::collections::HashSet::new();
+    for key_bytes in engine.backend.scan_keys(BackendPartition::Tombstones)? {
+        if let Ok(arr) = <[u8; 16]>::try_from(key_bytes.as_slice()) {
+            ids.insert(u128::from_le_bytes(arr));
+        }
+    }
+    Ok(ids)
+}
+
 impl Embedded {
     /// Insert or update a node directly. The `input` provides id, content, vector, and fields.
     #[tracing::instrument(skip(self), err)]
@@ -328,9 +351,14 @@ impl Embedded {
                 Some(u128::from_le_bytes(arr))
             })
             .collect();
+        // FIND-1021: resolve the Tombstones partition once per traversal. The
+        // old loop called `engine.is_deleted(node.id)` per node - one backend
+        // GET each, the same N+1 `FIND-567` removed from `physical_scan` and the
+        // vector path.
+        let tombstones = tombstone_ids(&engine)?;
         let mut out = Vec::new();
         for mut node in engine.get_many(&ids)? {
-            if engine.is_deleted(node.id)? {
+            if tombstones.contains(&node.id) {
                 continue;
             }
             if node
@@ -421,5 +449,143 @@ impl Embedded {
                 QueryResult::StaleContext { node_id }
             }
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(missing_docs)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendCapabilities, BackendWriteOp, Scannable, StorageBackend};
+    use crate::config::Config;
+    use crate::storage::StorageEngine;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// Counting decorator: FIND-1021 measures the tombstone I/O a traversal does.
+    /// Test-only: production code never counts.
+    struct ProbeBackend {
+        inner: Arc<dyn StorageBackend>,
+        tombstone_gets: AtomicUsize,
+        tombstone_scans: AtomicUsize,
+    }
+
+    impl Scannable for ProbeBackend {
+        fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+            if partition == BackendPartition::Tombstones {
+                self.tombstone_scans.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.scan(partition)
+        }
+
+        fn scan_prefix_iter<'a>(
+            &'a self,
+            partition: BackendPartition,
+            prefix: &'a [u8],
+        ) -> Result<Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a>> {
+            self.inner.scan_prefix_iter(partition, prefix)
+        }
+    }
+
+    impl StorageBackend for ProbeBackend {
+        fn put(&self, partition: BackendPartition, key: &[u8], value: &[u8]) -> Result<()> {
+            self.inner.put(partition, key, value)
+        }
+
+        fn get(&self, partition: BackendPartition, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if partition == BackendPartition::Tombstones {
+                self.tombstone_gets.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.get(partition, key)
+        }
+
+        fn delete(&self, partition: BackendPartition, key: &[u8]) -> Result<()> {
+            self.inner.delete(partition, key)
+        }
+
+        fn write_batch(&self, ops: Vec<BackendWriteOp>) -> Result<()> {
+            self.inner.write_batch(ops)
+        }
+
+        fn capabilities(&self) -> BackendCapabilities {
+            self.inner.capabilities()
+        }
+    }
+
+    /// In-memory `Embedded` whose backend counts tombstone probes.
+    fn probe_embedded() -> (Embedded, Arc<StorageEngine>, Arc<ProbeBackend>) {
+        let config = Config {
+            backend_kind: crate::storage::BackendKind::InMemory,
+            read_only: false,
+            ..Config::default()
+        };
+        let mut engine =
+            StorageEngine::open_with_config(":memory:", Some(config)).expect("open in-memory");
+        let probe = Arc::new(ProbeBackend {
+            inner: engine.backend.clone(),
+            tombstone_gets: AtomicUsize::new(0),
+            tombstone_scans: AtomicUsize::new(0),
+        });
+        engine.backend = probe.clone();
+        let engine = Arc::new(engine);
+        (Embedded::from_engine(engine.clone()), engine, probe)
+    }
+
+    fn graph_node(id: u128) -> UnifiedNode {
+        let mut node = UnifiedNode::new(id);
+        node.set_field("type", FieldValue::String("Probe".into()));
+        node
+    }
+
+    /// FIND-1021: the traversal asked the Tombstones partition once **per node**
+    /// (`is_deleted` → `backend.get`). The set is resolved once per traversal, so
+    /// exporting N nodes costs O(1) tombstone I/O, not O(N).
+    #[test]
+    fn f1021_collect_graph_nodes_probes_tombstones_once() {
+        let (db, engine, probe) = probe_embedded();
+        for i in 0..50u128 {
+            engine.insert(&graph_node(9_000 + i)).expect("insert");
+        }
+        let gets_before = probe.tombstone_gets.load(Ordering::SeqCst);
+        let scans_before = probe.tombstone_scans.load(Ordering::SeqCst);
+
+        let records = db.collect_graph_nodes().expect("collect graph nodes");
+        assert_eq!(records.len(), 50, "every live node is exported");
+
+        assert_eq!(
+            probe.tombstone_gets.load(Ordering::SeqCst) - gets_before,
+            0,
+            "no per-node `is_deleted` backend GET"
+        );
+        assert_eq!(
+            probe.tombstone_scans.load(Ordering::SeqCst) - scans_before,
+            1,
+            "the tombstone set is resolved exactly once per traversal"
+        );
+    }
+
+    /// FIND-1021 (P2-01): the cost test alone would stay green if the tombstone
+    /// filter stopped working. A node whose id is in the Tombstones partition
+    /// must not be exported.
+    #[test]
+    fn f1021_tombstoned_node_is_not_exported() {
+        let (db, engine, _probe) = probe_embedded();
+        engine.insert(&graph_node(9_100)).expect("insert live");
+        engine.insert(&graph_node(9_101)).expect("insert dead");
+        engine
+            .put_to_partition(BackendPartition::Tombstones, &9_101u128.to_le_bytes(), b"1")
+            .expect("write tombstone");
+
+        let exported: Vec<u128> = db
+            .collect_graph_nodes()
+            .expect("collect graph nodes")
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(
+            exported,
+            vec![9_100],
+            "the tombstoned id must be excluded; the live one must survive"
+        );
     }
 }

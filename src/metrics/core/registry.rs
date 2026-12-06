@@ -11,6 +11,23 @@ use prometheus::{
 use std::sync::LazyLock;
 use web_time::Instant;
 
+/// Bucket bounds for the **millisecond** histograms (FIND-1016).
+///
+/// `HistogramOpts::new` without `.buckets()` inherits the Prometheus client's
+/// defaults, which are dimensioned for **seconds** (`0.005 … 10`). Every
+/// histogram in this module is named `*_ms` and is fed milliseconds, so a
+/// 50 ms query used to land in `+Inf` and `histogram_quantile(0.95/0.99)`
+/// saturated at 10 ms: the p95 and p99 were not merely imprecise, they did not
+/// exist. Same shape as the client defaults, scaled to the unit the metric
+/// declares, plus sub-millisecond resolution for the fractional-ms samples
+/// `FIND-1007` introduced and a long tail for startup/rebuild, which run in
+/// seconds (a 10 s ceiling would have left them saturating at 10 000).
+#[cfg(feature = "prometheus")]
+const MS_BUCKETS: &[f64] = &[
+    0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
+    30_000.0, 60_000.0, 300_000.0,
+];
+
 /// Prometheus metrics registry, available when the `prometheus` feature is enabled.
 #[cfg(feature = "prometheus")]
 pub static METRICS_REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
@@ -18,10 +35,10 @@ pub static METRICS_REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 /// Query execution latency histogram.
 #[cfg(feature = "prometheus")]
 pub static QUERY_LATENCY: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_query_latency_ms",
-        "Query execution times in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new("vanta_query_latency_ms", "Query execution times in ms")
+            .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create QUERY_LATENCY histogram: {e}");
@@ -78,10 +95,13 @@ pub static CACHE_HITS: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
 /// Engine startup latency histogram.
 #[cfg(feature = "prometheus")]
 pub static STARTUP_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_startup_latency_ms",
-        "Storage engine startup time in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_startup_latency_ms",
+            "Storage engine startup time in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create STARTUP_LATENCY_MS histogram: {e}");
@@ -100,10 +120,13 @@ pub static STARTUP_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
 /// WAL replay latency histogram.
 #[cfg(feature = "prometheus")]
 pub static WAL_REPLAY_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_wal_replay_latency_ms",
-        "WAL replay time in ms during startup",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_wal_replay_latency_ms",
+            "WAL replay time in ms during startup",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create WAL_REPLAY_LATENCY_MS histogram: {e}");
@@ -122,10 +145,13 @@ pub static WAL_REPLAY_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(||
 /// ANN index rebuild latency histogram.
 #[cfg(feature = "prometheus")]
 pub static ANN_REBUILD_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_ann_rebuild_latency_ms",
-        "Manual or startup ANN rebuild time in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_ann_rebuild_latency_ms",
+            "Manual or startup ANN rebuild time in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create ANN_REBUILD_LATENCY_MS histogram: {e}");
@@ -144,10 +170,13 @@ pub static ANN_REBUILD_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|
 /// Derived index rebuild latency histogram.
 #[cfg(feature = "prometheus")]
 pub static DERIVED_REBUILD_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_derived_rebuild_latency_ms",
-        "Derived namespace/payload index rebuild time in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_derived_rebuild_latency_ms",
+            "Derived namespace/payload index rebuild time in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create DERIVED_REBUILD_LATENCY_MS histogram: {e}");
@@ -166,10 +195,13 @@ pub static DERIVED_REBUILD_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::n
 /// Text index rebuild latency histogram.
 #[cfg(feature = "prometheus")]
 pub static TEXT_INDEX_REBUILD_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_text_index_rebuild_latency_ms",
-        "Derived text index rebuild time in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_text_index_rebuild_latency_ms",
+            "Derived text index rebuild time in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create TEXT_INDEX_REBUILD_LATENCY_MS histogram: {e}");
@@ -298,10 +330,13 @@ pub static TEXT_INDEX_REPAIRS: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
 /// BM25 lexical query latency histogram.
 #[cfg(feature = "prometheus")]
 pub static TEXT_LEXICAL_QUERY_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_text_lexical_query_latency_ms",
-        "BM25 lexical memory query time in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_text_lexical_query_latency_ms",
+            "BM25 lexical memory query time in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create TEXT_LEXICAL_QUERY_LATENCY_MS histogram: {e}");
@@ -408,10 +443,13 @@ pub static TEXT_CONSISTENCY_AUDIT_FAILURES: LazyLock<Option<IntCounter>> = LazyL
 /// Hybrid (text+vector) query latency histogram.
 #[cfg(feature = "prometheus")]
 pub static HYBRID_QUERY_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
-    let hist = match Histogram::with_opts(prometheus::HistogramOpts::new(
-        "vanta_hybrid_query_latency_ms",
-        "Hybrid memory query fusion time in ms",
-    )) {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_hybrid_query_latency_ms",
+            "Hybrid memory query fusion time in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("Failed to create HYBRID_QUERY_LATENCY_MS histogram: {e}");
@@ -1019,6 +1057,100 @@ mod tests {
         fused.inc_by(15);
         assert!(hist.get_sample_count() >= 1);
         assert!(fused.get() >= 15);
+    }
+
+    /// `(upper_bound, cumulative_count)` for every bucket of a histogram,
+    /// including the implicit `+Inf`.
+    ///
+    /// `prometheus::Histogram` has no bucket accessor of its own; the raw proto
+    /// comes out through the `Metric` trait.
+    fn buckets_of(h: &prometheus::Histogram) -> Vec<(f64, u64)> {
+        let metric = prometheus::core::Metric::metric(h);
+        let hist = metric
+            .histogram
+            .as_ref()
+            .expect("a Histogram's own proto carries a histogram payload");
+        hist.get_bucket()
+            .iter()
+            .map(|b| (b.upper_bound(), b.cumulative_count()))
+            .collect()
+    }
+
+    fn cumulative_at(h: &prometheus::Histogram, bound: f64) -> Option<u64> {
+        buckets_of(h)
+            .into_iter()
+            .find(|(upper, _)| *upper == bound)
+            .map(|(_, count)| count)
+    }
+
+    /// Every histogram in this module is named `*_ms` and is fed milliseconds —
+    /// so its bucket bounds must be in milliseconds (FIND-1016). Without
+    /// `.buckets()` the client defaults (`0.005 … 10`) apply, and any query
+    /// slower than 10 ms falls in `+Inf`.
+    fn assert_ms_buckets(name: &str, h: &prometheus::Histogram) {
+        assert!(
+            cumulative_at(h, 0.5).is_some(),
+            "{name}: no sub-millisecond bound — defaults are dimensioned in seconds"
+        );
+        assert!(
+            cumulative_at(h, 50.0).is_some(),
+            "{name}: 50 ms is not a bucket bound — the client defaults top out at 10"
+        );
+        assert!(
+            cumulative_at(h, 10_000.0).is_some(),
+            "{name}: the bucket range must reach the real latencies (10 s, in ms)"
+        );
+        assert!(
+            cumulative_at(h, 300_000.0).is_some(),
+            "{name}: startup/rebuild run in seconds — a 10 s ceiling saturates at 10 000"
+        );
+    }
+
+    /// FIND-1016: the eight ms histograms share one bucket set.
+    #[test]
+    fn f1016_latency_histograms_are_bucketed_in_milliseconds() {
+        assert_ms_buckets("query_latency", init_metric(&QUERY_LATENCY));
+        assert_ms_buckets("startup", init_metric(&STARTUP_LATENCY_MS));
+        assert_ms_buckets("wal_replay", init_metric(&WAL_REPLAY_LATENCY_MS));
+        assert_ms_buckets("ann_rebuild", init_metric(&ANN_REBUILD_LATENCY_MS));
+        assert_ms_buckets("derived_rebuild", init_metric(&DERIVED_REBUILD_LATENCY_MS));
+        assert_ms_buckets(
+            "text_index_rebuild",
+            init_metric(&TEXT_INDEX_REBUILD_LATENCY_MS),
+        );
+        assert_ms_buckets(
+            "text_lexical_query",
+            init_metric(&TEXT_LEXICAL_QUERY_LATENCY_MS),
+        );
+        assert_ms_buckets("hybrid_query", init_metric(&HYBRID_QUERY_LATENCY_MS));
+    }
+
+    /// FIND-1016, the contract's own case: a 50 ms sample must be counted in the
+    /// `le=50` bucket, not only in `+Inf`.
+    ///
+    /// These histograms are process-wide singletons and this module's other
+    /// tests observe into the same metric on parallel threads, so the
+    /// assertions are monotone: our own `observe(50.0)` can only move `le=50`
+    /// **up**, and any concurrent sample can only move it up further. An
+    /// exact-delta assertion would be a flake generator.
+    #[test]
+    fn f1016_fifty_milliseconds_does_not_fall_in_plus_inf() {
+        let h = init_metric(&TEXT_LEXICAL_QUERY_LATENCY_MS);
+        let before = cumulative_at(h, 50.0).expect("`le=50` must be a bucket bound");
+        let samples_before = h.get_sample_count();
+
+        h.observe(50.0);
+
+        let after = cumulative_at(h, 50.0).expect("`le=50` must be a bucket bound");
+        assert!(
+            after > before,
+            "a 50 ms observation must land in `le=50`, not only in `+Inf` \
+             (`le=50`: {before} -> {after})"
+        );
+        assert!(
+            h.get_sample_count() > samples_before,
+            "the observation must be recorded"
+        );
     }
 
     #[test]

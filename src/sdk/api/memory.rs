@@ -29,7 +29,13 @@ use crate::utils::duplicate_prevention::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use web_time::Instant;
+
+/// Counterpart halves that could not be detached from a peer after a delete
+/// (`FIND-1018`), reported by [`detach_deleted_edges`]. Reported, not swallowed:
+/// same contract as `FIND-758`'s shredded-row purge failures.
+static EDGE_DETACH_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 /// Mode of memory forgetting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +211,63 @@ fn carry_graph_state(engine: &crate::storage::StorageEngine, node: &mut UnifiedN
         }
     }
     Ok(())
+}
+
+/// FIND-1018: remove the **counterpart halves** of a deleted node's edges from
+/// the peers that still hold them.
+///
+/// Deleting a node takes its own edge list with it, so `child → parent` vanished
+/// from the child only because the *child* was deleted. Delete the **parent**
+/// and the child keeps an edge whose `target` is a node that no longer exists.
+/// Every peer is reachable from the deleted node's edge list, so the work is
+/// bounded by its degree, not by the database.
+///
+/// Caller holds `purge_lock` (both delete paths do) and passes the edge list it
+/// read **before** the delete. Best-effort class, same as the stale-lineage
+/// cleanup in `put_one`: a peer that is already gone needs nothing, and a failed
+/// reinsert of one peer must not turn a successful delete into an error — it is
+/// logged and counted ([`EDGE_DETACH_FAILURES`]) instead, `FIND-758`'s rule.
+///
+/// ponytail: the peer set comes from the deleted node's **own** edge list, which
+/// is complete only while both halves are mirrored (`ensure_edge`/`add_edge`
+/// always write both). Asymmetric data — an engine-level writer, or
+/// `restore_graph_nodes`, which copies edges verbatim — can still leave a
+/// dangling half; rebuilding the graph from the peers' side would be a full
+/// scan per delete.
+fn detach_deleted_edges(
+    engine: &crate::storage::StorageEngine,
+    node_id: u128,
+    edges: &[crate::node::Edge],
+) {
+    let mut peers: HashSet<u128> = HashSet::new();
+    for edge in edges {
+        if edge.target != node_id {
+            peers.insert(edge.target);
+        }
+    }
+    for peer in peers {
+        let Ok(Some(mut node)) = engine.get(peer) else {
+            continue;
+        };
+        let before = node.edges.len();
+        node.edges.retain(|edge| edge.target != node_id);
+        if node.edges.len() != before {
+            // FIND-758's rule applies here too: "must never fail the delete" is
+            // not "must never be reported". A peer that cannot be rewritten
+            // keeps the dangling half, and the operator has to be able to see it.
+            if let Err(error) = engine.insert(&node) {
+                let edge_detach_failures = EDGE_DETACH_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+                tracing::warn!(
+                    node_id = %node_id,
+                    peer_id = %peer,
+                    error = %error,
+                    edge_detach_failures,
+                    "edge detach failed: the peer keeps an edge pointing at the deleted node \
+                     (FIND-1018)"
+                );
+            }
+        }
+    }
 }
 
 /// MEMG-03: reconcile lineage edges (`derived_from`, `superseded_by`) for a
@@ -2013,8 +2076,15 @@ impl Embedded {
 
         let node_id = memory_node_id(namespace, key);
         let engine = self.engine_handle()?;
+        // FIND-1018: the node's own edge list dies with the node; the halves
+        // stored on the peers survive. Read them before the delete, then detach.
+        let edges = engine
+            .get(node_id)?
+            .map(|node| node.edges)
+            .unwrap_or_default();
         let res = engine.delete(node_id, "memory delete");
         if res.is_ok() {
+            detach_deleted_edges(&engine, node_id, &edges);
             self.replace_derived_indexes(&engine, Some(&existing), None)?;
             // Purge version history (VS-CORE-07) — best-effort class.
             let _ = super::super::version_history::purge_key(&engine, namespace, key);
@@ -3106,8 +3176,14 @@ impl Embedded {
             // generation's stats).
             match self.get_including_expired(namespace, key)? {
                 Some(current) => {
+                    // FIND-1018: same counterpart cleanup as `delete_inner`.
+                    let edges = engine
+                        .get(current.node_id)?
+                        .map(|node| node.edges)
+                        .unwrap_or_default();
                     let res = engine.delete(current.node_id, "memory delete");
                     if res.is_ok() {
+                        detach_deleted_edges(&engine, current.node_id, &edges);
                         self.replace_derived_indexes(&engine, Some(&current), None)?;
                         let _ = super::super::version_history::purge_key(&engine, namespace, key);
                     }
@@ -3326,7 +3402,15 @@ impl Embedded {
                 skipped += 1;
                 continue;
             }
+            // FIND-1018: the same counterpart cleanup `delete_inner` does — the
+            // expired record's node is removed for good, so no peer may keep an
+            // edge pointing at it.
+            let edges = engine
+                .get(record.node_id)?
+                .map(|node| node.edges)
+                .unwrap_or_default();
             engine.delete(record.node_id, "purge_expired")?;
+            detach_deleted_edges(&engine, record.node_id, &edges);
             count += 1;
             // Purge version history of the expired key (VS-CORE-07) — best-effort.
             let _ =
@@ -3759,6 +3843,112 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::error::Error;
+
+    /// FIND-1018: a `forget(.., Hard)` deletes the record's node, and the node's
+    /// own edge list dies with it. The **counterpart** halves (stored on the
+    /// peers) survived, so the graph kept edges pointing at a node that no
+    /// longer existed. After the fix no edge whose endpoint is the deleted node
+    /// survives.
+    #[test]
+    fn f1018_hard_forget_leaves_no_edge_pointing_at_the_deleted_node() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        db.put(MemoryInput::new("lin", "parent", "base"))
+            .expect("put parent");
+        db.put(MemoryInput {
+            confidence_class: Some(ConfidenceClass::Derived),
+            derived_from: Some(vec!["parent".to_string()]),
+            ..MemoryInput::new("lin", "child", "derived")
+        })
+        .expect("put derived child");
+
+        let parent = memory_node_id("lin", "parent");
+        let child = memory_node_id("lin", "child");
+        let child_edges = |id: u128| -> Vec<u128> {
+            db.get_node(id)
+                .expect("get node")
+                .expect("node must exist")
+                .edges
+                .into_iter()
+                .map(|edge| edge.target)
+                .collect()
+        };
+        assert!(
+            child_edges(child).contains(&parent),
+            "the child→parent lineage edge must exist before the forget"
+        );
+
+        let report = db
+            .forget(
+                "lin",
+                ForgetTarget::Key("parent".to_string()),
+                ForgetMode::Hard,
+            )
+            .expect("hard forget");
+        assert_eq!(report.forgotten_count, 1);
+
+        assert!(
+            db.get_node(parent).expect("get parent").is_none(),
+            "Hard forget removes the node"
+        );
+        assert!(
+            db.get_node(child).expect("get child").is_some(),
+            "the child must survive, otherwise the zero below proves nothing"
+        );
+        assert!(
+            !child_edges(child).contains(&parent),
+            "no edge may survive pointing at a node that no longer exists"
+        );
+    }
+
+    /// FIND-1018: `purge_expired` deletes the node for good, so it needs the
+    /// same peer detach as `delete_inner` — a sweep that leaves the lineage
+    /// halves behind re-creates the dangling edge this finding closed.
+    #[test]
+    fn f1018_purge_expired_detaches_the_edges_of_the_purged_node() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let parent_id = memory_node_id("ttl", "pexp");
+        db.put_record_exact(MemoryRecord {
+            namespace: "ttl".into(),
+            key: "pexp".into(),
+            payload: "expired parent".into(),
+            node_id: parent_id,
+            // Deadline already passed at write time (epoch + 1 ms).
+            expires_at_ms: Some(1),
+            ..Default::default()
+        })
+        .expect("seed expired parent");
+        db.put_record_exact(MemoryRecord {
+            namespace: "ttl".into(),
+            key: "child".into(),
+            payload: "derived child".into(),
+            node_id: memory_node_id("ttl", "child"),
+            confidence_class: ConfidenceClass::Derived,
+            derived_from: vec!["pexp".to_string()],
+            ..Default::default()
+        })
+        .expect("seed derived child");
+
+        let child_edges = || -> Vec<u128> {
+            db.get_node(memory_node_id("ttl", "child"))
+                .expect("get child")
+                .expect("child must exist")
+                .edges
+                .into_iter()
+                .map(|edge| edge.target)
+                .collect()
+        };
+        assert!(
+            child_edges().contains(&parent_id),
+            "the lineage edge must exist before the sweep"
+        );
+
+        assert_eq!(db.purge_expired().expect("purge_expired"), 1);
+        assert!(db.get_node(parent_id).expect("get parent").is_none());
+        assert!(
+            !child_edges().contains(&parent_id),
+            "the sweep must not leave an edge pointing at the purged node"
+        );
+    }
 
     /// EGO-07: with `embed_on_put` on and **no** embedding feature compiled in,
     /// a put that needs an embedding must fail loudly, naming the missing

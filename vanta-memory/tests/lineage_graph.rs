@@ -297,14 +297,13 @@ fn hard_forgotten_episode_produces_no_edge() {
     );
     assert!(db.get_node(l1_node("m_a")).unwrap().is_none());
 
-    // Measured consequence, declared as debt (see the task file): `delete_inner`
-    // purges the deleted node's own edges but not the counterpart halves on the
-    // surviving nodes, so the edge `alpha` already had keeps pointing at a node
-    // that no longer exists.
+    // FIND-1018: `delete_inner` now detaches the counterpart halves too, so no
+    // edge survives pointing at the deleted node. The assertion below used to
+    // pin the dangling edge as declared debt; it is now the regression gate.
     assert_eq!(
         derived_forward(&db, scene_node("alpha")),
-        1,
-        "the pre-existing half survives the Hard forget (dangling edge)"
+        0,
+        "no edge survives to a deleted node (FIND-1018)"
     );
 }
 

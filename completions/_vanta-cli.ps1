@@ -619,7 +619,7 @@ Register-ArgumentCompleter -Native -CommandName 'vanta-cli' -ScriptBlock {
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('compact', 'compact', [CompletionResultType]::ParameterValue, 'Compact the WAL: flush all data, archive the current WAL file, and start a fresh one')
             [CompletionResult]::new('vacuum', 'vacuum', [CompletionResultType]::ParameterValue, 'Remove tombstoned nodes from HNSW and reclaim space')
-            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit repair path')
+            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit salvage path, and it is **destructive**: it truncates the segment to the coherent prefix and quarantines the discarded tail (FIND-1019)')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
         }
@@ -660,7 +660,7 @@ Register-ArgumentCompleter -Native -CommandName 'vanta-cli' -ScriptBlock {
         'vanta-cli;wal;help' {
             [CompletionResult]::new('compact', 'compact', [CompletionResultType]::ParameterValue, 'Compact the WAL: flush all data, archive the current WAL file, and start a fresh one')
             [CompletionResult]::new('vacuum', 'vacuum', [CompletionResultType]::ParameterValue, 'Remove tombstoned nodes from HNSW and reclaim space')
-            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit repair path')
+            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit salvage path, and it is **destructive**: it truncates the segment to the coherent prefix and quarantines the discarded tail (FIND-1019)')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
         }
@@ -1083,7 +1083,7 @@ Register-ArgumentCompleter -Native -CommandName 'vanta-cli' -ScriptBlock {
         'vanta-cli;help;wal' {
             [CompletionResult]::new('compact', 'compact', [CompletionResultType]::ParameterValue, 'Compact the WAL: flush all data, archive the current WAL file, and start a fresh one')
             [CompletionResult]::new('vacuum', 'vacuum', [CompletionResultType]::ParameterValue, 'Remove tombstoned nodes from HNSW and reclaim space')
-            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit repair path')
+            [CompletionResult]::new('salvage', 'salvage', [CompletionResultType]::ParameterValue, 'Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent prefix and report explicit discards. The ERR-011 guard still aborts normal opens; this command is the explicit salvage path, and it is **destructive**: it truncates the segment to the coherent prefix and quarantines the discarded tail (FIND-1019)')
             break
         }
         'vanta-cli;help;wal;compact' {

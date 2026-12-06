@@ -538,7 +538,9 @@ pub enum WalCommand {
     Vacuum,
     /// Salvage a truncated sharded WAL (FIND-109, opt-in): replay the coherent
     /// prefix and report explicit discards. The ERR-011 guard still aborts
-    /// normal opens; this command is the explicit repair path.
+    /// normal opens; this command is the explicit salvage path, and it is
+    /// **destructive**: it truncates the segment to the coherent prefix and
+    /// quarantines the discarded tail (FIND-1019).
     Salvage {
         /// Preview only: report what would be kept/discarded without mutating.
         #[arg(long, default_value_t = false)]
