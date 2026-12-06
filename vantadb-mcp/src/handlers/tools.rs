@@ -3439,9 +3439,7 @@ pub fn handle_tools_call(
             // segment is refused before touching the filesystem. `validate_safe_path`
             // is NOT used here on purpose — it goes through `validate_identifier`,
             // which rejects `:` and therefore every Windows absolute path.
-            if path.contains('\0')
-                || path.split(['/', '\\']).any(|segment| segment == "..")
-            {
+            if path.contains('\0') || path.split(['/', '\\']).any(|segment| segment == "..") {
                 return Err(McpError::invalid_params(
                     "'path' must be a safe filesystem path (no '..' or null bytes)",
                 )

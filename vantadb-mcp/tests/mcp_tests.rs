@@ -5345,10 +5345,14 @@ fn test_mcp_tool_annotations_coverage() {
     ]
     .into_iter()
     .collect();
-    let open_world_set: std::collections::HashSet<&str> =
-        ["wiki_ingest", "bulk_import_file", "verify_export_integrity", "code_index"]
-            .into_iter()
-            .collect();
+    let open_world_set: std::collections::HashSet<&str> = [
+        "wiki_ingest",
+        "bulk_import_file",
+        "verify_export_integrity",
+        "code_index",
+    ]
+    .into_iter()
+    .collect();
 
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
