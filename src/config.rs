@@ -1228,6 +1228,16 @@ pub struct Config {
     /// deleted on rotation (SRV-01). Default 5. Configured via
     /// `VANTADB_AUDIT_MAX_FILES`.
     pub audit_max_files: u32,
+    /// FIND-220: write an inspectable diagnostics snapshot to
+    /// `<storage_path>/data/diagnostics.json` when the database opens, moving
+    /// the previous one to `diagnostics.json.1`. Default `true`.
+    ///
+    /// Local file only — the snapshot is the allowlisted one from
+    /// [`crate::metrics::dump_diagnostics`] (no payloads, no vectors, no
+    /// metadata keys, no network). A failed write is logged and never blocks
+    /// the open. Skipped for in-memory engines (no data dir) and for
+    /// `read_only` opens.
+    pub diagnostics_autowrite: bool,
     /// Configuration for the segment optimizer pipeline (vacuum / merge / reindex).
     ///
     /// Controls automatic tombstone reclamation, segment compaction, and
@@ -1344,6 +1354,7 @@ impl fmt::Debug for Config {
             .field("audit_log_path", &self.audit_log_path)
             .field("audit_max_bytes", &self.audit_max_bytes)
             .field("audit_max_files", &self.audit_max_files)
+            .field("diagnostics_autowrite", &self.diagnostics_autowrite)
             .field("segment_optimizer", &self.segment_optimizer)
             .field("enable_json_shredding", &self.enable_json_shredding)
             .field("dedup_policy", &self.dedup_policy)
@@ -1938,6 +1949,10 @@ impl Default for Config {
                 debug!(?v, "VANTADB_AUDIT_MAX_FILES");
                 v
             },
+            // FIND-220: no env knob on purpose — the owner's contract is a
+            // `Config` field (callers and the CLI set it); an env var would be
+            // a second, undocumented switch for a local file.
+            diagnostics_autowrite: true,
             dashboard_dir: {
                 let v = env::var("VANTADB_DASHBOARD_DIR")
                     .ok()

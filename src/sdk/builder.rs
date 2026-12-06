@@ -218,6 +218,18 @@ impl Embedded {
             &final_config.storage_path,
             Some(final_config.clone()),
         )?;
+        // FIND-220 (option B): the local diagnostics snapshot is written at
+        // startup, into the database's own data dir — never the process CWD —
+        // rotating the previous one to `.1`. Skipped for in-memory engines
+        // (empty data dir), read-only opens (a write against a read-only
+        // database) and `diagnostics_autowrite = false`. A failed write is
+        // logged by the helper and never fails the open.
+        if final_config.diagnostics_autowrite && !engine.is_read_only() {
+            let data_dir = engine.data_dir();
+            if !data_dir.as_os_str().is_empty() {
+                crate::metrics::autowrite_startup_snapshot(data_dir);
+            }
+        }
         // FIND-651 (breach 2) / FIND-661: same engine-owned SDK locks as
         // `from_engine` — any later `Embedded::from_engine(db.engine_handle()?)`
         // wrapper then shares these exact `Arc`s instead of getting

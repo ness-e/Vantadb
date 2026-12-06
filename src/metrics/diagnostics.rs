@@ -27,7 +27,7 @@
 //! identifiers — and `test_diagnostics_snapshot_is_allowlisted` walks the whole
 //! JSON tree, so any field added later with free-form content fails the test.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -131,8 +131,75 @@ pub fn write_diagnostics_snapshot(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// File name of the startup snapshot inside the database data directory.
+///
+/// `pub(crate)`: the name is an implementation detail (the contract is "inside
+/// the data dir"), and `pub` would turn renaming the file into a breaking
+/// change.
+pub(crate) const DIAGNOSTICS_SNAPSHOT_FILE: &str = "diagnostics.json";
+
+/// [`write_diagnostics_snapshot_rotated`] with the previous file moved to
+/// `diagnostics.json.1` — **one** backup, never a growing set of files.
+///
+/// This is the primitive behind the startup write: the caller owns the
+/// directory decision, this owns the rotation. Rotate-then-write, so a failed
+/// write still leaves the previous snapshot readable as `.1`.
+///
+/// `dir` must already exist — it is the engine's data dir, created at open;
+/// this never creates it.
+///
+/// Declared limit: `remove_file` + `rename` is not atomic, so a crash between
+/// the two loses the `.1` backup. It never loses the file being written (that
+/// one is written last), and `fs::write` is not fsynced on purpose: this is a
+/// file for a human to read, not a durability artefact.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if the rotation or the write fails.
+pub fn write_diagnostics_snapshot_rotated(dir: &Path) -> Result<PathBuf> {
+    let path = dir.join(DIAGNOSTICS_SNAPSHOT_FILE);
+    if path.exists() {
+        let backup = rotated_path(&path);
+        // Windows refuses to rename onto an existing file, so the backup is
+        // unlinked first. A missing backup is the normal first-rotation case.
+        match std::fs::remove_file(&backup) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        std::fs::rename(&path, &backup)?;
+    }
+    write_diagnostics_snapshot(&path)?;
+    Ok(path)
+}
+
+/// `diagnostics.json` → `diagnostics.json.1` (append, do not replace the
+/// extension — the file keeps its `.json` name so a human can still open it).
+fn rotated_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Write the startup snapshot into `data_dir`, logging and continuing on
+/// failure (permissions, full disk).
+///
+/// The empty `()` return type is the contract: a diagnostics write can never
+/// fail a database open.
+pub(crate) fn autowrite_startup_snapshot(data_dir: &Path) {
+    if let Err(e) = write_diagnostics_snapshot_rotated(data_dir) {
+        tracing::warn!(
+            dir = %data_dir.display(),
+            error = %e,
+            "diagnostics snapshot skipped: could not write it"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::*;
     use serde_json::Value;
 
@@ -344,6 +411,148 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).expect("read snapshot");
         let parsed: Value = serde_json::from_str(&text).expect("snapshot must be valid JSON");
+        assert_eq!(parsed["schema_version"], DIAGNOSTICS_SCHEMA_VERSION);
+    }
+
+    // ─── FIND-220 (option B): snapshot at startup ──────────────────────
+    //
+    // Three faces of the same wiring: it writes, it rotates, and it can be
+    // switched off — plus the one that matters most, that a failed write never
+    // takes the open down with it.
+
+    fn open_db(root: &Path, autowrite: bool) {
+        let config = crate::config::Config {
+            storage_path: root.to_string_lossy().into_owned(),
+            diagnostics_autowrite: autowrite,
+            ..Default::default()
+        };
+        crate::Embedded::open_with_config(config)
+            .expect("open database")
+            .close()
+            .expect("close database");
+    }
+
+    fn snapshot_path(root: &Path) -> PathBuf {
+        root.join("data").join(DIAGNOSTICS_SNAPSHOT_FILE)
+    }
+
+    /// Face (a): opening the database leaves the snapshot in **its** data dir
+    /// (never in the process CWD) and the file is the allowlisted snapshot.
+    #[test]
+    fn test_startup_autowrite_writes_the_snapshot_into_the_data_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        open_db(dir.path(), true);
+
+        let path = snapshot_path(dir.path());
+        assert!(path.exists(), "the open must leave {}", path.display());
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read snapshot"))
+                .expect("snapshot must be valid JSON");
+        assert_eq!(parsed["schema_version"], DIAGNOSTICS_SCHEMA_VERSION);
+        assert!(
+            !dir.path().join(DIAGNOSTICS_SNAPSHOT_FILE).exists(),
+            "the snapshot belongs in the data dir, not next to it"
+        );
+    }
+
+    /// Face (b): the previous snapshot moves to `.1` — one backup, never a
+    /// growing set of files.
+    #[test]
+    fn test_autowrite_rotates_the_previous_snapshot_to_one_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = snapshot_path(dir.path());
+        let backup = dir.path().join("data").join("diagnostics.json.1");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("data dir");
+
+        std::fs::write(&path, r#"{"sentinel":true}"#).expect("seed previous snapshot");
+        write_diagnostics_snapshot_rotated(path.parent().expect("parent")).expect("first write");
+
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("read backup"),
+            r#"{"sentinel":true}"#,
+            "the previous snapshot is the one that rotates to .1"
+        );
+        let first: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read snapshot"))
+                .expect("valid JSON");
+        assert_eq!(first["schema_version"], DIAGNOSTICS_SCHEMA_VERSION);
+
+        // A second run rotates what the first one wrote — still exactly one backup.
+        write_diagnostics_snapshot_rotated(path.parent().expect("parent")).expect("second write");
+        let second: Value =
+            serde_json::from_str(&std::fs::read_to_string(&backup).expect("read backup"))
+                .expect("valid JSON");
+        assert_eq!(second["schema_version"], DIAGNOSTICS_SCHEMA_VERSION);
+
+        let kept = std::fs::read_dir(path.parent().expect("parent"))
+            .expect("read data dir")
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("diagnostics.json")
+            })
+            .count();
+        assert_eq!(kept, 2, "one snapshot + one backup, never an accumulation");
+    }
+
+    /// Face (c): `diagnostics_autowrite = false` writes nothing.
+    #[test]
+    fn test_autowrite_disabled_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        open_db(dir.path(), false);
+
+        let path = snapshot_path(dir.path());
+        assert!(
+            !path.exists(),
+            "diagnostics_autowrite=false must not leave {}",
+            path.display()
+        );
+    }
+
+    /// A write failure (permissions / ENOSPC stand-in) must not abort the open.
+    ///
+    /// `autowrite_startup_snapshot` returns `()`, so it cannot propagate by
+    /// signature; this test proves it also does not panic and that the open
+    /// still succeeds with the previous snapshot untouched. The second half
+    /// clears the poison and reopens: that is what proves the first open
+    /// really *tried* to write (a green "nothing changed" would otherwise also
+    /// hold if the gate were deleted) — and it exercises rotation through two
+    /// real opens, not just the primitive.
+    #[test]
+    fn test_a_failed_autowrite_does_not_abort_the_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = snapshot_path(dir.path());
+        let data = path.parent().expect("parent");
+        let backup = data.join("diagnostics.json.1");
+        std::fs::create_dir_all(data).expect("data dir");
+        std::fs::write(&path, r#"{"sentinel":true}"#).expect("seed previous snapshot");
+        // Rotation removes `.1` before renaming onto it; a *directory* there
+        // makes that removal fail on Windows (access denied) and on Unix
+        // (EISDIR) — the same fail path ENOSPC takes, without a full disk.
+        std::fs::create_dir_all(&backup).expect("poison rotation");
+
+        open_db(dir.path(), true);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read snapshot"),
+            r#"{"sentinel":true}"#,
+            "a failed rotation must not clobber the previous snapshot"
+        );
+
+        // Clear the poison: the next open rotates that very sentinel, which is
+        // only possible if the previous one reached the rotation step.
+        std::fs::remove_dir(&backup).expect("clear poison");
+        open_db(dir.path(), true);
+
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("read backup"),
+            r#"{"sentinel":true}"#,
+            "the second open must rotate the snapshot the first one could not"
+        );
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read snapshot"))
+                .expect("snapshot must be valid JSON");
         assert_eq!(parsed["schema_version"], DIAGNOSTICS_SCHEMA_VERSION);
     }
 }
