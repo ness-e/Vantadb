@@ -12,7 +12,11 @@ categories = ["database-implementations"]
 # DIST-01 (2026-10-04): publicable (antes `publish = false`). El primer release es
 # owner-coordinado — crates.io Trusted Publishing exige que el crate exista (la
 # primera publicación requiere API token). release-plz queda en hold
-# (`release = false` en release-plz.toml) hasta el bootstrap. Ver docs/dev/tasks/DIST-01.md.
+# (`release = false` en release-plz.toml) hasta el bootstrap. Ver
+# docs/dev/tasks/DIST-01.md y docs/dev/tasks/FIND-332.md.
+# Re-medido 2026-12-06: el crate NO existe en crates.io todavía; el spec que se
+# publica es `vantadb = "0.10.0"`, heredado de `vantadb.workspace` (Cargo.toml:847)
+# — no se edita a mano.
 
 [dependencies]
 # `version` requerido para publicar: crates.io no admite deps path-only (Cargo

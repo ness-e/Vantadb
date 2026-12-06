@@ -115,6 +115,19 @@ Expected result: `get` prints `local durable memory`, and `list` shows
 > pip install vantadb-py==0.9.0
 > ```
 >
+> **Platform matrix** (source of truth: `.github/workflows/release-wheels.yml` →
+> `setup` job). **From the next release** the workflow publishes 5 wheels —
+> `macosx_*_arm64` (Apple Silicon), `macosx_*_x86_64` (Intel, cross-compiled on an
+> arm64 runner), `manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`, `win_amd64` —
+> plus a **source distribution** (`*.tar.gz`) that pip builds for every platform
+> the wheels don't cover (needs a Rust toolchain: `rustup` + a C linker).
+>
+> **What PyPI has today** (`vantadb-py==0.9.0`, measured 2026-12-06): the 4 older
+> wheels (`macosx_11_0_arm64`, `manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`,
+> `win_amd64`), **no sdist and no macOS x86_64** — so the pinned install above
+> still ends in "No matching distribution found" on an Intel Mac. Use the
+> from-source path below (or wait for the next tag) there. See `FIND-945`.
+>
 > From-source install (contributors):
 
 ```bash

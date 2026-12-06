@@ -104,25 +104,56 @@ export interface MemoryRecord {
   quarantined_by?: string;
   /** Review deadline as a decimal string; absent = no default deadline. */
   quarantine_review_due_ms?: string;
-  /** Arbitrary metadata key-value pairs. Values are JSON-shaped. */
+  /** Arbitrary metadata. The container is a plain JS object (the
+   * `json_compatible` serializer, FIND-532), and the **values** are the
+   * tagged wire form (`{"String":"en"}`) — see `MetadataValue`. */
   metadata: Record<string, MetadataValue>;
 }
 
-/** A JSON-serializable metadata value. */
+/**
+ * A metadata value **on the wire**: the serde externally-tagged form of the
+ * core `Value` enum (`src/sdk/types.rs:124`, `Serialize` derived). Same variant
+ * set as `VantaValue` in `vantadb-node/dts-header.d.ts`. `Null` is the only
+ * unit variant, so it serializes wrapper-less as the string `"Null"`.
+ *
+ * `vantadb-ts/src/types.ts:17` declares `{ Null: null }` for the same variant —
+ * a divergence in that SDK, not in this wire (see `FIND-541` debt).
+ *
+ * Reading a record with this type is the contract; writing with it always
+ * works. To *write* you may also use `MetadataValueInput`.
+ */
 export type MetadataValue =
-  | string
-  | number
-  | boolean
-  | null
-  | MetadataValue[]
-  | { [k: string]: MetadataValue };
+  | { String: string }
+  | { Int: number }
+  | { Float: number }
+  | { Bool: boolean }
+  /** RFC 3339 datetime string. */
+  | { DateTime: string }
+  | { ListString: string[] }
+  | { ListInt: number[] }
+  | { ListFloat: number[] }
+  | { ListBool: boolean[] }
+  | { ListDateTime: string[] }
+  | "Null";
+
+/**
+ * A metadata value accepted **on input**. The core's deserializer is tolerant
+ * for JSON-model transports such as this one (`src/sdk/types.rs:110-119`,
+ * EGO-05): plain scalars are normalized (`"s"` → `String`, integral number →
+ * `Int`, non-integral → `Float`, `true/false` → `Bool`, `null` → `Null`) in
+ * addition to the tagged `MetadataValue` form. A plain string never becomes
+ * `DateTime` (tag it explicitly) and mixed-type or empty arrays must be tagged.
+ */
+export type MetadataValueInput = MetadataValue | string | number | boolean | null;
 
 /** Input shape for `put`. Mirrors `MemoryInput` in `lib.rs`. */
 export interface MemoryRecordInput {
   namespace: string;
   key: string;
   payload: string;
-  metadata?: Record<string, MetadataValue>;
+  /** Metadata. Accepts plain JS scalars or the tagged wire form
+   * (`MetadataValueInput`); the tolerant deserializer normalizes both. */
+  metadata?: Record<string, MetadataValueInput>;
   /** Dense embedding vector. wasm-bindgen accepts `Float32Array` or a plain `number[]`. */
   vector?: Float32Array | number[] | null;
   /** Optional sparse term-weight vector. */
@@ -157,8 +188,8 @@ export interface MetadataFilterItem {
   field: string;
   /** Comparison operator. */
   op: FilterOp;
-  /** Value to compare against (same shape as metadata values). */
-  value: MetadataValue;
+  /** Value to compare against (plain scalar or tagged `MetadataValueInput`). */
+  value: MetadataValueInput;
 }
 
 /** Comparison operator for a `MetadataFilterItem`. */
@@ -166,8 +197,9 @@ export type FilterOp = "Eq" | "Neq" | "Gt" | "Lt" | "Gte" | "Lte";
 
 /** Options for `list`. Mirrors `ListOptions` in `lib.rs`. */
 export interface ListOptionsInput {
-  /** AND-combined metadata filter; omit to list all records. */
-  filters?: Record<string, MetadataValue>;
+  /** AND-combined metadata filter; omit to list all records. Values take the
+   * plain or tagged input form (`MetadataValueInput`). */
+  filters?: Record<string, MetadataValueInput>;
   /** Page size (default: 100). */
   limit?: number;
   /** Opaque cursor from a previous page's `next_cursor`; omit for first page. */
@@ -200,8 +232,9 @@ export interface SearchRequestInput {
   namespace: string;
   /** Query dense embedding vector. */
   query_vector: Float32Array | number[];
-  /** Optional metadata filter. */
-  filters?: Record<string, MetadataValue>;
+  /** Optional metadata filter. Values take the plain or tagged input form
+   * (`MetadataValueInput`). */
+  filters?: Record<string, MetadataValueInput>;
   /** Hide records already superseded by another record. */
   exclude_superseded?: boolean;
   /** Opt-in confidence filter (SCH-04): keep only hits whose record
@@ -298,8 +331,13 @@ export interface NodeRecord {
   vector?: number[];
   /** Vector dimensionality (0 if no vector). */
   vector_dimensions: number;
-  /** Arbitrary structured fields. */
-  fields: Record<string, MetadataValue>;
+  /** Node fields. An **ES `Map`**, not a plain object: `get_node` /
+   * `recover_archived_nodes` serialize through `to_js` →
+   * `serde_wasm_bindgen::to_value` (default serializer), which turns maps into
+   * `Map` instances (`vantadb-wasm/src/lib.rs:1978`, `:2855-2858`). Values are
+   * the tagged `MetadataValue` form. This is the residual of FIND-532 on the
+   * graph path (memory records use the plain-object serializer). */
+  fields: Map<string, MetadataValue>;
   /** Outgoing edges. */
   edges: EdgeRecord[];
   confidence_score: number;
@@ -336,7 +374,10 @@ export interface NodeInsertInput {
   id: string;
   content?: string | null;
   vector?: Float32Array | number[] | null;
-  fields?: Record<string, MetadataValue>;
+  /** Node fields, **as input**: a plain object (the deserializer reads object
+   * entries; the asymmetry with the `Map` that `NodeRecord.fields` emits is the
+   * wire's, not this type's). Values take the plain or tagged form. */
+  fields?: Record<string, MetadataValueInput>;
 }
 
 /** Capabilities reported by `capabilities()`. */
@@ -888,7 +929,7 @@ export class Client {
     id: string,
     content: string | null | undefined,
     vector: Float32Array | number[] | null | undefined,
-    fields: Record<string, MetadataValue> | null,
+    fields: Record<string, MetadataValueInput> | null,
   ): void;
 
   /** Retrieve a graph node by its numeric id (decimal string). */
