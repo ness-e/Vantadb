@@ -237,6 +237,16 @@ fn apply_skill(
         "name".into(),
         vantadb::sdk::Value::String(stored.name.clone()),
     );
+    // proof-of-write §4.2: seed declares instruction provenance with the
+    // built-in origin.
+    metadata.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("instruction".to_string()),
+    );
+    metadata.insert(
+        vantadb::admission::ORIGIN_KEY.to_string(),
+        vantadb::sdk::Value::String("vanta-memory:seed".to_string()),
+    );
     db.put(MemoryInput {
         namespace: ns,
         key,
@@ -283,6 +293,16 @@ fn apply_persona(
     };
     let mut metadata = MemoryMetadata::new();
     metadata.insert("kind".into(), vantadb::sdk::Value::String("persona".into()));
+    // proof-of-write §4.2: seed declares instruction provenance with the
+    // built-in origin.
+    metadata.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("instruction".to_string()),
+    );
+    metadata.insert(
+        vantadb::admission::ORIGIN_KEY.to_string(),
+        vantadb::sdk::Value::String("vanta-memory:seed".to_string()),
+    );
     db.put(MemoryInput {
         namespace: persona_namespace(&persona.session_key),
         key: sanitize_key(PERSONA_KEY),

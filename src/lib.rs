@@ -205,8 +205,8 @@ pub use node::{
 pub use parser::IQL_VERSION;
 pub use sdk::{
     connect, default_confidence, AbstentionReason, Bm25TermContribution, BulkImportReport,
-    Capabilities, ConfidenceClass, DedupPolicy, EdgeRecord, Embedded, ExportReport, Fields,
-    FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig, HybridFusionReport,
+    Capabilities, ConfidenceClass, ContentKind, DedupPolicy, EdgeRecord, Embedded, ExportReport,
+    Fields, FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig, HybridFusionReport,
     ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem, MemoryInput,
     MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit,
     MemorySearchPage, MemorySearchRequest, MergeOutcome, MergeResult, MmrConfig, NamespaceStats,

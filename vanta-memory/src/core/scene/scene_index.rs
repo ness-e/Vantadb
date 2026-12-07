@@ -219,6 +219,11 @@ pub fn write_scene_block(
             vantadb::sdk::Value::ListString(block.source_episode_ids.clone()),
         );
     }
+    // proof-of-write §4.2: scenes declare plain-content provenance.
+    meta.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("content".to_string()),
+    );
     db.put(MemoryInput {
         namespace: ns,
         key: key.clone(),

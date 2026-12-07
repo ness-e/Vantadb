@@ -129,6 +129,16 @@ impl<'a> SkillCoreSink<'a> {
         let mut metadata = MemoryMetadata::new();
         metadata.insert("kind".into(), Value::String("skill".into()));
         metadata.insert("name".into(), Value::String(stored.name.clone()));
+        // proof-of-write §4.2: skills declare instruction provenance with the
+        // built-in origin.
+        metadata.insert(
+            vantadb::admission::CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        metadata.insert(
+            vantadb::admission::ORIGIN_KEY.to_string(),
+            Value::String("vanta-memory:skills".to_string()),
+        );
         self.db.put(MemoryInput {
             namespace: Self::skills_ns(scope),
             key: sanitize_key(&stored.name),
@@ -275,6 +285,15 @@ impl<'a> SkillCoreSink<'a> {
         metadata.insert("kind".into(), Value::String("skill_version".into()));
         metadata.insert("name".into(), Value::String(version.name.clone()));
         metadata.insert("version_seq".into(), Value::Int(version.version_seq as i64));
+        // proof-of-write §4.2: skill versions share the instruction provenance.
+        metadata.insert(
+            vantadb::admission::CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        metadata.insert(
+            vantadb::admission::ORIGIN_KEY.to_string(),
+            Value::String("vanta-memory:skills".to_string()),
+        );
         self.db.put(MemoryInput {
             namespace: Self::versions_ns(scope, &version.name),
             key: sanitize_key(&format!("{:020}", version.version_seq)),

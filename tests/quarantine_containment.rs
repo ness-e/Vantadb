@@ -311,6 +311,39 @@ fn import_roundtrip_preserves_quarantine_state() {
     );
 }
 
+/// proof-of-write §4.1: the reserved classification metadata rides in
+/// `metadata`, which export/import already transports — a roundtrip must
+/// preserve `content_kind`/`origin` verbatim (no reimplementation, just a fix).
+#[test]
+fn import_roundtrip_preserves_content_classification() {
+    let src = in_memory_db();
+    let mut input = MemoryInput::new("rt", "instr", "do the thing");
+    input.metadata.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("instruction".to_string()),
+    );
+    input.metadata.insert(
+        vantadb::admission::ORIGIN_KEY.to_string(),
+        vantadb::sdk::Value::String("vanta-memory:skills".to_string()),
+    );
+    src.put(input)
+        .expect("instruction with a built-in origin is admitted");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rt.jsonl");
+    src.export_namespace(&path, "rt", None).expect("export");
+
+    let dst = in_memory_db();
+    let report = dst.import_file(&path, false).expect("import");
+    assert_eq!(report.inserted, 1);
+    let imported = dst.get("rt", "instr").unwrap().unwrap();
+    assert_eq!(
+        imported.content_kind(),
+        vantadb::sdk::ContentKind::Instruction
+    );
+    assert_eq!(imported.origin(), Some("vanta-memory:skills"));
+}
+
 /// Encode records in the bulk transport format (`VDBJSON\n` + version + count).
 fn bulk_payload(inputs: &[MemoryInput]) -> Vec<u8> {
     let body = serde_json::to_vec(&inputs).unwrap();

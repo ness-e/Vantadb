@@ -363,6 +363,11 @@ impl L0Recorder {
             // MGR-09: L0 raw messages carry no TTL by policy — retention is the
             // capture cursor + the `l0_consolidated/` marker (see
             // `docs/dev/research/MGR-09-retention-policy.md`).
+            // proof-of-write §4.2: capture declares plain-content provenance.
+            metadata.insert(
+                vantadb::admission::CONTENT_KIND_KEY.to_string(),
+                Value::String("content".to_string()),
+            );
             self.db.put(MemoryInput {
                 namespace: session_ns.clone(),
                 key,

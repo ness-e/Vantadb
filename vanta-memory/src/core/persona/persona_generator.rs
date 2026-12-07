@@ -462,6 +462,11 @@ fn write_persona(
             vantadb::sdk::Value::ListString(record.source_episode_ids.clone()),
         );
     }
+    // proof-of-write §4.2: persona declares plain-content provenance.
+    meta.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("content".to_string()),
+    );
     db.put(MemoryInput {
         namespace: ns,
         key: key.clone(),

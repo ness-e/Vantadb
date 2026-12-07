@@ -4,6 +4,7 @@
 //! `crate::sdk::types::X` are preserved via re-exports in `super`.
 
 use super::{u128_serde, MemoryMetadata, Value};
+use crate::admission::{CONTENT_KIND_KEY, ORIGIN_KEY};
 use crate::node::SparseVector;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -89,6 +90,22 @@ pub const META_AI_GENERATED: &str = "ai_generated";
 pub const META_SYNTHESIZER_MODEL: &str = "synthesizer_model";
 pub const META_CONFIDENCE_SCORE: &str = "confidence_score";
 pub const META_PROMPT_HASH: &str = "prompt_hash";
+
+/// Writer-declared content class of a memory record (proof-of-write §4.1):
+/// `content` | `instruction` | `unclassified`. Stored in the reserved metadata
+/// key [`crate::admission::CONTENT_KIND_KEY`]; absent or unrecognized value ⇒
+/// [`ContentKind::Unclassified`] (a valid state, not a violation — D3).
+/// `#[non_exhaustive]` — the vocabulary may grow without a breaking change.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentKind {
+    /// Plain content.
+    Content,
+    /// An instruction; its declared origin is read via [`MemoryRecord::origin`].
+    Instruction,
+    /// No class declared, or an unrecognized value (e.g. a legacy record).
+    Unclassified,
+}
 
 /// Provenance class of a memory record (ADR-046 §D2):
 /// `Asserted` = direct claim from a writer; `Derived` = computed by the engine
@@ -482,6 +499,31 @@ impl MemoryRecord {
     /// The Art. 50 prompt hash if present (TEC-12).
     pub fn prompt_hash(&self) -> Option<&str> {
         self.metadata.get(META_PROMPT_HASH).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Writer-declared content class (proof-of-write §4.1). Reads the reserved
+    /// [`crate::admission::CONTENT_KIND_KEY`] metadata; absent or unrecognized
+    /// value ⇒ [`ContentKind::Unclassified`] (a legacy record reads
+    /// `unclassified` with no migration).
+    pub fn content_kind(&self) -> ContentKind {
+        match self.metadata.get(CONTENT_KIND_KEY).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        }) {
+            Some("content") => ContentKind::Content,
+            Some("instruction") => ContentKind::Instruction,
+            _ => ContentKind::Unclassified,
+        }
+    }
+
+    /// The declared origin of an `instruction` record, if present (proof-of-write
+    /// §4.1). Reads the reserved [`crate::admission::ORIGIN_KEY`] metadata
+    /// verbatim; the origin is a writer declaration, not an identity (D1/D3).
+    pub fn origin(&self) -> Option<&str> {
+        self.metadata.get(ORIGIN_KEY).and_then(|v| match v {
             Value::String(s) => Some(s.as_str()),
             _ => None,
         })
@@ -1271,5 +1313,69 @@ mod tests {
     #[test]
     fn confidence_class_default_is_asserted() {
         assert_eq!(ConfidenceClass::default(), ConfidenceClass::Asserted);
+    }
+
+    // ---- proof-of-write §4.1: content_kind / origin accessors ----
+
+    fn record_with_meta(entries: &[(&str, &str)]) -> MemoryRecord {
+        let mut meta = MemoryMetadata::new();
+        for (k, v) in entries {
+            meta.insert((*k).into(), Value::String((*v).into()));
+        }
+        MemoryRecord {
+            metadata: meta,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn content_kind_reads_content_instruction_unclassified() {
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "content")]).content_kind(),
+            ContentKind::Content
+        );
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "instruction")]).content_kind(),
+            ContentKind::Instruction
+        );
+        assert_eq!(
+            record_with_meta(&[]).content_kind(),
+            ContentKind::Unclassified,
+            "absent reserved key reads as unclassified (legacy record, no migration)"
+        );
+    }
+
+    #[test]
+    fn content_kind_unrecognized_or_non_string_is_unclassified() {
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "bogus")]).content_kind(),
+            ContentKind::Unclassified
+        );
+        let mut meta = MemoryMetadata::new();
+        meta.insert(CONTENT_KIND_KEY.to_string(), Value::Int(7));
+        assert_eq!(
+            MemoryRecord {
+                metadata: meta,
+                ..Default::default()
+            }
+            .content_kind(),
+            ContentKind::Unclassified
+        );
+    }
+
+    #[test]
+    fn origin_reads_declared_origin_or_none() {
+        assert_eq!(
+            record_with_meta(&[
+                (CONTENT_KIND_KEY, "instruction"),
+                (ORIGIN_KEY, "vanta-memory:skills"),
+            ])
+            .origin(),
+            Some("vanta-memory:skills")
+        );
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "content")]).origin(),
+            None
+        );
     }
 }

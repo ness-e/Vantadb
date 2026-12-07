@@ -36,7 +36,7 @@ pub use serialization::{
 };
 pub use types::{
     default_confidence, AbstentionReason, Bm25TermContribution, Capabilities, ConfidenceClass,
-    DedupPolicy, EdgeRecord, EntityBoost, EntityBoostProvenance, EntityBoostReport,
+    ContentKind, DedupPolicy, EdgeRecord, EntityBoost, EntityBoostProvenance, EntityBoostReport,
     EntityBoostedSearch, ExportIntegrityVerification, ExportManifest, ExportReport, Fields,
     FilterOp, GroupByConfig, HybridFusionReport, ImportReport, IndexRebuildReport,
     MemoryExportLine, MemoryFilter, MemoryFilterItem, MemoryInput, MemoryListOptions,

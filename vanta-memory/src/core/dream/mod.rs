@@ -556,11 +556,17 @@ pub fn write_dream_run(
     // MGR-09: dream runs are audit artifacts and carry no TTL by policy — one
     // key per run, never expires on its own (see
     // `docs/dev/research/MGR-09-retention-policy.md`).
+    // proof-of-write §4.2: dream declares plain-content provenance.
+    let mut metadata = vantadb::sdk::MemoryMetadata::new();
+    metadata.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("content".to_string()),
+    );
     db.put(vantadb::sdk::MemoryInput {
         namespace: ns,
         key: "run.json".into(),
         payload,
-        metadata: vantadb::sdk::MemoryMetadata::new(),
+        metadata,
         vector: None,
         sparse_vector: None,
         ttl_ms: None,
