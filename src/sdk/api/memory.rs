@@ -1208,8 +1208,75 @@ impl Embedded {
         }
     }
 
+    /// Evaluate the admission policy for every record in a batch and return a
+    /// per-record quarantine decision (parallel to `inputs`), or reject the
+    /// whole batch.
+    ///
+    /// §3.5: the decision is per-record but the result is **all-or-nothing** —
+    /// the first `Reject` cancels the batch before Stage A (same semantics as
+    /// the dimension validation). A `Quarantine` is a *write* decision (the
+    /// record is persisted in quarantine), so it only fills that record's slot
+    /// and the batch proceeds. Under `!strict` a `Reject` is logged and the
+    /// record is treated as admitted (the rollback valve).
+    fn admit_write_batch(
+        &self,
+        inputs: &[MemoryInput],
+    ) -> Result<Vec<Option<(&'static str, &'static str)>>> {
+        let policy = self.admission_policy();
+        let mut decisions = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let intent = WriteIntent {
+                op: WriteOp::PutBatch,
+                namespace: &input.namespace,
+                key: &input.key,
+                provenance: Self::provenance_of(input),
+                payload_len: input.payload.len(),
+            };
+            match admission::evaluate(&intent, &policy) {
+                Admission::Admit => decisions.push(None),
+                Admission::Quarantine { reason, by } => decisions.push(Some((reason, by))),
+                Admission::Reject(AdmissionRejection {
+                    code,
+                    field,
+                    detail,
+                }) => {
+                    if self.config.memory_governance.strict {
+                        // §3.5: one audit event per batch with the rejection
+                        // code and the offending key.
+                        self.audit(crate::audit::AuditEvent::new(
+                            "put_batch",
+                            &input.namespace,
+                            &input.key,
+                            "rejected",
+                            Some(format!("rejected:{}:{}", code.as_str(), input.key)),
+                        ));
+                        return Err(Error::AdmissionRejected {
+                            code,
+                            field: field.map(str::to_string),
+                            detail,
+                        });
+                    }
+                    // strict=false valve: log the policy rejection, treat the
+                    // record as admitted (the write proceeds).
+                    self.audit(crate::audit::AuditEvent::new(
+                        "put_batch",
+                        &input.namespace,
+                        &input.key,
+                        "rejected",
+                        Some(format!("{code}: {detail}")),
+                    ));
+                    decisions.push(None);
+                }
+            }
+        }
+        Ok(decisions)
+    }
+
     /// Shared logic for inserting/updating a single memory record with FastGate deduplication.
-    /// Used by both `put()` and `put_batch()`.
+    /// Used by `put()` (and `put_certified`, via `put`). `put_batch` does NOT
+    /// route through here — it stages the whole batch in `put_batch_inner` and
+    /// commits through `batch_insert_with_opts` (§1.2 of the proof-of-write
+    /// plan).
     fn put_one(&self, mut input: MemoryInput) -> Result<MemoryRecord> {
         // The guard precedes ANY state mutation: `dedup_filter.check_and_mark`
         // below *marks* the bloom — previously a read_only `put` marked the
@@ -1765,6 +1832,13 @@ impl Embedded {
         // the typed `Validation{read_only}` error.
         self.check_read_only()?;
 
+        // IA-6 / §3.5: admission precedes every mutation, embedding and purge.
+        // The decision is per-record but all-or-nothing — the first `Reject`
+        // cancels the whole batch before Stage A (same semantics as the
+        // dimension validation below). A `Quarantine` is a write decision; its
+        // stamps are applied to the record in Stage A.
+        let admission_decisions = self.admit_write_batch(&inputs)?;
+
         for input in &inputs {
             validate_namespace(&input.namespace)?;
             validate_key(&input.key)?;
@@ -1832,9 +1906,9 @@ impl Embedded {
         // cleanup after the batch insert), parallel to `records`.
         let mut stale_lineage: Vec<Vec<(u128, &'static str)>> = Vec::with_capacity(inputs.len());
         // SCH-05 review F3: T1 entries of this batch, audited post-commit.
-        let mut entered_quarantine: Vec<(String, String)> = Vec::new();
+        let mut entered_quarantine: Vec<(String, String, &'static str)> = Vec::new();
 
-        for input in &inputs {
+        for (idx, input) in inputs.iter().enumerate() {
             let node_id = memory_node_id(&input.namespace, &input.key);
             // Existing record: in-batch duplicate wins (already bumped), else
             // consult the engine like put_one (pre-existing records from
@@ -1862,15 +1936,23 @@ impl Embedded {
             let created_at_ms = prev_created_at_ms.unwrap_or(timestamp);
             let version = prev_version.map(|v| v.saturating_add(1)).unwrap_or(1);
 
-            // T1 (ADR-046 §D5): same write-time flag semantics as put_one
-            // (sticky wins; entry only when not already quarantined).
-            let quarantine_entered = quarantine.at_ms.is_none() && input.quarantine;
+            // T1 (ADR-046 §D5) + T4 (IA-7): the explicit write-time flag and an
+            // admission `Quarantine` decision both enter the quarantine state;
+            // sticky — an existing quarantine always wins (entry only when not
+            // already quarantined).
+            let admission_q = admission_decisions[idx];
+            let quarantine_entered =
+                quarantine.at_ms.is_none() && (input.quarantine || admission_q.is_some());
             if quarantine_entered {
                 quarantine.at_ms = Some(timestamp);
-                quarantine.reason = Some("explicit_write".into());
-                quarantine.by = Some("system:put_batch".into());
+                // IA-7: admission stamps `policy_match` / `system:admission`;
+                // the explicit client flag keeps `explicit_write` /
+                // `system:put_batch`.
+                let (reason, by) = admission_q.unwrap_or(("explicit_write", "system:put_batch"));
+                quarantine.reason = Some(reason.to_string());
+                quarantine.by = Some(by.to_string());
                 quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
-                entered_quarantine.push((input.namespace.clone(), input.key.clone()));
+                entered_quarantine.push((input.namespace.clone(), input.key.clone(), reason));
             }
 
             let (confidence_class, confidence, derived_from) =
@@ -1925,6 +2007,28 @@ impl Embedded {
             previous.push(prev);
             records.push(record);
         }
+
+        // §3.5: one admission audit event per batch — the pre-commit journal.
+        // A `Reject` never reaches here (it cancelled the batch in
+        // `admit_write_batch`); what remains is either all admitted or some
+        // quarantined.
+        let quarantined_count = admission_decisions.iter().filter(|d| d.is_some()).count();
+        let admission_reason = if quarantined_count == 0 {
+            format!("admitted:{}", inputs.len())
+        } else {
+            format!("quarantined:{quarantined_count}")
+        };
+        let (batch_ns, batch_key) = inputs
+            .first()
+            .map(|i| (i.namespace.clone(), i.key.clone()))
+            .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
+        self.audit(crate::audit::AuditEvent::new(
+            "put_batch",
+            &batch_ns,
+            &batch_key,
+            "accepted",
+            Some(admission_reason),
+        ));
 
         // ── Stage B: single atomic node commit (FIND-640) ──
         // One `batch_insert_with_opts` call for the WHOLE batch: the engine
@@ -1992,14 +2096,16 @@ impl Embedded {
         self.replace_derived_indexes_batch(&engine, &previous, &records)?;
 
         // SCH-05 review F3: audit each T1 entry post-commit (mirrors
-        // put_one; the write-time quarantine flag is a domain event).
-        for (ns, key) in &entered_quarantine {
+        // put_one; the write-time quarantine flag is a domain event). T4: the
+        // reason now reflects the source — `explicit_write` (client flag) or
+        // `policy_match` (admission).
+        for (ns, key, reason) in &entered_quarantine {
             self.audit(crate::audit::AuditEvent::new(
                 "quarantine_enter",
                 ns,
                 key,
                 "ok",
-                Some("explicit_write".to_string()),
+                Some((*reason).to_string()),
             ));
         }
 
@@ -5592,6 +5698,222 @@ mod tests {
         assert!(
             db.get("ns", "k").expect("get").is_some(),
             "the valve must persist the record"
+        );
+    }
+
+    // ── T4: admission gate on `put_batch` ────────────────────────────
+
+    /// Open a disk-backed DB with an audit log at a known path — used to assert
+    /// the per-batch admission audit `reason` (§3.5).
+    fn governance_disk_db_with_audit(
+        policy: MemoryGovernanceCfg,
+    ) -> (Embedded, tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit_path = dir.path().join("audit.jsonl");
+        let config = Config {
+            storage_path: dir.path().to_string_lossy().into_owned(),
+            audit_log_path: Some(audit_path.clone()),
+            memory_governance: policy,
+            ..Config::default()
+        };
+        let db = Embedded::open_with_config(config).expect("open governed disk db");
+        (db, dir, audit_path)
+    }
+
+    /// IA-4: a policy `Reject` on any record rejects the whole batch — even the
+    /// records that would individually admit. `put_batch` returns `Err` and
+    /// zero records are written.
+    #[test]
+    fn admission_batch_reject_rejects_whole_batch() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let err = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok1", "fits"),
+                MemoryInput::new("ns", "bad", "payload over the limit"),
+                MemoryInput::new("ns", "ok2", "also"),
+            ])
+            .expect_err("one over-limit record must reject the whole batch");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+        assert!(db.get("ns", "ok1").expect("get").is_none(), "zero records");
+        assert!(db.get("ns", "ok2").expect("get").is_none(), "zero records");
+        assert!(db.get("ns", "bad").expect("get").is_none(), "zero records");
+    }
+
+    /// IA-4: a rejected batch appends no WAL frames. A successful batch on the
+    /// same backend must increment the counter first (sanity, otherwise the
+    /// equal-assert below would pass vacuously on a WAL-less backend).
+    #[test]
+    fn admission_batch_reject_does_not_append_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let engine = db.engine_handle().expect("engine");
+
+        let before_ok = engine.wal_coordinator().total_records_written();
+        db.put_batch(vec![MemoryInput::new("ns", "ok", "fits")])
+            .expect("successful batch");
+        let after_ok = engine.wal_coordinator().total_records_written();
+        assert!(
+            after_ok > before_ok,
+            "a successful batch must append WAL frames (sanity)"
+        );
+
+        let before = engine.wal_coordinator().total_records_written();
+        let _ = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok", "fits"),
+                MemoryInput::new("ns", "bad", "payload over the limit"),
+            ])
+            .expect_err("reject");
+        let after = engine.wal_coordinator().total_records_written();
+        assert_eq!(before, after, "a rejected batch must not append WAL frames");
+    }
+
+    /// IA-7 / §3.5: a `Quarantine` decision in a batch is a write, not a
+    /// rejection — that record is persisted quarantined (`policy_match` /
+    /// `system:admission`) and the rest of the batch continues as active.
+    #[test]
+    fn admission_batch_quarantine_partial_writes() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut instruction = MemoryInput::new("ns", "instr", "do the thing");
+        instruction.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        instruction.metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+
+        let records = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "content", "plain content"),
+                instruction,
+            ])
+            .expect("a quarantine is a write, not a rejection");
+
+        assert_eq!(records.len(), 2);
+        assert!(
+            records[0].quarantined_at_ms.is_none(),
+            "plain content stays active"
+        );
+        assert!(
+            records[1].quarantined_at_ms.is_some(),
+            "instruction is quarantined"
+        );
+        assert_eq!(
+            records[1].quarantine_reason.as_deref(),
+            Some("policy_match")
+        );
+        assert_eq!(
+            records[1].quarantined_by.as_deref(),
+            Some("system:admission")
+        );
+
+        // Both persisted; the quarantine does not cancel the batch.
+        assert!(db.get("ns", "content").expect("get").is_some());
+        assert!(db.get("ns", "instr").expect("get").is_some());
+    }
+
+    /// §3.5: an all-admitted batch emits ONE audit event with
+    /// `reason = admitted:<n>`.
+    #[test]
+    fn admission_batch_audit_reason_admitted() {
+        let (db, _dir, audit_path) = governance_disk_db_with_audit(MemoryGovernanceCfg::default());
+        db.put_batch(vec![
+            MemoryInput::new("ns", "k1", "one"),
+            MemoryInput::new("ns", "k2", "two"),
+        ])
+        .expect("admitted batch");
+
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"reason\":\"admitted:2\""),
+            "expected admitted:2 in audit log, got:\n{log}"
+        );
+    }
+
+    /// §3.5: a batch with one quarantined record emits `reason = quarantined:<n>`.
+    #[test]
+    fn admission_batch_audit_reason_quarantined() {
+        let (db, _dir, audit_path) = governance_disk_db_with_audit(MemoryGovernanceCfg::default());
+        let mut instruction = MemoryInput::new("ns", "instr", "do it");
+        instruction.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        instruction.metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+        db.put_batch(vec![
+            MemoryInput::new("ns", "content", "plain"),
+            instruction,
+        ])
+        .expect("batch with a quarantine");
+
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"reason\":\"quarantined:1\""),
+            "expected quarantined:1 in audit log, got:\n{log}"
+        );
+    }
+
+    /// §3.5: a rejected batch emits `reason = rejected:<code>:<key>` naming the
+    /// offending record's key.
+    #[test]
+    fn admission_batch_audit_reason_rejected() {
+        let (db, _dir, audit_path) = governance_disk_db_with_audit(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let _ = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok", "fits"),
+                MemoryInput::new("ns", "bad", "payload over the limit"),
+            ])
+            .expect_err("reject");
+
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"reason\":\"rejected:payload_too_large:bad\""),
+            "expected rejected:payload_too_large:bad in audit log, got:\n{log}"
+        );
+    }
+
+    /// `strict=false` (the rollback valve): a policy `Reject` in a batch is
+    /// logged and the record is written — the batch continues.
+    #[test]
+    fn admission_batch_strict_false_valve_lets_batch_through() {
+        let db = governance_db(MemoryGovernanceCfg {
+            strict: false,
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let records = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok", "fits"),
+                MemoryInput::new("ns", "over", "payload over the limit"),
+            ])
+            .expect("strict=false valve must let the batch through");
+        assert_eq!(records.len(), 2);
+        assert!(db.get("ns", "ok").expect("get").is_some());
+        assert!(
+            db.get("ns", "over").expect("get").is_some(),
+            "the valve must persist the over-limit record"
         );
     }
 }
