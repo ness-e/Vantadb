@@ -20,6 +20,10 @@ use super::super::serialization::{
 };
 use super::super::types::*;
 use super::graph::{LABEL_DERIVED_FROM, LABEL_SUPERSEDED_BY, LABEL_SUPERSEDES_EDGE};
+use crate::admission::{
+    self, Admission, AdmissionPolicy, AdmissionRejection, Provenance, WriteIntent, WriteOp,
+    CONTENT_KIND_KEY, ORIGIN_KEY,
+};
 use crate::backend::{BackendKind, BackendPartition, BackendWriteOp};
 use crate::error::{Error, Result};
 use crate::node::{FieldValue, UnifiedNode, VectorRepresentations};
@@ -1121,6 +1125,89 @@ impl Embedded {
         Ok(())
     }
 
+    /// Derive the writer-declared [`Provenance`] from the reserved metadata
+    /// keys (`vantadb.content_kind` / `vantadb.origin`). Absent or
+    /// unrecognized class = `unclassified` — a valid state, not a violation
+    /// (D3). `origin` is only read for the `instruction` class.
+    fn provenance_of(input: &MemoryInput) -> Provenance<'_> {
+        let class = input.metadata.get(CONTENT_KIND_KEY).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        });
+        match class {
+            Some("instruction") => Provenance::Instruction {
+                origin: input.metadata.get(ORIGIN_KEY).and_then(|v| match v {
+                    Value::String(s) => Some(s.as_str()),
+                    _ => None,
+                }),
+            },
+            Some("content") => Provenance::Content,
+            _ => Provenance::Unclassified,
+        }
+    }
+
+    /// Build the [`AdmissionPolicy`] from [`Config::memory_governance`].
+    /// `audit_available` is hard-wired to `true` for now so no
+    /// `GovernanceUnavailable` rejection can fire before the fail-closed
+    /// audit sink exists.
+    fn admission_policy(&self) -> AdmissionPolicy {
+        let g = &self.config.memory_governance;
+        AdmissionPolicy {
+            instruction_origins: g.instruction_origins.clone(),
+            max_payload_bytes: g.max_payload_bytes,
+            denied_namespaces: g.denied_namespaces.clone(),
+            audit_required: g.audit == crate::config::MemoryGovernanceAudit::Required,
+            // T7 wires the real sink state.
+            audit_available: true,
+        }
+    }
+
+    /// Evaluate the admission policy for a single write and translate the
+    /// verdict:
+    /// - `Admit` → `Ok(None)`, the write proceeds.
+    /// - `Quarantine` → `Ok(Some((reason, by)))`, the record is persisted in
+    ///   quarantine with those stamps (IA-7).
+    /// - `Reject` → `Err(AdmissionRejected)` under `strict`; under `!strict`
+    ///   (the rollback valve) the rejection is logged and the write proceeds.
+    fn admit_write(&self, input: &MemoryInput) -> Result<Option<(&'static str, &'static str)>> {
+        let policy = self.admission_policy();
+        let intent = WriteIntent {
+            op: WriteOp::Put,
+            namespace: &input.namespace,
+            key: &input.key,
+            provenance: Self::provenance_of(input),
+            payload_len: input.payload.len(),
+        };
+        match admission::evaluate(&intent, &policy) {
+            Admission::Admit => Ok(None),
+            Admission::Quarantine { reason, by } => Ok(Some((reason, by))),
+            Admission::Reject(AdmissionRejection {
+                code,
+                field,
+                detail,
+            }) => {
+                if self.config.memory_governance.strict {
+                    Err(Error::AdmissionRejected {
+                        code,
+                        field: field.map(str::to_string),
+                        detail,
+                    })
+                } else {
+                    // strict=false valve: log the policy rejection, let the
+                    // write proceed (the only strict/non-strict difference).
+                    self.audit(crate::audit::AuditEvent::new(
+                        "put",
+                        &input.namespace,
+                        &input.key,
+                        "rejected",
+                        Some(format!("{code}: {detail}")),
+                    ));
+                    Ok(None)
+                }
+            }
+        }
+    }
+
     /// Shared logic for inserting/updating a single memory record with FastGate deduplication.
     /// Used by both `put()` and `put_batch()`.
     fn put_one(&self, mut input: MemoryInput) -> Result<MemoryRecord> {
@@ -1130,12 +1217,18 @@ impl Embedded {
         // bloom claiming content the store never accepted (and letting the
         // exact-match → `reinforce` fallback return `Ok` on a rejected write).
         self.check_read_only()?;
+        // IA-6: admission precedes every mutation, embedding and purge — the
+        // gate runs before `check_and_mark` (bloom), `embed_missing_vectors`,
+        // and `resolve_existing_for_write` (which can purge expired records
+        // inside `insert_one_internal`). `read_only` stays first so a
+        // read-only DB still reports the typed `Validation{read_only}` error.
+        let admission_quarantine = self.admit_write(&input)?;
         // EGO-07: before dedup, so the semantic stage sees the same vector the
         // record will be stored with. No-op unless `Config::embed_on_put`.
         self.embed_missing_vectors(std::slice::from_mut(&mut input))?;
         let dedup_policy = input.dedup_policy.unwrap_or(self.config.dedup_policy);
         if dedup_policy == DedupPolicy::Off {
-            return self.insert_one_internal(input);
+            return self.insert_one_internal(input, admission_quarantine);
         }
         validate_input_vectors_finiteness(
             input.vector.as_deref(),
@@ -1209,7 +1302,7 @@ impl Embedded {
 
         // Not an exact duplicate.
         if dedup_policy == DedupPolicy::Exact {
-            let rec = self.insert_one_internal(input)?;
+            let rec = self.insert_one_internal(input, admission_quarantine)?;
             self.dedup_filter
                 .register_exact(&rec.namespace, norm_hash, &rec.key);
             return Ok(rec);
@@ -1274,7 +1367,7 @@ impl Embedded {
             }
         }
 
-        let rec = self.insert_one_internal(input)?;
+        let rec = self.insert_one_internal(input, admission_quarantine)?;
         self.dedup_filter
             .register_exact(&rec.namespace, norm_hash, &rec.key);
 
@@ -1286,7 +1379,11 @@ impl Embedded {
     }
 
     /// Internal primitive for persisting one memory record without FastGate pre-filter.
-    fn insert_one_internal(&self, input: MemoryInput) -> Result<MemoryRecord> {
+    fn insert_one_internal(
+        &self,
+        input: MemoryInput,
+        admission_quarantine: Option<(&'static str, &'static str)>,
+    ) -> Result<MemoryRecord> {
         self.check_read_only()?;
         validate_namespace(&input.namespace)?;
         validate_key(&input.key)?;
@@ -1356,11 +1453,17 @@ impl Embedded {
         // T1 (ADR-046 §D5, MGR-13 §3.2): an explicit `quarantine: true` write
         // enters the quarantine state; sticky — an existing quarantine always
         // wins (I2), only T2/T4 exit.
-        let quarantine_entered = quarantine.at_ms.is_none() && input.quarantine;
+        let quarantine_entered =
+            quarantine.at_ms.is_none() && (input.quarantine || admission_quarantine.is_some());
         if quarantine_entered {
             quarantine.at_ms = Some(timestamp);
-            quarantine.reason = Some("explicit_write".into());
-            quarantine.by = Some("system:put".into());
+            // IA-7: an admission `Quarantine` stamps `policy_match` /
+            // `system:admission`; the explicit client flag keeps
+            // `explicit_write` / `system:put`. Same four fields as
+            // `enter_quarantine` (reuses `quarantine_review_due_ms`).
+            let (reason, by) = admission_quarantine.unwrap_or(("explicit_write", "system:put"));
+            quarantine.reason = Some(reason.to_string());
+            quarantine.by = Some(by.to_string());
             quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
         }
 
@@ -1407,6 +1510,17 @@ impl Embedded {
             &record.derived_from,
             record.superseded_by.as_deref(),
         );
+
+        // Proof-of-write: pre-commit admission journal — an "accepted" event is
+        // written before the durable commit. No-op when no audit logger is
+        // configured; the fail-closed "required" sink state is T7.
+        self.audit(crate::audit::AuditEvent::new(
+            "put",
+            &record.namespace,
+            &record.key,
+            "accepted",
+            None,
+        ));
 
         // Persist the node first (WAL + KV + HNSW)
         engine.insert(&node)?;
@@ -1467,7 +1581,7 @@ impl Embedded {
                 &record.namespace,
                 &record.key,
                 "ok",
-                Some("explicit_write".to_string()),
+                record.quarantine_reason.clone(),
             ));
         }
 
@@ -3841,7 +3955,8 @@ impl Embedded {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::admission::RejectionCode;
+    use crate::config::{Config, MemoryGovernanceCfg};
     use crate::error::Error;
 
     /// FIND-1018: a `forget(.., Hard)` deletes the record's node, and the node's
@@ -5219,6 +5334,264 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "put_batch with empty metadata must purge stale shredded row"
+        );
+    }
+
+    // ── T3: admission gate on `put` / `put_certified` ─────────────────
+
+    /// Open an in-memory DB with the given memory-governance policy.
+    fn governance_db(policy: MemoryGovernanceCfg) -> Embedded {
+        let mut config = Config::in_memory();
+        config.memory_governance = policy;
+        Embedded::open_with_config(config).expect("open governed in-memory db")
+    }
+
+    /// Open a disk-backed (Fjall) DB with the given policy — required for the
+    /// WAL assertions (IA-2): the in-memory backend has no WAL.
+    fn governance_disk_db(policy: MemoryGovernanceCfg) -> (Embedded, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config {
+            storage_path: dir.path().to_string_lossy().into_owned(),
+            memory_governance: policy,
+            ..Config::default()
+        };
+        let db = Embedded::open_with_config(config).expect("open governed disk db");
+        (db, dir)
+    }
+
+    /// IA-1: a policy `Reject` never returns `Ok` — it is
+    /// `Err(Error::AdmissionRejected)` with the stable rejection code.
+    #[test]
+    fn admission_put_reject_returns_err() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let err = db
+            .put(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect_err("payload over the limit must be rejected");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+    }
+
+    /// IA-2: a `Reject` appends no WAL frames. A successful put on the same
+    /// backend must *increment* the counter first — otherwise the equal-assert
+    /// below would pass vacuously on a WAL-less backend.
+    #[test]
+    fn admission_put_reject_does_not_append_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let engine = db.engine_handle().expect("engine");
+
+        let before_ok = engine.wal_coordinator().total_records_written();
+        db.put(MemoryInput::new("ns", "ok", "fits"))
+            .expect("successful put");
+        let after_ok = engine.wal_coordinator().total_records_written();
+        assert!(
+            after_ok > before_ok,
+            "a successful put must append WAL frames (sanity)"
+        );
+
+        let before = engine.wal_coordinator().total_records_written();
+        let _ = db
+            .put(MemoryInput::new("ns", "rej", "payload over the limit"))
+            .expect_err("reject");
+        let after = engine.wal_coordinator().total_records_written();
+        assert_eq!(before, after, "a rejected put must not append WAL frames");
+    }
+
+    /// IA-3 / IA-6: a `Reject` does not mutate state — the dedup bloom is not
+    /// marked (`check_and_mark` runs *after* admission), no exact-registry
+    /// entry is recorded, and no record is created.
+    #[test]
+    fn admission_put_reject_does_not_mark_bloom_or_create_record() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let mut input = MemoryInput::new("ns", "k1", "payload over the limit");
+        input.dedup_policy = Some(DedupPolicy::Semantic);
+        let err = db.put(input).expect_err("reject");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+
+        let norm_text = normalize_content("payload over the limit");
+        let filter_key = format!("{}\0{}", "ns", norm_text);
+        assert!(
+            !db.dedup_filter.check_and_mark(filter_key.as_bytes()),
+            "a rejected put must not mark the dedup bloom filter"
+        );
+        assert!(
+            db.dedup_filter
+                .lookup_exact("ns", hash_content(&norm_text))
+                .is_none(),
+            "a rejected put must not register in the exact dedup registry"
+        );
+        assert!(db.get("ns", "k1").expect("get").is_none());
+    }
+
+    /// IA-3: after a rejection, a permissive write of the same key reports a
+    /// brand-new record (`version == 1`) — the rejected write left nothing.
+    #[test]
+    fn admission_put_reject_leaves_permissive_put_reporting_new() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let _ = db
+            .put(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect_err("reject");
+        let rec = db.put(MemoryInput::new("ns", "k", "ok")).expect("put");
+        assert_eq!(
+            rec.version, 1,
+            "the rejected write must have created nothing"
+        );
+        assert_eq!(rec.payload, "ok");
+    }
+
+    /// IA-6: admission precedes the purge-on-write. A rejected put targeting a
+    /// key whose record is already expired must not purge that record —
+    /// `resolve_existing_for_write` (which purges) runs only after admission.
+    #[test]
+    fn admission_put_reject_precedes_purge_of_expired_record() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let node_id = memory_node_id("ttl", "k");
+        db.put_record_exact(MemoryRecord {
+            namespace: "ttl".into(),
+            key: "k".into(),
+            payload: "expired".into(),
+            node_id,
+            expires_at_ms: Some(1),
+            ..Default::default()
+        })
+        .expect("seed expired record");
+
+        let err = db
+            .put(MemoryInput::new("ttl", "k", "payload over the limit"))
+            .expect_err("reject");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        assert!(
+            db.get_node(node_id).expect("get node").is_some(),
+            "a rejected put must not purge the expired record (admission precedes purge)"
+        );
+    }
+
+    /// IA-7: an `instruction` with an unauthorized origin is **quarantined**,
+    /// not discarded — persisted with `policy_match` / `system:admission`.
+    #[test]
+    fn admission_put_quarantines_instruction_with_untrusted_origin() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut input = MemoryInput::new("ns", "instr", "do the thing");
+        input.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        input.metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+
+        let rec = db
+            .put(input)
+            .expect("a quarantine is a write, not a rejection");
+        assert!(rec.quarantined_at_ms.is_some(), "must be quarantined");
+        assert_eq!(rec.quarantine_reason.as_deref(), Some("policy_match"));
+        assert_eq!(rec.quarantined_by.as_deref(), Some("system:admission"));
+        assert!(
+            rec.quarantine_review_due_ms.is_some(),
+            "review deadline stamped"
+        );
+    }
+
+    /// IA-7 (absent origin): an `instruction` with no `origin` is quarantined
+    /// with the same admission stamps (never stored as plain content).
+    #[test]
+    fn admission_put_quarantines_instruction_without_origin() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut input = MemoryInput::new("ns", "instr", "do the thing");
+        input.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+
+        let rec = db.put(input).expect("quarantine is a write");
+        assert_eq!(rec.quarantine_reason.as_deref(), Some("policy_match"));
+        assert_eq!(rec.quarantined_by.as_deref(), Some("system:admission"));
+    }
+
+    /// A rejected `put_certified` emits no receipt: the rejection short-circuits
+    /// in `put` (via `put_one`), before `build_write_receipt` runs.
+    #[test]
+    fn admission_put_certified_rejected_emits_no_receipt() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let err = db
+            .put_certified(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect_err("certified write must be rejected, no receipt");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected, got {err:?}"
+        );
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "a rejected certified write must not persist the record"
+        );
+    }
+
+    /// `strict=false` (the rollback valve): a policy `Reject` is logged, not
+    /// returned as `Err` — the write proceeds.
+    #[test]
+    fn admission_put_strict_false_valve_lets_rejection_through() {
+        let db = governance_db(MemoryGovernanceCfg {
+            strict: false,
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let rec = db
+            .put(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect("strict=false valve must let the write through");
+        assert_eq!(rec.key, "k");
+        assert!(
+            db.get("ns", "k").expect("get").is_some(),
+            "the valve must persist the record"
         );
     }
 }

@@ -42,6 +42,17 @@ pub const QUARANTINE_REASON_POLICY_MATCH: &str = "policy_match";
 /// Quarantine actor for admission-triggered quarantines.
 pub const QUARANTINE_ACTOR_ADMISSION: &str = "system:admission";
 
+/// Reserved metadata key: the writer-declared content class (`content` |
+/// `instruction` | `unclassified`). Absence = `unclassified`. T3 reads it
+/// directly from `MemoryMetadata`; T6's typed accessors
+/// (`MemoryRecord::content_kind()` / `origin()`) **must reuse these
+/// constants** rather than redeclaring the literal.
+pub const CONTENT_KIND_KEY: &str = "vantadb.content_kind";
+
+/// Reserved metadata key: an instruction's declared origin (optional string).
+/// Only meaningful when [`CONTENT_KIND_KEY`] is `instruction`.
+pub const ORIGIN_KEY: &str = "vantadb.origin";
+
 /// The mutation being admitted. Mirrors the governed write surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteOp {
