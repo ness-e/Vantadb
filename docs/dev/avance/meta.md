@@ -418,3 +418,11 @@ Plan `2026-09-10-fixes` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 
 - **Destinos por dominio:** `FIND-692`/`FIND-693` (`vantadb-mcp`, commit `3d2c7d138`) → `activo/bindings.md`; `FIND-686` (higiene docs, `383c5aadc`), `FIND-688` (reconciliación Notion, Ola 3 — trabajo externo sin commit) y `FIND-694` (`setup-embeddings.ps1`, `3d2c7d138`) → `activo/operaciones.md`; `FIND-690` (auditoría corpus `extraccion/`, `600650381`) → `investigaciones.md`.
 - **Absorbidas retiradas de `backlog-notion.md` (12 filas):** `N-12..N-16` y `N-18..N-24` — la fila `FIND-688` las declaraba absorbidas; las dos tablas vaciadas se comprimieron a nota de cierre (precedente `N-17`). `N-25..N-32` y `N-11` quedan activas.
 - **Saldo final:** 283 filas en `Backlog.md` (289 − 6); contador de cabecera y fila Exec Summary «Alta 2026-11-23» actualizados.
+
+## Archivo del plan `2026-12-04-correcciones-lote` (2026-12-07)
+
+- **Cierre:** 74 filas → **71 cerradas con commit** + **7 resueltas por decisión del owner** (2 diferidas, 1 cerrada no-repro, 3 specs + FIND-299 preparado).
+- **Diferidas:** `FIND-454` (2FA npm del owner) y `FIND-332` (token crates.io del owner) → `⏸️ Diferido` en Backlog.
+- **Cerrada no-reproducida:** `FIND-727` (40 corridas / 0 fallos) → `historial/no-ops.md` · `tasks/closed/FIND-727.md`.
+- **Terreno preparado (read-only, 3 specs):** `FIND-180` (11 tareas, opción c: `$or` acotado aditivo), `FIND-672` (7 tareas, perfilador `samply`; corregido el fantasma `-2.2 pp`), `JS-01` (9 tareas; unificar = vendorear el `.wasm` + 7 `.node` en `vantadb`). `FIND-299` ya tenía análisis + 8 filas (`FIND-1025…1032`).
+- **Retrospectiva Start/Stop/Continue:** **Start** — medir con ejecución real (los 3 carriles refutaron la mitad de sus premisas). **Stop** — cerrar por recuento agregado sin re-verificar contra HEAD. **Continue** — un commit por ola con `git-commit-isolated` y gates de docs en verde. **Acción medible:** toda fila marcada ✅ lleva hash verificable (`git show`); las 3 specs quedan listas para lotes posteriores.

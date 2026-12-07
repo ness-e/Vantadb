@@ -1,7 +1,7 @@
 ---
 title: "FIND-727: el test de probe-timeout del brain profile no reprodujo el flake en 40 corridas bajo carga"
 kind: task
-status: in-progress
+status: completed
 description: "El test no vive en vantadb-mcp/tests (ahí lo ubicaba la fila): está en src/cli_handlers/mcp_init.rs:1051, crate raíz. Reproducido con dos perfiles de carga — storm de spawns + churn + CPU, y 3 suites cli_handlers en paralelo — 40 corridas, 0 fallos, máximo 1042 ms. No reproducido: sin cambio de código. El mecanismo plausible y su fix determinista quedan documentados."
 ---
 
@@ -14,7 +14,7 @@ description: "El test no vive en vantadb-mcp/tests (ahí lo ubicaba la fila): es
 - **Prioridad:** 🟡 Media
 - **Tipo:** test flaky (reproducción + diagnóstico) — **sin fix aplicado**
 - **Creado:** 2026-12-06
-- **Estado:** ⏳ IN PROGRESS — **no reproducido** (el flake sigue abierto; no se aplicó ningún cambio)
+- **Estado:** ✅ COMPLETED — **no reproducido**; cerrado como «no-reproducido» por decisión del owner (2026-12-07). El flake no se descarta: si reaparece, el diagnóstico y el fix determinista están abajo (§Fix determinista propuesto).
 - **Medición:** 40 corridas del filtro bajo carga (2 perfiles), **0 fallos**; `elapsed` máximo 1042 ms (el assert exige < 2000 ms). Suites de control: 3 × `cli_handlers::` (42 tests c/u) en paralelo → `ok. 42 passed; 0 failed` cada una.
 - **Archivos tocados:** `docs/dev/tasks/FIND-727.md` (ningún archivo de código)
 - **SDP:** base + pins `ci-cd-and-automation`, `git-workflow-and-versioning`, `security-and-hardening` + lifecycle `test-driven-development` (no aplicado: no hubo cambio de código). Cargadas: `ci-cd-and-automation`, `git-workflow-and-versioning`.
@@ -75,6 +75,12 @@ Logs: `%TEMP%\opencode\find727b.log`, `%TEMP%\opencode\find727c.log` (locales, n
 |---|---|
 | Reproducir en el baseline de `cargo-mutants` (`baseline: ok`) | Requiere correr el job de mutación (~4 min de baseline + contienda de 5 carriles) y su veredicto depende de que el suite completo pase; no aporta información nueva sobre este test y bloquea el carril mucho más de lo que la fila (🟢 2-3h) justifica. |
 | Aplicar el fix determinista | `src/cli_handlers/mcp_init.rs` está en zona prohibida (carril Rust vivo). |
+
+## Cierre (decisión owner 2026-12-07)
+
+- **Veredicto:** no reproducido — 40 corridas bajo dos perfiles de carga, 0 fallos, `elapsed` máx 1042 ms.
+- **Decisión:** cerrar la fila. Un test que no falla en 40 intentos no se arregla adivinando. Si reaparece, el diagnóstico ya apunta a `src/cli_handlers/mcp_init.rs` (§Mecanismo plausible) y el fix determinista está escrito (§Fix determinista propuesto).
+- **No se aplica cambio de código.** La fila se retira del Backlog; el registro queda en `docs/dev/avance/historial/no-ops.md`.
 
 ## Steps
 

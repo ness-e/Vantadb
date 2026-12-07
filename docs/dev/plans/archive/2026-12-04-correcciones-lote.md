@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: lote de 74 correcciones del Backlog"
 kind: plan
-status: active
+status: archived
 description: "Las 74 filas clasificadas como corrección, agrupadas por área y ordenadas para ejecución por waves. El primer paso de cada tarea es re-verificar su premisa contra HEAD; ninguna se arregla sin eso."
 tags: [vantadb, plan, backlog, correcciones]
 ---
@@ -10,7 +10,7 @@ tags: [vantadb, plan, backlog, correcciones]
 
 > **Campaign ID:** 2cf3b2fa-262c-403b-a88a-789562e673a2
 > **Inicio:** 2026-12-04
-> **Estado:** ⏳ EN PROGRESO
+> **Estado:** ✅ ARCHIVADO (2026-12-07) — ver §Decisiones de cierre
 > **Fuente:** `docs/dev/Backlog.md` — las 74 filas clasificadas como corrección el 2026-12-04
 
 ## Resumen
@@ -486,3 +486,23 @@ Retirarlas del Backlog como "completadas" sería premiar el test que no corre.
 
 | ID | Sev | Qué | Zona |
 |---|---|---|---|
+
+## Decisiones de cierre (2026-12-07)
+
+> Las 74 filas del lote están resueltas: 71 cerradas con commit (registro en `docs/dev/avance/activo/*.md`
+> y en §Cerradas) y 7 resueltas por decisión del owner. El plan se archiva; el terreno para las tareas
+> grandes queda preparado en specs, listo para ejecutar en lotes/planes posteriores.
+
+| ID | Decisión | Dónde queda |
+|---|---|---|
+| `FIND-454` | ⏸️ Diferido (2FA del owner) | Backlog `⏸️ Diferido (owner 2026-12-07)` |
+| `FIND-332` | ⏸️ Diferido (token del owner) | Backlog `⏸️ Diferido (owner 2026-12-07)` |
+| `FIND-727` | ✅ Cerrado no-reproducido (40 corridas / 0 fallos) | `avance/historial/no-ops.md` · `tasks/closed/FIND-727.md` |
+| `FIND-180` | 📋 Spec + 11 tareas atómicas (opción c: `$or` acotado aditivo) | `docs/dev/research/find-180-filtros-or-spec.md` |
+| `FIND-672` | 📋 Plan + 7 tareas de medición (samply); corregido el fantasma -2.2 pp | `docs/dev/research/find-672-benchmark-plan.md` |
+| `JS-01` | 📋 Spec + 9 tareas atómicas (unificar = vendorear en `vantadb`) | `docs/dev/research/js-01-unificacion-paquetes.md` |
+| `FIND-299` | 📋 Análisis + 8 filas de defectos (`FIND-1025…1032`) + plan por fases | `docs/dev/research/find-299-code-indexing-analysis.md` |
+
+**Resultado del lote:** 83 commits en `origin/develop`, CI verde (0 rojos), 0 sin pushear.
+Las tres investigaciones (180/672/JS-01) fueron **read-only**: no implementaron nada; dejaron el terreno
+— specs + tareas atómicas + decisiones abiertas para el owner — preparado para ejecutarse en lotes/planes posteriores.
