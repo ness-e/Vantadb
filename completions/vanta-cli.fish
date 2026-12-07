@@ -168,7 +168,7 @@ complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand stats" -l memory-lim
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand stats" -s v -l verbose -d 'Enable verbose output'
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand stats" -l json -d 'Output complete, machine-readable JSON on stdout (never truncated). Errors still go to stderr and exit codes are unchanged. Applies to every subcommand that produces data output'
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand stats" -s h -l help -d 'Print help'
-complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand support-bundle" -l out -d 'Destination file (default: ./vanta-support-<ms>.json)' -r
+complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand support-bundle" -l out -d 'Destination file (default: `./vanta-support-<ms>.json`)' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand support-bundle" -s d -l db -d 'Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or \'./db\' if neither is set' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand support-bundle" -l memory-limit -d 'Optional memory limit for the database engine, in bytes. Accepts suffixes: KB, MB, GB (also KiB, MiB, GiB), e.g. `500MB` or `2GB`. Defaults to the value of the VANTADB_MEMORY_LIMIT environment variable' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand support-bundle" -s v -l verbose -d 'Enable verbose output'

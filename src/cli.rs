@@ -196,7 +196,7 @@ pub enum Commands {
     /// platform) that is safe to attach to a bug report. Never includes
     /// payloads, vectors, key names or the database path.
     SupportBundle {
-        /// Destination file (default: ./vanta-support-<ms>.json)
+        /// Destination file (default: `./vanta-support-<ms>.json`)
         #[arg(long)]
         out: Option<String>,
     },

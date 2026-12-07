@@ -216,7 +216,7 @@ pub fn record_text_index_repair() {
 ///
 /// `duration_ms` is whole milliseconds — the shape bindings and tests already
 /// use. The crate-internal search path calls
-/// [`record_text_lexical_query_measured`] instead, which keeps the
+/// `record_text_lexical_query_measured` instead, which keeps the
 /// sub-millisecond part.
 pub fn record_text_lexical_query(duration_ms: u64, candidates_scored: u64) {
     record_text_lexical_query_measured(Duration::from_millis(duration_ms), candidates_scored);
@@ -277,7 +277,7 @@ pub fn record_text_consistency_audit(failed: bool) {
 /// Record a hybrid (text+vector) query execution.
 ///
 /// `duration_ms` is whole milliseconds — the shape bindings and tests already
-/// use. The crate-internal search path calls [`record_hybrid_query_measured`]
+/// use. The crate-internal search path calls `record_hybrid_query_measured`
 /// instead, which keeps the sub-millisecond part.
 pub fn record_hybrid_query(duration_ms: u64, candidates_fused: u64) {
     record_hybrid_query_measured(Duration::from_millis(duration_ms), candidates_fused);

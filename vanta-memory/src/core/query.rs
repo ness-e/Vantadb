@@ -4,7 +4,7 @@
 //! the core (`vantadb::executor::parse_iql` → `Embedded::query`). This module
 //! only **delegates** — it adds the memory-side contract the raw core call
 //! lacks: namespace scoping (no cross-namespace leak), read-only enforcement,
-//! and [`MemoryRecord`] results instead of raw `NodeRecord`s carrying the
+//! and `MemoryRecord` results instead of raw `NodeRecord`s carrying the
 //! internal `__vanta_*` fields (`query-dsl.md` R-4: one grammar, the core's).
 //!
 //! Memories are reachable from IQL without migration: every namespace is a
@@ -27,7 +27,7 @@
 //!
 //! # Measured limits
 //!
-//! - The returned [`MemoryRecord`] is the **SDK persistence record**
+//! - The returned `MemoryRecord` is the **SDK persistence record**
 //!   (`vantadb::sdk::MemoryRecord`), not `core::abstractions::MemoryRecord`
 //!   (the parsed L1 envelope). Rows are re-read with `Embedded::get`, so the
 //!   core's read semantics apply: TTL eviction and live-only filtering.

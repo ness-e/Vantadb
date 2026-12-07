@@ -115,7 +115,11 @@ def _contained_path(local_dir: pathlib.Path, rel: object) -> pathlib.Path:
     """
     raw = str(rel)
     base = local_dir.resolve()
-    if "\x00" in raw or pathlib.PureWindowsPath(raw).is_absolute() or pathlib.PurePosixPath(raw).is_absolute():
+    # CI-FIX-2026-12-06 / R1: `..\evil.onnx` es un NOMBRE valido en POSIX (la barra
+    # invertida no separa), asi que resolver no detecta escape y el mismo manifest
+    # se comporta distinto en Windows. Las `rel` del lock usan `/`
+    # (`onnx/model.onnx`): un `\` no tiene caso legitimo, se rechaza en ambas.
+    if "\x00" in raw or "\\" in raw or pathlib.PureWindowsPath(raw).is_absolute() or pathlib.PurePosixPath(raw).is_absolute():
         raise ValueError(f"entrada {raw} resuelve fuera de {base} (ruta resuelta: {raw} — absoluta/UNC)")
     try:
         resolved = (base / raw).resolve()

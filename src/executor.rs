@@ -854,7 +854,7 @@ impl<'a> Executor<'a> {
     /// Evaluates the Logical Plan over the underlying storage engine.
     ///
     /// FIND-561: the result set is capped by measurement (see
-    /// [`crate::physical_plan::MATERIALIZATION_CAP_BYTES`]); the injectable
+    /// `crate::physical_plan::MATERIALIZATION_CAP_BYTES`); the injectable
     /// form is `execute_plan_with_cap` (tests prove the wiring).
     #[tracing::instrument(skip(self), err)]
     pub fn execute_plan(&self, plan: LogicalPlan) -> Result<Vec<UnifiedNode>> {

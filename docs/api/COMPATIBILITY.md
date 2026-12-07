@@ -53,7 +53,11 @@ deprecations are registered in [`DEPRECATIONS.md`](DEPRECATIONS.md).
 
 Accepted breaking changes merged to `develop` **after** the `v0.9.0` release
 cut (2026-10-20), to ship in the next MINOR (`0.10.0`, under 0.x rules).
-Detected by `cargo semver-checks` (exit 100; **14 deny-level lint families**).
+Detected by `cargo semver-checks` against the `0.9.0` baseline (exit 100;
+**14 deny-level lint families**) — measured while `develop` was still `0.9.0`.
+Once the manifest reads `0.10.0` the tool derives the bump from the version pair
+and exits `0` (FIND-960), which is why the two signatures in the delta block
+below needed their own gate.
 All are **core-only (#1)**: the de-bloat removed the `engine` module family and
 `#[doc(hidden)]`'d internal fields, plus the MCP onboarding wave changed two
 `pub` signatures. The `deltas` section is the triage record the gate points at;
@@ -75,6 +79,22 @@ the machine-readable list is the job's own output.
 | `derive_trait_impl_removed` | `SearchProfileConfig` no longer derives `Eq` | `src/config.rs` |
 | `auto_trait_impl_removed` | `CPIndex` no longer implements `UnwindSafe` | `src/index/` |
 | `feature_not_enabled_by_default` | `sysinfo` is no longer a default feature; hardware detection falls back to the native `cfg(target_os)` path | `Cargo.toml` |
+
+**Delta registered 2026-12-06 (FIND-1010 — first verdict of the `Public API
+Golden` develop gate, base `e913c2757`):** two breaking signatures the lint
+table above does not cover. `cargo semver-checks` cannot see them: it measures
+against the published `0.9.0` and derives a major bump from the version pair, so
+it exits `0` (FIND-960, measured).
+
+| Symbol | Change | Commit |
+|---|---|---|
+| `vantadb::governor::ResourceGovernor::apply_temperature_limits` | `-> ()` → `-> bool`; returns whether a limit was actually applied, so `execute_plan` can report that `WITH TEMPERATURE` was a no-op (`Traverse` has no physical implementation) | `0c1b04466` |
+| `vantadb::index::ivf::IvfIndex::build` | `-> Self` → `-> Result<Self>`, and now takes `dimension: usize`; a batch that does not match the declared dimension is rejected instead of silently adopting the most frequent one | `b7fcfe1df` |
+
+Both travel in the next pre-1.0 MINOR under the [ADR-0067](../dev/architecture/adr/ADR-0067-pre-1.0-minor-carries-breaking.md)
+policy — its inventory predates these two signatures, but the rule it sets (a
+`0.x` MINOR is the vehicle for accepted breaks) applies unchanged; the consumer
+migration note ships in the `CHANGELOG` (§ `Migration`).
 
 - **Public signatures (not lint-covered):** `cmd_mcp_init` and
   `inject_mcp_config` now take the database path (`&str` / `&Path`) so the
