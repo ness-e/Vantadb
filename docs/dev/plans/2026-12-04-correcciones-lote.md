@@ -39,106 +39,37 @@ y con commit local por `dev-tools/git-commit-isolated.ps1`.
 
 | ID | Sev | Hallazgo | Esfuerzo | Primera acción |
 |---|---|---|---|---|
-| `FIND-179` | Media | Probe de embeddings no detecta modelo presente-pero-corrupto |  | re-verificar premisa en `HEAD` |
-| `FIND-183` | Media | Cursor best-effort: duplicados/omisiones posibles en reorder BM25 a través del ancla |  | re-verificar premisa en `HEAD` |
-| `FIND-186` | Media | Crash/fallo transitorio entre grupos de shard de un `batch_append` deja counts del WAL shardeado incoherentes |  | re-verificar premisa en `HEAD` |
-| `FIND-188` | Media | Quarantine ops (T2/T4) + args de import quarantine no expuestos en HTTP/MCP/CLI |  | re-verificar premisa en `HEAD` |
-| `FIND-209` | Media | TUI Monitor sin datos reales | 1-2d | re-verificar premisa en `HEAD` |
-| `FIND-210` | Media | `OriginCollisionTracker` sin callers | 1d | re-verificar premisa en `HEAD` |
-| `FIND-220` | Media | Telemetría mínima por defecto + `dump_diagnostics()` (snapshot JSON) | 3-5d | re-verificar premisa en `HEAD` |
-| `FIND-245` | Media | `purge_expired` sin delete condicional: ventana TOCTOU residual para writers que no toman el generation guard | 1d | re-verificar premisa en `HEAD` |
-| `FIND-247` | Media | `rotate_all`/`compact_wal` no archivan: doc vs código — el WAL nunca se archiva/trunca en producción (solo aut | 2-3d | re-verificar premisa en `HEAD` |
-| `FIND-250` | Media | TTL vs cuarentena (ADR-046): un registro en cuarentena puede expirar y ser purgado; el re-put tras expirar cre | 1d | re-verificar premisa en `HEAD` |
-| `FIND-285` | Media | IQL no consumido desde `vanta-memory` (superficie de query language evaluada y diferida) | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-286` | Media | Filtros restantes del core no consumidos en recall (`min_confidence` / `as_of_ms` / `valid_window` / `filters` | 2-3h | re-verificar premisa en `HEAD` |
-| `FIND-287` | Media | `snapshot_restore` no revierte el backend KV: deletes/supersessions post-snapshot sobreviven (restore data/-on | 1-3d | re-verificar premisa en `HEAD` |
-| `FIND-325` | Media | Python SDK sin superficie de embeddings (`embed_texts` / auto-embed) | 2-3d | re-verificar premisa en `HEAD` |
-| `FIND-326` | Media | TS SDK sin superficie de embeddings (`embed_texts` / auto-embed) | 3-5d | re-verificar premisa en `HEAD` |
-| `FIND-491` | Media | Los tests que mutan el entorno de proceso no estan protegidos: `#[serial_test::serial]` solo protege los marca | 1d | re-verificar premisa en `HEAD` |
-| `FIND-492` | Media | El score de SCANN sigue siendo aproximado por diseño: re-rankea sobre el vector descomprimido del codebook | 1d | re-verificar premisa en `HEAD` |
-| `FIND-497` | Media | El epoch de nonce es por artefacto y no se rola en la rotacion: un frame movido entre segmentos con el mismo o | 1d | re-verificar premisa en `HEAD` |
-| `FIND-498` | Media | El AEAD del WAL queda dentro del lock del escritor (desviacion del ADR D5) para poder ligar el frame a su ordi | 1d | re-verificar premisa en `HEAD` |
-| `FIND-500` | Media | El `slot` del AAD del VantaFile es el offset dentro del segmento: un blob copiado de L0@64 a L1@64 seguiría au | 1d | re-verificar premisa en `HEAD` |
-| `FIND-509` | Media | `read_header` sigue devolviendo `Option`: un fallo de descifrado se reporta como "no hay header", y `header.ve | 1d | re-verificar premisa en `HEAD` |
-| `FIND-515` | Media | Listar y contar descifran un valor por entrada: el trait no tiene un scan solo-claves | 1d | re-verificar premisa en `HEAD` |
-| `FIND-527` | Media | `PROFILE candidate_k` se parsea y se ignora en el path IQL: la doc afirma un "candidate budget" que no existe | 1d | re-verificar premisa en `HEAD` |
-| `FIND-545` | Media | `DiskNodeHeader::vector_offset` es API publica y su doc-comment quedo obsoleto: en un segmento cifrado ya no e | 1d | re-verificar premisa en `HEAD` |
-| `FIND-561` | Media | Materializacion sin cap en el plan: un `SELECT *` sobre 100k nodos pide ~0,9 GB por query (viola `memory-budge | 1-2sem | re-verificar premisa en `HEAD` |
-| `FIND-562` | Media | La estimacion del governor subestima el pico ~9x: el guard de 2 GiB no dispara donde debe | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-565` | Media | El plan IQL no puede expresar los filtros del contrato del SDK: `db.query("SELECT * FROM ns")` devuelve regist | 1d | re-verificar premisa en `HEAD` |
-| `FIND-566` | Media | `check_memory_pressure()` del executor es un no-op: no mide RSS, compara un contador contra un literal de 2 Gi | 1d | re-verificar premisa en `HEAD` |
-| `FIND-567` | Media | N+1 de I/O: `PhysicalScan` consulta los tombstones una vez por fila | 1d | re-verificar premisa en `HEAD` |
-| `FIND-595` | Media | El AEAD del backend casi nunca se ejerce: un byte corrupto en un segmento de valores lo absorbe Fjall, no el c | 1d | re-verificar premisa en `HEAD` |
-| `FIND-630` | Media | No existe `vanta-cli support-bundle`: sin telemetría no hay vía de diagnóstico que preserve la privacidad del  | 1-2d | re-verificar premisa en `HEAD` |
 | `FIND-672` | Media | Brecha de latencia puntual frente a `sqlite-vec` (§24) y de `-2.2 pp` nDCG@10 híbrido en BEIR SciFact por toke | 2-3d | re-verificar premisa en `HEAD` |
-| `FIND-756` | Media | `scene:`/`persona:`/`episode:`/`record:` no son nodos del grafo y nada los crea: la arista de linaje se descar | 1-2d | re-verificar premisa en `HEAD` |
-| `DEAD-01` | Baja | Dead code / feature flags / módulos heredados audit | 1d | re-verificar premisa en `HEAD` |
-| `FIND-240` | Baja | `bulk_import*` no sugiere `import_file` cuando el input es un export JSONL (error de magic sin pista) | 1h | re-verificar premisa en `HEAD` |
-| `FIND-270` | Baja | Wording "durable WAL" en `vantadb-wasm/README.md:262/:16` no verificable en browser (InMemory → `wal_writer=No | 1h | re-verificar premisa en `HEAD` |
-| `FIND-310` | Baja | MEMG-15 restante: exposición de `verify_export_integrity` en bindings/MCP/TS + refactor `cmd_export` → SDK | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-495` | Baja | `IvfIndex::build` sin dimension canonica usa la dimension mas frecuente, que puede no ser la del indice | 1h | re-verificar premisa en `HEAD` |
-| `FIND-568` | Baja | `evaluate_condition` trata "campo ausente", "campo Null" y "tipo incompatible" de forma contradictoria, y un t | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-569` | Baja | `WITH TEMPERATURE` no tiene efecto observable: el plan es identico con `TEMPERATURE 0.0` y con `0.9` | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-570` | Baja | La fila agregada sintetica usa `id = 0` y sale por `db.query()` como un `NodeRecord` con id 0 | 1h | re-verificar premisa en `HEAD` |
-| `FIND-805` | Baja | `DuplicatePreventionFilter::new(capacity_hint)` ya no reserva sin tope (clamp a `MAX_BLOOM_BITS`), pero no imp | 1-2h | re-verificar premisa en `HEAD` |
 
 ## modules & bindings — 17 tareas
 
 | ID | Sev | Hallazgo | Esfuerzo | Primera acción |
 |---|---|---|---|---|
-| `FIND-243` | Media | Glue wasm-bindgen `passStringToWasm0` trapea (`memory access out of bounds`) con argumentos no-string — la sup | 1-2d | re-verificar premisa en `HEAD` |
-| `FIND-279` | Media | TTL semántico por tipo sin política en el pipeline (MGR-09 sin research-doc) | 2-3d | re-verificar premisa en `HEAD` |
-| `FIND-288` | Media | Checkpoints de tarea sin consumidor in-repo (consumo por el host pendiente — dim1 [PROPUESTA]) | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-295` | Media | `AfterToolCallHook` (offload de tool-calls) sin callers productivos: los records `offload/<session>` nunca se  | 2-4h | re-verificar premisa en `HEAD` |
 | `FIND-299` | Media | MGR-22 restante v1: tree-sitter multi-idioma + watcher `code_watch` + scene repo-map + ranking (slice v0 `code | 1-2sem | re-verificar premisa en `HEAD` |
 | `FIND-332` | Media | Bootstrap `vanta-memory` en crates.io post-0.9.0 (spec → primer publish → TP → quitar hold) | 1d | re-verificar premisa en `HEAD` |
-| `FIND-541` | Media | El `.d.ts` del WASM describe el metadata como JSON plano; en el cable es la forma etiquetada (`{String:"en"}`) | 1d | re-verificar premisa en `HEAD` |
 | `FIND-727` | Media | Test flaky bajo carga: `mcp_init::tests::test_brain_profile_degraded_warning_on_probe_timeout` rompe el baseli | 2-3h | re-verificar premisa en `HEAD` |
-| `FIND-945` | Media | pip sin sdist en 11 releases y sin wheel macOS Intel: en un Mac Intel `pip install` termina en `No matching di | 1 dia | re-verificar premisa en `HEAD` |
 | `JS-01` | Media | Unificar distribución JS/TS en un único paquete público `vantadb` | 2-4sem | re-verificar premisa en `HEAD` |
-| `FIND-223` | Baja | `dream promote`: retirar el workaround delete+put (VER-07) ya innecesario + comentario stale |  | re-verificar premisa en `HEAD` |
-| `FIND-254` | Baja | Tests empaquetados de `vanta-memory` no compilan desde el `.crate`: dev-dep `vantadb` path-only se excluye del | 1h | re-verificar premisa en `HEAD` |
-| `FIND-260` | Baja | `query_structured` ausente de la tabla Python de BINDINGS_NAMESPACES.md (conteo estricto 49 pyclass vs 48 docu | 30min | re-verificar premisa en `HEAD` |
-| `FIND-294` | Baja | Spill v1 captura solo stubs mild: contenido descartado por aggressive/emergency no se persiste (compresión rev | 2-4h | re-verificar premisa en `HEAD` |
 | `FIND-454` | Baja | npm `vantadb-node` expone `0.0.0-stage` como version placeholder en el dist-tag | 1h | re-verificar premisa en `HEAD` |
-| `FIND-548` | Baja | `reopen()` libera la reserva de la ruta antes de volver a reservarla: otra hebra puede cogerlela y el `reopen` | 2-4h | re-verificar premisa en `HEAD` |
-| `FIND-549` | Baja | El "zero-copy" del vector en WASM no es un zero-copy: el codigo asigna un `Float32Array` nuevo y copia dentro, | 1h | re-verificar premisa en `HEAD` |
 
 ## CI, release & packaging — 5 tareas
 
 | ID | Sev | Hallazgo | Esfuerzo | Primera acción |
 |---|---|---|---|---|
-| `FIND-261` | Baja | `verify-release.ps1`: endurecer fail-closed cuando falta el asset `.sha256` (la verificación puede saltarse el | 30min | re-verificar premisa en `HEAD` |
-| `FIND-262` | Baja | `release-verify.yml`: el regex de tags no excluye pre-releases (p.ej. `v0.9.0-rc.1`) | 30min | re-verificar premisa en `HEAD` |
-| `FIND-479` | Baja | `transformNodeLockJson` usa un contador posicional frágil | 1h | re-verificar premisa en `HEAD` |
-| `FIND-480` | Baja | `documented_only` no menciona `crates.io vantadb-wasm` | 1h | re-verificar premisa en `HEAD` |
 
 ## docs — 4 tareas
 
 | ID | Sev | Hallazgo | Esfuerzo | Primera acción |
 |---|---|---|---|---|
-| `FIND-474` | Media | PUBLISH.md y verify-release.ps1 siguen diciendo "vantadb-node nunca publicado" | 1d | re-verificar premisa en `HEAD` |
-| `FIND-673` | Media | Campaña de refresco de resultados desactualizados (`0.5.0`/`0.7.0`/`0.8.0` y `--allow-dummy`) sobre binarios ` | 2-3d | re-verificar premisa en `HEAD` |
-| `FIND-202` | Baja | `docs/user/COMPARISON.md:47-56` ("Removed") + `:74` ("FROZEN pre-SIMD … regen pending") stale tras la regen §2 |  | re-verificar premisa en `HEAD` |
-| `FIND-457` | Baja | 9 hallazgos P2/P3 de la wave W1 (Core Rust (`src/`)) | 1-2sem | re-verificar premisa en `HEAD` |
 
 ## otros — 4 tareas
 
 | ID | Sev | Hallazgo | Esfuerzo | Primera acción |
 |---|---|---|---|---|
-| `FIND-398` | Media | `SKILLS-MANIFEST.md` afirma que `.opencode/` es un git submodule; `AGENTS.md` afirma que NO lo es | 15min | re-verificar premisa en `HEAD` |
-| `FIND-505` | Media | `embeddings/download.py`, `embeddings/models/` y `setup-embeddings.ps1` (26 KB) no se auditaron en detalle | 1d | re-verificar premisa en `HEAD` |
-| `FIND-168` | Baja | False-success pre-existente (NO introducido por HARD-07) |  | re-verificar premisa en `HEAD` |
-| `FIND-912` | Baja | el tooling de benches sigue incompleto para `vantadb_local_bench.py` (residual de una fila retirada por citar  | 1-2h | re-verificar premisa en `HEAD` |
 
 ## Wave 0 — resuelta el 2026-12-04 (4 premisas dudosas)
 
 | ID | Verificación | Veredicto |
 |---|---|---|
-| `FIND-486` | cita `feature-freez/desktop/src-tauri/.../embed.rs`; `Test-Path feature-freez` → `False` | **retirada** — el defecto desapareció con el de-bloat |
-| `FIND-398` | `.opencode/SKILLS-MANIFEST.md` dice "submodule" 3 veces; `AGENTS.md:7` dice *"local-only tooling (untracked)"*; `git submodule status` → ninguno | **DO** — contradicción viva (nota: vive en el repo `.opencode`, no en el padre) |
-| `FIND-210` | `OriginCollisionTracker` en `src/utils/confidence_metrics.rs:25` con doc-comment de ejemplo y **cero callers** | **DO** — dead code vivo |
-| `DEAD-01` | no nombra fichero porque es la auditoría de dead code/flags completa | **DO** — paraguas, se ejecuta al final de la wave de core |
 
 ## Orden de waves
 
@@ -376,11 +307,87 @@ wave; si exige snapshot del result-set, es rediseño y pasa a esta tabla.
 
 | ID | Por qué no cierra | Próximo step |
 |---|---|---|
-| `FIND-500` | el fix está en `HEAD` (`FIND-586`) pero su test solo corre con `--features encryption` y ninguna lane la activa | `FIND-1015` |
-| `FIND-595` | `backend_corrupted_value_is_detected` existe y pasa, mismo problema: no gatea | `FIND-1015` |
 
 **Medido:** 240 tests sin la feature vs **320** con ella → 80 tests de cifrado sin gate.
 Retirarlas del Backlog como "completadas" sería premiar el test que no corre.
+
+
+## Cerradas — registro por ola (2026-12-04/06)
+
+> 71 filas retiradas de las tablas al cerrar. El detalle de cada una vive en
+> `docs/dev/tasks/<ID>.md`; esto es el índice.
+
+- `DEAD-01` — `5a206d93f`
+- `FIND-1017` — `fd749cf06`
+- `FIND-1018` — `998160412`
+- `FIND-1019` — `998160412`
+- `FIND-1020` — `d6b2c6e52`
+- `FIND-1021` — `998160412`
+- `FIND-168` — `dcd4748aa`
+- `FIND-179` — `fba15a545`
+- `FIND-183` — `1b077dcfa`
+- `FIND-186` — `83faf982f`
+- `FIND-188` — `33edb5ec2`
+- `FIND-202` — `029cddd7e`
+- `FIND-209` — `82bea8bfc`
+- `FIND-210` — `cd95008f9`
+- `FIND-220` — `df384bbd2`
+- `FIND-223` — `ver task file`
+- `FIND-240` — `cfcfc35ef`
+- `FIND-243` — `5e18e6e71`
+- `FIND-245` — `9cb6b402c`
+- `FIND-247` — `1b077dcfa`
+- `FIND-250` — `8da0fc18b`
+- `FIND-254` — `c129fa47d`
+- `FIND-260` — `217afdcc1`
+- `FIND-261` — `029cddd7e`
+- `FIND-262` — `029cddd7e`
+- `FIND-270` — `217afdcc1`
+- `FIND-279` — `4cd22eae0`
+- `FIND-285` — `35785354c`
+- `FIND-286` — `78de05008`
+- `FIND-287` — `4cd22eae0`
+- `FIND-288` — `4cd22eae0`
+- `FIND-294` — `4cd22eae0`
+- `FIND-295` — `4cd22eae0`
+- `FIND-310` — `cfcfc35ef`
+- `FIND-325` — `cfcfc35ef`
+- `FIND-326` — `cfcfc35ef`
+- `FIND-398` — `7971be0c0`
+- `FIND-457` — `217afdcc1`
+- `FIND-474` — `287d56553`
+- `FIND-479` — `029cddd7e`
+- `FIND-480` — `4c37f0f7a`
+- `FIND-486` — `20bf5b18b`
+- `FIND-491` — `bfb2c4ace`
+- `FIND-492` — `bfb2c4ace`
+- `FIND-495` — `b7fcfe1df`
+- `FIND-497` — `eb6fcb170`
+- `FIND-498` — `eb6fcb170`
+- `FIND-500` — `21ec743cd`
+- `FIND-505` — `e93e38a7a`
+- `FIND-509` — `f376a1c53`
+- `FIND-515` — `bfb2c4ace`
+- `FIND-527` — `0c1b04466`
+- `FIND-541` — `c129fa47d`
+- `FIND-545` — `eb6fcb170`
+- `FIND-548` — `5e18e6e71`
+- `FIND-549` — `5e18e6e71`
+- `FIND-561` — `046f16637`
+- `FIND-562` — `046f16637`
+- `FIND-565` — `0c1b04466`
+- `FIND-566` — `50db060d6`
+- `FIND-567` — `046f16637`
+- `FIND-568` — `0c1b04466`
+- `FIND-569` — `0c1b04466`
+- `FIND-570` — `0c1b04466`
+- `FIND-595` — `21ec743cd`
+- `FIND-630` — `5a206d93f`
+- `FIND-673` — `5f4282a1a`
+- `FIND-756` — `5a206d93f`
+- `FIND-805` — `bfb2c4ace`
+- `FIND-912` — `68f15efcf`
+- `FIND-945` — `c129fa47d`
 
 ## Hallazgos pendientes de registrar (5 filas, bloquedas por WIP ajeno en `Backlog.md`)
 
@@ -479,8 +486,3 @@ Retirarlas del Backlog como "completadas" sería premiar el test que no corre.
 
 | ID | Sev | Qué | Zona |
 |---|---|---|---|
-| `FIND-1017` | 🟡 Media | el witness de caos no corre en el gate de desarrollo (solo `--profile chaos`, semanal) | `.config/nextest.toml`, `.github/workflows/` |
-| `FIND-1018` | 🟡 Media | arista `derived_from` colgante tras `forget` Hard | `src/sdk/api/memory.rs` |
-| `FIND-1019` | 🟢 Baja | `error.rs:523` llama «repair» a un comando destructivo | `src/error.rs` |
-| `FIND-1020` | 🟡 Media | 9 de ~26 parámetros de `FIND-243` siguen con `&str` y trapean | `vantadb-wasm/src/lib.rs` |
-| `FIND-1021` | 🟢 Baja | tercera copia del N+1 de tombstones | `src/sdk/api/graph.rs` |
