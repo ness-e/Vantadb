@@ -349,6 +349,10 @@ name = "memory_budget"
 harness = false
 
 [[bench]]
+name = "memory_governance"
+harness = false
+
+[[bench]]
 name = "wal_throughput"
 harness = false
 
