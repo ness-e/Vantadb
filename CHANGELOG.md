@@ -36,6 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 En `0.x` el bump de **minor** es el que habilita los cambios incompatibles, así que migrar de `0.9.0` a `0.10.0` es la vía correcta para cualquiera de estos. El triaje de los aceptados vive en [`docs/api/COMPATIBILITY.md`](docs/api/COMPATIBILITY.md).
 
+### Migration (proof-of-write)
+
+La gobernanza de escrituras (proof-of-write) añade un contrato de admisión y un audit por defecto a la superficie de memoria. Cambios observables para quien migre:
+
+- **Aparece un fichero nuevo:** al abrir una base de datos de fichero sin `audit_log_path`, se crea `<storage_path>/audit.jsonl`. No se borra ni se rota solo.
+- **Las escrituras de memoria pasan a fail-closed:** si ese path no existe, no es escribible o el disco está lleno, `put`/`put_batch`/`merge`/`supersede` devuelven `Err(AdmissionRejected { code: governance_unavailable })` — síntoma: una escritura de memoria que antes funcionaba **unexpectedly fails with governance_unavailable**. Las lecturas no cambian.
+- **Válvulas de escape, en este orden:**
+  - `memory_governance.strict = false` — mantiene audit y clasificación, pero un rechazo de política no bloquea la escritura (no es "sin gobernanza").
+  - `memory_governance.audit = "best_effort"` — un fallo del sink se registra como `warn!` y la escritura continúa; modo degradado declarado, no silencioso.
+- Backends `:memory:` usan un sink en memoria no durable; no crean ficheros.
+
+Detalle del contrato en [`docs/api/WRITE_GOVERNANCE.md`](docs/api/WRITE_GOVERNANCE.md).
+
 ### Changed
 
 - *(benchmarks)* programa completo de mediciones honestas: datasets reales (GloVe-100, BEIR-SciFact, SIFT-1M) con manifiesto + sha256, semillas fijas en todos los harnesses, y todos los resultados a `metricas/`. La curva recall-QPS full-corpus (1.18M vectores × 10k queries) quedó publicada en `BENCHMARKS.md` §23 con un solo build (12h → ~3.5h).

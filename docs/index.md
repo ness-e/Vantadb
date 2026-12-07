@@ -12,7 +12,7 @@ description: "Canonical index of the VantaDB documentation corpus."
      Grouped by kind, then by status, then by title.
      Source of truth: the frontmatter of the files listed below. -->
 
-1102 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
+1103 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
 
 ## Top level (3)
 
@@ -29,7 +29,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [VantaDB Documentation](./README.md) | index | Welcome to the VantaDB documentation vault           |
 | [VantaDB Documentation](./index.md)  | index | Canonical index of the VantaDB documentation corpus. |
 
-## API reference (32)
+## API reference (33)
 
 ### Index — 2
 
@@ -38,7 +38,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [API reference](./api/index.md)                           | index | Section index.                                                                                     |
 | [Model Context Protocol (MCP) Server](./api/mcp/index.md) | index | MCP server reference for VantaDB: tools, profiles, Brain cognitive profile, and AI IDE integration |
 
-### API reference — 30
+### API reference — 31
 
 | Document                                                                                      | Kind      | Summary                                                                                                                                                                                                                                                    |
 | --------------------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -70,6 +70,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [WASM API Reference](./api/WASM_API.md)                                                       | reference | This page is the canonical entry point for VantaDB's WebAssembly surface — the                                                                                                                                                                             |
 | [WASM Persistence Documentation](./api/WASM_PERSISTENCE.md)                                   | reference | How VantaDB persists data in the browser: what exists, what the verified                                                                                                                                                                                   |
 | [WASM Standalone Console (Vanta Studio — mode `wasm`)](./api/WASM_STANDALONE.md)              | reference | The Vanta Studio console can run 100% in the browser with no server: the                                                                                                                                                                                   |
+| [Write governance: admission of memory writes (proof-of-write)](./api/WRITE_GOVERNANCE.md)    | reference | Admission contract for the governed memory surface: declared content/instruction provenance, quarantine triggers, rejection codes and the memory_governance configuration _(proposed)_                                                                     |
 | [Write receipts (VER-10) — attestation of writes](./api/WRITE_RECEIPTS.md)                    | reference | Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan                            |
 | [vanta-proxy Reference (Endpoints, Opt-in Features, Config)](./api/PROXY.md)                  | reference | vanta-proxy is a transparent LLM wire proxy: by default it forwards bytes                                                                                                                                                                                  |
 
