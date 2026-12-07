@@ -89,6 +89,11 @@ tarballs de registry y `cross-spawn` spawnea procesos de build.
 
 ## Handoff (no ejecutado — es cambio de código/CI, fuera del rol de auditoría)
 
+> **Ejecutado:** los 3 puntos de abajo se resolvieron en
+> [DEPS-2026-12-06](./DEPS-2026-12-06.md) (cobertura OSV npm + `dependabot` 0→5,
+> `cross-spawn` cerrado, `tar`/`minimatch` por override acotado, más un
+> `RUSTSEC-2026-0386` en `vantadb-node/Cargo.lock` que el gate nuevo destapó).
+
 1. **Cobertura (estructural, primero):** agregar escaneo npm al CI. Mínimo viable, sin
    dependencia nueva, reusando el OSV ya pinneado:
    `osv-scanner scan source --lockfile ./vantadb-node/package-lock.json --lockfile ./vantadb-ts/package-lock.json --config ./osv-scanner.toml ./vantadb-node ./vantadb-ts`

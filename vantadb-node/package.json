@@ -57,6 +57,15 @@
     "typescript": "^5.7.0",
     "vitest": "^4.1.11"
   },
+  "overrides": {
+    "minimatch@>=7.0.0 <11.0.1": "11.0.10",
+    "app-builder-lib": {
+      "tar": "^8.0.2"
+    },
+    "node-gyp": {
+      "tar": "^8.0.2"
+    }
+  },
   "napi": {
     "binaryName": "vantadb_native",
     "dtsHeaderFile": "./dts-header.d.ts",

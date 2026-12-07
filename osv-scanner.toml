@@ -2,8 +2,12 @@
 # Licenses stay in `deny.toml`; this file only triages vulnerability IDs.
 # Mirror of deny.toml [advisories] + .cargo/audit.toml triage: every ignore
 # here MUST have owner + expiry + tracked-reference, same as deny.toml.
-# Config applies to the colocated ./Cargo.lock (does not propagate to
-# feature-freez/desktop/src-tauri, fuzz/, providers/*, vantadb-node/ — separate lockfiles).
+# Scope: the CI job `osv` runs TWO scans with this config — the root
+# ./Cargo.lock (step "OSV scan (root lockfile)") and the standalone/npm
+# lockfiles listed in the second step (vantadb-node/Cargo.lock + the npm
+# package-lock.json of vantadb-node, vantadb-ts, benchmarks and
+# examples/typescript — AUDIT-2026-12-06-deps). Still NOT covered: fuzz/,
+# providers/* and vantadb-wasm/threads-kernel (separate lockfiles, no scanner).
 
 # RUSTSEC-2023-0089 (atomic-polyfill unmaintained) - REMOVED 2026-11-23: the
 # advisory no longer matches ./Cargo.lock. postcard is 1.1.3 and the lock has
@@ -44,3 +48,19 @@ reason = "Renewed 2026-11-24: the direct-dependency migration already landed (FI
 # RUSTSEC-2026-0395..0406 batch (zstd-safe) — REMOVED 2026-10-30: the tantivy 0.27
 # bump already ships zstd 0.14.3 / zstd-safe 8.2.0 (patched), so the advisory no
 # longer matches the lock. Re-add only if a downgrade reappears.
+
+# GHSA-c6wh-w8c3-cv3g: glob (absolute `ignore` pattern silently bypassed when
+# root/cwd contains braces), MODERATE, npm — only reachable from
+# vantadb-node/package-lock.json, devDependency (electron-builder packaging).
+# The patched line is glob 14.x, which drops the v7 CJS default export that
+# @electron/asar@3.4.1 and rimraf@2.6.3 call as a function; there is no 7.x
+# patch, so the only real remediation is an upstream @electron/asar 4 bump
+# inside app-builder-lib (AUDIT-2026-12-06-deps §Riesgo residual). Risk
+# acceptance, not a remediation: the pattern only takes effect against a
+# build-time path an attacker would have to control on the build machine.
+# Owner: @ness-e (vanta-lead) | Mandatory review: 2027-03-06 and before any
+# release that republishes vantadb-node | Tracked: AUDIT-2026-12-06-deps.
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = "2027-06-06T00:00:00Z"
+reason = "npm dev-only (electron-builder -> @electron/asar 3.4.1 / rimraf 2.6.3 -> glob 7.2.3). No 7.x patch exists; glob 14 removes the CJS default export those two call, so an override would break `electron-builder --dir` (smoke), which is exactly the packaging step this dependency serves. Remediation is upstream: app-builder-lib moving @electron/asar to 4.x. Owner: @ness-e (vanta-lead). Tracked: AUDIT-2026-12-06-deps."

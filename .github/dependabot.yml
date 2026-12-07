@@ -70,6 +70,11 @@ updates:
   # de seguridad siguen llegando a la pestaña Security. Si además se apaga
   # "Dependabot security updates" (Settings → Code security), cero PRs.
   # Para activar PRs en un directorio, subir su limit (ej: 5).
+  # EXCEPCIÓN 2026-12-06 (AUDIT-2026-12-06-deps): /vantadb-ts y /vantadb-node
+  # pasan a 5. Con el canal en 0 la única vía era enterarse por la pestaña
+  # Security y arreglar a mano: 22 alertas se acumularon (2 criticals, 17 high)
+  # porque `cargo-deny` no lee package-lock.json. Los PRs de versión son el canal
+  # de fix automático; si saturan, agrupar con `groups` en vez de volver a 0.
   # (web/ extraído a ness-e/Vantadb-web Fase 2 — su dependabot vive en ese repo)
   - package-ecosystem: "npm"
     directory: "/vantadb-ts"
@@ -85,7 +90,7 @@ updates:
     labels:
       - "dependencies"
       - "javascript"
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
     directory: "/vantadb-node"
@@ -101,7 +106,7 @@ updates:
     labels:
       - "dependencies"
       - "javascript"
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
     directory: "/vantadb-ts/examples/langchain"

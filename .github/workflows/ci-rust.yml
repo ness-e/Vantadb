@@ -1689,6 +1689,23 @@ jobs:
       - name: OSV scan (root lockfile)
         run: osv-scanner scan source --lockfile ./Cargo.lock --config ./osv-scanner.toml ./
 
+      # AUDIT-2026-12-06-deps: las 22 alertas Dependabot abiertas el 2026-12-06
+      # eran 100% npm (20 en vantadb-node, 2 en vantadb-ts) y el step de arriba
+      # está pinneado a ./Cargo.lock: `cargo audit`, `cargo deny` y este OSV
+      # cubrían 0 de los 5 lockfiles npm del repo, así que el gate estaba verde
+      # sobre 2 criticals + 17 high. Mismo binario ya instalado (cero descargas
+      # extra), ~2 s medidos sobre los 5 lockfiles. Triage de advisories npm en
+      # osv-scanner.toml, mismo contrato owner+expiry que deny.toml.
+      - name: OSV scan (npm + standalone Cargo lockfiles)
+        run: |
+          osv-scanner scan source \
+            --lockfile ./vantadb-node/Cargo.lock \
+            --lockfile ./vantadb-node/package-lock.json \
+            --lockfile ./vantadb-ts/package-lock.json \
+            --lockfile ./benchmarks/package-lock.json \
+            --lockfile ./examples/typescript/package-lock.json \
+            --config ./osv-scanner.toml
+
   machete:
     # FIND-150: cargo-machete alongside coverage (DoD v2, deuda P2-5/P2-8).
     # Justified ignores live in [package.metadata.cargo-machete] per crate
