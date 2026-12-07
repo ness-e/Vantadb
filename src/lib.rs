@@ -63,6 +63,8 @@
 pub mod crypto;
 
 pub mod accumulator;
+/// Write-admission policy for the memory surface (proof-of-write).
+pub mod admission;
 pub mod agentic;
 pub mod api;
 /// Certified purge (VER-02): per-surface residue inventory + JSON certificate.

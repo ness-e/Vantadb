@@ -685,6 +685,63 @@ impl Default for PoolCfg {
     }
 }
 
+/// Audit requirement for the memory surface (proof-of-write).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryGovernanceAudit {
+    /// Append the audit event synchronously before the commit; a missing sink
+    /// fails the write. The default.
+    #[default]
+    Required,
+    /// A sink failure is logged (`warn!`) and the write continues — a declared
+    /// degraded mode, never a silent no-op.
+    BestEffort,
+}
+
+impl MemoryGovernanceAudit {
+    /// Parse from an env value (case-insensitive). Unknown values fall back to
+    /// [`MemoryGovernanceAudit::Required`] (fail-closed).
+    pub fn from_env_value(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "best_effort" | "best-effort" => MemoryGovernanceAudit::BestEffort,
+            _ => MemoryGovernanceAudit::Required,
+        }
+    }
+}
+
+/// Memory-governance configuration (proof-of-write admission policy).
+///
+/// The nested `memory_governance` block of [`Config`]. The `strict` and `audit`
+/// defaults make the memory surface fail-closed: a rejection is an error, and a
+/// required-but-unavailable audit sink rejects the write before commit.
+#[derive(Debug, Clone)]
+pub struct MemoryGovernanceCfg {
+    /// When `true` (default), a policy rejection is a hard `Err`. `false` keeps
+    /// audit and classification but does not block the write on a policy
+    /// rejection — the only rollback valve.
+    pub strict: bool,
+    /// Whether the audit event is required (default) or best-effort.
+    pub audit: MemoryGovernanceAudit,
+    /// External instruction origins that **extend** the immutable pipeline
+    /// built-ins; never replaces them. Empty by default.
+    pub instruction_origins: Vec<String>,
+    /// Hard payload ceiling in bytes. `None` (default) = no limit.
+    pub max_payload_bytes: Option<usize>,
+    /// Namespaces explicitly denied. Empty by default.
+    pub denied_namespaces: Vec<String>,
+}
+
+impl Default for MemoryGovernanceCfg {
+    fn default() -> Self {
+        Self {
+            strict: true,
+            audit: MemoryGovernanceAudit::Required,
+            instruction_origins: Vec::new(),
+            max_payload_bytes: None,
+            denied_namespaces: Vec::new(),
+        }
+    }
+}
+
 impl From<&Config> for StorageCfg {
     fn from(cfg: &Config) -> Self {
         Self {
@@ -793,6 +850,12 @@ impl From<&Config> for RbacCfg {
     }
 }
 
+impl From<&Config> for MemoryGovernanceCfg {
+    fn from(cfg: &Config) -> Self {
+        cfg.memory_governance.clone()
+    }
+}
+
 impl Config {
     /// Vista de dominio storage (F3C fachada A: sin duplicar estado, construida al vuelo).
     pub fn storage_cfg(&self) -> StorageCfg {
@@ -817,6 +880,10 @@ impl Config {
     /// Vista de dominio rbac (Q1=B propio).
     pub fn rbac_cfg(&self) -> RbacCfg {
         RbacCfg::from(self)
+    }
+    /// Vista de dominio memory_governance (proof-of-write).
+    pub fn memory_governance_cfg(&self) -> MemoryGovernanceCfg {
+        MemoryGovernanceCfg::from(self)
     }
 }
 
@@ -1256,6 +1323,9 @@ pub struct Config {
     /// feature instead of storing a vectorless record. Configured via
     /// `VANTADB_EMBED_ON_PUT`.
     pub embed_on_put: bool,
+    /// Memory-governance admission policy (proof-of-write). See
+    /// [`MemoryGovernanceCfg`].
+    pub memory_governance: MemoryGovernanceCfg,
     /// Hot-reloadable config snapshot.
     ///
     /// When `cfg(feature = "hot-reload")` is enabled, a background watcher
@@ -1358,7 +1428,8 @@ impl fmt::Debug for Config {
             .field("segment_optimizer", &self.segment_optimizer)
             .field("enable_json_shredding", &self.enable_json_shredding)
             .field("dedup_policy", &self.dedup_policy)
-            .field("embed_on_put", &self.embed_on_put);
+            .field("embed_on_put", &self.embed_on_put)
+            .field("memory_governance", &self.memory_governance);
         #[cfg(feature = "hot-reload")]
         s.field("hot_reload_config", &self.hot_reload_config);
         s.finish()
@@ -1984,6 +2055,41 @@ impl Default for Config {
                     }
                     Err(_) => false,
                 }
+            },
+            memory_governance: {
+                let v = MemoryGovernanceCfg {
+                    strict: match env::var("VANTADB_MEMORY_GOVERNANCE_STRICT") {
+                        Ok(s) => !matches!(s.trim().to_lowercase().as_str(), "0" | "false" | "no"),
+                        Err(_) => true,
+                    },
+                    audit: env::var("VANTADB_MEMORY_GOVERNANCE_AUDIT")
+                        .ok()
+                        .map(|s| MemoryGovernanceAudit::from_env_value(&s))
+                        .unwrap_or(MemoryGovernanceAudit::Required),
+                    instruction_origins: env::var("VANTADB_MEMORY_GOVERNANCE_INSTRUCTION_ORIGINS")
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    max_payload_bytes: parse_env_or::<u32>(
+                        "VANTADB_MEMORY_GOVERNANCE_MAX_PAYLOAD_BYTES",
+                        0,
+                    )
+                    .try_into()
+                    .ok()
+                    .filter(|&n: &usize| n > 0),
+                    denied_namespaces: env::var("VANTADB_MEMORY_GOVERNANCE_DENIED_NAMESPACES")
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                };
+                debug!(?v, "VANTADB_MEMORY_GOVERNANCE_*");
+                v
             },
             #[cfg(feature = "hot-reload")]
             hot_reload_config: Arc::new(RwLock::new(HotReloadConfig::default())),
@@ -2643,6 +2749,71 @@ mod tests {
         assert_eq!(cfg.audit_max_bytes, 10 * 1024 * 1024);
         assert_eq!(cfg.audit_max_files, 5);
         assert!(cfg.allowed_origins.is_empty());
+    }
+
+    // ── Memory governance (proof-of-write) ────────────────────
+
+    #[test]
+    fn test_memory_governance_defaults_are_fail_closed() {
+        let cfg = Config::default().memory_governance;
+        assert!(cfg.strict, "strict defaults true");
+        assert_eq!(cfg.audit, MemoryGovernanceAudit::Required);
+        assert!(cfg.instruction_origins.is_empty());
+        assert_eq!(cfg.max_payload_bytes, None);
+        assert!(cfg.denied_namespaces.is_empty());
+    }
+
+    #[test]
+    fn test_memory_governance_cfg_default_matches_config_default() {
+        assert_eq!(
+            MemoryGovernanceCfg::default().strict,
+            Config::default().memory_governance.strict
+        );
+        assert_eq!(
+            MemoryGovernanceCfg::default().audit,
+            Config::default().memory_governance.audit
+        );
+    }
+
+    #[test]
+    fn test_memory_governance_audit_from_env_value() {
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("required"),
+            MemoryGovernanceAudit::Required
+        );
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("best_effort"),
+            MemoryGovernanceAudit::BestEffort
+        );
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("best-effort"),
+            MemoryGovernanceAudit::BestEffort
+        );
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("garbage"),
+            MemoryGovernanceAudit::Required,
+            "unknown audit values fail closed to Required"
+        );
+    }
+
+    #[test]
+    fn test_memory_governance_cfg_view_matches_field() {
+        let cfg = Config::default();
+        let view = cfg.memory_governance_cfg();
+        assert_eq!(view.strict, cfg.memory_governance.strict);
+        assert_eq!(view.audit, cfg.memory_governance.audit);
+        assert_eq!(
+            view.instruction_origins,
+            cfg.memory_governance.instruction_origins
+        );
+        assert_eq!(
+            view.max_payload_bytes,
+            cfg.memory_governance.max_payload_bytes
+        );
+        assert_eq!(
+            view.denied_namespaces,
+            cfg.memory_governance.denied_namespaces
+        );
     }
 
     // ── Builder methods ───────────────────────────────────────
