@@ -1,7 +1,7 @@
 ---
 title: "Proof-of-write: admisión de escrituras y gobernanza de la memoria"
 kind: plan
-status: active
+status: archived
 description: "Diseño de implementación del milestone proof-of-write: contrato de admisión, clasificación contenido/instrucción, disparadores de cuarentena, strict mode y audit por defecto en la superficie de memoria, benchmark y ejemplo end-to-end público. Da forma a FIND-972..FIND-976."
 tags: [vantadb, plan, proof-of-write, write-governance, memory-lifecycle, receipts, quarantine]
 ---
