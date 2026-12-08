@@ -359,8 +359,15 @@ class VantaLocomoStore:
         top_k: int = 10,
         as_of_ms: Optional[int] = None,
         valid_window: Optional[Dict[str, int]] = None,
+        token_budget: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """Hybrid RRF search + bitemporal filter + FastGate session-level deduplication."""
+        """Hybrid RRF search + bitemporal filter + FastGate session-level deduplication.
+
+        `token_budget` (optional) caps the returned context: sessions are taken in
+        rank order until the accumulated estimate would exceed the budget. The
+        estimate is `ceil(chars / 4)` over the full session text (no tokenizer is
+        available offline); a session that does not fit is dropped, not split.
+        """
         q_vec = embed_query_one(query)
         candidate_k = max(top_k * 6, 25)
 
@@ -406,8 +413,18 @@ class VantaLocomoStore:
                 if score > seen[sid]["score"]:
                     seen[sid]["score"] = score
 
-        ranked = sorted(seen.values(), key=lambda x: x["score"], reverse=True)
-        return ranked[:top_k]
+        ranked = sorted(seen.values(), key=lambda x: x["score"], reverse=True)[:top_k]
+        if token_budget is not None and token_budget > 0:
+            kept: List[Dict[str, Any]] = []
+            used = 0
+            for r in ranked:
+                est = (len(r["payload"]) + 3) // 4  # ~4 chars/token, no tokenizer offline
+                if used + est > token_budget:
+                    break
+                used += est
+                kept.append(r)
+            ranked = kept
+        return ranked
 
     def close(self) -> None:
         try:
@@ -445,6 +462,7 @@ class FakeLocomoStore:
         top_k: int = 10,
         as_of_ms: Optional[int] = None,
         valid_window: Optional[Dict[str, int]] = None,
+        token_budget: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         scored = []
         q_words = set(query.lower().split())
@@ -469,7 +487,18 @@ class FakeLocomoStore:
             scored.append({"session_id": sid, "score": score, "payload": data["text"]})
 
         scored.sort(key=lambda x: x["score"], reverse=True)
-        return scored[:top_k]
+        ranked = scored[:top_k]
+        if token_budget is not None and token_budget > 0:
+            kept = []
+            used = 0
+            for r in ranked:
+                est = (len(r["payload"]) + 3) // 4
+                if used + est > token_budget:
+                    break
+                used += est
+                kept.append(r)
+            ranked = kept
+        return ranked
 
     def close(self) -> None:
         pass
@@ -553,7 +582,7 @@ def _evidence_to_sessions(evidence: Any, valid_sessions: set[int]) -> list[str]:
     return out
 
 
-def adapt_official_locomo(raw: Any) -> list[dict[str, Any]]:
+def adapt_official_locomo(raw: Any, rag_mode: str = "dialog") -> list[dict[str, Any]]:
     """Adapt `locomo10.json` (snap-research/LoCoMo) to this harness's schema.
 
     The harness's schema is flat and per-question:
@@ -593,6 +622,17 @@ def adapt_official_locomo(raw: Any) -> list[dict[str, Any]]:
         haystack: list[dict[str, Any]] = []
         for n, key, turns in sessions:
             ts = _parse_locomo_datetime(conversation.get(f"{key}_date_time", ""))
+            if rag_mode == "observation":
+                # Official protocol: the observation DB is one document per
+                # session, fetched from `<session>_observation`.
+                obs = str(sample.get("observation", {}).get(f"session_{n}_observation", "") or "")
+                content_turns = [{"content": obs}] if obs else []
+            elif rag_mode == "summary":
+                # Official protocol: the summary DB is one document per session.
+                summ = str(sample.get("session_summary", {}).get(f"session_{n}_summary", "") or "")
+                content_turns = [{"content": summ}] if summ else []
+            else:
+                content_turns = turns
             haystack.append(
                 {
                     "session_id": f"session_{n}",
@@ -606,7 +646,7 @@ def adapt_official_locomo(raw: Any) -> list[dict[str, Any]]:
                             "dia_id": t.get("dia_id", ""),
                             "content": t.get("text", ""),
                         }
-                        for t in turns
+                        for t in content_turns
                         if isinstance(t, dict)
                     ],
                     "timestamp_ms": ts,
@@ -819,6 +859,7 @@ def run_locomo_evaluation(
     dataset: List[Dict[str, Any]],
     top_k: int = 10,
     namespace_prefix: str = "locomo",
+    token_budget: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Execute LoCoMo evaluation across all categories."""
     t0_wall = time.perf_counter()
@@ -875,6 +916,7 @@ def run_locomo_evaluation(
             top_k=top_k,
             as_of_ms=as_of,
             valid_window=v_win,
+            token_budget=token_budget,
         )
         search_latencies_ms.append((time.perf_counter() - s) * 1000.0)
 
@@ -942,6 +984,7 @@ def run_locomo_evaluation(
             "questions_total": len(dataset),
             "haystack_sessions_total": total_docs,
             "top_k": top_k,
+            "token_budget": token_budget,
             "llm_tokens_consumed": 0,  # FastGate deterministic mode
             "est_cost_usd": 0.0,
             "embedder": f"fastembed {EMBED_MODEL} ({EMBED_DIMS}d)" if has_fastembed() else "lexical-bm25-fallback",
@@ -1193,6 +1236,19 @@ def main() -> int:
     parser.add_argument("--category", choices=["all", "single_hop", "multi_hop", "temporal_reasoning", "open_domain", "adversarial"], default="all")
     parser.add_argument("--limit", type=int, default=0, help="Límite máximo de preguntas a evaluar (0 = todas).")
     parser.add_argument("--top-k", type=int, default=10, help="Profundidad de recuperación top_k.")
+    parser.add_argument(
+        "--rag-mode",
+        choices=["dialog", "observation", "summary"],
+        default="dialog",
+        help="Base de datos a recuperar, como en el eval oficial: diálogo, observaciones o resúmenes de sesión.",
+    )
+    parser.add_argument(
+        "--token-budget",
+        type=int,
+        default=0,
+        help="Presupuesto de tokens del contexto recuperado (0 = sin límite). "
+        "Estima ~4 chars/token porque no hay tokenizer offline.",
+    )
     parser.add_argument("--backend", default="memory", help="Backend de VantaDB (memory, fjall, etc.).")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="Ruta del reporte JSON generado.")
     args = parser.parse_args()
@@ -1215,7 +1271,7 @@ def main() -> int:
             fmt = detect_dataset_format(raw_data)
         if fmt == "locomo-official":
             try:
-                dataset = adapt_official_locomo(raw_data)
+                dataset = adapt_official_locomo(raw_data, rag_mode=args.rag_mode)
             except ValueError as e:
                 print(f"[eval_locomo] Error: {e}", file=sys.stderr)
                 return 1
@@ -1287,7 +1343,7 @@ def main() -> int:
         store = FakeLocomoStore()
 
     print(f"[eval_locomo] Evaluando {len(dataset)} preguntas sobre store {store.name}...")
-    report = run_locomo_evaluation(store, dataset, top_k=args.top_k)
+    report = run_locomo_evaluation(store, dataset, top_k=args.top_k, token_budget=args.token_budget or None)
     report.setdefault("meta", {}).update(dataset_meta)
     store.close()
 
