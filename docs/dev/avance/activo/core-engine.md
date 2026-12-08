@@ -2707,3 +2707,13 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1018`
 - `FIND-1019`
 - `FIND-1021`
+
+### Cierre proof-of-write (2026-12-08)
+
+- `FIND-972` — audit required por defecto + coste medido · `138e9a4e1` `3d7989698` `0ea250983` `c77c71c0a`
+- `FIND-973` — política de admisión + gates + `AdmissionToken` · `138e9a4e1` `88bc5fbea` `047079180` `8f7baaf6e`
+- `FIND-974` — clasificación contenido/instrucción · `c9782a0d9`
+- `FIND-975` — disparador automático de cuarentena · `88bc5fbea` `047079180`
+- `FIND-976` — ejemplo público 10 PASS + flujo e2e · `9d560f7a1` `e6941986c`
+- `FIND-307` — el recibo cita el `record_hash` del frame WAL · `b085a8fa2`
+- Plan `2026-12-04-proof-of-write`: T1-T11 ejecutadas; BENCHMARKS.md §31 publicada.

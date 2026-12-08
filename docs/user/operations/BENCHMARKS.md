@@ -3768,3 +3768,28 @@ Every remaining benchmark and certification binary in the repository is cataloge
 | `benchmark_internal` & `benchmark_datasets` (`tests/`) | Heavy tests (`certification.yml` weekly) | 10K internal rebuild/search smoke and GloVe-100 dataset-loader gate (`TBH-01`) |
 | `snapshot_certification` (`tests/core/snapshot_certification.rs`) | Mandatory CI (`snapshot-certification.yml`, [CI_POLICY.md](../../dev/operations/CI_POLICY.md)) | ~50 durability/correctness tests across plain, AES-256-GCM encrypted, and RocksDB snapshots with failpoints (`< 5s` hardlink guard) |
 | `evals/agent/run_eval.py` (`evals/agent/golden_cases.json`) | PR & Nightly CI (`nightly.yml` `agent-eval`) | Deterministic zero-LLM format, citation (`file:line`), and URL-resolution gate for internal review/research agent outputs |
+
+## 31. Memory governance (proof-of-write)
+
+`benches/memory_governance.rs` (`FIND-972`, plan proof-of-write T8), medido 2026-12-08 con
+`cargo bench -p vantadb --bench memory_governance`. 1 000 registros por caso, 10 muestras (piso
+de criterion 0.8.2), mediana + p95/p99 de la latencia por operación; entorno Windows, build
+release del bench.
+
+| Caso | Qué mide | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `engine_insert_raw` | engine crudo, sin gobernanza (1 000 inserts) | 3,62 ms | 4,77 ms | 6,51 ms |
+| `put_plain` | `put` con `strict=false`, audit best-effort | 0,997 ms | 1,53 ms | 1,85 ms |
+| `put_governed` | `put` con `strict=true`, audit required | 1,03 ms | 1,50 ms | 1,99 ms |
+| `put_certified` | `put` + sha256 + recibo | 1,18 ms | 1,99 ms | 2,99 ms |
+| `put_batch_1000` | lote gobernado de 1 000 (por registro) | 1,04 ms | — | — |
+| `put_instruction_quarantined` | camino `policy_match` | 1,06 ms | 1,76 ms | 2,40 ms |
+
+**Lectura:** la gobernanza no añade coste medible (`put_plain` ≈ `put_governed`); el recibo
+certificado paga el sha256. `engine_insert_raw` es otro camino (no paga gobernanza: es el
+perímetro) y no es comparable 1:1 con `put`.
+
+**Notas de fidelidad:** `SAMPLE_SIZE` es 10 (piso de criterion 0.8.2; la spec decía 5
+repeticiones); `put_plain` aproxima «audit off» con `BestEffort` + `strict=false` porque
+`MemoryGovernanceAudit` no tiene variante `Off`; el conteo de trabajo usa
+`IndexReader::total_nodes()` como proxy de frames WAL (`total_records_written` es `pub(crate)`).
