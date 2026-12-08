@@ -965,6 +965,91 @@ function checkPlanLote() {
   return bad;
 }
 
+// Campos obligatorios de cada task block del plan (plan.md §"Para cada tarea ✅ DO").
+const PLAN_TASK_FIELDS = [
+  ["Appetite", /^- \*\*Appetite:\*\*\s*\S/m],
+  ["Esfuerzo", /^- \*\*Esfuerzo:\*\*\s*\S/m],
+  ["Prioridad", /^- \*\*Prioridad:\*\*\s*\S/m],
+  ["Cynefin", /^- \*\*Cynefin:\*\*\s*\S/m],
+  ["Top 3 riesgos", /^- \*\*Top 3 riesgos:\*\*\s*\S/m],
+  ["Archivos clave", /^- \*\*Archivos clave:\*\*\s*\S/m],
+  ["Verificación real", /^- \*\*Verificación real:\*\*\s*\S/m],
+  ["Gate Justificación", /^- \*\*Gate Justificación:\*\*\s*\S/m],
+  ["Gate Result", /^- \*\*Gate Result:\*\*\s*\S/m],
+  ["Contrato", /^- \*\*Contrato:\*\*\s*\S/m],
+  ["Pre-mortem", /^- \*\*Pre-mortem:\*\*\s*\S/m],
+  ["Stop conditions", /^- \*\*Stop conditions:\*\*\s*\S/m],
+  ["Uphill/Downhill", /^- \*\*Uphill\/Downhill:\*\*\s*\S/m],
+  ["DoD multi-nivel", /^- \*\*DoD multi-nivel:\*\*\s*\S/m],
+  ["Task file", /^- \*\*Task file:\*\*\s*\S/m],
+  ["Estado", /^- \*\*Estado:\*\*\s*\S/m],
+  ["Risk Register", /\*\*Risk Register:\*\*/],
+];
+
+function appetiteHours(block) {
+  const line = (block.match(/^- \*\*Appetite:\*\*(.*)$/m) || [])[1] || "";
+  if (line.includes("|"))
+    return { value: null, reason: "placeholder con alternativas (elegí UN appetite)" };
+  if (/max\s*1h/i.test(line)) return { value: 1 };
+  if (/\b3d\b/i.test(line)) return { value: 24 };
+  if (/\b1d\b/i.test(line)) return { value: 8 };
+  return { value: null, reason: "no parseable (max 1h | 1d | 3d)" };
+}
+
+function effortHours(block) {
+  const line = (block.match(/^- \*\*Esfuerzo:\*\*(.*)$/m) || [])[1] || "";
+  const marks = line.match(/[🟢🟡🔴]/g) || [];
+  if (marks.length !== 1) return { value: null, reason: "elegí UN esfuerzo (🟢|🟡|🔴)" };
+  return { value: marks[0] === "🟢" ? 1 : marks[0] === "🟡" ? 8 : 16 };
+}
+
+/**
+ * H-09: los campos que plan.md declara obligatorios no pueden existir solo en prosa.
+ * Se valida cada `### Task` NUEVO (header en el diff), no los planes históricos:
+ * un gate retroactivo rompería todo commit por planes escritos antes del template.
+ */
+function checkPlanFields() {
+  const bad = [];
+  const byFile = new Map();
+  for (const r of addedDiffRows()) {
+    if (!/^docs\/dev\/plans\/.*\.md$/.test(r.file)) continue;
+    if (!byFile.has(r.file)) byFile.set(r.file, []);
+    byFile.get(r.file).push(r.text);
+  }
+  for (const [file, addedLines] of byFile) {
+    const path = join(ROOT, file);
+    if (!exists(path)) continue;
+    const text = read(path);
+    for (const header of addedLines.filter((l) => /^### Task\s/.test(l))) {
+      const start = text.indexOf(header);
+      if (start < 0) continue;
+      const rest = text.slice(start);
+      const next = rest.slice(header.length).search(/^### Task\s/m);
+      const block = next >= 0 ? rest.slice(0, header.length + next) : rest;
+      const label = header.trim().slice(0, 80);
+      for (const [name, re] of PLAN_TASK_FIELDS) {
+        if (!re.test(block)) bad.push(`${file}: ${label} → falta "${name}"`);
+      }
+      const rrSection = (block.split(/\*\*Risk Register:\*\*/)[1] || "").split(/\n\s*\n/)[0];
+      const rrRows = rrSection
+        .split(/\r?\n/)
+        .filter((l) => /^\s*\|/.test(l) && !/\|\s*-{2,}/.test(l) && !/Prob×Impacto/i.test(l));
+      if (!rrRows.some((l) => !/\|\s*[—–-]\s*\|/.test(l))) {
+        bad.push(`${file}: ${label} → Risk Register vacío (mínimo un riesgo con Prob×Impacto)`);
+      }
+      const a = appetiteHours(block);
+      const e = effortHours(block);
+      if (a.value == null) bad.push(`${file}: ${label} → Appetite inválido: ${a.reason}`);
+      if (e.value == null) bad.push(`${file}: ${label} → Esfuerzo inválido: ${e.reason}`);
+      if (a.value != null && e.value != null && a.value < e.value)
+        bad.push(
+          `${file}: ${label} → Appetite (${a.value}h) < Effort (${e.value}h) — la tarea no cabe`,
+        );
+    }
+  }
+  return bad;
+}
+
 function checkMedicion() {
   const bad = [];
   // (a) the canonical header must exist where claim rows are defined. If it is
@@ -997,9 +1082,9 @@ function checkMedicion() {
       'plan template lost the "Medición:" field (H-02)',
     ],
     [
-      "task-system/prompts/task.md",
+      "task-system/prompts/pipeline-full.md",
       /Medici[oó]n/i,
-      'task template lost the "Medición:" field (H-02)',
+      'definition mode lost the "Medición:" field (H-02)',
     ],
     [
       "task-system/prompts/findings.md",
@@ -1031,7 +1116,7 @@ function checkReverify() {
 
 function checkPremise() {
   const bad = [];
-  const taskPrompt = join(OPENCODE, "task-system/prompts/task.md");
+  const taskPrompt = join(OPENCODE, "task-system/prompts/pipeline-full.md");
   if (
     !exists(taskPrompt) ||
     !/Alcance obligatorio del review[\s\S]{0,600}?premisa/i.test(read(taskPrompt))
@@ -1370,6 +1455,7 @@ const CHECKS = [
   ["premise (H-07)", checkPremise],
   ["taskfile (H-08)", checkTaskFile],
   ["wave-quotas (H-06)", checkWaveQuotas],
+  ["plan-fields (plan template)", checkPlanFields],
   ["nextest-select (FIND-794)", checkNextestSelect],
   ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
   ["js-test-hasAssertions (2026-11-28)", checkJsTestHasAssertions],
