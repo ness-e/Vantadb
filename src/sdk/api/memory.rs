@@ -1231,9 +1231,8 @@ impl Embedded {
     }
 
     /// Build the [`AdmissionPolicy`] from [`Config::memory_governance`].
-    /// `audit_available` is hard-wired to `true` for now so no
-    /// `GovernanceUnavailable` rejection can fire before the fail-closed
-    /// audit sink exists.
+    /// `audit_available` is the live sink state: a sink that failed to open (or
+    /// failed an append) rejects required writes before any mutation (§6.5).
     fn admission_policy(&self) -> AdmissionPolicy {
         let g = &self.config.memory_governance;
         AdmissionPolicy {
@@ -1241,8 +1240,7 @@ impl Embedded {
             max_payload_bytes: g.max_payload_bytes,
             denied_namespaces: g.denied_namespaces.clone(),
             audit_required: g.audit == crate::config::MemoryGovernanceAudit::Required,
-            // T7 wires the real sink state.
-            audit_available: true,
+            audit_available: self.audit_available(),
         }
     }
 
@@ -1629,16 +1627,16 @@ impl Embedded {
             record.superseded_by.as_deref(),
         );
 
-        // Proof-of-write: pre-commit admission journal — an "accepted" event is
-        // written before the durable commit. No-op when no audit logger is
-        // configured; the fail-closed "required" sink state is T7.
-        self.audit(crate::audit::AuditEvent::new(
+        // Proof-of-write: pre-commit admission journal — the "accepted" event
+        // is written before the durable commit, and a required-but-unavailable
+        // sink rejects the write here (before any WAL frame).
+        self.audit_commit(crate::audit::AuditEvent::new(
             "put",
             &record.namespace,
             &record.key,
             "accepted",
             None,
-        ));
+        ))?;
 
         // Persist the node first (WAL + KV + HNSW), through the governed
         // commit point that requires the admission token (§3.4).
@@ -2077,13 +2075,13 @@ impl Embedded {
             .first()
             .map(|i| (i.namespace.clone(), i.key.clone()))
             .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
-        self.audit(crate::audit::AuditEvent::new(
+        self.audit_commit(crate::audit::AuditEvent::new(
             "put_batch",
             &batch_ns,
             &batch_key,
             "accepted",
             Some(admission_reason),
-        ));
+        ))?;
 
         // ── Stage B: single atomic node commit (FIND-640) ──
         // One `batch_insert_with_opts` call for the WHOLE batch: the engine
@@ -6274,5 +6272,163 @@ mod tests {
             .forget("ns", ForgetTarget::Key("del".to_string()), ForgetMode::Soft)
             .expect("§2.2: forget follows the deletion policy, not admission");
         assert_eq!(report.forgotten_count, 1);
+    }
+
+    // ── T7: audit required (sink state, default path, fail-closed) ────
+
+    /// Open a disk-backed DB whose audit sink cannot be opened: `audit.jsonl`
+    /// already exists as a *directory*, so `OpenOptions` fails deterministically
+    /// on every platform without relying on permission bits (works as root).
+    fn governance_disk_db_with_broken_audit(
+        policy: MemoryGovernanceCfg,
+    ) -> (Embedded, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit_path = dir.path().join("audit.jsonl");
+        std::fs::create_dir(&audit_path).expect("create a directory where the audit file goes");
+        let config = Config {
+            storage_path: dir.path().join("db").to_string_lossy().into_owned(),
+            audit_log_path: Some(audit_path),
+            memory_governance: policy,
+            ..Config::default()
+        };
+        let db =
+            Embedded::open_with_config(config).expect("a broken audit sink must never fail open");
+        (db, dir)
+    }
+
+    /// §6.2: without `audit_log_path` a file-backed DB journals to
+    /// `<storage_path>/audit.jsonl`.
+    #[test]
+    fn audit_required_default_path_is_storage_path_audit_jsonl() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = dir.path().join("db");
+        let db = Embedded::open_with_config(Config {
+            storage_path: storage.to_string_lossy().into_owned(),
+            ..Config::default()
+        })
+        .expect("open disk db");
+
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("required audit is satisfied by the default path");
+
+        let audit_path = storage.join("audit.jsonl");
+        assert!(
+            audit_path.exists(),
+            "the default audit journal must live at <storage_path>/audit.jsonl"
+        );
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"outcome\":\"accepted\""),
+            "the pre-commit journal must record the accepted write, got:\n{log}"
+        );
+    }
+
+    /// §6.5: an unwritable audit path does not fail `open` (reads must keep
+    /// working); a write under required audit fails closed with
+    /// `GovernanceUnavailable` and appends no WAL frames.
+    #[test]
+    fn audit_required_unwritable_path_rejects_writes_without_wal() {
+        let (db, _dir) = governance_disk_db_with_broken_audit(MemoryGovernanceCfg::default());
+        let engine = db.engine_handle().expect("engine");
+
+        // Reads are not part of the write claim: they must work with no sink.
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ns".into(),
+                key: "seed".into(),
+                payload: "hello world".into(),
+                node_id: memory_node_id("ns", "seed"),
+                ..Default::default()
+            },
+        );
+        assert!(
+            db.get("ns", "seed").expect("get").is_some(),
+            "reads must keep working without an audit sink"
+        );
+        db.search(MemorySearchRequest {
+            namespace: "ns".into(),
+            text_query: Some("hello".into()),
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("search must keep working without an audit sink");
+
+        let before = engine.wal_coordinator().total_records_written();
+        let err = db
+            .put(MemoryInput::new("ns", "k", "hello"))
+            .expect_err("required audit unavailable must reject the write");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::GovernanceUnavailable,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{governance_unavailable}}, got {err:?}"
+        );
+        assert_eq!(
+            before,
+            engine.wal_coordinator().total_records_written(),
+            "a governance rejection must append no WAL frames"
+        );
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "a rejected write must persist nothing"
+        );
+    }
+
+    /// §6.6 valve: `audit = best_effort` is a declared degraded mode — the sink
+    /// failure is a warning and the write continues.
+    #[test]
+    fn audit_required_best_effort_valve_writes_without_sink() {
+        let (db, _dir) = governance_disk_db_with_broken_audit(MemoryGovernanceCfg {
+            audit: crate::config::MemoryGovernanceAudit::BestEffort,
+            ..Default::default()
+        });
+        assert!(
+            !db.audit_available(),
+            "the broken sink must be reported as unavailable"
+        );
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("best_effort must let the write through");
+        assert!(db.get("ns", "k").expect("get").is_some());
+    }
+
+    /// §6.6 valve: `strict = false` demotes a `GovernanceUnavailable` rejection
+    /// to a logged event; the write proceeds.
+    #[test]
+    fn audit_required_strict_false_valve_writes_without_sink() {
+        let (db, _dir) = governance_disk_db_with_broken_audit(MemoryGovernanceCfg {
+            strict: false,
+            ..Default::default()
+        });
+        assert!(
+            !db.audit_available(),
+            "the broken sink must be reported as unavailable"
+        );
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("strict=false must let the write through");
+        assert!(db.get("ns", "k").expect("get").is_some());
+    }
+
+    /// §6.2.3: `:memory:` backends get a process-lifetime in-memory sink (no
+    /// file, declared non-durable) so required audit still satisfies writes.
+    #[test]
+    fn audit_required_in_memory_backend_uses_process_sink() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        assert_eq!(
+            db.audit_path(),
+            None,
+            "the :memory: sink must not be file-backed"
+        );
+        assert!(
+            db.audit_available(),
+            "the :memory: sink is available for the process lifetime"
+        );
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("required audit is satisfied by the process sink");
+        assert!(db.get("ns", "k").expect("get").is_some());
     }
 }

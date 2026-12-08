@@ -1,9 +1,13 @@
 //! Append-only JSONL audit log of business operations.
 //!
 //! Records *operations* (put/delete/export/import) with an ISO 8601 timestamp,
-//! subject, target, and outcome — distinct from runtime `tracing` logs. Opt-in
-//! via [`Config::audit_log_path`](crate::config::Config::audit_log_path);
-//! when unset, `Embedded` operations skip audit entirely.
+//! subject, target, and outcome — distinct from runtime `tracing` logs.
+//! File-backed databases journal to [`Config::audit_log_path`](crate::config::Config::audit_log_path)
+//! when set, else to `<storage_path>/audit.jsonl`; `:memory:` databases use a
+//! process-lifetime in-memory sink that is **not durable** and creates no
+//! files. A sink that cannot be opened is stored as logger state (never a
+//! global): opening the database never fails, while required writes fail
+//! closed with `GovernanceUnavailable`.
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -182,6 +186,39 @@ impl AuditEvent {
     }
 }
 
+/// Where [`AuditLogger`] appends events.
+#[derive(Debug)]
+enum AuditSink {
+    /// Durable JSONL file (size-rotated by the logger).
+    File(BufWriter<File>),
+    /// Process-lifetime buffer for `:memory:` databases: declared
+    /// **non-durable**, creates no files.
+    Memory(Vec<u8>),
+    /// The sink could not be opened (or an append failed): every write
+    /// returns this reason. Stored as logger state so `Embedded::open` stays
+    /// infallible while the admission gate can fail closed.
+    Unavailable(String),
+}
+
+impl AuditSink {
+    /// Append one already-serialized JSONL line.
+    fn append(&mut self, line: &[u8]) -> std::io::Result<()> {
+        match self {
+            AuditSink::File(writer) => {
+                writer.write_all(line)?;
+                writer.write_all(b"\n")?;
+                writer.flush()
+            }
+            AuditSink::Memory(buf) => {
+                buf.extend_from_slice(line);
+                buf.push(b'\n');
+                Ok(())
+            }
+            AuditSink::Unavailable(reason) => Err(std::io::Error::other(reason.clone())),
+        }
+    }
+}
+
 /// Append-only JSONL writer for audit events. One JSON object per line.
 ///
 /// Rotates by size (SRV-01): once the active file reaches `max_bytes` it is
@@ -190,8 +227,9 @@ impl AuditEvent {
 /// append, so the log is always consistent for readers.
 #[derive(Debug)]
 pub struct AuditLogger {
-    writer: Mutex<BufWriter<File>>,
-    path: PathBuf,
+    sink: Mutex<AuditSink>,
+    /// File backing the sink; `None` for the in-memory sink.
+    path: Option<PathBuf>,
     max_bytes: u64,
     max_files: u32,
     last_entry_hash: Mutex<String>,
@@ -240,25 +278,71 @@ impl AuditLogger {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         let initial_hash = read_last_entry_hash(path);
         Ok(Self {
-            writer: Mutex::new(BufWriter::new(file)),
-            path: path.to_path_buf(),
+            sink: Mutex::new(AuditSink::File(BufWriter::new(file))),
+            path: Some(path.to_path_buf()),
             max_bytes: max_bytes.max(1),
             max_files: max_files.max(1),
             last_entry_hash: Mutex::new(initial_hash),
         })
     }
 
+    /// Process-lifetime in-memory sink for `:memory:` databases (§6.2.3 of the
+    /// proof-of-write plan): **not durable** (the journal dies with the
+    /// process) and it creates no files. Events keep the same JSONL shape and
+    /// Merkle chain as the file sink.
+    ///
+    /// ponytail: unbounded buffer for the process lifetime - cap or rotate if a
+    /// long-lived `:memory:` database ever makes the journal size matter.
+    pub(crate) fn in_memory() -> Self {
+        Self {
+            sink: Mutex::new(AuditSink::Memory(Vec::new())),
+            path: None,
+            max_bytes: DEFAULT_AUDIT_MAX_BYTES,
+            max_files: DEFAULT_AUDIT_MAX_FILES,
+            last_entry_hash: Mutex::new(GENESIS_HASH.to_string()),
+        }
+    }
+
+    /// A logger whose sink could not be opened: every append fails with
+    /// `reason` and [`Self::is_available`] is `false`. Lets `Embedded::open`
+    /// stay infallible (§6.5) while the admission gate fails required writes
+    /// closed.
+    pub(crate) fn unavailable(path: impl AsRef<Path>, reason: impl Into<String>) -> Self {
+        Self {
+            sink: Mutex::new(AuditSink::Unavailable(reason.into())),
+            path: Some(path.as_ref().to_path_buf()),
+            max_bytes: DEFAULT_AUDIT_MAX_BYTES,
+            max_files: DEFAULT_AUDIT_MAX_FILES,
+            last_entry_hash: Mutex::new(GENESIS_HASH.to_string()),
+        }
+    }
+
+    /// Whether the sink can currently accept appends. `false` once the open
+    /// failed or an append error poisoned it; the admission gate maps this to
+    /// `audit_available`.
+    pub(crate) fn is_available(&self) -> bool {
+        !matches!(
+            *self.sink.lock().unwrap_or_else(|e| e.into_inner()),
+            AuditSink::Unavailable(_)
+        )
+    }
+
+    /// The file backing the sink, or `None` for the in-memory sink.
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     /// Append one event as a JSON line and flush (best-effort durability).
+    ///
+    /// An append error marks the sink unavailable: every later write fails
+    /// instead of silently dropping the journal.
     pub fn record(&self, event: &AuditEvent) -> crate::error::Result<()> {
-        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         let mut hash_guard = self
             .last_entry_hash
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if self.should_rotate(&guard) {
-            self.rotate_locked(&mut guard)?;
-            *hash_guard = GENESIS_HASH.to_string();
-        }
 
         let mut entry = event.clone();
         if entry.timestamp_ms == 0 {
@@ -282,9 +366,19 @@ impl AuditLogger {
         entry.entry_hash = digest.clone();
         *hash_guard = digest;
 
-        serde_json::to_writer(&mut *guard, &entry).map_err(crate::error::Error::serialization)?;
-        guard.write_all(b"\n")?;
-        guard.flush()?;
+        // Serialize once; a failed append must not leave a torn line behind.
+        let line = serde_json::to_vec(&entry).map_err(crate::error::Error::serialization)?;
+
+        if let AuditSink::File(writer) = &mut *sink {
+            if self.should_rotate(writer) {
+                self.rotate_locked(writer)?;
+                *hash_guard = GENESIS_HASH.to_string();
+            }
+        }
+        if let Err(e) = sink.append(&line) {
+            *sink = AuditSink::Unavailable(e.to_string());
+            return Err(e.into());
+        }
         Ok(())
     }
 
@@ -301,7 +395,10 @@ impl AuditLogger {
     /// (`.N` → `.N+1`), move the active file to `.1`, and reopen a fresh one.
     fn rotate_locked(&self, writer: &mut BufWriter<File>) -> std::io::Result<()> {
         writer.flush()?;
-        let base = &self.path;
+        let base = self
+            .path
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("rotation requires a file-backed audit sink"))?;
         let archive = |i: u32| PathBuf::from(format!("{}.{}", base.display(), i));
         // Drop the oldest archive beyond the retention cap.
         let oldest = archive(self.max_files);
@@ -594,6 +691,27 @@ mod tests {
         assert!(!plain_json.contains("request_id"));
         let back: AuditEvent = serde_json::from_str(&plain_json).unwrap();
         assert_eq!(back.request_id, None);
+    }
+
+    #[test]
+    fn audit_required_memory_sink_records_without_a_file() {
+        let logger = AuditLogger::in_memory();
+        assert!(logger.is_available());
+        assert!(logger.path().is_none(), "the memory sink has no file");
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        logger.record(&event).expect("memory record 1");
+        logger.record(&event).expect("memory record 2");
+        assert!(logger.is_available(), "recording keeps the sink available");
+    }
+
+    #[test]
+    fn audit_required_unavailable_sink_fails_every_record() {
+        let logger = AuditLogger::unavailable("audit.jsonl", "is a directory");
+        assert!(!logger.is_available());
+        assert!(logger.path().is_some());
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        assert!(logger.record(&event).is_err(), "a failed sink must error");
+        assert!(logger.record(&event).is_err(), "and keep erroring");
     }
 
     #[test]

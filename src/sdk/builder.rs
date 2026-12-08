@@ -275,6 +275,55 @@ impl Embedded {
         }
     }
 
+    /// Pre-commit admission journal (proof-of-write §6.3): append the event, or
+    /// fail the write when audit is required and the sink is unavailable.
+    ///
+    /// `audit = best_effort` (and the `strict = false` valve) degrade an append
+    /// failure to a warning instead: a declared degraded mode, never silent.
+    pub(crate) fn audit_commit(&self, event: crate::audit::AuditEvent) -> Result<()> {
+        let governance = &self.config.memory_governance;
+        let fail_closed =
+            governance.strict && governance.audit == crate::config::MemoryGovernanceAudit::Required;
+        let reject = |detail: String| Error::AdmissionRejected {
+            code: crate::admission::RejectionCode::GovernanceUnavailable,
+            field: None,
+            detail,
+        };
+        match &self.audit {
+            Some(logger) => match logger.record(&event) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    tracing::warn!(op = %event.op, error = %e, "audit record failed");
+                    if fail_closed {
+                        Err(reject(format!("audit sink failed: {e}")))
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            None if fail_closed => Err(reject("no audit sink configured".to_string())),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the audit sink can accept appends right now — the
+    /// `audit_available` input of the admission policy. A sink that failed to
+    /// open stays unavailable without failing the database open (§6.5).
+    pub(crate) fn audit_available(&self) -> bool {
+        self.audit
+            .as_ref()
+            .is_some_and(|logger| logger.is_available())
+    }
+
+    /// The file backing the audit sink (`None` for the `:memory:` process
+    /// sink), for tests and diagnostics.
+    #[cfg(test)]
+    pub(crate) fn audit_path(&self) -> Option<std::path::PathBuf> {
+        self.audit
+            .as_ref()
+            .and_then(|logger| logger.path().map(Path::to_path_buf))
+    }
+
     /// The configured audit logger, if any. Lets sibling modules (e.g. the
     /// CLI server middleware) record auth events without owning the DB handle.
     #[cfg(feature = "server")]
@@ -288,7 +337,9 @@ impl Embedded {
     pub fn test_empty(config: Config) -> Self {
         Self {
             engine: Arc::new(RwLock::new(None)),
-            audit: init_audit(&config),
+            // A test handle owns no database directory: an in-memory sink
+            // keeps the admission gate available without touching the disk.
+            audit: Some(Arc::new(crate::audit::AuditLogger::in_memory())),
             config,
             // No engine → no shared data to serialize; fresh locks and a
             // fresh dedup filter are correct and INTENTIONALLY per-handle
@@ -515,12 +566,26 @@ impl Embedded {
     }
 }
 
-/// Open the audit logger when `config.audit_log_path` is set. A failed open is
-/// logged and treated as disabled — it must never block the database open.
+/// Open the audit sink for the governed memory surface (proof-of-write §6.2):
+///
+/// 1. `config.audit_log_path` when configured (any backend);
+/// 2. otherwise `<storage_path>/audit.jsonl` for file-backed databases;
+/// 3. for `:memory:` backends, a process-lifetime in-memory sink that is
+///    declared **non-durable** and creates no files.
+///
+/// A failed open never blocks `Embedded::open` (§6.5): the failure is stored in
+/// the logger, so reads keep working while required writes fail closed with
+/// `GovernanceUnavailable`.
 fn init_audit(config: &Config) -> Option<Arc<crate::audit::AuditLogger>> {
-    let path = config.audit_log_path.as_ref()?;
+    let path = match &config.audit_log_path {
+        Some(path) => path.clone(),
+        None if config.backend_kind == crate::backend::BackendKind::InMemory => {
+            return Some(Arc::new(crate::audit::AuditLogger::in_memory()));
+        }
+        None => std::path::PathBuf::from(&config.storage_path).join("audit.jsonl"),
+    };
     match crate::audit::AuditLogger::with_rotation(
-        path,
+        &path,
         config.audit_max_bytes,
         config.audit_max_files,
     ) {
@@ -529,9 +594,12 @@ fn init_audit(config: &Config) -> Option<Arc<crate::audit::AuditLogger>> {
             tracing::warn!(
                 path = %path.display(),
                 error = %e,
-                "audit log disabled: could not open audit_log_path"
+                "audit sink unavailable: memory writes fail closed while audit is required"
             );
-            None
+            Some(Arc::new(crate::audit::AuditLogger::unavailable(
+                &path,
+                e.to_string(),
+            )))
         }
     }
 }
