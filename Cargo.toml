@@ -741,6 +741,11 @@ path = "benchmarks/graphrag_bench.rs"
 name = "concurrent"
 path = "examples/rust/concurrent.rs"
 
+# proof-of-write §8.1: the public end-to-end example (receipts + governance).
+[[example]]
+name = "proof_of_write"
+path = "examples/rust/proof_of_write.rs"
+
 # FIND-929: the split of the hybrid query's lexico+RRF assembly. Public API only,
 # so it links against the crate exactly as a caller would.
 [[example]]
