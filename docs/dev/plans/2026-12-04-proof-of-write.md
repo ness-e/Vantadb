@@ -9,7 +9,7 @@ tags: [vantadb, plan, proof-of-write, write-governance, memory-lifecycle, receip
 # Proof-of-write: admisión de escrituras y gobernanza de la memoria
 
 > **Inicio:** 2026-12-04
-> **Estado:** 🟡 Diseño cerrado — implementación pendiente
+> **Estado:** ✅ T1-T11 completadas (2026-12-08) — FIND-972..976 y FIND-307 cerradas con `Medición:`; bench publicado en BENCHMARKS.md §31; harness contract 13/13.
 > **Filas:** [`FIND-972`](../Backlog.md) … [`FIND-976`](../Backlog.md)
 > **Origen:** revisión de gobernanza de escrituras del 2026-12-04 + decisiones del owner del mismo día.
 
