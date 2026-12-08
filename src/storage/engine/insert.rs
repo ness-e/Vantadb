@@ -148,6 +148,18 @@ impl StorageEngine {
     /// Full saga/2PC is deferred to ACID Phase 0.
     #[tracing::instrument(skip(self, node), level = "debug", err)]
     pub fn insert(&self, node: &UnifiedNode) -> Result<()> {
+        self.insert_with_frame(node).map(|_| ())
+    }
+
+    /// [`StorageEngine::insert`], returning the `record_hash` of the WAL frame
+    /// that committed this write (VER-10 write receipts, FIND-307).
+    ///
+    /// `None` when this call appended no frame of its own: the node was
+    /// buffered into an active transaction, or the engine has no WAL.
+    pub(crate) fn insert_with_frame(
+        &self,
+        node: &UnifiedNode,
+    ) -> Result<Option<[u8; crate::wal::CHAIN_HASH_SIZE]>> {
         self.check_pressure()?;
 
         // Inside transaction ΓåÆ buffer in the txn's write set; stats, indexes
@@ -164,7 +176,7 @@ impl StorageEngine {
                     let mut buffered = node.clone();
                     buffered.last_accessed = now_ms;
                     self.txn.push(txn_id, BufferedWrite::Insert(buffered));
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(crate::error::Error::InvalidInput(
                     "Multiple active transactions; use insert_in_txn() instead".into(),
@@ -198,14 +210,16 @@ impl StorageEngine {
         // drained into the serialized snapshot — no invisible records and no
         // duplicates on replay. `apply_insert` queues to the pending batch
         // (try_push_pending_hnsw never blocks on the guard we hold here).
-        {
+        let frame = {
             let _guard = self.acquire_insert_lock("acquire insert_lock in insert (WAL + queue)")?;
-            if let Some(ref sharded) = self.wal {
+            let frame = if let Some(ref sharded) = self.wal {
                 let mut wal_node = node.clone();
                 wal_node.last_accessed = now_ms;
                 // moved (not cloned again) — eliminates the 2nd clone
-                sharded.append(&crate::wal::WalRecord::Insert(wal_node))?;
-            }
+                sharded.append_with_frame(&crate::wal::WalRecord::Insert(wal_node))?
+            } else {
+                None
+            };
             // Pass &node directly — no active_node intermediate needed
             self.apply_insert(node)?;
             // We hold the guard, so try_push_pending_hnsw (called inside
@@ -214,13 +228,14 @@ impl StorageEngine {
             // immediate reads (get()/search), exactly like the pre-ERR-010
             // eager path did.
             self.drain_hnsw_batch_locked()?;
-        }
+            frame
+        };
 
         // FIND-363 / FIND-345: Apply cardinality stats and secondary index
         // updates AFTER WAL + store commit and outside `insert_lock` so
         // read-only/WAL failures never leave phantom secondary index entries.
         self.apply_insert_stats(node, pre_existing.as_ref());
-        Ok(())
+        Ok(frame)
     }
 
     /// Apply cardinality stats + edge/scalar index updates for an insert.
@@ -1259,5 +1274,36 @@ mod t32_tests {
         prealloc_vstore_batch(&mut vstore, 10)
             .expect("needed (160 KiB + 12.8 KiB) <= 256 KiB must succeed");
         assert!(vstore.size <= cap);
+    }
+
+    /// FIND-307: the insert hands back the hash of the WAL frame that
+    /// committed it, so a write receipt can cite the exact frame.
+    #[test]
+    fn insert_with_frame_returns_the_committed_wal_frame_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_string_lossy().to_string();
+        let engine = StorageEngine::open_with_config(
+            &path,
+            Some(Config {
+                storage_path: path.clone(),
+                ..Config::default()
+            }),
+        )
+        .expect("open engine");
+
+        let first = engine
+            .insert_with_frame(&UnifiedNode::new(1))
+            .expect("insert")
+            .expect("a disk-backed engine has a chained WAL");
+        assert_ne!(first, [0u8; 32], "genesis is not a written frame");
+
+        let second = engine
+            .insert_with_frame(&UnifiedNode::new(2))
+            .expect("insert")
+            .expect("chained");
+        assert_ne!(second, first, "each write cites its own frame");
+
+        // `insert` keeps its contract.
+        engine.insert(&UnifiedNode::new(3)).expect("plain insert");
     }
 }

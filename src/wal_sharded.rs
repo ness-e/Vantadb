@@ -542,8 +542,21 @@ impl ShardedWal {
     /// Append a record using round-robin shard distribution.
     /// Used when no specific key is available for shard routing.
     pub fn append(&self, record: &WalRecord) -> Result<()> {
+        self.append_with_frame(record).map(|_| ())
+    }
+
+    /// Append a record and return the `record_hash` of the frame just written
+    /// (`None` on a non-chained format).
+    ///
+    /// The shard lock is held across append + read, so the returned hash is the
+    /// frame this call wrote even under concurrent appends. This is what the
+    /// VER-10 write receipt cites (FIND-307).
+    pub fn append_with_frame(
+        &self,
+        record: &WalRecord,
+    ) -> Result<Option<[u8; crate::wal::CHAIN_HASH_SIZE]>> {
         let idx = self.next_shard.fetch_add(1, Ordering::Relaxed) % self.num_shards;
-        self.shards[idx].lock().append(record)
+        self.shards[idx].lock().append_with_frame(record)
     }
 
     /// Append multiple records across shards, batching per shard to reduce I/O.
@@ -1248,6 +1261,33 @@ mod tests {
     }
 
     // ─── Construction ───────────────────────────────────────────
+
+    /// FIND-307: the sharded append hands back the frame hash of the frame it
+    /// actually wrote (round-robin), so a write receipt can cite it.
+    #[test]
+    fn append_with_frame_returns_a_distinct_hash_per_written_frame() {
+        let (_tmp, path) = test_wal_path();
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+
+        let first = sw
+            .append_with_frame(&make_record(1))
+            .unwrap()
+            .expect("chained format");
+        let second = sw
+            .append_with_frame(&make_record(2))
+            .unwrap()
+            .expect("chained format");
+
+        assert_ne!(
+            first, second,
+            "each frame has its own hash (not a constant)"
+        );
+        assert_ne!(first, crate::wal::CHAIN_GENESIS);
+        assert_ne!(second, crate::wal::CHAIN_GENESIS);
+        // `append` keeps its signature and still advances the log.
+        sw.append(&make_record(3)).unwrap();
+        sw.flush_all().unwrap();
+    }
 
     #[test]
     fn test_new_single_shard() {

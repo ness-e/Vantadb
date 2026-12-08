@@ -64,8 +64,8 @@ fn commit_record(
     engine: &crate::storage::StorageEngine,
     node: &UnifiedNode,
     _token: &AdmissionToken,
-) -> Result<()> {
-    engine.insert(node)
+) -> Result<Option<[u8; crate::wal::CHAIN_HASH_SIZE]>> {
+    engine.insert_with_frame(node)
 }
 
 /// The batch counterpart of [`commit_record`] (`put_batch` today).
@@ -1320,12 +1320,19 @@ impl Embedded {
         Ok(tokens)
     }
 
-    /// Shared logic for inserting/updating a single memory record with FastGate deduplication.
-    /// Used by `put()` (and `put_certified`, via `put`). `put_batch` does NOT
+    /// Shared logic for inserting/updating a single memory record with FastGate deduplication,
+    /// returning the `record_hash` of the WAL frame that committed the write
+    /// (`None` when the path short-circuited without a frame of its own) — the
+    /// evidence `put_certified` cites (FIND-307).
+    ///
+    /// Used by `put()` (via `put_with_frame`). `put_batch` does NOT
     /// route through here — it stages the whole batch in `put_batch_inner` and
     /// commits through `batch_insert_with_opts` (§1.2 of the proof-of-write
     /// plan).
-    fn put_one(&self, mut input: MemoryInput) -> Result<MemoryRecord> {
+    fn put_one_with_frame(
+        &self,
+        mut input: MemoryInput,
+    ) -> Result<(MemoryRecord, Option<[u8; crate::wal::CHAIN_HASH_SIZE]>)> {
         // The guard precedes ANY state mutation: `dedup_filter.check_and_mark`
         // below *marks* the bloom — previously a read_only `put` marked the
         // key and only then failed inside `insert_one_internal`, leaving the
@@ -1412,15 +1419,15 @@ impl Embedded {
                         rec
                     }
                 };
-            return Ok(reinforced);
+            return Ok((reinforced, None));
         }
 
         // Not an exact duplicate.
         if dedup_policy == DedupPolicy::Exact {
-            let rec = self.insert_one_internal(input, &admission)?;
+            let (rec, frame) = self.insert_one_internal(input, &admission)?;
             self.dedup_filter
                 .register_exact(&rec.namespace, norm_hash, &rec.key);
-            return Ok(rec);
+            return Ok((rec, frame));
         }
 
         // DedupPolicy::Semantic
@@ -1466,7 +1473,7 @@ impl Embedded {
                                     rec
                                 }
                             };
-                            return Ok(reinforced);
+                            return Ok((reinforced, None));
                         }
                         FastGateDecision::Supersede => {
                             if input.merge_policy
@@ -1482,7 +1489,7 @@ impl Embedded {
             }
         }
 
-        let rec = self.insert_one_internal(input, &admission)?;
+        let (rec, frame) = self.insert_one_internal(input, &admission)?;
         self.dedup_filter
             .register_exact(&rec.namespace, norm_hash, &rec.key);
 
@@ -1490,7 +1497,7 @@ impl Embedded {
             let _ = self.supersede(&rec.namespace, &old_key, &rec.key);
         }
 
-        Ok(rec)
+        Ok((rec, frame))
     }
 
     /// Internal primitive for persisting one memory record without FastGate pre-filter.
@@ -1498,7 +1505,7 @@ impl Embedded {
         &self,
         input: MemoryInput,
         admission: &AdmissionToken,
-    ) -> Result<MemoryRecord> {
+    ) -> Result<(MemoryRecord, Option<[u8; crate::wal::CHAIN_HASH_SIZE]>)> {
         self.check_read_only()?;
         validate_namespace(&input.namespace)?;
         validate_key(&input.key)?;
@@ -1639,8 +1646,9 @@ impl Embedded {
         ))?;
 
         // Persist the node first (WAL + KV + HNSW), through the governed
-        // commit point that requires the admission token (§3.4).
-        commit_record(&engine, &node, admission)?;
+        // commit point that requires the admission token (§3.4). The frame hash
+        // travels up to `put_certified`'s receipt (FIND-307).
+        let frame = commit_record(&engine, &node, admission)?;
 
         // MEMG-03: counterpart-side cleanup (best-effort) + ensure the declared
         // derived_from lineage edges (idempotent, re-put safe).
@@ -1702,7 +1710,7 @@ impl Embedded {
             ));
         }
 
-        Ok(record)
+        Ok((record, frame))
     }
 
     /// Insert or update a persistent memory record.
@@ -1734,8 +1742,18 @@ impl Embedded {
     /// ```
     #[tracing::instrument(skip(self, input), err)]
     pub fn put(&self, input: MemoryInput) -> Result<MemoryRecord> {
+        self.put_with_frame(input).map(|(record, _)| record)
+    }
+
+    /// [`Embedded::put`] carrying the `record_hash` of the WAL frame that
+    /// committed the write (`None` when the path short-circuited without a
+    /// frame of its own) — the evidence `put_certified` cites (FIND-307).
+    fn put_with_frame(
+        &self,
+        input: MemoryInput,
+    ) -> Result<(MemoryRecord, Option<[u8; crate::wal::CHAIN_HASH_SIZE]>)> {
         let (namespace, key) = (input.namespace.clone(), input.key.clone());
-        let res = self.put_one(input);
+        let res = self.put_one_with_frame(input);
         // MEMG-04: a quota rejection is audited with its reason (the generic
         // err outcome would otherwise be silent about *why*).
         let reason = match &res {
@@ -1757,7 +1775,8 @@ impl Embedded {
     ///
     /// The write itself is [`Embedded::put`] (same semantics, quota and audit
     /// trail); the receipt is built from the persisted record and carries a
-    /// content binding plus a reference to the VER-01 chained WAL
+    /// content binding, the `record_hash` of the WAL frame that committed the
+    /// write (on the `wal` surface) plus a reference to the VER-01 chained WAL
     /// (`vanta-cli verify` is the chain authority). Attestation is **opt-in**:
     /// plain `put` pays nothing.
     ///
@@ -1785,8 +1804,8 @@ impl Embedded {
                 ),
             });
         }
-        let record = self.put(input)?;
-        let receipt = crate::attestation::build_write_receipt(&record)?;
+        let (record, wal_frame_record_hash) = self.put_with_frame(input)?;
+        let receipt = crate::attestation::build_write_receipt(&record, wal_frame_record_hash)?;
         Ok((record, receipt))
     }
 

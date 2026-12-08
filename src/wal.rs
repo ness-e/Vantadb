@@ -959,6 +959,20 @@ impl WalWriter {
 
     /// Append a single record to the WAL
     pub fn append(&mut self, record: &WalRecord) -> Result<()> {
+        self.append_with_frame(record).map(|_| ())
+    }
+
+    /// Append a single record and return the `record_hash` of the frame just
+    /// written (`None` on a non-chained format).
+    ///
+    /// The hash is captured **before** `try_auto_rotate`: a rotation resets the
+    /// chain head to genesis, so reading it afterwards would cite a frame that
+    /// does not exist. This is the per-frame identity the VER-10 write receipt
+    /// cites (FIND-307).
+    pub(crate) fn append_with_frame(
+        &mut self,
+        record: &WalRecord,
+    ) -> Result<Option<[u8; CHAIN_HASH_SIZE]>> {
         #[cfg(feature = "failpoints")]
         fail::fail_point!("wal_append_fail", |_| {
             Err(Error::Io(std::io::Error::other(
@@ -984,7 +998,7 @@ impl WalWriter {
             self.records_since_sync += 1;
             self.maybe_sync()?;
             self.try_auto_rotate()?;
-            return Ok(());
+            return Ok(Some(record_hash));
         }
 
         let len = payload.len() as u32;
@@ -993,6 +1007,7 @@ impl WalWriter {
         self.writer.write_all(&len.to_le_bytes())?;
         self.writer.write_all(&payload)?;
         self.writer.write_all(&crc.to_le_bytes())?;
+        let mut frame_hash = None;
         if is_chained(self.format_version) {
             // VER-01: prev_hash ‖ record_hash — the running chain head is the
             // previous record's `record_hash` (genesis for the first record).
@@ -1001,6 +1016,7 @@ impl WalWriter {
             self.writer.write_all(&prev)?;
             self.writer.write_all(&record_hash)?;
             self.chain_head = record_hash;
+            frame_hash = Some(record_hash);
         }
 
         self.bytes_written +=
@@ -1010,7 +1026,7 @@ impl WalWriter {
 
         self.maybe_sync()?;
         self.try_auto_rotate()?;
-        Ok(())
+        Ok(frame_hash)
     }
 
     /// Append multiple records in a single write call to reduce I/O overhead.
@@ -2945,6 +2961,62 @@ mod tests {
         // bytes_written reset to header-only size
         assert_eq!(w.bytes_written, WalHeader::SIZE as u64);
         assert_eq!(w.record_count, 0);
+    }
+
+    /// FIND-307: the append that writes a frame must hand back **that frame's**
+    /// `record_hash`. Rotation resets the chain head to genesis *after* the
+    /// frame is written, so a hash read from the writer afterwards would cite
+    /// genesis (a frame that does not exist) instead of the written one.
+    #[test]
+    fn append_with_frame_returns_the_written_frame_hash_even_across_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let mut w =
+            WalWriter::open_with_buffer(&path, crate::config::SyncMode::Periodic, 4096, None)
+                .unwrap();
+        // Tiny limit: every append rotates right after writing its frame.
+        w.max_segment_size = 1;
+
+        let first = w
+            .append_with_frame(&WalRecord::Insert(UnifiedNode::new(7)))
+            .unwrap()
+            .expect("the v3 format is chained: the frame has a record_hash");
+        assert_ne!(
+            first, CHAIN_GENESIS,
+            "must cite the written frame, not the post-rotation genesis"
+        );
+        assert_eq!(
+            w.chain_head, CHAIN_GENESIS,
+            "rotation did happen — this is the trap the test guards"
+        );
+        assert_eq!(w.record_count, 0);
+
+        let second = w
+            .append_with_frame(&WalRecord::Insert(UnifiedNode::new(8)))
+            .unwrap()
+            .expect("chained");
+        assert_ne!(second, first, "each frame has its own hash");
+        assert_ne!(second, CHAIN_GENESIS);
+    }
+
+    #[test]
+    fn append_with_frame_matches_the_chain_head_without_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let mut w =
+            WalWriter::open_with_buffer(&path, crate::config::SyncMode::Periodic, 4096, None)
+                .unwrap();
+        let frame = w
+            .append_with_frame(&WalRecord::Insert(UnifiedNode::new(1)))
+            .unwrap()
+            .expect("chained");
+        assert_eq!(
+            frame, w.chain_head,
+            "the returned hash IS the frame's chain link"
+        );
+        // `append` keeps its contract and the chain keeps advancing.
+        w.append(&WalRecord::Insert(UnifiedNode::new(2))).unwrap();
+        assert_ne!(w.chain_head, frame);
     }
 
     #[test]

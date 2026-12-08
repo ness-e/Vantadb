@@ -1,7 +1,7 @@
 ---
 title: Write receipts (VER-10) — attestation of writes
 kind: reference
-description: "Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan"
+description: "Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), the cited WAL frame record_hash, VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan"
 ---
 
 # Write receipts (VER-10) — attestation of writes
@@ -22,7 +22,7 @@ A **write receipt** is a JSON document emitted by a certified write. It binds th
 | Field | Meaning |
 |---|---|
 | `schema_version` | Receipt schema (`1`, VER-10) |
-| `timestamp` | ISO 8601 UTC — the single inherently variable field |
+| `timestamp` | ISO 8601 UTC — inherently variable (the frame citation below is the other non-reproducible value) |
 | `namespace`, `key`, `node_id` | The written record (node id as decimal string) |
 | `version` | Record version at write time |
 | `status` | `recorded` — the only status a write receipt carries |
@@ -37,7 +37,13 @@ A **write receipt** is a JSON document emitted by a certified write. It binds th
 | Surface | Action | Evidence at emission |
 |---|---|---|
 | `store` | `written` | The write path applied the node (WAL frame + KV + HNSW); verification re-reads partition `Default` and recomputes the content binding |
-| `wal` | `frame-recorded` | The write's WAL frame is appended before store I/O — the append-only log keeps the trace **by design** |
+| `wal` | `frame-recorded` (or `no-frame`) | The write's WAL frame is appended before store I/O — the append-only log keeps the trace **by design**; the receipt cites the frame's `record_hash`. `no-frame` is declared when the write appended no frame of its own |
+
+### The cited WAL frame
+
+When the write appended a frame, the `wal` surface evidence carries its `record_hash` as `record_hash=<64 lowercase hex>`: the hash the WAL append returned for **this** write's frame (`append_with_frame`), captured while the shard lock is held and **before** any segment rotation resets the chain head. It lives inside the `evidence` string (an existing schema field, so the receipt's public shape did not change) and is covered by the integrity hash like every other field, so an edited citation is detected.
+
+It is **cited, not re-verified**: verification does not walk the chain (the frame may live in a rotated or archived segment, or behind a checkpoint) — `vanta-cli verify` is the chain authority. A write that appended no frame of its own (a dedup/reinforce short-circuit, a node buffered into an active transaction, an in-memory engine with no WAL) reports the `wal` surface as `no-frame` with evidence saying so: the receipt never guesses a hash.
 
 ### Content binding
 
@@ -79,7 +85,8 @@ Every receipt lists its limits; the summary:
 - **Not bound to a database instance** — verification matches `namespace`/`key` against whichever database is opened.
 - **Expired records read as absent** — the read path treats a passed deadline as gone; verification reports it as not present.
 - **Audit logs** — write events (namespace/key) survive in the audit JSONL until retention drops them.
-- **The WAL frame is not cited by hash** — `append` does not expose its per-frame `record_hash` to the write path today (upgrade path tracked in the Backlog as FIND-307); the chain reference plus the content binding are the equivalent evidence.
+- **The WAL frame is cited, not re-verified** — the `wal` surface carries the `record_hash` the append returned for this write, but verification does not walk the chain (rotated/archived segments, checkpoints); `vanta-cli verify` is the chain authority, and crash durability before WAL sync/segment rotation is the WAL's domain.
+- **A write with no frame of its own says so** — dedup/reinforce short-circuit, buffered transaction or WAL-less engine: the `wal` surface reports `no-frame` and the receipt never guesses a frame hash.
 
 ## Example
 
@@ -94,7 +101,7 @@ Every receipt lists its limits; the summary:
   "status": "recorded",
   "surfaces": [
     {"surface": "store", "action": "written", "residues": 0, "evidence": "the write path applied the node (WAL frame + KV + HNSW); verification re-reads partition Default and recomputes the content binding"},
-    {"surface": "wal", "action": "frame-recorded", "residues": 0, "evidence": "the write's WAL frame is appended before store I/O (append-only history keeps the trace by design); `vanta-cli verify` is the chain authority"}
+    {"surface": "wal", "action": "frame-recorded", "residues": 0, "evidence": "the write's WAL frame is appended before store I/O (append-only history keeps the trace by design); frame record_hash=…64 hex chars… (`vanta-cli verify` is the chain authority)"}
   ],
   "content": {"algorithm": "sha256", "sha256": "…64 hex chars…"},
   "chain": {"scheme": "sha256-prev-hash", "format_version": 3, "chained": true, "status": "referenced", "verify_command": "vanta-cli verify"},
@@ -122,4 +129,6 @@ assert_eq!(verification.content, "match");
 
 ## Determinism
 
-For the same database state and inputs, every claim in the receipt is byte-identical: surfaces are emitted in fixed order, evidence strings are static and the content projection is sorted. Only `timestamp` (and the sha256 derived from it) varies.
+For the same database state and inputs, every claim in the receipt is byte-identical: surfaces are emitted in fixed order, the evidence prose is fixed and the content projection is sorted. Only `timestamp` (and the sha256 derived from it) and the cited frame hash vary.
+
+The cited frame hash is an **identity of the frame actually written**, not a reproducible claim: the frame payload carries the node's `last_accessed` clock stamp, so two equivalent databases produce different frame hashes. It says *which* frame committed the write, not *what* the write contained (the content binding does that).

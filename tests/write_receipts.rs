@@ -257,9 +257,23 @@ fn write_receipt_is_deterministic_across_equivalent_databases() {
             .expect("put_certified");
         db.close().expect("close");
         let mut value = serde_json::to_value(&receipt).expect("to value");
+        // The cited WAL frame hash is an identity of the frame actually
+        // written (its payload carries the node's `last_accessed` stamp), not
+        // a claim reproducible from the inputs: normalize it out.
+        for surface in value["surfaces"].as_array_mut().expect("surfaces") {
+            let evidence = surface["evidence"].as_str().expect("evidence");
+            if let Some(start) = evidence.find("record_hash=") {
+                let hash_start = start + "record_hash=".len();
+                surface["evidence"] = serde_json::json!(format!(
+                    "{}record_hash=<frame>{}",
+                    &evidence[..start],
+                    &evidence[hash_start + 64..]
+                ));
+            }
+        }
         // `timestamp` varies by construction, and `integrity.sha256` is
-        // derived from the timestamped body — every *claim* must otherwise
-        // be byte-identical.
+        // derived from the timestamped body. Every other claim must be
+        // byte-identical.
         let object = value.as_object_mut().expect("receipt object");
         object.remove("timestamp");
         object.remove("integrity");
@@ -271,6 +285,79 @@ fn write_receipt_is_deterministic_across_equivalent_databases() {
         receipt_body(),
         "same state + same inputs → same receipt claims"
     );
+}
+
+/// FIND-307: a certified write cites the `record_hash` of the WAL frame that
+/// committed it, inside the integrity-covered body.
+#[test]
+fn put_certified_cites_the_wal_frame_record_hash() {
+    fn cited_frame(receipt: &vantadb::attestation::WriteReceipt) -> String {
+        let wal = receipt
+            .surfaces
+            .iter()
+            .find(|s| s.surface == "wal")
+            .expect("wal surface");
+        assert_eq!(wal.action, "frame-recorded");
+        let marker = "record_hash=";
+        let start = wal
+            .evidence
+            .find(marker)
+            .expect("the wal evidence must cite the frame")
+            + marker.len();
+        wal.evidence[start..start + 64].to_string()
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let (_record, receipt) = db
+        .put_certified(write_input("write", "mu"))
+        .expect("put_certified");
+    let cited = cited_frame(&receipt);
+    assert!(
+        cited
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "lowercase hex, got: {cited}"
+    );
+    assert_ne!(cited, "0".repeat(64), "genesis is not a written frame");
+
+    // Not a constant: the next write cites a different frame.
+    let (_record2, receipt2) = db
+        .put_certified(write_input("write", "nu"))
+        .expect("put_certified");
+    assert_ne!(
+        cited_frame(&receipt2),
+        cited,
+        "each write cites its own frame"
+    );
+
+    // The citation is covered by the integrity hash: the pristine receipt
+    // verifies, an edited citation does not.
+    let json = serde_json::to_string(&receipt).expect("serialize");
+    db.verify_write_receipt(&json)
+        .expect("receipt must verify against the live record");
+    let mut tampered = serde_json::to_value(&receipt).expect("to value");
+    let wal_index = tampered["surfaces"]
+        .as_array()
+        .expect("surfaces")
+        .iter()
+        .position(|s| s["surface"] == "wal")
+        .expect("wal surface");
+    let edited = tampered["surfaces"][wal_index]["evidence"]
+        .as_str()
+        .expect("evidence")
+        .replace(&cited, &"0".repeat(64));
+    tampered["surfaces"][wal_index]["evidence"] = serde_json::json!(edited);
+    let err = db
+        .verify_write_receipt(&tampered.to_string())
+        .expect_err("an edited frame citation must NOT verify");
+    assert!(
+        err.to_string().contains("integrity"),
+        "error must name the integrity failure, got: {err}"
+    );
+
+    db.close().expect("close");
 }
 
 #[test]

@@ -23,12 +23,13 @@
 //!
 //! [`WriteReceipt`](crate::attestation::WriteReceipt) extends the same contract to writes: `put_certified`
 //! emits a receipt carrying a **content binding** (sha256 over the record's
-//! canonical projection) and the same VER-01 chain reference. Verification
-//! re-checks schema → integrity hash → the live record (present + binding
-//! match). The WAL frame's own `record_hash` is not cited — the append path
-//! does not expose it to the write path today (declared in the receipt
-//! limits; Engine/Arch upgrade path) — so the chain reference plus the content
-//! binding are the equivalent evidence the VER-10 contract allows.
+//! canonical projection), the `record_hash` of the WAL frame that committed
+//! the write (cited on the `wal` surface, FIND-307) and the same VER-01 chain
+//! reference. Verification re-checks schema → integrity hash → the live record
+//! (present + binding match). The cited frame is not re-verified against the
+//! chain at verification time — `vanta-cli verify` is the chain authority —
+//! and a write that appended no frame of its own says so instead of guessing
+//! one.
 
 use crate::backend::BackendPartition;
 use crate::error::{Error, Result};
@@ -827,7 +828,8 @@ fn write_declared_limits() -> Vec<String> {
         "the receipt is not bound to a database instance: verification matches namespace/key against whichever database is opened".into(),
         "an expired record (lazy TTL) reads as absent: verification reports it as not present (the read path treats a passed deadline as gone)".into(),
         "audit logs: write events (namespace/key) survive in the audit JSONL — including rotated archives — until retention drops them".into(),
-        "the WAL frame itself is not cited by hash: `append` does not expose its per-frame `record_hash` to the write path today (declared upgrade path, Engine/Arch domain); the chain reference plus the content binding are the equivalent evidence".into(),
+        "the WAL frame is cited, not re-verified: the `wal` surface carries the `record_hash` the append returned for this write, but verification does not walk the chain (rotated/archived segments, checkpoints) — `vanta-cli verify` is the chain authority".into(),
+        "a write with no frame of its own (dedup/reinforce short-circuit, buffered transaction or WAL-less engine) says so on the `wal` surface: the receipt never guesses a frame hash".into(),
     ]
 }
 
@@ -1006,11 +1008,24 @@ fn finalize_write(mut receipt: WriteReceipt) -> Result<WriteReceipt> {
 
 /// Build a write receipt for a just-persisted record.
 ///
+/// `wal_frame_record_hash` is the `record_hash` returned by the WAL append that
+/// committed this write (`None` when the write appended no frame of its own).
 /// Pure: the receipt is computed from the record the write path returned; the
 /// live evidence (record present + content binding) is re-checked by
 /// [`verify_write_receipt`], never at emission (VER-02 pattern: the chain is
 /// referenced per operation and re-verified by its authority).
-pub(crate) fn build_write_receipt(record: &MemoryRecord) -> Result<WriteReceipt> {
+pub(crate) fn build_write_receipt(
+    record: &MemoryRecord,
+    wal_frame_record_hash: Option<[u8; crate::wal::CHAIN_HASH_SIZE]>,
+) -> Result<WriteReceipt> {
+    let frame_cited = wal_frame_record_hash.is_some();
+    let wal_evidence = match wal_frame_record_hash {
+        Some(hash) => format!(
+            "the write's WAL frame is appended before store I/O (append-only history keeps the trace by design); frame record_hash={} (`vanta-cli verify` is the chain authority)",
+            hex_lower(&hash)
+        ),
+        None => "no WAL frame of its own was appended by this write (dedup/reinforce short-circuit, buffered transaction or a WAL-less engine): no frame hash is cited, never guessed".to_string(),
+    };
     let receipt = WriteReceipt {
         schema_version: WRITE_RECEIPT_SCHEMA_VERSION,
         timestamp: crate::audit::now_iso(),
@@ -1028,9 +1043,9 @@ pub(crate) fn build_write_receipt(record: &MemoryRecord) -> Result<WriteReceipt>
             ),
             surface(
                 "wal",
-                "frame-recorded",
+                if frame_cited { "frame-recorded" } else { "no-frame" },
                 0,
-                "the write's WAL frame is appended before store I/O (append-only history keeps the trace by design); `vanta-cli verify` is the chain authority",
+                &wal_evidence,
             ),
         ],
         content: ContentBinding {
@@ -1456,6 +1471,57 @@ mod tests {
         let err = validate_write_schema(&receipt)
             .expect_err("a delete status must not validate as a write status");
         assert!(err.to_string().contains("status"), "got: {err}");
+    }
+
+    /// FIND-307: a receipt that cites a WAL frame carries the frame's
+    /// `record_hash` (hex) in the `wal` surface evidence, inside the
+    /// integrity-covered body; a write without its own frame says so instead
+    /// of guessing.
+    #[test]
+    fn write_receipt_cites_the_wal_frame_record_hash() {
+        let frame = [0xab; 32];
+        let receipt =
+            build_write_receipt(&record_for_hash(), Some(frame)).expect("build with frame");
+        let wal = receipt
+            .surfaces
+            .iter()
+            .find(|s| s.surface == "wal")
+            .expect("wal surface");
+        assert_eq!(wal.action, "frame-recorded");
+        assert!(
+            wal.evidence
+                .contains(&format!("record_hash={}", "ab".repeat(32))),
+            "the evidence must cite the frame's record_hash, got: {}",
+            wal.evidence
+        );
+
+        // The citation is inside the integrity hash: changing it changes the
+        // digest (an edited citation cannot pass verification).
+        let mut altered = receipt.clone();
+        let wal = altered
+            .surfaces
+            .iter_mut()
+            .find(|s| s.surface == "wal")
+            .expect("wal surface");
+        wal.evidence = wal.evidence.replace(&"ab".repeat(32), &"00".repeat(32));
+        assert_ne!(
+            finalize_write(receipt.clone()).unwrap().integrity.sha256,
+            finalize_write(altered).unwrap().integrity.sha256
+        );
+
+        // No frame of its own → declared, never a guessed hash.
+        let no_frame = build_write_receipt(&record_for_hash(), None).unwrap();
+        let wal = no_frame
+            .surfaces
+            .iter()
+            .find(|s| s.surface == "wal")
+            .expect("wal surface");
+        assert_eq!(wal.action, "no-frame");
+        assert!(
+            !wal.evidence.contains("record_hash="),
+            "no hash may be cited when no frame was written: {}",
+            wal.evidence
+        );
     }
 
     #[test]
