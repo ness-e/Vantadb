@@ -829,10 +829,20 @@ def run_locomo_evaluation(
     total_docs = 0
 
     # Ingestion phase
+    #
+    # One namespace per SAMPLE, not per question: `haystack_sessions` is the
+    # same object for every question of a sample (official adapter), so
+    # re-ingesting it per question is pure waste (55k docs / 19 min for the
+    # full LoCoMo run vs 272 docs / seconds here). Search still runs once per
+    # question against its sample's namespace; the ranking is unchanged as long
+    # as corpus and query are unchanged (validated by diffing per_question).
     t_ingest0 = time.perf_counter()
+    ingested_samples: Set[str] = set()
     for item in dataset:
-        qid = item["question_id"]
-        ns = f"{namespace_prefix}/{qid}"
+        sample_key = item.get("sample_id") or item["question_id"]
+        if sample_key in ingested_samples:
+            continue
+        ns = f"{namespace_prefix}/{sample_key}"
         for sess in item["haystack_sessions"]:
             sid = sess["session_id"]
             turns = sess["turns"]
@@ -841,6 +851,7 @@ def run_locomo_evaluation(
             store.put_session(ns, sid, turns, timestamp_ms=ts)
             ingest_latencies_ms.append((time.perf_counter() - s) * 1000.0)
             total_docs += 1
+        ingested_samples.add(sample_key)
     total_ingest_time_s = time.perf_counter() - t_ingest0
 
     # Search & evaluation phase
@@ -856,7 +867,7 @@ def run_locomo_evaluation(
         as_of = item.get("as_of_ms")
         v_win = item.get("valid_window")
 
-        ns = f"{namespace_prefix}/{qid}"
+        ns = f"{namespace_prefix}/{item.get('sample_id') or qid}"
         s = time.perf_counter()
         hits = store.search_hybrid_fastgate(
             ns,
