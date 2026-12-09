@@ -6,7 +6,7 @@
 //! stay as the fallback: they run when a grammar cannot be loaded or the file
 //! does not parse (tree with `ERROR`), so a broken file never loses symbols.
 
-use crate::SymbolChunk;
+use crate::{ImportKind, ImportSpec, SymbolChunk};
 use tree_sitter::{Language, Node, Parser};
 
 /// Source family, which decides the node-kind mapping of a grammar.
@@ -36,12 +36,21 @@ fn grammar(lang: &str) -> Option<(Language, Family)> {
     Some((language, family))
 }
 
-/// Extract symbols with tree-sitter.
+/// One tree-sitter parse of a source file: what the indexer consumes.
+pub(crate) struct TsExtraction {
+    /// Symbol definitions (the chunker output).
+    pub symbols: Vec<SymbolChunk>,
+    /// Module references of the file's import declarations.
+    pub imports: Vec<ImportSpec>,
+}
+
+/// Parse `source` once and extract both symbols and imports.
 ///
 /// Returns `None` when the language has no bundled grammar, the grammar cannot
 /// be loaded, or the source does not parse (the tree carries an `ERROR` node):
-/// the caller then runs the legacy line scanner so no file loses symbols.
-pub(crate) fn extract_symbols_ts(source: &str, lang: &str) -> Option<Vec<SymbolChunk>> {
+/// the caller then runs the legacy line scanner for symbols and indexes no
+/// imports (an unparseable file has no reliable module references).
+pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
     let (language, family) = grammar(lang)?;
     let mut parser = Parser::new();
     if parser.set_language(&language).is_err() {
@@ -51,9 +60,17 @@ pub(crate) fn extract_symbols_ts(source: &str, lang: &str) -> Option<Vec<SymbolC
     if tree.root_node().has_error() {
         return None;
     }
-    let mut out = Vec::new();
-    walk(tree.root_node(), source, family, &[], &[], &mut out);
-    Some(out)
+    let mut symbols = Vec::new();
+    walk(tree.root_node(), source, family, &[], &[], &mut symbols);
+    let mut imports = Vec::new();
+    collect_imports(tree.root_node(), source, family, &mut imports);
+    Some(TsExtraction { symbols, imports })
+}
+
+/// Extract symbols with tree-sitter (thin wrapper over [`extract_ts`]).
+#[cfg(test)]
+pub(crate) fn extract_symbols_ts(source: &str, lang: &str) -> Option<Vec<SymbolChunk>> {
+    extract_ts(source, lang).map(|extraction| extraction.symbols)
 }
 
 /// Depth-first walk of one node's named children, carrying the doc comments
@@ -277,6 +294,227 @@ fn visit_ts<'t>(
             }
         }
         _ => walk(node, source, Family::Ts, containers, &[], out),
+    }
+}
+
+// ── Import extraction ──────────────────────────────────────────────────────
+
+/// Collect module references from every import construct of the tree.
+///
+/// Import declarations are not definitions, so they are not symbols on this
+/// path: the indexer turns them into file→file `imports` edges instead.
+fn collect_imports(node: Node<'_>, source: &str, family: Family, out: &mut Vec<ImportSpec>) {
+    match family {
+        Family::Rust => collect_imports_rust(node, source, out),
+        Family::Python => collect_imports_python(node, source, out),
+        Family::Ts => collect_imports_ts(node, source, out),
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_imports(child, source, family, out);
+    }
+}
+
+/// Rust: `use` paths (expanded item by item) and `mod name;` declarations.
+fn collect_imports_rust(node: Node<'_>, source: &str, out: &mut Vec<ImportSpec>) {
+    match node.kind() {
+        "use_declaration" => {
+            if let Some(argument) = node.child_by_field_name("argument") {
+                rust_use_paths(argument, source, "", out);
+            }
+        }
+        "mod_item" if node.child_by_field_name("body").is_none() => {
+            // `mod foo { … }` is inline: it has no file of its own.
+            if let Some(name) = field_name(node, "name", source) {
+                out.push(ImportSpec {
+                    module: name,
+                    kind: ImportKind::RustMod,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Expand a Rust `use` argument into one module path per imported item:
+/// `use a::{b, c::d};` → `a::b`, `a::c::d`; `use a::b as x;` → `a::b`.
+fn rust_use_paths(node: Node<'_>, source: &str, prefix: &str, out: &mut Vec<ImportSpec>) {
+    match node.kind() {
+        "use_as_clause" => {
+            if let Some(path) = node.child_by_field_name("path") {
+                rust_use_paths(path, source, prefix, out);
+            }
+        }
+        "scoped_use_list" => {
+            let base = node
+                .child_by_field_name("path")
+                .map(|path| node_text(path, source))
+                .unwrap_or("");
+            let base = join_module_path(prefix, base);
+            if let Some(list) = node.child_by_field_name("list") {
+                rust_use_paths(list, source, &base, out);
+            }
+        }
+        "use_list" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                rust_use_paths(child, source, prefix, out);
+            }
+        }
+        "use_wildcard" => {
+            // `use foo::*` depends on the module `foo` itself.
+            if !prefix.is_empty() {
+                out.push(ImportSpec {
+                    module: prefix.to_string(),
+                    kind: ImportKind::Rust,
+                });
+            }
+        }
+        _ => {
+            let path = join_module_path(prefix, node_text(node, source).trim());
+            if !path.is_empty() && path != "self" {
+                out.push(ImportSpec {
+                    module: path,
+                    kind: ImportKind::Rust,
+                });
+            }
+        }
+    }
+}
+
+/// Join a Rust module path prefix and one item path.
+fn join_module_path(prefix: &str, path: &str) -> String {
+    let path = path.trim();
+    if prefix.is_empty() {
+        path.to_string()
+    } else if path.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}::{path}")
+    }
+}
+
+/// Python: `import a.b` and `from a.b import c` (module + member candidates).
+fn collect_imports_python(node: Node<'_>, source: &str, out: &mut Vec<ImportSpec>) {
+    match node.kind() {
+        "import_statement" => {
+            let mut cursor = node.walk();
+            for child in node.children_by_field_name("name", &mut cursor) {
+                if let Some(module) = python_dotted_name(child, source) {
+                    out.push(ImportSpec {
+                        module,
+                        kind: ImportKind::Python { level: 0 },
+                    });
+                }
+            }
+        }
+        "import_from_statement" => {
+            let Some(module_node) = node.child_by_field_name("module_name") else {
+                return;
+            };
+            let (module, level) = python_module(module_node, source);
+            if !module.is_empty() {
+                out.push(ImportSpec {
+                    module: module.clone(),
+                    kind: ImportKind::Python { level },
+                });
+            }
+            // `from a.b import c` may import the submodule `a.b.c` (`c.py`) or
+            // a name inside `a.b`; both candidates are offered and resolution
+            // keeps only the ones that are real files.
+            let mut cursor = node.walk();
+            for child in node.children_by_field_name("name", &mut cursor) {
+                if let Some(member) = python_dotted_name(child, source) {
+                    let joined = if module.is_empty() {
+                        member
+                    } else {
+                        format!("{module}.{member}")
+                    };
+                    out.push(ImportSpec {
+                        module: joined,
+                        kind: ImportKind::Python { level },
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Module text of a Python name node (`dotted_name` or `aliased_import`).
+fn python_dotted_name(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "dotted_name" => Some(node_text(node, source).trim().to_string()),
+        "aliased_import" => node
+            .child_by_field_name("name")
+            .and_then(|name| python_dotted_name(name, source)),
+        _ => None,
+    }
+}
+
+/// `(module, leading-dots level)` of a Python module reference.
+fn python_module(node: Node<'_>, source: &str) -> (String, usize) {
+    match node.kind() {
+        "relative_import" => {
+            let text = node_text(node, source).trim();
+            let level = text.chars().take_while(|c| *c == '.').count();
+            (text.trim_start_matches('.').trim().to_string(), level)
+        }
+        _ => (node_text(node, source).trim().to_string(), 0),
+    }
+}
+
+/// TS/JS: `import … from "x"`, `export … from "x"`, `require("x")` and
+/// dynamic `import("x")`.
+fn collect_imports_ts(node: Node<'_>, source: &str, out: &mut Vec<ImportSpec>) {
+    match node.kind() {
+        "import_statement" | "export_statement" | "import_require_clause" => {
+            if let Some(source_node) = node.child_by_field_name("source") {
+                if let Some(module) = js_module_specifier(source_node, source) {
+                    out.push(ImportSpec {
+                        module,
+                        kind: ImportKind::Js,
+                    });
+                }
+            }
+        }
+        "call_expression" => {
+            let Some(function) = node.child_by_field_name("function") else {
+                return;
+            };
+            let name = node_text(function, source).trim();
+            if name != "require" && name != "import" {
+                return;
+            }
+            let Some(args) = node.child_by_field_name("arguments") else {
+                return;
+            };
+            let mut cursor = args.walk();
+            let first = args.named_children(&mut cursor).next();
+            if let Some(first) = first {
+                if let Some(module) = js_module_specifier(first, source) {
+                    out.push(ImportSpec {
+                        module,
+                        kind: ImportKind::Js,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// String value of a JS module specifier node, without the quotes.
+fn js_module_specifier(node: Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "string" {
+        return None;
+    }
+    let text = node_text(node, source).trim();
+    let module = text.trim_matches(['\'', '"', '`']).trim();
+    if module.is_empty() {
+        None
+    } else {
+        Some(module.to_string())
     }
 }
 

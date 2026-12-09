@@ -22,7 +22,7 @@ use vantadb_code::{IndexError, DEFAULT_MAX_FILES, MAX_MAX_FILES};
 pub(crate) fn code_index_tool_definitions() -> Vec<Value> {
     vec![json!({
         "name": "code_index",
-        "description": "Indexes a source tree into a namespace: chunks by symbol and writes file-per-node memory records plus `defines` edges so code_search/code_explore/code_callers/code_callees/code_impact work over the result. Supported extensions: .rs, .py, .ts, .tsx, .js, .jsx. Idempotent by content hash; changed files reconcile stale symbols. Writes only its own `file:`/`sym:` keys in the target namespace.",
+        "description": "Indexes a source tree into a namespace: chunks by symbol and writes file-per-node memory records plus `defines` (file→symbol) and `imports` (file→file, resolved imports only) edges so code_search/code_explore/code_callers/code_callees/code_impact work over the result. A complete pass also ranks files with PageRank over the imports graph (`rank` metadata, exposed by code_files) and writes a budgeted repo-map document (`repo-map:summary` in the dedicated `{namespace}/repo-map` namespace). Supported extensions: .rs, .py, .ts, .tsx, .js, .jsx. Idempotent by content hash; changed files reconcile stale symbols. Writes only its own keys in the target namespaces.",
         "annotations": {
             "title": "Code Index",
             "readOnlyHint": false,

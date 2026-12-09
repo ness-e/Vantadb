@@ -169,7 +169,7 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_files",
-            "description": "Lists the source files indexed in a namespace by code_index: one entry per file record with path, language and symbol_count. Paginated with a numeric offset cursor. Read-only.",
+            "description": "Lists the source files indexed in a namespace by code_index: one entry per file record with path, rank (PageRank over the file-to-file `imports` graph; 0 when unranked), language and symbol_count, ordered by rank descending (ties by path). Paginated with a numeric offset cursor. Read-only.",
             "annotations": {
                 "title": "Code Files",
                 "readOnlyHint": true,
@@ -362,33 +362,72 @@ pub(crate) fn handle_code_tool(
             let raw_limit = args["limit"]
                 .as_u64()
                 .unwrap_or(config.default_list_limit as u64);
-            let mut options = MemoryListOptions {
-                limit: (raw_limit as usize).min(config.max_list_limit),
-                cursor: args["cursor"].as_u64().map(|c| c as usize),
-                ..MemoryListOptions::default()
-            };
-            // `code_index` writes one record per file with `kind=file`; the
-            // filter keeps the page bounded to file records (the namespace
-            // also holds one record per symbol) and routes through the
-            // payload index instead of a full-namespace scan.
-            options.filter_ops = Some(vec![MemoryFilterItem {
-                field: "kind".into(),
-                op: FilterOp::Eq,
-                value: SdkValue::String("file".into()),
-            }]);
+            let limit = (raw_limit as usize).clamp(1, config.max_list_limit);
+            let offset = args["cursor"].as_u64().unwrap_or(0) as usize;
 
-            match embedded.list(namespace, options) {
-                Ok(page) => {
-                    let files: Vec<Value> = page.records.iter().filter_map(file_entry).collect();
-                    Ok(text_content(serialize_content(&json!({
-                        "namespace": namespace,
-                        "files": files,
-                        "count": files.len(),
-                        "next_cursor": page.next_cursor,
-                    }))))
+            // Load every file record: the ranking order is global (rank
+            // descending), and the engine cursor cannot order by a metadata
+            // field. File records are bounded by the indexing caps, so the
+            // full load is bounded too.
+            let mut files: Vec<Value> = Vec::new();
+            let mut cursor: Option<usize> = None;
+            loop {
+                let page = embedded.list(
+                    namespace,
+                    MemoryListOptions {
+                        // `code_index` writes one record per file with
+                        // `kind=file`; the filter keeps the scan off the
+                        // per-symbol records.
+                        filter_ops: Some(vec![MemoryFilterItem {
+                            field: "kind".into(),
+                            op: FilterOp::Eq,
+                            value: SdkValue::String("file".into()),
+                        }]),
+                        limit: 500,
+                        cursor,
+                        ..MemoryListOptions::default()
+                    },
+                );
+                match page {
+                    Ok(page) => {
+                        files.extend(page.records.iter().filter_map(file_entry));
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                    Err(e) => return Ok(error_content_vanta(e)),
                 }
-                Err(e) => Ok(error_content_vanta(e)),
             }
+            // Rank descending, path ascending: deterministic and stable
+            // across pages (a page is a slice of this order, never a re-sort).
+            files.sort_by(|a, b| {
+                let rank_a = a["rank"].as_f64().unwrap_or(0.0);
+                let rank_b = b["rank"].as_f64().unwrap_or(0.0);
+                rank_b
+                    .partial_cmp(&rank_a)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a["path"]
+                            .as_str()
+                            .unwrap_or("")
+                            .cmp(b["path"].as_str().unwrap_or(""))
+                    })
+            });
+            let total = files.len();
+            let page: Vec<Value> = files.into_iter().skip(offset).take(limit).collect();
+            let next_cursor = if offset + limit < total {
+                Some(offset + limit)
+            } else {
+                None
+            };
+            Ok(text_content(serialize_content(&json!({
+                "namespace": namespace,
+                "files": page,
+                "count": page.len(),
+                "total_files": total,
+                "next_cursor": next_cursor,
+            }))))
         }
 
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
@@ -424,8 +463,16 @@ fn file_entry(record: &vantadb::sdk::MemoryRecord) -> Option<Value> {
         Some(SdkValue::Int(count)) => *count,
         _ => 0,
     };
+    // PageRank over the `imports` graph (0.0 when the file is unranked: no
+    // imports in the namespace yet, or an index built before ranking).
+    let rank = match record.metadata.get("rank") {
+        Some(SdkValue::Float(rank)) => *rank,
+        Some(SdkValue::Int(rank)) => *rank as f64,
+        _ => 0.0,
+    };
     Some(json!({
         "path": path,
+        "rank": rank,
         "language": language,
         "symbol_count": symbol_count,
     }))

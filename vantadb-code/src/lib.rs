@@ -36,6 +36,7 @@
 //! and no pair is ever duplicated (FIND-1026, FIND-1029).
 
 mod chunker;
+mod repo_map;
 mod watch;
 
 pub use watch::{watch_repo, watch_repo_sync, WatchReport, WatchSyncReport};
@@ -135,12 +136,19 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// content hash binds it, so every file is re-indexed even when its content did
 /// not change (FIND-1028). `3`: `references` edges became file-owned and
 /// confidence-weighted, so a full re-index rebuilds the ones written by the old
-/// O(S²) pass.
-pub const CHUNKER_VERSION: &str = "3";
+/// O(S²) pass. `4`: `imports` file→file edges and PageRank ranks joined the
+/// index, so the previous generation must rebuild them once.
+pub const CHUNKER_VERSION: &str = "4";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
 const EDGE_REFERENCES: &str = "references";
+/// Edge label between a file and a file it imports (resolved, deterministic).
+const EDGE_IMPORTS: &str = "imports";
+/// Weight of a resolved `imports` edge: the module resolution is deterministic
+/// (the target file exists at a resolved path), so unlike a heuristic
+/// `references` edge this one can declare full confidence.
+const IMPORT_CONFIDENCE: f32 = 1.0;
 /// Weight of a heuristic `references` edge: the confidence of an identifier
 /// match, NOT a calibrated probability. `1.0` would claim a resolved call,
 /// which only a real `calls` pass (tree-sitter) may declare.
@@ -148,6 +156,28 @@ const REFERENCE_CONFIDENCE: f32 = 0.5;
 /// Bare symbol name → node ids, for the whole namespace (names and ids only:
 /// payload text never enters this index).
 type SymbolNameIndex = HashMap<String, Vec<u128>>;
+
+/// One module reference extracted from a source file, before resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportSpec {
+    /// Raw module path/specifier (`crate::sdk::api`, `a.b`, `./helper`).
+    pub module: String,
+    /// Language family, which decides how the module path is resolved.
+    pub kind: ImportKind,
+}
+
+/// How an [`ImportSpec`] module path is interpreted during resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportKind {
+    /// Rust `use` path (`crate::a::b`, `super::x`, `a::b`).
+    Rust,
+    /// Rust `mod name;` declaration (always relative to the current module).
+    RustMod,
+    /// Python dotted module; `level` = leading dots of a relative import.
+    Python { level: usize },
+    /// JS/TS module specifier (`./helper`, `../pkg`, `pkg`).
+    Js,
+}
 
 // ── Indexing ────────────────────────────────────────────────────────────────
 
@@ -188,10 +218,17 @@ pub fn index_repo(
     // against every live symbol, unchanged files included (FIND-1026), and
     // holds no payload text (FIND-1029).
     let mut symbol_names = load_symbol_name_index(embedded, namespace)?;
+    // Every surviving `file:` record by repo path: the file map both the
+    // `imports` resolution and the PageRank projection read. Loaded AFTER the
+    // orphan sweep so no edge is ever aimed at a record this pass deletes.
+    let mut file_records = load_file_records(embedded, namespace)?;
     // Keys of the symbols (re)written this pass. Their text is matched in the
     // reference pass, once every file is indexed: a symbol may reference one
     // declared in a file indexed later in the same pass.
     let mut pending_references: Vec<String> = Vec::new();
+    // `(file node id, path, imports)` of every (re)indexed file: resolved
+    // after the loop, when the file map includes files indexed later.
+    let mut pending_imports: Vec<(u128, String, Vec<ImportSpec>)> = Vec::new();
 
     let mut indexed_files = 0usize;
     let mut skipped_unchanged = 0usize;
@@ -231,7 +268,7 @@ pub fn index_repo(
         }
 
         let lang = detect_language(abs);
-        let mut symbols = extract_symbols_for_lang(&source, lang);
+        let (mut symbols, imports) = extract_for_lang(&source, lang);
         if symbols.len() > MAX_SYMBOLS_PER_FILE {
             symbols_truncated = true;
             symbols.truncate(MAX_SYMBOLS_PER_FILE);
@@ -348,6 +385,11 @@ pub fn index_repo(
         for record in records.iter().skip(1) {
             remove_outgoing_references(embedded, record.node_id)?;
         }
+        // Same ownership for `imports`: the old file→file edges are dropped and
+        // rebuilt from this pass's extraction, once the whole file map is known.
+        remove_outgoing_imports(embedded, file_record.node_id)?;
+        pending_imports.push((file_record.node_id, rel.clone(), imports));
+        file_records.insert(rel.clone(), file_record.clone());
 
         // `defines` edges (only for keys that are new, so a surviving edge from
         // the previous generation is not duplicated).
@@ -386,6 +428,21 @@ pub fn index_repo(
             continue;
         };
         add_reference_edges(embedded, record.node_id, &record.payload, &symbol_names);
+    }
+
+    // Import pass: resolve every (re)indexed file's imports against the whole
+    // namespace file map (unchanged files included) and add one `imports` edge
+    // per distinct target. An import that does not resolve to a file creates
+    // no edge: a guessed dependency is worse than a missing one.
+    index_imports(embedded, &pending_imports, &file_records)?;
+
+    if !truncated {
+        // Ranking and the repo-map are projections of a COMPLETE walk: on a
+        // truncated pass the graph is missing files, so neither is recomputed
+        // (the previous projection stays, and `truncated` declares it stale).
+        let ranks = page_rank_files(embedded, &file_records)?;
+        write_file_ranks(embedded, namespace, &mut file_records, &ranks)?;
+        write_repo_map(embedded, namespace, root, &file_records)?;
     }
 
     Ok(IndexReport {
@@ -466,11 +523,558 @@ fn sweep_orphans(
                 let _ = embedded.delete(namespace, &sym_key);
             }
         }
+        // `imports` edges touch two file records: drop the outgoing generation
+        // and the incoming halves other files still hold, or the surviving
+        // file keeps an edge pointing at a deleted node.
+        remove_outgoing_imports(embedded, record.node_id)?;
+        remove_incoming_imports(embedded, record.node_id)?;
         if matches!(embedded.delete(namespace, &record.key), Ok(true)) {
             removed += 1;
         }
     }
     Ok(removed)
+}
+
+// ── Imports (file → file) ───────────────────────────────────────────────────
+
+/// Load every surviving `kind=file` record of the namespace, by repo path.
+///
+/// `path` metadata is the record's identity; a record without it falls back to
+/// its key (same degradation as `code_files`/`code_watch`).
+fn load_file_records(
+    embedded: &Embedded,
+    namespace: &str,
+) -> Result<HashMap<String, MemoryRecord>, IndexError> {
+    const PAGE: usize = 500;
+    let mut records: HashMap<String, MemoryRecord> = HashMap::new();
+    let mut cursor: Option<usize> = None;
+    loop {
+        let page = embedded
+            .list(
+                namespace,
+                MemoryListOptions {
+                    filter_ops: Some(vec![MemoryFilterItem {
+                        field: "kind".into(),
+                        op: FilterOp::Eq,
+                        value: SdkValue::String("file".into()),
+                    }]),
+                    limit: PAGE,
+                    cursor,
+                    include_quarantined: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(IndexError::Engine)?;
+        for record in page.records {
+            if !record.key.starts_with(KEY_FILE_PREFIX) {
+                continue;
+            }
+            let path = metadata_str(&record.metadata, "path")
+                .unwrap_or_else(|| record.key[KEY_FILE_PREFIX.len()..].to_string());
+            records.insert(path, record);
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(records)
+}
+
+/// Resolve the imports of every (re)indexed file against the namespace file map
+/// and add one `imports` edge per distinct target.
+///
+/// The edge points importer → imported: an import is a dependency of the file
+/// that declares it. Unresolved imports add nothing (no guessed edges).
+///
+/// Ceiling (declared): an unchanged file keeps its edges. A target that appears
+/// in a LATER pass does not retroactively resolve them until the importer's
+/// content changes (or the chunker version bumps); the alternative is
+/// re-reading every unchanged file on every pass, which defeats the incremental
+/// skip.
+fn index_imports(
+    embedded: &Embedded,
+    pending: &[(u128, String, Vec<ImportSpec>)],
+    files: &HashMap<String, MemoryRecord>,
+) -> Result<(), IndexError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let file_nodes: HashMap<String, u128> = files
+        .iter()
+        .map(|(path, record)| (path.clone(), record.node_id))
+        .collect();
+    for (src_id, importer, specs) in pending {
+        let mut targets: HashSet<u128> = HashSet::new();
+        for spec in specs {
+            if let Some(path) = resolve_import(importer, spec, &file_nodes) {
+                if let Some(target) = file_nodes.get(&path) {
+                    targets.insert(*target);
+                }
+            }
+        }
+        targets.remove(src_id);
+        for target in targets {
+            embedded
+                .add_edge(*src_id, target, EDGE_IMPORTS, Some(IMPORT_CONFIDENCE), None)
+                .map_err(IndexError::Engine)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolve one import spec to an indexed file path, or `None` when the
+/// resolution is not deterministic.
+fn resolve_import(
+    importer: &str,
+    spec: &ImportSpec,
+    files: &HashMap<String, u128>,
+) -> Option<String> {
+    match spec.kind {
+        ImportKind::Rust => resolve_rust(importer, &spec.module, false, files),
+        ImportKind::RustMod => resolve_rust(importer, &spec.module, true, files),
+        ImportKind::Python { level } => resolve_python(importer, &spec.module, level, files),
+        ImportKind::Js => resolve_js(importer, &spec.module, files),
+    }
+}
+
+/// Rust module resolution.
+///
+/// `mod`/`self`/`super` are relative to the importing file's module directory
+/// (known from its path), so they resolve exactly. `crate::` and plain paths
+/// are resolved by unique module suffix over the indexed files: the crate root
+/// is not knowable from an arbitrary walk root, and a suffix claimed by two
+/// files is ambiguous → unresolved, never guessed.
+fn resolve_rust(
+    importer: &str,
+    module: &str,
+    is_mod: bool,
+    files: &HashMap<String, u128>,
+) -> Option<String> {
+    // `use a::{self}` imports `a` itself.
+    let module = module.strip_suffix("::self").unwrap_or(module);
+    let segments: Vec<&str> = module
+        .split("::")
+        .filter(|segment| !segment.is_empty() && *segment != "*")
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    let current = rust_current_module_dir(importer);
+    if is_mod {
+        // `mod foo;` is relative to the current module, always.
+        return find_module_file(files, &join_segments(&current, &segments));
+    }
+    match segments[0] {
+        "crate" => resolve_rust_suffix(files, &segments[1..], true),
+        "self" => resolve_rust_relative(files, &current, &segments[1..]),
+        "super" => {
+            let mut base = current;
+            let mut idx = 0;
+            while segments.get(idx) == Some(&"super") {
+                base = parent_dir(&base);
+                idx += 1;
+            }
+            resolve_rust_relative(files, &base, &segments[idx..])
+        }
+        _ => resolve_rust_suffix(files, &segments, false),
+    }
+}
+
+/// Module directory of the file's own module: `src/a/b.rs` → `src/a/b`,
+/// `src/a/mod.rs` → `src/a`, `src/lib.rs` → `src`.
+fn rust_current_module_dir(importer: &str) -> String {
+    let (dir, file) = split_path(importer);
+    match file {
+        "lib.rs" | "main.rs" | "mod.rs" => dir.to_string(),
+        _ => {
+            let stem = file.strip_suffix(".rs").unwrap_or(file);
+            join_segments(dir, &[stem])
+        }
+    }
+}
+
+/// Try `base/rest` as a module file, then `base/rest` minus its last segment
+/// (the last segment is often the imported item, not a module).
+fn resolve_rust_relative(
+    files: &HashMap<String, u128>,
+    base: &str,
+    rest: &[&str],
+) -> Option<String> {
+    if rest.is_empty() {
+        return find_module_file(files, base);
+    }
+    let mut len = rest.len();
+    loop {
+        let module = join_segments(base, &rest[..len]);
+        if let Some(found) = find_module_file(files, &module) {
+            return Some(found);
+        }
+        if len == 1 {
+            return None;
+        }
+        len -= 1;
+    }
+}
+
+/// Unique module suffix resolution: `crate::sdk::api` matches the single file
+/// ending in `sdk/api.rs` or `sdk/api/mod.rs`.
+fn resolve_rust_suffix(
+    files: &HashMap<String, u128>,
+    segments: &[&str],
+    allow_trim: bool,
+) -> Option<String> {
+    if segments.is_empty() {
+        return None;
+    }
+    let mut len = segments.len();
+    loop {
+        let path = segments[..len].join("/");
+        let candidates = [format!("{path}.rs"), format!("{path}/mod.rs")];
+        let matches = matching_files(files, &candidates);
+        match matches.len() {
+            0 => {}
+            1 => return matches.into_iter().next(),
+            // Two indexed files claim the same module suffix: choosing one
+            // would be a false edge, so the import stays unresolved.
+            _ => return None,
+        }
+        if !allow_trim || len == 1 {
+            return None;
+        }
+        len -= 1;
+    }
+}
+
+/// `{module}.rs` or `{module}/mod.rs`, whichever exists.
+fn find_module_file(files: &HashMap<String, u128>, module: &str) -> Option<String> {
+    if module.is_empty() {
+        return None;
+    }
+    [format!("{module}.rs"), format!("{module}/mod.rs")]
+        .into_iter()
+        .find(|candidate| files.contains_key(candidate))
+}
+
+/// Python module resolution: absolute dotted paths from the walk root (plus a
+/// unique-suffix fallback for `src/` layouts), relative paths from the
+/// importer's package directory (`level` leading dots).
+fn resolve_python(
+    importer: &str,
+    module: &str,
+    level: usize,
+    files: &HashMap<String, u128>,
+) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    if level > 0 {
+        let (dir, _) = split_path(importer);
+        let mut base: Vec<&str> = if dir.is_empty() {
+            Vec::new()
+        } else {
+            dir.split('/').collect()
+        };
+        // One dot = the package containing the importer; each extra dot
+        // climbs one package.
+        for _ in 1..level {
+            // More dots than packages: an unresolved import, not a guess.
+            base.pop()?;
+        }
+        parts.extend(base);
+    }
+    parts.extend(module.split('.').filter(|part| !part.is_empty()));
+    if parts.is_empty() {
+        return None;
+    }
+    let path = parts.join("/");
+    // Package first: the import system prefers a directory with `__init__`
+    // over a same-named module file.
+    let candidates = [format!("{path}/__init__.py"), format!("{path}.py")];
+    for candidate in &candidates {
+        if files.contains_key(candidate) {
+            return Some(candidate.clone());
+        }
+    }
+    let matches = matching_files(files, &candidates);
+    if matches.len() == 1 {
+        matches.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// JS/TS module resolution: only relative (or root-relative) specifiers resolve;
+/// bare specifiers are packages, and `node_modules` is never indexed.
+fn resolve_js(importer: &str, specifier: &str, files: &HashMap<String, u128>) -> Option<String> {
+    let specifier = specifier.trim();
+    if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/'))
+    {
+        return None;
+    }
+    let (dir, _) = split_path(importer);
+    let joined = normalize_path(&format!("{dir}/{specifier}"));
+    const EXTENSIONS: [&str; 7] = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+    // `.js` in an ESM TS import often names a `.ts` file: strip a known
+    // extension and try every grammar extension.
+    let stem = EXTENSIONS
+        .iter()
+        .find_map(|ext| joined.strip_suffix(*ext))
+        .unwrap_or(&joined)
+        .to_string();
+    let mut candidates = vec![joined.clone()];
+    for ext in EXTENSIONS {
+        candidates.push(format!("{stem}{ext}"));
+        candidates.push(format!("{joined}/index{ext}"));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| files.contains_key(candidate))
+}
+
+/// Collapse `.`/`..`/empty segments of a `/`-separated relative path.
+fn normalize_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                let _ = parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+/// `(dir, file name)` of a repo-relative path (dir empty at the root).
+fn split_path(path: &str) -> (&str, &str) {
+    match path.rsplit_once('/') {
+        Some((dir, file)) => (dir, file),
+        None => ("", path),
+    }
+}
+
+/// Parent of a repo-relative directory (empty at the root).
+fn parent_dir(dir: &str) -> String {
+    match dir.rsplit_once('/') {
+        Some((parent, _)) => parent.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Join a base directory and path segments with `/`.
+fn join_segments(base: &str, segments: &[&str]) -> String {
+    let rest = segments.join("/");
+    match (base.is_empty(), rest.is_empty()) {
+        (true, _) => rest,
+        (false, true) => base.to_string(),
+        (false, false) => format!("{base}/{rest}"),
+    }
+}
+
+/// Every indexed file matching one of `candidates` exactly or as a path
+/// suffix (`…/candidate`), sorted and deduplicated.
+fn matching_files(files: &HashMap<String, u128>, candidates: &[String]) -> Vec<String> {
+    let suffixes: Vec<String> = candidates.iter().map(|c| format!("/{c}")).collect();
+    let mut matches: Vec<String> = files
+        .keys()
+        .filter(|path| {
+            candidates.iter().any(|c| path.as_str() == c.as_str())
+                || suffixes.iter().any(|s| path.ends_with(s.as_str()))
+        })
+        .cloned()
+        .collect();
+    matches.sort();
+    matches.dedup();
+    matches
+}
+
+// ── Ranking (PageRank over `imports`) ──────────────────────────────────────
+
+/// PageRank damping factor (standard value).
+const PAGERANK_DAMPING: f64 = 0.85;
+/// Bounded power iterations: the graph is small (≤ per-pass file cap) and the
+/// ranks only need to be stable, not converged to machine precision.
+const PAGERANK_ITERATIONS: usize = 20;
+
+/// PageRank over the `imports` graph of the namespace's file records.
+///
+/// Direction: an `imports` edge points importer → imported, and rank flows
+/// WITH the edge. A file imported by many therefore accumulates rank (it is
+/// the hub the repo map should surface), which is the Aider repo-map intent.
+///
+/// Returns an empty map when the graph has no edge: with no dependency signal
+/// every file would get the same rank, so nothing is persisted (a no-op pass
+/// must stay a no-op).
+fn page_rank_files(
+    embedded: &Embedded,
+    files: &HashMap<String, MemoryRecord>,
+) -> Result<HashMap<String, f64>, IndexError> {
+    // Deterministic node order: ranks are persisted and compared across runs,
+    // so the floating-point summation order must not follow HashMap iteration.
+    let mut paths: Vec<&String> = files.keys().collect();
+    paths.sort();
+    let index: HashMap<&str, usize> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| (path.as_str(), i))
+        .collect();
+    let id_to_path: HashMap<u128, &str> = files
+        .iter()
+        .map(|(path, record)| (record.node_id, path.as_str()))
+        .collect();
+
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); paths.len()];
+    let mut edge_count = 0usize;
+    for (i, path) in paths.iter().enumerate() {
+        let Some(node) = embedded.get_node(files[*path].node_id)? else {
+            continue;
+        };
+        for edge in &node.edges {
+            if edge.reverse || edge.label != EDGE_IMPORTS {
+                continue;
+            }
+            if let Some(target) = id_to_path.get(&edge.target) {
+                adjacency[i].push(index[target]);
+                edge_count += 1;
+            }
+        }
+        adjacency[i].sort_unstable();
+        adjacency[i].dedup();
+    }
+    if edge_count == 0 {
+        return Ok(HashMap::new());
+    }
+
+    let n = paths.len();
+    let mut rank = vec![1.0 / n as f64; n];
+    for _ in 0..PAGERANK_ITERATIONS {
+        let dangling: f64 = rank
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| adjacency[*i].is_empty())
+            .map(|(_, rank)| rank)
+            .sum();
+        let mut next =
+            vec![(1.0 - PAGERANK_DAMPING) / n as f64 + PAGERANK_DAMPING * dangling / n as f64; n];
+        for i in 0..n {
+            if adjacency[i].is_empty() {
+                continue;
+            }
+            let share = PAGERANK_DAMPING * rank[i] / adjacency[i].len() as f64;
+            for &target in &adjacency[i] {
+                next[target] += share;
+            }
+        }
+        rank = next;
+    }
+    Ok(paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| ((*path).clone(), rank[i]))
+        .collect())
+}
+
+/// Persist `rank` into the metadata of each file record whose rank changed.
+///
+/// Writing only on change keeps an unchanged pass a true no-op (no version
+/// bump), and the rewrite carries the previous metadata (hash, manifest,
+/// chunker version) so the record keeps meaning what it meant.
+fn write_file_ranks(
+    embedded: &Embedded,
+    namespace: &str,
+    files: &mut HashMap<String, MemoryRecord>,
+    ranks: &HashMap<String, f64>,
+) -> Result<usize, IndexError> {
+    let mut updated = 0usize;
+    for (path, rank) in ranks {
+        let Some(record) = files.get(path) else {
+            continue;
+        };
+        if metadata_float(&record.metadata, "rank").is_some_and(|old| (old - rank).abs() <= 1e-12) {
+            continue;
+        }
+        let mut metadata = record.metadata.clone();
+        metadata.insert("rank".into(), SdkValue::Float(*rank));
+        let mut input = MemoryInput::new(namespace, record.key.clone(), record.payload.clone());
+        input.metadata = metadata;
+        let written = embedded.put(input).map_err(IndexError::Engine)?;
+        files.insert(path.clone(), written);
+        updated += 1;
+    }
+    Ok(updated)
+}
+
+/// Render and persist the repo-map document of the namespace.
+///
+/// It is a PROJECTION of the index (PROJECTMEM pattern), regenerable at will,
+/// stored under its own namespace so it never mixes with `file:`/`sym:`
+/// records. It is written as a plain record and not as an L2 scene because the
+/// scene layer lives in `vanta-memory` (`core::scene::scene_index`) and
+/// `vantadb-code` deliberately depends only on `vantadb`: adding the memory
+/// product as a dependency of a leaf indexer would invert the layering. The
+/// MCP, which already depends on both, can project this record into a scene.
+fn write_repo_map(
+    embedded: &Embedded,
+    namespace: &str,
+    root: &Path,
+    files: &HashMap<String, MemoryRecord>,
+) -> Result<bool, IndexError> {
+    let map_files: Vec<repo_map::RepoMapFile> = files
+        .iter()
+        .map(|(path, record)| repo_map::RepoMapFile {
+            path: path.clone(),
+            rank: metadata_float(&record.metadata, "rank").unwrap_or(0.0),
+            language: metadata_str(&record.metadata, "language")
+                .unwrap_or_else(|| "unknown".to_string()),
+            symbol_count: match record.metadata.get("symbol_count") {
+                Some(SdkValue::Int(count)) => *count,
+                _ => 0,
+            },
+        })
+        .collect();
+    let rendered = repo_map::render_repo_map(root, &map_files, repo_map::REPO_MAP_MAX_TOKENS);
+    let map_namespace = repo_map::repo_map_namespace(namespace);
+    if let Some(existing) = embedded
+        .get(&map_namespace, repo_map::REPO_MAP_KEY)
+        .map_err(IndexError::Engine)?
+    {
+        if existing.payload == rendered.document {
+            return Ok(false);
+        }
+    }
+    let mut input = MemoryInput::new(map_namespace, repo_map::REPO_MAP_KEY, rendered.document);
+    input
+        .metadata
+        .insert("kind".into(), SdkValue::String("repo_map".into()));
+    input.metadata.insert(
+        "root".into(),
+        SdkValue::String(root.to_string_lossy().into_owned()),
+    );
+    input.metadata.insert(
+        "source_namespace".into(),
+        SdkValue::String(namespace.to_string()),
+    );
+    input
+        .metadata
+        .insert("files".into(), SdkValue::Int(files.len() as i64));
+    input.metadata.insert(
+        "token_estimate".into(),
+        SdkValue::Int(rendered.token_estimate as i64),
+    );
+    input
+        .metadata
+        .insert("truncated".into(), SdkValue::Bool(rendered.truncated));
+    embedded.put(input).map_err(IndexError::Engine)?;
+    Ok(true)
+}
+
+/// Read a numeric metadata value (float or int).
+fn metadata_float(meta: &vantadb::sdk::MemoryMetadata, key: &str) -> Option<f64> {
+    match meta.get(key) {
+        Some(SdkValue::Float(value)) => Some(*value),
+        Some(SdkValue::Int(value)) => Some(*value as f64),
+        _ => None,
+    }
 }
 
 /// Recursively collect source files (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`)
@@ -662,16 +1266,50 @@ fn add_reference_edges(embedded: &Embedded, src_id: u128, text: &str, names: &Sy
 /// Drop every outgoing `references` edge of `src_id` (both halves). A file owns
 /// its out-edges, so they are rebuilt from scratch on every pass.
 fn remove_outgoing_references(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    remove_outgoing_edges(embedded, src_id, EDGE_REFERENCES)
+}
+
+/// Drop every outgoing `imports` edge of a file record (both halves): the file
+/// owns its import edges and they are rebuilt from the current extraction.
+fn remove_outgoing_imports(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    remove_outgoing_edges(embedded, src_id, EDGE_IMPORTS)
+}
+
+/// Drop every outgoing edge of `label` from `src_id` (both halves).
+fn remove_outgoing_edges(embedded: &Embedded, src_id: u128, label: &str) -> Result<(), IndexError> {
     let Some(node) = embedded.get_node(src_id)? else {
         return Ok(());
     };
     for edge in &node.edges {
-        if edge.reverse || edge.label != EDGE_REFERENCES {
+        if edge.reverse || edge.label != label {
             continue;
         }
-        if let Err(e) = embedded.remove_edge(src_id, edge.target, EDGE_REFERENCES) {
+        if let Err(e) = embedded.remove_edge(src_id, edge.target, label) {
             // The target may already be gone: its half has nothing to clean,
             // and the source half is removed before the target is read.
+            if !matches!(e, vantadb::error::Error::NodeNotFound(_)) {
+                return Err(IndexError::Engine(e));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drop the incoming `imports` halves other files hold on `target_id` before it
+/// is deleted: the forward edge lives on the source node, so the pair must be
+/// removed from (source, target) or the survivor keeps a dangling half.
+fn remove_incoming_imports(embedded: &Embedded, target_id: u128) -> Result<(), IndexError> {
+    let Some(node) = embedded.get_node(target_id)? else {
+        return Ok(());
+    };
+    let sources: Vec<u128> = node
+        .edges
+        .iter()
+        .filter(|edge| edge.reverse && edge.label == EDGE_IMPORTS)
+        .map(|edge| edge.target)
+        .collect();
+    for source in sources {
+        if let Err(e) = embedded.remove_edge(source, target_id, EDGE_IMPORTS) {
             if !matches!(e, vantadb::error::Error::NodeNotFound(_)) {
                 return Err(IndexError::Engine(e));
             }
@@ -791,16 +1429,25 @@ struct ParsedHeader {
 /// The tree-sitter chunker (MGR-22 v1) runs first; the legacy line scanners
 /// below are the fallback for languages without a bundled grammar and for
 /// sources that do not parse (they are kept tested on their own).
+#[cfg(test)]
 pub(crate) fn extract_symbols_for_lang(source: &str, lang: &str) -> Vec<SymbolChunk> {
-    if let Some(chunks) = chunker::extract_symbols_ts(source, lang) {
-        return chunks;
+    extract_for_lang(source, lang).0
+}
+
+/// One extraction for a source file: symbols plus the import specs the
+/// tree-sitter path sees (empty when the fallback scanner runs: an unparseable
+/// file has no reliable module references).
+fn extract_for_lang(source: &str, lang: &str) -> (Vec<SymbolChunk>, Vec<ImportSpec>) {
+    if let Some(extraction) = chunker::extract_ts(source, lang) {
+        return (extraction.symbols, extraction.imports);
     }
-    match lang {
+    let symbols = match lang {
         "rust" => extract_symbols(source),
         "python" => extract_symbols_python(source),
         "typescript" | "tsx" | "javascript" | "jsx" => extract_symbols_typescript(source),
         _ => extract_symbols(source),
-    }
+    };
+    (symbols, Vec::new())
 }
 
 /// Extract Python symbols (`def`, `class`, `import`, and methods inside classes).
@@ -2440,6 +3087,313 @@ export const run = () => {
                 .unwrap()
                 .is_none(),
             "JSX text is not a symbol: .tsx must use the TSX grammar, not the fallback"
+        );
+    }
+
+    // ── `imports` file→file edges ───────────────────────────────────────────
+
+    /// Targets of the forward `imports` edges of a node.
+    fn import_targets(embedded: &Embedded, node_id: u128) -> Vec<u128> {
+        embedded
+            .get_node(node_id)
+            .expect("get node")
+            .expect("node exists")
+            .edges
+            .iter()
+            .filter(|edge| !edge.reverse && edge.label == EDGE_IMPORTS)
+            .map(|edge| edge.target)
+            .collect()
+    }
+
+    #[test]
+    fn imports_edges_resolve_to_indexed_files() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("pkg/sub")).unwrap();
+        fs::write(root.join("pkg/a.py"), "from pkg.b import thing\n").unwrap();
+        fs::write(root.join("pkg/b.py"), "def thing():\n    return 1\n").unwrap();
+        fs::write(root.join("pkg/c.py"), "import nowhere_at_all\n").unwrap();
+        // Relative import: `from . import sibling` inside a package.
+        fs::write(root.join("pkg/sub/mod.py"), "from . import sibling\n").unwrap();
+        fs::write(
+            root.join("pkg/sub/sibling.py"),
+            "def helper():\n    return 1\n",
+        )
+        .unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_imports_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        let b = embedded.get(ns, "file:pkg/b.py").unwrap().expect("b");
+        let c = embedded.get(ns, "file:pkg/c.py").unwrap().expect("c");
+
+        let targets = import_targets(&embedded, a.node_id);
+        assert_eq!(
+            targets,
+            vec![b.node_id],
+            "`from pkg.b import thing` must resolve to the unique pkg/b.py"
+        );
+        assert!(
+            import_targets(&embedded, c.node_id).is_empty(),
+            "an unresolvable import creates no edge (never a guessed one)"
+        );
+
+        let module = embedded
+            .get(ns, "file:pkg/sub/mod.py")
+            .unwrap()
+            .expect("mod");
+        let sibling = embedded
+            .get(ns, "file:pkg/sub/sibling.py")
+            .unwrap()
+            .expect("sibling");
+        assert_eq!(
+            import_targets(&embedded, module.node_id),
+            vec![sibling.node_id],
+            "`from . import sibling` resolves in the importer's package"
+        );
+    }
+
+    #[test]
+    fn js_relative_imports_resolve_with_extension_swap() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("web")).unwrap();
+        // `./b` has no extension; `./c.js` names a `.ts` file (ESM convention).
+        fs::write(
+            root.join("web/a.ts"),
+            "import { start } from \"./b\";\nimport \"./c.js\";\n",
+        )
+        .unwrap();
+        fs::write(root.join("web/b.ts"), "export function start() {}\n").unwrap();
+        fs::write(root.join("web/c.ts"), "export const value = 1;\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_js_imports_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let a = embedded.get(ns, "file:web/a.ts").unwrap().expect("a");
+        let b = embedded.get(ns, "file:web/b.ts").unwrap().expect("b");
+        let c = embedded.get(ns, "file:web/c.ts").unwrap().expect("c");
+        let mut targets = import_targets(&embedded, a.node_id);
+        targets.sort_unstable();
+        let mut expected = vec![b.node_id, c.node_id];
+        expected.sort_unstable();
+        assert_eq!(
+            targets, expected,
+            "extensionless and `.js`→`.ts` specifiers both resolve"
+        );
+    }
+
+    #[test]
+    fn rust_mod_and_use_edges_resolve_to_indexed_files() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub mod helper;\npub use crate::helper::run;\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/helper.rs"), "pub fn run() {}\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_rust_imports_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let lib = embedded.get(ns, "file:src/lib.rs").unwrap().expect("lib");
+        let helper = embedded
+            .get(ns, "file:src/helper.rs")
+            .unwrap()
+            .expect("helper");
+        let targets = import_targets(&embedded, lib.node_id);
+        assert_eq!(
+            targets,
+            vec![helper.node_id],
+            "`mod helper;` and `use crate::helper::run` are one resolved target, not two edges"
+        );
+    }
+
+    #[test]
+    fn imports_are_rebuilt_not_accumulated() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/a.py"), "from pkg.b import thing\n").unwrap();
+        fs::write(root.join("pkg/b.py"), "def thing():\n    return 1\n").unwrap();
+        fs::write(root.join("pkg/c.py"), "def other():\n    return 2\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_imports_rebuild_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        let b = embedded.get(ns, "file:pkg/b.py").unwrap().expect("b");
+        assert_eq!(import_targets(&embedded, a.node_id), vec![b.node_id]);
+
+        // The import moves to another module: the old edge must be gone, not
+        // accumulated (the file owns its out-edges).
+        fs::write(root.join("pkg/a.py"), "from pkg.c import other\n").unwrap();
+        index_repo(&embedded, ns, root, 100).expect("re-index");
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        let c = embedded.get(ns, "file:pkg/c.py").unwrap().expect("c");
+        assert_eq!(
+            import_targets(&embedded, a.node_id),
+            vec![c.node_id],
+            "the previous import generation must be dropped"
+        );
+    }
+
+    // ── PageRank ranking ───────────────────────────────────────────────────
+
+    #[test]
+    fn pagerank_ranks_a_hub_higher() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/hub.py"), "def hub():\n    return 1\n").unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(
+                root.join(format!("pkg/{name}.py")),
+                "from pkg.hub import hub\n",
+            )
+            .unwrap();
+        }
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_pagerank_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let rank = |key: &str| {
+            let record = embedded.get(ns, key).unwrap().expect("file record");
+            metadata_float(&record.metadata, "rank")
+                .unwrap_or_else(|| panic!("{key} must carry a persisted rank"))
+        };
+        let hub = rank("file:pkg/hub.py");
+        for leaf in ["file:pkg/a.py", "file:pkg/b.py", "file:pkg/c.py"] {
+            assert!(
+                hub > rank(leaf),
+                "the module imported by many ranks higher: hub {hub} vs {leaf} {}",
+                rank(leaf)
+            );
+        }
+    }
+
+    #[test]
+    fn reindex_with_imports_keeps_ranks_and_versions_stable() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/hub.py"), "def hub():\n    return 1\n").unwrap();
+        fs::write(root.join("pkg/a.py"), "from pkg.hub import hub\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_pagerank_idem_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+        let before = embedded.get(ns, "file:pkg/hub.py").unwrap().expect("hub");
+        let rank_before = metadata_float(&before.metadata, "rank").expect("rank persisted");
+
+        let second = index_repo(&embedded, ns, root, 100).expect("second index");
+        assert_eq!(second.indexed_files, 0);
+        assert_eq!(second.skipped_unchanged, 2);
+
+        let after = embedded.get(ns, "file:pkg/hub.py").unwrap().expect("hub");
+        assert_eq!(
+            after.version, before.version,
+            "an unchanged pass must not rewrite file records for rank"
+        );
+        assert_eq!(
+            metadata_float(&after.metadata, "rank"),
+            Some(rank_before),
+            "the rank is a fixed point of the same graph"
+        );
+        let map = embedded
+            .get(&repo_map::repo_map_namespace(ns), repo_map::REPO_MAP_KEY)
+            .unwrap()
+            .expect("repo-map");
+        assert_eq!(
+            map.version, 1,
+            "the repo-map is only written when its document changes"
+        );
+    }
+
+    // ── Repo-map document ─────────────────────────────────────────────────
+
+    #[test]
+    fn repo_map_document_under_budget() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let dir = root.join("src/generated/deeply/nested");
+        fs::create_dir_all(&dir).unwrap();
+        // 120 long paths: the unbounded file list alone exceeds 1k tokens.
+        for i in 0..120 {
+            fs::write(
+                dir.join(format!("module_{i:03}.rs")),
+                format!("pub fn symbol_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_repomap_ns";
+        index_repo(&embedded, ns, root, 200).expect("index");
+
+        let map_ns = repo_map::repo_map_namespace(ns);
+        let record = embedded
+            .get(&map_ns, repo_map::REPO_MAP_KEY)
+            .expect("get repo-map")
+            .expect("repo-map record must exist after a complete pass");
+        assert_eq!(
+            record.metadata.get("kind"),
+            Some(&SdkValue::String("repo_map".into()))
+        );
+        let token_estimate = match record.metadata.get("token_estimate") {
+            Some(SdkValue::Int(tokens)) => *tokens as usize,
+            other => panic!("token_estimate must be an Int, got {other:?}"),
+        };
+        assert!(
+            token_estimate <= 1000,
+            "repo-map must stay under the 1k budget, got {token_estimate}"
+        );
+        assert_eq!(
+            token_estimate,
+            repo_map::estimate_tokens(record.payload.chars().count()),
+            "the declared estimate must match the document"
+        );
+        assert_eq!(
+            record.metadata.get("truncated"),
+            Some(&SdkValue::Bool(true)),
+            "120 long paths cannot fit in the budget"
+        );
+        assert!(
+            record.payload.contains("… truncated"),
+            "truncation must be declared in the document, never silent"
+        );
+        assert!(
+            record.payload.contains("files by rank:"),
+            "the file list is the section that gets cut: {}",
+            record.payload
         );
     }
 }

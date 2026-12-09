@@ -846,6 +846,47 @@ fn code_files_empty_namespace_returns_empty_list_without_error() {
     assert!(payload["next_cursor"].is_null(), "{payload}");
 }
 
+#[test]
+fn code_files_orders_by_pagerank_and_exposes_rank() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("pkg/hub.py", "def hub():\n    return 1\n"),
+        ("pkg/a.py", "from pkg.hub import hub\n"),
+        ("pkg/b.py", "from pkg.hub import hub\n"),
+        ("pkg/c.py", "from pkg.hub import hub\n"),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 4, "{rep}");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(payload["total_files"], 4, "{payload}");
+    let ranks: Vec<f64> = payload["files"]
+        .as_array()
+        .expect("files array")
+        .iter()
+        .map(|file| {
+            file["rank"]
+                .as_f64()
+                .expect("every file carries a numeric rank")
+        })
+        .collect();
+    assert!(
+        ranks.windows(2).all(|pair| pair[0] >= pair[1]),
+        "files are listed rank descending: {ranks:?}"
+    );
+    assert_eq!(
+        payload["files"][0]["path"], "pkg/hub.py",
+        "the module imported by many leads the listing: {payload}"
+    );
+    assert!(ranks[0] > 0.0, "the hub carries a real rank: {ranks:?}");
+}
+
 // ── code_status: declared freshness (R13 / FIND-1031b) ─────────────────────
 
 /// Parse the `code_status` payload out of the tool response text.

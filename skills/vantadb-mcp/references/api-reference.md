@@ -16,7 +16,7 @@
 > listed, because the listed surface is what costs clients tool-schema tokens.
 > The 2 API-04 legacy aliases (`search_memory`, `collection_list`) are likewise
 > dispatch-only and are not tool definitions at all.
-> Last synced against code: 2026-12-09 (`code_watch` added, MGR-22/FIND-299) — 87 listed / 93 defined = 51 core + 9 skill_*/bugfix_* + 4 listed code_* (10 defined) + 6 wiki_* + 1 context_assemble + 5 scene_* + 6 thread_* + 5 dream_* (`thread_id` is a u128 decimal string). Counts are enforced by the profile tests in `vantadb-mcp/tests/mcp_tests.rs`.
+> Last synced against code: 2026-12-09 (repo-map + PageRank + `imports` edges, MGR-22/FIND-299) — 87 listed / 93 defined = 51 core + 9 skill_*/bugfix_* + 4 listed code_* (10 defined) + 6 wiki_* + 1 context_assemble + 5 scene_* + 6 thread_* + 5 dream_* (`thread_id` is a u128 decimal string). Counts are enforced by the profile tests in `vantadb-mcp/tests/mcp_tests.rs`.
 
 ### Core — Memory / Search / Collections / Graph / IQL / GDS / Recovery (49)
 
@@ -106,14 +106,14 @@ Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal pri
 | `code_impact` | Reachable subgraph within max_depth hops | `node_id`; `max_depth` (3, cap 10), `direction` (Forward \| Reverse \| Both) |
 | `code_node` | Fetch one node as a full record | `node_id` |
 | `code_status` | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt); returns `{metrics, read_only, freshness{namespace, verdict, indexed_files, stale_files, last_indexed_at_ms, chunker_version}}` |
-| `code_index` (MEMG-09) | Index a Rust source tree by symbol into a namespace: writes file-per-node records + `defines` edges; idempotent by content hash | `path` (source root, req); `namespace` |
-| `code_watch` (MGR-22/FIND-299) | Freshness report of a source tree against a namespace **without writing**: same walk/filters/caps as `code_index`, same chunker-version-bound content hash per file, compared with the `hash` of each `file:` record. With `sync: true`, also runs the incremental indexing pass (hash-skipped, reconciled) | `namespace`, `path` (req); `sync` (bool, default false). Returns `{namespace, root, changed, unchanged, missing, last_indexed, truncated}`; with sync, the `code_index` report plus `changed_before` |
+| `code_index` (MEMG-09) | Index a source tree by symbol into a namespace: writes file-per-node records + `defines` (file→symbol) and `imports` (file→file, resolved imports only) edges; a complete pass ranks files with PageRank over the imports graph (`rank` metadata) and writes a budgeted repo-map document (`repo-map:summary` in the dedicated `{namespace}/repo-map` namespace); idempotent by content hash | `path` (source root, req); `namespace`; `max_files` (200, cap 2000) |
+| `code_watch` (MGR-22/FIND-299) | Freshness report of a source tree against a namespace **without writing**: same walk/filters/caps as `code_index`, same chunker-version-bound content hash per file, compared with the `hash` of each `file:` record. With `sync: true`, also runs the incremental indexing pass (hash-skipped, reconciled, imports rebuilt) | `namespace`, `path` (req); `sync` (bool, default false). Returns `{namespace, root, changed, unchanged, missing, last_indexed, truncated}`; with sync, the `code_index` report plus `changed_before` |
 | `code_callers` *(dispatch-only, WIRE-02)* | Incoming edges (reverse traversal minus root) | `node_id` |
 | `code_callees` *(dispatch-only, WIRE-02)* | Outgoing edges (forward traversal minus root) | `node_id` |
 | `code_impact` *(dispatch-only, WIRE-02)* | Reachable subgraph within max_depth hops | `node_id`; `max_depth` (3, cap 10), `direction` (Forward \| Reverse \| Both) |
 | `code_node` *(dispatch-only, WIRE-02)* | Fetch one node as a full record | `node_id` |
 | `code_status` *(dispatch-only, WIRE-02)* | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt) |
-| `code_files` *(dispatch-only, WIRE-02)* | Lists the source files indexed by `code_index` in a namespace (file records only — `file:` keys carrying `kind=file`), paginated | `namespace` (req); `limit` (100, capped by server config), `cursor` (numeric offset); returns `{namespace, files: [{path, language, symbol_count}], count, next_cursor}` |
+| `code_files` *(dispatch-only, WIRE-02)* | Lists the source files indexed by `code_index` in a namespace (file records only — `file:` keys carrying `kind=file`), ordered by PageRank descending (ties by path), paginated | `namespace` (req); `limit` (100, capped by server config), `cursor` (numeric offset); returns `{namespace, files: [{path, rank, language, symbol_count}], count, total_files, next_cursor}` |
 
 ### Git hook: keep the code index fresh (`assets/hooks/git/`)
 
