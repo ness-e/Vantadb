@@ -15,7 +15,7 @@
 //! | `code_callees` | depth-1 BFS `Forward` minus root (outgoing edges) | Forward |
 //! | `code_impact` | `graph_bfs(id, max_depth, direction)` reachable subgraph | parameterized |
 //! | `code_node` | `get_node` → `NodeRecord` | n/a |
-//! | `code_status` | `operational_metrics()` snapshot | n/a |
+//! | `code_status` | `operational_metrics()` snapshot + declared index freshness | `namespace` (optional) |
 //! | `code_files` | `Embedded::list` filtered to `kind=file` records written by `code_index` | n/a |
 
 use crate::config::McpConfig;
@@ -24,6 +24,7 @@ use crate::validation::{
     error_content, error_content_vanta, serialize_content, text_content, validate_identifier,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use vantadb::graph::TraversalDirection;
 use vantadb::sdk::{Embedded, FilterOp, MemoryFilterItem, MemoryListOptions, Value as SdkValue};
@@ -150,7 +151,7 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_status",
-            "description": "Returns an operational-metrics snapshot of the engine backing the graph (node counts, index state). Read-only.",
+            "description": "Returns an operational-metrics snapshot of the engine backing the graph. With `namespace`, adds the declared freshness of that namespace's code index: number of indexed files, last index time, the chunker version(s) they were built with, and a current/stale/unknown verdict. Read-only.",
             "annotations": {
                 "title": "Code Status",
                 "readOnlyHint": true,
@@ -158,7 +159,13 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
                 "idempotentHint": true,
                 "openWorldHint": false
             },
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "namespace": { "type": "string", "description": "Optional namespace: adds a freshness section for its code_index records (indexed files, last index time, chunker version, current/stale/unknown verdict)" }
+                },
+                "required": []
+            }
         }),
         json!({
             "name": "code_files",
@@ -324,9 +331,27 @@ pub(crate) fn handle_code_tool(
             let metrics = embedded.operational_metrics();
             let snapshot = serde_json::to_value(&metrics)
                 .map_err(|e| McpError::internal_error(e.to_string()).to_json())?;
+            let freshness = match args["namespace"].as_str().filter(|ns| !ns.is_empty()) {
+                Some(namespace) => {
+                    validate_identifier(namespace, "namespace", config.max_namespace_length)
+                        .map_err(|e| e.to_json())?;
+                    code_freshness(&embedded, namespace, config.max_list_limit)
+                        .map_err(|e| McpError::from(e).to_json())?
+                }
+                // No namespace: no per-namespace claim to make.
+                None => json!({
+                    "namespace": Value::Null,
+                    "verdict": "unknown",
+                    "indexed_files": 0,
+                    "stale_files": 0,
+                    "last_indexed_at_ms": Value::Null,
+                    "chunker_version": Value::Null,
+                }),
+            };
             Ok(text_content(serialize_content(&json!({
                 "metrics": snapshot,
                 "read_only": embedded.capabilities().read_only,
+                "freshness": freshness,
             }))))
         }
 
@@ -403,6 +428,99 @@ fn file_entry(record: &vantadb::sdk::MemoryRecord) -> Option<Value> {
         "path": path,
         "language": language,
         "symbol_count": symbol_count,
+    }))
+}
+
+/// Declared freshness of the code index in `namespace` (FIND-1031b / R13).
+///
+/// Walks every `kind=file` record `code_index` writes and compares its
+/// declared `chunker_version` metadata against this build's
+/// [`vantadb_code::CHUNKER_VERSION`]:
+///
+/// - `current` — every file record carries the running version;
+/// - `stale` — at least one does not (`stale_files` counts them);
+/// - `unknown` — the namespace holds no file records.
+///
+/// `chunker_version` is the agreed version as a string when all records
+/// match, or the sorted list of variants otherwise (`null` in the list = a
+/// record with no declared version). `last_indexed_at_ms` is the newest
+/// `updated_at_ms` among the file records, `null` when there are none.
+fn code_freshness(
+    embedded: &Embedded,
+    namespace: &str,
+    max_page: usize,
+) -> Result<Value, vantadb::error::Error> {
+    let mut versions: Vec<Option<String>> = Vec::new();
+    let mut last_indexed_at_ms: Option<u64> = None;
+    let mut cursor: Option<usize> = None;
+    loop {
+        let page = embedded.list(
+            namespace,
+            MemoryListOptions {
+                // Same `kind=file` marker `code_files` uses: the namespace
+                // also holds one record per symbol.
+                filter_ops: Some(vec![MemoryFilterItem {
+                    field: "kind".into(),
+                    op: FilterOp::Eq,
+                    value: SdkValue::String("file".into()),
+                }]),
+                limit: max_page.max(1),
+                cursor,
+                ..MemoryListOptions::default()
+            },
+        )?;
+        for record in &page.records {
+            versions.push(match record.metadata.get("chunker_version") {
+                Some(SdkValue::String(version)) => Some(version.clone()),
+                _ => None,
+            });
+            last_indexed_at_ms = Some(
+                last_indexed_at_ms.map_or(record.updated_at_ms, |t| t.max(record.updated_at_ms)),
+            );
+        }
+        match page.next_cursor {
+            Some(next) if !page.records.is_empty() => cursor = Some(next),
+            _ => break,
+        }
+    }
+
+    let stale_files = versions
+        .iter()
+        .filter(|version| version.as_deref() != Some(vantadb_code::CHUNKER_VERSION))
+        .count();
+    let verdict = if versions.is_empty() {
+        "unknown"
+    } else if stale_files == 0 {
+        "current"
+    } else {
+        "stale"
+    };
+
+    // BTreeSet: deterministic variant order in the response.
+    let mut distinct: BTreeSet<&str> = versions.iter().flatten().map(String::as_str).collect();
+    let has_missing = versions.iter().any(Option::is_none);
+    let chunker_version = if versions.is_empty() {
+        Value::Null
+    } else if distinct.len() == 1 && !has_missing {
+        Value::String(distinct.pop_first().unwrap_or_default().to_string())
+    } else {
+        let mut variants: Vec<Value> = distinct
+            .into_iter()
+            .map(|version| Value::String(version.to_string()))
+            .collect();
+        if has_missing {
+            variants.push(Value::Null);
+        }
+        Value::Array(variants)
+    };
+
+    Ok(json!({
+        "namespace": namespace,
+        "verdict": verdict,
+        "indexed_files": versions.len(),
+        "stale_files": stale_files,
+        "last_indexed_at_ms": last_indexed_at_ms,
+        "chunker_version": chunker_version,
     }))
 }
 

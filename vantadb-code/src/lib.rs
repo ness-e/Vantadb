@@ -39,7 +39,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vantadb::sdk::Value as SdkValue;
 use vantadb::sdk::{
-    Embedded, FilterOp, MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryRecord,
+    ConfidenceClass, Embedded, FilterOp, MemoryFilterItem, MemoryInput, MemoryListOptions,
+    MemoryRecord,
 };
 
 /// Errors from the indexing pipeline.
@@ -283,6 +284,13 @@ pub fn index_repo(
         file_input
             .metadata
             .insert("hash".into(), SdkValue::String(hash));
+        // Declared, not only hashed: the freshness report of `code_status`
+        // compares this against the running CHUNKER_VERSION to tell a current
+        // index from one built by an older extractor (FIND-1031b).
+        file_input.metadata.insert(
+            "chunker_version".into(),
+            SdkValue::String(CHUNKER_VERSION.into()),
+        );
         file_input
             .metadata
             .insert("symbol_count".into(), SdkValue::Int(keyed.len() as i64));
@@ -295,6 +303,12 @@ pub fn index_repo(
         inputs.push(file_input);
         for (key, sym) in &keyed {
             let mut input = MemoryInput::new(namespace, key.clone(), sym_payload(&sym.text));
+            // The symbol is computed from its file record (ADR-046 §D2):
+            // derived, with the file key as its only parent. The engine
+            // rejects a derived write without a parent (V1), so this is
+            // declared provenance, not a decoration (FIND-1031a).
+            input.confidence_class = Some(ConfidenceClass::Derived);
+            input.derived_from = Some(vec![file_key.clone()]);
             input
                 .metadata
                 .insert("kind".into(), SdkValue::String("symbol".into()));
@@ -2103,6 +2117,54 @@ export const run = () => {
             )
             .expect("list")
             .records
+    }
+
+    #[test]
+    fn symbol_records_are_derived_from_their_file() {
+        use std::fs;
+        use vantadb::sdk::ConfidenceClass;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn one() {}\npub struct Two;\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_derived_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        // The file record is the direct observation of the file: asserted.
+        let file = embedded
+            .get(ns, "file:a.rs")
+            .expect("get file")
+            .expect("file record");
+        assert_eq!(
+            file.confidence_class,
+            ConfidenceClass::Asserted,
+            "the file record is the direct observation of the file"
+        );
+        assert!(
+            file.derived_from.is_empty(),
+            "an asserted record declares no parents"
+        );
+
+        // Every symbol is computed from its file: derived, parent = file key.
+        let symbols = symbol_records(&embedded, ns);
+        assert_eq!(symbols.len(), 2, "both symbols are listed: {symbols:?}");
+        for record in &symbols {
+            assert_eq!(
+                record.confidence_class,
+                ConfidenceClass::Derived,
+                "{} must be derived from its file",
+                record.key
+            );
+            assert_eq!(
+                record.derived_from,
+                vec!["file:a.rs".to_string()],
+                "{} must declare its file record as parent",
+                record.key
+            );
+        }
     }
 
     /// Count of forward `references` edges in the namespace.

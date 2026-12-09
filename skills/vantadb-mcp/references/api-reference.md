@@ -105,13 +105,13 @@ Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal pri
 | `code_callees` | Outgoing edges (forward traversal minus root) | `node_id` |
 | `code_impact` | Reachable subgraph within max_depth hops | `node_id`; `max_depth` (3, cap 10), `direction` (Forward \| Reverse \| Both) |
 | `code_node` | Fetch one node as a full record | `node_id` |
-| `code_status` | Operational-metrics snapshot of the backing engine | none |
+| `code_status` | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt); returns `{metrics, read_only, freshness{namespace, verdict, indexed_files, stale_files, last_indexed_at_ms, chunker_version}}` |
 | `code_index` (MEMG-09) | Index a Rust source tree by symbol into a namespace: writes file-per-node records + `defines` edges; idempotent by content hash | `path` (source root, req); `namespace` |
 | `code_callers` *(dispatch-only, WIRE-02)* | Incoming edges (reverse traversal minus root) | `node_id` |
 | `code_callees` *(dispatch-only, WIRE-02)* | Outgoing edges (forward traversal minus root) | `node_id` |
 | `code_impact` *(dispatch-only, WIRE-02)* | Reachable subgraph within max_depth hops | `node_id`; `max_depth` (3, cap 10), `direction` (Forward \| Reverse \| Both) |
 | `code_node` *(dispatch-only, WIRE-02)* | Fetch one node as a full record | `node_id` |
-| `code_status` *(dispatch-only, WIRE-02)* | Operational-metrics snapshot of the backing engine | none |
+| `code_status` *(dispatch-only, WIRE-02)* | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt) |
 | `code_files` *(dispatch-only, WIRE-02)* | Lists the source files indexed by `code_index` in a namespace (file records only — `file:` keys carrying `kind=file`), paginated | `namespace` (req); `limit` (100, capped by server config), `cursor` (numeric offset); returns `{namespace, files: [{path, language, symbol_count}], count, next_cursor}` |
 
 ### Wiki Knowledge (6 × `wiki_*`)

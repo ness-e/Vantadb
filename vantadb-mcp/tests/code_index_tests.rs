@@ -225,7 +225,9 @@ fn code_index_extracts_symbols_with_kinds_lines_and_payload() {
         hello.metadata.get("symbol_kind"),
         Some(&SdkValue::String("fn".into()))
     );
-    assert_eq!(hello.metadata.get("line_start"), Some(&SdkValue::Int(2)));
+    // MGR-22 §3.2 v1: doc comments are attached to the symbol, so the chunk
+    // span starts at the `///` line (1), not at `pub fn` (2).
+    assert_eq!(hello.metadata.get("line_start"), Some(&SdkValue::Int(1)));
     assert_eq!(hello.metadata.get("line_end"), Some(&SdkValue::Int(4)));
     assert_eq!(
         hello.metadata.get("file_key"),
@@ -842,4 +844,122 @@ fn code_files_empty_namespace_returns_empty_list_without_error() {
         "{payload}"
     );
     assert!(payload["next_cursor"].is_null(), "{payload}");
+}
+
+// ── code_status: declared freshness (R13 / FIND-1031b) ─────────────────────
+
+/// Parse the `code_status` payload out of the tool response text.
+fn status_payload(res: Result<Value, Value>) -> Value {
+    let text = msg(res);
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("code_status must return JSON: {e}\n{text}"))
+}
+
+#[test]
+fn code_status_reports_current_freshness_after_index() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("src/lib.rs", SYMBOLS_RS),
+        ("scripts/tool.py", "def alpha():\n    return 1\n"),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 2, "{rep}");
+
+    let status = status_payload(call(
+        "code_status",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    assert!(status["metrics"].is_object(), "metrics stay: {status}");
+
+    let freshness = &status["freshness"];
+    assert_eq!(freshness["namespace"], "codeidx", "{status}");
+    assert_eq!(freshness["verdict"], "current", "{status}");
+    assert_eq!(freshness["indexed_files"], 2, "{status}");
+    assert_eq!(freshness["stale_files"], 0, "{status}");
+    assert_eq!(
+        freshness["chunker_version"],
+        vantadb_code::CHUNKER_VERSION,
+        "every file agrees on the current chunker version: {status}"
+    );
+    assert!(
+        freshness["last_indexed_at_ms"]
+            .as_u64()
+            .is_some_and(|t| t > 0),
+        "the index timestamp is reported: {status}"
+    );
+}
+
+#[test]
+fn code_status_reports_stale_when_chunker_version_differs() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[("src/lib.rs", "pub fn a() {}\n")]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 1, "{rep}");
+
+    // Simulate a file record written by an older chunker generation.
+    let db = embedded(&storage);
+    let mut legacy =
+        vantadb::sdk::MemoryInput::new("codeidx", "file:legacy.rs", "legacy.rs (rust)");
+    legacy
+        .metadata
+        .insert("kind".into(), SdkValue::String("file".into()));
+    legacy
+        .metadata
+        .insert("chunker_version".into(), SdkValue::String("0".into()));
+    db.put(legacy).expect("put legacy file record");
+
+    let status = status_payload(call(
+        "code_status",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    let freshness = &status["freshness"];
+    assert_eq!(freshness["verdict"], "stale", "{status}");
+    assert_eq!(freshness["indexed_files"], 2, "{status}");
+    assert_eq!(
+        freshness["stale_files"], 1,
+        "exactly the legacy record is stale: {status}"
+    );
+    let variants = freshness["chunker_version"]
+        .as_array()
+        .unwrap_or_else(|| panic!("mixed versions must be listed as variants: {status}"));
+    assert!(
+        variants.iter().any(|v| v == "0"),
+        "the legacy version is listed: {status}"
+    );
+    assert!(
+        variants.iter().any(|v| v == vantadb_code::CHUNKER_VERSION),
+        "the current version is listed: {status}"
+    );
+}
+
+#[test]
+fn code_status_reports_unknown_freshness_without_namespace_or_when_empty() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    // No namespace: no per-namespace claim to make.
+    let bare = status_payload(call("code_status", json!({}), &storage, &cfg));
+    assert_eq!(bare["freshness"]["verdict"], "unknown", "{bare}");
+    assert!(bare["freshness"]["namespace"].is_null(), "{bare}");
+
+    // Namespace with no file records: unknown, not "current".
+    let ghost = status_payload(call(
+        "code_status",
+        json!({"namespace": "ghost"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(ghost["freshness"]["verdict"], "unknown", "{ghost}");
+    assert_eq!(ghost["freshness"]["indexed_files"], 0, "{ghost}");
+    assert!(
+        ghost["freshness"]["last_indexed_at_ms"].is_null(),
+        "{ghost}"
+    );
+    assert!(ghost["freshness"]["chunker_version"].is_null(), "{ghost}");
 }
