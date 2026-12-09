@@ -5504,8 +5504,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 86 listed tools (51 base + 41 extend − 6 WIRE-02 absorbed
-    // code_* projections; 92 defined total).
+    // Full profile — 87 listed tools (51 base + 42 extend − 6 WIRE-02 absorbed
+    // code_* projections; 93 defined total).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5514,8 +5514,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        86,
-        "Full profile should list 86 tools (92 defined − 6 WIRE-02 absorbed), got {}",
+        87,
+        "Full profile should list 87 tools (93 defined − 6 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 

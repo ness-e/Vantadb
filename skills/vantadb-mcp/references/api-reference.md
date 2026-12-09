@@ -2,21 +2,21 @@
 
 > Verified against the real SDK boundary: `src/sdk/types.rs`, `src/sdk/api.rs`, `src/sdk/builder.rs`, `src/index/graph.rs`, `src/error.rs`. Only symbols that exist in the code are documented here.
 
-## MCP Tools (84 listed / 90 defined)
+## MCP Tools (87 listed / 93 defined)
 
 > **This is the single source of truth for the VantaDB MCP contract.**
-> Verified against `vantadb-mcp/src/`: **90 tool definitions** = 49 core
-> (`handlers/tools.rs` `base_tools` — 49) + 9 `skill_*` / `bugfix_*` (`skills.rs`) + 9 `code_*`
-> (`code.rs` — 8 — plus `code_index.rs` — 1) + 6 `wiki_*` (`wiki.rs`) + 1 `context_assemble`
+> Verified against `vantadb-mcp/src/`: **93 tool definitions** = 51 core
+> (`handlers/tools.rs` `base_tools` — 51) + 9 `skill_*` / `bugfix_*` (`skills.rs`) + 10 `code_*`
+> (`code.rs` — 8 — plus `code_index.rs` — 2: `code_index`, `code_watch`) + 6 `wiki_*` (`wiki.rs`) + 1 `context_assemble`
 > (`context.rs`) + 5 `scene_*` (`scenes.rs`) + 6 `thread_*` (`threads.rs`) + 5 `dream_*` (`dreams.rs`). All eight sets are announced together
 > in `tools/list` via extend (`handlers/tools.rs`).
-> **`tools/list` returns 84 of them.** WIRE-02 absorbs 6 `code_*` projections
+> **`tools/list` returns 87 of them** in the `full` profile. WIRE-02 absorbs 6 `code_*` projections
 > (`code_callers`, `code_callees`, `code_impact`, `code_node`, `code_status`,
 > `code_files`) as *dispatch-only*: they are callable via `tools/call` but never
 > listed, because the listed surface is what costs clients tool-schema tokens.
 > The 2 API-04 legacy aliases (`search_memory`, `collection_list`) are likewise
 > dispatch-only and are not tool definitions at all.
-> Last synced against code: 2026-11-04 — 84 listed / 90 defined = 49 core + 9 skill_*/bugfix_* + 3 listed code_* (9 defined) + 6 wiki_* + 1 context_assemble + 5 scene_* + 6 thread_* + 5 dream_* (`thread_id` is a u128 decimal string).
+> Last synced against code: 2026-12-09 (`code_watch` added, MGR-22/FIND-299) — 87 listed / 93 defined = 51 core + 9 skill_*/bugfix_* + 4 listed code_* (10 defined) + 6 wiki_* + 1 context_assemble + 5 scene_* + 6 thread_* + 5 dream_* (`thread_id` is a u128 decimal string). Counts are enforced by the profile tests in `vantadb-mcp/tests/mcp_tests.rs`.
 
 ### Core — Memory / Search / Collections / Graph / IQL / GDS / Recovery (49)
 
@@ -92,10 +92,10 @@ Versioned agent skills and bugfix resolution patterns over the core `SkillStore`
 | `bugfix_record` (MGR-24) | Record a structured bugfix pattern | `symptom`, `root_cause`, `fix_summary` (req); `files_touched`, `regression_test`, `id` |
 | `bugfix_query` (MGR-24) | Query bugfix patterns by symptom/query or touched file | `query`, `symptom`, `file` |
 
-### Code Intelligence (3 listed / 9 defined × `code_*`)
+### Code Intelligence (4 listed / 10 defined × `code_*`)
 
-Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal primitives (MEM-32; no external codegraph dependency).
-**Precondition:** the target database must contain ingested graph nodes/edges first (via `query_iql` `INSERT NODE`, the SDK node API, or an ingestion pipeline). All are query-only; domain errors come back as `isError` content.
+Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal primitives (MEM-32; no external codegraph dependency), plus the indexing surface (`code_index`, `code_watch`).
+**Precondition:** the target database must contain ingested graph nodes/edges first (via `query_iql` `INSERT NODE`, the SDK node API, or an ingestion pipeline). The query tools are query-only; domain errors come back as `isError` content.
 
 | Tool | Purpose | Main params |
 |------|---------|-------------|
@@ -107,12 +107,25 @@ Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal pri
 | `code_node` | Fetch one node as a full record | `node_id` |
 | `code_status` | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt); returns `{metrics, read_only, freshness{namespace, verdict, indexed_files, stale_files, last_indexed_at_ms, chunker_version}}` |
 | `code_index` (MEMG-09) | Index a Rust source tree by symbol into a namespace: writes file-per-node records + `defines` edges; idempotent by content hash | `path` (source root, req); `namespace` |
+| `code_watch` (MGR-22/FIND-299) | Freshness report of a source tree against a namespace **without writing**: same walk/filters/caps as `code_index`, same chunker-version-bound content hash per file, compared with the `hash` of each `file:` record. With `sync: true`, also runs the incremental indexing pass (hash-skipped, reconciled) | `namespace`, `path` (req); `sync` (bool, default false). Returns `{namespace, root, changed, unchanged, missing, last_indexed, truncated}`; with sync, the `code_index` report plus `changed_before` |
 | `code_callers` *(dispatch-only, WIRE-02)* | Incoming edges (reverse traversal minus root) | `node_id` |
 | `code_callees` *(dispatch-only, WIRE-02)* | Outgoing edges (forward traversal minus root) | `node_id` |
 | `code_impact` *(dispatch-only, WIRE-02)* | Reachable subgraph within max_depth hops | `node_id`; `max_depth` (3, cap 10), `direction` (Forward \| Reverse \| Both) |
 | `code_node` *(dispatch-only, WIRE-02)* | Fetch one node as a full record | `node_id` |
 | `code_status` *(dispatch-only, WIRE-02)* | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt) |
 | `code_files` *(dispatch-only, WIRE-02)* | Lists the source files indexed by `code_index` in a namespace (file records only — `file:` keys carrying `kind=file`), paginated | `namespace` (req); `limit` (100, capped by server config), `cursor` (numeric offset); returns `{namespace, files: [{path, language, symbol_count}], count, next_cursor}` |
+
+### Git hook: keep the code index fresh (`assets/hooks/git/`)
+
+The watcher is event-driven by design: the MCP server speaks stdio and must not block its event loop on a file watcher (decision 4 in `docs/dev/research/mgr-22-repo-map.md`), so the integration channel is host hooks, not a daemon.
+
+`assets/hooks/git/post-commit` (install the same file as `post-commit`, `post-merge` or `post-checkout`) calls `code_watch {sync:true}` once per HEAD:
+
+- **Idempotent:** the sync skips unchanged files by content hash and reconciles stale symbols.
+- **Debounced:** `.git/vantadb-code-index.stamp` holds the last synced commit; a re-run for the same HEAD does nothing.
+- **Never blocks git:** every failure path exits 0.
+- **Config:** `VANTADB_DB_PATH` (required; unset = no-op), `VANTADB_CODE_NAMESPACE` (default `code`), `VANTADB_CLI` (default `vanta-cli` from PATH). The hook sets `VANTADB_MCP_PROFILE=full` for the call because `code_watch` is a writer (the default profile is `brain`).
+- **Check:** `sh skills/vantadb-mcp/assets/hooks/tests/test-git-hook.sh` (offline: throwaway git repo + stub CLI).
 
 ### Wiki Knowledge (6 × `wiki_*`)
 

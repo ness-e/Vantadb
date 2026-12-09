@@ -19,8 +19,11 @@
 //! Symbols come from the tree-sitter chunker (`chunker.rs`: Rust, Python,
 //! TypeScript/TSX with exact spans); the line scanners below stay as the
 //! fallback for languages without a grammar and for sources that do not parse.
-//! The `code_watch` watcher and the repo-map scene are specified in
-//! `docs/dev/research/mgr-22-repo-map.md` and tracked by FIND-299.
+//! `code_watch` ([`watch_repo`]/[`watch_repo_sync`], `watch.rs`) is the
+//! on-demand freshness/sync half of the watcher contract: no daemon lives in
+//! the MCP server (stdio, spec §4 decision 4) — host hooks call it. The
+//! repo-map scene is still specified in `docs/dev/research/mgr-22-repo-map.md`
+//! and tracked by FIND-299.
 //!
 //! Cross-symbol `references` edges are the heuristic fallback for what static
 //! resolution cannot reach (dynamic dispatch, macros): a symbol's text is
@@ -33,6 +36,9 @@
 //! and no pair is ever duplicated (FIND-1026, FIND-1029).
 
 mod chunker;
+mod watch;
+
+pub use watch::{watch_repo, watch_repo_sync, WatchReport, WatchSyncReport};
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};

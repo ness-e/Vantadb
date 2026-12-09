@@ -963,3 +963,185 @@ fn code_status_reports_unknown_freshness_without_namespace_or_when_empty() {
     );
     assert!(ghost["freshness"]["chunker_version"].is_null(), "{ghost}");
 }
+
+// ── code_watch: freshness + incremental sync (MGR-22 §3.4 / FIND-299) ──────
+
+/// Parse the `code_watch` payload out of the tool response text.
+fn watch_payload(res: Result<Value, Value>) -> Value {
+    let text = msg(res);
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("code_watch must return JSON: {e}\n{text}"))
+}
+
+/// `(key, version)` of every record in the namespace: a rewrite bumps the
+/// version, so an equal snapshot proves nothing was written.
+fn namespace_snapshot(storage: &Arc<StorageEngine>, ns: &str) -> Vec<(String, u64)> {
+    let db = embedded(storage);
+    let mut records: Vec<(String, u64)> = db
+        .list(
+            ns,
+            vantadb::sdk::MemoryListOptions {
+                limit: 100_000,
+                include_quarantined: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .records
+        .iter()
+        .map(|r| (r.key.clone(), r.version))
+        .collect();
+    records.sort();
+    records
+}
+
+/// `code_watch` args for a repo root, with optional sync.
+fn watch_args(ns: &str, root: &std::path::Path, sync: Option<bool>) -> Value {
+    let mut args = json!({"namespace": ns, "path": root.to_str().unwrap()});
+    if let Some(sync) = sync {
+        args["sync"] = json!(sync);
+    }
+    args
+}
+
+#[test]
+fn code_watch_is_listed_in_full_profile_only() {
+    let full = handle_tools_list(&full_config()).expect("tools/list full");
+    let full_names: Vec<&str> = full["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        full_names.contains(&"code_watch"),
+        "code_watch must be listed in the full profile"
+    );
+
+    let agent = handle_tools_list(&agent_config()).expect("tools/list agent");
+    let agent_names: Vec<&str> = agent["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        !agent_names.contains(&"code_watch"),
+        "code_watch must NOT be listed in the agent profile"
+    );
+}
+
+#[test]
+fn code_watch_reports_freshness_without_writing() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("a.rs", "pub fn a() {}\n"),
+        ("b.rs", "pub fn b() {}\n"),
+        ("c.rs", "pub fn c() {}\n"),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 3, "{rep}");
+    let before = namespace_snapshot(&storage, "codeidx");
+
+    // One modified, one new, one deleted.
+    std::fs::write(
+        repo.path().join("a.rs"),
+        "pub fn a() {\n    let _ = 1;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.path().join("d.rs"), "pub fn d() {}\n").unwrap();
+    std::fs::remove_file(repo.path().join("c.rs")).unwrap();
+
+    let watch = watch_payload(call(
+        "code_watch",
+        watch_args("codeidx", repo.path(), None),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(watch["namespace"], "codeidx", "{watch}");
+    assert_eq!(watch["changed"], json!(["a.rs", "d.rs"]), "{watch}");
+    assert_eq!(watch["unchanged"], 1, "b.rs only: {watch}");
+    assert_eq!(watch["missing"], json!(["c.rs"]), "{watch}");
+    assert!(
+        watch["last_indexed"].as_u64().is_some_and(|t| t > 0),
+        "the newest file-record write stamp is reported: {watch}"
+    );
+    assert_eq!(watch["truncated"], false, "{watch}");
+
+    assert_eq!(
+        namespace_snapshot(&storage, "codeidx"),
+        before,
+        "code_watch without sync must not write the namespace"
+    );
+}
+
+#[test]
+fn code_watch_sync_indexes_only_changed() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("a.rs", "pub fn a() {}\n"),
+        ("b.rs", "pub fn b() {}\n"),
+        ("c.rs", "pub fn c() {}\n"),
+    ]);
+    let cfg = full_config();
+    index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+
+    std::fs::write(
+        repo.path().join("a.rs"),
+        "pub fn a() {\n    let _ = 1;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("c.rs"),
+        "pub fn c() {\n    let _ = 2;\n}\n",
+    )
+    .unwrap();
+
+    let sync = watch_payload(call(
+        "code_watch",
+        watch_args("codeidx", repo.path(), Some(true)),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(sync["changed_before"], 2, "{sync}");
+    assert_eq!(sync["indexed_files"], 2, "only the changed files: {sync}");
+    assert_eq!(
+        sync["skipped_unchanged"], 1,
+        "b.rs is skipped by hash: {sync}"
+    );
+
+    // Idempotent: a second sync rewrites nothing.
+    let again = watch_payload(call(
+        "code_watch",
+        watch_args("codeidx", repo.path(), Some(true)),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(again["changed_before"], 0, "{again}");
+    assert_eq!(again["indexed_files"], 0, "{again}");
+    assert_eq!(again["skipped_unchanged"], 3, "{again}");
+}
+
+#[test]
+fn code_watch_rejects_unsafe_path_and_non_boolean_sync() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    let err = msg(call(
+        "code_watch",
+        json!({"namespace": "codeidx", "path": "../.."}),
+        &storage,
+        &cfg,
+    ));
+    assert!(err.contains("safe filesystem path"), "{err}");
+
+    let repo = write_repo(&[("a.rs", "pub fn a() {}\n")]);
+    let err = msg(call(
+        "code_watch",
+        json!({"namespace": "codeidx", "path": repo.path().to_str().unwrap(), "sync": "yes"}),
+        &storage,
+        &cfg,
+    ));
+    assert!(err.contains("'sync' must be a boolean"), "{err}");
+}

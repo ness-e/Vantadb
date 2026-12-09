@@ -44,6 +44,22 @@ loud (exit 2 naming the missing field), never silent. Save-state hooks print
 a static reminder the agent acts on.
 Secrets only via session env, never in files or args).
 
+## Git hook: keep the code index fresh (`git/`)
+
+`git/post-commit` is the event-driven half of the `code_watch` watcher (MGR-22/FIND-299):
+the MCP server is stdio and runs no watcher daemon, so host hooks drive re-indexing.
+Install the SAME file as `.git/hooks/post-commit` (and optionally `post-merge` /
+`post-checkout`) and it runs `code_watch {sync:true}` once per HEAD:
+
+- **Idempotent:** the sync skips unchanged files by content hash and reconciles stale symbols.
+- **Debounced:** `.git/vantadb-code-index.stamp` holds the last synced commit, so a re-run for
+  the same HEAD does nothing.
+- **Never blocks git:** every failure path exits 0.
+- **Config:** `VANTADB_DB_PATH` (required; unset = no-op), `VANTADB_CODE_NAMESPACE` (default `code`),
+  `VANTADB_CLI` (default `vanta-cli` on PATH). The hook sets `VANTADB_MCP_PROFILE=full` for the
+  call because `code_watch` is a writer (the default profile is `brain`).
+- **Check:** `sh tests/test-git-hook.sh` (offline: throwaway git repo + stub CLI).
+
 ## Versioning (APIs change — pre-mortem #1)
 
 Each template header pins `template_version` + `docs_verified` date + doc URL.

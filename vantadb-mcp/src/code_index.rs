@@ -43,6 +43,34 @@ pub(crate) fn code_index_tool_definitions() -> Vec<Value> {
     })]
 }
 
+/// Tool definition for `code_watch` (full profile only).
+///
+/// `readOnlyHint` stays `false`: without `sync` it only reports, but with
+/// `sync: true` it runs the same writing pass as `code_index`.
+pub(crate) fn code_watch_tool_definitions() -> Vec<Value> {
+    vec![json!({
+        "name": "code_watch",
+        "description": "Reports code-index freshness of a source tree WITHOUT writing: walks `path` with the same filters, denylist and caps as code_index, hashes each file with the same chunker-version-bound content hash and compares it against the namespace's `file:` records. Returns {namespace, root, changed, unchanged, missing, last_indexed, truncated}: changed = files whose hash differs or that are not indexed yet, missing = file records whose path left the tree, last_indexed = newest file-record write stamp (ms) or null. With sync=true it also runs the incremental indexing pass (idempotent: skips unchanged files by hash, reconciles stale symbols) and returns the index report plus changed_before. No watcher daemon runs inside the server: host hooks (git post-commit/post-merge/post-checkout) call this tool.",
+        "annotations": {
+            "title": "Code Watch",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "namespace": { "type": "string", "description": "Target memory namespace (dedicated, e.g. \"code\")" },
+                "path": { "type": "string", "description": "Root directory to check (.rs/.py/.ts/.tsx/.js/.jsx; denylist dirs skipped)" },
+                "sync": { "type": "boolean", "description": "Run the incremental indexing pass after reporting (default false: report only, nothing is written)" }
+            },
+            "required": ["namespace", "path"],
+            "additionalProperties": false
+        }
+    })]
+}
+
 /// Dispatch a `tools/call` for `code_index`.
 ///
 /// Annotations rationale (MCP-38): `destructiveHint` stays `false` even though
@@ -58,18 +86,7 @@ pub(crate) fn handle_code_index(
     let namespace = required_str(args, "namespace")?;
     validate_identifier(namespace, "namespace", config.max_namespace_length)
         .map_err(|e| e.to_json())?;
-    let raw_path = required_str(args, "path")?;
-    if raw_path.is_empty()
-        || raw_path.contains('\0')
-        || Path::new(raw_path)
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(McpError::invalid_params(
-            "'path' must be a safe filesystem path without parent directory traversal ('..')",
-        )
-        .to_json());
-    }
+    let raw_path = validated_path_arg(args)?;
     let max_files = args["max_files"]
         .as_u64()
         .map(|n| n as usize)
@@ -89,13 +106,93 @@ pub(crate) fn handle_code_index(
     }
 
     let embedded = Embedded::from_engine(storage.clone());
-    match vantadb_code::index_repo(&embedded, namespace, root, max_files) {
+    report_content(
+        vantadb_code::index_repo(&embedded, namespace, root, max_files),
+        "code_index",
+    )
+}
+
+/// Dispatch a `tools/call` for `code_watch`.
+///
+/// Freshness only (`sync` absent/false) writes nothing; `sync: true` runs the
+/// incremental indexing pass and returns its report with `changed_before`.
+/// The run is the same idempotent pass as `code_index` (hash skip + reconcile),
+/// so a host hook can call it on every commit without doing work twice.
+pub(crate) fn handle_code_watch(
+    args: &Value,
+    storage: &Arc<StorageEngine>,
+    config: &McpConfig,
+) -> Result<Value, Value> {
+    let namespace = required_str(args, "namespace")?;
+    validate_identifier(namespace, "namespace", config.max_namespace_length)
+        .map_err(|e| e.to_json())?;
+    let raw_path = validated_path_arg(args)?;
+    let sync = match args.get("sync") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(sync)) => *sync,
+        // A string "true" silently meaning "no write" would be a lie.
+        Some(_) => return Err(McpError::invalid_params("'sync' must be a boolean").to_json()),
+    };
+
+    let root = Path::new(raw_path);
+    if !root.exists() {
+        return Ok(error_content(format!(
+            "code_watch: path does not exist: {raw_path}"
+        )));
+    }
+    if !root.is_dir() {
+        return Ok(error_content(format!(
+            "code_watch: path is not a directory: {raw_path}"
+        )));
+    }
+
+    let embedded = Embedded::from_engine(storage.clone());
+    if sync {
+        report_content(
+            vantadb_code::watch_repo_sync(&embedded, namespace, root),
+            "code_watch",
+        )
+    } else {
+        report_content(
+            vantadb_code::watch_repo(&embedded, namespace, root),
+            "code_watch",
+        )
+    }
+}
+
+/// Validate the client-provided `path` at the trust boundary: non-empty, no
+/// NUL, no parent-directory traversal. Existence and type are left to the
+/// caller so each tool names itself in the domain error.
+fn validated_path_arg(args: &Value) -> Result<&str, Value> {
+    let raw_path = required_str(args, "path")?;
+    if raw_path.is_empty()
+        || raw_path.contains('\0')
+        || Path::new(raw_path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(McpError::invalid_params(
+            "'path' must be a safe filesystem path without parent directory traversal ('..')",
+        )
+        .to_json());
+    }
+    Ok(raw_path)
+}
+
+/// Map an index/watch report to MCP content: a serialized success report, or
+/// the domain-error shapes (path errors are actionable content, engine errors
+/// carry the VantaDB error).
+fn report_content<T: serde::Serialize>(
+    report: Result<T, IndexError>,
+    tool: &str,
+) -> Result<Value, Value> {
+    match report {
         Ok(report) => {
             let value = serde_json::to_value(report)
                 .map_err(|e| McpError::internal_error(e.to_string()).to_json())?;
             Ok(text_content(serialize_content(&value)))
         }
-        Err(IndexError::Path(msg)) => Ok(error_content(format!("code_index: {msg}"))),
+        Err(IndexError::Path(msg)) => Ok(error_content(format!("{tool}: {msg}"))),
         Err(IndexError::Engine(e)) => Ok(error_content_vanta(e)),
     }
 }
