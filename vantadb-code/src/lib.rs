@@ -117,8 +117,8 @@ const MAX_SYMBOLS_PER_FILE: usize = 300;
 const MAX_SYMBOL_PAYLOAD_CHARS: usize = 4000;
 /// Cap of symbol signatures listed in the file-record payload.
 const MAX_SYMBOL_NAMES_IN_FILE_PAYLOAD: usize = 50;
-/// Directories never walked (build outputs, VCS, package stores).
-const DENY_DIRS: [&str; 7] = [
+/// Directories never walked (build outputs, VCS, package stores, virtualenvs).
+const DENY_DIRS: [&str; 14] = [
     "target",
     "node_modules",
     ".git",
@@ -126,6 +126,13 @@ const DENY_DIRS: [&str; 7] = [
     "build",
     ".next",
     "__pycache__",
+    ".venv",
+    "venv",
+    "site-packages",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
 ];
 /// Key prefix of a file record.
 const KEY_FILE_PREFIX: &str = "file:";
@@ -2452,6 +2459,33 @@ mod tests {
     fn fnv1a_matches_known_vectors() {
         assert_eq!(fnv1a_hex(b""), "cbf29ce484222325");
         assert_eq!(fnv1a_hex(b"a"), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn virtualenv_directories_are_not_walked() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".venv/lib")).unwrap();
+        std::fs::write(
+            root.join(".venv/lib/pkg.py"),
+            "def third_party():\n    pass\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app.py"), "def ours():\n    pass\n").unwrap();
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let rep = index_repo(&embedded, "venv_ns", root, 100).expect("index");
+        assert_eq!(
+            rep.indexed_files, 1,
+            "only app.py; the virtualenv is skipped"
+        );
+        assert!(
+            embedded
+                .get("venv_ns", "file:.venv/lib/pkg.py")
+                .unwrap()
+                .is_none(),
+            "no record for a file inside the virtualenv"
+        );
     }
 
     #[test]
