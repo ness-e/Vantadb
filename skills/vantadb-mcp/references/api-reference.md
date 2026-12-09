@@ -112,7 +112,7 @@ Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal pri
 | `code_impact` *(dispatch-only, WIRE-02)* | Reachable subgraph within max_depth hops | `node_id`; `max_depth` (3, cap 10), `direction` (Forward \| Reverse \| Both) |
 | `code_node` *(dispatch-only, WIRE-02)* | Fetch one node as a full record | `node_id` |
 | `code_status` *(dispatch-only, WIRE-02)* | Operational-metrics snapshot of the backing engine | none |
-| `code_files` *(dispatch-only, WIRE-02)* | **Not supported** — built-in graphrag has no file-per-node concept; always errors by design | none |
+| `code_files` *(dispatch-only, WIRE-02)* | Lists the source files indexed by `code_index` in a namespace (file records only — `file:` keys carrying `kind=file`), paginated | `namespace` (req); `limit` (100, capped by server config), `cursor` (numeric offset); returns `{namespace, files: [{path, language, symbol_count}], count, next_cursor}` |
 
 ### Wiki Knowledge (6 × `wiki_*`)
 

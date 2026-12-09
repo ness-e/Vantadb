@@ -706,3 +706,140 @@ fn code_index_skips_symlinked_entries() {
         "symlink must not be indexed as a file"
     );
 }
+
+// ── code_files: real listing of the indexed files (R6 / FIND-1030c) ────────
+
+/// Parse the `code_files` payload out of the tool response text.
+fn files_payload(res: Result<Value, Value>) -> Value {
+    let text = msg(res);
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("code_files must return JSON: {e}\n{text}"))
+}
+
+/// `(path, language, symbol_count)` per listed file, sorted for determinism.
+fn listed_files(payload: &Value) -> Vec<(String, String, i64)> {
+    let mut files: Vec<(String, String, i64)> = payload["files"]
+        .as_array()
+        .unwrap_or_else(|| panic!("files must be an array: {payload}"))
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().expect("path").to_string(),
+                f["language"].as_str().expect("language").to_string(),
+                f["symbol_count"].as_i64().expect("symbol_count"),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn code_files_lists_exactly_the_indexed_files_with_metadata() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("src/lib.rs", SYMBOLS_RS),
+        (
+            "scripts/tool.py",
+            "def alpha():\n    return 1\n\ndef beta():\n    return 2\n",
+        ),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 2, "{rep}");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+
+    assert_eq!(payload["namespace"], "codeidx", "{payload}");
+    assert_eq!(payload["count"], 2, "{payload}");
+    assert!(
+        payload["next_cursor"].is_null(),
+        "one short page must not trail a cursor: {payload}"
+    );
+    // Exactly the file records (never the `sym:` records), with the metadata
+    // code_index wrote for each: language and symbol_count.
+    assert_eq!(
+        listed_files(&payload),
+        vec![
+            ("scripts/tool.py".to_string(), "python".to_string(), 2),
+            ("src/lib.rs".to_string(), "rust".to_string(), 5),
+        ],
+        "code_files must list the indexed files with their metadata: {payload}"
+    );
+}
+
+#[test]
+fn code_files_respects_cursor_pagination() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[("a.rs", "pub fn a() {}\n"), ("b.rs", "pub fn b() {}\n")]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 2, "{rep}");
+
+    let first = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "limit": 1}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(first["count"], 1, "{first}");
+    let cursor = first["next_cursor"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("a full page must trail a cursor: {first}"));
+    assert_eq!(cursor, 1, "cursor is a numeric offset: {first}");
+
+    let second = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "limit": 1, "cursor": cursor}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(second["count"], 1, "{second}");
+
+    let mut paths: Vec<String> = listed_files(&first)
+        .into_iter()
+        .chain(listed_files(&second))
+        .map(|(path, _, _)| path)
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec!["a.rs".to_string(), "b.rs".to_string()],
+        "both pages together cover every indexed file exactly once"
+    );
+
+    // Past the end: an empty page, not an error and not a phantom cursor.
+    let third = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "limit": 1, "cursor": 2}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(third["count"], 0, "{third}");
+    assert!(third["next_cursor"].is_null(), "{third}");
+}
+
+#[test]
+fn code_files_empty_namespace_returns_empty_list_without_error() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "ghost"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(payload["namespace"], "ghost", "{payload}");
+    assert_eq!(payload["count"], 0, "{payload}");
+    assert!(
+        payload["files"].as_array().expect("files array").is_empty(),
+        "{payload}"
+    );
+    assert!(payload["next_cursor"].is_null(), "{payload}");
+}

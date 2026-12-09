@@ -298,7 +298,7 @@ fn test_code_search_over_seeded_graph() {
 }
 
 #[test]
-fn test_code_status_and_files_stub() {
+fn test_code_status_and_files_requires_namespace() {
     let (_dir, storage) = setup_storage();
     let cfg = full_config();
 
@@ -306,10 +306,23 @@ fn test_code_status_and_files_stub() {
     assert!(status.contains("metrics"), "status shape: {status}");
     assert!(status.contains("read_only"), "capabilities reported");
 
-    let files = msg(call("code_files", json!({}), &storage, &cfg));
+    // R6 / FIND-1030c: code_files lists file records and requires a namespace.
+    let missing = msg(call("code_files", json!({}), &storage, &cfg));
     assert!(
-        files.to_lowercase().contains("not supported"),
-        "documented stub: {files}"
+        missing.contains("namespace"),
+        "namespace is a required argument: {missing}"
+    );
+
+    let empty = msg(call(
+        "code_files",
+        json!({"namespace": "code"}),
+        &storage,
+        &cfg,
+    ));
+    let payload: Value = serde_json::from_str(&empty).expect("code_files JSON");
+    assert_eq!(
+        payload["count"], 0,
+        "an empty namespace lists nothing: {empty}"
     );
 }
 

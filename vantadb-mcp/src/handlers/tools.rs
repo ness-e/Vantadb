@@ -1488,7 +1488,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             // primitives are listed — `code_callers`/`code_callees`/`code_impact`/
             // `code_node` (projections of `code_explore`), `code_status` (same
             // `operational_metrics()` snapshot as `capabilities`) and
-            // `code_files` (documented "not supported" stub) are absorbed
+            // `code_files` (per-namespace file listing) are absorbed
             // dispatch-only — see `absorbed_canonical`. MEMG-09 adds the
             // `code_index` writer (MGR-22 slice v0: symbol chunker +
             // file-per-node records + `defines` edges).
@@ -1582,9 +1582,9 @@ fn absorbed_canonical(name: &str) -> Option<&'static str> {
         // WIRE-02 code_* projections of the codegraph primitives: `code_explore`
         // returns the node plus the callers/callees split and covers the
         // reachability projections; `code_status` is the same
-        // `operational_metrics()` snapshot as `capabilities`; `code_files` is a
-        // documented "not supported" stub (code.rs:19) whose closest listed
-        // substitute is `code_search`.
+        // `operational_metrics()` snapshot as `capabilities`; `code_files`
+        // lists the indexed files of a namespace, whose closest listed
+        // substitute used to be `code_search`.
         "code_callers" | "code_callees" | "code_impact" | "code_node" => Some("code_explore"),
         "code_status" => Some("capabilities"),
         "code_files" => Some("code_search"),

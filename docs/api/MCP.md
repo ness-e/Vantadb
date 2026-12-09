@@ -286,7 +286,7 @@ Gate P (API-STD-15) canonicalized the tool surface to **one listed name per tool
 | `code_impact` | `code_explore` | Reachability projection (multi-hop via `graph_traverse`). |
 | `code_node` | `code_explore` | `code_explore` returns the node record plus its neighborhood. |
 | `code_status` | `capabilities` | Same `operational_metrics()` snapshot. |
-| `code_files` | `code_search` | Documented "not supported" stub (the built-in graphrag has no file-per-node concept). |
+| `code_files` | `code_search` | Lists the indexed files of a namespace (`kind=file` records); absorbed for dispatch compatibility. |
 
 The legacy prompt `search_memory` (see §Prompts) follows the same rule via `prompts/get`.
 
@@ -611,7 +611,7 @@ Dispatched via `tools/call`, defined outside `handlers/tools.rs` (9+9+6+5+6+1+5 
 | `code_callees` | *(dispatch-only, WIRE-02)* Lists callees of a symbol. |
 | `code_impact` | *(dispatch-only, WIRE-02)* Impact analysis for a change target. |
 | `code_node` | *(dispatch-only, WIRE-02)* Fetches a single code-graph node. |
-| `code_files` | *(dispatch-only, WIRE-02)* Lists indexed files — "not supported" stub (no file-per-node concept). |
+| `code_files` | *(dispatch-only, WIRE-02)* Lists the indexed files of a namespace. |
 | `code_status` | *(dispatch-only, WIRE-02)* Index health/status of the code graph. |
 
 > Absorbed names are never listed in any profile; call them through their canonical tool (see §Legacy & absorbed).

@@ -137,7 +137,7 @@ The full contract for all **84 listed tools** (90 defined) lives in
 | Threads (`thread_*`) | 6 | `thread_create`, `thread_send`, `thread_get`, `thread_list`, `thread_delete`, `thread_purge_expired` | conversation history CRUD; ids are u128 strings; delete is permanent |
 | Dreams (`dream_*`) | 5 | `dream_list`, `dream_load`, `dream_discard`, `dream_consolidate`, `dream_promote` | reviewable consolidation runs; `dream_promote` is **dry-run by default** (`dry_run:true` = plan only, L1 untouched); `dry_run:false` applies the plan to `l1/<session>` (idempotent, gated, destructive-hinted) |
 
-\* `code_files` (dispatch-only) is a documented not-supported stub: the built-in GraphRAG has no file-per-node concept.
+\* `code_files` (dispatch-only) lists the file records `code_index` wrote in a namespace (`kind=file`), paginated by numeric offset cursor.
 
 ### Memory CRUD Operations
 

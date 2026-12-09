@@ -16,8 +16,7 @@
 //! | `code_impact` | `graph_bfs(id, max_depth, direction)` reachable subgraph | parameterized |
 //! | `code_node` | `get_node` → `NodeRecord` | n/a |
 //! | `code_status` | `operational_metrics()` snapshot | n/a |
-//! | `code_files` | **not supported** stub — the own graphrag has no
-//!   file-per-node concept (D28); Vanta memory engine's file semantics are not ported | n/a |
+//! | `code_files` | `Embedded::list` filtered to `kind=file` records written by `code_index` | n/a |
 
 use crate::config::McpConfig;
 use crate::error::McpError;
@@ -27,7 +26,7 @@ use crate::validation::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 use vantadb::graph::TraversalDirection;
-use vantadb::sdk::Embedded;
+use vantadb::sdk::{Embedded, FilterOp, MemoryFilterItem, MemoryListOptions, Value as SdkValue};
 use vantadb::storage::StorageEngine;
 
 /// Default traversal depth for `code_impact`.
@@ -163,7 +162,7 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_files",
-            "description": "NOT SUPPORTED: the VantaDB built-in graphrag has no file-per-node concept; always returns an error explaining this.",
+            "description": "Lists the source files indexed in a namespace by code_index: one entry per file record with path, language and symbol_count. Paginated with a numeric offset cursor. Read-only.",
             "annotations": {
                 "title": "Code Files",
                 "readOnlyHint": true,
@@ -171,7 +170,15 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
                 "idempotentHint": true,
                 "openWorldHint": false
             },
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "namespace": { "type": "string", "description": "Namespace holding the code_index records" },
+                    "limit": { "type": "number", "description": "Max files per page (default 100, capped by server config)" },
+                    "cursor": { "type": "number", "description": "Numeric offset cursor from a previous page's next_cursor" }
+                },
+                "required": ["namespace"]
+            }
         }),
     ]
 }
@@ -323,16 +330,81 @@ pub(crate) fn handle_code_tool(
             }))))
         }
 
-        "code_files" => Ok(error_content(
-            "code_files: not supported — the VantaDB built-in graphrag has no file-per-node \
-             concept (D28). Use code_search / code_explore / code_node instead.",
-        )),
+        "code_files" => {
+            let namespace = required_str(args, "namespace")?;
+            validate_identifier(namespace, "namespace", config.max_namespace_length)
+                .map_err(|e| e.to_json())?;
+            let raw_limit = args["limit"]
+                .as_u64()
+                .unwrap_or(config.default_list_limit as u64);
+            let mut options = MemoryListOptions {
+                limit: (raw_limit as usize).min(config.max_list_limit),
+                cursor: args["cursor"].as_u64().map(|c| c as usize),
+                ..MemoryListOptions::default()
+            };
+            // `code_index` writes one record per file with `kind=file`; the
+            // filter keeps the page bounded to file records (the namespace
+            // also holds one record per symbol) and routes through the
+            // payload index instead of a full-namespace scan.
+            options.filter_ops = Some(vec![MemoryFilterItem {
+                field: "kind".into(),
+                op: FilterOp::Eq,
+                value: SdkValue::String("file".into()),
+            }]);
+
+            match embedded.list(namespace, options) {
+                Ok(page) => {
+                    let files: Vec<Value> = page.records.iter().filter_map(file_entry).collect();
+                    Ok(text_content(serialize_content(&json!({
+                        "namespace": namespace,
+                        "files": files,
+                        "count": files.len(),
+                        "next_cursor": page.next_cursor,
+                    }))))
+                }
+                Err(e) => Ok(error_content_vanta(e)),
+            }
+        }
 
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
     }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
+
+/// Project a `code_index` file record onto the `code_files` entry shape.
+///
+/// `kind=file` is the authoritative marker written by `code_index`; the
+/// `file:` key prefix is the second guard, so a foreign record that happens to
+/// declare the same metadata is never reported as an indexed source file.
+/// Missing metadata degrades to the key-derived path, `"unknown"` language and
+/// a zero symbol count instead of dropping the file from the listing.
+fn file_entry(record: &vantadb::sdk::MemoryRecord) -> Option<Value> {
+    if !record.key.starts_with("file:") {
+        return None;
+    }
+    let path = match record.metadata.get("path") {
+        Some(SdkValue::String(path)) => path.clone(),
+        _ => record
+            .key
+            .strip_prefix("file:")
+            .unwrap_or(&record.key)
+            .to_string(),
+    };
+    let language = match record.metadata.get("language") {
+        Some(SdkValue::String(language)) => language.clone(),
+        _ => "unknown".to_string(),
+    };
+    let symbol_count = match record.metadata.get("symbol_count") {
+        Some(SdkValue::Int(count)) => *count,
+        _ => 0,
+    };
+    Some(json!({
+        "path": path,
+        "language": language,
+        "symbol_count": symbol_count,
+    }))
+}
 
 /// Extract a required string argument.
 fn required_str<'a>(args: &'a Value, field: &str) -> Result<&'a str, Value> {
