@@ -1908,3 +1908,15 @@ resultado aunque el codigo "funcione".
 ### Cierres de la ola C (2026-12-06)
 
 - `FIND-1020`
+
+### Cierre del indexador de código (2026-12-08)
+
+- `FIND-1025` — manifiesto atómico con los símbolos: un fallo no congela el archivo · `99ce0e819`
+- `FIND-1026` — cada archivo es dueño de sus aristas salientes · `12ddba351`
+- `FIND-1027` — barrido de huérfanos: rename sin fantasmas · `99ce0e819`
+- `FIND-1028` — `CHUNKER_VERSION` en el hash de skip · `99ce0e819`
+- `FIND-1029` — cruce por token: O(S²) eliminado (120 archivos ~6 s → ~1,2 s) · `12ddba351`
+- `FIND-1030` — `code_files` real, denylist de virtualenvs, descripción honesta · `d3738ec63` `06b73f70e`
+- `FIND-1031` — símbolos `Derived` con padre y frescura en `code_status` · `7e5cdfa5d`
+- Crate propio `vantadb-code` · `bb47e4a6c` · tree-sitter · `9425d6438` · `code_watch` · `8b31e929a` · ruta HTTP · `67a253a81` · imports+PageRank+repo-map · `4f8e9ae8e`
+- Auto-indexado del repo: 294 archivos, 8.797 símbolos, 1.042 imports; manifiesto, procedencia, spot-checks e idempotencia verdes · `6fe112920`
