@@ -1,0 +1,586 @@
+//! tree-sitter symbol chunker (MGR-22 v1, FIND-299).
+//!
+//! Parses Rust, Python and TypeScript/TSX with the real grammars and emits one
+//! [`SymbolChunk`] per definition with exact spans (`start_position` /
+//! `end_position`, never clamped to EOF). The line scanners in the crate root
+//! stay as the fallback: they run when a grammar cannot be loaded or the file
+//! does not parse (tree with `ERROR`), so a broken file never loses symbols.
+
+use crate::SymbolChunk;
+use tree_sitter::{Language, Node, Parser};
+
+/// Source family, which decides the node-kind mapping of a grammar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Rust,
+    Python,
+    Ts,
+}
+
+/// Tree-sitter grammar for a detected language id, or `None` when the language
+/// has no bundled grammar (the caller falls back to the line scanner).
+fn grammar(lang: &str) -> Option<(Language, Family)> {
+    let (language, family): (Language, Family) = match lang {
+        "rust" => (tree_sitter_rust::LANGUAGE.into(), Family::Rust),
+        "python" => (tree_sitter_python::LANGUAGE.into(), Family::Python),
+        "typescript" => (
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Family::Ts,
+        ),
+        // The TSX grammar is the honest grammar for `.tsx`/`.jsx` and for
+        // plain JS: it is the TypeScript grammar plus JSX, and JS has no type
+        // annotations for the TS extensions to misparse.
+        "tsx" | "jsx" | "javascript" => (tree_sitter_typescript::LANGUAGE_TSX.into(), Family::Ts),
+        _ => return None,
+    };
+    Some((language, family))
+}
+
+/// Extract symbols with tree-sitter.
+///
+/// Returns `None` when the language has no bundled grammar, the grammar cannot
+/// be loaded, or the source does not parse (the tree carries an `ERROR` node):
+/// the caller then runs the legacy line scanner so no file loses symbols.
+pub(crate) fn extract_symbols_ts(source: &str, lang: &str) -> Option<Vec<SymbolChunk>> {
+    let (language, family) = grammar(lang)?;
+    let mut parser = Parser::new();
+    if parser.set_language(&language).is_err() {
+        return None;
+    }
+    let tree = parser.parse(source, None)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let mut out = Vec::new();
+    walk(tree.root_node(), source, family, &[], &[], &mut out);
+    Some(out)
+}
+
+/// Depth-first walk of one node's named children, carrying the doc comments
+/// that immediately precede the next definition.
+fn walk<'t>(
+    node: Node<'t>,
+    source: &str,
+    family: Family,
+    containers: &[String],
+    initial: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    let mut pending: Vec<Node<'t>> = initial.to_vec();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if is_comment(child) {
+            pending.push(child);
+            continue;
+        }
+        // Attributes and decorators sit between a doc comment and the item it
+        // documents: they are transparent, not a boundary.
+        if (family == Family::Rust && child.kind() == "attribute_item")
+            || (family == Family::Python && child.kind() == "decorator")
+        {
+            continue;
+        }
+        if matches!(child.kind(), "decorated_definition" | "export_statement") {
+            // Transparent wrappers: forward the pending doc to the definition.
+            walk(child, source, family, containers, &pending, out);
+        } else {
+            visit(child, source, family, containers, &pending, out);
+        }
+        pending.clear();
+    }
+}
+
+/// Map one node to symbols (or descend into it).
+fn visit<'t>(
+    node: Node<'t>,
+    source: &str,
+    family: Family,
+    containers: &[String],
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    match family {
+        Family::Rust => visit_rust(node, source, containers, doc, out),
+        Family::Python => visit_python(node, source, containers, doc, out),
+        Family::Ts => visit_ts(node, source, containers, doc, out),
+    }
+}
+
+/// Rust: items are symbols; `impl`/`trait` are containers whose functions are
+/// emitted as `Type::method` (the container itself is not a symbol).
+fn visit_rust<'t>(
+    node: Node<'t>,
+    source: &str,
+    containers: &[String],
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    match node.kind() {
+        "impl_item" => {
+            let name = node
+                .child_by_field_name("type")
+                .and_then(|ty| type_name(ty, source));
+            let body = node.child_by_field_name("body").unwrap_or(node);
+            match name {
+                Some(name) => {
+                    let mut nested: Vec<String> = containers.to_vec();
+                    nested.push(name);
+                    walk(body, source, Family::Rust, &nested, &[], out);
+                }
+                None => walk(body, source, Family::Rust, containers, &[], out),
+            }
+        }
+        "trait_item" => {
+            if let Some(name) = field_name(node, "name", source) {
+                let mut nested: Vec<String> = containers.to_vec();
+                nested.push(name);
+                let body = node.child_by_field_name("body").unwrap_or(node);
+                walk(body, source, Family::Rust, &nested, &[], out);
+            }
+        }
+        "function_item" | "function_signature_item" => {
+            if let Some(name) = field_name(node, "name", source) {
+                match containers.last() {
+                    Some(container) => emit(
+                        node,
+                        source,
+                        "method",
+                        format!("{container}::{name}"),
+                        doc,
+                        out,
+                    ),
+                    None => emit(node, source, "fn", name, doc, out),
+                }
+            }
+        }
+        "mod_item" => {
+            if let Some(name) = field_name(node, "name", source) {
+                emit(node, source, "mod", name, doc, out);
+            }
+            if let Some(body) = node.child_by_field_name("body") {
+                // v1 walks the whole tree: items of an inline module are indexed.
+                walk(body, source, Family::Rust, containers, &[], out);
+            }
+        }
+        "struct_item" => emit_named(node, source, "struct", doc, out),
+        "enum_item" => emit_named(node, source, "enum", doc, out),
+        "union_item" => emit_named(node, source, "union", doc, out),
+        "const_item" => emit_named(node, source, "const", doc, out),
+        "static_item" => emit_named(node, source, "static", doc, out),
+        "type_item" => emit_named(node, source, "type", doc, out),
+        _ => walk(node, source, Family::Rust, containers, &[], out),
+    }
+}
+
+/// Python: classes are symbols and containers; functions are `def` at module
+/// level and `Class::method` inside a class body.
+fn visit_python<'t>(
+    node: Node<'t>,
+    source: &str,
+    containers: &[String],
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    match node.kind() {
+        "class_definition" => {
+            if let Some(name) = field_name(node, "name", source) {
+                emit(node, source, "class", name.clone(), doc, out);
+                let mut nested: Vec<String> = containers.to_vec();
+                nested.push(name);
+                if let Some(body) = node.child_by_field_name("body") {
+                    walk(body, source, Family::Python, &nested, &[], out);
+                }
+            }
+        }
+        "function_definition" => {
+            if let Some(name) = field_name(node, "name", source) {
+                match containers.last() {
+                    Some(container) => emit(
+                        node,
+                        source,
+                        "method",
+                        format!("{container}::{name}"),
+                        doc,
+                        out,
+                    ),
+                    None => emit(node, source, "def", name, doc, out),
+                }
+            }
+            // No descend: a nested def lives in the enclosing function's scope.
+        }
+        _ => walk(node, source, Family::Python, containers, &[], out),
+    }
+}
+
+/// TypeScript/JS: classes are symbols and containers (methods become
+/// `Class::method`); interfaces, type aliases, functions and arrow-function
+/// variables keep the scanner's vocabulary.
+fn visit_ts<'t>(
+    node: Node<'t>,
+    source: &str,
+    containers: &[String],
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    match node.kind() {
+        "class_declaration" | "abstract_class_declaration" => {
+            let body = node.child_by_field_name("body");
+            match field_name(node, "name", source) {
+                Some(name) => {
+                    emit(node, source, "class", name.clone(), doc, out);
+                    let mut nested: Vec<String> = containers.to_vec();
+                    nested.push(name);
+                    if let Some(body) = body {
+                        walk(body, source, Family::Ts, &nested, &[], out);
+                    }
+                }
+                None => {
+                    if let Some(body) = body {
+                        walk(body, source, Family::Ts, containers, &[], out);
+                    }
+                }
+            }
+        }
+        "interface_declaration" => emit_named(node, source, "interface", doc, out),
+        "type_alias_declaration" => emit_named(node, source, "type", doc, out),
+        "function_declaration" | "generator_function_declaration" => {
+            emit_named(node, source, "function", doc, out)
+        }
+        "method_definition" => {
+            if let (Some(container), Some(name)) =
+                (containers.last(), field_name(node, "name", source))
+            {
+                // `constructor` is not a searchable symbol (scanner parity).
+                if name != "constructor" {
+                    emit(
+                        node,
+                        source,
+                        "method",
+                        format!("{container}::{name}"),
+                        doc,
+                        out,
+                    );
+                }
+            }
+        }
+        "variable_declarator" => {
+            let is_function = node.child_by_field_name("value").is_some_and(|value| {
+                matches!(
+                    value.kind(),
+                    "arrow_function" | "function_expression" | "function"
+                )
+            });
+            if is_function {
+                if let Some(name) = field_name(node, "name", source) {
+                    emit(node, source, "function", name, doc, out);
+                }
+            }
+        }
+        _ => walk(node, source, Family::Ts, containers, &[], out),
+    }
+}
+
+/// Emit an item whose name is its `name` field.
+fn emit_named<'t>(
+    node: Node<'t>,
+    source: &str,
+    kind: &'static str,
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    if let Some(name) = field_name(node, "name", source) {
+        emit(node, source, kind, name, doc, out);
+    }
+}
+
+/// Push one symbol: exact span from the definition node, payload = doc
+/// comments (when present) + verbatim source text.
+fn emit<'t>(
+    node: Node<'t>,
+    source: &str,
+    kind: &'static str,
+    name: String,
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    let (def_start, line_end) = span(node);
+    let body = node_text(node, source).trim_end();
+    let (line_start, text) = match doc_text(doc, source) {
+        Some((doc_start, doc)) => (doc_start, format!("{doc}\n{body}")),
+        None => (def_start, body.to_string()),
+    };
+    out.push(SymbolChunk {
+        name,
+        kind,
+        line_start,
+        line_end,
+        text,
+    });
+}
+
+/// 1-based `(first line, last line)` of a node. `end_position` is exclusive,
+/// so a node ending at column 0 of the next row ends on the previous line.
+fn span(node: Node<'_>) -> (usize, usize) {
+    let start = node.start_position();
+    let end = node.end_position();
+    let start_line = start.row + 1;
+    let end_line = if end.column == 0 && end.row > start.row {
+        end.row
+    } else {
+        end.row + 1
+    };
+    (start_line, end_line.max(start_line))
+}
+
+/// Joined text of the pending doc-comment nodes, with the line it starts on.
+fn doc_text(doc: &[Node<'_>], source: &str) -> Option<(usize, String)> {
+    let first = doc.first()?;
+    let text = doc
+        .iter()
+        .map(|node| node_text(*node, source).trim_end())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((first.start_position().row + 1, text))
+}
+
+/// Comment node kinds of the three grammars.
+fn is_comment(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "line_comment" | "block_comment" | "comment" | "doc_comment"
+    )
+}
+
+/// Text of a `name`-style field.
+fn field_name(node: Node<'_>, field: &str, source: &str) -> Option<String> {
+    let child = node.child_by_field_name(field)?;
+    child.utf8_text(source.as_bytes()).ok().map(str::to_string)
+}
+
+/// Verbatim source text of a node.
+fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+    node.utf8_text(source.as_bytes()).unwrap_or("")
+}
+
+/// Bare self type of an `impl` header: `impl<T> Foo<T>` → `Foo`,
+/// `impl Trait for &mut Bar` → `Bar`, `impl fmt::Display` → `Display`.
+fn type_name(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "type_identifier" | "identifier" | "primitive_type" => {
+            Some(node_text(node, source).to_string())
+        }
+        "generic_type" | "reference_type" | "pointer_type" | "array_type" | "slice_type"
+        | "tuple_type" | "dynamic_type" => node
+            .child_by_field_name("type")
+            .or_else(|| node.named_child(0))
+            .and_then(|inner| type_name(inner, source)),
+        "scoped_type_identifier" | "scoped_identifier" => {
+            let mut cursor = node.walk();
+            let last = node
+                .named_children(&mut cursor)
+                .filter(|child| matches!(child.kind(), "type_identifier" | "identifier"))
+                .last();
+            last.and_then(|last| type_name(last, source))
+        }
+        _ => {
+            let mut cursor = node.walk();
+            let found = node
+                .named_children(&mut cursor)
+                .find_map(|child| type_name(child, source));
+            found
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{extract_symbols_for_lang, extract_symbols_python, extract_symbols_typescript};
+
+    fn pairs(chunks: &[SymbolChunk]) -> Vec<(&'static str, &str)> {
+        chunks.iter().map(|c| (c.kind, c.name.as_str())).collect()
+    }
+
+    // ── Rust ────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn rust_impl_and_trait_blocks_yield_typed_methods() {
+        let src = "impl<T> Foo<T>\nwhere\n    T: Clone,\n{\n    fn m(&self) {}\n}\n\nimpl Greet for &mut Bar {\n    fn n(&self) {}\n}\n\npub trait Greet {\n    fn greet(&self);\n    fn provided(&self) {}\n}\n";
+        let chunks = extract_symbols_ts(src, "rust").expect("rust grammar parses");
+        assert_eq!(
+            pairs(&chunks),
+            vec![
+                ("method", "Foo::m"),
+                ("method", "Bar::n"),
+                ("method", "Greet::greet"),
+                ("method", "Greet::provided"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_item_kinds_match_the_scanner_vocabulary() {
+        let src = "pub struct S;\npub enum E { A }\npub union U { f: u8 }\npub mod inner { pub fn nested() {} }\npub const C: u8 = 1;\npub static ST: u8 = 1;\npub type T = u8;\npub fn free() {}\n";
+        let chunks = extract_symbols_ts(src, "rust").expect("rust grammar parses");
+        assert_eq!(
+            pairs(&chunks),
+            vec![
+                ("struct", "S"),
+                ("enum", "E"),
+                ("union", "U"),
+                ("mod", "inner"),
+                ("fn", "nested"),
+                ("const", "C"),
+                ("static", "ST"),
+                ("type", "T"),
+                ("fn", "free"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_spans_are_exact_not_clamped_to_eof() {
+        let src = "fn a() {}\n\n\nfn b() {\n    let x = 1;\n}\n\n";
+        let chunks = extract_symbols_ts(src, "rust").expect("rust grammar parses");
+        assert_eq!((chunks[0].line_start, chunks[0].line_end), (1, 1));
+        assert_eq!(
+            (chunks[1].line_start, chunks[1].line_end),
+            (4, 6),
+            "span ends at the item's own closing brace, not at EOF"
+        );
+    }
+
+    #[test]
+    fn rust_strings_and_comments_do_not_produce_symbols() {
+        let src = "// fn ghost() {}\nconst S: &str = \"fn fake() {}\";\nfn real() {}\n";
+        let chunks = extract_symbols_ts(src, "rust").expect("rust grammar parses");
+        assert_eq!(pairs(&chunks), vec![("const", "S"), ("fn", "real")]);
+    }
+
+    #[test]
+    fn doc_comments_are_attached_to_the_symbol_payload() {
+        let src = "/// Does things.\n#[inline]\npub fn documented() {\n    1\n}\n";
+        let chunks = extract_symbols_ts(src, "rust").expect("rust grammar parses");
+        assert_eq!(chunks.len(), 1);
+        assert!(
+            chunks[0].text.contains("Does things."),
+            "doc comment must ride in the payload: {:?}",
+            chunks[0].text
+        );
+        assert_eq!(chunks[0].line_start, 1, "the chunk span starts at the doc");
+        assert_eq!(chunks[0].line_end, 5);
+    }
+
+    // ── Python ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn python_class_methods_are_qualified_and_nested_defs_do_not_leak() {
+        let src = "class Calculator:\n    def __init__(self):\n        self.val = 0\n\n    def add(self, a, b):\n        return a + b\n\ndef compute():\n    calc = Calculator()\n    return calc.add(1, 2)\n";
+        let chunks = extract_symbols_ts(src, "python").expect("python grammar parses");
+        assert_eq!(
+            pairs(&chunks),
+            vec![
+                ("class", "Calculator"),
+                ("method", "Calculator::__init__"),
+                ("method", "Calculator::add"),
+                ("def", "compute"),
+            ]
+        );
+    }
+
+    #[test]
+    fn python_spans_are_exact() {
+        let src = "def first():\n    pass\n\ndef second():\n    pass\n";
+        let chunks = extract_symbols_ts(src, "python").expect("python grammar parses");
+        assert_eq!((chunks[0].line_start, chunks[0].line_end), (1, 2));
+        assert_eq!((chunks[1].line_start, chunks[1].line_end), (4, 5));
+    }
+
+    #[test]
+    fn python_strings_and_comments_do_not_produce_false_symbols() {
+        let src = "s = \"\"\"\ndef fake():\n    pass\n\"\"\"\n\n# class Ghost:\n# def ghost():\n\ndef real():\n    pass\n";
+        let chunks = extract_symbols_ts(src, "python").expect("python grammar parses");
+        assert_eq!(pairs(&chunks), vec![("def", "real")]);
+        // The legacy scanner does emit the string's false symbol: this test
+        // discriminates the tree-sitter path from the fallback.
+        assert!(
+            extract_symbols_python(src).iter().any(|c| c.name == "fake"),
+            "scanner is expected to be fooled by the triple-quoted string"
+        );
+    }
+
+    // ── TypeScript / TSX ────────────────────────────────────────────────────
+
+    const TS_SRC: &str = "export interface Config {\n    port: number;\n}\n\nexport type PortType = number;\n\nexport class Server {\n    start(): void {}\n    constructor() {}\n}\n\nexport function createServer(config: Config): Server {\n    return new Server();\n}\n\nexport const run = () => {\n    createServer({ port: 8080 });\n};\n";
+
+    #[test]
+    fn typescript_symbols_keep_the_scanner_vocabulary() {
+        let chunks = extract_symbols_ts(TS_SRC, "typescript").expect("ts grammar parses");
+        assert_eq!(
+            pairs(&chunks),
+            vec![
+                ("interface", "Config"),
+                ("type", "PortType"),
+                ("class", "Server"),
+                ("method", "Server::start"),
+                ("function", "createServer"),
+                ("function", "run"),
+            ],
+            "constructor stays out, like the scanner"
+        );
+        assert_eq!((chunks[3].line_start, chunks[3].line_end), (8, 8));
+    }
+
+    #[test]
+    fn typescript_template_literals_and_block_comments_do_not_produce_false_symbols() {
+        let src = "/*\nfunction ghost() {}\nclass Ghost {}\n*/\nconst s = `\nfunction fake() {}\n`;\n\nexport function real() {}\n";
+        let chunks = extract_symbols_ts(src, "typescript").expect("ts grammar parses");
+        assert_eq!(pairs(&chunks), vec![("function", "real")]);
+        assert!(
+            extract_symbols_typescript(src)
+                .iter()
+                .any(|c| c.name == "ghost" || c.name == "fake"),
+            "scanner is expected to be fooled by the block comment / template literal"
+        );
+    }
+
+    #[test]
+    fn tsx_grammar_is_used_for_tsx_sources() {
+        let src =
+            "export function App(): JSX.Element {\n    return <div>function fake() {}</div>;\n}\n";
+        let chunks = extract_symbols_ts(src, "tsx").expect("tsx grammar parses JSX");
+        assert_eq!(pairs(&chunks), vec![("function", "App")]);
+    }
+
+    // ── Fallback ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn unparseable_source_falls_back_to_the_line_scanner() {
+        // `let = ;` is a syntax error: the tree carries ERROR and the
+        // tree-sitter path declines, so the scanner's symbols survive.
+        let src = "pub fn f() {\n    let = ;\n}\npub fn g() {}\n";
+        assert!(
+            extract_symbols_ts(src, "rust").is_none(),
+            "an ERROR tree must decline"
+        );
+        let names: Vec<String> = extract_symbols_for_lang(src, "rust")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert!(
+            names.contains(&"f".to_string()) && names.contains(&"g".to_string()),
+            "fallback keeps symbols: {names:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_language_declines_to_the_fallback() {
+        assert!(extract_symbols_ts("def f(): pass", "cobol").is_none());
+        assert!(!extract_symbols_for_lang("pub fn f() {}\n", "cobol").is_empty());
+    }
+
+    #[test]
+    fn empty_source_parses_to_no_symbols() {
+        assert_eq!(extract_symbols_ts("", "rust"), Some(vec![]));
+    }
+}

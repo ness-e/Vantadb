@@ -16,9 +16,13 @@
 //! have their `defines` edge removed and their record deleted (no search
 //! ghosts, no duplicate edges).
 //!
-//! The multi-language tree-sitter chunker, the `code_watch` watcher and the
-//! repo-map scene are specified in `docs/dev/research/mgr-22-repo-map.md` and
-//! tracked by FIND-299.
+//! Symbols come from the tree-sitter chunker (`chunker.rs`: Rust, Python,
+//! TypeScript/TSX with exact spans); the line scanners below stay as the
+//! fallback for languages without a grammar and for sources that do not parse.
+//! The `code_watch` watcher and the repo-map scene are specified in
+//! `docs/dev/research/mgr-22-repo-map.md` and tracked by FIND-299.
+
+mod chunker;
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -111,7 +115,7 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// changes shape (new language, tree-sitter, renamed symbol kinds): the file
 /// content hash binds it, so every file is re-indexed even when its content did
 /// not change (FIND-1028).
-pub const CHUNKER_VERSION: &str = "1";
+pub const CHUNKER_VERSION: &str = "2";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
@@ -442,8 +446,10 @@ fn detect_language(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("rs") => "rust",
         Some("py") => "python",
-        Some("ts") | Some("tsx") => "typescript",
-        Some("js") | Some("jsx") => "javascript",
+        Some("ts") => "typescript",
+        Some("tsx") => "tsx",
+        Some("js") => "javascript",
+        Some("jsx") => "jsx",
         _ => "rust",
     }
 }
@@ -579,11 +585,18 @@ struct ParsedHeader {
 }
 
 /// Extract symbols for the specified programming language.
+///
+/// The tree-sitter chunker (MGR-22 v1) runs first; the legacy line scanners
+/// below are the fallback for languages without a bundled grammar and for
+/// sources that do not parse (they are kept tested on their own).
 pub(crate) fn extract_symbols_for_lang(source: &str, lang: &str) -> Vec<SymbolChunk> {
+    if let Some(chunks) = chunker::extract_symbols_ts(source, lang) {
+        return chunks;
+    }
     match lang {
         "rust" => extract_symbols(source),
         "python" => extract_symbols_python(source),
-        "typescript" | "javascript" => extract_symbols_typescript(source),
+        "typescript" | "tsx" | "javascript" | "jsx" => extract_symbols_typescript(source),
         _ => extract_symbols(source),
     }
 }
@@ -922,7 +935,8 @@ fn find_ts_semicolon_end(lines: &[&str], start_idx: usize) -> usize {
     start_idx
 }
 
-/// Extract Rust symbols from `source`.
+/// Extract Rust symbols from `source` (fallback scanner; the tree-sitter
+/// chunker in `chunker.rs` is the primary path).
 ///
 /// v0 heuristic (declared ceiling, FIND-299): a line-based scanner with a
 /// code mask that ignores comments and string/char literals. It captures
@@ -1871,5 +1885,41 @@ export const run = () => {
             .get(ns, "sym:scripts/worker.py#def:new_step")
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn tsx_files_are_indexed_with_the_tsx_grammar() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // JSX text that starts a line with `function fake() {}`: the TSX
+        // grammar treats it as text, the fallback scanner would emit `fake`
+        // (and the plain TS grammar would fail on the JSX and fall back).
+        fs::write(
+            root.join("app.tsx"),
+            "export function App() {\n    return (\n        <div>\n            function fake() {}\n        </div>\n    );\n}\n",
+        )
+        .unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_tsx_ns";
+        let report = index_repo(&embedded, ns, root, 100).expect("index");
+        assert_eq!(report.indexed_files, 1);
+        assert!(
+            embedded
+                .get(ns, "sym:app.tsx#function:App")
+                .unwrap()
+                .is_some(),
+            "the component must be indexed"
+        );
+        assert!(
+            embedded
+                .get(ns, "sym:app.tsx#function:fake")
+                .unwrap()
+                .is_none(),
+            "JSX text is not a symbol: .tsx must use the TSX grammar, not the fallback"
+        );
     }
 }
