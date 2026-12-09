@@ -21,6 +21,16 @@
 //! fallback for languages without a grammar and for sources that do not parse.
 //! The `code_watch` watcher and the repo-map scene are specified in
 //! `docs/dev/research/mgr-22-repo-map.md` and tracked by FIND-299.
+//!
+//! Cross-symbol `references` edges are the heuristic fallback for what static
+//! resolution cannot reach (dynamic dispatch, macros): a symbol's text is
+//! tokenized into identifiers and each token is looked up in a namespace-wide
+//! name index that holds **names and ids only**, never the text of every
+//! symbol. Each edge carries [`REFERENCE_CONFIDENCE`] as its weight — the
+//! confidence of the heuristic, **not** a calibrated probability: `1.0` is
+//! reserved for a resolved call. A file owns its outgoing edges: they are
+//! dropped and rebuilt on every re-index, so a vanished call leaves no ghost
+//! and no pair is ever duplicated (FIND-1026, FIND-1029).
 
 mod chunker;
 
@@ -93,7 +103,9 @@ pub const MAX_MAX_FILES: usize = 2000;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 /// Cap of symbols extracted per file (rest counted down by omission).
 const MAX_SYMBOLS_PER_FILE: usize = 300;
-/// Cap of source characters stored as a symbol payload.
+/// Cap of source characters stored as a symbol payload (and of the text the
+/// reference heuristic matches, so matching never processes more than was
+/// stored).
 const MAX_SYMBOL_PAYLOAD_CHARS: usize = 4000;
 /// Cap of symbol signatures listed in the file-record payload.
 const MAX_SYMBOL_NAMES_IN_FILE_PAYLOAD: usize = 50;
@@ -114,12 +126,21 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// Version of the symbol chunker and key scheme. Bump it whenever extraction
 /// changes shape (new language, tree-sitter, renamed symbol kinds): the file
 /// content hash binds it, so every file is re-indexed even when its content did
-/// not change (FIND-1028).
-pub const CHUNKER_VERSION: &str = "2";
+/// not change (FIND-1028). `3`: `references` edges became file-owned and
+/// confidence-weighted, so a full re-index rebuilds the ones written by the old
+/// O(S²) pass.
+pub const CHUNKER_VERSION: &str = "3";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
 const EDGE_REFERENCES: &str = "references";
+/// Weight of a heuristic `references` edge: the confidence of an identifier
+/// match, NOT a calibrated probability. `1.0` would claim a resolved call,
+/// which only a real `calls` pass (tree-sitter) may declare.
+const REFERENCE_CONFIDENCE: f32 = 0.5;
+/// Bare symbol name → node ids, for the whole namespace (names and ids only:
+/// payload text never enters this index).
+type SymbolNameIndex = HashMap<String, Vec<u128>>;
 
 // ── Indexing ────────────────────────────────────────────────────────────────
 
@@ -144,13 +165,33 @@ pub fn index_repo(
     // the orphan sweep must never delete a record of a file that still exists.
     let walked: HashSet<String> = files.iter().map(|abs| rel_path(root, abs)).collect();
 
+    // Orphan sweep first: it only needs the manifest records and the walked
+    // set, and running it before the name index keeps swept symbols out of the
+    // reference pass (no edge is ever aimed at a record this pass deletes).
+    // Only when the walk was complete: with `max_files` truncation the
+    // unwalked files are not orphans and deleting them would be data loss
+    // (FIND-1027).
+    let orphans_removed = if truncated {
+        0
+    } else {
+        sweep_orphans(embedded, namespace, &walked)?
+    };
+
+    // Namespace-wide `bare name → ids` index: the reference heuristic matches
+    // against every live symbol, unchanged files included (FIND-1026), and
+    // holds no payload text (FIND-1029).
+    let mut symbol_names = load_symbol_name_index(embedded, namespace)?;
+    // Keys of the symbols (re)written this pass. Their text is matched in the
+    // reference pass, once every file is indexed: a symbol may reference one
+    // declared in a file indexed later in the same pass.
+    let mut pending_references: Vec<String> = Vec::new();
+
     let mut indexed_files = 0usize;
     let mut skipped_unchanged = 0usize;
     let mut files_skipped = 0usize;
     let mut symbols_indexed = 0usize;
     let mut stale_symbols_removed = 0usize;
     let mut symbols_truncated = false;
-    let mut all_indexed_symbols: Vec<(u128, String, String)> = Vec::new();
 
     for abs in &files {
         let rel = rel_path(root, abs);
@@ -201,17 +242,22 @@ pub fn index_repo(
 
         // Reconcile: symbols present before but gone now lose their edge and
         // their record (deterministic keys make the old node id reusable only
-        // for keys that survive).
+        // for keys that survive). A stale symbol also drops its outgoing
+        // `references` edges before the delete: a vanished definition must not
+        // leave half an edge pointing at nothing (FIND-1026).
         if let Some(record) = &existing {
             for old_key in &old_keys {
+                let Some(old) = embedded.get(namespace, old_key)? else {
+                    continue;
+                };
                 if new_keys.contains(old_key.as_str()) {
                     continue;
                 }
-                if let Ok(Some(old)) = embedded.get(namespace, old_key) {
-                    let _ = embedded.remove_edge(record.node_id, old.node_id, EDGE_DEFINES);
-                    let _ = embedded.delete(namespace, old_key);
-                    stale_symbols_removed += 1;
-                }
+                remove_outgoing_references(embedded, old.node_id)?;
+                let _ = embedded.remove_edge(record.node_id, old.node_id, EDGE_DEFINES);
+                let _ = embedded.delete(namespace, old_key);
+                stale_symbols_removed += 1;
+                forget_symbol_id(&mut symbol_names, old_key, old.node_id);
             }
         }
 
@@ -274,6 +320,15 @@ pub fn index_repo(
         // the file manifest, the rest are its symbols.
         let file_record = &records[0];
 
+        // A file owns its outgoing `references` edges: the previous generation
+        // is dropped here, AFTER the atomic batch (a failed write keeps them
+        // intact), and rebuilt in the reference pass. This is the
+        // no-duplicate guarantee — `add_edge` does not deduplicate on its own
+        // (FIND-1026).
+        for record in records.iter().skip(1) {
+            remove_outgoing_references(embedded, record.node_id)?;
+        }
+
         // `defines` edges (only for keys that are new, so a surviving edge from
         // the previous generation is not duplicated).
         let old_key_set: HashSet<&str> = old_keys.iter().map(|k| k.as_str()).collect();
@@ -289,28 +344,28 @@ pub fn index_repo(
                     )
                     .map_err(IndexError::Engine)?;
             }
-            all_indexed_symbols.push((record.node_id, sym.name.clone(), sym.text.clone()));
+            // Register the symbol in the name index (lookup dedups ids) and
+            // queue its key for the reference pass.
+            symbol_names
+                .entry(bare_symbol_name(&sym.name).to_string())
+                .or_default()
+                .push(record.node_id);
+            pending_references.push(key.clone());
             symbols_indexed += 1;
         }
         indexed_files += 1;
     }
 
-    // Orphan sweep: only when the walk was complete. With `max_files`
-    // truncation the unwalked files are not orphans, and deleting their
-    // records would be data loss (FIND-1027).
-    let orphans_removed = if truncated {
-        0
-    } else {
-        sweep_orphans(embedded, namespace, &walked)?
-    };
-
-    // Connect `references` edges between symbols that call or reference each other
-    for (src_id, _, src_text) in &all_indexed_symbols {
-        for (tgt_id, tgt_name, _) in &all_indexed_symbols {
-            if src_id != tgt_id && is_symbol_referenced(src_text, tgt_name) {
-                let _ = embedded.add_edge(*src_id, *tgt_id, EDGE_REFERENCES, Some(1.0), None);
-            }
-        }
+    // Reference pass (FIND-1029): one (re)indexed symbol at a time is read
+    // back, tokenized and looked up in the namespace-wide name index. Cost is
+    // O(text + tokens × targets), never O(symbols²); the text is read from the
+    // stored payload (already capped) and dropped before the next symbol, so
+    // only one symbol's text is ever in RAM.
+    for key in &pending_references {
+        let Some(record) = embedded.get(namespace, key)? else {
+            continue;
+        };
+        add_reference_edges(embedded, record.node_id, &record.payload, &symbol_names);
     }
 
     Ok(IndexReport {
@@ -384,6 +439,10 @@ fn sweep_orphans(
         for sym_key in metadata_strings(&record.metadata, "symbols") {
             if let Ok(Some(sym)) = embedded.get(namespace, &sym_key) {
                 let _ = embedded.remove_edge(record.node_id, sym.node_id, EDGE_DEFINES);
+                // The file is leaving the tree: its symbols' outgoing edges go
+                // with them (a deleted node would leave their reverse halves
+                // pointing at nothing).
+                remove_outgoing_references(embedded, sym.node_id)?;
                 let _ = embedded.delete(namespace, &sym_key);
             }
         }
@@ -454,28 +513,151 @@ fn detect_language(path: &Path) -> &'static str {
     }
 }
 
-/// Check if `target_name` appears as an identifier inside `text`.
-fn is_symbol_referenced(text: &str, target_name: &str) -> bool {
-    let bare_name = target_name.rsplit("::").next().unwrap_or(target_name);
-    if bare_name.len() < 2 {
-        return false;
-    }
-    let bytes = text.as_bytes();
-    let name_bytes = bare_name.as_bytes();
-    let mut i = 0;
-    while let Some(pos) = text[i..].find(bare_name) {
-        let abs_pos = i + pos;
-        let before_ok = abs_pos == 0
-            || (!bytes[abs_pos - 1].is_ascii_alphanumeric() && bytes[abs_pos - 1] != b'_');
-        let end_pos = abs_pos + name_bytes.len();
-        let after_ok = end_pos >= bytes.len()
-            || (!bytes[end_pos].is_ascii_alphanumeric() && bytes[end_pos] != b'_');
-        if before_ok && after_ok {
-            return true;
+/// Bare (last `::` segment) name of a symbol: the identifier the reference
+/// heuristic matches against.
+fn bare_symbol_name(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+/// Symbol name encoded in a `sym:{rel}#{kind}:{name}` key. The record does not
+/// store the name in its metadata, so the key is the only source for records
+/// loaded from the namespace; `~N` duplicate suffixes are dropped (they never
+/// appear as an identifier in source text).
+fn symbol_name_from_key(key: &str) -> Option<&str> {
+    let (_, rest) = key.rsplit_once('#')?;
+    let (_, name) = rest.split_once(':')?;
+    Some(name.split('~').next().unwrap_or(name))
+}
+
+/// Load `bare name → ids` for every `kind=symbol` record in the namespace,
+/// paginated. Only names and ids are kept: the payload text of each record is
+/// dropped with the page (FIND-1029).
+fn load_symbol_name_index(
+    embedded: &Embedded,
+    namespace: &str,
+) -> Result<SymbolNameIndex, IndexError> {
+    const PAGE: usize = 500;
+    let mut names: SymbolNameIndex = HashMap::new();
+    let mut cursor: Option<usize> = None;
+    loop {
+        let page = embedded
+            .list(
+                namespace,
+                MemoryListOptions {
+                    filter_ops: Some(vec![MemoryFilterItem {
+                        field: "kind".into(),
+                        op: FilterOp::Eq,
+                        value: SdkValue::String("symbol".into()),
+                    }]),
+                    limit: PAGE,
+                    cursor,
+                    include_quarantined: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(IndexError::Engine)?;
+        for record in page.records {
+            if !record.key.starts_with(KEY_SYMBOL_PREFIX) {
+                continue;
+            }
+            let Some(name) = symbol_name_from_key(&record.key) else {
+                continue;
+            };
+            names
+                .entry(name.to_string())
+                .or_default()
+                .push(record.node_id);
         }
-        i = abs_pos + 1;
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
     }
-    false
+    Ok(names)
+}
+
+/// Forget a symbol id that was just deleted, so the reference pass never aims
+/// an edge at a dead node.
+fn forget_symbol_id(names: &mut SymbolNameIndex, key: &str, id: u128) {
+    let Some(name) = symbol_name_from_key(key) else {
+        return;
+    };
+    if let Some(ids) = names.get_mut(name) {
+        ids.retain(|candidate| *candidate != id);
+    }
+}
+
+/// Call `f` with every identifier of `text` (runs of alphanumeric chars or
+/// `_`), yielding slices of the input: no per-token allocation. Scans at most
+/// [`MAX_SYMBOL_PAYLOAD_CHARS`] characters — the same cap the payload is
+/// written with, so matching never processes more text than was stored.
+fn for_each_identifier(text: &str, mut f: impl FnMut(&str)) {
+    let capped = match text.char_indices().nth(MAX_SYMBOL_PAYLOAD_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    };
+    let mut start: Option<usize> = None;
+    for (i, c) in capped.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            start.get_or_insert(i);
+        } else if let Some(s) = start.take() {
+            f(&capped[s..i]);
+        }
+    }
+    if let Some(s) = start {
+        f(&capped[s..]);
+    }
+}
+
+/// Add one `references` edge per distinct target named inside `text`.
+///
+/// The tokenizer is the authority on identifier boundaries, so a token is
+/// always a whole identifier (the old substring scan had to re-check the
+/// boundary bytes). Targets are deduplicated per source: one pair, one edge.
+fn add_reference_edges(embedded: &Embedded, src_id: u128, text: &str, names: &SymbolNameIndex) {
+    let mut targets: HashSet<u128> = HashSet::new();
+    for_each_identifier(text, |token| {
+        if token.len() < 2 {
+            return; // single letters are noise, not a reference
+        }
+        if let Some(ids) = names.get(token) {
+            targets.extend(ids.iter().copied());
+        }
+    });
+    targets.remove(&src_id);
+    for target in targets {
+        // Best effort like the manifest reconcile: a target deleted earlier in
+        // the pass must not fail the whole index (it is also dropped from the
+        // name index, so this only guards a concurrent delete).
+        let _ = embedded.add_edge(
+            src_id,
+            target,
+            EDGE_REFERENCES,
+            Some(REFERENCE_CONFIDENCE),
+            None,
+        );
+    }
+}
+
+/// Drop every outgoing `references` edge of `src_id` (both halves). A file owns
+/// its out-edges, so they are rebuilt from scratch on every pass.
+fn remove_outgoing_references(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    let Some(node) = embedded.get_node(src_id)? else {
+        return Ok(());
+    };
+    for edge in &node.edges {
+        if edge.reverse || edge.label != EDGE_REFERENCES {
+            continue;
+        }
+        if let Err(e) = embedded.remove_edge(src_id, edge.target, EDGE_REFERENCES) {
+            // The target may already be gone: its half has nothing to clean,
+            // and the source half is removed before the target is read.
+            if !matches!(e, vantadb::error::Error::NodeNotFound(_)) {
+                return Err(IndexError::Engine(e));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Path of `abs` relative to `root`, with `/` separators (stable keys on all
@@ -1885,6 +2067,276 @@ export const run = () => {
             .get(ns, "sym:scripts/worker.py#def:new_step")
             .unwrap()
             .is_some());
+    }
+
+    // ── `references` edges: ownership (R3) and cost (R4) ───────────────────
+
+    /// `(target, weight)` of the forward `references` edges of symbol `key`.
+    fn reference_targets(embedded: &Embedded, ns: &str, key: &str) -> Vec<(u128, f32)> {
+        let record = embedded.get(ns, key).expect("get").expect("symbol record");
+        let node = embedded
+            .get_node(record.node_id)
+            .expect("node")
+            .expect("node exists");
+        node.edges
+            .iter()
+            .filter(|e| !e.reverse && e.label == EDGE_REFERENCES)
+            .map(|e| (e.target, e.weight))
+            .collect()
+    }
+
+    /// Every `kind=symbol` record of the namespace (one page, test-sized).
+    fn symbol_records(embedded: &Embedded, ns: &str) -> Vec<MemoryRecord> {
+        embedded
+            .list(
+                ns,
+                MemoryListOptions {
+                    filter_ops: Some(vec![MemoryFilterItem {
+                        field: "kind".into(),
+                        op: FilterOp::Eq,
+                        value: SdkValue::String("symbol".into()),
+                    }]),
+                    limit: 100_000,
+                    include_quarantined: true,
+                    ..Default::default()
+                },
+            )
+            .expect("list")
+            .records
+    }
+
+    /// Count of forward `references` edges in the namespace.
+    fn reference_edge_count(embedded: &Embedded, ns: &str) -> usize {
+        symbol_records(embedded, ns)
+            .iter()
+            .map(|record| {
+                embedded
+                    .get_node(record.node_id)
+                    .expect("node")
+                    .expect("node exists")
+                    .edges
+                    .iter()
+                    .filter(|e| !e.reverse && e.label == EDGE_REFERENCES)
+                    .count()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn references_are_removed_when_the_call_disappears() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn callee() {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub fn caller() {\n    callee();\n}\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_refs_removed_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+
+        let callee = embedded
+            .get(ns, "sym:a.rs#fn:callee")
+            .unwrap()
+            .expect("callee");
+        let caller_id = embedded
+            .get(ns, "sym:b.rs#fn:caller")
+            .unwrap()
+            .expect("caller")
+            .node_id;
+        let targets = reference_targets(&embedded, ns, "sym:b.rs#fn:caller");
+        assert_eq!(targets.len(), 1, "caller references callee: {targets:?}");
+        assert_eq!(targets[0].0, callee.node_id);
+        assert!(
+            targets[0].1 < 1.0,
+            "a heuristic reference must declare its confidence, never claim 1.0"
+        );
+
+        // The call disappears; `callee` is still declared in a.rs (unchanged).
+        fs::write(root.join("b.rs"), "pub fn caller() {}\n").unwrap();
+        index_repo(&embedded, ns, root, 100).expect("re-index");
+
+        assert!(
+            reference_targets(&embedded, ns, "sym:b.rs#fn:caller").is_empty(),
+            "the file owns its out-edges: they are rebuilt, not accumulated (FIND-1026)"
+        );
+        let callers = embedded
+            .graph_bfs(
+                &[callee.node_id],
+                1,
+                vantadb::graph::TraversalDirection::Reverse,
+            )
+            .unwrap();
+        assert!(
+            !callers.contains(&caller_id),
+            "the reverse half must be gone too: {callers:?}"
+        );
+    }
+
+    #[test]
+    fn references_are_not_duplicated_across_two_changed_files() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn shared_fn() {}\n").unwrap();
+        fs::write(
+            root.join("b.rs"),
+            "pub fn b_caller() {\n    shared_fn();\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("c.rs"),
+            "pub fn c_caller() {\n    shared_fn();\n}\n",
+        )
+        .unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_refs_dup_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+        assert_eq!(
+            reference_targets(&embedded, ns, "sym:b.rs#fn:b_caller").len(),
+            1
+        );
+        assert_eq!(
+            reference_targets(&embedded, ns, "sym:c.rs#fn:c_caller").len(),
+            1
+        );
+
+        // All three files change in the SAME pass (a.rs too, so the target is
+        // part of the pass as well): each file removes its own edges before
+        // rebuilding them.
+        fs::write(
+            root.join("a.rs"),
+            "pub fn shared_fn() {\n    let _ = 0;\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("b.rs"),
+            "pub fn b_caller() {\n    shared_fn();\n    let _ = 1;\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("c.rs"),
+            "pub fn c_caller() {\n    shared_fn();\n    let _ = 2;\n}\n",
+        )
+        .unwrap();
+        index_repo(&embedded, ns, root, 100).expect("re-index");
+
+        assert_eq!(
+            reference_targets(&embedded, ns, "sym:b.rs#fn:b_caller").len(),
+            1,
+            "a re-index must not duplicate A→B (add_edge does not deduplicate)"
+        );
+        assert_eq!(
+            reference_targets(&embedded, ns, "sym:c.rs#fn:c_caller").len(),
+            1
+        );
+        let shared = embedded
+            .get(ns, "sym:a.rs#fn:shared_fn")
+            .unwrap()
+            .expect("shared_fn");
+        let reverse = embedded
+            .get_node(shared.node_id)
+            .unwrap()
+            .expect("node")
+            .edges
+            .iter()
+            .filter(|e| e.reverse && e.label == EDGE_REFERENCES)
+            .count();
+        assert_eq!(reverse, 2, "one reverse half per caller, not four");
+    }
+
+    #[test]
+    fn references_see_symbols_from_unchanged_files() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn declared_in_a() {}\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_refs_cross_file_ns";
+        index_repo(&embedded, ns, root, 100).expect("index a.rs alone");
+
+        // z.rs arrives in a LATER pass: a.rs is unchanged, so its symbols are
+        // not part of this pass at all.
+        fs::write(
+            root.join("z.rs"),
+            "pub fn z_caller() {\n    declared_in_a();\n}\n",
+        )
+        .unwrap();
+        index_repo(&embedded, ns, root, 100).expect("index z.rs");
+
+        let a = embedded
+            .get(ns, "sym:a.rs#fn:declared_in_a")
+            .unwrap()
+            .expect("declared_in_a");
+        let z = embedded
+            .get(ns, "sym:z.rs#fn:z_caller")
+            .unwrap()
+            .expect("z_caller");
+        let callers = embedded
+            .graph_bfs(&[a.node_id], 1, vantadb::graph::TraversalDirection::Reverse)
+            .unwrap();
+        assert!(
+            callers.contains(&z.node_id),
+            "the name index spans the whole namespace, not only the pass: {callers:?}"
+        );
+    }
+
+    #[test]
+    fn large_tree_does_not_blow_up() {
+        use std::fs;
+
+        // Measured (debug, in-memory engine, Windows): 120 files × 20 symbols
+        // index in ~1.2 s; the previous O(S²) text-in-RAM pass took ~6.0 s on
+        // the same tree (FIND-1029).
+        const FILES: usize = 120;
+        const SYMBOLS: usize = 20;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // File f defines `sym_f_s`; each symbol calls the symbol of the same
+        // position in the next file, so every symbol owns exactly one edge.
+        for f in 0..FILES {
+            let mut src = String::new();
+            for s in 0..SYMBOLS {
+                src.push_str(&format!(
+                    "pub fn sym_{f}_{s}() {{\n    sym_{}_{s}();\n}}\n",
+                    (f + 1) % FILES
+                ));
+            }
+            fs::write(root.join(format!("f{f}.rs")), src).unwrap();
+        }
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_refs_scale_ns";
+        let started = std::time::Instant::now();
+        let report = index_repo(&embedded, ns, root, 500).expect("index");
+        let elapsed = started.elapsed();
+        eprintln!(
+            "large_tree_does_not_blow_up: {FILES} files × {SYMBOLS} symbols indexed in {elapsed:?}"
+        );
+
+        assert_eq!(report.indexed_files, FILES);
+        assert_eq!(report.symbols_indexed, FILES * SYMBOLS);
+        assert_eq!(
+            reference_edge_count(&embedded, ns),
+            FILES * SYMBOLS,
+            "exactly one reference edge per symbol"
+        );
+        assert!(
+            symbol_records(&embedded, ns)
+                .iter()
+                .all(|record| reference_targets(&embedded, ns, &record.key)
+                    .iter()
+                    .all(|(_, weight)| *weight < 1.0)),
+            "every heuristic reference declares a confidence below 1.0"
+        );
     }
 
     #[test]
