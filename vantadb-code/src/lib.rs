@@ -24,7 +24,9 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vantadb::sdk::Value as SdkValue;
-use vantadb::sdk::{Embedded, MemoryInput};
+use vantadb::sdk::{
+    Embedded, FilterOp, MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryRecord,
+};
 
 /// Errors from the indexing pipeline.
 #[derive(Debug)]
@@ -67,6 +69,10 @@ pub struct IndexReport {
     pub symbols_indexed: usize,
     /// Stale symbol records removed by the manifest reconcile.
     pub stale_symbols_removed: usize,
+    /// Orphaned `file:` records (and their symbols) removed because their path
+    /// left the walked tree (rename/delete). Always 0 when the walk was
+    /// truncated: unvisited files are not orphans.
+    pub orphans_removed: usize,
     /// Files skipped (too large, unreadable, non-UTF-8).
     pub files_skipped: usize,
     /// The walk hit `max_files` and stopped early.
@@ -101,6 +107,11 @@ const DENY_DIRS: [&str; 7] = [
 const KEY_FILE_PREFIX: &str = "file:";
 /// Key prefix of a symbol record.
 const KEY_SYMBOL_PREFIX: &str = "sym:";
+/// Version of the symbol chunker and key scheme. Bump it whenever extraction
+/// changes shape (new language, tree-sitter, renamed symbol kinds): the file
+/// content hash binds it, so every file is re-indexed even when its content did
+/// not change (FIND-1028).
+pub const CHUNKER_VERSION: &str = "1";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
@@ -125,6 +136,9 @@ pub fn index_repo(
         )));
     }
     collect_source_files(root, &mut files, &mut truncated, max_files);
+    // Every walked path, including files later skipped (too large, unreadable):
+    // the orphan sweep must never delete a record of a file that still exists.
+    let walked: HashSet<String> = files.iter().map(|abs| rel_path(root, abs)).collect();
 
     let mut indexed_files = 0usize;
     let mut skipped_unchanged = 0usize;
@@ -153,7 +167,7 @@ pub fn index_repo(
         };
 
         let file_key = format!("{KEY_FILE_PREFIX}{rel}");
-        let hash = fnv1a_hex(source.as_bytes());
+        let hash = content_hash(&source);
         let existing = embedded
             .get(namespace, &file_key)
             .map_err(IndexError::Engine)?;
@@ -197,7 +211,11 @@ pub fn index_repo(
             }
         }
 
-        // File record (manifest: hash + symbol keys).
+        // File record (manifest: hash + symbol keys). The file record and all
+        // of its symbols are staged into ONE `put_batch`: the batch is atomic
+        // (all-or-nothing), so a rejected symbol write can never leave the
+        // manifest claiming the file is complete (FIND-1025). It also costs one
+        // WAL frame per file instead of one per record.
         let mut file_input = MemoryInput::new(
             namespace,
             file_key.clone(),
@@ -222,11 +240,9 @@ pub fn index_repo(
             "symbols".into(),
             SdkValue::ListString(keyed.iter().map(|(k, _)| k.clone()).collect()),
         );
-        let file_record = embedded.put(file_input).map_err(IndexError::Engine)?;
 
-        // Symbol records + `defines` edges (only for keys that are new, so a
-        // surviving edge from the previous generation is not duplicated).
-        let old_key_set: HashSet<&str> = old_keys.iter().map(|k| k.as_str()).collect();
+        let mut inputs: Vec<MemoryInput> = Vec::with_capacity(keyed.len() + 1);
+        inputs.push(file_input);
         for (key, sym) in &keyed {
             let mut input = MemoryInput::new(namespace, key.clone(), sym_payload(&sym.text));
             input
@@ -247,7 +263,17 @@ pub fn index_repo(
             input
                 .metadata
                 .insert("file_key".into(), SdkValue::String(file_key.clone()));
-            let record = embedded.put(input).map_err(IndexError::Engine)?;
+            inputs.push(input);
+        }
+        let records = embedded.put_batch(inputs).map_err(IndexError::Engine)?;
+        // `put_batch` returns one record per input, in input order: index 0 is
+        // the file manifest, the rest are its symbols.
+        let file_record = &records[0];
+
+        // `defines` edges (only for keys that are new, so a surviving edge from
+        // the previous generation is not duplicated).
+        let old_key_set: HashSet<&str> = old_keys.iter().map(|k| k.as_str()).collect();
+        for ((key, sym), record) in keyed.iter().zip(records.iter().skip(1)) {
             if !old_key_set.contains(key.as_str()) {
                 embedded
                     .add_edge(
@@ -264,6 +290,15 @@ pub fn index_repo(
         }
         indexed_files += 1;
     }
+
+    // Orphan sweep: only when the walk was complete. With `max_files`
+    // truncation the unwalked files are not orphans, and deleting their
+    // records would be data loss (FIND-1027).
+    let orphans_removed = if truncated {
+        0
+    } else {
+        sweep_orphans(embedded, namespace, &walked)?
+    };
 
     // Connect `references` edges between symbols that call or reference each other
     for (src_id, _, src_text) in &all_indexed_symbols {
@@ -284,7 +319,75 @@ pub fn index_repo(
         files_skipped,
         truncated,
         symbols_truncated,
+        orphans_removed,
     })
+}
+
+/// Delete `file:` records whose path is no longer in the walked tree, together
+/// with their symbols: `remove_edge(defines)` first, then `delete` (a dangling
+/// edge is not recoverable from a deleted node). Renames and deletions leave no
+/// ghosts in the namespace (FIND-1027). Records without a `path` are treated as
+/// orphans: in a dedicated index namespace an unidentifiable file record is a
+/// ghost. Returns the number of file records removed.
+fn sweep_orphans(
+    embedded: &Embedded,
+    namespace: &str,
+    walked: &HashSet<String>,
+) -> Result<usize, IndexError> {
+    const PAGE: usize = 500;
+    // Phase 1: collect every orphan before deleting anything (deleting while
+    // paginating would shift the cursor and skip records).
+    let mut orphans: Vec<MemoryRecord> = Vec::new();
+    let mut cursor: Option<usize> = None;
+    loop {
+        let page = embedded
+            .list(
+                namespace,
+                MemoryListOptions {
+                    filter_ops: Some(vec![MemoryFilterItem {
+                        field: "kind".into(),
+                        op: FilterOp::Eq,
+                        value: SdkValue::String("file".into()),
+                    }]),
+                    limit: PAGE,
+                    cursor,
+                    // A quarantined file record is still an orphan candidate.
+                    include_quarantined: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(IndexError::Engine)?;
+        for record in page.records {
+            if !record.key.starts_with(KEY_FILE_PREFIX) {
+                continue;
+            }
+            let in_walked =
+                metadata_str(&record.metadata, "path").is_some_and(|path| walked.contains(&path));
+            if !in_walked {
+                orphans.push(record);
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+
+    // Phase 2: drop edges, symbols, then the file record (best effort on the
+    // same terms as the manifest reconcile above).
+    let mut removed = 0usize;
+    for record in &orphans {
+        for sym_key in metadata_strings(&record.metadata, "symbols") {
+            if let Ok(Some(sym)) = embedded.get(namespace, &sym_key) {
+                let _ = embedded.remove_edge(record.node_id, sym.node_id, EDGE_DEFINES);
+                let _ = embedded.delete(namespace, &sym_key);
+            }
+        }
+        if matches!(embedded.delete(namespace, &record.key), Ok(true)) {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// Recursively collect source files (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`)
@@ -388,6 +491,13 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// Content hash of a source file for the incremental skip: [`CHUNKER_VERSION`]
+/// is part of the hashed bytes, so changing the extractor invalidates every
+/// previously indexed file (FIND-1028).
+fn content_hash(source: &str) -> String {
+    fnv1a_hex(format!("{CHUNKER_VERSION}\n{source}").as_bytes())
 }
 
 /// Read a string metadata value.
@@ -1542,6 +1652,123 @@ export const run = () => {
         assert!(pairs.contains(&("method", "Server::start")));
         assert!(pairs.contains(&("function", "createServer")));
         assert!(pairs.contains(&("function", "run")));
+    }
+
+    #[test]
+    fn failed_symbol_write_does_not_mark_file_indexed() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // A 600+ char identifier makes the symbol key exceed the engine's
+        // 512-byte key limit, so the symbol write is rejected.
+        let long_name = "x".repeat(600);
+        fs::write(
+            root.join("a.rs"),
+            format!("pub fn {long_name}() {{}}\npub fn after_bad() {{}}\n"),
+        )
+        .unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_r1_ns";
+
+        let err = index_repo(&embedded, ns, root, 100).expect_err("oversized key must fail");
+        assert!(
+            err.to_string().contains("512"),
+            "expected the key-length rejection, got: {err}"
+        );
+        assert!(
+            embedded.get(ns, "file:a.rs").unwrap().is_none(),
+            "a failed run must not leave the file marked as indexed (FIND-1025)"
+        );
+
+        // Second run over the SAME content must retry (and fail again), not
+        // skip the file by hash.
+        index_repo(&embedded, ns, root, 100)
+            .expect_err("second run must retry the file, not skip it");
+
+        // Repair the source: the file is indexed and the symbol that followed
+        // the failing one now exists.
+        fs::write(root.join("a.rs"), "pub fn after_bad() {}\n").unwrap();
+        let report = index_repo(&embedded, ns, root, 100).expect("reindex after repair");
+        assert_eq!(report.skipped_unchanged, 0);
+        assert_eq!(report.indexed_files, 1);
+        assert!(embedded.get(ns, "sym:a.rs#fn:after_bad").unwrap().is_some());
+    }
+
+    #[test]
+    fn stale_chunker_version_invalidates_the_skip() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let src = "pub fn versioned() {}\n";
+        fs::write(root.join("v.rs"), src).unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_r2_ns";
+
+        // A manifest written by the previous chunker generation: the content
+        // hash of the OLD formula (no version prefix), so the file would be
+        // skipped forever if the chunker version were not bound into the hash.
+        let mut input = MemoryInput::new(ns, "file:v.rs", "v.rs (rust)\nsymbols: fn versioned");
+        input
+            .metadata
+            .insert("kind".into(), SdkValue::String("file".into()));
+        input
+            .metadata
+            .insert("path".into(), SdkValue::String("v.rs".into()));
+        input
+            .metadata
+            .insert("hash".into(), SdkValue::String(fnv1a_hex(src.as_bytes())));
+        embedded.put(input).unwrap();
+
+        let report = index_repo(&embedded, ns, root, 100).expect("index");
+        assert_eq!(
+            report.skipped_unchanged, 0,
+            "a stale chunker version must not be trusted by content hash alone (FIND-1028)"
+        );
+        assert_eq!(report.indexed_files, 1);
+        assert!(embedded.get(ns, "sym:v.rs#fn:versioned").unwrap().is_some());
+    }
+
+    #[test]
+    fn renamed_file_leaves_no_ghost_records() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn old_name() {}\n").unwrap();
+
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let ns = "test_r5_ns";
+
+        let first = index_repo(&embedded, ns, root, 100).expect("initial index");
+        assert_eq!(first.indexed_files, 1);
+        assert!(embedded.get(ns, "file:a.rs").unwrap().is_some());
+        assert!(embedded.get(ns, "sym:a.rs#fn:old_name").unwrap().is_some());
+
+        fs::rename(root.join("a.rs"), root.join("a2.rs")).unwrap();
+        let second = index_repo(&embedded, ns, root, 100).expect("re-index after rename");
+        assert_eq!(second.indexed_files, 1);
+        assert_eq!(
+            second.orphans_removed, 1,
+            "the record of the renamed-away path must be swept"
+        );
+
+        assert!(
+            embedded.get(ns, "file:a.rs").unwrap().is_none(),
+            "ghost file record survived the rename (FIND-1027)"
+        );
+        assert!(
+            embedded.get(ns, "sym:a.rs#fn:old_name").unwrap().is_none(),
+            "ghost symbol survived the rename (FIND-1027)"
+        );
+        assert!(embedded.get(ns, "file:a2.rs").unwrap().is_some());
+        assert!(embedded.get(ns, "sym:a2.rs#fn:old_name").unwrap().is_some());
     }
 
     #[test]
