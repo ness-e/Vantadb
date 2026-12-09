@@ -104,6 +104,17 @@ pub trait ConversationTrigger: Send + Sync {
     ) -> std::result::Result<(), String>;
 }
 
+/// Host-provided code-indexing pipeline for `POST /api/v2/code/index` (R11).
+///
+/// The core cannot depend on `vantadb-code`/`vantadb-mcp` (Cargo forbids the
+/// cycle: both depend on this crate), so the binary injects the real indexer
+/// through [`ServerHooks::code_index`]. Receives the shared database handle,
+/// the target namespace, the root directory and the optional `max_files` cap
+/// (the implementation applies its own default and hard cap), and returns the
+/// serialized index report as JSON.
+pub type CodeIndexFn =
+    fn(&Embedded, &str, &std::path::Path, Option<usize>) -> crate::error::Result<serde_json::Value>;
+
 /// A started background service owned by the server for its lifetime (WIRE-14).
 ///
 /// Hosts (e.g. `vantadb-server`) start their service — typically a loop
@@ -155,6 +166,10 @@ pub struct ServerHooks {
     /// log and the purge/supersede locks. `None` (default) keeps the
     /// pre-WIRE-16 behavior exactly.
     pub on_storage_ready: Option<Box<dyn FnOnce(&mut ServerHooks, Embedded) + Send>>,
+    /// Host-injected code-indexing pipeline for `POST /api/v2/code/index`
+    /// (R11). `None` (default) keeps the route registered but answering
+    /// `503` — the core crate cannot link `vantadb-code` itself (cycle).
+    pub code_index: Option<CodeIndexFn>,
 }
 
 /// Shared application state injected into every route handler.

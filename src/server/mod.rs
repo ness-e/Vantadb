@@ -39,8 +39,9 @@ pub mod telemetry;
 // Types (from `state` and `self_healing`)
 pub use self_healing::{spawn_self_healing_service, ActivityTracker, SelfHealingService};
 pub use state::{
-    AuthIdentity, AuthRateLimiter, AuthState, BackgroundService, ConversationTrigger, NodeDTO,
-    QueryRequest, QueryResponse, ServerHooks, ServerState, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT,
+    AuthIdentity, AuthRateLimiter, AuthState, BackgroundService, CodeIndexFn, ConversationTrigger,
+    NodeDTO, QueryRequest, QueryResponse, ServerHooks, ServerState, LONG_REQUEST_TIMEOUT,
+    REQUEST_TIMEOUT,
 };
 
 // Functions — only those declared `pub` in the original file.
@@ -53,7 +54,7 @@ pub use handlers::{admin_config, AdminConfigResponse};
 pub use middleware::client_ip;
 pub use middleware::{auth_middleware, circuit_breaker_middleware, request_metrics_middleware};
 
-pub use router::{app, app_with_cors, mount_dashboard};
+pub use router::{app, app_with_cors, app_with_extra, mount_dashboard};
 
 #[cfg(feature = "opentelemetry")]
 pub use telemetry::shutdown_telemetry;

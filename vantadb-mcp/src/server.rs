@@ -182,6 +182,31 @@ async fn mcp_proxy_handler(
     }
 }
 
+/// Host-side code-indexing pipeline for the core HTTP route (R11).
+///
+/// Cargo forbids the `vantadb` → `vantadb-code` edge (this crate depends on
+/// `vantadb`), so `vantadb-server` injects this function through
+/// `ServerHooks::code_index` and `POST /api/v2/code/index`
+/// (`src/server/router.rs`) dispatches to it. Shares the pipeline with the
+/// MCP `code_index` tool; the core handler owns the untrusted-input checks
+/// (empty/NUL/`..`/not-a-directory) before this runs, and `vantadb-code`
+/// applies its own `max_files` default and hard cap.
+pub fn index_code_http(
+    db: &vantadb::sdk::Embedded,
+    namespace: &str,
+    root: &Path,
+    max_files: Option<usize>,
+) -> vantadb::error::Result<Value> {
+    let max_files = max_files
+        .unwrap_or(vantadb_code::DEFAULT_MAX_FILES)
+        .clamp(1, vantadb_code::MAX_MAX_FILES);
+    let report = vantadb_code::index_repo(db, namespace, root, max_files).map_err(|e| match e {
+        vantadb_code::IndexError::Path(msg) => vantadb::error::Error::InvalidInput(msg),
+        vantadb_code::IndexError::Engine(err) => err,
+    })?;
+    serde_json::to_value(report).map_err(|e| vantadb::error::Error::Serialization(Box::new(e)))
+}
+
 /// Spawn a minimal HTTP listener on 127.0.0.1:0 for the writer.
 /// Returns the guard (keeps file alive) and bound port.
 /// The listener serves `GET /api/v2/health` (mirrors health_v2) plus
@@ -251,10 +276,11 @@ pub async fn spawn_writer_http(storage: Arc<StorageEngine>) -> std::io::Result<(
         let db = state.db.clone();
         let _ = tokio::task::spawn_blocking(move || db.ensure_indexes_current()).await;
     }
-    let base_router = vantadb::server::router::app_with_cors(
+    let base_router = vantadb::server::router::app_with_extra(
         state.clone(),
         config.rate_limit_rpm,
         &config.allowed_origins,
+        Some(index_code_http),
     );
     let base_router =
         vantadb::server::router::mount_dashboard(base_router, config.dashboard_dir.as_deref());

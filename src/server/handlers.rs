@@ -16,16 +16,18 @@ use crate::server::conversation::{
     ServerConversationPorts, StartConversationCommand, StartConversationUseCase,
 };
 use crate::server::errors::{
-    not_found_response, panic_error_response, pool_error_response, query_error_response, response,
-    thread_not_found_response,
+    bad_request_response, not_found_response, panic_error_response, pool_error_response,
+    query_error_response, response, thread_not_found_response,
 };
 use crate::server::list_records::{ListRecordsCommand, ListRecordsUseCase, ServerListPorts};
 use crate::server::pagination::{decode_cursor, encode_cursor, list_skills_page, page_meta};
-use crate::server::state::{NodeDTO, QueryRequest, QueryResponse, RequestId, ServerState};
+use crate::server::state::{
+    CodeIndexFn, NodeDTO, QueryRequest, QueryResponse, RequestId, ServerState,
+};
 use crate::AbstentionReason;
 use crate::Error;
 use axum::{
-    extract::{Path as AxumPath, Query, State},
+    extract::{Extension, Path as AxumPath, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -1358,6 +1360,82 @@ pub async fn maintenance_flush(State(state): State<Arc<ServerState>>) -> Respons
 #[tracing::instrument(skip(state))]
 pub async fn maintenance_rebuild_index(State(state): State<Arc<ServerState>>) -> Response {
     match run_db_op(&state, move |db| db.rebuild_index()).await {
+        Ok(report) => Json(report).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// Body of `POST /api/v2/code/index` (R11).
+#[derive(Deserialize, Debug)]
+pub struct CodeIndexRequest {
+    /// Target memory namespace (a dedicated index namespace is recommended).
+    pub namespace: String,
+    /// Root directory to scan (source files only; denylisted dirs skipped).
+    pub path: String,
+    /// Max files to index this run. Omitted/out of range → the indexer's own
+    /// default (200) and hard cap (2000) apply, so those constants live in
+    /// one crate (`vantadb-code`) instead of being duplicated here.
+    pub max_files: Option<usize>,
+}
+
+/// `POST /api/v2/code/index` (R11): index a source tree into a memory
+/// namespace and return the pass report.
+///
+/// The pipeline is host-injected ([`CodeIndexFn`]) because the core crate
+/// cannot depend on `vantadb-code`/`vantadb-mcp` (Cargo forbids the cycle);
+/// `vantadb-server` supplies the real implementation through
+/// [`crate::server::state::ServerHooks::code_index`]. Without it the route
+/// answers `503` — never a silent no-op.
+///
+/// `path` arrives from the network and is treated as untrusted: rejected when
+/// empty, containing NUL or a `..` component, or when it is not an existing
+/// directory. The route inherits the same auth/RBAC/rate-limit layers as the
+/// rest of `/api/v2/*` and runs in the long-running timeout group.
+#[tracing::instrument(skip(state))]
+pub async fn code_index(
+    State(state): State<Arc<ServerState>>,
+    Extension(code_index): Extension<Option<CodeIndexFn>>,
+    Json(req): Json<CodeIndexRequest>,
+) -> Response {
+    let Some(index) = code_index else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "code indexing is not available on this server",
+            })),
+        )
+            .into_response();
+    };
+    let namespace = req.namespace.trim().to_string();
+    if namespace.is_empty() || namespace.contains('\0') {
+        return bad_request_response("'namespace' must be non-empty and free of NUL bytes");
+    }
+    // Trust boundary: same shape checks as the MCP `code_index` handler
+    // (vantadb-mcp/src/code_index.rs) before the path touches the filesystem.
+    let root = std::path::PathBuf::from(&req.path);
+    if req.path.is_empty()
+        || req.path.contains('\0')
+        || root
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return bad_request_response(
+            "'path' must be a safe filesystem path without parent directory traversal ('..')",
+        );
+    }
+    let max_files = req.max_files;
+    match run_db_op(&state, move |db| {
+        if !root.is_dir() {
+            return Err(Error::InvalidInput(format!(
+                "'path' must be an existing directory: {}",
+                root.display()
+            )));
+        }
+        index(db, &namespace, &root, max_files)
+    })
+    .await
+    {
         Ok(report) => Json(report).into_response(),
         Err(resp) => resp,
     }

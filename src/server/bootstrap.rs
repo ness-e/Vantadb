@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::connection_pool::ConnectionPool;
 use crate::error::ChainedError;
 use crate::error::Result;
-use crate::server::router::{app_with_cors, mount_dashboard};
+use crate::server::router::{app_with_extra, mount_dashboard};
 use crate::server::state::{BackgroundService, ServerHooks, ServerState};
 use crate::server::telemetry::init_telemetry;
 use crate::storage::StorageEngine;
@@ -413,6 +413,7 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
     let ServerHooks {
         conversation_trigger,
         mut background_services,
+        code_index,
         ..
     } = hooks;
 
@@ -482,7 +483,7 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
     }
 
     let rpm = config.rate_limit_rpm;
-    let router = app_with_cors(state, rpm, &config.allowed_origins);
+    let router = app_with_extra(state, rpm, &config.allowed_origins, code_index);
     let router = mount_dashboard(router, config.dashboard_dir.as_deref());
     let addr = format!("{}:{}", config.host, config.port);
 

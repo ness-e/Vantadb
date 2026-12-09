@@ -82,6 +82,9 @@ async fn main() -> anyhow::Result<()> {
         // `run_with_hooks` installs telemetry before the hook fires.
         let mut hooks = vantadb::cli_server::ServerHooks::default();
         if !config.read_only {
+            // R11: MCP-backed code indexing over HTTP (`POST /api/v2/code/index`).
+            // Writes memory records, so it is not mounted on a read-only engine.
+            hooks.code_index = Some(vantadb_mcp::index_code_http);
             let storage_path = config.storage_path.clone();
             hooks.on_storage_ready = Some(Box::new(
                 move |hooks: &mut vantadb::cli_server::ServerHooks, db: vantadb::sdk::Embedded| {

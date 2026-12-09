@@ -794,6 +794,55 @@ The response envelope is `{success: true, data: <result>}` on success and
 > and, when `api_key`/`alt_api_key` is configured, requires a matching
 > `Authorization: Bearer` header (a mismatch answers `401` with `-32005`).
 
+## Code indexing (R11)
+
+### `POST /api/v2/code/index`
+
+Indexes a source tree into a memory namespace and returns the pass report.
+Same pipeline as the MCP `code_index` tool (`vantadb-code`): chunks files by
+symbol (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`), writes `file:`/`sym:`
+records plus `defines` edges, and is idempotent by content hash (unchanged
+files are skipped, changed files reconcile stale symbols).
+
+Request:
+
+```json
+{ "namespace": "code", "path": "src", "max_files": 200 }
+```
+
+`namespace` and `path` are required; `max_files` is optional (default `200`,
+hard cap `2000`). Response (`200`):
+
+```json
+{
+  "namespace": "code",
+  "root": "src",
+  "indexed_files": 1,
+  "skipped_unchanged": 0,
+  "symbols_indexed": 3,
+  "stale_symbols_removed": 0,
+  "orphans_removed": 0,
+  "files_skipped": 0,
+  "truncated": false,
+  "symbols_truncated": false
+}
+```
+
+Errors: `400` for an invalid body or path, `401`/`403` from the auth/RBAC
+layers, `503` when this server has no indexer mounted (read-only deployments),
+and the standard `5xx` envelope for engine failures.
+
+> **Security note.** `path` arrives over the network, so it is validated as
+> untrusted input before touching the filesystem: empty paths, NUL bytes and
+> `..` components are rejected, and the path must be an existing directory.
+> It is still a **server-local** path (the endpoint has the server's own
+> filesystem trust, like the other `/api/v2/*` write routes) — expose the
+> server only on loopback or behind the configured auth.
+>
+> Long-running: served under the extended request timeout. The indexing
+> pipeline is injected by `vantadb-server` (`ServerHooks::code_index`); the
+> core crate cannot depend on `vantadb-code` (Cargo cycle).
+
 ## Web Console (stable)
 
 ### `GET /dashboard` and `GET /dashboard/{path}`

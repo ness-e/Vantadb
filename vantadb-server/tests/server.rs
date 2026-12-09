@@ -28,7 +28,7 @@ use vantadb::circuit_breaker::CircuitBreaker;
 use vantadb::config::RbacConfig;
 use vantadb::connection_pool::ConnectionPool;
 use vantadb::storage::StorageEngine;
-use vantadb_server::server::{app, ServerState};
+use vantadb_server::server::{app, app_with_extra, ServerState};
 
 struct TestContext {
     _temp_dir: tempfile::TempDir,
@@ -457,6 +457,121 @@ async fn test_circuit_breaker_half_open_probe_success_closes() {
         vantadb::circuit_breaker::CircuitState::Closed,
         "successful probe must close the breaker"
     );
+}
+
+// ─── R11: POST /api/v2/code/index (MCP-backed HTTP surface) ──────────────
+
+/// POST a JSON body to the code-index route and return `(status, JSON body)`.
+async fn post_code_index(
+    router: axum::Router,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let req = add_addr(
+        Request::builder()
+            .uri("/api/v2/code/index")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    );
+    let res = router.oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// Router with the real host-injected indexer (`vantadb_mcp::index_code_http`)
+/// mounted through the same seam production uses.
+fn code_index_router(state: Arc<ServerState>) -> axum::Router {
+    app_with_extra(state, 0, &[], Some(vantadb_mcp::index_code_http))
+}
+
+#[tokio::test]
+async fn code_index_route_indexes_tree_and_returns_report() {
+    let ctx = build_context(None, 10);
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("lib.rs"), "pub fn hello() -> u32 { 1 }\n").unwrap();
+
+    let (status, body) = post_code_index(
+        code_index_router(ctx.state),
+        serde_json::json!({
+            "namespace": "code-r11",
+            "path": src.path().to_str().unwrap(),
+            "max_files": 10,
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["namespace"], "code-r11");
+    assert_eq!(body["root"], src.path().to_string_lossy().as_ref());
+    assert_eq!(body["indexed_files"], 1);
+    assert!(
+        body["symbols_indexed"].as_u64().unwrap() >= 1,
+        "the indexed file must produce at least one symbol: {body}"
+    );
+    assert_eq!(body["truncated"], false);
+}
+
+#[tokio::test]
+async fn code_index_route_rejects_parent_traversal_path() {
+    let ctx = build_context(None, 10);
+    let (status, body) = post_code_index(
+        code_index_router(ctx.state),
+        serde_json::json!({ "namespace": "code-r11", "path": "../escape" }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert!(
+        body["error"].as_str().unwrap_or_default().contains(".."),
+        "the 400 must name the rejected traversal: {body}"
+    );
+}
+
+#[tokio::test]
+async fn code_index_route_rejects_non_directory_path() {
+    let ctx = build_context(None, 10);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let (status, body) = post_code_index(
+        code_index_router(ctx.state),
+        serde_json::json!({
+            "namespace": "code-r11",
+            "path": file.path().to_str().unwrap(),
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+}
+
+#[tokio::test]
+async fn code_index_route_requires_auth_like_other_protected_routes() {
+    let ctx = build_context(Some("secret-key"), 10);
+    let (status, _) = post_code_index(
+        code_index_router(ctx.state),
+        serde_json::json!({ "namespace": "code-r11", "path": "." }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn code_index_route_is_503_without_host_indexer() {
+    let ctx = build_context(None, 10);
+    let (status, body) = post_code_index(
+        app(ctx.state, 0),
+        serde_json::json!({ "namespace": "code-r11", "path": "." }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
 }
 
 // ─── TSK-16: TLS/HTTPS (requires --features tls) ─────────────────────────

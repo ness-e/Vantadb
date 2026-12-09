@@ -55,6 +55,9 @@ pub use proxy::{cleanup_stale, is_pid_alive, try_proxy, ProxyHandle};
 /// MCP-48: proxy that re-elects its writer (reconnect or promote) instead of
 /// dying with it.
 pub use proxy::{ProxyOutcome, WriterProxy};
+/// R11: host-side code-indexing pipeline for the core HTTP route
+/// (`POST /api/v2/code/index`), injected via `ServerHooks::code_index`.
+pub use server::index_code_http;
 /// MCP-35: run proxy-only stdio server (exposed for tests).
 pub use server::run_proxy_stdio_server;
 /// Run the MCP server over stdin/stdout (JSON-RPC 2.0).

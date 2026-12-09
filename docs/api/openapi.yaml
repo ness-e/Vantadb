@@ -50,6 +50,8 @@ tags:
     description: Conversation threads
   - name: Skills
     description: Versioned agent skills (create/update, optimistic lock)
+  - name: Code
+    description: Source-tree indexing into memory namespaces
 
 paths:
   /health:
@@ -1923,6 +1925,72 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v2/code/index:
+    post:
+      summary: Index a source tree into a memory namespace
+      description: |
+        Runs the code-indexing pipeline over a directory tree: chunks source
+        files by symbol (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`), writes
+        file-per-node memory records plus `defines` edges into `namespace`,
+        and returns the pass report. Idempotent by content hash: unchanged
+        files are skipped and changed files reconcile their stale symbols.
+
+        Long-running: served under the extended request timeout and behind
+        the same authentication / RBAC / rate-limit layers as the rest of
+        `/api/v2/*`.
+
+        `path` is untrusted input from the network: it must be non-empty,
+        free of NUL bytes and `..` components, and name an existing
+        directory. It is a server-local filesystem path by design (the
+        endpoint runs with the server's own trust level, like the other
+        `/api/v2/*` write routes).
+      operationId: indexCode
+      tags:
+        - Code
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - namespace
+                - path
+              properties:
+                namespace:
+                  type: string
+                  description: Target memory namespace (a dedicated index namespace is recommended).
+                path:
+                  type: string
+                  description: Root directory to scan.
+                max_files:
+                  type: integer
+                  minimum: 1
+                  maximum: 2000
+                  default: 200
+                  description: Max files indexed this run (server default 200, hard cap 2000).
+      responses:
+        "200":
+          description: Index pass report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodeIndexReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Code indexing is not available on this server (host did not inject the indexer).
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2765,6 +2833,63 @@ components:
             retry_after:
               type: integer
               description: Seconds to wait before retrying (also set in Retry-After header)
+
+    # ── Code indexing ──
+
+    CodeIndexReport:
+      description: |
+        Outcome of one code-indexing pass (`vantadb-code` `IndexReport`).
+        Idempotent by content hash: a re-run over an unchanged tree reports
+        `skipped_unchanged` and writes nothing.
+      type: object
+      required:
+        - namespace
+        - root
+        - indexed_files
+        - skipped_unchanged
+        - symbols_indexed
+        - stale_symbols_removed
+        - orphans_removed
+        - files_skipped
+        - truncated
+        - symbols_truncated
+      properties:
+        namespace:
+          type: string
+          description: Namespace written to
+        root:
+          type: string
+          description: Root directory scanned
+        indexed_files:
+          type: integer
+          minimum: 0
+          description: Files (re)indexed this pass
+        skipped_unchanged:
+          type: integer
+          minimum: 0
+          description: Files skipped because their content hash did not change
+        symbols_indexed:
+          type: integer
+          minimum: 0
+          description: Symbol records written this pass
+        stale_symbols_removed:
+          type: integer
+          minimum: 0
+          description: Stale symbol records removed by the manifest reconcile
+        orphans_removed:
+          type: integer
+          minimum: 0
+          description: Orphaned file records (and their symbols) removed after a rename/delete
+        files_skipped:
+          type: integer
+          minimum: 0
+          description: Files skipped (too large, unreadable, non-UTF-8)
+        truncated:
+          type: boolean
+          description: The walk hit `max_files` and stopped early
+        symbols_truncated:
+          type: boolean
+          description: At least one file exceeded the per-file symbol cap
 
   # ── Request bodies ──
 

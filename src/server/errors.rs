@@ -181,6 +181,19 @@ pub fn pool_error_response(e: crate::connection_pool::PoolError) -> Response {
         .into_response()
 }
 
+/// 400 body for malformed client input on a hand-validated route (R11).
+///
+/// Same `{success:false, error}` shape as the rest of the API surface, for
+/// rejections that happen before any engine operation (untrusted path or
+/// identifier from the network) and therefore have no [`Error`] code.
+pub fn bad_request_response(message: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "success": false, "error": message.into() })),
+    )
+        .into_response()
+}
+
 /// 404 body for a missing record lookup (REST convention: GET/DELETE of a
 /// nonexistent key is a client mistake, not a server fault).
 pub fn not_found_response(key: &str) -> Response {

@@ -8,7 +8,9 @@
 //! public endpoints, protected endpoints, long-running endpoints, CORS, and
 //! the optional SPA dashboard.
 
-use crate::server::state::{AuthState, ServerState, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
+use crate::server::state::{
+    AuthState, CodeIndexFn, ServerState, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT,
+};
 use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderMap, HeaderValue, Method},
@@ -129,6 +131,24 @@ pub fn app(state: Arc<ServerState>, rpm: u32) -> Router {
 /// provided is a [`tower_http::cors::CorsLayer`] mounted as the outermost
 /// layer (so preflight `OPTIONS` are answered before auth).
 pub fn app_with_cors(state: Arc<ServerState>, rpm: u32, allowed_origins: &[String]) -> Router {
+    app_with_extra(state, rpm, allowed_origins, None)
+}
+
+/// Build the axum Router with an optional host-injected code indexer (R11).
+///
+/// `code_index` backs `POST /api/v2/code/index`: the core crate cannot depend
+/// on `vantadb-code`/`vantadb-mcp` (Cargo forbids the cycle), so the binary
+/// supplies the pipeline through [`crate::server::state::ServerHooks`]. The
+/// route is registered regardless (documented in `openapi.yaml`) and answers
+/// `503` when the host injected nothing. It sits in the authenticated
+/// long-running group: same auth/RBAC middleware, extended timeout and rate
+/// limit as the built-in bulk/maintenance routes.
+pub fn app_with_extra(
+    state: Arc<ServerState>,
+    rpm: u32,
+    allowed_origins: &[String],
+    code_index: Option<CodeIndexFn>,
+) -> Router {
     use crate::rbac::{Permission, Rbac};
 
     let rbac = Arc::new(Rbac::new());
@@ -284,6 +304,10 @@ pub fn app_with_cors(state: Arc<ServerState>, rpm: u32, allowed_origins: &[Strin
             "/api/v2/maintenance/index-rebuilds",
             post(super::handlers::maintenance_rebuild_index),
         )
+        // R11: MCP-backed code indexing. The pipeline is injected by the host
+        // (`ServerHooks::code_index`); the route topology stays here so the
+        // OpenAPI parity gate covers it.
+        .route("/api/v2/code/index", post(super::handlers::code_index))
         .layer(middleware::from_fn(super::middleware::auth_middleware))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
@@ -335,6 +359,9 @@ pub fn app_with_cors(state: Arc<ServerState>, rpm: u32, allowed_origins: &[Strin
             super::middleware::request_metrics_middleware,
         ))
         .layer(Extension(auth_state))
+        // R11: always present (None included) so the code-index handler's
+        // `Extension<Option<CodeIndexFn>>` extractor never fails.
+        .layer(Extension(code_index))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state)
 }
