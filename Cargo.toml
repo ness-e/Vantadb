@@ -825,6 +825,7 @@ members = [
     "vantadb-ffi-core",
     "vanta-memory",
     "vanta-proxy",
+    "vantadb-code",
 ]
 # fuzz/ is intentionally outside the workspace: cargo-fuzz requires nightly + Linux sanitizers.
 # Run with: cargo +nightly fuzz run <target>  (in the fuzz/ directory on Linux)
@@ -857,6 +858,7 @@ vantadb = { path = ".", version = "0.10.0", default-features = false }
 vanta-memory = { path = "vanta-memory", version = "0.10.0", default-features = false }
 vantadb-ffi-core = { path = "vantadb-ffi-core" }
 vantadb-mcp = { path = "vantadb-mcp" }
+vantadb-code = { path = "vantadb-code" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", default-features = false }

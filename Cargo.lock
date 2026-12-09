@@ -5784,6 +5784,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vantadb-code"
+version = "0.10.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vantadb",
+]
+
+[[package]]
 name = "vantadb-ffi-core"
 version = "0.10.0"
 
@@ -5802,6 +5812,7 @@ dependencies = [
  "tracing",
  "vanta-memory",
  "vantadb",
+ "vantadb-code",
 ]
 
 [[package]]
