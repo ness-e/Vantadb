@@ -844,6 +844,19 @@ fn code_files_empty_namespace_returns_empty_list_without_error() {
         "{payload}"
     );
     assert!(payload["next_cursor"].is_null(), "{payload}");
+
+    // An explicit null keeps the listing mode: only a real array switches.
+    let null_files = files_payload(call(
+        "code_files",
+        json!({"namespace": "ghost", "files": null}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(null_files["count"], 0, "{null_files}");
+    assert!(
+        null_files["tests"].is_null(),
+        "listing shape, not the affected one: {null_files}"
+    );
 }
 
 #[test]
@@ -885,6 +898,317 @@ fn code_files_orders_by_pagerank_and_exposes_rank() {
         "the module imported by many leads the listing: {payload}"
     );
     assert!(ranks[0] > 0.0, "the hub carries a real rank: {ranks:?}");
+}
+
+// ── code_files affected mode: test selection by changed files (FIND-1072) ──
+//
+// `files: [paths]` switches `code_files` from listing to test selection: the
+// changed files seed a reverse walk over `imports` (who imports them,
+// transitively) and every test symbol linked by `tested_by` to a symbol of an
+// affected file is reported. Fail-open: an incomplete coverage (unindexed
+// file, tree changed on disk, capped walk) returns `complete: false` and
+// recommends the full suite instead of a short list.
+
+/// Repo where `b.py` imports `a.py`, `test_b.py` imports and tests `b.py`,
+/// and `c.py`/`test_c.py` are an unrelated pair: changing `a.py` must select
+/// only `test_b.py`'s test.
+fn affected_repo() -> tempfile::TempDir {
+    write_repo(&[
+        ("a.py", "def helper():\n    return 1\n"),
+        (
+            "b.py",
+            "from a import helper\n\n\ndef run():\n    return helper()\n",
+        ),
+        ("c.py", "def other():\n    return 2\n"),
+        (
+            "test_b.py",
+            "from b import run\n\n\ndef test_run():\n    assert run() == 1\n",
+        ),
+        (
+            "test_c.py",
+            "from c import other\n\n\ndef test_other():\n    assert other() == 2\n",
+        ),
+    ])
+}
+
+/// Test keys selected by `code_files {files}` (or empty when the call failed).
+fn selected_test_keys(payload: &Value) -> Vec<String> {
+    payload["tests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tests must be an array: {payload}"))
+        .iter()
+        .map(|t| t["key"].as_str().expect("test key").to_string())
+        .collect()
+}
+
+#[test]
+fn code_files_affected_selects_tests_of_transitive_importers() {
+    let (_dir, storage) = setup_storage();
+    let repo = affected_repo();
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 5, "{rep}");
+
+    // `./a.py` exercises the path normalization (records store `a.py`),
+    // the duplicate proves the dedupe, and 999 proves the depth clamp.
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["./a.py", "a.py"], "max_depth": 999}),
+        &storage,
+        &cfg,
+    ));
+
+    assert_eq!(payload["mode"], "affected", "{payload}");
+    assert_eq!(payload["files"], json!(["a.py"]), "{payload}");
+    assert_eq!(payload["max_depth"], 10, "depth is clamped: {payload}");
+    assert_eq!(
+        payload["complete"], true,
+        "a freshly indexed tree backs the selection: {payload}"
+    );
+    assert!(
+        payload["fallback_reason"].is_null(),
+        "a complete selection has no fallback: {payload}"
+    );
+    assert_eq!(
+        selected_test_keys(&payload),
+        vec!["sym:test_b.py#def:test_run"],
+        "only the tests of importers of a.py (b.py is depth 1, test_b.py depth 2): {payload}"
+    );
+    assert_eq!(payload["tests"][0]["path"], "test_b.py", "{payload}");
+    assert_eq!(
+        payload["tests"][0]["covers"],
+        json!(["sym:b.py#def:run"]),
+        "the test declares what it covers: {payload}"
+    );
+}
+
+#[test]
+fn code_files_affected_normalizes_windows_separators_and_dedupes() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("pkg/a.py", "def helper():\n    return 1\n"),
+        (
+            "pkg/b.py",
+            "from a import helper\n\n\ndef run():\n    return helper()\n",
+        ),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 2, "{rep}");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["pkg\\a.py", "pkg/a.py", "./pkg/a.py"]}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        payload["files"],
+        json!(["pkg/a.py"]),
+        "backslashes normalized, duplicates dropped, order kept: {payload}"
+    );
+    assert_eq!(payload["complete"], true, "{payload}");
+}
+
+#[test]
+fn code_files_affected_includes_the_tests_of_a_changed_test_file() {
+    let (_dir, storage) = setup_storage();
+    let repo = affected_repo();
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 5, "{rep}");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["test_b.py"]}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(payload["complete"], true, "{payload}");
+    assert_eq!(
+        selected_test_keys(&payload),
+        vec!["sym:test_b.py#def:test_run"],
+        "a changed test file selects its own tests: {payload}"
+    );
+}
+
+#[test]
+fn code_files_affected_fails_open_when_the_index_generation_is_stale() {
+    let (_dir, storage) = setup_storage();
+    let repo = affected_repo();
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 5, "{rep}");
+
+    // Simulate a file record written by an older chunker generation (one
+    // predating the `tested_by` edges), keeping every other field: only the
+    // generation is stale, the tree on disk still matches.
+    let db = embedded(&storage);
+    let record = db
+        .get("codeidx", "file:a.py")
+        .expect("get")
+        .expect("file record");
+    let mut metadata = record.metadata.clone();
+    metadata.insert("chunker_version".into(), SdkValue::String("0".into()));
+    let mut legacy = vantadb::sdk::MemoryInput::new("codeidx", "file:a.py", record.payload.clone());
+    legacy.metadata = metadata;
+    db.put(legacy).expect("put legacy-generation file record");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["a.py"]}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        payload["complete"], false,
+        "a generation without tested_by cannot back a subset: {payload}"
+    );
+    assert!(
+        payload["fallback_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("chunker generation")),
+        "the reason declares the stale generation: {payload}"
+    );
+}
+
+#[test]
+fn code_files_affected_fails_open_for_unindexed_files() {
+    let (_dir, storage) = setup_storage();
+    let repo = affected_repo();
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 5, "{rep}");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["ghost.py"]}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        payload["complete"], false,
+        "an unindexed file makes the selection incomplete: {payload}"
+    );
+    assert!(
+        payload["fallback_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("not indexed")),
+        "the reason names the unindexed file: {payload}"
+    );
+    assert!(
+        payload["recommendation"]
+            .as_str()
+            .is_some_and(|r| r.contains("full suite")),
+        "fail-open recommends the full suite, never a short safe list: {payload}"
+    );
+    assert!(selected_test_keys(&payload).is_empty(), "{payload}");
+}
+
+#[test]
+fn code_files_affected_fails_open_when_the_tree_changed_since_the_index() {
+    let (_dir, storage) = setup_storage();
+    let repo = affected_repo();
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 5, "{rep}");
+
+    // Edit after indexing: the graph may no longer match the tree.
+    std::fs::write(repo.path().join("a.py"), "def helper():\n    return 42\n").expect("edit a.py");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["a.py"]}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        payload["complete"], false,
+        "a tree that changed since the index is not a safe basis: {payload}"
+    );
+    assert!(
+        payload["fallback_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("changed on disk")),
+        "the reason declares the stale tree: {payload}"
+    );
+}
+
+#[test]
+fn code_files_affected_fails_open_when_the_import_walk_is_capped() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("a.py", "def helper():\n    return 1\n"),
+        (
+            "b.py",
+            "from a import helper\n\n\ndef run():\n    return helper()\n",
+        ),
+        (
+            "c.py",
+            "from b import run\n\n\ndef top():\n    return run()\n",
+        ),
+        (
+            "test_c.py",
+            "from c import top\n\n\ndef test_top():\n    assert top() == 1\n",
+        ),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 4, "{rep}");
+
+    let payload = files_payload(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["a.py"], "max_depth": 1}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        payload["complete"], false,
+        "a capped walk hides deeper importers: {payload}"
+    );
+    assert!(
+        payload["fallback_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("max_depth")),
+        "the reason declares the cap: {payload}"
+    );
+    assert!(
+        !selected_test_keys(&payload).contains(&"sym:test_c.py#def:test_top".to_string()),
+        "the test beyond the cap is not silently claimed: {payload}"
+    );
+}
+
+#[test]
+fn code_files_affected_rejects_malformed_files_argument() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    for bad in [
+        json!({"namespace": "codeidx", "files": []}),
+        json!({"namespace": "codeidx", "files": "a.py"}),
+        json!({"namespace": "codeidx", "files": [42]}),
+    ] {
+        match call("code_files", bad.clone(), &storage, &cfg) {
+            // Invalid params (JSON-RPC error), never a listing result.
+            Err(v) => {
+                let err = v["message"].as_str().unwrap_or_default();
+                assert!(
+                    err.contains("files"),
+                    "the invalid-params error names the argument: {bad} → {err}"
+                );
+            }
+            Ok(v) => panic!("a malformed files argument must be rejected: {bad} → {v}"),
+        }
+    }
+
+    // `max_depth` is validated when the affected mode reads it: no silent default.
+    let err = msg(call(
+        "code_files",
+        json!({"namespace": "codeidx", "files": ["a.py"], "max_depth": "5"}),
+        &storage,
+        &cfg,
+    ));
+    assert!(err.contains("max_depth"), "{err}");
 }
 
 // ── code_status: declared freshness (R13 / FIND-1031b) ─────────────────────

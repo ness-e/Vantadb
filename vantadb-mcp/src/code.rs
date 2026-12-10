@@ -24,16 +24,33 @@ use crate::validation::{
     error_content, error_content_vanta, serialize_content, text_content, validate_identifier,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use vantadb::graph::TraversalDirection;
-use vantadb::sdk::{Embedded, FilterOp, MemoryFilterItem, MemoryListOptions, Value as SdkValue};
+use vantadb::sdk::{
+    Embedded, FilterOp, MemoryFilterItem, MemoryListOptions, NodeRecord, Value as SdkValue,
+};
 use vantadb::storage::StorageEngine;
 
 /// Default traversal depth for `code_impact`.
 const IMPACT_DEFAULT_DEPTH: usize = 3;
 /// Hard cap for `code_impact` depth — keeps a runaway traversal bounded.
 const IMPACT_MAX_DEPTH: usize = 10;
+
+/// Edge label between a file and a file it imports (`vantadb-code`).
+const EDGE_IMPORTS: &str = "imports";
+/// Edge label from a file record to each symbol it declares (`vantadb-code`).
+const EDGE_DEFINES: &str = "defines";
+/// Edge label from a test symbol to the code symbol it covers (`vantadb-code`).
+const EDGE_TESTED_BY: &str = "tested_by";
+/// Default import depth of the `code_files` affected-tests walk.
+const AFFECTED_DEFAULT_DEPTH: usize = 5;
+/// Hard cap for the affected-tests walk depth.
+const AFFECTED_MAX_DEPTH: usize = 10;
+/// Cap of files visited by the affected-tests walk (importers closure).
+const AFFECTED_MAX_FILES: usize = 200;
+/// Cap of tests reported by the affected-tests selection.
+const AFFECTED_MAX_TESTS: usize = 100;
 
 /// Tool definitions for `tools/list` (MEM-32).
 pub(crate) fn code_tool_definitions() -> Vec<Value> {
@@ -169,7 +186,7 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_files",
-            "description": "Lists the source files indexed in a namespace by code_index: one entry per file record with path, rank (PageRank over the file-to-file `imports` graph; 0 when unranked), language and symbol_count, ordered by rank descending (ties by path). Paginated with a numeric offset cursor. Read-only.",
+            "description": "Lists the source files indexed in a namespace by code_index: one entry per file record with path, rank (PageRank over the file-to-file `imports` graph; 0 when unranked), language and symbol_count, ordered by rank descending (ties by path). Paginated with a numeric offset cursor. With `files` (repo-relative, `/`-separated paths, e.g. the changed files of a diff) it instead selects the affected tests: it walks the `imports` graph backwards from those files (who imports them, transitively, up to `max_depth`) and collects every test symbol linked by `tested_by` edges to a symbol of an affected file. The affected response is `{files, max_depth, tests: [{path, key, covers}], complete, fallback_reason, recommendation}`. Fail-open: `complete` is false (and `recommendation` is the full suite) whenever the index cannot back a safe subset — a requested file is not indexed, file records come from another chunker generation, the tree changed on disk since the index, the walk was truncated or capped, or a graph node is unavailable. Read-only.",
             "annotations": {
                 "title": "Code Files",
                 "readOnlyHint": true,
@@ -182,7 +199,9 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "namespace": { "type": "string", "description": "Namespace holding the code_index records" },
                     "limit": { "type": "number", "description": "Max files per page (default 100, capped by server config)" },
-                    "cursor": { "type": "number", "description": "Numeric offset cursor from a previous page's next_cursor" }
+                    "cursor": { "type": "number", "description": "Numeric offset cursor from a previous page's next_cursor" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Changed files of a diff: switches to affected-test selection instead of listing" },
+                    "max_depth": { "type": "number", "description": "Max import hops for the affected walk (default 5, capped at 10)" }
                 },
                 "required": ["namespace"]
             }
@@ -360,6 +379,13 @@ pub(crate) fn handle_code_tool(
             let namespace = required_str(args, "namespace")?;
             validate_identifier(namespace, "namespace", config.max_namespace_length)
                 .map_err(|e| e.to_json())?;
+            // A `files` list switches the tool from listing to test selection
+            // for a diff (FIND-1072): the listing args are not read then.
+            if args.get("files").is_some_and(|files| !files.is_null()) {
+                let payload = affected_tests_payload(&embedded, namespace, args, config)
+                    .map_err(|e| e.to_json())?;
+                return Ok(text_content(serialize_content(&payload)));
+            }
             let raw_limit = args["limit"]
                 .as_u64()
                 .unwrap_or(config.default_list_limit as u64);
@@ -370,36 +396,11 @@ pub(crate) fn handle_code_tool(
             // descending), and the engine cursor cannot order by a metadata
             // field. File records are bounded by the indexing caps, so the
             // full load is bounded too.
-            let mut files: Vec<Value> = Vec::new();
-            let mut cursor: Option<usize> = None;
-            loop {
-                let page = embedded.list(
-                    namespace,
-                    MemoryListOptions {
-                        // `code_index` writes one record per file with
-                        // `kind=file`; the filter keeps the scan off the
-                        // per-symbol records.
-                        filter_ops: Some(vec![MemoryFilterItem {
-                            field: "kind".into(),
-                            op: FilterOp::Eq,
-                            value: SdkValue::String("file".into()),
-                        }]),
-                        limit: 500,
-                        cursor,
-                        ..MemoryListOptions::default()
-                    },
-                );
-                match page {
-                    Ok(page) => {
-                        files.extend(page.records.iter().filter_map(file_entry));
-                        cursor = page.next_cursor;
-                        if cursor.is_none() {
-                            break;
-                        }
-                    }
-                    Err(e) => return Ok(error_content_vanta(e)),
-                }
-            }
+            let records = match load_indexed_files(&embedded, namespace) {
+                Ok(records) => records,
+                Err(e) => return Ok(error_content_vanta(e)),
+            };
+            let mut files: Vec<Value> = records.iter().filter_map(file_entry).collect();
             // Rank descending, path ascending: deterministic and stable
             // across pages (a page is a slice of this order, never a re-sort).
             files.sort_by(|a, b| {
@@ -437,6 +438,466 @@ pub(crate) fn handle_code_tool(
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
+/// Every `kind=file` record `code_index` wrote in `namespace`, in engine page
+/// order. Shared by the `code_files` listing and its affected-tests mode: the
+/// records are bounded by the indexing caps, so the full load is bounded.
+fn load_indexed_files(
+    embedded: &Embedded,
+    namespace: &str,
+) -> Result<Vec<vantadb::sdk::MemoryRecord>, vantadb::Error> {
+    let mut files = Vec::new();
+    let mut cursor: Option<usize> = None;
+    loop {
+        let page = embedded.list(
+            namespace,
+            MemoryListOptions {
+                // `code_index` writes one record per file with `kind=file`;
+                // the filter keeps the scan off the per-symbol records.
+                filter_ops: Some(vec![MemoryFilterItem {
+                    field: "kind".into(),
+                    op: FilterOp::Eq,
+                    value: SdkValue::String("file".into()),
+                }]),
+                limit: 500,
+                cursor,
+                ..MemoryListOptions::default()
+            },
+        )?;
+        // `kind=file` is the authoritative marker; the `file:` key prefix is
+        // the second guard against a foreign record declaring the metadata.
+        files.extend(
+            page.records
+                .into_iter()
+                .filter(|record| record.key.starts_with("file:")),
+        );
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(files)
+}
+
+// ── `code_files` affected-tests mode (FIND-1072) ─────────────────────────
+
+/// Reverse `imports` walk result: see [`importer_closure`].
+struct ImporterClosure {
+    /// Visited files (node ids) in BFS order.
+    files: Vec<u128>,
+    /// `defines` symbol ids per visited file.
+    symbols: BTreeMap<u128, Vec<u128>>,
+    /// The walk stopped on `max_depth` with importers left unvisited.
+    depth_capped: bool,
+    /// The walk stopped on [`AFFECTED_MAX_FILES`].
+    files_capped: bool,
+    /// Visited ids whose graph node was unavailable (dangling record).
+    missing_nodes: usize,
+}
+
+/// Affected-test selection for a diff (FIND-1072): given the changed files,
+/// the tests that cover them.
+///
+/// The direction matters: a changed file affects the files that IMPORT it, so
+/// the walk follows `imports` backwards; from every affected file's symbols,
+/// the tests are read off the `tested_by` edges (test → code, both halves).
+///
+/// Fail-open by contract: `complete` is true only when the index coverage
+/// backs the subset (every requested file indexed, file records of the current
+/// chunker generation, tree unchanged on disk, walk not capped, every graph
+/// node readable). Any doubt returns `complete: false` with the reasons and
+/// the full-suite recommendation, never a short list presented as safe.
+fn affected_tests_payload(
+    embedded: &Embedded,
+    namespace: &str,
+    args: &Value,
+    config: &McpConfig,
+) -> Result<Value, McpError> {
+    let requested = requested_paths(&args["files"], config)?;
+    let max_depth = match args.get("max_depth") {
+        None | Some(Value::Null) => AFFECTED_DEFAULT_DEPTH,
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| McpError::invalid_params("'max_depth' must be a non-negative integer"))?
+            as usize,
+    }
+    .clamp(1, AFFECTED_MAX_DEPTH);
+
+    let records = load_indexed_files(embedded, namespace).map_err(McpError::from)?;
+    // A record built by another chunker generation may predate `tested_by`
+    // (v6): the edge graph of that file is not trustworthy for selection.
+    // `None` counts as stale, same rule as `code_status`'s freshness verdict.
+    let stale_generation = records
+        .iter()
+        .filter(|record| {
+            !matches!(
+                record.metadata.get("chunker_version"),
+                Some(SdkValue::String(version)) if version == vantadb_code::CHUNKER_VERSION
+            )
+        })
+        .count();
+    let by_path: BTreeMap<String, &vantadb::sdk::MemoryRecord> = records
+        .iter()
+        .filter_map(|record| file_path(record).map(|path| (path, record)))
+        .collect();
+    let by_id: BTreeMap<u128, &vantadb::sdk::MemoryRecord> = records
+        .iter()
+        .map(|record| (record.node_id, record))
+        .collect();
+
+    let mut reasons: Vec<String> = Vec::new();
+    if stale_generation > 0 {
+        reasons.push(format!(
+            "{stale_generation} file record(s) were built by another chunker generation (run code_index): tested_by edges may be missing"
+        ));
+    }
+    let requested: Vec<String> = if requested.len() > AFFECTED_MAX_FILES {
+        reasons.push(format!(
+            "changed-file list capped at {AFFECTED_MAX_FILES} ({} given)",
+            requested.len()
+        ));
+        requested.into_iter().take(AFFECTED_MAX_FILES).collect()
+    } else {
+        requested
+    };
+
+    let mut seeds: Vec<u128> = Vec::new();
+    for path in &requested {
+        match by_path.get(path.as_str()) {
+            Some(record) => seeds.push(record.node_id),
+            None => reasons.push(format!("file not indexed: {path}")),
+        }
+    }
+    reasons.extend(disk_coverage_reasons(embedded, namespace));
+
+    let closure = importer_closure(embedded, &seeds, max_depth)?;
+    if closure.depth_capped {
+        reasons.push(format!(
+            "import walk hit max_depth {max_depth}: deeper importers were not visited"
+        ));
+    }
+    if closure.files_capped {
+        reasons.push(format!("import walk capped at {AFFECTED_MAX_FILES} files"));
+    }
+    if closure.missing_nodes > 0 {
+        reasons.push(format!(
+            "{} file node(s) unavailable during the walk: the index is inconsistent",
+            closure.missing_nodes
+        ));
+    }
+
+    let mut incomplete = 0usize;
+    for id in &closure.files {
+        let Some(record) = by_id.get(id) else {
+            continue;
+        };
+        // A symbol the manifest declares but no `defines` edge reaches is
+        // invisible to the test selection.
+        if manifest_symbols(record) > closure.symbols.get(id).map_or(0, Vec::len) {
+            incomplete += 1;
+        }
+    }
+    if incomplete > 0 {
+        reasons.push(format!(
+            "{incomplete} affected file(s) have symbols unreachable via defines edges: the symbol graph is incomplete"
+        ));
+    }
+
+    // One node read per symbol of the affected files: `tested_by` halves name
+    // both endpoints (reverse half = the covering test, forward = covered).
+    let mut symbol_keys: BTreeMap<u128, String> = BTreeMap::new();
+    let mut covers: BTreeMap<u128, BTreeSet<u128>> = BTreeMap::new();
+    let mut missing_symbols = 0usize;
+    for symbols in closure.symbols.values() {
+        for symbol_id in symbols {
+            let Some(node) = embedded.get_node(*symbol_id).map_err(McpError::from)? else {
+                missing_symbols += 1;
+                continue;
+            };
+            if let Some(key) = node_key(&node) {
+                symbol_keys.insert(*symbol_id, key);
+            }
+            for edge in node
+                .edges
+                .iter()
+                .filter(|edge| edge.label == EDGE_TESTED_BY)
+            {
+                if edge.reverse {
+                    covers.entry(edge.target).or_default().insert(*symbol_id);
+                } else {
+                    covers.entry(*symbol_id).or_default().insert(edge.target);
+                }
+            }
+        }
+    }
+
+    let mut entries: Vec<(String, String, Vec<String>)> = Vec::new();
+    for (test_id, covered) in &covers {
+        let Some(node) = embedded.get_node(*test_id).map_err(McpError::from)? else {
+            missing_symbols += 1;
+            continue;
+        };
+        let key = node_key(&node).unwrap_or_else(|| test_id.to_string());
+        let path = node_path(&node).unwrap_or_default();
+        let mut covered_keys: Vec<String> = Vec::new();
+        for id in covered {
+            match resolve_symbol_key(embedded, &mut symbol_keys, *id)? {
+                Some(covered_key) => covered_keys.push(covered_key),
+                None => missing_symbols += 1,
+            }
+        }
+        covered_keys.sort();
+        covered_keys.dedup();
+        entries.push((path, key, covered_keys));
+    }
+    if missing_symbols > 0 {
+        reasons.push(format!(
+            "{missing_symbols} symbol/test node(s) unavailable: the index is inconsistent"
+        ));
+    }
+    entries.sort();
+    if entries.len() > AFFECTED_MAX_TESTS {
+        reasons.push(format!(
+            "test list capped at {AFFECTED_MAX_TESTS} ({} affected)",
+            entries.len()
+        ));
+        entries.truncate(AFFECTED_MAX_TESTS);
+    }
+
+    let complete = reasons.is_empty();
+    Ok(json!({
+        "namespace": namespace,
+        "mode": "affected",
+        "files": requested,
+        "max_depth": max_depth,
+        "tests": entries
+            .into_iter()
+            .map(|(path, key, covers)| json!({ "path": path, "key": key, "covers": covers }))
+            .collect::<Vec<Value>>(),
+        "complete": complete,
+        "fallback_reason": if complete { Value::Null } else { json!(reasons.join("; ")) },
+        // Fail-open: an incomplete selection recommends the full suite.
+        "recommendation": if complete {
+            Value::Null
+        } else {
+            json!("run the full suite: the index coverage is insufficient for a safe subset")
+        },
+    }))
+}
+
+/// Parse and normalize the `files` argument: repo-relative, `/`-separated
+/// paths as `code_index` stores them, deduplicated, each bounded by the key
+/// length limit. A malformed list is an invalid-params error.
+fn requested_paths(files: &Value, config: &McpConfig) -> Result<Vec<String>, McpError> {
+    let raw = files.as_array().ok_or_else(|| {
+        McpError::invalid_params("'files' must be an array of repo-relative paths")
+    })?;
+    let mut requested: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for value in raw {
+        let path = value
+            .as_str()
+            .ok_or_else(|| McpError::invalid_params("'files' entries must be strings"))?;
+        let normalized = normalize_repo_path(path);
+        if normalized.is_empty() {
+            return Err(McpError::invalid_params(
+                "'files' entries must not be empty",
+            ));
+        }
+        if normalized.len() > config.max_key_length {
+            return Err(McpError::invalid_params(format!(
+                "'files' entry exceeds max_key_length ({}): {normalized}",
+                config.max_key_length
+            )));
+        }
+        // Dedupe via the set (O(log n)), keeping the caller's order for the echo.
+        if seen.insert(normalized.clone()) {
+            requested.push(normalized);
+        }
+    }
+    if requested.is_empty() {
+        return Err(McpError::invalid_params("'files' must not be empty"));
+    }
+    Ok(requested)
+}
+
+/// Normalize a caller path to the repo-relative, `/`-separated form the file
+/// records store (`rel_path` in `vantadb-code`): backslashes become slashes,
+/// `./` prefixes and leading slashes are dropped. Nothing else is guessed: a
+/// path that still does not match is reported as not indexed.
+fn normalize_repo_path(path: &str) -> String {
+    let slashed = path.replace('\\', "/");
+    let mut normalized = slashed.as_str();
+    while let Some(rest) = normalized.strip_prefix("./") {
+        normalized = rest;
+    }
+    normalized.trim_start_matches('/').to_string()
+}
+
+/// Reverse `imports` walk from `seeds`: every file that (transitively) imports
+/// one of them, up to `max_depth` hops and [`AFFECTED_MAX_FILES`] files.
+///
+/// The `imports` edge points importer → imported, so the reverse half on the
+/// imported file names its importer. Both caps are reported to the caller,
+/// which must fail open when either cut the walk.
+fn importer_closure(
+    embedded: &Embedded,
+    seeds: &[u128],
+    max_depth: usize,
+) -> Result<ImporterClosure, McpError> {
+    let mut visited: BTreeSet<u128> = seeds.iter().copied().collect();
+    let mut queue: VecDeque<(u128, usize)> = seeds.iter().map(|id| (*id, 0)).collect();
+    let mut files: Vec<u128> = Vec::new();
+    let mut symbols: BTreeMap<u128, Vec<u128>> = BTreeMap::new();
+    let mut depth_capped = false;
+    let mut files_capped = false;
+
+    while let Some((id, depth)) = queue.pop_front() {
+        let Some(node) = embedded.get_node(id).map_err(McpError::from)? else {
+            continue;
+        };
+        files.push(id);
+        symbols.insert(
+            id,
+            node.edges
+                .iter()
+                .filter(|edge| !edge.reverse && edge.label == EDGE_DEFINES)
+                .map(|edge| edge.target)
+                .collect(),
+        );
+        for edge in node
+            .edges
+            .iter()
+            .filter(|edge| edge.reverse && edge.label == EDGE_IMPORTS)
+        {
+            if visited.contains(&edge.target) {
+                continue;
+            }
+            if depth >= max_depth {
+                depth_capped = true;
+                continue;
+            }
+            if visited.len() >= AFFECTED_MAX_FILES {
+                files_capped = true;
+                continue;
+            }
+            visited.insert(edge.target);
+            queue.push_back((edge.target, depth + 1));
+        }
+    }
+
+    Ok(ImporterClosure {
+        missing_nodes: visited.len() - files.len(),
+        files,
+        symbols,
+        depth_capped,
+        files_capped,
+    })
+}
+
+/// Coverage of the code index against the tree on disk, as fail-open reasons.
+///
+/// The stat check is the same layer-1 freshness `code_status` reports: a tree
+/// that changed since the index (or an unreadable/unknown root, or a truncated
+/// walk) means the `imports` graph may not match the diff, so the selection
+/// cannot claim completeness.
+fn disk_coverage_reasons(embedded: &Embedded, namespace: &str) -> Vec<String> {
+    match vantadb_code::check_disk_freshness(embedded, namespace) {
+        Ok(vantadb_code::DiskCheck::Checked(report)) => {
+            let mut reasons = Vec::new();
+            if report.truncated {
+                reasons.push("disk walk truncated: freshness is a lower bound".to_string());
+            }
+            if !report.changed.is_empty() {
+                reasons.push(format!(
+                    "{} indexed file(s) changed on disk since the index (run code_watch sync)",
+                    report.changed.len()
+                ));
+            }
+            if !report.missing.is_empty() {
+                reasons.push(format!(
+                    "{} indexed file(s) missing on disk (run code_watch sync)",
+                    report.missing.len()
+                ));
+            }
+            reasons
+        }
+        // No recorded root: nothing indexed, or a truncated pass.
+        Ok(vantadb_code::DiskCheck::Unknown) => {
+            vec!["no recorded index root: the index may be empty or truncated".to_string()]
+        }
+        Ok(vantadb_code::DiskCheck::Unreachable { root, .. }) => {
+            vec![format!("indexed root unreachable: {root}")]
+        }
+        Err(e) => vec![format!("disk freshness check failed: {e}")],
+    }
+}
+
+/// Key of a symbol node, cached: a test's covers may point outside the
+/// affected closure and not have been read yet.
+fn resolve_symbol_key(
+    embedded: &Embedded,
+    cache: &mut BTreeMap<u128, String>,
+    id: u128,
+) -> Result<Option<String>, McpError> {
+    if let Some(key) = cache.get(&id) {
+        return Ok(Some(key.clone()));
+    }
+    let Some(node) = embedded.get_node(id).map_err(McpError::from)? else {
+        return Ok(None);
+    };
+    let key = node_key(&node);
+    if let Some(key) = &key {
+        cache.insert(id, key.clone());
+    }
+    Ok(key)
+}
+
+/// Memory key stored in a graph node's relational fields.
+fn node_key(node: &NodeRecord) -> Option<String> {
+    match node.fields.get("__vanta_key") {
+        Some(SdkValue::String(key)) => Some(key.clone()),
+        _ => None,
+    }
+}
+
+/// Repo path of a `code_index` record: its stored `path` metadata, else the
+/// path embedded in the memory key (`file:{path}` / `sym:{path}#…`).
+fn node_path(node: &NodeRecord) -> Option<String> {
+    match node.fields.get("path") {
+        Some(SdkValue::String(path)) => Some(path.clone()),
+        _ => node_key(node).map(|key| key_path(&key)),
+    }
+}
+
+/// Repo path embedded in a `code_index` memory key.
+fn key_path(key: &str) -> String {
+    let rest = key
+        .strip_prefix("sym:")
+        .or_else(|| key.strip_prefix("file:"))
+        .unwrap_or(key);
+    rest.split('#').next().unwrap_or(rest).to_string()
+}
+
+/// Repo path of a file record: its stored `path` metadata, else the key.
+fn file_path(record: &vantadb::sdk::MemoryRecord) -> Option<String> {
+    match record.metadata.get("path") {
+        Some(SdkValue::String(path)) => Some(path.clone()),
+        _ => record.key.strip_prefix("file:").map(str::to_string),
+    }
+}
+
+/// Symbol keys a file record declares in its manifest (count), falling back to
+/// the declared `symbol_count` of records written before the manifest list.
+fn manifest_symbols(record: &vantadb::sdk::MemoryRecord) -> usize {
+    match record.metadata.get("symbols") {
+        Some(SdkValue::ListString(symbols)) => symbols.len(),
+        _ => match record.metadata.get("symbol_count") {
+            Some(SdkValue::Int(count)) => (*count).max(0) as usize,
+            _ => 0,
+        },
+    }
+}
+
 /// Project a `code_index` file record onto the `code_files` entry shape.
 ///
 /// `kind=file` is the authoritative marker written by `code_index`; the
@@ -448,14 +909,7 @@ fn file_entry(record: &vantadb::sdk::MemoryRecord) -> Option<Value> {
     if !record.key.starts_with("file:") {
         return None;
     }
-    let path = match record.metadata.get("path") {
-        Some(SdkValue::String(path)) => path.clone(),
-        _ => record
-            .key
-            .strip_prefix("file:")
-            .unwrap_or(&record.key)
-            .to_string(),
-    };
+    let path = file_path(record).unwrap_or_else(|| record.key.clone());
     let language = match record.metadata.get("language") {
         Some(SdkValue::String(language)) => language.clone(),
         _ => "unknown".to_string(),
