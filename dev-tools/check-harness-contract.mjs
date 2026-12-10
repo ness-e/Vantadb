@@ -965,29 +965,90 @@ function checkPlanLote() {
   return bad;
 }
 
-// Campos obligatorios de cada task block del plan (plan.md §"Para cada tarea ✅ DO").
+// Campos obligatorios de cada task BLOCK del plan (plan.md §"Para cada tarea ✅ DO").
+//
+// 2026-12-10 — UNA forma por campo. La TABLA es el estado (wave, zona exclusiva,
+// prerequisito, contrato, task file, appetite/effort/prioridad, Cynefin, `Estado`);
+// el BLOQUE es el análisis (verificación, medición, gates, riesgos). Ningún campo
+// vive en los dos lados: lo que es columna NO se exige como bullet. El formato
+// viejo (17 bullets por bloque) no podía satisfacerse junto con el gate de waves,
+// y ningún plan real lo satisfacía.
 const PLAN_TASK_FIELDS = [
-  ["Appetite", /^- \*\*Appetite:\*\*\s*\S/m],
-  ["Esfuerzo", /^- \*\*Esfuerzo:\*\*\s*\S/m],
-  ["Prioridad", /^- \*\*Prioridad:\*\*\s*\S/m],
-  ["Cynefin", /^- \*\*Cynefin:\*\*\s*\S/m],
-  ["Top 3 riesgos", /^- \*\*Top 3 riesgos:\*\*\s*\S/m],
-  ["Archivos clave", /^- \*\*Archivos clave:\*\*\s*\S/m],
   ["Verificación real", /^- \*\*Verificación real:\*\*\s*\S/m],
+  ["Medición", /^- \*\*Medición:\*\*\s*\S/m],
   ["Gate Justificación", /^- \*\*Gate Justificación:\*\*\s*\S/m],
   ["Gate Result", /^- \*\*Gate Result:\*\*\s*\S/m],
-  ["Contrato", /^- \*\*Contrato:\*\*\s*\S/m],
+  ["Top 3 riesgos", /^- \*\*Top 3 riesgos:\*\*\s*\S/m],
   ["Pre-mortem", /^- \*\*Pre-mortem:\*\*\s*\S/m],
   ["Stop conditions", /^- \*\*Stop conditions:\*\*\s*\S/m],
   ["Uphill/Downhill", /^- \*\*Uphill\/Downhill:\*\*\s*\S/m],
   ["DoD multi-nivel", /^- \*\*DoD multi-nivel:\*\*\s*\S/m],
-  ["Task file", /^- \*\*Task file:\*\*\s*\S/m],
-  ["Estado", /^- \*\*Estado:\*\*\s*\S/m],
   ["Risk Register", /\*\*Risk Register:\*\*/],
 ];
 
-function appetiteHours(block) {
-  const line = (block.match(/^- \*\*Appetite:\*\*(.*)$/m) || [])[1] || "";
+// Columnas obligatorias de la tabla de tareas (plan.md §"Formato del plan file").
+// Se reporta por NOMBRE la que falte, no por índice: un header renombrado es el
+// fallo real, y un índice solo dice "columna 7".
+const PLAN_TABLE_COLS = [
+  ["ID", /^id$/],
+  ["Wave", /wave/],
+  ["Ficheros / zona exclusiva", /ficheros|zona/],
+  ["Prerequisito declarado", /prerequisito/],
+  ["Contrato", /contrato/],
+  ["Task file", /task\s*file/],
+  ["Appetite", /appetite/],
+  ["Esfuerzo", /esfuerzo/],
+  ["Prioridad", /prioridad/],
+  ["Cynefin", /cynefin/],
+  ["Estado", /estado/],
+];
+
+// El `Estado` de una tarea es UN token canónico, no prosa.
+const ESTADO_TOKEN = /[⬜⏳✅❌]/;
+// `### Task 1: FIND-955 — descripción` → `FIND-955`
+const TASK_HEADING = /^###\s+Task\s+\d+\s*:\s*`?([^\s`—–]+)/;
+
+/**
+ * La tabla de tareas del plan: la cabecera que más columnas canónicas satisface.
+ * Las otras tablas del plan (Resumen, Risk Register, Iteraciones) no compiten —
+ * ninguna llega a tantas coincidencias.
+ */
+export function planTaskTable(text) {
+  const lines = text.split(/\r?\n/);
+  let best = null;
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!/^\s*\|/.test(lines[i]) || !isSeparator(lines[i + 1])) continue;
+    const header = splitCells(lines[i]).map(normHeader);
+    const cols = {};
+    const missing = [];
+    for (const [name, re] of PLAN_TABLE_COLS) {
+      const k = header.findIndex((h) => re.test(h));
+      if (k >= 0) cols[name] = k;
+      else missing.push(name);
+    }
+    const score = PLAN_TABLE_COLS.length - missing.length;
+    if (!best || score > best.score) best = { line: i + 1, cols, missing, score };
+  }
+  return best;
+}
+
+/** Filas de datos de la tabla de tareas (1-based `line`, `id` sin backticks). */
+export function planTaskRows(text, table) {
+  if (!table) return [];
+  const lines = text.split(/\r?\n/);
+  const rows = [];
+  for (let i = table.line + 1; i < lines.length && /^\s*\|/.test(lines[i]); i++) {
+    if (isSeparator(lines[i])) continue;
+    const cells = splitCells(lines[i]).map((c) => c.trim());
+    const id = (cells[table.cols.ID] || "").replace(/`/g, "").trim();
+    if (!id) continue;
+    rows.push({ line: i + 1, id, cells });
+  }
+  return rows;
+}
+
+function hoursFromAppetite(cell) {
+  const line = String(cell || "");
   if (line.includes("|"))
     return { value: null, reason: "placeholder con alternativas (elegí UN appetite)" };
   if (/max\s*1h/i.test(line)) return { value: 1 };
@@ -996,17 +1057,87 @@ function appetiteHours(block) {
   return { value: null, reason: "no parseable (max 1h | 1d | 3d)" };
 }
 
-function effortHours(block) {
-  const line = (block.match(/^- \*\*Esfuerzo:\*\*(.*)$/m) || [])[1] || "";
-  const marks = line.match(/[🟢🟡🔴]/g) || [];
+function hoursFromEffort(cell) {
+  // `u` es obligatorio: sin él, `[🟢🟡🔴]` se descompone en surrogates y `🔴`
+  // matchea DOS veces → `marks.length !== 1` → todo esfuerzo era "inválido"
+  // (medido 2026-12-10 con el fixture de abajo, que es el que lo cazó).
+  const marks = String(cell || "").match(/[🟢🟡🔴]/gu) || [];
   if (marks.length !== 1) return { value: null, reason: "elegí UN esfuerzo (🟢|🟡|🔴)" };
   return { value: marks[0] === "🟢" ? 1 : marks[0] === "🟡" ? 8 : 16 };
+}
+
+/** Legacy in-diff blocks (Appetite/Esfuerzo as bullets) keep working. */
+function appetiteHours(block) {
+  return hoursFromAppetite((block.match(/^- \*\*Appetite:\*\*(.*)$/m) || [])[1]);
+}
+
+function effortHours(block) {
+  return hoursFromEffort((block.match(/^- \*\*Esfuerzo:\*\*(.*)$/m) || [])[1]);
+}
+
+/**
+ * Forma del plan file (diff-scoped: solo lo AGREGADO en este diff).
+ *
+ * Tres reglas, todas sobre el mismo defecto — un plan que se escribe en un lado
+ * y se lee en el otro:
+ *   (a) la tabla de tareas existe y trae TODAS las columnas canónicas;
+ *   (b) cada fila declara `Estado` como token canónico (⬜ ⏳ ✅ ❌), no prosa;
+ *   (c) tabla y bloques se referencian en las DOS direcciones por ID — un ID sin
+ *       bloque no tiene análisis, un bloque sin fila no tiene estado.
+ */
+export function planShapeViolations(file, text, added) {
+  const bad = [];
+  const hasBlock = added.some((r) => /^### Task\s/.test(r.text));
+  // "una fila de la tabla de tareas" = fila bajo una cabecera con columna `ID`.
+  const hasRow = added.some(
+    ({ line, text: l }) => /^\s*\|/.test(l) && (governingHeader(text, line) || []).includes("id"),
+  );
+  if (!hasBlock && !hasRow) return bad; // el diff no toca nada con forma de tarea
+  const table = planTaskTable(text);
+  if (!table) {
+    bad.push(
+      `${file}: declares tasks but has no task table — the canonical header is | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |`,
+    );
+    return bad;
+  }
+  for (const name of table.missing) bad.push(`${file}: task table missing column "${name}"`);
+  const rows = planTaskRows(text, table);
+  if (table.cols.Estado != null) {
+    for (const r of rows) {
+      const cell = (r.cells[table.cols.Estado] || "").trim();
+      if (!ESTADO_TOKEN.test(cell))
+        bad.push(
+          `${file}:${r.line}: ${
+            r.id
+          } → Estado must be one canonical token (⬜ | ⏳ | ✅ | ❌) — got ${
+            cell ? `"${cell.slice(0, 40)}"` : "(empty)"
+          }`,
+        );
+    }
+  }
+  const headings = [];
+  text.split(/\r?\n/).forEach((l, i) => {
+    if (!/^### Task\s/.test(l)) return;
+    const m = l.match(TASK_HEADING);
+    if (m) headings.push(m[1]);
+    else bad.push(`${file}:${i + 1}: ### Task heading carries no ID — ${l.trim().slice(0, 70)}`);
+  });
+  const ids = rows.map((r) => r.id);
+  for (const id of ids)
+    if (!headings.includes(id))
+      bad.push(`${file}: ${id} → task table row has NO "### Task N: ${id}" block (no analysis)`);
+  for (const id of headings)
+    if (!ids.includes(id))
+      bad.push(`${file}: ${id} → "### Task" block has NO row in the task table (no state)`);
+  return bad;
 }
 
 /**
  * H-09: los campos que plan.md declara obligatorios no pueden existir solo en prosa.
  * Se valida cada `### Task` NUEVO (header en el diff), no los planes históricos:
  * un gate retroactivo rompería todo commit por planes escritos antes del template.
+ * (Los 54 planes archivados y los 4 planes legacy de la raíz quedan fuera por la
+ * misma razón: el gate juzga lo que este diff AGREGA.)
  */
 function checkPlanFields() {
   const bad = [];
@@ -1014,13 +1145,16 @@ function checkPlanFields() {
   for (const r of addedDiffRows()) {
     if (!/^docs\/dev\/plans\/.*\.md$/.test(r.file)) continue;
     if (!byFile.has(r.file)) byFile.set(r.file, []);
-    byFile.get(r.file).push(r.text);
+    byFile.get(r.file).push(r);
   }
-  for (const [file, addedLines] of byFile) {
+  for (const [file, added] of byFile) {
     const path = join(ROOT, file);
     if (!exists(path)) continue;
     const text = read(path);
-    for (const header of addedLines.filter((l) => /^### Task\s/.test(l))) {
+    bad.push(...planShapeViolations(file, text, added));
+    const table = planTaskTable(text);
+    const rowsById = new Map(planTaskRows(text, table).map((r) => [r.id, r]));
+    for (const header of added.filter((r) => /^### Task\s/.test(r.text)).map((r) => r.text)) {
       const start = text.indexOf(header);
       if (start < 0) continue;
       const rest = text.slice(start);
@@ -1037,8 +1171,17 @@ function checkPlanFields() {
       if (!rrRows.some((l) => !/\|\s*[—–-]\s*\|/.test(l))) {
         bad.push(`${file}: ${label} → Risk Register vacío (mínimo un riesgo con Prob×Impacto)`);
       }
-      const a = appetiteHours(block);
-      const e = effortHours(block);
+      // Appetite/Esfuerzo viven en la TABLA; el bloque es el fallback legacy para
+      // un plan que todavía los escribe como bullet dentro de este diff.
+      const id = (header.match(TASK_HEADING) || [])[1];
+      const row = (id && rowsById.get(id)) || null;
+      const cell = (name) => {
+        const k = table && table.cols[name];
+        if (!row || k == null) return null;
+        return (row.cells[k] || "").trim() || null;
+      };
+      const a = cell("Appetite") ? hoursFromAppetite(cell("Appetite")) : appetiteHours(block);
+      const e = cell("Esfuerzo") ? hoursFromEffort(cell("Esfuerzo")) : effortHours(block);
       if (a.value == null) bad.push(`${file}: ${label} → Appetite inválido: ${a.reason}`);
       if (e.value == null) bad.push(`${file}: ${label} → Esfuerzo inválido: ${e.reason}`);
       if (a.value != null && e.value != null && a.value < e.value)
@@ -2204,6 +2347,85 @@ function runSelfTest() {
   ok(
     "laxity: a real assertion is not a comment",
     !isCommentLine("  expect(x).toBeTruthy(); // reason"),
+  );
+
+  // 2026-12-10 — la forma ÚNICA del plan: la tabla es el estado, el bloque es el
+  // análisis, y ambos se referencian por ID en las dos direcciones. Cada fixture
+  // muta UNA cosa del plan canónico y afirma la propiedad, no "hay violación".
+  const PHEAD =
+    "| ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |\n" +
+    "|----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|\n";
+  const PROW =
+    "| FIND-955 | 0 | `.github/workflows/release-wheels.yml` | — | `cargo nextest run -p vantadb` | `docs/dev/tasks/FIND-955.md` | 3d | 🔴 | 🔴 | 🟨 | ⬜ PENDING |";
+  const PBLOCK = [
+    "### Task 1: FIND-955 — Descripción corta",
+    "",
+    "- **Verificación real:** ✅ CÓDIGO-REAL — símbolo existe",
+    "- **Medición:** `rg -c unwrap src/` → 43",
+    "- **Gate Justificación:** bug persistente, fix acotado",
+    "- **Gate Result:** ✅ DO",
+    "- **Top 3 riesgos:** 1. a · 2. b · 3. c",
+    "- **Pre-mortem:** falla 1 / falla 2",
+    "- **Stop conditions:** appetite excedido",
+    "- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps",
+    "- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A",
+    "",
+    "  **Risk Register:**",
+    "  | Prob×Impacto | Riesgo | Respuesta | Trigger |",
+    "  |---|---|---|---|",
+    "  | 🟡×🔴 | toca el hot path | test acotado | 2 iteraciones sin green |",
+    "",
+  ].join("\n");
+  const shape = (md) =>
+    planShapeViolations(
+      "docs/dev/plans/p.md",
+      md,
+      md.split(/\r?\n/).map((text, i) => ({ line: i + 1, text })),
+    );
+  ok(
+    "plan-shape: canonical table + block passes",
+    shape(PHEAD + PROW + "\n" + PBLOCK).length === 0,
+  );
+  ok(
+    "plan-shape: the task table wins over the Resumen table",
+    planTaskTable(`| Resultado | Count |\n|---|---|\n| ✅ DO | 1 |\n\n${PHEAD}${PROW}\n`).missing
+      .length === 0,
+  );
+  const missingEstado = shape(
+    (PHEAD + PROW + "\n" + PBLOCK)
+      .replace("| Cynefin | Estado |", "| Cynefin |")
+      .replace("| 🟨 | ⬜ PENDING |", "| 🟨 |"),
+  );
+  ok(
+    'plan-shape: a missing "Estado" column fails by NAME',
+    missingEstado.length === 1 && /missing column "Estado"/.test(missingEstado[0]),
+  );
+  const proseEstado = shape((PHEAD + PROW + "\n" + PBLOCK).replace("⬜ PENDING", "PENDING"));
+  ok(
+    "plan-shape: a prose Estado cell fails and names the ID",
+    proseEstado.length === 1 && /FIND-955/.test(proseEstado[0]),
+  );
+  const orphanRow = shape(PHEAD + PROW + "\n");
+  ok(
+    "plan-shape: a table row with no ### Task block fails",
+    orphanRow.some((v) => /NO "### Task N: FIND-955" block/.test(v)),
+  );
+  const orphanBlock = shape(PHEAD + PROW + "\n" + PBLOCK.replace(/FIND-955/g, "FIND-956"));
+  ok(
+    "plan-shape: a ### Task block with no table row fails",
+    orphanBlock.some((v) => /"### Task" block has NO row/.test(v)),
+  );
+  ok(
+    "plan-shape: appetite/effort are read from the TABLE cells",
+    hoursFromAppetite("1d").value === 8 &&
+      hoursFromEffort("🔴").value === 16 &&
+      hoursFromAppetite("3d").value === 24 &&
+      hoursFromEffort("🔴").value <= hoursFromAppetite("3d").value,
+  );
+  ok(
+    "plan-shape: the legacy bullet Appetite/Esfuerzo fallback still parses",
+    appetiteHours("- **Appetite:** max 1h").value === 1 &&
+      effortHours("- **Esfuerzo:** 🟡 1d").value === 8,
   );
 
   let failed = 0;
