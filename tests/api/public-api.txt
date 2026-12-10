@@ -5978,6 +5978,57 @@ impl core::marker::Unpin for vantadb::DedupPolicy
 impl core::marker::UnsafeUnpin for vantadb::DedupPolicy
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::DedupPolicy
 impl core::panic::unwind_safe::UnwindSafe for vantadb::DedupPolicy
+#[non_exhaustive] pub enum vantadb::sdk::EdgeEvidenceStatus
+pub vantadb::sdk::EdgeEvidenceStatus::Attached
+pub vantadb::sdk::EdgeEvidenceStatus::Orphaned
+pub vantadb::sdk::EdgeEvidenceStatus::Stale
+impl core::clone::Clone for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EdgeEvidenceStatus
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidenceStatus
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::Send for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::Sync for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidenceStatus
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidenceStatus
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidenceStatus
+#[non_exhaustive] pub enum vantadb::sdk::EvidenceOrigin
+pub vantadb::sdk::EvidenceOrigin::Ast
+pub vantadb::sdk::EvidenceOrigin::Heuristic
+pub vantadb::sdk::EvidenceOrigin::Model
+pub vantadb::sdk::EvidenceOrigin::Unknown
+impl core::clone::Clone for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EvidenceOrigin
+impl core::cmp::PartialEq for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EvidenceOrigin
+impl core::marker::StructuralPartialEq for vantadb::sdk::EvidenceOrigin
+impl serde_core::ser::Serialize for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EvidenceOrigin
+impl core::marker::Send for vantadb::sdk::EvidenceOrigin
+impl core::marker::Sync for vantadb::sdk::EvidenceOrigin
+impl core::marker::Unpin for vantadb::sdk::EvidenceOrigin
+impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceOrigin
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceOrigin
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceOrigin
 pub enum vantadb::sdk::FilterOp
 pub vantadb::sdk::FilterOp::Eq
 pub vantadb::sdk::FilterOp::Gt
@@ -6422,6 +6473,89 @@ impl core::marker::Unpin for vantadb::Capabilities
 impl core::marker::UnsafeUnpin for vantadb::Capabilities
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::Capabilities
 impl core::panic::unwind_safe::UnwindSafe for vantadb::Capabilities
+pub struct vantadb::sdk::EdgeEvidence
+pub vantadb::sdk::EdgeEvidence::candidates: alloc::vec::Vec<vantadb::sdk::EvidenceCandidate>
+pub vantadb::sdk::EdgeEvidence::confidence: core::option::Option<f32>
+pub vantadb::sdk::EdgeEvidence::origin: vantadb::sdk::EvidenceOrigin
+pub vantadb::sdk::EdgeEvidence::producer: core::option::Option<alloc::string::String>
+pub vantadb::sdk::EdgeEvidence::reported_weight: core::option::Option<f32>
+pub vantadb::sdk::EdgeEvidence::span: core::option::Option<vantadb::sdk::EvidenceSpan>
+pub vantadb::sdk::EdgeEvidence::strategy: core::option::Option<alloc::string::String>
+impl core::clone::Clone for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidence
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidence
+impl core::marker::Send for vantadb::sdk::EdgeEvidence
+impl core::marker::Sync for vantadb::sdk::EdgeEvidence
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidence
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidence
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidence
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidence
+pub struct vantadb::sdk::EdgeEvidenceRecord
+pub vantadb::sdk::EdgeEvidenceRecord::edge_created_at_ms: u64
+pub vantadb::sdk::EdgeEvidenceRecord::evidence: vantadb::sdk::EdgeEvidence
+pub vantadb::sdk::EdgeEvidenceRecord::label: alloc::string::String
+pub vantadb::sdk::EdgeEvidenceRecord::recorded_at_ms: u64
+pub vantadb::sdk::EdgeEvidenceRecord::source: u128
+pub vantadb::sdk::EdgeEvidenceRecord::status: vantadb::sdk::EdgeEvidenceStatus
+pub vantadb::sdk::EdgeEvidenceRecord::target: u128
+impl core::clone::Clone for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidenceRecord
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::Send for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::Sync for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidenceRecord
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidenceRecord
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidenceRecord
+pub struct vantadb::sdk::EdgeEvidenceReport
+pub vantadb::sdk::EdgeEvidenceReport::attached: u64
+pub vantadb::sdk::EdgeEvidenceReport::corrupt: u64
+pub vantadb::sdk::EdgeEvidenceReport::deleted: u64
+pub vantadb::sdk::EdgeEvidenceReport::errors: u64
+pub vantadb::sdk::EdgeEvidenceReport::foreign: u64
+pub vantadb::sdk::EdgeEvidenceReport::orphaned: u64
+pub vantadb::sdk::EdgeEvidenceReport::scanned: u64
+pub vantadb::sdk::EdgeEvidenceReport::stale: u64
+impl core::clone::Clone for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EdgeEvidenceReport
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidenceReport
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EdgeEvidenceReport where vantadb::sdk::EdgeEvidenceReport: core::default::Default
+pub fn vantadb::sdk::EdgeEvidenceReport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::Send for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::Sync for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidenceReport
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidenceReport
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidenceReport
 pub struct vantadb::sdk::EdgeRecord
 pub vantadb::sdk::EdgeRecord::created_at_ms: u64
 pub vantadb::sdk::EdgeRecord::label: alloc::string::String
@@ -6451,11 +6585,14 @@ impl vantadb::Embedded
 pub fn vantadb::Embedded::add_edge(&self, u128, u128, &str, core::option::Option<f32>, core::option::Option<u64>) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::collect_graph_nodes(&self) -> vantadb::error::Result<alloc::vec::Vec<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::delete_node(&self, u128, &str) -> vantadb::error::Result<()>
+pub fn vantadb::Embedded::get_edge_evidence(&self, u128, u128, &str) -> vantadb::error::Result<core::option::Option<vantadb::sdk::EdgeEvidenceRecord>>
 pub fn vantadb::Embedded::get_node(&self, u128) -> vantadb::error::Result<core::option::Option<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::insert_node(&self, vantadb::NodeInput) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::optimizer_config(&self) -> vantadb::storage::engine::SegmentOptimizerConfig
 pub fn vantadb::Embedded::pipeline(&self, vantadb::PipelineMode) -> vantadb::error::Result<vantadb::PipelineReport>
+pub fn vantadb::Embedded::put_edge_evidence(&self, u128, u128, &str, vantadb::sdk::EdgeEvidence) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::query(&self, &str) -> vantadb::error::Result<vantadb::QueryResult>
+pub fn vantadb::Embedded::reconcile_edge_evidence(&self) -> vantadb::error::Result<vantadb::sdk::EdgeEvidenceReport>
 pub fn vantadb::Embedded::remove_edge(&self, u128, u128, &str) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::restore_graph_nodes(&self, alloc::vec::Vec<vantadb::NodeRecord>) -> vantadb::error::Result<usize>
 pub fn vantadb::Embedded::set_optimizer_config(&mut self, vantadb::storage::engine::SegmentOptimizerConfig)
@@ -6664,6 +6801,51 @@ impl core::marker::Unpin for vantadb::sdk::EntityBoostedSearch
 impl core::marker::UnsafeUnpin for vantadb::sdk::EntityBoostedSearch
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EntityBoostedSearch
 impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EntityBoostedSearch
+pub struct vantadb::sdk::EvidenceCandidate
+pub vantadb::sdk::EvidenceCandidate::reason: core::option::Option<alloc::string::String>
+pub vantadb::sdk::EvidenceCandidate::score: core::option::Option<f32>
+pub vantadb::sdk::EvidenceCandidate::target: u128
+impl core::clone::Clone for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::sdk::EvidenceCandidate
+impl serde_core::ser::Serialize for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EvidenceCandidate
+impl core::marker::Send for vantadb::sdk::EvidenceCandidate
+impl core::marker::Sync for vantadb::sdk::EvidenceCandidate
+impl core::marker::Unpin for vantadb::sdk::EvidenceCandidate
+impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceCandidate
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceCandidate
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceCandidate
+pub struct vantadb::sdk::EvidenceSpan
+pub vantadb::sdk::EvidenceSpan::end_line: u64
+pub vantadb::sdk::EvidenceSpan::start_line: u64
+impl core::clone::Clone for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EvidenceSpan
+impl core::cmp::PartialEq for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EvidenceSpan
+impl core::marker::StructuralPartialEq for vantadb::sdk::EvidenceSpan
+impl serde_core::ser::Serialize for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EvidenceSpan
+impl core::marker::Send for vantadb::sdk::EvidenceSpan
+impl core::marker::Sync for vantadb::sdk::EvidenceSpan
+impl core::marker::Unpin for vantadb::sdk::EvidenceSpan
+impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceSpan
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceSpan
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceSpan
 pub struct vantadb::sdk::ExportIntegrityVerification
 pub vantadb::sdk::ExportIntegrityVerification::actual_sha256: alloc::string::String
 pub vantadb::sdk::ExportIntegrityVerification::expected_sha256: core::option::Option<alloc::string::String>
@@ -10141,11 +10323,14 @@ impl vantadb::Embedded
 pub fn vantadb::Embedded::add_edge(&self, u128, u128, &str, core::option::Option<f32>, core::option::Option<u64>) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::collect_graph_nodes(&self) -> vantadb::error::Result<alloc::vec::Vec<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::delete_node(&self, u128, &str) -> vantadb::error::Result<()>
+pub fn vantadb::Embedded::get_edge_evidence(&self, u128, u128, &str) -> vantadb::error::Result<core::option::Option<vantadb::sdk::EdgeEvidenceRecord>>
 pub fn vantadb::Embedded::get_node(&self, u128) -> vantadb::error::Result<core::option::Option<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::insert_node(&self, vantadb::NodeInput) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::optimizer_config(&self) -> vantadb::storage::engine::SegmentOptimizerConfig
 pub fn vantadb::Embedded::pipeline(&self, vantadb::PipelineMode) -> vantadb::error::Result<vantadb::PipelineReport>
+pub fn vantadb::Embedded::put_edge_evidence(&self, u128, u128, &str, vantadb::sdk::EdgeEvidence) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::query(&self, &str) -> vantadb::error::Result<vantadb::QueryResult>
+pub fn vantadb::Embedded::reconcile_edge_evidence(&self) -> vantadb::error::Result<vantadb::sdk::EdgeEvidenceReport>
 pub fn vantadb::Embedded::remove_edge(&self, u128, u128, &str) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::restore_graph_nodes(&self, alloc::vec::Vec<vantadb::NodeRecord>) -> vantadb::error::Result<usize>
 pub fn vantadb::Embedded::set_optimizer_config(&mut self, vantadb::storage::engine::SegmentOptimizerConfig)

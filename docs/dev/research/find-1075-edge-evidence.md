@@ -281,10 +281,11 @@ Invariantes:
   TOCTOU residual declarado.
 - Un error de lectura de un ítem no aborta el barrido: se cuenta en `errors` y se conserva.
 - La evidencia no se hereda al nodo: si el nodo extremo se borra, la evidencia queda `orphaned`.
-- **Cierre fuera de esta zona (pendiente al orquestador):** `sdk::api` es privado
-  (`sdk/mod.rs:4`), así que los tipos nuevos no son nombrables desde otro crate hasta que se
-  re-exporten en `sdk/mod.rs` (y, si aplica, en la raíz); el golden `tests/api/public-api.txt` y
-  `docs/api/` se regeneran después.
+- **Cierre fuera de esta zona (CERRADO en la resume del 2026-12-10):** los tipos se re-exportan
+  desde `src/sdk/mod.rs` (nombrables como `vantadb::sdk::*`), el golden
+  `tests/api/public-api.txt` se regeneró (+185 líneas, solo símbolos de evidencia) y
+  `docs/api/EMBEDDED_SDK.md` documenta la API. Pendiente solo el filtrado de `export_all` y el
+  opt-out de `embed_on_put` en `memory.rs` si el owner los prioriza.
 
 ## §9. Verificación (contrato de la fila)
 

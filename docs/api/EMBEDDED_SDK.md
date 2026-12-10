@@ -468,6 +468,45 @@ let reached = db.graph_bfs(&[decision.node_id], 2, TraversalDirection::Both)?;
 let why = db.get("agent/main", "decision-v2")?.expect("record");
 ```
 
+### Edge evidence (FIND-1075)
+
+`add_edge` carries only label/weight/timestamp. The *memory of why* an edge
+exists (resolution strategy, competing candidates, producer-reported
+confidence) is attached separately — never encoded in the weight or the label:
+
+| Method | Description |
+|--------|-------------|
+| `put_edge_evidence(source_id, target_id, label, evidence)` | Attach (upsert) evidence to an existing directed edge. Requires both endpoint nodes alive and the forward edge present; `confidence` is validated finite in `[0,1]` and is **never** propagated to the record's canonical confidence. Errors: `NodeNotFound` (an endpoint), `Validation` (no such edge, invalid evidence, key limit) |
+| `get_edge_evidence(source_id, target_id, label)` | Read the evidence back with its live status: `Attached` (same edge generation), `Stale` (edge re-created with a different generation), `Orphaned` (edge or an endpoint gone). `None` when no evidence was written; a corrupt record is an error, never `None` |
+| `reconcile_edge_evidence()` | Sweep the sidecar: deletes evidence whose edge is gone, keeps and reports `stale`/`corrupt`/`foreign`, returns `EdgeEvidenceReport` counters. Not a hot path |
+
+Storage: one memory record per edge identity in the reserved namespace
+`__vanta_edge_evidence`, key `{source:032x}:{target:032x}:{label}` (reversible).
+The evidence travels through the normal memory path (WAL, audit, export), so it
+survives reopen and appears in `list_namespaces` / `export_all`. The status is
+computed on read against the live edge, never persisted.
+
+Reported values are evidence, not truth: `EdgeEvidence.confidence` is the
+producer's number (a range, NOT a calibrated probability) and
+`reported_weight` is a suggested edge weight — a different axis from
+confidence. A rebuild that deletes and re-creates edges leaves
+`Orphaned`/`Stale` evidence, which is detectable and reconciled: orphans are
+swept, stale is kept and reported; a producer that re-writes the evidence after
+re-creating the edge lands back on `Attached`. A re-creation with the same
+`created_at_ms` is indistinguishable from the original (declared limit).
+
+```rust
+pub struct EdgeEvidence {
+    pub origin: EvidenceOrigin,             // Ast | Heuristic | Model | Unknown
+    pub strategy: Option<String>,
+    pub candidates: Vec<EvidenceCandidate>,  // { target, reason?, score? }
+    pub confidence: Option<f32>,             // reported; never canonical
+    pub reported_weight: Option<f32>,        // ≠ confidence
+    pub span: Option<EvidenceSpan>,          // { start_line, end_line }
+    pub producer: Option<String>,
+}
+```
+
 ### `NodeInput`
 
 ```rust
