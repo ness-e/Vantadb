@@ -57,7 +57,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
-| FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
@@ -1292,5 +1292,18 @@ invariantes: references intacto (peso 0.5); nunca 1.0 para una heurística; la a
 deuda: alias de use/import como pista de resolución; la evidencia del sidecar se reconcilia solo con reconcile_edge_evidence explícito
 queda_pendiente: corregir la fila obsoleta de Backlog/plan (medición call_expression = 1 en HEAD, fuera de zona); skill progreso/archivado del plan lo hace el orquestador (Backlog fuera de zona); el reviewer no re-corrió self_index (medición registrada)
 Próxima tarea si completa: FIND-1077
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1077 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1077: aristas tested_by (test → código)
+Estado: completed
+Última acción: 3/3 steps: detector de tests (atributo #[test]/#[tokio::test], nombre test_*/it_*, contexto de mod #[cfg(test)], call sites it(/test( en TS), proyección de 1 salto de las calls resueltas a tested_by con evidencia, propiedad multi-label de aristas; review P2-01 r1 approve (hallazgos opcionales 2-4 aplicados) + r2 approve; contrato cargo test -p vantadb-code 74 passed (373 s); commit 211c958e7.
+Resultado: OK
+Próxima acción: Ninguna: tarea cerrada. Siguiente del plan: FIND-1072 (wave 6), que consume tested_by en affected/tests_for.
+Contrato: verificacion: cargo test -p vantadb-code ✅ exit 0 (74 passed, 373,0 s) | cargo fmt --check ✅ | cargo clippy -p vantadb-code --all-targets -- -D warnings ✅. evidencia: (1) tested_by solo nace de calls resueltas de 1 salto desde un test detectado -> tests tested_by_edges_link_tests_to_called_symbols (Rust #[cfg(test)] con atributo, #[tokio::test], contexto de mod cfg(test), Python def test_) y tested_by_edges_are_rebuilt_not_accumulated (confianza alta). (2) premisa re-medida: rg tested_by vantadb-code/src -> 0 antes (git show HEAD~1) -> 39 al cerrar (confianza alta). (3) review P2-01 por agente distinto en contexto fresco: r1 approve + r2 approve sobre el delta (confianza alta). invariantes: references/calls intactos; direccion test->codigo; out-edges por dueno; determinista (BTreeSet); nunca 1.0. deuda: (a) archivo sin cambios no re-resuelve; (b) it/test TS solo dentro de un simbolo; (c) evidencia sin span. queda_pendiente: fila del plan/Backlog (shared files, fuera de zona); docs/index.md y llms.txt regenerados por el helper de commit.
+Próxima tarea si completa: FIND-1072
 === END RECITATION ===
 ~~~
