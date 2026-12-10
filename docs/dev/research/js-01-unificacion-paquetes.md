@@ -309,6 +309,8 @@ cierre. Esfuerzo: **S** (≤1 día) · **M** (1–3 días). Orden por dependenci
 | 7 | JS-01G | Docs: fusionar `NODE_SDK.md` en `TS_SDK.md`, reescribir `BINDINGS_NAMESPACES.md`, READMEs, `llms.txt`, ejemplos | docs | M | JS-01D | `check-docs.mjs` y `check-links.mjs` verdes; `llms.txt` sin referencias a `vantadb-node`/`vantadb-wasm` como paquetes npm |
 | 8 | JS-01H | Retirar `vantadb-wasm` y `vantadb-node` de npm (deprecate + notice) | release | S (owner) | JS-01E, JS-01G | `npm deprecate` ambos con mensaje de migración a `vantadb`; acción 2FA del owner, no CI |
 | 9 | JS-01I | Smoke integral pre-publish (publint + pack + import Node/browser + fan-out) | verification | S | JS-01E | gate verde sobre un `npm pack` del paquete único en un dir limpio |
+| 10 | JS-01J | Cerrar `require`/CJS: ESM-only con `engines >=22.19` y sin condición `require`, **o** doble build (`tsc` CJS sin dependencia nueva) con `engines >=18` | packaging | S | JS-01A | `require('vantadb')` funciona en todo el rango de `engines` declarado, o no existe la condición `require`; test en Node 18/20/22 |
+| 11 | JS-01K | Smoke Electron/asar: los `.node` vendored se desempacan (`asarUnpack`) y cargan desde un `.asar` | packaging | S | JS-01C | `test:electron:asar` verde sobre el paquete único, o Electron declarado no soportado en el README |
 
 > **Nota de H-03:** ninguna tarea publica ni commitea por sí sola. La fase de
 > ejecución cierra commits locales vía `dev-tools/git-commit-isolated.ps1`; el
@@ -342,3 +344,49 @@ Justificación:
 Modelo elegido: **fat single package**, WASM vendored + 7 `.node` vendored,
 versión alineada al `[workspace.package]`, nombre `vantadb`, sin migración de
 los nombres previos.
+
+---
+
+## §8 Revisión 2026-12-08: hallazgos sobre la spec
+
+> Revisión contra HEAD de los manifiestos, la fachada TS, los workflows de release, `release-plz.toml`, `release-manifest.json`, `sync-workspace-version.mjs` y `check-npm-versions.mjs`. No se re-auditaron los 9,2k de `vantadb-ts/src` completos: se leyeron los puntos citados.
+
+### 8.1 Inconsistencias (spec vs código)
+
+1. **El `exports` propuesto (§2.1) asume un `./dist/vantadb.cjs` que no existe** ni tiene tarea que lo construya. Hoy `"require"` apunta al `.js` ESM (`vantadb-ts/package.json:15`) y el build es `tsc` ESM-only (`"type": "module"`). → cubierto por `JS-01J`.
+2. **`engines >=18` unificado + `require` de ESM = roto en Node 18/20.** Las dos decisiones (`engines` §3.3 y formato) no se pueden tomar por separado. → `JS-01J`.
+3. **El `exports` propuesto elimina el subpath `./types`** que existe hoy (`:17-21`). Es breaking y no estaba declarado; conservarlo como alias o documentarlo en `JS-01D`.
+4. **`os`/`cpu` del paquete nativo no se discuten.** `vantadb-node/package.json:85-93` declara `win32/darwin/linux` y `x64/arm64`: heredarlos en el paquete unificado bloquearía instalaciones en plataformas donde el WASM sí funciona. **No heredarlos.**
+5. **Electron/asar ausente.** Existen `test:electron:asar` y la devDep `@electron/asar`: un `.node` dentro de un `.asar` no se puede cargar sin `asarUnpack`. → `JS-01K`.
+6. **Falta `aarch64-pc-windows-msvc`** en los 7 targets (`vantadb-node/package.json:72-80`): Windows ARM cae al WASM. Es decisión, no bug.
+7. **Recuento de crates `publish=false` discrepante: esta spec dice 12, `FIND-980` dice «2 de 8».** Uno está desactualizado; corregirlo al ejecutar `JS-01F`.
+8. **`JS-01H` («deprecate + notice») choca con la premisa «no hay usuarios».** Puede simplificarse a «deprecar o dejar con notice, según lo que npm permita»; sigue siendo 2FA del owner.
+9. **`JS-01` no resuelve `JS-02`.** Tras unificar el paquete seguirán la API sync (WASM) y la async (napi): un paquete, dos contratos de API. Declararlo en el resultado.
+
+### 8.2 Casos que faltaba cubrir
+
+- Build CJS (lo asume el `exports` propuesto) → `JS-01J`.
+- `engines` ligado a `require` → `JS-01J`.
+- Electron/asar → `JS-01K`.
+- `os`/`cpu` en el paquete unificado → no heredarlos.
+- Métrica de tamaño del tarball (hoy 20-60 MB es **estimación**): añadir al smoke de `JS-01I` el tamaño reportado por `npm pack` para poder afirmar o refutar el «irrelevante sin usuarios».
+
+### 8.3 Relación del módulo JS final con el proyecto
+
+```
+crates.io/core (vantadb) ─ el motor Rust; no cambia
+   ├── vantadb-wasm  (binding wasm-bindgen, publish=false, release=false)
+   ├── vantadb-node  (binding napi, crate standalone, publish=false)
+   └── npm `vantadb` (vantadb-ts) = paquete único: dist TS + vendor/wasm + vendor/native
+          · Client (WASM, sync) y NativeVantaDB (nativo, async) en la misma import
+          · un tarball, un workflow de release, una entrada en release-manifest
+
+   Otros consumidores JS: ninguno. Python va por vantadb-python (PyO3).
+   MCP y server son Rust; no consumen el paquete npm.
+```
+
+- El core no se toca: la unificación ocurre en la capa npm.
+- `vantadb-wasm`/`vantadb-node` dejan de ser paquetes públicos pero siguen siendo crates de build; `publish=false` no cambia.
+- Un solo artefacto = una sola fila en `release-manifest.json` y menos superficie para `verify-release.ps1`.
+- La versión sigue al workspace (`sync-workspace-version` target 1, `check-npm-versions`): se conserva «un release = una versión en todos los registries».
+- El nombre `vantadb` se comparte entre crate Rust y paquete npm: en la documentación, desambiguar siempre («el crate» vs «el paquete npm»).
