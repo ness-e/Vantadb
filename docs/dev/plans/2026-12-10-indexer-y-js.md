@@ -55,7 +55,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
-| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⏳ EN PROGRESO |
+| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ⬜ PENDING |
@@ -1252,5 +1252,18 @@ Resultado: OK
 Próxima acción: Ninguno: tarea completa. Siguiente del plan: FIND-1082 (Wave 14).
 Contrato: verificacion: cargo test -p vantadb-code --lib → 60 passed ✅ | cargo test -p vantadb-code --doc → 0 passed ✅ | cargo test -p vantadb-code --test self_index → 1 passed ✅ (verificado por el revisor, 1166 s) | cargo fmt --check → 0 ✅ | cargo clippy -p vantadb-code --all-targets -- -D warnings → 0 ✅. evidencia: [claim: un import sin resolver se guarda en el file record y se reintenta en la pasada siguiente, evidencia: test imports_re_resolve_when_the_target_appears_in_a_later_pass, confianza: alta; claim: el reintento no re-indexa a los importadores, evidencia: test unresolved_imports_retry_stays_incremental_at_scale (120 skipped, 120 aristas en 258 ms), confianza: alta]. artefactos: [docs/dev/tasks/FIND-1079.md]. invariantes: el skip por hash no cambia; pase sin cambios = no-op; sin aristas duplicadas; sin adivinar; lista recalculada al re-indexar. deuda: techo declarado (un target borrado no se re-enlaza hasta que el importador cambie). queda_pendiente: ninguno.
 Próxima tarea si completa: FIND-1082
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1075 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1075: procedencia completa por arista (memoria de evidencia)
+Estado: completed
+Última acción: Cerrada la resume: tipos re-exportados en src/sdk/mod.rs (probe rustc externo exit 0), golden public-api regenerado (+185/-0, solo simbolos de evidencia), docs/api/EMBEDDED_SDK.md documentado; review final P2-01 approve; commits locales cd01a44a9, 3f93b142c, 09b49bff8
+Resultado: OK
+Próxima acción: Ninguno: tarea cerrada. Siguiente del plan: FIND-1076 (wave 4).
+Contrato: verificacion: cargo test -p vantadb --lib graph -> 87 passed, 0 failed; cargo fmt --check -> 0; cargo clippy -p vantadb --all-targets -- -D warnings -> 0; public_api_snapshot_matches_committed_file -> PASS (toolchain pinneado nightly-2026-10-01). evidencia: sidecar como record en __vanta_edge_evidence con clave reversible; estado attached/stale/orphaned calculado contra la arista viva; barrido que solo borra huerfanos propios; tipos nombrables desde otro crate. invariantes: add_edge/remove_edge y Edge/EdgeRecord sin cambio; peso != confianza; estado nunca persistido como verdad. deuda: ninguna del cambio; declarados export_all incluye el sidecar y embed_on_put interactua con el put. queda_pendiente: ninguno.
+Próxima tarea si completa: FIND-1076
 === END RECITATION ===
 ~~~

@@ -2729,3 +2729,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1073` - watcher en vivo (capa 2) en el server HTTP con debounce, shutdown limpio y sync incremental - `9156d96d2`
 
 - `FIND-1079` - imports sin resolver reintentados por pasada: la arista aparece cuando llega el target, sin re-indexar al importador - `7c441186a`
+
+- `FIND-1075` - sidecar de evidencia por arista (estrategia, candidatos, confianza; estado attached/stale/orphaned) - `09b49bff8`
