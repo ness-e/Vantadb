@@ -311,6 +311,9 @@ cierre. Esfuerzo: **S** (≤1 día) · **M** (1–3 días). Orden por dependenci
 | 9 | JS-01I | Smoke integral pre-publish (publint + pack + import Node/browser + fan-out) | verification | S | JS-01E | gate verde sobre un `npm pack` del paquete único en un dir limpio |
 | 10 | JS-01J | Cerrar `require`/CJS: ESM-only con `engines >=22.19` y sin condición `require`, **o** doble build (`tsc` CJS sin dependencia nueva) con `engines >=18` | packaging | S | JS-01A | `require('vantadb')` funciona en todo el rango de `engines` declarado, o no existe la condición `require`; test en Node 18/20/22 |
 | 11 | JS-01K | Smoke Electron/asar: los `.node` vendored se desempacan (`asarUnpack`) y cargan desde un `.asar` | packaging | S | JS-01C | `test:electron:asar` verde sobre el paquete único, o Electron declarado no soportado en el README |
+| 12 | JS-01L | Matriz de paridad versionada + gate que falla si cambia sin actualizarse (§9 D4) | verification | M | JS-01A | `docs/api/BINDINGS_PARITY.md` con la matriz de capacidades · wasm · native · y un test/script que la compara con las superficies reales |
+| 13 | JS-01M | Medir el tamaño real del tarball antes y después del vendor | verification | S | JS-01B, JS-01C | `npm pack --dry-run` reporta el tamaño; el número se publica en la ADR (hoy es estimación: 15-35 MB) |
+| 14 | JS-01N | Cerrar los gaps de paridad declarados en la matriz antes de fusionar los workflows (§9 D4) | bindings | L | JS-01L | `search_vector` en nativo · `memory_recall`/`context_assemble`/`consolidate`/`reinforce` envueltos en TS · `embed_texts`/`verify_export_integrity` en ambas rutas · export/import y audit/repair en nativo |
 
 > **Nota de H-03:** ninguna tarea publica ni commitea por sí sola. La fase de
 > ejecución cierra commits locales vía `dev-tools/git-commit-isolated.ps1`; el
@@ -390,3 +393,42 @@ crates.io/core (vantadb) ─ el motor Rust; no cambia
 - Un solo artefacto = una sola fila en `release-manifest.json` y menos superficie para `verify-release.ps1`.
 - La versión sigue al workspace (`sync-workspace-version` target 1, `check-npm-versions`): se conserva «un release = una versión en todos los registries».
 - El nombre `vantadb` se comparte entre crate Rust y paquete npm: en la documentación, desambiguar siempre («el crate» vs «el paquete npm»).
+
+---
+
+## §9 Decisiones del owner (2026-12-08)
+
+| D | Pregunta | Decisión | Consecuencia en la spec |
+|---|---|---|---|
+| D1 | ¿Una API o dos en el paquete único? | **Las dos, documentadas**: `Client` (WASM, sync) y `NativeVantaDB` (nativo, async); unificar la forma de la API es `JS-02`, aparte | El README y la doc declaran dos contratos sobre un paquete; no se rediseña la fachada aquí |
+| D2 | Fuente de verdad de tipos | **TypeScript es la única fuente pública** (`vantadb-ts/src`); los `.d.ts` de wasm (a mano, 1.008 L) y nativo (generado, 805 L) quedan internos | `JS-01D` publica solo la cadena TS; los otros dos no se exportan como superficies |
+| D3 | Subpaths | **Top-level + `./native` + `./wasm`**; `./types` se conserva como alias o se elimina como breaking declarado | Quien corre en servidor no carga el `.wasm`; quien corre en navegador no toca el `.node` |
+| D4 | Política de paridad | **Paridad obligatoria antes de unificar** | Nace `JS-01L` (matriz + gate) y `JS-01N` (cerrar gaps) ANTES de `JS-01E` |
+| D5 | `os`/`cpu` | **No heredarlos** | `JS-01C` no los copia al paquete único |
+| D6 | `threads-kernel` | **Queda como spike documentado**, sin integrar | No entra en el paquete; se documenta en el README del wasm |
+| D7 | Windows ARM | **Se declara que usa el backend WASM** | La matriz sigue con 7 targets; el README lo dice |
+
+## §10 Investigaciones (2026-12-08): resultados con evidencia
+
+| # | Pregunta | Resultado medido |
+|---|---|---|
+| 1 | ¿Qué bundlers respetan `browser`? | **Vite**: condiciones por defecto del cliente `['module','browser','development\|production']` (doc oficial de `resolve.conditions`). **esbuild**: con `platform=browser` incluye `browser`; con `platform=node` incluye `node` (doc del API `Platform`). **webpack**: expone `browser`/`node`/`electron`/`worker` según el target y **el orden de condiciones importa**; `exports` gana sobre `main`/`module`/`browser` (guía Package exports). **Next.js**: el servidor corre sobre Node, así que resuelve con `node`; el bundle de cliente usa `browser`. Conclusión: poner `browser` ANTES de `node` en `exports` es lo que evita bundlear `.node` en el cliente. |
+| 2 | Rango de `require(esm)` | Habilitado por defecto en **Node 22.12.0** (release notes: «require(esm) is now enabled by default»; antes requería `--experimental-require-module`, y 20.x lo recibió en su rama LTS). Existe la condición `"module-sync"` para detectar soporte. El `engines >=22.19` actual es más estricto que lo que el feature exige; `>=22.12` basta para `require(esm)` (la cifra exacta la cierra `JS-01J`). |
+| 3 | `.node` dentro de asar | **Funciona sin unpack**: Electron extrae el fichero a un temporal para `process.dlopen` (usado por `require` de módulos nativos) según la doc oficial de ASAR. Pero `--unpack *.node` (asarUnpack) es la práctica recomendada: evita overhead y falsos positivos de antivirus. `JS-01K` debe probar `test:electron:asar`; retirar «obligatorio» de la afirmación previa: es recomendable, no imprescindible. |
+| 4 | Tamaño real del tarball | Medido hoy: `vantadb-wasm/pkg` = **3,96 MB** (17 ficheros; `.wasm` 3,81 MB, ~739 KB gzip según el README); los `.node` del nativo en local suman **~7,5 MB** para las 7 plataformas (varían 0,6-8,1 MB). Estimación del fat tarball: **15-35 MB**, a confirmar con `JS-01M` cuando exista el vendor. |
+| 5 | Gates `publint` y `attw` | **Corridos hoy sobre `vantadb-ts`**: `publint` → **FAIL** con exactamente 2 errores (`vantadb-wasm` y `vantadb-node` citan `file:` que no funciona para el usuario final: desaparece al vendorear). `attw --pack .` → **node10: falla** · **node16 (CJS): avisa ESM (solo import dinámico)** · **node16 (ESM): verde** · **bundler: verde**. Eso confirma con herramienta real el problema que `JS-01J` debe cerrar (hoy el `require` resuelve a un fichero ESM). |
+| 6 | `@emnapi/runtime` peer | Es dependencia de **`@napi-rs/cli`** (herramienta de build, `devDependencies`), no del paquete publicado (`vantadb-node/node_modules/@napi-rs/cli/package.json:70,79,95`). Al vendorear los binarios **desaparece del artefacto**. Solo hace falta para builds napi sobre wasm32, que no es nuestro caso (el wasm usa wasm-bindgen). |
+
+## §11 Orden recomendado (revisado con D4 = paridad obligatoria)
+
+```
+1. JS-01A  ADR con D1-D7                                               (bloquea)
+2. JS-01L  matriz de paridad + gate
+3. JS-01N  cerrar gaps de paridad (search_vector/nativo, cognitive en TS, embed/verify, export/import)
+4. JS-01B/C  vendor wasm y nativo                                       (mecánico, en paralelo)
+5. JS-01D  tipos únicos (fuente TS)
+6. JS-01J/K  require/CJS y Electron/asar
+7. JS-01E/F  workflow único y manifiesto
+8. JS-01G/M  docs y tamaño · JS-01I smoke integral
+9. JS-01H  retiro de nombres viejos (owner, 2FA)
+```
