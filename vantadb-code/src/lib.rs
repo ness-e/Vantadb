@@ -160,6 +160,11 @@ const IMPORT_CONFIDENCE: f32 = 1.0;
 /// match, NOT a calibrated probability. `1.0` would claim a resolved call,
 /// which only a real `calls` pass (tree-sitter) may declare.
 const REFERENCE_CONFIDENCE: f32 = 0.5;
+/// File-record metadata key of the import specs that did not resolve when the
+/// file was indexed. A later pass retries them against its updated file map, so
+/// a target that appears afterwards resolves the edge without re-indexing the
+/// importer (FIND-1079).
+const META_UNRESOLVED_IMPORTS: &str = "unresolved_imports";
 /// Bare symbol name → node ids, for the whole namespace (names and ids only:
 /// payload text never enters this index).
 type SymbolNameIndex = HashMap<String, Vec<u128>>;
@@ -458,12 +463,16 @@ pub fn index_repo(
     // namespace file map (unchanged files included) and add one `imports` edge
     // per distinct target. An import that does not resolve to a file creates
     // no edge: a guessed dependency is worse than a missing one.
-    index_imports(embedded, &pending_imports, &file_records)?;
+    index_imports(embedded, namespace, &pending_imports, &mut file_records)?;
 
     if !truncated {
         // Ranking and the repo-map are projections of a COMPLETE walk: on a
         // truncated pass the graph is missing files, so neither is recomputed
         // (the previous projection stays, and `truncated` declares it stale).
+        // The unresolved retry shares the guard: on a truncated pass the file
+        // map may still hold records the sweep has not removed, and resolving
+        // a spec against one would drop it for good when the sweep follows.
+        retry_unresolved_imports(embedded, namespace, &mut file_records)?;
         let ranks = page_rank_files(embedded, &file_records)?;
         write_file_ranks(embedded, namespace, &mut file_records, &ranks)?;
         write_repo_map(embedded, namespace, root, &file_records)?;
@@ -790,17 +799,15 @@ fn refresh_file_stamp(
 /// and add one `imports` edge per distinct target.
 ///
 /// The edge points importer → imported: an import is a dependency of the file
-/// that declares it. Unresolved imports add nothing (no guessed edges).
-///
-/// Ceiling (declared): an unchanged file keeps its edges. A target that appears
-/// in a LATER pass does not retroactively resolve them until the importer's
-/// content changes (or the chunker version bumps); the alternative is
-/// re-reading every unchanged file on every pass, which defeats the incremental
-/// skip.
+/// that declares it. Unresolved imports add nothing (no guessed edges): they are
+/// stored in the file record metadata ([`META_UNRESOLVED_IMPORTS`]) so a later
+/// pass retries them once their target appears (FIND-1079,
+/// [`retry_unresolved_imports`]).
 fn index_imports(
     embedded: &Embedded,
+    namespace: &str,
     pending: &[(u128, String, Vec<ImportSpec>)],
-    files: &HashMap<String, MemoryRecord>,
+    files: &mut HashMap<String, MemoryRecord>,
 ) -> Result<(), IndexError> {
     if pending.is_empty() {
         return Ok(());
@@ -811,10 +818,19 @@ fn index_imports(
         .collect();
     for (src_id, importer, specs) in pending {
         let mut targets: HashSet<u128> = HashSet::new();
+        let mut unresolved: Vec<String> = Vec::new();
         for spec in specs {
-            if let Some(path) = resolve_import(importer, spec, &file_nodes) {
-                if let Some(target) = file_nodes.get(&path) {
-                    targets.insert(*target);
+            match resolve_import(importer, spec, &file_nodes) {
+                Some(path) => {
+                    if let Some(target) = file_nodes.get(&path) {
+                        targets.insert(*target);
+                    }
+                }
+                None => {
+                    let encoded = encode_import_spec(spec);
+                    if !unresolved.contains(&encoded) {
+                        unresolved.push(encoded);
+                    }
                 }
             }
         }
@@ -824,7 +840,162 @@ fn index_imports(
                 .add_edge(*src_id, target, EDGE_IMPORTS, Some(IMPORT_CONFIDENCE), None)
                 .map_err(IndexError::Engine)?;
         }
+        set_unresolved_imports(embedded, namespace, files, importer, &unresolved)?;
     }
+    Ok(())
+}
+
+/// Retry the imports stored as unresolved by earlier passes against the file
+/// map of this one (FIND-1079): a target that appeared later resolves the
+/// importer's edge without re-reading or re-indexing the importer.
+///
+/// Cost is O(unresolved stored) resolutions, never O(files × imports): only the
+/// specs kept in the file records are attempted. The pass still scans the file
+/// records and orders the paths (O(files log files)) to keep its writes
+/// deterministic. A spec that still does not resolve stays stored for the next
+/// pass; a resolved one is dropped. The outgoing edge set is read before adding
+/// so a retry can never duplicate an edge (`add_edge` does not deduplicate).
+fn retry_unresolved_imports(
+    embedded: &Embedded,
+    namespace: &str,
+    files: &mut HashMap<String, MemoryRecord>,
+) -> Result<(), IndexError> {
+    let file_nodes: HashMap<String, u128> = files
+        .iter()
+        .map(|(path, record)| (path.clone(), record.node_id))
+        .collect();
+    // Deterministic order: writes are version bumps and must not follow
+    // HashMap iteration.
+    let mut paths: Vec<String> = files.keys().cloned().collect();
+    paths.sort();
+    for path in paths {
+        let Some(record) = files.get(&path) else {
+            continue;
+        };
+        let stored = metadata_strings(&record.metadata, META_UNRESOLVED_IMPORTS);
+        if stored.is_empty() {
+            continue;
+        }
+        let mut remaining: Vec<String> = Vec::new();
+        let mut resolved: Vec<u128> = Vec::new();
+        for encoded in &stored {
+            // Unknown tag: written by another generation; ignore, never misread.
+            let Some(spec) = decode_import_spec(encoded) else {
+                continue;
+            };
+            match resolve_import(&path, &spec, &file_nodes) {
+                Some(target_path) => {
+                    if let Some(target) = file_nodes.get(&target_path) {
+                        if *target != record.node_id {
+                            resolved.push(*target);
+                        }
+                    }
+                }
+                None => remaining.push(encoded.clone()),
+            }
+        }
+        if remaining.len() == stored.len() {
+            continue; // nothing resolved: no write
+        }
+        resolved.sort_unstable();
+        resolved.dedup();
+        if !resolved.is_empty() {
+            let existing: HashSet<u128> = embedded
+                .get_node(record.node_id)?
+                .map(|node| {
+                    node.edges
+                        .iter()
+                        .filter(|edge| !edge.reverse && edge.label == EDGE_IMPORTS)
+                        .map(|edge| edge.target)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for target in resolved {
+                if existing.contains(&target) {
+                    continue;
+                }
+                embedded
+                    .add_edge(
+                        record.node_id,
+                        target,
+                        EDGE_IMPORTS,
+                        Some(IMPORT_CONFIDENCE),
+                        None,
+                    )
+                    .map_err(IndexError::Engine)?;
+            }
+        }
+        set_unresolved_imports(embedded, namespace, files, &path, &remaining)?;
+    }
+    Ok(())
+}
+
+/// Text form of an [`ImportSpec`] in file metadata: `{tag}:{module}`, with the
+/// leading-dot level of a Python relative import between tag and module
+/// (`python:2:a.b`). The module never contains the first `:` (Rust paths use
+/// `::`, which stays in the module part).
+fn encode_import_spec(spec: &ImportSpec) -> String {
+    match spec.kind {
+        ImportKind::Rust => format!("rust:{}", spec.module),
+        ImportKind::RustMod => format!("mod:{}", spec.module),
+        ImportKind::Python { level } => format!("python:{level}:{}", spec.module),
+        ImportKind::Js => format!("js:{}", spec.module),
+    }
+}
+
+/// Inverse of [`encode_import_spec`]; `None` for an unknown tag (a record
+/// written by another generation is ignored, never misread).
+fn decode_import_spec(encoded: &str) -> Option<ImportSpec> {
+    let (tag, rest) = encoded.split_once(':')?;
+    let (kind, module) = match tag {
+        "rust" => (ImportKind::Rust, rest),
+        "mod" => (ImportKind::RustMod, rest),
+        "js" => (ImportKind::Js, rest),
+        "python" => {
+            let (level, module) = rest.split_once(':')?;
+            (
+                ImportKind::Python {
+                    level: level.parse().ok()?,
+                },
+                module,
+            )
+        }
+        _ => return None,
+    };
+    Some(ImportSpec {
+        module: module.to_string(),
+        kind,
+    })
+}
+
+/// Persist (or clear) the unresolved import list of a file record. Nothing is
+/// written when the stored list already matches, so a no-op pass stays a no-op.
+fn set_unresolved_imports(
+    embedded: &Embedded,
+    namespace: &str,
+    files: &mut HashMap<String, MemoryRecord>,
+    path: &str,
+    unresolved: &[String],
+) -> Result<(), IndexError> {
+    let Some(record) = files.get(path) else {
+        return Ok(());
+    };
+    if metadata_strings(&record.metadata, META_UNRESOLVED_IMPORTS).as_slice() == unresolved {
+        return Ok(());
+    }
+    let mut metadata = record.metadata.clone();
+    if unresolved.is_empty() {
+        metadata.remove(META_UNRESOLVED_IMPORTS);
+    } else {
+        metadata.insert(
+            META_UNRESOLVED_IMPORTS.into(),
+            SdkValue::ListString(unresolved.to_vec()),
+        );
+    }
+    let mut input = MemoryInput::new(namespace, record.key.clone(), record.payload.clone());
+    input.metadata = metadata;
+    let written = embedded.put(input).map_err(IndexError::Engine)?;
+    files.insert(path.to_string(), written);
     Ok(())
 }
 
@@ -3506,6 +3677,123 @@ export const run = () => {
             vec![c.node_id],
             "the previous import generation must be dropped"
         );
+    }
+
+    #[test]
+    fn imports_re_resolve_when_the_target_appears_in_a_later_pass() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/a.py"), "import pkg.b\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_imports_retry_ns";
+        let first = index_repo(&embedded, ns, root, 100).expect("first index");
+        assert_eq!(first.indexed_files, 1);
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        let a_version = a.version;
+        assert!(
+            import_targets(&embedded, a.node_id).is_empty(),
+            "pkg/b.py does not exist yet"
+        );
+        assert_eq!(
+            metadata_strings(&a.metadata, "unresolved_imports"),
+            vec!["python:0:pkg.b".to_string()],
+            "the unresolved spec must be stored for a later pass"
+        );
+
+        // An unrelated file arrives: still unresolved, and a.py is skipped.
+        fs::write(root.join("pkg/c.py"), "def other():\n    return 2\n").unwrap();
+        let second = index_repo(&embedded, ns, root, 100).expect("second index");
+        assert_eq!(second.indexed_files, 1, "only c.py: {second:?}");
+        assert_eq!(
+            second.skipped_unchanged, 1,
+            "a.py is skipped by hash: {second:?}"
+        );
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        assert!(import_targets(&embedded, a.node_id).is_empty());
+        assert_eq!(
+            a.version, a_version,
+            "a retry that resolves nothing must not rewrite the record"
+        );
+
+        // The target arrives: a.py does not change, yet its edge appears.
+        fs::write(root.join("pkg/b.py"), "def thing():\n    return 1\n").unwrap();
+        let third = index_repo(&embedded, ns, root, 100).expect("third index");
+        assert_eq!(third.indexed_files, 1, "only b.py: {third:?}");
+        assert_eq!(
+            third.skipped_unchanged, 2,
+            "a.py and c.py are skipped: {third:?}"
+        );
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        let b = embedded.get(ns, "file:pkg/b.py").unwrap().expect("b");
+        assert_eq!(
+            import_targets(&embedded, a.node_id),
+            vec![b.node_id],
+            "the unchanged importer must retry its stored unresolved import"
+        );
+        assert!(
+            metadata_strings(&a.metadata, "unresolved_imports").is_empty(),
+            "a resolved spec must be dropped from the list"
+        );
+
+        // A further pass changes nothing: the edge is not duplicated.
+        let fourth = index_repo(&embedded, ns, root, 100).expect("fourth index");
+        assert_eq!(fourth.indexed_files, 0, "{fourth:?}");
+        let a = embedded.get(ns, "file:pkg/a.py").unwrap().expect("a");
+        assert_eq!(import_targets(&embedded, a.node_id), vec![b.node_id]);
+    }
+
+    #[test]
+    fn unresolved_imports_retry_stays_incremental_at_scale() {
+        use std::fs;
+
+        const FILES: usize = 120;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        for f in 0..FILES {
+            fs::write(root.join(format!("pkg/f{f}.py")), "import pkg.missing\n").unwrap();
+        }
+
+        let embedded = open_in_memory();
+        let ns = "test_imports_retry_scale_ns";
+        let first = index_repo(&embedded, ns, root, 500).expect("first index");
+        assert_eq!(first.indexed_files, FILES);
+
+        fs::write(
+            root.join("pkg/missing.py"),
+            "def missing():\n    return 1\n",
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let second = index_repo(&embedded, ns, root, 500).expect("second index");
+        let elapsed = started.elapsed();
+        eprintln!(
+            "unresolved_imports_retry_stays_incremental_at_scale: {FILES} importers re-resolved in {elapsed:?}"
+        );
+        assert_eq!(second.indexed_files, 1, "only the new target: {second:?}");
+        assert_eq!(
+            second.skipped_unchanged, FILES,
+            "the retry must not re-index the importers: {second:?}"
+        );
+        let missing = embedded
+            .get(ns, "file:pkg/missing.py")
+            .unwrap()
+            .expect("missing");
+        for f in 0..FILES {
+            let importer = embedded
+                .get(ns, &format!("file:pkg/f{f}.py"))
+                .unwrap()
+                .expect("importer");
+            assert_eq!(
+                import_targets(&embedded, importer.node_id),
+                vec![missing.node_id],
+                "f{f} must gain its edge from the retry"
+            );
+        }
     }
 
     // ── PageRank ranking ───────────────────────────────────────────────────
