@@ -7,6 +7,7 @@ description: "40 tareas de las features vantadb-code y JS-01/02 en waves seriali
 
 # Plan de ejecución: indexador de código y unificación JS
 
+> **Campaign ID:** 97782115-ee2f-4c09-9115-2cdf05a25005
 > **Inicio:** 2026-12-10
 > **Estado:** ⬜ NO INICIADO
 > **Fuente:** lote del usuario (lista de IDs, 2026-12-10) + `docs/dev/research/find-299-code-indexing-analysis.md` + `docs/dev/research/js-01-unificacion-paquetes.md`
