@@ -1185,10 +1185,19 @@ function checkTaskFile() {
     return ["taskfile: cannot read docs/dev/Backlog.md at base/HEAD (H-08)"];
   }
   for (const id of [...before].filter((x) => !head.has(x)).sort()) {
-    const rel = `docs/dev/tasks/${id}.md`;
-    if (!exists(join(ROOT, rel))) {
+    // El task file vive en la raíz mientras la tarea está viva, y se archiva al
+    // cerrarse (RULES.md Apéndice B): completed → complete/, failed → closed/.
+    // Aceptar sólo la raíz declaraba "sin contract" una tarea que SÍ lo tenía.
+    const rels = [
+      `docs/dev/tasks/${id}.md`,
+      `docs/dev/tasks/complete/${id}.md`,
+      `docs/dev/tasks/closed/${id}.md`,
+    ];
+    if (!rels.some((rel) => exists(join(ROOT, rel)))) {
       bad.push(
-        `${id}: row closed in ${base}..HEAD with NO task file (${rel}) — a closure without a contract cannot be audited (H-08)`,
+        `${id}: row closed in ${base}..HEAD with NO task file (${rels.join(
+          " | ",
+        )}) — a closure without a contract cannot be audited (H-08)`,
       );
     }
   }
