@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-611 documentation pages; it deliberately omits the 515 task files,
+612 documentation pages; it deliberately omits the 516 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -392,6 +392,7 @@ is in docs/index.md in the repository.
 - [CrewAI: memoria unificada, consolidacion y scopes](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/crewAI/CREWAI.md): Analisis estatico del pipeline de memoria unificada y sus seams de almacenamiento, privacidad y durabilidad para VantaDB
 - [Dify: configuración efectiva y trazabilidad del retrieval](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/dify/DIFY.md): Estudio de arquitectura RAG, persistencia, filtros, cachés, diagnóstico web y adaptación selectiva a VantaDB con evidencia congelada
 - [Estado de la ampliacion profunda de los informes](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/agent-memory-2026-11-07/EXPANSION-STATUS.md): Registro operativo de autoria, evidencia y revision de los 42 estudios solicitados
+- [FIND-1075 — memoria de evidencia por arista: dónde vive, cómo reconcilia y qué se expone](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-1075-edge-evidence.md): Diseño de la procedencia completa por arista del grafo (estrategia, candidatos, confianza reportada) sin extender add_edge ni codificarla en peso/label: sidecar como record de memoria en un namespace reservado, estado attached/stale/orphaned calculado contra la arista viva y barrido explícito de huérfanos.
 - [FIND-180 — filtros $or: cómo están por dentro, diseño del cambio y tareas atómicas](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-180-filtros-or-spec.md): Análisis medido del filtrado de búsqueda actual, evaluación del rediseño para $or (DSL vs estructura anidada vs or acotado) y desglose en tareas atómicas sin implementar.
 - [FIND-299 — indexación de código: qué existe, qué falta, dónde debe vivir y cuánto cuesta](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-299-code-indexing-analysis.md): Auditoría medida de code_index (ejecutada contra el MCP real, no solo leída), matriz externa con CodeGraph/codebase-memory-mcp/Graphify/Aider/SCIP, veredicto de ubicación (seguir en vantadb-mcp, nunca src/code/) y de tree-sitter (adoptar: 4-6 días). Cinco defectos reproducidos, todos de contrato.
 - [FIND-672 — plan de medición: justicia de la comparación, perfilado y brecha vs sqlite-vec](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-672-benchmark-plan.md): Auditoría de justicia de la comparación, mapa de etapas del pipeline, hipótesis de la pérdida de calidad y plan/tareas de medición con la herramienta de perfilado elegida para Windows.
