@@ -2721,3 +2721,5 @@ el propio SDK ya usa— los arregla a los tres.
 ### Cierre del indexador y JS (2026-12-10)
 
 - `FIND-1033` - accessor `Embedded::wal_records_written()` (contador real del coordinador, limites declarados) - `471820e38`
+
+- `FIND-1034` - registry de `AuditLogger` por path canonico: un head Merkle y un mutex de sink por fichero - `83671dd68` - `FIND-1096` (corte por rotacion, preexistente) registrada

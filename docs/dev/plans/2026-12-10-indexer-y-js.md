@@ -52,7 +52,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ✅ COMPLETED |
-| FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
@@ -1183,5 +1183,35 @@ Resultado: OK
 Próxima acción: Ninguno en esta tarea: el orquestador hace el cierre shared-file (Backlog.md, fila del plan) y sigue con FIND-1034.
 Contrato: verificacion: cargo test -p vantadb --lib wal_accessor ✅ (1 passed) | cargo fmt --check ✅ | cargo clippy -p vantadb --all-targets -- -D warnings ✅ | public_api regenerado con nightly-2026-10-01 ✅. evidencia: (1) accessor = contador real del coordinador -> test wal_accessor_reports_frames_written_by_this_engine: assert_eq contra engine.wal_coordinator().total_records_written() tras un put, 0 sin WAL y 0 tras close (confianza alta). (2) superficie aditiva -> tests/api/public-api.txt +2 líneas idénticas y nada más; commit 471820e38 verificado por contenido (confianza alta). (3) límites declarados -> docs/api/EMBEDDED_SDK.md:631 + doc comment memory.rs:4177-4194; review r2 approve (ses_da112ed5dfferSoPHj9s8uGjJB) (confianza alta). invariantes: WalCoordinator::total_records_written y StorageEngine::wal_coordinator siguen pub(crate); accessor de solo lectura; nunca panica; checkpoint_seq sigue siendo el número de frames aplicados. deuda: ninguna. queda_pendiente: quitar la fila FIND-1033 de docs/dev/Backlog.md y marcar la fila del plan (shared files, fuera de mi zona exclusiva); FIND-1080 consumirá el accessor en el bench del indexador.
 Próxima tarea si completa: FIND-1034
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1034 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1034: loggers de audit concurrentes sobre el mismo fichero
+Estado: completed
+Última acción: Un AuditLogger por fichero de audit en el proceso (registry Weak por path canónico) compartido por todos los Embedded wrappers; tests RED→GREEN, contract/fmt/clippy/nextest verdes, review adversarial aprobado en ciclo 2, commit 83671dd68.
+Resultado: OK
+Próxima acción: Ninguno: tarea cerrada. Siguiente del plan: FIND-1088 (Wave 1) vía orquestador.
+Contrato: verificacion: cargo test -p vantadb --lib audit -> 50 passed, 0 failed (campaign_verify_cmd exit 0); cargo nextest run --profile audit -p vantadb --lib -> 2868 passed, 2 skipped; cargo fmt --check -> 0; cargo clippy -p vantadb --all-targets -- -D warnings -> 0
+evidencia:
+  - claim: La premisa se sostiene: cada from_engine creaba su propio AuditLogger sobre el mismo fichero, cada uno con su head Merkle
+    evidencia: rg -n 'fn from_engine' src/sdk/builder.rs -> 100; RED: test_audit_chain_verifies_with_interleaved_wrappers falla en linea 2 'prev_entry_hash broken chain'; review H-07 confirmo la premisa con git show HEAD:src/sdk/builder.rs
+    confianza: alta
+  - claim: Los wrappers comparten un solo logger y la cadena interleaveada/concurrente verifica
+    evidencia: test_audit_from_engine_shares_logger_across_wrappers, test_audit_chain_verifies_with_interleaved_wrappers, test_audit_chain_verifies_under_concurrent_wrappers, audit::tests::test_shared_logger_is_one_per_canonical_path -> ok
+    confianza: alta
+  - claim: La semantica T7 se preserva (fail-closed con sink roto; valvulas best_effort y strict=false)
+    evidencia: test_audit_broken_sink_stays_fail_closed_across_wrappers + tests T7 existentes de sdk::api::memory::tests -> ok
+    confianza: alta
+  - claim: Review adversarial P2-01 por agente distinto
+    evidencia: vanta-review ses_da0e0282cffe4mtysSabLZXA2Z: ciclo 1 cambios requeridos (sin Critical), ciclo 2 VEREDICTO: approve
+    confianza: alta
+artefactos: src/audit.rs, src/sdk/builder.rs, docs/dev/tasks/FIND-1034.md, commit 83671dd68
+invariantes: Un solo head Merkle por fichero; fail-closed en audit Required; valvulas best_effort/strict=false; sin deadlock (registry solo en open, orden registry -> ninguno); record() intacto (hot path sin cambios).
+deuda: Ninguna del cambio. Colateral preexistente reportado: tras rotacion verify_merkle_trail falla en la linea 1 del fichero nuevo (orden rotate/hash en record()); requiere fila FIND-* propia que el orquestador debe crear (Backlog.md esta fuera de la zona de esta tarea).
+queda_pendiente: Orquestador: crear la fila FIND-* del corte de cadena por rotacion (preexistente) y archivar el task file si el server no lo mueve.
+Próxima tarea si completa: FIND-1088
 === END RECITATION ===
 ~~~
