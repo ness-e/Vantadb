@@ -2737,3 +2737,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1077` - aristas `tested_by` (test -> codigo) a 1 salto sobre las calls resueltas, con evidencia y ownership - `211c958e7`
 
 - `FIND-1072` - seleccion de tests por diff (`code_files files=`): walk inverso de imports + tested_by con fail-open explicito - `68d920898`
+
+- `FIND-1090` - import SCIP opcional: aristas con procedencia scip y confianza 1.0, mapeadas por rango - `34e432c4b`

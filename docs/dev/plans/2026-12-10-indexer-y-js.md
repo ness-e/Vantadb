@@ -58,8 +58,8 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ⬜ PENDING |
-| FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ✅ COMPLETED |
+| FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
@@ -1305,5 +1305,37 @@ Resultado: OK
 Próxima acción: Ninguna: tarea cerrada. Siguiente del plan: FIND-1072 (wave 6), que consume tested_by en affected/tests_for.
 Contrato: verificacion: cargo test -p vantadb-code ✅ exit 0 (74 passed, 373,0 s) | cargo fmt --check ✅ | cargo clippy -p vantadb-code --all-targets -- -D warnings ✅. evidencia: (1) tested_by solo nace de calls resueltas de 1 salto desde un test detectado -> tests tested_by_edges_link_tests_to_called_symbols (Rust #[cfg(test)] con atributo, #[tokio::test], contexto de mod cfg(test), Python def test_) y tested_by_edges_are_rebuilt_not_accumulated (confianza alta). (2) premisa re-medida: rg tested_by vantadb-code/src -> 0 antes (git show HEAD~1) -> 39 al cerrar (confianza alta). (3) review P2-01 por agente distinto en contexto fresco: r1 approve + r2 approve sobre el delta (confianza alta). invariantes: references/calls intactos; direccion test->codigo; out-edges por dueno; determinista (BTreeSet); nunca 1.0. deuda: (a) archivo sin cambios no re-resuelve; (b) it/test TS solo dentro de un simbolo; (c) evidencia sin span. queda_pendiente: fila del plan/Backlog (shared files, fuera de zona); docs/index.md y llms.txt regenerados por el helper de commit.
 Próxima tarea si completa: FIND-1072
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1072 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1072: selección de tests por diff (affected/tests_for)
+Estado: completed
+Última acción: 4/4 steps: modo `files` en code_files (walk reverso de imports + selección tested_by, fail-open con complete/fallback_reason/recommendation), 8 tests nuevos RED→GREEN, review P2-01 r1 changes-required -> correcciones -> r2 approve, commit local 68d920898.
+Resultado: OK
+Próxima acción: Ninguno: tarea cerrada. El orquestador actualiza la fila del plan (shared file, fuera de zona) y sigue con FIND-1090.
+Contrato: verificacion: cargo test -p vantadb-mcp --test code_index_tests -> 34 passed (campaign_verify_cmd exit 0) | cargo fmt --check -> 0 (mcp) | cargo clippy -p vantadb-mcp --all-targets --no-deps -- -D warnings -> 0. evidencia: [claim: dado un diff la tool devuelve los tests de los importadores transitivos, evidencia: test code_files_affected_selects_tests_of_transitive_importers (a.py <- b.py <- test_b.py), confianza: alta; claim: sin cobertura suficiente complete=false + suite amplia, evidencia: tests de fail-open por archivo no indexado / arbol cambiado en disco / walk capado / generacion de chunker stale, confianza: alta; claim: review P2-01 por agente distinto, evidencia: vanta-review sesion ses_d9e090eb7ffecLbJvLCGrzhSoo r1 changes-required -> r2 approve, confianza: alta]. artefactos: vantadb-mcp/src/code.rs, vantadb-mcp/tests/code_index_tests.rs, docs/dev/tasks/FIND-1072.md, commit 68d920898. invariantes: modo lista intacto; read-only; fail-open (nunca lista corta 'segura'); direccion imports reversa + tested_by test->codigo; determinista; sin adivinar paths. deuda: (a) tested_by solo proyecta calls resueltas; (b) unresolved_imports no es senal (candidato a miembro); (c) truncado de simbolos no persistido; (d) otro root no detectable; (e) contador de nodos inaccesibles defensivo sin test. queda_pendiente: fila del plan (shared file); api-reference/MCP.md describen code_files como 'not supported' (pre-R6) y deberian sincronizarse.
+Próxima tarea si completa: FIND-1090
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1090 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1090: importacion SCIP opcional
+Estado: completed
+Última acción: Import SCIP con el crate oficial scip 0.10 y mapeo por rango; review r1 (8 hallazgos) -> r2 approve; commit 34e432c4b
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb-code (pasa) + fmt + clippy -D warnings
+evidencia:
+  - claim: index.scip importado crea aristas con evidencia scip; evidencia: vantadb-code/tests/scip_import.rs; confianza: alta
+  - claim: sin fichero SCIP no cambia nada; evidencia: scip_import solo corre con VANTADB_SCIP_INDEX; confianza: alta
+artefactos: vantadb-code/src/scip_import.rs, vantadb-code/src/scip_import_tests.rs, vantadb-code/tests/scip_import.rs
+invariantes: el import es offline y opcional; nunca corre en el write path ni cambia el indice sin env configurada
+deuda: suite workspace con 4 rojos ajenos al crate (2 por WIP de FIND-1072, 1 stamp viejo del server, 1 timeout de self_index bajo perfil nextest)
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
