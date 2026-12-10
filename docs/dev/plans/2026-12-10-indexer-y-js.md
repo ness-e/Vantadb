@@ -53,7 +53,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
@@ -1213,5 +1213,18 @@ invariantes: Un solo head Merkle por fichero; fail-closed en audit Required; val
 deuda: Ninguna del cambio. Colateral preexistente reportado: tras rotacion verify_merkle_trail falla en la linea 1 del fichero nuevo (orden rotate/hash en record()); requiere fila FIND-* propia que el orquestador debe crear (Backlog.md esta fuera de la zona de esta tarea).
 queda_pendiente: Orquestador: crear la fila FIND-* del corte de cadena por rotacion (preexistente) y archivar el task file si el server no lo mueve.
 Próxima tarea si completa: FIND-1088
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1088 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1088: frescura automática al consultar (capa 1)
+Estado: completed
+Última acción: 4/4 steps: stamp size+mtime en metadata de los file records, check_disk_freshness (DiskCheck: Unknown/Checked/Unreachable) y code_status.disk/stale en el MCP; review P2-01 r2 approve
+Resultado: OK
+Próxima acción: commit local aislado (git-commit-isolated.ps1) con lib.rs, code.rs, code_index_tests.rs y el task file
+Contrato: cargo test -p vantadb-code ✅ (58 lib + self_index 1 passed en 277s) · cargo test -p vantadb-mcp --test code_index_tests ✅ 26 · cargo fmt --check ✅ · cargo clippy -p vantadb-code -p vantadb-mcp --all-targets -- -D warnings ✅
+Próxima tarea si completa: FIND-1073
 === END RECITATION ===
 ~~~
