@@ -49,9 +49,9 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 
 ## Tasks
 
-| ID | Wave | Ficheros / zona exclusiva | Prerrequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
+| ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
@@ -1172,3 +1172,16 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
   | — | — | — | — |
 
   **Notas:** Solo diseño en este plan; la implementación sería un plan nuevo.
+
+~~~text
+=== RECITATION FIND-1033 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1033: accessor público del conteo de frames WAL
+Estado: completed
+Última acción: Embedded::wal_records_written + test (RED E0599 -> GREEN 1 passed), doc del SDK con límites declarados, golden public-api regenerado (toolchain pinneado, +2 líneas); review adversarial r1 changes-required (semántica del reset por rotación) -> corregido -> r2 approve; commit local 471820e38.
+Resultado: OK
+Próxima acción: Ninguno en esta tarea: el orquestador hace el cierre shared-file (Backlog.md, fila del plan) y sigue con FIND-1034.
+Contrato: verificacion: cargo test -p vantadb --lib wal_accessor ✅ (1 passed) | cargo fmt --check ✅ | cargo clippy -p vantadb --all-targets -- -D warnings ✅ | public_api regenerado con nightly-2026-10-01 ✅. evidencia: (1) accessor = contador real del coordinador -> test wal_accessor_reports_frames_written_by_this_engine: assert_eq contra engine.wal_coordinator().total_records_written() tras un put, 0 sin WAL y 0 tras close (confianza alta). (2) superficie aditiva -> tests/api/public-api.txt +2 líneas idénticas y nada más; commit 471820e38 verificado por contenido (confianza alta). (3) límites declarados -> docs/api/EMBEDDED_SDK.md:631 + doc comment memory.rs:4177-4194; review r2 approve (ses_da112ed5dfferSoPHj9s8uGjJB) (confianza alta). invariantes: WalCoordinator::total_records_written y StorageEngine::wal_coordinator siguen pub(crate); accessor de solo lectura; nunca panica; checkpoint_seq sigue siendo el número de frames aplicados. deuda: ninguna. queda_pendiente: quitar la fila FIND-1033 de docs/dev/Backlog.md y marcar la fila del plan (shared files, fuera de mi zona exclusiva); FIND-1080 consumirá el accessor en el bench del indexador.
+Próxima tarea si completa: FIND-1034
+=== END RECITATION ===
+~~~

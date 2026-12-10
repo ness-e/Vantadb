@@ -2717,3 +2717,7 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-976` — ejemplo público 10 PASS + flujo e2e · `9d560f7a1` `e6941986c`
 - `FIND-307` — el recibo cita el `record_hash` del frame WAL · `b085a8fa2`
 - Plan `2026-12-04-proof-of-write`: T1-T11 ejecutadas; BENCHMARKS.md §31 publicada.
+
+### Cierre del indexador y JS (2026-12-10)
+
+- `FIND-1033` - accessor `Embedded::wal_records_written()` (contador real del coordinador, limites declarados) - `471820e38`
