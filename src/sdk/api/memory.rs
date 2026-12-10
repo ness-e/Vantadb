@@ -4174,6 +4174,30 @@ impl Embedded {
         let mut file = std::fs::File::open(&resolved)?;
         self.bulk_import_stream(&mut file)
     }
+
+    /// Number of WAL records (frames) in the live WAL segments.
+    ///
+    /// Summed across shards, this is the exact unit the WAL replays and
+    /// `checkpoint_seq` numbers: a benchmark can read it before and after an
+    /// operation and attribute the delta to WAL work (unlike the vector-index
+    /// node count, which only moves for indexed inserts).
+    ///
+    /// Declared limits: it counts the **live** segments only. A shard that
+    /// auto-rotates at 256 MiB archives its segment and restarts its counter
+    /// (`WalWriter::try_auto_rotate`), so the total can DROP across a rotation
+    /// and a delta spanning one is not a frame count; at open it also includes
+    /// the records recovered from the live segments, not just frames this
+    /// process wrote. Use it for same-process deltas, not as a lifetime total.
+    ///
+    /// Returns `0` when the WAL is disabled (in-memory backend) or the engine
+    /// is already closed, so the accessor can be read unconditionally. It is
+    /// read-only: it never mutates the WAL, it only reads each shard's record
+    /// counter under that shard's lock.
+    pub fn wal_records_written(&self) -> u64 {
+        self.engine_handle()
+            .map(|engine| engine.wal_coordinator().total_records_written())
+            .unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -6449,5 +6473,34 @@ mod tests {
         db.put(MemoryInput::new("ns", "k", "hello"))
             .expect("required audit is satisfied by the process sink");
         assert!(db.get("ns", "k").expect("get").is_some());
+    }
+
+    // ── WAL accessor (FIND-1033) ──
+
+    /// FIND-1033: the public accessor is the exact WAL frame count, not a
+    /// proxy: a WAL-less engine reports 0, a committed write advances it, it
+    /// agrees with the internal coordinator counter, and a closed engine
+    /// reports 0 instead of panicking.
+    #[test]
+    fn wal_accessor_reports_frames_written_by_this_engine() {
+        // No WAL on the in-memory backend: 0, not a panic or a fabricated count.
+        let in_memory = Embedded::in_memory().expect("in-memory db");
+        assert_eq!(in_memory.wal_records_written(), 0);
+
+        // Disk-backed: the WAL is enabled, so a committed write must advance it.
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg::default());
+        let before = db.wal_records_written();
+        db.put(MemoryInput::new("ns", "k", "payload")).expect("put");
+        let after = db.wal_records_written();
+        assert!(after > before, "a committed put must append WAL frames");
+
+        // The accessor reflects the real coordinator counter, not a proxy.
+        let engine = db.engine_handle().expect("engine");
+        assert_eq!(after, engine.wal_coordinator().total_records_written());
+
+        // Closed engine: documented 0, never a panic.
+        drop(engine);
+        db.close().expect("close");
+        assert_eq!(db.wal_records_written(), 0);
     }
 }

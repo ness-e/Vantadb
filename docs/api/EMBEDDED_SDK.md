@@ -628,6 +628,7 @@ per `(owner_agent, name)` while a head exists. Content is stored as-is
 |--------|-------------|
 | `flush()` | Flush WAL + HNSW to disk for durability |
 | `compact_wal()` | Flush, reset `checkpoint_seq` to `0`, re-open the WAL shard files (same paths) and compact the backend. It does **not** archive or truncate segments: rotation to `<shard>.wal.<millis>` is automatic at 256 MiB per shard and rotated segments are kept. The only WAL space it reclaims is the deleted nodes' payloads it erases (`redact_erased`). Source: `rotate_all`, `try_auto_rotate` |
+| `wal_records_written()` | Number of WAL records (frames) in the live WAL segments, summed across shards. Returns `0` when the WAL is disabled (in-memory backend) or the engine is closed. Read-only counter — the exact unit `checkpoint_seq` numbers, so benchmarks can attribute a delta to WAL work instead of using an index proxy. Declared limits: a shard auto-rotating at 256 MiB restarts its counter (the total can drop across a rotation), and records recovered at open are included — use it for same-process deltas, not as a lifetime total |
 | `vacuum()` | Purge tombstoned nodes from the HNSW index. Returns a `VacuumReport` with counts and timing |
 | `pipeline()` | Run the segment optimizer pipeline (vacuum → merge → reindex). Each phase is logged independently; a phase failure does not abort subsequent phases |
 | `optimizer_config()` | Return the current segment optimizer configuration |

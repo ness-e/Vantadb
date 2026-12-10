@@ -6497,6 +6497,7 @@ pub fn vantadb::Embedded::supersede(&self, &str, &str, &str) -> vantadb::error::
 pub fn vantadb::Embedded::verify_purge_certificate(&self, &str) -> vantadb::error::Result<vantadb::attestation::PurgeCertificateVerification>
 pub fn vantadb::Embedded::verify_write_receipt(&self, &str) -> vantadb::error::Result<vantadb::attestation::WriteReceiptVerification>
 pub fn vantadb::Embedded::versions(&self, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::wal_records_written(&self) -> u64
 impl vantadb::Embedded
 pub fn vantadb::Embedded::capabilities(&self) -> vantadb::Capabilities
 pub fn vantadb::Embedded::compact_layout(&self) -> vantadb::error::Result<u64>
@@ -10186,6 +10187,7 @@ pub fn vantadb::Embedded::supersede(&self, &str, &str, &str) -> vantadb::error::
 pub fn vantadb::Embedded::verify_purge_certificate(&self, &str) -> vantadb::error::Result<vantadb::attestation::PurgeCertificateVerification>
 pub fn vantadb::Embedded::verify_write_receipt(&self, &str) -> vantadb::error::Result<vantadb::attestation::WriteReceiptVerification>
 pub fn vantadb::Embedded::versions(&self, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::wal_records_written(&self) -> u64
 impl vantadb::Embedded
 pub fn vantadb::Embedded::capabilities(&self) -> vantadb::Capabilities
 pub fn vantadb::Embedded::compact_layout(&self) -> vantadb::error::Result<u64>
