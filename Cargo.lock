@@ -4295,6 +4295,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scip"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7f651fbd0f98742a47b58623a7bcfd8fad14455912689e4867a1f43ee7e02c6"
+dependencies = [
+ "protobuf",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5844,6 +5853,8 @@ dependencies = [
 name = "vantadb-code"
 version = "0.10.0"
 dependencies = [
+ "protobuf",
+ "scip",
  "serde",
  "serde_json",
  "tempfile",

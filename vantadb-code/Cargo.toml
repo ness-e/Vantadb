@@ -15,6 +15,8 @@ tree-sitter = "0.27"
 tree-sitter-rust = "0.24.2"
 tree-sitter-python = "0.25.0"
 tree-sitter-typescript = "0.23.2"
+scip = "0.10"
+protobuf = "3"
 
 [dev-dependencies]
 tempfile = { workspace = true }

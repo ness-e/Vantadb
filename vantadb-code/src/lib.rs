@@ -46,11 +46,21 @@
 //! (`put_edge_evidence`). Several candidates leave no edge: the ambiguity is
 //! kept as evidence on the existing `references` edges instead of collapsing
 //! into a guess.
+//!
+//! An optional SCIP import (`scip_import::import_scip`, env
+//! [`scip_import::SCIP_INDEX_ENV`]) runs offline after indexing and upgrades
+//! the `references` edges a compiler or language server resolved exactly to
+//! weight `1.0` with `scip` evidence (FIND-1090). It never guesses: an
+//! occurrence that does not map uniquely on both sides creates no edge.
 
 mod chunker;
 mod repo_map;
+mod scip_import;
 mod watch;
 
+pub use scip_import::{
+    import_scip, import_scip_from_env, ScipImportReport, SCIP_CONFIDENCE, SCIP_INDEX_ENV,
+};
 pub use watch::{watch_repo, watch_repo_sync, WatchReport, WatchSyncReport};
 
 use serde::Serialize;
@@ -65,7 +75,8 @@ use vantadb::sdk::{
 /// Errors from the indexing pipeline.
 #[derive(Debug)]
 pub enum IndexError {
-    /// The root path cannot be read or is invalid.
+    /// A filesystem path cannot be read or is invalid: the index root, or the
+    /// optional SCIP index file (unreadable or not a SCIP index).
     Path(String),
     /// An engine operation failed.
     Engine(vantadb::error::Error),
