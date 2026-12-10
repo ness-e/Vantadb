@@ -31,9 +31,21 @@
 //! name index that holds **names and ids only**, never the text of every
 //! symbol. Each edge carries [`REFERENCE_CONFIDENCE`] as its weight — the
 //! confidence of the heuristic, **not** a calibrated probability: `1.0` is
-//! reserved for a resolved call. A file owns its outgoing edges: they are
-//! dropped and rebuilt on every re-index, so a vanished call leaves no ghost
-//! and no pair is ever duplicated (FIND-1026, FIND-1029).
+//! reserved for a compiler-grade resolution. A file owns its outgoing edges:
+//! they are dropped and rebuilt on every re-index, so a vanished call leaves no
+//! ghost and no pair is ever duplicated (FIND-1026, FIND-1029).
+//!
+//! On top of that fallback, `calls` edges are resolved from the call sites the
+//! tree-sitter chunker finds (`call_expression` in Rust/TS, `call` in Python):
+//! the AST proves the call, so a name in a comment, a string or a macro
+//! invocation is never one (FIND-1076). The callee is resolved deterministically
+//! against the same name indexes (`self.m()` inside `impl T` → `T::m`, a type
+//! receiver → `Type::m`, otherwise the bare name); only a UNIQUE candidate
+//! becomes an edge, with weight [`CALL_CONFIDENCE`], and every `calls` edge
+//! declares its resolution in the evidence sidecar of the engine
+//! (`put_edge_evidence`). Several candidates leave no edge: the ambiguity is
+//! kept as evidence on the existing `references` edges instead of collapsing
+//! into a guess.
 
 mod chunker;
 mod repo_map;
@@ -42,12 +54,12 @@ mod watch;
 pub use watch::{watch_repo, watch_repo_sync, WatchReport, WatchSyncReport};
 
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vantadb::sdk::Value as SdkValue;
 use vantadb::sdk::{
-    ConfidenceClass, Embedded, FilterOp, MemoryFilterItem, MemoryInput, MemoryListOptions,
-    MemoryRecord,
+    ConfidenceClass, EdgeEvidence, Embedded, EvidenceCandidate, EvidenceOrigin, EvidenceSpan,
+    FilterOp, MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryRecord,
 };
 
 /// Errors from the indexing pipeline.
@@ -144,12 +156,16 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// not change (FIND-1028). `3`: `references` edges became file-owned and
 /// confidence-weighted, so a full re-index rebuilds the ones written by the old
 /// O(S²) pass. `4`: `imports` file→file edges and PageRank ranks joined the
-/// index, so the previous generation must rebuild them once.
-pub const CHUNKER_VERSION: &str = "4";
+/// index, so the previous generation must rebuild them once. `5`: `calls`
+/// edges are resolved from tree-sitter call sites (FIND-1076), so the previous
+/// generation (references only) must be rebuilt once with the new extractor.
+pub const CHUNKER_VERSION: &str = "5";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
 const EDGE_REFERENCES: &str = "references";
+/// Edge label of a resolved call (symbol → symbol).
+const EDGE_CALLS: &str = "calls";
 /// Edge label between a file and a file it imports (resolved, deterministic).
 const EDGE_IMPORTS: &str = "imports";
 /// Weight of a resolved `imports` edge: the module resolution is deterministic
@@ -157,9 +173,16 @@ const EDGE_IMPORTS: &str = "imports";
 /// `references` edge this one can declare full confidence.
 const IMPORT_CONFIDENCE: f32 = 1.0;
 /// Weight of a heuristic `references` edge: the confidence of an identifier
-/// match, NOT a calibrated probability. `1.0` would claim a resolved call,
-/// which only a real `calls` pass (tree-sitter) may declare.
+/// match, NOT a calibrated probability. `1.0` would claim a compiler-grade
+/// resolution; even the AST-based `calls` pass declares [`CALL_CONFIDENCE`]
+/// (name resolution, no type information), never full confidence.
 const REFERENCE_CONFIDENCE: f32 = 0.5;
+/// Weight of a `calls` edge resolved from a call site by a UNIQUE name match:
+/// the callee is proven to be called by the syntax, but its target is resolved
+/// by name, not by types (no type information of the receiver), so it stays
+/// below the full confidence that only a compiler-grade resolution (SCIP,
+/// FIND-1090) could declare.
+const CALL_CONFIDENCE: f32 = 0.8;
 /// File-record metadata key of the import specs that did not resolve when the
 /// file was indexed. A later pass retries them against its updated file map, so
 /// a target that appears afterwards resolves the edge without re-indexing the
@@ -169,6 +192,21 @@ const META_UNRESOLVED_IMPORTS: &str = "unresolved_imports";
 /// payload text never enters this index).
 type SymbolNameIndex = HashMap<String, Vec<u128>>;
 
+/// Qualified symbol name (`Type::method`) → node ids. Kept apart from
+/// [`SymbolNameIndex`] so the reference heuristic (which matches single
+/// identifier tokens, never `::`) sees exactly what it saw before, while the
+/// call resolver can turn `self.m()` into `T::m` (FIND-1076).
+type SymbolQualifiedIndex = HashMap<String, Vec<u128>>;
+
+/// The two namespace-wide name indexes the reference and call passes read.
+#[derive(Default)]
+struct SymbolIndexes {
+    /// Bare name → ids (the reference heuristic).
+    bare: SymbolNameIndex,
+    /// Qualified name → ids (the call resolver).
+    qualified: SymbolQualifiedIndex,
+}
+
 /// One module reference extracted from a source file, before resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportSpec {
@@ -176,6 +214,23 @@ pub(crate) struct ImportSpec {
     pub module: String,
     /// Language family, which decides how the module path is resolved.
     pub kind: ImportKind,
+}
+
+/// One call site extracted from the AST, before resolution.
+///
+/// It is what the tree knows for sure: the callee as written, the receiver
+/// expression when the syntax exposes it (`self.m()`, `Type::m()`, `x.m()`),
+/// and the line. Whether a *symbol* named `callee` exists is decided later by
+/// the resolver, against the namespace name indexes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CallSite {
+    /// Last segment of the callee as written (`m` in `self.m()`, `foo` in `foo()`).
+    pub callee: String,
+    /// Receiver text when present (`self`, `Type`, `x`): the resolver prefers
+    /// the qualified name `Receiver::callee` before falling back to the name.
+    pub receiver: Option<String>,
+    /// 1-based line of the call.
+    pub line: usize,
 }
 
 /// How an [`ImportSpec`] module path is interpreted during resolution.
@@ -226,10 +281,11 @@ pub fn index_repo(
         sweep_orphans(embedded, namespace, &walked)?
     };
 
-    // Namespace-wide `bare name → ids` index: the reference heuristic matches
-    // against every live symbol, unchanged files included (FIND-1026), and
-    // holds no payload text (FIND-1029).
-    let mut symbol_names = load_symbol_name_index(embedded, namespace)?;
+    // Namespace-wide name indexes: the reference heuristic matches bare names
+    // against every live symbol, unchanged files included (FIND-1026), and the
+    // call resolver uses the qualified ones (FIND-1076). No payload text is
+    // held (FIND-1029).
+    let mut symbol_indexes = load_symbol_name_index(embedded, namespace)?;
     // Every surviving `file:` record by repo path: the file map both the
     // `imports` resolution and the PageRank projection read. Loaded AFTER the
     // orphan sweep so no edge is ever aimed at a record this pass deletes.
@@ -238,6 +294,11 @@ pub fn index_repo(
     // reference pass, once every file is indexed: a symbol may reference one
     // declared in a file indexed later in the same pass.
     let mut pending_references: Vec<String> = Vec::new();
+    // Call sites of the symbols (re)written this pass, by caller node id and
+    // caller name. Resolved after the loop against the final name indexes: a
+    // callee may live in a file indexed later. `BTreeMap` on purpose: the
+    // resolution writes edges and must never follow `HashMap` iteration order.
+    let mut pending_calls: BTreeMap<u128, (String, Vec<CallSite>)> = BTreeMap::new();
     // `(file node id, path, imports)` of every (re)indexed file: resolved
     // after the loop, when the file map includes files indexed later.
     let mut pending_imports: Vec<(u128, String, Vec<ImportSpec>)> = Vec::new();
@@ -286,7 +347,7 @@ pub fn index_repo(
         }
 
         let lang = detect_language(abs);
-        let (mut symbols, imports) = extract_for_lang(&source, lang);
+        let (mut symbols, imports, calls) = extract_for_lang(&source, lang);
         if symbols.len() > MAX_SYMBOLS_PER_FILE {
             symbols_truncated = true;
             symbols.truncate(MAX_SYMBOLS_PER_FILE);
@@ -305,8 +366,9 @@ pub fn index_repo(
         // Reconcile: symbols present before but gone now lose their edge and
         // their record (deterministic keys make the old node id reusable only
         // for keys that survive). A stale symbol also drops its outgoing
-        // `references` edges before the delete: a vanished definition must not
-        // leave half an edge pointing at nothing (FIND-1026).
+        // `references` and `calls` edges before the delete: a vanished
+        // definition must not leave half an edge pointing at nothing
+        // (FIND-1026, FIND-1076).
         if let Some(record) = &existing {
             for old_key in &old_keys {
                 let Some(old) = embedded.get(namespace, old_key)? else {
@@ -316,10 +378,11 @@ pub fn index_repo(
                     continue;
                 }
                 remove_outgoing_references(embedded, old.node_id)?;
+                remove_outgoing_calls(embedded, old.node_id)?;
                 let _ = embedded.remove_edge(record.node_id, old.node_id, EDGE_DEFINES);
                 let _ = embedded.delete(namespace, old_key);
                 stale_symbols_removed += 1;
-                forget_symbol_id(&mut symbol_names, old_key, old.node_id);
+                forget_symbol_id(&mut symbol_indexes, old_key, old.node_id);
             }
         }
 
@@ -406,13 +469,14 @@ pub fn index_repo(
         // the file manifest, the rest are its symbols.
         let file_record = &records[0];
 
-        // A file owns its outgoing `references` edges: the previous generation
-        // is dropped here, AFTER the atomic batch (a failed write keeps them
-        // intact), and rebuilt in the reference pass. This is the
-        // no-duplicate guarantee — `add_edge` does not deduplicate on its own
-        // (FIND-1026).
+        // A symbol owns its outgoing `references` and `calls` edges: the
+        // previous generation is dropped here, AFTER the atomic batch (a failed
+        // write keeps them intact), and rebuilt in the reference and call
+        // passes. This is the no-duplicate guarantee — `add_edge` does not
+        // deduplicate on its own (FIND-1026, FIND-1076).
         for record in records.iter().skip(1) {
             remove_outgoing_references(embedded, record.node_id)?;
+            remove_outgoing_calls(embedded, record.node_id)?;
         }
         // Same ownership for `imports`: the old file→file edges are dropped and
         // rebuilt from this pass's extraction, once the whole file map is known.
@@ -435,14 +499,33 @@ pub fn index_repo(
                     )
                     .map_err(IndexError::Engine)?;
             }
-            // Register the symbol in the name index (lookup dedups ids) and
+            // Register the symbol in the name indexes (lookups dedup ids) and
             // queue its key for the reference pass.
-            symbol_names
+            symbol_indexes
+                .bare
                 .entry(bare_symbol_name(&sym.name).to_string())
                 .or_default()
                 .push(record.node_id);
+            if sym.name.contains("::") {
+                symbol_indexes
+                    .qualified
+                    .entry(sym.name.clone())
+                    .or_default()
+                    .push(record.node_id);
+            }
             pending_references.push(key.clone());
             symbols_indexed += 1;
+        }
+        // Call sites belong to the innermost symbol whose span contains them
+        // (a call inside a method never leaks to the file or the class). The
+        // `records` vector is input-ordered: index 0 is the file, so symbol
+        // `i` of `keyed` is `records[i + 1]`.
+        for (symbol_index, call) in assign_calls(calls, &keyed) {
+            pending_calls
+                .entry(records[symbol_index + 1].node_id)
+                .or_insert_with(|| (keyed[symbol_index].1.name.clone(), Vec::new()))
+                .1
+                .push(call);
         }
         indexed_files += 1;
     }
@@ -456,8 +539,19 @@ pub fn index_repo(
         let Some(record) = embedded.get(namespace, key)? else {
             continue;
         };
-        add_reference_edges(embedded, record.node_id, &record.payload, &symbol_names);
+        add_reference_edges(
+            embedded,
+            record.node_id,
+            &record.payload,
+            &symbol_indexes.bare,
+        );
     }
+
+    // Call pass (FIND-1076): resolve every call site of the (re)indexed symbols
+    // against the final name indexes and write `calls` edges plus their
+    // evidence. Runs after the reference pass so an ambiguous call can leave
+    // its candidates on the `references` edges that already exist.
+    resolve_calls(embedded, &pending_calls, &symbol_indexes)?;
 
     // Import pass: resolve every (re)indexed file's imports against the whole
     // namespace file map (unchanged files included) and add one `imports` edge
@@ -553,6 +647,7 @@ fn sweep_orphans(
                 // with them (a deleted node would leave their reverse halves
                 // pointing at nothing).
                 remove_outgoing_references(embedded, sym.node_id)?;
+                remove_outgoing_calls(embedded, sym.node_id)?;
                 let _ = embedded.delete(namespace, &sym_key);
             }
         }
@@ -1529,15 +1624,15 @@ fn symbol_name_from_key(key: &str) -> Option<&str> {
     Some(name.split('~').next().unwrap_or(name))
 }
 
-/// Load `bare name → ids` for every `kind=symbol` record in the namespace,
+/// Load the namespace-wide name indexes of every `kind=symbol` record,
 /// paginated. Only names and ids are kept: the payload text of each record is
 /// dropped with the page (FIND-1029).
 fn load_symbol_name_index(
     embedded: &Embedded,
     namespace: &str,
-) -> Result<SymbolNameIndex, IndexError> {
+) -> Result<SymbolIndexes, IndexError> {
     const PAGE: usize = 500;
-    let mut names: SymbolNameIndex = HashMap::new();
+    let mut indexes = SymbolIndexes::default();
     let mut cursor: Option<usize> = None;
     loop {
         let page = embedded
@@ -1563,27 +1658,40 @@ fn load_symbol_name_index(
             let Some(name) = symbol_name_from_key(&record.key) else {
                 continue;
             };
-            names
+            indexes
+                .bare
                 .entry(name.to_string())
                 .or_default()
                 .push(record.node_id);
+            if name.contains("::") {
+                indexes
+                    .qualified
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(record.node_id);
+            }
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;
         }
     }
-    Ok(names)
+    Ok(indexes)
 }
 
-/// Forget a symbol id that was just deleted, so the reference pass never aims
-/// an edge at a dead node.
-fn forget_symbol_id(names: &mut SymbolNameIndex, key: &str, id: u128) {
+/// Forget a symbol id that was just deleted, so the reference and call passes
+/// never aim an edge at a dead node.
+fn forget_symbol_id(indexes: &mut SymbolIndexes, key: &str, id: u128) {
     let Some(name) = symbol_name_from_key(key) else {
         return;
     };
-    if let Some(ids) = names.get_mut(name) {
+    if let Some(ids) = indexes.bare.get_mut(name) {
         ids.retain(|candidate| *candidate != id);
+    }
+    if name.contains("::") {
+        if let Some(ids) = indexes.qualified.get_mut(name) {
+            ids.retain(|candidate| *candidate != id);
+        }
     }
 }
 
@@ -1643,6 +1751,193 @@ fn add_reference_edges(embedded: &Embedded, src_id: u128, text: &str, names: &Sy
 /// its out-edges, so they are rebuilt from scratch on every pass.
 fn remove_outgoing_references(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
     remove_outgoing_edges(embedded, src_id, EDGE_REFERENCES)
+}
+
+// ── Calls (symbol → symbol, resolved from tree-sitter call sites) ──────────
+
+/// Cap of candidates listed in the ambiguity evidence of one call: above it
+/// the list is dropped (never truncated into a partial lie). A common name
+/// (`new`) can have hundreds of definitions; the evidence is a hint, not a
+/// registry, and its cost is one sidecar write per candidate.
+const MAX_EVIDENCE_CANDIDATES: usize = 8;
+
+/// `(symbol index, call)` of every call site, attached to the innermost symbol
+/// whose span contains its line (the most specific span wins; ties keep the
+/// first symbol in file order, which is deterministic).
+fn assign_calls(calls: Vec<CallSite>, keyed: &[(String, SymbolChunk)]) -> Vec<(usize, CallSite)> {
+    let mut assigned = Vec::new();
+    for call in calls {
+        let mut best: Option<(usize, usize)> = None; // (span in lines, symbol index)
+        for (index, (_, symbol)) in keyed.iter().enumerate() {
+            if call.line < symbol.line_start || call.line > symbol.line_end {
+                continue;
+            }
+            let span = symbol.line_end - symbol.line_start;
+            match best {
+                Some((best_span, _)) if best_span <= span => {}
+                _ => best = Some((span, index)),
+            }
+        }
+        if let Some((_, index)) = best {
+            assigned.push((index, call));
+        }
+    }
+    assigned
+}
+
+/// Resolve and write the `calls` edges of the symbols (re)indexed this pass.
+///
+/// Deterministic by construction: callers are visited in `BTreeMap` order, the
+/// candidates of a call are sorted and deduplicated, and one `BTreeMap` of
+/// targets per caller collapses repeated call sites before any edge is added
+/// (`add_edge` does not deduplicate).
+///
+/// Resolution ladder of one call (first non-empty step wins):
+/// 1. receiver `self`/`Self`/`this`/`cls` → `{caller container}::{callee}`;
+/// 2. receiver that names a type (`Foo::m`, `Type.method`) → `{receiver}::{callee}`;
+/// 3. the bare callee name in the namespace name index.
+///
+/// One candidate → a `calls` edge of weight [`CALL_CONFIDENCE`]. Several → NO
+/// edge: the ambiguity is preserved as evidence on the `references` edges,
+/// never collapsed into a guess. None → nothing.
+fn resolve_calls(
+    embedded: &Embedded,
+    pending: &BTreeMap<u128, (String, Vec<CallSite>)>,
+    indexes: &SymbolIndexes,
+) -> Result<(), IndexError> {
+    for (caller_id, (caller_name, calls)) in pending {
+        let container = caller_name
+            .rsplit_once("::")
+            .map(|(container, _)| container);
+        // target → first line that called it: one edge per pair, span stable.
+        let mut targets: BTreeMap<u128, u64> = BTreeMap::new();
+        for call in calls {
+            let mut candidates = call_candidates(call, container, indexes);
+            candidates.retain(|candidate| candidate != caller_id);
+            match candidates.len() {
+                1 => {
+                    targets.entry(candidates[0]).or_insert(call.line as u64);
+                }
+                0 => {}
+                _ => record_ambiguous_call(embedded, *caller_id, call, &candidates)?,
+            }
+        }
+        write_calls(embedded, *caller_id, &targets)?;
+    }
+    Ok(())
+}
+
+/// One `calls` edge of weight [`CALL_CONFIDENCE`] plus its evidence per target.
+fn write_calls(
+    embedded: &Embedded,
+    caller_id: u128,
+    targets: &BTreeMap<u128, u64>,
+) -> Result<(), IndexError> {
+    for (target, line) in targets {
+        embedded
+            .add_edge(caller_id, *target, EDGE_CALLS, Some(CALL_CONFIDENCE), None)
+            .map_err(IndexError::Engine)?;
+        embedded
+            .put_edge_evidence(caller_id, *target, EDGE_CALLS, call_evidence(*line))
+            .map_err(IndexError::Engine)?;
+    }
+    Ok(())
+}
+
+/// Candidate targets of one call, sorted and deduplicated.
+fn call_candidates(call: &CallSite, container: Option<&str>, indexes: &SymbolIndexes) -> Vec<u128> {
+    let mut candidates: Vec<u128> = qualified_callee(call, container)
+        .and_then(|name| indexes.qualified.get(&name).cloned())
+        .unwrap_or_default();
+    if candidates.is_empty() {
+        if let Some(ids) = indexes.bare.get(&call.callee) {
+            candidates.extend(ids);
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates
+}
+
+/// Qualified name a call's receiver implies, when the syntax names one:
+/// `self`/`Self`/`this`/`cls` is the caller's container, `Foo` is a type path.
+fn qualified_callee(call: &CallSite, container: Option<&str>) -> Option<String> {
+    let receiver = call.receiver.as_deref()?;
+    match receiver {
+        "self" | "Self" | "this" | "cls" => {
+            container.map(|container| format!("{container}::{}", call.callee))
+        }
+        other if other.starts_with(|c: char| c.is_uppercase()) => {
+            Some(format!("{other}::{}", call.callee))
+        }
+        _ => None,
+    }
+}
+
+/// Evidence of a resolved `calls` edge: the AST proved the call, the unique
+/// name match chose the target.
+fn call_evidence(line: u64) -> EdgeEvidence {
+    EdgeEvidence {
+        origin: EvidenceOrigin::Ast,
+        strategy: Some("call_expression".into()),
+        confidence: Some(CALL_CONFIDENCE),
+        reported_weight: Some(CALL_CONFIDENCE),
+        span: Some(EvidenceSpan {
+            start_line: line,
+            end_line: line,
+        }),
+        producer: Some(format!("vantadb-code/{CHUNKER_VERSION}")),
+        ..Default::default()
+    }
+}
+
+/// Preserve an ambiguous call in the evidence of the `references` edges that
+/// already exist for its candidates: no `calls` edge is invented, and the
+/// competing targets stay readable instead of being collapsed into a weight.
+fn record_ambiguous_call(
+    embedded: &Embedded,
+    caller_id: u128,
+    call: &CallSite,
+    candidates: &[u128],
+) -> Result<(), IndexError> {
+    if candidates.len() > MAX_EVIDENCE_CANDIDATES {
+        return Ok(());
+    }
+    let evidence = EdgeEvidence {
+        origin: EvidenceOrigin::Ast,
+        strategy: Some("call_site_ambiguous".into()),
+        candidates: candidates
+            .iter()
+            .map(|target| EvidenceCandidate {
+                target: *target,
+                reason: Some("same_bare_name".into()),
+                score: None,
+            })
+            .collect(),
+        span: Some(EvidenceSpan {
+            start_line: call.line as u64,
+            end_line: call.line as u64,
+        }),
+        producer: Some(format!("vantadb-code/{CHUNKER_VERSION}")),
+        ..Default::default()
+    };
+    for target in candidates {
+        match embedded.put_edge_evidence(caller_id, *target, EDGE_REFERENCES, evidence.clone()) {
+            // No `references` edge for this candidate (its name was not in the
+            // payload text): nothing to attach to, and nothing is invented.
+            Err(vantadb::error::Error::Validation { .. })
+            | Err(vantadb::error::Error::NodeNotFound(_)) => {}
+            Err(error) => return Err(IndexError::Engine(error)),
+            Ok(()) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Drop every outgoing `calls` edge of a symbol (both halves): the symbol owns
+/// them and they are rebuilt from the current call sites.
+fn remove_outgoing_calls(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    remove_outgoing_edges(embedded, src_id, EDGE_CALLS)
 }
 
 /// Drop every outgoing `imports` edge of a file record (both halves): the file
@@ -1830,12 +2125,15 @@ pub(crate) fn extract_symbols_for_lang(source: &str, lang: &str) -> Vec<SymbolCh
     extract_for_lang(source, lang).0
 }
 
-/// One extraction for a source file: symbols plus the import specs the
-/// tree-sitter path sees (empty when the fallback scanner runs: an unparseable
-/// file has no reliable module references).
-fn extract_for_lang(source: &str, lang: &str) -> (Vec<SymbolChunk>, Vec<ImportSpec>) {
+/// One extraction for a source file: symbols plus the import specs and call
+/// sites the tree-sitter path sees (both empty when the fallback scanner runs:
+/// an unparseable file has no reliable module or call references).
+fn extract_for_lang(
+    source: &str,
+    lang: &str,
+) -> (Vec<SymbolChunk>, Vec<ImportSpec>, Vec<CallSite>) {
     if let Some(extraction) = chunker::extract_ts(source, lang) {
-        return (extraction.symbols, extraction.imports);
+        return (extraction.symbols, extraction.imports, extraction.calls);
     }
     let symbols = match lang {
         "rust" => extract_symbols(source),
@@ -1843,7 +2141,7 @@ fn extract_for_lang(source: &str, lang: &str) -> (Vec<SymbolChunk>, Vec<ImportSp
         "typescript" | "tsx" | "javascript" | "jsx" => extract_symbols_typescript(source),
         _ => extract_symbols(source),
     };
-    (symbols, Vec::new())
+    (symbols, Vec::new(), Vec::new())
 }
 
 /// Extract Python symbols (`def`, `class`, `import`, and methods inside classes).
@@ -3424,6 +3722,310 @@ export const run = () => {
             callers.contains(&z.node_id),
             "the name index spans the whole namespace, not only the pass: {callers:?}"
         );
+    }
+
+    // ── `calls` edges: real call sites, deterministic resolution ────────────
+
+    /// `(target, weight)` of the forward `calls` edges of symbol `key`.
+    fn call_targets(embedded: &Embedded, ns: &str, key: &str) -> Vec<(u128, f32)> {
+        let record = embedded.get(ns, key).expect("get").expect("symbol record");
+        let node = embedded
+            .get_node(record.node_id)
+            .expect("node")
+            .expect("node exists");
+        node.edges
+            .iter()
+            .filter(|e| !e.reverse && e.label == EDGE_CALLS)
+            .map(|e| (e.target, e.weight))
+            .collect()
+    }
+
+    #[test]
+    fn a_mention_in_a_comment_or_a_string_creates_no_calls_edge() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // `ghost` is only MENTIONED (comment + string); `real` is CALLED.
+        fs::write(root.join("a.rs"), "pub fn ghost() {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub fn real() {}\n").unwrap();
+        fs::write(
+            root.join("c.rs"),
+            "pub fn caller() {\n    // ghost();\n    let _ = \"ghost()\";\n    real();\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_calls_mention_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let real = embedded.get(ns, "sym:b.rs#fn:real").unwrap().expect("real");
+        assert_eq!(
+            call_targets(&embedded, ns, "sym:c.rs#fn:caller"),
+            vec![(real.node_id, CALL_CONFIDENCE)],
+            "the real call is the only `calls` edge: the comment and the string are not calls"
+        );
+        assert!(
+            !reference_targets(&embedded, ns, "sym:c.rs#fn:caller").is_empty(),
+            "`references` stays as the textual fallback (the split is the point)"
+        );
+    }
+
+    #[test]
+    fn a_real_cross_file_call_creates_a_calls_edge_with_evidence() {
+        use std::fs;
+        use vantadb::sdk::EdgeEvidenceStatus;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn callee() {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub fn caller() {\n    callee();\n}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_calls_cross_file_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let callee = embedded
+            .get(ns, "sym:a.rs#fn:callee")
+            .unwrap()
+            .expect("callee");
+        let caller = embedded
+            .get(ns, "sym:b.rs#fn:caller")
+            .unwrap()
+            .expect("caller");
+        assert_eq!(
+            call_targets(&embedded, ns, "sym:b.rs#fn:caller"),
+            vec![(callee.node_id, CALL_CONFIDENCE)],
+            "the call is resolved across files (the name index spans the namespace)"
+        );
+
+        let evidence = embedded
+            .get_edge_evidence(caller.node_id, callee.node_id, EDGE_CALLS)
+            .expect("get evidence")
+            .expect("the calls edge declares its resolution");
+        assert_eq!(evidence.status, EdgeEvidenceStatus::Attached);
+        assert_eq!(
+            evidence.evidence.strategy.as_deref(),
+            Some("call_expression")
+        );
+        assert_eq!(evidence.evidence.confidence, Some(CALL_CONFIDENCE));
+        assert_eq!(
+            evidence.evidence.span.map(|span| span.start_line),
+            Some(2),
+            "the evidence points at the call line"
+        );
+    }
+
+    #[test]
+    fn self_method_calls_resolve_to_the_impl_type() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(
+            root.join("a.rs"),
+            "pub struct Foo;\nimpl Foo {\n    pub fn bar(&self) {\n        self.baz();\n    }\n    pub fn baz(&self) {}\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_calls_self_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let baz = embedded
+            .get(ns, "sym:a.rs#method:Foo::baz")
+            .unwrap()
+            .expect("baz");
+        assert_eq!(
+            call_targets(&embedded, ns, "sym:a.rs#method:Foo::bar"),
+            vec![(baz.node_id, CALL_CONFIDENCE)],
+            "`self.baz()` inside `impl Foo` resolves to `Foo::baz`, not to a bare-name guess"
+        );
+    }
+
+    #[test]
+    fn ambiguous_names_create_no_calls_edge_and_keep_their_candidates() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn dup() {}\n").unwrap();
+        fs::write(root.join("c.rs"), "pub fn dup() {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub fn caller() {\n    dup();\n}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_calls_ambiguous_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let caller = embedded
+            .get(ns, "sym:b.rs#fn:caller")
+            .unwrap()
+            .expect("caller");
+        assert!(
+            call_targets(&embedded, ns, "sym:b.rs#fn:caller").is_empty(),
+            "two candidates: no edge is invented"
+        );
+        let mut dup_ids = vec![
+            embedded
+                .get(ns, "sym:a.rs#fn:dup")
+                .unwrap()
+                .expect("a dup")
+                .node_id,
+            embedded
+                .get(ns, "sym:c.rs#fn:dup")
+                .unwrap()
+                .expect("c dup")
+                .node_id,
+        ];
+        dup_ids.sort_unstable();
+        let mut referenced: Vec<u128> = reference_targets(&embedded, ns, "sym:b.rs#fn:caller")
+            .into_iter()
+            .map(|(target, _)| target)
+            .collect();
+        referenced.sort_unstable();
+        assert_eq!(referenced, dup_ids, "references keeps both candidates");
+        for candidate in dup_ids {
+            let evidence = embedded
+                .get_edge_evidence(caller.node_id, candidate, EDGE_REFERENCES)
+                .expect("get evidence")
+                .expect("the ambiguity is registered on the existing reference edge");
+            assert_eq!(
+                evidence.evidence.strategy.as_deref(),
+                Some("call_site_ambiguous")
+            );
+            assert_eq!(evidence.evidence.candidates.len(), 2);
+            assert_eq!(
+                evidence.evidence.confidence, None,
+                "an ambiguous call declares no confidence"
+            );
+        }
+    }
+
+    #[test]
+    fn macro_invocations_create_no_calls_edge() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn mac() {}\npub fn real() {}\n").unwrap();
+        fs::write(
+            root.join("b.rs"),
+            "pub fn caller() {\n    mac!();\n    real();\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_calls_macro_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let real = embedded.get(ns, "sym:a.rs#fn:real").unwrap().expect("real");
+        assert_eq!(
+            call_targets(&embedded, ns, "sym:b.rs#fn:caller"),
+            vec![(real.node_id, CALL_CONFIDENCE)],
+            "a macro invocation is not a resolved call; the real call in the same body is"
+        );
+        assert!(
+            !reference_targets(&embedded, ns, "sym:b.rs#fn:caller").is_empty(),
+            "the textual fallback still covers what the AST cannot resolve"
+        );
+    }
+
+    #[test]
+    fn calls_edges_are_owned_rebuilt_and_never_duplicated() {
+        use std::fs;
+        use vantadb::sdk::EdgeEvidenceStatus;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn callee() {}\n").unwrap();
+        fs::write(
+            root.join("b.rs"),
+            "pub fn caller() {\n    callee();\n    callee();\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_calls_owned_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+        let callee = embedded
+            .get(ns, "sym:a.rs#fn:callee")
+            .unwrap()
+            .expect("callee");
+        let caller_id = embedded
+            .get(ns, "sym:b.rs#fn:caller")
+            .unwrap()
+            .expect("caller")
+            .node_id;
+        assert_eq!(
+            call_targets(&embedded, ns, "sym:b.rs#fn:caller").len(),
+            1,
+            "two call sites of the same pair collapse into one edge"
+        );
+
+        fs::write(root.join("b.rs"), "pub fn caller() {}\n").unwrap();
+        index_repo(&embedded, ns, root, 100).expect("re-index");
+        assert!(
+            call_targets(&embedded, ns, "sym:b.rs#fn:caller").is_empty(),
+            "the symbol owns its calls: the previous generation is dropped"
+        );
+        let evidence = embedded
+            .get_edge_evidence(caller_id, callee.node_id, EDGE_CALLS)
+            .expect("get evidence")
+            .expect("the sidecar keeps the evidence until reconciled");
+        assert_eq!(
+            evidence.status,
+            EdgeEvidenceStatus::Orphaned,
+            "a removed edge is reported orphaned, never silently dropped"
+        );
+    }
+
+    #[test]
+    fn calls_resolution_is_deterministic_across_runs() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn dup() {}\npub struct Foo;\n").unwrap();
+        fs::write(root.join("c.rs"), "pub fn dup() {}\n").unwrap();
+        fs::write(
+            root.join("b.rs"),
+            "impl Foo {\n    pub fn m(&self) {\n        self.n();\n        dup();\n    }\n    pub fn n(&self) {}\n}\n",
+        )
+        .unwrap();
+
+        // Two independent stores index the same tree: every id is derived from
+        // its key, so the whole graph must be byte-identical.
+        // One symbol row: key + its sorted forward edges (label, target, weight bits).
+        type EdgeRow = (String, Vec<(String, u128, u32)>);
+        let snapshot = |embedded: &Embedded| {
+            let mut rows: Vec<EdgeRow> = symbol_records(embedded, "det_ns")
+                .iter()
+                .map(|record| {
+                    let node = embedded.get_node(record.node_id).unwrap().unwrap();
+                    let mut edges: Vec<(String, u128, u32)> = node
+                        .edges
+                        .iter()
+                        .filter(|edge| !edge.reverse)
+                        .map(|edge| (edge.label.clone(), edge.target, edge.weight.to_bits()))
+                        .collect();
+                    edges.sort();
+                    (record.key.clone(), edges)
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        let first = open_in_memory();
+        index_repo(&first, "det_ns", root, 100).expect("first run");
+        let second = open_in_memory();
+        index_repo(&second, "det_ns", root, 100).expect("second run");
+        let rows = snapshot(&first);
+        assert!(
+            rows.iter()
+                .any(|(_, edges)| edges.iter().any(|(label, _, _)| label == EDGE_CALLS)),
+            "the fixture must resolve at least one call, or this test proves nothing"
+        );
+        assert_eq!(rows, snapshot(&second));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! stay as the fallback: they run when a grammar cannot be loaded or the file
 //! does not parse (tree with `ERROR`), so a broken file never loses symbols.
 
-use crate::{ImportKind, ImportSpec, SymbolChunk};
+use crate::{CallSite, ImportKind, ImportSpec, SymbolChunk};
 use tree_sitter::{Language, Node, Parser};
 
 /// Source family, which decides the node-kind mapping of a grammar.
@@ -42,14 +42,19 @@ pub(crate) struct TsExtraction {
     pub symbols: Vec<SymbolChunk>,
     /// Module references of the file's import declarations.
     pub imports: Vec<ImportSpec>,
+    /// Call sites found in the tree (Rust/Python/TS): the raw material of the
+    /// `calls` edges. A site is recorded only from a real call node, so a name
+    /// in a comment or a string is never one.
+    pub calls: Vec<CallSite>,
 }
 
-/// Parse `source` once and extract both symbols and imports.
+/// Parse `source` once and extract symbols, imports and call sites.
 ///
 /// Returns `None` when the language has no bundled grammar, the grammar cannot
 /// be loaded, or the source does not parse (the tree carries an `ERROR` node):
 /// the caller then runs the legacy line scanner for symbols and indexes no
-/// imports (an unparseable file has no reliable module references).
+/// imports or calls (an unparseable file has no reliable module or call
+/// references).
 pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
     let (language, family) = grammar(lang)?;
     let mut parser = Parser::new();
@@ -64,7 +69,13 @@ pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
     walk(tree.root_node(), source, family, &[], &[], &mut symbols);
     let mut imports = Vec::new();
     collect_imports(tree.root_node(), source, family, &mut imports);
-    Some(TsExtraction { symbols, imports })
+    let mut calls = Vec::new();
+    collect_calls(tree.root_node(), source, family, &mut calls);
+    Some(TsExtraction {
+        symbols,
+        imports,
+        calls,
+    })
 }
 
 /// Extract symbols with tree-sitter (thin wrapper over [`extract_ts`]).
@@ -518,6 +529,141 @@ fn js_module_specifier(node: Node<'_>, source: &str) -> Option<String> {
     }
 }
 
+// ── Call-site extraction ───────────────────────────────────────────────────
+
+/// Collect call sites from the whole tree.
+///
+/// Only real call nodes are recorded: a name in a comment, a string or a macro
+/// invocation is never a call site (the grammar keeps them as distinct node
+/// kinds), which is exactly what the textual `references` heuristic cannot
+/// tell apart.
+fn collect_calls(node: Node<'_>, source: &str, family: Family, out: &mut Vec<CallSite>) {
+    match family {
+        Family::Rust => collect_calls_rust(node, source, out),
+        Family::Python => collect_calls_python(node, source, out),
+        Family::Ts => collect_calls_ts(node, source, out),
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_calls(child, source, family, out);
+    }
+}
+
+/// Rust: `call_expression` (`foo()`, `self.foo()`, `Type::foo()`, `foo::<T>()`).
+/// `macro_invocation` is a different node kind and is deliberately not read.
+fn collect_calls_rust(node: Node<'_>, source: &str, out: &mut Vec<CallSite>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    if let Some((callee, receiver)) = rust_callee(function, source) {
+        push_call(out, callee, receiver, node.start_position().row + 1);
+    }
+}
+
+/// Callee (last segment) and receiver text of a Rust function expression.
+fn rust_callee(function: Node<'_>, source: &str) -> Option<(String, Option<String>)> {
+    match function.kind() {
+        "identifier" => Some((identifier_text(function, source)?, None)),
+        "field_expression" => {
+            let receiver = function.child_by_field_name("value")?;
+            let field = function.child_by_field_name("field")?;
+            Some((
+                identifier_text(field, source)?,
+                Some(node_text(receiver, source).trim().to_string()),
+            ))
+        }
+        "scoped_identifier" => {
+            let path = function.child_by_field_name("path")?;
+            let name = function.child_by_field_name("name")?;
+            Some((
+                identifier_text(name, source)?,
+                Some(node_text(path, source).trim().to_string()),
+            ))
+        }
+        "generic_function" => rust_callee(function.child_by_field_name("function")?, source),
+        "parenthesized_expression" => rust_callee(function.named_child(0)?, source),
+        _ => None,
+    }
+}
+
+/// Python: `call` nodes (`foo()`, `self.foo()`, `x.foo()`).
+fn collect_calls_python(node: Node<'_>, source: &str, out: &mut Vec<CallSite>) {
+    if node.kind() != "call" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    let callee = match function.kind() {
+        "identifier" => identifier_text(function, source).map(|name| (name, None)),
+        "attribute" => {
+            let object = function.child_by_field_name("object");
+            let attribute = function.child_by_field_name("attribute");
+            match (object, attribute) {
+                (Some(object), Some(attribute)) => identifier_text(attribute, source)
+                    .map(|name| (name, Some(node_text(object, source).trim().to_string()))),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((callee, receiver)) = callee {
+        push_call(out, callee, receiver, node.start_position().row + 1);
+    }
+}
+
+/// TypeScript/JS: `call_expression` (`foo()`, `x.foo()`, `this.foo()`).
+/// `new_expression` is not a name-resolved call and is not read.
+fn collect_calls_ts(node: Node<'_>, source: &str, out: &mut Vec<CallSite>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    let callee = match function.kind() {
+        "identifier" => identifier_text(function, source).map(|name| (name, None)),
+        "member_expression" => {
+            let object = function.child_by_field_name("object");
+            let property = function.child_by_field_name("property");
+            match (object, property) {
+                (Some(object), Some(property)) => identifier_text(property, source)
+                    .map(|name| (name, Some(node_text(object, source).trim().to_string()))),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((callee, receiver)) = callee {
+        push_call(out, callee, receiver, node.start_position().row + 1);
+    }
+}
+
+/// Record one call site.
+fn push_call(out: &mut Vec<CallSite>, callee: String, receiver: Option<String>, line: usize) {
+    if callee.is_empty() {
+        return;
+    }
+    out.push(CallSite {
+        callee,
+        receiver,
+        line,
+    });
+}
+
+/// Text of a node when it is a single identifier token (no whitespace): a
+/// callee is an identifier, never an arbitrary expression text.
+fn identifier_text(node: Node<'_>, source: &str) -> Option<String> {
+    let text = node_text(node, source).trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
 /// Emit an item whose name is its `name` field.
 fn emit_named<'t>(
     node: Node<'t>,
@@ -820,5 +966,59 @@ mod tests {
     #[test]
     fn empty_source_parses_to_no_symbols() {
         assert_eq!(extract_symbols_ts("", "rust"), Some(vec![]));
+    }
+
+    // ── Call sites ────────────────────────────────────────────────────────
+
+    fn call_pairs(calls: &[CallSite]) -> Vec<(&str, Option<&str>)> {
+        calls
+            .iter()
+            .map(|call| (call.callee.as_str(), call.receiver.as_deref()))
+            .collect()
+    }
+
+    fn calls_of(source: &str, lang: &str) -> Vec<CallSite> {
+        extract_ts(source, lang).expect("grammar parses").calls
+    }
+
+    #[test]
+    fn rust_calls_come_from_the_ast_not_comments_or_strings() {
+        let src = "// ghost();\nconst S: &str = \"ghost()\";\nfn real() {\n    helper();\n}\n";
+        assert_eq!(call_pairs(&calls_of(src, "rust")), vec![("helper", None)]);
+    }
+
+    #[test]
+    fn rust_method_calls_carry_their_receiver() {
+        let src = "impl Foo {\n    fn a(&self) {\n        self.b();\n        Foo::c();\n        x.d();\n    }\n}\n";
+        assert_eq!(
+            call_pairs(&calls_of(src, "rust")),
+            vec![("b", Some("self")), ("c", Some("Foo")), ("d", Some("x")),]
+        );
+    }
+
+    #[test]
+    fn rust_macro_invocations_are_not_calls() {
+        // A real call in the same body: the test discriminates (it fails if
+        // the macro is ever read as a call, and if calls are not read at all).
+        let src = "fn f() {\n    mac!();\n    println!(\"{}\", 1);\n    real();\n}\n";
+        assert_eq!(call_pairs(&calls_of(src, "rust")), vec![("real", None)]);
+    }
+
+    #[test]
+    fn python_calls_carry_the_attribute_receiver() {
+        let src = "class C:\n    def m(self):\n        self.n()\n        helper()\n";
+        assert_eq!(
+            call_pairs(&calls_of(src, "python")),
+            vec![("n", Some("self")), ("helper", None)]
+        );
+    }
+
+    #[test]
+    fn typescript_calls_carry_the_member_object() {
+        let src = "function f() {\n    x.foo();\n    bar();\n    this.baz();\n}\n";
+        assert_eq!(
+            call_pairs(&calls_of(src, "typescript")),
+            vec![("foo", Some("x")), ("bar", None), ("baz", Some("this"))]
+        );
     }
 }
