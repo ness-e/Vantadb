@@ -6,7 +6,11 @@ description: "Diseño de la procedencia completa por arista del grafo (estrategi
 tags: [research, graph, edge-evidence, provenance, find-1075, code-index]
 ---
 
-# FIND-1075 — memoria de evidencia por arista
+# FIND-1075 — memoria de evidencia por arista: dónde vive, cómo reconcilia y qué se expone
+
+**Índice:** §1 qué hay y qué falta · §2 contrato C12 · §3 opciones · §4 modelo de datos ·
+§5 layout del sidecar · §6 ciclo de vida y reconciliación · §7 API · §8 límites declarados ·
+§9 verificación · §10 referencias
 
 **Premisa (medida):** `add_edge` recibe `label`/`weight`/`created_at_ms`, no un objeto de procedencia
 (`src/sdk/api/graph.rs:458`), y las aristas `references` del indexador llevan peso
