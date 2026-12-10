@@ -2739,3 +2739,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1072` - seleccion de tests por diff (`code_files files=`): walk inverso de imports + tested_by con fail-open explicito - `68d920898`
 
 - `FIND-1090` - import SCIP opcional: aristas con procedencia scip y confianza 1.0, mapeadas por rango - `34e432c4b`
+
+- `FIND-1068` - gramatica de Go (tree-sitter-go 0.25.0) cableada en el walk y detect_language; build de la gramatica 5,5 s - `efea4fdc6` `55548ba26`

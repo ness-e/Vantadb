@@ -60,7 +60,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
-| FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
 | FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
@@ -1337,5 +1337,18 @@ artefactos: vantadb-code/src/scip_import.rs, vantadb-code/src/scip_import_tests.
 invariantes: el import es offline y opcional; nunca corre en el write path ni cambia el indice sin env configurada
 deuda: suite workspace con 4 rojos ajenos al crate (2 por WIP de FIND-1072, 1 stamp viejo del server, 1 timeout de self_index bajo perfil nextest)
 Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1068 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1068: más lenguajes con tree-sitter (Go)
+Estado: completed
+Última acción: Go añadido a vantadb-code: Family::Go + tree-sitter-go 0.25.0, visit_go/go_receiver_type/go_type_name/collect_calls_go, 4 tests RED→GREEN; contrato 89 lib (incl. 4 Go) + 4 scip_import + self_index 395.97s verdes; fmt/clippy verdes; review vanta-review approve; commit efea4fdc6
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb-code OK | cargo fmt --check OK | cargo clippy -p vantadb-code --all-targets -- -D warnings OK | premisa rg LANGUAGE 4→5 (gramática Go) | grammar-only build 5.5s | invariantes: gramáticas existentes intactas, fallback intacto, sin imports Go inventados, spans exactos
+Próxima tarea si completa: FIND-1069
 === END RECITATION ===
 ~~~
