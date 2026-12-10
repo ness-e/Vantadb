@@ -18,6 +18,8 @@
 //! `tests/request_id.rs`) keep working without edits.
 
 pub mod bootstrap;
+#[cfg(feature = "hot-reload")]
+pub(crate) mod code_watch;
 pub mod conversation;
 pub mod errors;
 pub mod handlers;

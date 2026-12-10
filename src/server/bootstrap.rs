@@ -482,6 +482,22 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
         background_services.push(Box::new(healer));
     }
 
+    // FIND-1073: live code-index watcher (layer 2). The HTTP server is the
+    // only place it may run — the stdio MCP server must keep its event loop
+    // free (spec §4 decision 4). A debounced filesystem watcher triggers the
+    // same incremental sync as the git hook through the host-injected indexer.
+    // It is a BackgroundService, so the existing drain stops it before the
+    // final flush. `notify` lives behind this repo's `hot-reload` feature;
+    // without it the server simply has no watcher.
+    #[cfg(feature = "hot-reload")]
+    if let Some(index) = code_index {
+        match crate::server::code_watch::start_from_env(&config, &state.db, index) {
+            Ok(Some(watcher)) => background_services.push(Box::new(watcher)),
+            Ok(None) => {}
+            Err(e) => crate::console::warn("Code watcher not started", Some(&e.to_string())),
+        }
+    }
+
     let rpm = config.rate_limit_rpm;
     let router = app_with_extra(state, rpm, &config.allowed_origins, code_index);
     let router = mount_dashboard(router, config.dashboard_dir.as_deref());
