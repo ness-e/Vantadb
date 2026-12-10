@@ -1,6 +1,6 @@
 //! tree-sitter symbol chunker (MGR-22 v1, FIND-299).
 //!
-//! Parses Rust, Python and TypeScript/TSX with the real grammars and emits one
+//! Parses Rust, Python, TypeScript/TSX and Go with the real grammars and emits one
 //! [`SymbolChunk`] per definition with exact spans (`start_position` /
 //! `end_position`, never clamped to EOF). The line scanners in the crate root
 //! stay as the fallback: they run when a grammar cannot be loaded or the file
@@ -15,6 +15,7 @@ enum Family {
     Rust,
     Python,
     Ts,
+    Go,
 }
 
 /// Tree-sitter grammar for a detected language id, or `None` when the language
@@ -31,6 +32,7 @@ fn grammar(lang: &str) -> Option<(Language, Family)> {
         // plain JS: it is the TypeScript grammar plus JSX, and JS has no type
         // annotations for the TS extensions to misparse.
         "tsx" | "jsx" | "javascript" => (tree_sitter_typescript::LANGUAGE_TSX.into(), Family::Ts),
+        "go" => (tree_sitter_go::LANGUAGE.into(), Family::Go),
         _ => return None,
     };
     Some((language, family))
@@ -42,7 +44,7 @@ pub(crate) struct TsExtraction {
     pub symbols: Vec<SymbolChunk>,
     /// Module references of the file's import declarations.
     pub imports: Vec<ImportSpec>,
-    /// Call sites found in the tree (Rust/Python/TS): the raw material of the
+    /// Call sites found in the tree (per grammar family): the raw material of the
     /// `calls` edges. A site is recorded only from a real call node, so a name
     /// in a comment or a string is never one.
     pub calls: Vec<CallSite>,
@@ -131,6 +133,7 @@ fn visit<'t>(
         Family::Rust => visit_rust(node, source, containers, doc, out),
         Family::Python => visit_python(node, source, containers, doc, out),
         Family::Ts => visit_ts(node, source, containers, doc, out),
+        Family::Go => visit_go(node, source, containers, doc, out),
     }
 }
 
@@ -308,6 +311,78 @@ fn visit_ts<'t>(
     }
 }
 
+/// Go: top-level `func` declarations are functions; methods are
+/// `Receiver::name` (the receiver type is the container); type specs keep the
+/// declaration kind (`struct`/`interface`), aliases stay `type`.
+fn visit_go<'t>(
+    node: Node<'t>,
+    source: &str,
+    containers: &[String],
+    doc: &[Node<'t>],
+    out: &mut Vec<SymbolChunk>,
+) {
+    match node.kind() {
+        "function_declaration" => emit_named(node, source, "fn", doc, out),
+        "method_declaration" => {
+            if let Some(name) = field_name(node, "name", source) {
+                let receiver = node
+                    .child_by_field_name("receiver")
+                    .and_then(|list| go_receiver_type(list, source));
+                match receiver {
+                    Some(receiver) => emit(
+                        node,
+                        source,
+                        "method",
+                        format!("{receiver}::{name}"),
+                        doc,
+                        out,
+                    ),
+                    None => emit(node, source, "method", name, doc, out),
+                }
+            }
+        }
+        "type_spec" => {
+            if let Some(name) = field_name(node, "name", source) {
+                let kind = match node.child_by_field_name("type").map(|ty| ty.kind()) {
+                    Some("struct_type") => "struct",
+                    Some("interface_type") => "interface",
+                    _ => "type",
+                };
+                emit(node, source, kind, name, doc, out);
+            }
+        }
+        "type_alias" => emit_named(node, source, "type", doc, out),
+        _ => walk(node, source, Family::Go, containers, &[], out),
+    }
+}
+
+/// Bare receiver type of a Go method: `(s *Server[T])` → `Server`.
+fn go_receiver_type(list: Node<'_>, source: &str) -> Option<String> {
+    let mut cursor = list.walk();
+    let parameter = list
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "parameter_declaration")?;
+    go_type_name(parameter.child_by_field_name("type")?, source)
+}
+
+/// Bare name of a Go type expression: pointers, parentheses, generics and
+/// package qualifiers are unwrapped to the last type identifier.
+fn go_type_name(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "type_identifier" => Some(node_text(node, source).to_string()),
+        "pointer_type" | "parenthesized_type" => node
+            .named_child(0)
+            .and_then(|inner| go_type_name(inner, source)),
+        "generic_type" => node
+            .child_by_field_name("type")
+            .and_then(|inner| go_type_name(inner, source)),
+        "qualified_type" => node
+            .child_by_field_name("name")
+            .and_then(|inner| go_type_name(inner, source)),
+        _ => None,
+    }
+}
+
 // ── Import extraction ──────────────────────────────────────────────────────
 
 /// Collect module references from every import construct of the tree.
@@ -319,6 +394,10 @@ fn collect_imports(node: Node<'_>, source: &str, family: Family, out: &mut Vec<I
         Family::Rust => collect_imports_rust(node, source, out),
         Family::Python => collect_imports_python(node, source, out),
         Family::Ts => collect_imports_ts(node, source, out),
+        // Go imports are module paths (`fmt`, `github.com/x/y`), not file
+        // paths, and `ImportKind` has no Go variant (it lives in `lib.rs`,
+        // outside this task's zone): no module reference is invented.
+        Family::Go => {}
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -542,6 +621,7 @@ fn collect_calls(node: Node<'_>, source: &str, family: Family, out: &mut Vec<Cal
         Family::Rust => collect_calls_rust(node, source, out),
         Family::Python => collect_calls_python(node, source, out),
         Family::Ts => collect_calls_ts(node, source, out),
+        Family::Go => collect_calls_go(node, source, out),
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -632,6 +712,32 @@ fn collect_calls_ts(node: Node<'_>, source: &str, out: &mut Vec<CallSite>) {
             match (object, property) {
                 (Some(object), Some(property)) => identifier_text(property, source)
                     .map(|name| (name, Some(node_text(object, source).trim().to_string()))),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((callee, receiver)) = callee {
+        push_call(out, callee, receiver, node.start_position().row + 1);
+    }
+}
+
+/// Go: `call_expression` (`foo()`, `x.foo()`, `pkg.Foo()`).
+fn collect_calls_go(node: Node<'_>, source: &str, out: &mut Vec<CallSite>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    let callee = match function.kind() {
+        "identifier" => identifier_text(function, source).map(|name| (name, None)),
+        "selector_expression" => {
+            let operand = function.child_by_field_name("operand");
+            let field = function.child_by_field_name("field");
+            match (operand, field) {
+                (Some(operand), Some(field)) => identifier_text(field, source)
+                    .map(|name| (name, Some(node_text(operand, source).trim().to_string()))),
                 _ => None,
             }
         }
@@ -934,6 +1040,48 @@ mod tests {
             "export function App(): JSX.Element {\n    return <div>function fake() {}</div>;\n}\n";
         let chunks = extract_symbols_ts(src, "tsx").expect("tsx grammar parses JSX");
         assert_eq!(pairs(&chunks), vec![("function", "App")]);
+    }
+
+    // ── Go ─────────────────────────────────────────────────────────────────
+
+    const GO_SRC: &str = "package demo\n\n// Server handles requests.\ntype Server struct {\n\taddr string\n}\n\nfunc (s *Server) Start() error {\n\treturn nil\n}\n\nfunc NewServer() *Server {\n\treturn &Server{}\n}\n\ntype Handler interface {\n\tHandle()\n}\n";
+
+    #[test]
+    fn go_symbols_extract_functions_methods_and_types() {
+        let chunks = extract_symbols_ts(GO_SRC, "go").expect("go grammar parses");
+        assert_eq!(
+            pairs(&chunks),
+            vec![
+                ("struct", "Server"),
+                ("method", "Server::Start"),
+                ("fn", "NewServer"),
+                ("interface", "Handler"),
+            ]
+        );
+    }
+
+    #[test]
+    fn go_spans_are_exact() {
+        let src = "package demo\n\ntype Server struct {\n\taddr string\n}\n\nfunc (s *Server) Start() error {\n\treturn nil\n}\n";
+        let chunks = extract_symbols_ts(src, "go").expect("go grammar parses");
+        assert_eq!((chunks[0].line_start, chunks[0].line_end), (3, 5));
+        assert_eq!((chunks[1].line_start, chunks[1].line_end), (7, 9));
+    }
+
+    #[test]
+    fn go_strings_and_comments_do_not_produce_false_symbols() {
+        let src = "package demo\n\n// func ghost() {}\n\nvar s = \"func fake() {}\"\n\nvar raw = `func rawFake() {}`\n\nfunc real() {}\n";
+        let chunks = extract_symbols_ts(src, "go").expect("go grammar parses");
+        assert_eq!(pairs(&chunks), vec![("fn", "real")]);
+    }
+
+    #[test]
+    fn go_calls_come_from_the_ast_and_carry_the_selector_receiver() {
+        let src = "package demo\n\nfunc f() {\n\tsrv.Run()\n\thelper()\n}\n";
+        assert_eq!(
+            call_pairs(&calls_of(src, "go")),
+            vec![("Run", Some("srv")), ("helper", None)]
+        );
     }
 
     // ── Fallback ───────────────────────────────────────────────────────────
