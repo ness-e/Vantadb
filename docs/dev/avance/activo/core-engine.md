@@ -2731,3 +2731,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1079` - imports sin resolver reintentados por pasada: la arista aparece cuando llega el target, sin re-indexar al importador - `7c441186a`
 
 - `FIND-1075` - sidecar de evidencia por arista (estrategia, candidatos, confianza; estado attached/stale/orphaned) - `09b49bff8`
+
+- `FIND-1076` - aristas calls reales desde el AST con callee resuelto y evidencia; references queda de respaldo - `3caebaeee` (+7,3 % medido en el pase real)

@@ -56,7 +56,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
-| FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
@@ -1265,5 +1265,32 @@ Resultado: OK
 Próxima acción: Ninguno: tarea cerrada. Siguiente del plan: FIND-1076 (wave 4).
 Contrato: verificacion: cargo test -p vantadb --lib graph -> 87 passed, 0 failed; cargo fmt --check -> 0; cargo clippy -p vantadb --all-targets -- -D warnings -> 0; public_api_snapshot_matches_committed_file -> PASS (toolchain pinneado nightly-2026-10-01). evidencia: sidecar como record en __vanta_edge_evidence con clave reversible; estado attached/stale/orphaned calculado contra la arista viva; barrido que solo borra huerfanos propios; tipos nombrables desde otro crate. invariantes: add_edge/remove_edge y Edge/EdgeRecord sin cambio; peso != confianza; estado nunca persistido como verdad. deuda: ninguna del cambio; declarados export_all incluye el sidecar y embed_on_put interactua con el put. queda_pendiente: ninguno.
 Próxima tarea si completa: FIND-1076
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1076 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1076: calls reales desde el árbol (aristas calls del AST de tree-sitter)
+Estado: completed
+Última acción: 6/6 steps: call sites del AST (Rust/Py/TS), asignación por span, resolución determinista (self/Type/nombre único) con índice cualificado, aristas calls peso 0.8 + evidencia en el sidecar, ambigüedad preservada como evidencia, ownership de aristas; verify full verde y commit 3caebaeee.
+Resultado: OK
+Próxima acción: ninguno: la tarea cierra; siguiente del plan FIND-1077 (tested_by)
+Contrato: verificacion: cargo test -p vantadb-code ✅ exit 0 (360.9 s) | cargo fmt --check ✅ | cargo clippy -p vantadb-code --all-targets -- -D warnings ✅ | cargo test -p vantadb-mcp --test code_index_tests ✅ 26/26 (advisory, fuera de zona)
+evidencias:
+- claim: las aristas calls nacen de call sites reales del AST, nunca de comentarios/strings/macros
+evidencias: vantadb-code/src/chunker.rs fn collect_calls + tests de call-site en vantadb-code/src/lib.rs
+confianza: alta
+- claim: nombre ambiguo no inventa arista; los candidatos quedan en la evidencia de las references existentes
+evidencias: test ambiguous_names_create_no_calls_edge_and_keep_their_candidates
+confianza: alta
+- claim: el coste del indexado no regresiona de orden de magnitud
+evidencias: self_index 337,52 s (baseline) → 362,19 s (+7,3%); re-index sin cambios 252 ms
+confianza: alta
+artefactos: vantadb-code/src/chunker.rs, vantadb-code/src/lib.rs, docs/dev/tasks/FIND-1076.md
+invariantes: references intacto (peso 0.5); nunca 1.0 para una heurística; la ambigüedad nunca se colapsa en una arista; cada símbolo es dueño de sus out-edges; orden determinista (BTreeMap + sort/dedup)
+deuda: alias de use/import como pista de resolución; la evidencia del sidecar se reconcilia solo con reconcile_edge_evidence explícito
+queda_pendiente: corregir la fila obsoleta de Backlog/plan (medición call_expression = 1 en HEAD, fuera de zona); skill progreso/archivado del plan lo hace el orquestador (Backlog fuera de zona); el reviewer no re-corrió self_index (medición registrada)
+Próxima tarea si completa: FIND-1077
 === END RECITATION ===
 ~~~
