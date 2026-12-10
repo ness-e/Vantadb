@@ -2725,3 +2725,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1034` - registry de `AuditLogger` por path canonico: un head Merkle y un mutex de sink por fichero - `83671dd68` - `FIND-1096` (corte por rotacion, preexistente) registrada
 
 - `FIND-1088` - frescura al consultar (capa 1): `size+mtime` por file record, `code_status` avisa stale sin borrar ni re-indexar - `07af90ded`
+
+- `FIND-1073` - watcher en vivo (capa 2) en el server HTTP con debounce, shutdown limpio y sync incremental - `9156d96d2`

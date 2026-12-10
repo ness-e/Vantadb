@@ -54,7 +54,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
@@ -1226,5 +1226,18 @@ Resultado: OK
 Próxima acción: commit local aislado (git-commit-isolated.ps1) con lib.rs, code.rs, code_index_tests.rs y el task file
 Contrato: cargo test -p vantadb-code ✅ (58 lib + self_index 1 passed en 277s) · cargo test -p vantadb-mcp --test code_index_tests ✅ 26 · cargo fmt --check ✅ · cargo clippy -p vantadb-code -p vantadb-mcp --all-targets -- -D warnings ✅
 Próxima tarea si completa: FIND-1073
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1073 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1073: watcher en vivo (capa 2) del indexador de código
+Estado: completed
+Última acción: Implementado src/server/code_watch.rs (Debounce + filtro + watcher notify con shutdown limpio), wiring en bootstrap.rs, task file con Spec/Review; contrato 24 passed, tests del watcher 8 passed, review P2-01 approve, commit 9156d96d2
+Resultado: OK
+Próxima acción: Ninguna: el próximo task del plan es FIND-1075 (Wave 3)
+Contrato: verificacion: cargo test -p vantadb-server --test server ✅ 24 passed | cargo test -p vantadb --lib --features "server,hot-reload" server::code_watch ✅ 8 passed | cargo fmt --check ✅ | clippy ambos feature sets ✅; invariantes: stdio sin watcher, sin hot-reload no cambia nada, sin auto-disparo por escrituras propias, shutdown limpio, skip por hash intacto; deuda: activar hot-reload en vantadb-server/Cargo.toml + job de CI (fuera de zona)
+Próxima tarea si completa: FIND-1075
 === END RECITATION ===
 ~~~
