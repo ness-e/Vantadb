@@ -10,10 +10,11 @@
 //! closed with `GovernanceUnavailable`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Default audit rotation threshold: rotate the JSONL once it reaches 10 MiB.
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -253,6 +254,43 @@ fn read_last_entry_hash(path: &Path) -> String {
     GENESIS_HASH.to_string()
 }
 
+/// Process-wide registry of file-backed audit loggers, keyed by canonical
+/// audit path (FIND-1034).
+///
+/// Two `Embedded` wrappers over the same engine used to build one
+/// [`AuditLogger`] each over the same file; every logger keeps its own Merkle
+/// head (`last_entry_hash`), so the writers interleaved entries whose
+/// `prev_entry_hash` chains diverged and `verify_merkle_trail` failed. One
+/// logger per path gives the file a single head and one sink mutex.
+///
+/// Values are `Weak`: the logger lives exactly as long as some handle holds
+/// it, and a later reopen recovers the head from the file
+/// ([`read_last_entry_hash`]).
+fn audit_loggers() -> &'static Mutex<HashMap<PathBuf, Weak<AuditLogger>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<AuditLogger>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Canonical registry key for an audit path: the resolved file when it exists
+/// (symlinks and case differences collapse), else the resolved parent directory
+/// plus the file name (the audit file need not exist yet).
+fn registry_key(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    match std::fs::canonicalize(parent) {
+        Ok(dir) => match path.file_name() {
+            Some(name) => dir.join(name),
+            None => dir,
+        },
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 impl AuditLogger {
     /// Open (creating if needed) the audit file, creating parent directories,
     /// with the default rotation settings ([`DEFAULT_AUDIT_MAX_BYTES`] /
@@ -284,6 +322,42 @@ impl AuditLogger {
             max_files: max_files.max(1),
             last_entry_hash: Mutex::new(initial_hash),
         })
+    }
+
+    /// Open (or reuse) the process-wide logger for `path` (FIND-1034).
+    ///
+    /// Every handle over the same audit file shares ONE logger: the Merkle
+    /// chain has a single head and appends are serialized by one sink mutex.
+    /// The registry holds `Weak` entries, so the logger closes with the last
+    /// handle and a reopen recovers the head from the file. The first opener
+    /// wins the rotation settings: rotation belongs to the file, not to the
+    /// handle.
+    ///
+    /// Sharing has two declared consequences. A failed append poisons the
+    /// shared sink: every handle on the path reports unavailable (fail closed)
+    /// until they all drop. And the cached logger keeps its file handle:
+    /// never delete or replace the audit file under a running process.
+    pub(crate) fn shared_with_rotation(
+        path: impl AsRef<Path>,
+        max_bytes: u64,
+        max_files: u32,
+    ) -> std::io::Result<Arc<Self>> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let key = registry_key(path);
+        // Held across the open: releasing it between "not found" and "insert"
+        // would let two threads create a logger each and split the head again.
+        let mut registry = audit_loggers().lock().unwrap_or_else(|e| e.into_inner());
+        // Opens are rare: prune entries whose logger already closed.
+        registry.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = registry.get(&key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        let logger = Arc::new(Self::with_rotation(&key, max_bytes, max_files)?);
+        registry.insert(key, Arc::downgrade(&logger));
+        Ok(logger)
     }
 
     /// Process-lifetime in-memory sink for `:memory:` databases (§6.2.3 of the
@@ -811,5 +885,43 @@ mod tests {
             verify_merkle_trail(&tampered_path).expect_err("tampered file must fail verification");
         assert_eq!(err.line_number, 42);
         assert!(err.reason.contains("tampering"));
+    }
+
+    #[test]
+    fn test_shared_logger_is_one_per_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        let first = AuditLogger::shared_with_rotation(&path, DEFAULT_AUDIT_MAX_BYTES, 2).unwrap();
+        first.record(&event).unwrap();
+        // A different spelling of the same file resolves to the same logger.
+        let alias = dir.path().join(".").join("audit.jsonl");
+        let second = AuditLogger::shared_with_rotation(alias, DEFAULT_AUDIT_MAX_BYTES, 2).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "same file → same logger");
+        second.record(&event).unwrap();
+
+        // A different file gets its own logger.
+        let other = AuditLogger::shared_with_rotation(
+            dir.path().join("other.jsonl"),
+            DEFAULT_AUDIT_MAX_BYTES,
+            2,
+        )
+        .unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &other),
+            "different files → different loggers"
+        );
+
+        // Last handle gone → the weak entry is dead: the reopen recovers the
+        // Merkle head from the FILE and continues the chain, not from genesis.
+        drop(first);
+        drop(second);
+        drop(other);
+        let reopened =
+            AuditLogger::shared_with_rotation(&path, DEFAULT_AUDIT_MAX_BYTES, 2).unwrap();
+        reopened.record(&event).unwrap();
+        let report = verify_merkle_trail(&path).expect("chain must continue across reopen");
+        assert_eq!(report.events_verified, 3);
+        assert_eq!(report.head_hash, read_last_entry_hash(&path));
     }
 }
