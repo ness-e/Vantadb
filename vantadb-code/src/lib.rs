@@ -1642,7 +1642,7 @@ fn collect_source_files(
             collect_source_files(&path, out, truncated, max_files);
         } else if meta.is_file() {
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                if matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx") {
+                if matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go") {
                     if out.len() >= max_files {
                         *truncated = true;
                         continue;
@@ -1669,6 +1669,7 @@ fn detect_language(path: &Path) -> &'static str {
         Some("tsx") => "tsx",
         Some("js") => "javascript",
         Some("jsx") => "jsx",
+        Some("go") => "go",
         _ => "rust",
     }
 }
@@ -3407,6 +3408,26 @@ mod tests {
     fn fnv1a_matches_known_vectors() {
         assert_eq!(fnv1a_hex(b""), "cbf29ce484222325");
         assert_eq!(fnv1a_hex(b"a"), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn go_files_are_walked_and_indexed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::write(
+            root.join("main.go"),
+            "package main\n\nfunc Hello() {}\n\ntype Server struct{}\n",
+        )
+        .unwrap();
+        let embedded =
+            Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db");
+        let rep = index_repo(&embedded, "go_ns", root, 100).expect("index");
+        assert_eq!(rep.indexed_files, 1, "the .go file is walked: {rep:?}");
+        assert!(
+            embedded.get("go_ns", "file:main.go").unwrap().is_some(),
+            "file record for the Go source"
+        );
+        assert!(rep.symbols_indexed >= 1, "Go symbols extracted: {rep:?}");
     }
 
     #[test]
