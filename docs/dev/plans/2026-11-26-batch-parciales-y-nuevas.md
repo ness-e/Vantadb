@@ -1,12 +1,17 @@
 ---
 title: "Batch de parciales y filas nuevas - ejecución completa por waves"
 kind: plan
-status: active
+status: superseded
 description: "Plan de ejecución de los 33 IDs recibidos + 2 del plan del release el 2026-11-26. Todas las tareas entran al plan y se ejecutan; se agrupan en waves por partición de ficheros. Los prerequisitos externos (credenciales, autorización de publish) se declaran por tarea, no se usan para descartarla."
 tags: [pipeline, backlog, waves]
 ---
 
 # Batch 2026-11-26 — 33 tareas, ejecución completa
+
+> **Estado:** ⏸️ DIFERIDO (2026-12-10) · `status: superseded` — no se ejecuta ahora; con dos planes
+> activos `campaign_get_next_task` responde «Ambiguous active plan». El plan vigente es
+> `docs/dev/plans/2026-12-10-indexer-y-js.md`. Este plan puede retomarse: sus tareas siguen en
+> `docs/dev/Backlog.md` y sus task files no se borran.
 
 **Fuente:** lote de 34 IDs recibido en `/pipeline` (22 `🟡 Parcial` + 12 filas nuevas de la sesión).
 **Estado de partida:** `origin/develop` = `c8e73e412`; gate de docs operativo y **required** (14 contexts en `develop`, 19 en `main`).
