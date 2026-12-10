@@ -1,0 +1,1173 @@
+---
+title: "Plan de ejecución: indexador de código (vantadb-code) y unificación JS"
+kind: plan
+status: active
+description: "40 tareas de las features vantadb-code y JS-01/02 en waves serializadas por zona exclusiva: corrección del indexador, paridad de bindings y empaquetado npm único."
+---
+
+# Plan de ejecución: indexador de código y unificación JS
+
+> **Inicio:** 2026-12-10
+> **Estado:** ⬜ NO INICIADO
+> **Fuente:** lote del usuario (lista de IDs, 2026-12-10) + `docs/dev/research/find-299-code-indexing-analysis.md` + `docs/dev/research/js-01-unificacion-paquetes.md`
+> **Regla del lote:** `todas se ejecutan` · **Fuente del lote:** `usuario` (lista de IDs recibida en la sesión del 2026-12-10)
+> **Autonomous:** false
+
+> **Regla del lote (obligatoria — H-05):** las 40 tareas salen del lote que definió el usuario:
+> todas se ejecutan. Cada fila es ✅ DO o declara su **prerrequisito** (2FA del owner, token,
+> ADR firmada, análisis de arquitectura previo). El orquestador no tiene autoridad de descarte:
+> un DEFER/SKIP solo existiría con `Pregunta:` + `Respuesta:` literales del usuario en la fila.
+>
+> **Regla de lectura obligatoria (owner 2026-12-10):** TODO sub-agente lee COMPLETO
+> `.opencode/references/clean-code-clean-architecture.md` (como mínimo el **Apéndice V**)
+> antes de su primer step de edición, y lo declara en `SKILLS_CARGADAS` del bloque
+> `RESULTADO`. El orquestador rechaza un cierre que no lo cite (`⚠️ SIN-FORMATO`).
+>
+> **Cupos por recurso (pipeline-run §7.c):** `rust-compiler` ≤2 carriles · `workflow-file`
+> ≤1 por path · `shared-file` (`Backlog.md`, `plans/**`) ≤1 escritor · `git-index` 1 committer
+> por ventana · `feature-set` 1 combinación por wave (estas tareas usan features por defecto;
+> nunca `--all-features`).
+>
+> **Presupuesto:** 40 tareas > `maxSubAgents = 40` (HARD STOP). Se ejecuta en **dos sesiones**
+> de `/pipeline run` sobre el mismo plan: waves 0-12 y waves 13-23. El plan se reanuda por
+> task file, sin repetir steps ✅.
+>
+> **Antes de arrancar:** archivar o marcar `superseded` el plan `2026-11-26-batch-parciales-y-nuevas.md`
+> (sigue `active`; con dos planes activos `campaign_get_next_task` responde «Ambiguous active plan»).
+
+## Resumen
+
+| Resultado | Count |
+|-----------|-------|
+| ✅ DO | 40 |
+| 🟡 DEFER | 0 |
+| ❌ SKIP | 0 |
+| 🔴 BLOQUEADO | 0 |
+
+Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas pendientes
+
+## Tasks
+
+| ID | Wave | Ficheros / zona exclusiva | Prerrequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
+|----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
+| FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
+| FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
+| FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ⬜ PENDING |
+| FIND-1067 | 23 | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura) | decisión del owner | análisis escrito + decisión (sin cambiar firma) | `docs/dev/tasks/FIND-1067.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01A | 0 | `docs/dev/architecture/adr/` (ADR nueva) | decisión del owner | ADR firmada; cita `js-01-unificacion-paquetes.md` §9/§10 | `docs/dev/tasks/JS-01A.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01L | 0 | `docs/api/BINDINGS_PARITY.md` · `dev-tools/check-bindings-parity.mjs` | JS-01A | `node dev-tools/check-bindings-parity.mjs` → 0 | `docs/dev/tasks/JS-01L.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01N | 1 | `vantadb-ts/src/` · `vantadb-node/src/` · `vantadb-wasm/src/` | JS-01L | `npx tsc --noEmit` + tests de paridad | `docs/dev/tasks/JS-01N.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| JS-01B | 2 | `vantadb-ts/` · `vantadb-wasm/pkg` · `dev-tools/build-wasm-types.mjs` · `dev-tools/fix-wasm-pkg-files.mjs` | JS-01A | `npm pack --dry-run` incluye wasm, `.d.ts` y snippets | `docs/dev/tasks/JS-01B.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01C | 3 | `vantadb-ts/package.json` · `vantadb-node/` · `scripts/patch-exports.mjs` | JS-01A | import Node carga nativo; bundle browser sin `.node` | `docs/dev/tasks/JS-01C.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| JS-01D | 4 | `vantadb-ts/src/types.ts` · `vantadb-ts/src/index.ts` | JS-01B · JS-01C | `npx tsc --noEmit` + tipos únicos | `docs/dev/tasks/JS-01D.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01J | 5 | `vantadb-ts/package.json` (exports/engines) · build CJS | JS-01C | `require('vantadb')` en el rango declarado de engines | `docs/dev/tasks/JS-01J.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01K | 6 | `vantadb-node/tests/electron/` · paquete unificado | JS-01C | `test:electron:asar` verde | `docs/dev/tasks/JS-01K.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01E | 7 | `.github/workflows/release-npm*.yml` · `.github/workflows/release.yml` | JS-01B · C · D | un solo workflow; `actionlint` 0 | `docs/dev/tasks/JS-01E.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| JS-01F | 8 | `release-manifest.json` · `scripts/docs/sync-workspace-version.mjs` · `scripts/docs/check-npm-versions.mjs` | JS-01E | `verify-release.ps1` espera 1 entrada npm | `docs/dev/tasks/JS-01F.md` | 1d | 🟢 | 🟡 | 🟦 | ⬜ PENDING |
+| JS-01G | 9 | `docs/api/TS_SDK.md` · `NODE_SDK.md` · `BINDINGS_NAMESPACES.md` · READMEs · `llms.txt` | JS-01D | check-docs/check-links verdes | `docs/dev/tasks/JS-01G.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01M | 10 | `js-01-unificacion-paquetes.md` (número) · artefacto de medición | JS-01B · C | `npm pack --dry-run` con tamaño reportado | `docs/dev/tasks/JS-01M.md` | 1d | 🟢 | 🟡 | 🟦 | ⬜ PENDING |
+| JS-01I | 11 | `skills/vantadb-mcp/assets/hooks/tests/` (smoke script) | JS-01E | publint + attw + import Node/browser verdes | `docs/dev/tasks/JS-01I.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
+| JS-01H | 12 | npm registry (fuera del repo) | JS-01E · JS-01G | `npm deprecate` ambos paquetes (2FA owner) | `docs/dev/tasks/JS-01H.md` | 1d | 🟢 | 🟡 | 🟦 | ⬜ PENDING |
+| JS-02 | 13 | `vantadb-ts/src/` (diseño) · `docs/dev/research/` | JS-01D | diseño escrito + ADR propuesta | `docs/dev/tasks/JS-02.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+
+
+### Task 1: FIND-1033 — accessor público del conteo de frames WAL
+
+- **Verificación real:** `total_records_written` es `pub(crate)` en el WalCoordinator (`coordinators.rs:486`) y `wal_coordinator()` también (`mod.rs:593`): benches y tests externos no lo alcanzan.
+- **Medición:** `rg -n 'pub fn.*total_records_written' src` → 0
+- **Gate Justificación:** Es superficie pública nueva (un método `pub` en `Embedded`): Gate D por símbolo público nuevo, con diseño aditivo y sin breaking.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. exponer internals del WAL · 2. que el número expuesto no sea el que necesita el bench · 3. romper el golden de API
+- **Pre-mortem:** El accessor queda acoplado a un contador interno que cambia de semántica; o el golden de API pública se rompe y hay que regenerarlo en la misma tarea.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, test-driven-development, vantadb, api-and-interface-design, code-simplification
+- **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_detect_changes · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | el accessor no refleja los frames reales | test que compara contra un append conocido | test rojo |
+  | 🟡×🟡 | golden de API desactualizado | regenerar con nightly (comando del owner) | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** El bench y el e2e usan proxies mientras esto falte (`FIND-1080`, task file de `FIND-299`).
+
+### Task 2: FIND-1034 — loggers de audit concurrentes sobre el mismo fichero
+
+- **Verificación real:** Cada `Embedded::from_engine` inicializa su propio `AuditLogger` sobre el mismo `audit.jsonl`; dos wrappers concurrentes interleavean la cadena Merkle (detectado al cerrar T7 del proof-of-write).
+- **Medición:** `rg -n 'fn from_engine' src/sdk/builder.rs` → existe; test de T7 con un solo wrapper → 1 logger
+- **Gate Justificación:** La corrupción de la cadena de auditoría es un defecto de corrección en un camino de seguridad: alta severidad, fix acotado.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. introducir un lock global que ahogue escrituras · 2. cambiar la semántica de estado de fallo · 3. deadlock logger↔engine
+- **Pre-mortem:** Compartir el logger añade contención en el hot path; o el estado `Unavailable` compartido hace que un wrapper roto tumbe al sano.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, test-driven-development, doubt-driven-development, security-and-hardening, vantadb
+- **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_detect_changes · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | contención por un lock único | medir con bench de escritura antes/después (Regla 9) | bench |
+  | 🟢×🔴 | el estado de fallo pasa a ser global | test de dos wrappers con un sink roto | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Preexistente, no de T7. Dominio storage/engine: el task puede requerir review adversarial (P2-01).
+
+### Task 3: FIND-1088 — frescura automática al consultar (capa 1)
+
+- **Verificación real:** `code_status` reporta `chunker_version` pero no si el disco cambió desde el índice; `mtime` no se guarda (`rg mtime vantadb-code/src` → 0).
+- **Medición:** `rg -n 'mtime\|modified' vantadb-code/src` → 0
+- **Gate Justificación:** Cambio acotado en el crate propio con contrato claro y sin superficie pública nueva (metadata interna + campo de respuesta existente).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. `stat` por consulta demasiado caro en repos grandes · 2. falsos stale por mtime de git · 3. romper el skip por hash
+- **Pre-mortem:** El stat rápido resulta lento con miles de archivos; o un checkout de git cambia mtimes masivamente y marca stale siempre.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, test-driven-development, vantadb, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | mtime cambia sin cambiar contenido | comparar size+mtime y avisar, nunca borrar | test |
+  | 🟡×🔴 | el aviso stale ensucia todas las respuestas | avisar solo en code_status y no en cada search | diseño |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** La capa 2 (watcher real) es `FIND-1073` y depende de esta.
+
+### Task 4: FIND-1073 — watcher en vivo (capa 2)
+
+- **Verificación real:** No hay watcher de código: `notify` solo se usa en el hot-reload de config; el índice depende de `code_watch` on-demand + hook.
+- **Medición:** `rg -n 'notify' vantadb-code src/server` → 0
+- **Gate Justificación:** Feature nueva con código conocido (notify ya es dep del repo) y contrato claro; no toca el server MCP stdio.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. eventos de FS no fiables por editor/red · 2. bloquear el event loop · 3. bucles de re-index por el propio audit
+- **Pre-mortem:** El watcher dispara en cada guardado parcial y reindexa sin parar; o en un network drive no llega ningún evento y el índice queda viejo sin aviso.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, test-driven-development, vantadb, performance-optimization, code-simplification
+- **MCP:** codegraph_codegraph_explore · context7 (notify), webfetch (docs notify) · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | eventos poco fiables | debounce + reconciliación por hash (3 capas de CodeGraph) | diseño |
+  | 🟡×🔴 | se mete en el server MCP stdio | solo server HTTP o CLI dedicado | review |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Los docs de `notify` documentan que eventos varían por editor y que en NFS no hay eventos: la reconciliación por hash es obligatoria.
+
+### Task 5: FIND-1075 — procedencia completa por arista
+
+- **Verificación real:** `add_edge` recibe label/peso/fecha, no un objeto de procedencia; las `references` llevan peso 0,5 sin estrategia ni candidatos.
+- **Medición:** `rg -n 'strategy' vantadb-code/src` → 0 · `add_edge(src, dst, label, Some(1.0), None)` en el indexador
+- **Gate Justificación:** Es cambio de contrato público (firma de `add_edge` o memoria de evidencia): Gate D por contrato ambiguo. Primero análisis de arquitectura, luego implementación.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. romper los ~30 call sites de add_edge · 2. inflar el grafo con records de evidencia · 3. golden de API
+- **Pre-mortem:** Extender `add_edge` rompe todos los llamadores; o la evidencia se guarda como records y duplica el grafo.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 3 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** codebase-design, domain-modeling, api-and-interface-design, doubt-driven-development
+- **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_get_architecture · campaign_discover_skills_v2
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🔴 | breaking en la API de grafo | método aditivo nuevo, no cambiar la firma vieja | ADR/Gate D |
+  | 🟡×🟡 | la evidencia no cabe en un edge | elegir entre peso codificado y memoria asociada con el owner | decisión |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Su resultado de diseño alimenta `FIND-1076` y `FIND-1090`.
+
+### Task 6: FIND-1076 — calls reales desde el árbol
+
+- **Verificación real:** Las aristas sym→sym nacen de menciones textuales (`is_symbol_referenced`), no de `call_expression`; el falso positivo de comentario/string es posible.
+- **Medición:** `rg -n 'call_expression' vantadb-code/src` → 0 · `REFERENCE_CONFIDENCE = 0.5`
+- **Gate Justificación:** Lógica nueva en el chunker (nodos de llamada) con tests por caso: feature-add acotada a un crate propio.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. resolución de nombres ambigua · 2. métodos `self.foo` sin tipo · 3. no-determinismo del mapa
+- **Pre-mortem:** El nombre resuelve a varias definiciones y se inventa una arista; o el orden del HashMap hace variar el resultado entre corridas.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 4 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb, domain-modeling, code-simplification
+- **MCP:** codegraph_codegraph_explore · context7/webfetch (tree-sitter rust/python/ts docs) · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | resolución ambigua inventada | sin candidato único → sin arista (o evidencia), nunca adivinar | test |
+  | 🟡×🟡 | no determinista | ordenar candidatos; claves estables | test de determinismo |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** El árbol ya distingue un sitio de llamada de un comentario por construcción; la dificultad es resolver el callee.
+
+### Task 7: FIND-1077 — aristas tested_by
+
+- **Verificación real:** `rg -n 'tested_by' vantadb-code/src` → 0; los tests se indexan como cualquier símbolo sin relación con el código que prueban.
+- **Medición:** `rg -n 'tested_by' vantadb-code/src` → 0
+- **Gate Justificación:** Feature-add pequeña sobre las aristas de R10/1076, con contrato mecánico.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. detectar tests por atributo/nombre mal · 2. aristas infladas · 3. depender de convenciones de framework
+- **Pre-mortem:** Se marcan funciones que solo se llaman desde tests como código probado; o no se detecta `#[cfg(test)] mod tests`.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | falsos tested_by | solo desde `#[test]`/`fn test_*` hacia el callee resuelto | test |
+  | 🟢×🟡 | rendimiento del cruce | reutilizar el índice de nombres de R4 | bench |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Habilita `FIND-1072`.
+
+### Task 8: FIND-1072 — selección de tests por diff (affected/tests_for)
+
+- **Verificación real:** `rg -n 'tests_for\|affected' vantadb-mcp/src/code*.rs` → 0; no hay tool que dado un diff devuelva tests.
+- **Medición:** `rg -n 'tests_for\|affected' vantadb-mcp/src/code*.rs` → 0
+- **Gate Justificación:** Superficie MCP nueva (tool) → Gate D por símbolo público nuevo; con `tested_by` y `imports` el algoritmo es corto.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. fail-closed hacia menos tests · 2. grafo incompleto → falsa seguridad · 3. nombre de tool
+- **Pre-mortem:** La tool devuelve una lista corta «segura» por cobertura incompleta; debería fallar abierto hacia la suite amplia.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb-mcp, api-and-interface-design
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🔴 | excluir tests relevantes | completeness explícita; fallback a suite amplia | diseño |
+  | 🟡×🟡 | contrato ambiguo del diff | definir input (lista de paths) en la Spec | Gate D |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** CodeGraph (`affected`) y Graphify (`tests_for`) son la referencia.
+
+### Task 9: FIND-1090 — importación SCIP opcional
+
+- **Verificación real:** `rg -n 'scip' Cargo.toml vantadb-code/Cargo.toml` → 0; no hay camino para resolución exacta del compilador.
+- **Medición:** `rg -n 'scip' Cargo.toml vantadb-code/Cargo.toml` → 0
+- **Gate Justificación:** Feature nueva con investigación externa (formato protobuf, indexers por lenguaje): su primer step es research de arquitectura con stop condition.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. el output SCIP es enorme · 2. indexer pesado (rust-analyzer minutos/GBs) · 3. mapear símbolos externos a claves propias
+- **Pre-mortem:** El import de Rust no compila en Windows sin el indexer; o los ids de SCIP no mapean a nuestras claves.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 3 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** source-driven-development, codebase-design, domain-modeling, rust-write-tests
+- **MCP:** metasearch/webfetch (SCIP docs, rust-analyzer), codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | indexer no disponible en CI | paso offline opcional, nunca en el camino de escritura | diseño |
+  | 🟡×🟡 | mapeo de símbolos | spike con un index.scip pequeño antes de generalizar | stop condition |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Indexers verificados 2026-12-08: rust-analyzer, scip-python, scip-typescript, etc.
+
+### Task 10: FIND-1068 — más lenguajes con tree-sitter
+
+- **Verificación real:** `rg -n 'LANGUAGE' vantadb-code/src/chunker.rs` → 4 lenguajes (Rust, Python, TS, TSX); CodeGraph soporta 20+.
+- **Medición:** `rg -n 'LANGUAGE' vantadb-code/src/chunker.rs` → 4
+- **Gate Justificación:** Aditivo y aislado: una gramática nueva por vez con su test; no cambia las existentes.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. peso de build por gramática C · 2. queries incorrectas · 3. lenguajes sin gramática oficial
+- **Pre-mortem:** La gramática nueva no compila en Windows o añade minutos al build; o el test de strings/comentarios falla porque las queries son pobres.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb, source-driven-development
+- **MCP:** metasearch.search_code (crates.io/tree-sitter grammars) · codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | build más lento | medir tiempo de compilación por gramática antes/después | medición |
+  | 🟢×🟡 | queries incompletas | test discriminante string/comentario por lenguaje | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Decidir la lista por uso real (filas de Backlog) antes de añadir; Go, Java o C son candidatos.
+
+### Task 11: FIND-1069 — nodos de ruta por framework
+
+- **Verificación real:** `rg -n -i 'route' vantadb-code/src` → 0 nodos de ruta; CodeGraph detecta Django, Express, Axum, etc.
+- **Medición:** `rg -n -i 'route' vantadb-code/src` → 0
+- **Gate Justificación:** Feature grande y abierta (muchos frameworks): DO solo con contrato acotado a los frameworks que el repo usa de verdad (Axum, Express, Django).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. alcance infinito · 2. rutas no resolubles · 3. ruido de nodos
+- **Pre-mortem:** Se intenta cubrir 20 frameworks y ninguno bien; se acota a Axum + Express + Django con test por framework.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 4 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb, domain-modeling
+- **MCP:** codegraph_codegraph_explore · context7 (frameworks), campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | alcance inabarcable | acotar a los frameworks del repo en la Spec | Gate D |
+  | 🟡×🟡 | handler no resuelto | sin resolución determinista → sin arista supuesta | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Se apoya en las aristas imports de R10.
+
+### Task 12: FIND-1070 — puentes entre lenguajes
+
+- **Verificación real:** El grafo no cruza lenguajes: solo `imports` por archivo y `references` por nombre dentro del namespace.
+- **Medición:** No hay resolución cross-language (`rg -n 'swift\|objc\|expo' vantadb-code/src` → 0)
+- **Gate Justificación:** Altamente específico de plataforma (Swift↔ObjC, RN, Expo, Tauri): DO solo con un caso concreto y verificable; el resto queda documentado.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. heurísticas sin evidencia · 2. plataformas no testeables en Windows · 3. alcance
+- **Pre-mortem:** No se puede probar un puente ObjC en esta máquina; se implementa a ciegas y rompe.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 3 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** domain-modeling, rust-write-tests, test-driven-development, vantadb
+- **MCP:** codegraph_codegraph_explore · metasearch (bridges de CodeGraph) · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | sin entorno de prueba | empezar por Tauri (Rust+TS, testeable) | alcance |
+  | 🟡×🟡 | falsos puentes | procedencia y confianza por arista | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** CodeGraph documenta los puentes que resuelve; se puede empezar por el caso Tauri.
+
+### Task 13: FIND-1071 — tools implementations y cycles
+
+- **Verificación real:** `rg -n 'implementations\|cycles' vantadb-mcp/src/code*.rs` → 0; CodeGraph las tiene.
+- **Medición:** `rg -n 'implementations\|cycles' vantadb-mcp/src/code*.rs` → 0
+- **Gate Justificación:** Superficie MCP nueva (2 tools) → Gate D; `cycles` es casi gratis con las aristas imports de R10, `implementations` necesita aristas de herencia.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. inflar la superficie de tools · 2. implementaciones incompletas sin aristas de tipo
+- **Pre-mortem:** `implementations` devuelve vacío siempre porque no hay aristas `implements`; se declara o se añade en la misma tarea.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb-mcp, api-and-interface-design
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | tool que no puede responder | verificar antes que existan las aristas necesarias | discovery |
+  | 🟢×🟡 | más superficie que mantener | 2 tools acotadas, no un catálogo | diseño |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Profile full; actualizar conteos de tools si se listan.
+
+### Task 14: FIND-1074 — repo-map con presupuesto dinámico
+
+- **Verificación real:** `DEFAULT_MAX_TOKENS = 1000` es constante; Aider ajusta el mapa según el chat.
+- **Medición:** `rg -n 'DEFAULT_MAX_TOKENS' vantadb-code/src/repo_map.rs` → 1000
+- **Gate Justificación:** Cambio pequeño y local con contrato medible (el documento sigue bajo budget).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. crecer sin control · 2. cambiar el output determinista del test
+- **Pre-mortem:** El budget dinámico hace variable la salida y rompe el determinismo del test; se fija con un parámetro explícito.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, vantadb, performance-optimization, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟢×🟡 | salida no determinista | budget como parámetro, default fijo | test |
+  | 🟡×🟡 | más tokens sin ganancia | medir con recall del mapa antes/después | medición |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Depende del bench de `FIND-1080` para justificar el número.
+
+### Task 15: FIND-1079 — re-resolución de imports en archivos sin cambios
+
+- **Verificación real:** El skip por hash evita re-procesar un archivo, así que una arista no resuelta sigue sin resolver hasta que cambie el contenido o la versión de chunker.
+- **Medición:** Documentado en `index_imports`; test de imports solo sobre archivos cambiados
+- **Gate Justificación:** Límite declarado, no silencioso: el fix es acotado si se resuelve por targets nuevos.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. re-escanear todo anula el incremental · 2. índice viejo que parece fresco
+- **Pre-mortem:** Para resolverlo se re-indexa todo y se pierde la idempotencia; o se marca fresco sin haberlo hecho.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, vantadb, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | perder incrementalidad | re-resolver solo el archivo cuando aparece un target nuevo | diseño |
+  | 🟢×🟡 | arista doble | borrar antes de añadir (R3) | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Su alternativa es documentar el límite y cerrar; decidir en discovery.
+
+### Task 16: FIND-1082 — unificar validación de path MCP/HTTP
+
+- **Verificación real:** Los dos handlers validan lo mismo por separado (R11 lo dejó declarado como deuda).
+- **Medición:** `rg -n 'ParentDir' vantadb-mcp/src/code_index.rs src/server/handlers.rs` → 2 sitios
+- **Gate Justificación:** Refactor pequeño con test que fija el contrato común; no cambia comportamiento.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. divergir la validación al unificar · 2. cambiar el código de error de la API
+- **Pre-mortem:** El helper común cambia el mensaje de error y rompe un test de contrato HTTP.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, vantadb-mcp, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟢×🟡 | mensaje de error distinto | test por superficie antes de unificar | test |
+  | 🟢×🟡 | registrar en is_body_namespace_route sin auth | dejarlo fuera hasta decidir multi-tenancy | nota |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** La ruta HTTP no está en `is_body_namespace_route`: credenciales namespace-scoped usan el chequeo global (fail-closed).
+
+### Task 17: FIND-1078 — repo-map como scene
+
+- **Verificación real:** El documento se escribe como record `repo-map:summary` en `{namespace}/repo-map`, no como scene (razón de layering documentada en `repo_map.rs`).
+- **Medición:** `rg -n 'repo-map' vantadb-mcp/src/scenes.rs` → 0
+- **Gate Justificación:** Decisión de layering ya tomada: la proyección va en el MCP, que depende de ambos. Cambio pequeño en el consumidor.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. invertir el layering desde el indexador · 2. duplicar el documento
+- **Pre-mortem:** Se implementa la scene dentro de `vantadb-code` y se invierte la dependencia; o se mantienen record y scene divergentes.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, vantadb, domain-modeling
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | invertir dependencias | la proyección solo en `vantadb-mcp` | review |
+  | 🟡×🟡 | dos fuentes del mapa | scene generada desde el record, nunca escrita a mano | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Se confunde fácil con `FIND-1085` (su consecuencia en context assembly).
+
+### Task 18: FIND-1085 — proyectar el repo-map a scene
+
+- **Verificación real:** No hay scene `repo-map`: el agente solo lo lee con `memory_get`.
+- **Medición:** `rg -n 'repo-map' vantadb-mcp/src/scenes.rs` → 0
+- **Gate Justificación:** Feature acotada en el consumidor con contrato claro (existe la scene y el agente la recibe).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. scene enorme en contexto · 2. contenido desactualizado respecto al índice
+- **Pre-mortem:** La scene inyecta 1k tokens siempre y encarece cada turno; o queda vieja porque no se regenera al re-indexar.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, vantadb, domain-modeling, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | contexto permanente caro | budget 1k y regeneración en cada index | diseño |
+  | 🟢×🟡 | scene sin frescura | marcar generación o versión de chunker en la scene | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 19: FIND-1086 — provider de contexto sobre el namespace de código
+
+- **Verificación real:** El recall del agente no consulta el índice de código (`rg repo-map|code: vanta-memory/src/core/context_engine` → 0).
+- **Medición:** `rg -n 'repo-map\|code_index\|code:' vanta-memory/src/core/context_engine` → 0
+- **Gate Justificación:** Lógica nueva en el pipeline L0→L3: Gate D de diseño de contexto (qué entra, cuánto cuesta, cómo se marca).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. inflar el contexto por turno · 2. mezclar recuperación de código con memoria conversacional · 3. latencia
+- **Pre-mortem:** Cada recall busca en el código y duplica tokens; o el resultado de código desplaza a la memoria relevante en el ranking.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 4 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** codebase-design, domain-modeling, api-and-interface-design, doubt-driven-development
+- **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_get_architecture · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | coste por turno | opt-in por flag + budget medido | bench |
+  | 🟡×🟡 | dos recuperaciones compiten | fusión RRF con pesos y explicación por hit | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Es la tarea B de la integración memoria↔código; la de mayor valor de producto.
+
+### Task 20: FIND-1087 — enlace memoria ↔ símbolo de código
+
+- **Verificación real:** No hay arista `about` ni enlace inverso: el único linaje es símbolo→archivo (`LABEL_DERIVED_FROM`).
+- **Medición:** `rg -n '"about"' src/ vanta-memory/src/` → 0
+- **Gate Justificación:** Añade un label de arista y escritura en captura: Gate D por contrato de datos nuevo.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. aristas huérfanas al borrar memoria o código · 2. enlace por nombre ambiguo
+- **Pre-mortem:** El recuerdo se enlaza al símbolo equivocado por homónimos, o queda colgando cuando se reindexa el archivo.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** domain-modeling, codebase-design, rust-write-tests, api-and-interface-design
+- **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_detect_changes · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | enlace ambiguo | solo con candidato único; si no, guardar candidatos | test |
+  | 🟡×🟡 | huérfanas tras rename | el barrido de R5 las limpia | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Es la tarea C de la integración.
+
+### Task 21: FIND-1080 — benchmark del indexador
+
+- **Verificación real:** La campaña midió 294 archivos / 8.797 símbolos / 1.042 imports → 434 s en la primera pasada debug; no hay bench release ni línea base publicada.
+- **Medición:** `cargo test -p vantadb-code --test self_index -- --nocapture` → `elapsed_ms`; re-index `skipped=294` en 242 ms
+- **Gate Justificación:** Es medición pura necesaria para Regla 9: sin número no se puede afirmar mejora del primer pase.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. bench inestable por disco/CPU · 2. medir debug y no release
+- **Pre-mortem:** El bench tarda 7 minutos en debug y varía por máquina; se corre en release y se publica entorno como los demás.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** performance-optimization, observability-and-instrumentation, vantadb
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | resultado no reproducible | documentar entorno, comando y fecha (Regla 11) | cierre |
+  | 🟢×🟢 | optimizar sin datos | primero medir, después decidir | orden |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** El 434 s está dominado por la heurística de references (ya reemplazada por R4): re-medir con el código actual.
+
+### Task 22: FIND-1083 — indexación local desde Python/Node
+
+- **Verificación real:** `rg -n 'vantadb-code' vantadb-python/Cargo.toml vantadb-node/Cargo.toml` → 0: solo MCP y server pueden indexar.
+- **Medición:** `rg -n 'vantadb-code' vantadb-python/Cargo.toml vantadb-node/Cargo.toml` → 0
+- **Gate Justificación:** Añade dependencias y superficie a dos bindings: Gate D por símbolo público nuevo en PyO3 y napi.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. meter `vantadb-mcp` (axum/tokio) en el wheel · 2. FFI boundary de errores · 3. peso del paquete
+- **Pre-mortem:** Se enlaza el MCP entero y el wheel crece; o el error de `IndexError` cruza mal la frontera FFI.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, rust-write-tests, security-and-hardening, api-and-interface-design
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | dependencia pesada | depender solo de `vantadb-code`, nunca de `vantadb-mcp` | review |
+  | 🟡×🟡 | panic en FFI | mapear `IndexError` a excepción tipada; test de frontera | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Node es crate standalone: su check es aparte.
+
+### Task 23: FIND-1084 — cablear el test del hook git al runner pwsh
+
+- **Verificación real:** `test-git-hook.sh` existe y corre 6/6 vía sh; no hay equivalente `.ps1` en el runner de hooks.
+- **Medición:** `Get-ChildItem skills/vantadb-mcp/assets/hooks/tests -Filter '*git-hook*'` → solo `.sh`
+- **Gate Justificación:** Test-only, mecánico y de bajo riesgo.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. duplicar la lógica del hook en dos lenguajes · 2. tests divergentes
+- **Pre-mortem:** El `.ps1` y el `.sh` prueban cosas distintas y uno pasa mientras el otro no.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests (concepto aplicado a shell), test-driven-development
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟢×🟢 | divergencia de tests | portar el mismo caso una a una | test |
+  | 🟢×🟢 | sh no disponible en Windows | el `.ps1` es el gate, el `.sh` informativo | nota |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 24: FIND-1032 — cierre de la fila parcial de superficie
+
+- **Verificación real:** Crate creado (`bb47e4a6c`) y ruta HTTP (`67a253a81`) hechos; la indexación desde Py/Node quedaba en `FIND-1083`.
+- **Medición:** `rg -n 'code_index' vantadb-python/src/lib.rs vantadb-node/src/lib.rs` → 0 hoy
+- **Gate Justificación:** Cierre de una fila parcial ya justificada; no reabre el perímetro.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. cerrar antes de la paridad de bindings · 2. doc desactualizada
+- **Pre-mortem:** Se cierra la fila y luego aparece que los bindings no exponen las operaciones que dice.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** rust-write-tests, vantadb, code-simplification
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | cierre prematuro | cerrar solo con `FIND-1083` y la paridad de `JS-01N` | dependencia |
+  | 🟢×🟡 | docs | actualizar `BINDINGS_NAMESPACES` al cerrar | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** El cierre formal exige `Medición:` del resultado en la fila.
+
+### Task 25: FIND-1067 — SkillStore fuera de la gobernanza de escrituras
+
+- **Verificación real:** `SkillStore` se construye sobre `StorageEngine` (`src/skills/tests.rs:37`, `vantadb-mcp/src/skills.rs:262`) y no pasa por `Embedded::put`: no paga admisión ni audit.
+- **Medición:** `rg -n 'SkillStore' src/skills/ vanta-memory/src/ vantadb-mcp/src/` → el store sobre el engine, sin `Embedded::put`
+- **Gate Justificación:** Es una decisión de arquitectura (gobernar o no): el entregable es el análisis y la recomendación, no código. El owner ya decidió dejarlo fuera por ahora.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. gobernarlo mete coste en un camino rápido · 2. dejarlo fuera deja un bypass declarado
+- **Pre-mortem:** Se implementa gobernanza sin análisis y se cuadruplica el coste de escritura de skills; o el análisis no concluye nada accionable.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 1 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** codebase-design, domain-modeling, doubt-driven-development
+- **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_get_architecture · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | análisis sin evidencia | medir qué escribe y cuánto cuesta antes de proponer | discovery |
+  | 🟢×🟢 | cambiar la firma sin decisión | solo lectura en esta tarea | scope |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Decisión owner 2026-12-08: dejarlo fuera y planificar su análisis (esta tarea).
+
+### Task 26: JS-01A — ADR de distribución unificada
+
+- **Verificación real:** No existe ADR de la unificación; las decisiones D1-D7 están en la spec §9 sin ADR firmada (`docs/dev/architecture/adr/` no tiene el tema).
+- **Medición:** `rg -l 'unificación JS\|fat single package' docs/dev/architecture/adr/` → 0
+- **Gate Justificación:** Es una decisión arquitectónica registrable: el owner la firma (Regla 5: el ADR lo articula el humano).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. ADR con una sola opción · 2. divergencia con la spec §9
+- **Pre-mortem:** La ADR se escribe sin alternativas y el próximo agente repropone el modelo B; o contradice D1-D7.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 1 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** documentation-and-adrs, documentation-skill
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟢×🟡 | ADR que no decide | incluir las 2 opciones (fat vs platform packages) con tradeoff | review owner |
+  | 🟢×🟢 | desactualizada | citar la spec y su fecha; supersedes si cambia | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Bloquea el carril JS; lo firma el owner.
+
+### Task 27: JS-01L — matriz de paridad de bindings con gate
+
+- **Verificación real:** Los `.d.ts` medidos dan 67 métodos wasm y 52 TS mientras `BINDINGS_NAMESPACES.md` cuenta 55 y 49; no hay matriz única ni gate.
+- **Medición:** `rg -c 'export' vantadb-wasm/src/vantadb_wasm.d.ts` vs el conteo del doc → divergen
+- **Gate Justificación:** Es herramienta de verificación (docs + script), no cambia el producto; D4 la hace obligatoria.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. parsear `.d.ts` generados con regex frágil · 2. matriz que se desactualiza igual
+- **Pre-mortem:** El script cuenta líneas `export` y se rompe con un cambio de formato del generador; o nadie lo corre en CI.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** documentation-skill, rust-write-tests (para el script), api-and-interface-design
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | parser frágil | test del propio script con fixtures de los 3 .d.ts | test |
+  | 🟢×🟡 | no gatea nada | job de CI que lo corre, no solo script local | CI |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** D4 = paridad obligatoria: esta es su base mecánica.
+
+### Task 28: JS-01N — cerrar los gaps de paridad
+
+- **Verificación real:** Gaps medidos: `search_vector` ausente en nativo; capa cognitiva no envuelta en TS; `embed_texts`/`verify_export_integrity` inexistentes en ambas rutas; export/import y audit/repair solo en wasm (`FIND-1091`…`1094`).
+- **Medición:** Las 4 filas de paridad registradas en `docs/dev/Backlog.md` (FIND-1091..1094) con su comando cada una
+- **Gate Justificación:** D4 decidió paridad obligatoria antes de unificar: este es el prerrequisito de producto del carril JS.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. implementar 4 capacidades en 3 superficies · 2. cambios de firma en bindings · 3. tests de paridad incompletos
+- **Pre-mortem:** Cada gap requiere tocar Rust de bindings y el plan lo estima en 3 días; se agota el appetite y queda a medias.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 3 incógnitas · ⬇️ 6 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🔴 | cambio de superficie pública en bindings | Gate D por símbolo público nuevo + golden | Gate D |
+  | 🟡×🟡 | paridad parcial sin test | cada gap con su test de paridad en la matriz | JS-01L |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Si no cabe entero, se divide por gap (1091, 1092, 1093, 1094) con el plan intacto.
+
+### Task 29: JS-01B — vendor del build WASM dentro de `vantadb`
+
+- **Verificación real:** Hoy el `.wasm` no viaja en el tarball de `vantadb`: lo aporta la dependencia `vantadb-wasm@^X` (`smoke-pack.mjs:84-95`).
+- **Medición:** `npm pack --dry-run` en `vantadb-ts` → sin `.wasm` hoy
+- **Gate Justificación:** Cambio de empaquetado con contrato mecánico (contenido del tarball); sin usuarios activos (90/95/54 descargas npm medidas).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. `snippets/` fuera del tarball (rompió 0.6.0) · 2. `.d.ts` autogenerado con any · 3. .wasm sin incluir
+- **Pre-mortem:** Se copia el `pkg` sin `snippets/` y el import falla en runtime; o el `.d.ts` generado pisa el escrito a mano.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** incremental-implementation, git-workflow-and-versioning, security-and-hardening
+- **MCP:** campaign_verify_cmd · playwright (smoke browser)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🔴 | snippets omitidos | `fix-wasm-pkg-files.mjs` sobre el vendored + `npm pack --dry-run` como gate | test |
+  | 🟡×🟡 | `.d.ts` con any | `build-wasm-types.mjs --check` | gate |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 30: JS-01C — vendor del nativo y exports condicionales
+
+- **Verificación real:** `vantadb-ts/package.json:11-27` no tiene condiciones `browser`/`node`; declara `vantadb-node` como dependencia dura incluso para navegador (`:65`).
+- **Medición:** `rg -n 'browser' vantadb-ts/package.json` → 0
+- **Gate Justificación:** Superficie pública de empaquetado (exports) con contrato mecánico y decisión D3/D5 ya tomada por el owner.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. el bundler de navegador mete el `.node` · 2. heredar `os`/`cpu` bloquea plataformas · 3. loader napi pierde el alias VantaDB
+- **Pre-mortem:** Sin `browser` primero, Vite intenta bundlear el `.node` y falla; o el `os/cpu` heredado impide instalar en edge.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 4 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** incremental-implementation, security-and-hardening, source-driven-development
+- **MCP:** metasearch/webfetch (Node exports docs), campaign_verify_cmd · playwright
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠🔴 | bundle de browser roto | condición `browser` PRIMERO + smoke con Vite | test |
+  | 🟡×🟡 | alias VantaDB perdido | `patch-exports.mjs` sobre el loader embebido | gate |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** D5: no heredar `os`/`cpu`. D7: Windows ARM usa WASM.
+
+### Task 31: JS-01D — un solo tipo de entrada
+
+- **Verificación real:** Hoy hay 3 superficies `.d.ts` (wasm a mano 1.008 L, node generado 805 L, TS 59 exports). D2 decidió que TS es la única pública.
+- **Medición:** `ls vantadb-wasm/src/vantadb_wasm.d.ts vantadb-node/index.d.ts vantadb-ts/src/types.ts` → 3 superficies
+- **Gate Justificación:** Cambio de tipos que puede ser breaking para importadores: contrato mecánico `tsc --noEmit` y sin usuarios activos.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. romper imports `./native` o `./types` · 2. tipos que no cubren el nativo
+- **Pre-mortem:** Se borra `./types` y un ejemplo del repo deja de compilar; se detecta con `tsc` del repo, no con el paquete.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** api-and-interface-design, source-driven-development, test-driven-development
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | breaking en subpaths | conservar `./native` y `./wasm` (D3), alias de `./types` | test |
+  | 🟢×🟡 | tipos incompletos | generar desde los `.d.ts` internos en la matriz | JS-01L |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 32: JS-01J — cerrar require/CJS
+
+- **Verificación real:** `attw --pack .` medido: node10 falla, node16-CJS avisa ESM, node16-ESM y bundler verdes. `require(esm)` está por defecto desde Node 22.12.0.
+- **Medición:** `npx @arethetypeswrong/cli --pack .` → node10 💀, node16 CJS ⚠️
+- **Gate Justificación:** Decisión de formato con contrato mecánico (`attw`); D1 no la cubre y la spec la deja al owner (JS-01J).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. doble paquete (dual package hazard) · 2. engines inconsistente con require
+- **Pre-mortem:** Un build CJS separado crea dos instancias del estado; o se declara `>=18` y `require` sigue roto en 18.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** api-and-interface-design, source-driven-development, test-driven-development
+- **MCP:** webfetch (Node 22.12 release notes), campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🟡 | dual package hazard | CJS que re-exporta el mismo estado o ESM-only con engines altos | diseño |
+  | 🟡×🟡 | engines mentiroso | test en Node 18/20/22 con el rango declarado | test |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Node 22.12.0 habilitó require(esm) por defecto; el `>=22.19` actual es más estricto de lo necesario (verificado en la doc oficial).
+
+### Task 33: JS-01K — smoke de Electron con asar
+
+- **Verificación real:** Existen `test:electron:asar` y la devDep `@electron/asar`; la doc de Electron confirma que `process.dlopen` desempaca a un temporal, así que el `.node` funciona pero `asarUnpack` es la práctica recomendada.
+- **Medición:** `npm run test:electron:asar` (hoy sobre `vantadb-node`) → verde; sobre el paquete unificado no existe
+- **Gate Justificación:** Es un smoke, no un cambio de producto: contrato mecánico y bajo riesgo.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. AV/overhead por desempacar; 2. el paquete unificado cambia la ruta del `.node`
+- **Pre-mortem:** El test pasa con la ruta vieja y falla con el paquete unificado porque el loader cambió de sitio.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development
+- **MCP:** campaign_verify_cmd · playwright
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | ruta del binario cambiada | probar el paquete empaquetado, no el source | test |
+  | 🟢×🟢 | electron-builder no soporta el layout | declarar Electron no soportado si falla (contrato alternativo) | decisión |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Doc oficial: `--unpack *.node` es recomendable, no imprescindible.
+
+### Task 34: JS-01E — fusionar los workflows de release npm
+
+- **Verificación real:** Hoy son 2 workflows (`release-npm-wasm.yml` publica wasm+ts; `release-npm-node.yml` compila 7 targets) más el fan-out en `release.yml:198-202`.
+- **Medición:** `ls .github/workflows/release-npm*` → 2 ficheros
+- **Gate Justificación:** El release es un camino crítico con 3 publishes fallidos en un día: cambio grande, Gate D por contrato de release.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. romper el publish (trap 5 ETARGET) · 2. matriz 7/7 recortada · 3. permissions/OIDC
+- **Pre-mortem:** El workflow único publica antes de que todos los targets estén presentes; o el OIDC de npm se rompe por el cambio de job.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 4 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release gated (release npm)
+- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, shipping-and-launch, incremental-implementation, doubt-driven-development
+- **MCP:** campaign_verify_cmd · gh (workflow run / actionlint)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠×🔴 | publish sin todos los `.node` | portar el gate `Verify all targets present` | test |
+  | 🟡×🔴 | secrets/OIDC | seguir `PUBLISH.md` y probar con `dry_run` | pre-flight |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Leer `docs/dev/workflow/PUBLISH.md` antes de tocar nada (7 trampas del 0.9.0).
+
+### Task 35: JS-01F — manifiesto y scripts a un solo paquete
+
+- **Verificación real:** `release-manifest.json:34-38,80-82` lista 3 entradas npm; `check-npm-versions.mjs:43-60` gatea 2 manifiestos; `sync-workspace-version.mjs` incluye `vantadb-node`.
+- **Medición:** `rg -c 'vantadb-wasm\|vantadb-node' release-manifest.json` → >0
+- **Gate Justificación:** Cambio mecánico con gate propio (`verify-release.ps1`).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. dejar un target huérfano en sync; 2. romper `--check` en pre-push
+- **Pre-mortem:** Se borra la entrada npm de wasm del manifiesto pero el lockfile sigue sincronizado y el gate de versiones falla.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, documentation-skill
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | targets huérfanos | `--check` en verde antes de commit | gate |
+  | 🟢×🟢 | docs con versiones viejas | regenerar índice | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 36: JS-01G — documentación del paquete único
+
+- **Verificación real:** 3 READMEs y 3 docs API describen el modelo de paquetes separados; `llms.txt` referencia `vantadb-node`/`vantadb-wasm` como paquetes npm.
+- **Medición:** `rg -l 'vantadb-node\|vantadb-wasm' vantadb-ts/README.md vantadb-node/README.md vantadb-wasm/README.md docs/api/*.md` → varios
+- **Gate Justificación:** Docs-only con gate de links; no toca código.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. enlaces rotos al renombrar; 2. documentar algo que no existe aún
+- **Pre-mortem:** Se escribe la doc del paquete unificado antes de que exista y queda desincronizada de la realidad.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 3 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** documentation-skill, writing-guidelines, humanizer
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡🟡 | links rotos | check-links antes de commit | gate |
+  | 🟢🟢 | doc adelantada | documentar el estado de JS-01G, no prometer JS-01E | orden |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 37: JS-01M — medir el tarball real
+
+- **Verificación real:** La spec estima 15-35 MB (3,96 MB wasm medido + ~7,5 MB de `.node` locales); no hay número del tarball final.
+- **Medición:** `npm pack --dry-run` → tamaño en bytes (hoy no incluye vendor)
+- **Gate Justificación:** Medición pura con contrato mecánico.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. tarball enorme para el registry; 2. medición en máquina distinta
+- **Pre-mortem:** El tarball supera lo esperado y el publish se vuelve lento; se documenta y se decide si migrar al modelo por plataforma.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 1 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** performance-optimization
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡🟡 | tamaño mayor al estimado | publicar el número y reevaluar el modelo B | decisión |
+  | 🟢🟢 | medición no reproducible | comando y entorno documentados (Regla 11) | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** 
+
+### Task 38: JS-01I — smoke integral pre-publish
+
+- **Verificación real:** `publint` hoy falla con 2 errores (deps `file:`) y `attw` avisa en node16-CJS: son los gates a poner en verde.
+- **Medición:** `npx publint` → 2 errores hoy
+- **Gate Justificación:** Verificación pura; no cambia producto.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. smoke solo Node; 2. falso verde por caché
+- **Pre-mortem:** El smoke pasa en Node y el bundle de navegador sigue roto; se cubre con `playwright`.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development
+- **MCP:** campaign_verify_cmd · playwright
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡🟡 | sin browser | smoke browser con playwright | test |
+  | 🟢🟢 | cache | dir limpio por corrida | script |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Los gates `publint` y `attw` ya se corrieron sobre el paquete actual (2026-12-08).
+
+### Task 39: JS-01H — retirar los nombres viejos de npm
+
+- **Verificación real:** `vantadb-wasm` y `vantadb-node` siguen publicados; retirarlos es una acción interactiva del owner (2FA), no de CI.
+- **Medición:** `npm view vantadb-wasm version` → 0.10.0 · `npm view vantadb-node version` → 0.10.0
+- **Gate Justificación:** Es una acción del owner con credenciales, declarada como prerrequisito, no una tarea del agente.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. retirar antes de que el paquete único esté publicado; 2. usuarios inexistentes pero scanners
+- **Pre-mortem:** Se deprecan los paquetes y el unificado aún no está en npm; los instaladores rompen.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 1 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, shipping-and-launch
+- **MCP:** campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠🔴 | retirar antes del publish | orden: JS-01E/G primero, publish del unificado, después deprecate | orden |
+  | 🟢🟢 | 2FA | acción del owner | owner |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Es acción del owner, igual que `FIND-454`.
+
+### Task 40: JS-02 — contrato único de runtime JS
+
+- **Verificación real:** `vantadb` es sync (WASM) y `vantadb-node` async (napi): dos APIs sobre el mismo núcleo (`native.ts` vs `vantadb.ts`).
+- **Medición:** `rg -n 'Promise' vantadb-ts/src/native.ts vantadb-ts/src/vantadb.ts` → dos modelos coexisten
+- **Gate Justificación:** Es un rediseño de API: Gate D obligatorio, y en este plan solo se entrega el diseño.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. romper consumidores con una API Promise; 2. doble implementación
+- **Pre-mortem:** Se elige una API Promise y el backend sync de WASM no puede cumplirla sin wrappers que cambian la semántica.
+- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 3 incógnitas · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Skills (SDP, revisar al ejecutar):** codebase-design, domain-modeling, api-and-interface-design, doubt-driven-development
+- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟠🔴 | rediseño breaking | diseño antes de código; ADR separada | Gate D |
+  | 🟡🟡 | diseño irrealizable en sync | mapear cada método a ambos backends en la matriz | JS-01L |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Solo diseño en este plan; la implementación sería un plan nuevo.
