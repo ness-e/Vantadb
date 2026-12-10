@@ -2735,3 +2735,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1076` - aristas calls reales desde el AST con callee resuelto y evidencia; references queda de respaldo - `3caebaeee` (+7,3 % medido en el pase real)
 
 - `FIND-1077` - aristas `tested_by` (test -> codigo) a 1 salto sobre las calls resueltas, con evidencia y ownership - `211c958e7`
+
+- `FIND-1072` - seleccion de tests por diff (`code_files files=`): walk inverso de imports + tested_by con fail-open explicito - `68d920898`
