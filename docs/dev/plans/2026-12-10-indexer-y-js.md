@@ -55,7 +55,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
-| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ⏳ EN PROGRESO |
 | FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ⬜ PENDING |
@@ -65,7 +65,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
 | FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
-| FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
@@ -1239,5 +1239,18 @@ Resultado: OK
 Próxima acción: Ninguna: el próximo task del plan es FIND-1075 (Wave 3)
 Contrato: verificacion: cargo test -p vantadb-server --test server ✅ 24 passed | cargo test -p vantadb --lib --features "server,hot-reload" server::code_watch ✅ 8 passed | cargo fmt --check ✅ | clippy ambos feature sets ✅; invariantes: stdio sin watcher, sin hot-reload no cambia nada, sin auto-disparo por escrituras propias, shutdown limpio, skip por hash intacto; deuda: activar hot-reload en vantadb-server/Cargo.toml + job de CI (fuera de zona)
 Próxima tarea si completa: FIND-1075
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1079 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1079: re-resolución de imports en archivos sin cambios
+Estado: completed
+Última acción: Step 4 ✅: review P2-01 approve (vanta-review, sesión fresca), O1/O3/O4-parcial aplicados, gates re-corridos verdes y commit local 7c441186a por git-commit-isolated.ps1 con verificación por contenido.
+Resultado: OK
+Próxima acción: Ninguno: tarea completa. Siguiente del plan: FIND-1082 (Wave 14).
+Contrato: verificacion: cargo test -p vantadb-code --lib → 60 passed ✅ | cargo test -p vantadb-code --doc → 0 passed ✅ | cargo test -p vantadb-code --test self_index → 1 passed ✅ (verificado por el revisor, 1166 s) | cargo fmt --check → 0 ✅ | cargo clippy -p vantadb-code --all-targets -- -D warnings → 0 ✅. evidencia: [claim: un import sin resolver se guarda en el file record y se reintenta en la pasada siguiente, evidencia: test imports_re_resolve_when_the_target_appears_in_a_later_pass, confianza: alta; claim: el reintento no re-indexa a los importadores, evidencia: test unresolved_imports_retry_stays_incremental_at_scale (120 skipped, 120 aristas en 258 ms), confianza: alta]. artefactos: [docs/dev/tasks/FIND-1079.md]. invariantes: el skip por hash no cambia; pase sin cambios = no-op; sin aristas duplicadas; sin adivinar; lista recalculada al re-indexar. deuda: techo declarado (un target borrado no se re-enlaza hasta que el importador cambie). queda_pendiente: ninguno.
+Próxima tarea si completa: FIND-1082
 === END RECITATION ===
 ~~~
