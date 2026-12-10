@@ -1005,6 +1005,87 @@ fn code_status_reports_unknown_freshness_without_namespace_or_when_empty() {
     assert!(ghost["freshness"]["chunker_version"].is_null(), "{ghost}");
 }
 
+#[test]
+fn code_status_reports_disk_staleness_by_stat() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[("a.rs", "pub fn a() {}\n"), ("b.rs", "pub fn b() {}\n")]);
+    let cfg = full_config();
+    index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+
+    // Fresh right after indexing: every stat matches its stamp.
+    let status = status_payload(call(
+        "code_status",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    let disk = &status["freshness"]["disk"];
+    assert_eq!(disk["stale"], 0, "{status}");
+    assert!(disk["hint"].is_null(), "{status}");
+    assert_eq!(disk["changed"], json!([]), "{status}");
+    assert_eq!(disk["missing"], json!([]), "{status}");
+    assert_eq!(disk["unchanged"], 2, "{status}");
+    assert_eq!(
+        disk["root"],
+        json!(repo.path().to_string_lossy()),
+        "the root recorded by the index pass is reported: {status}"
+    );
+
+    // One file changes on disk: the stat reports it, the store is untouched.
+    let before = namespace_snapshot(&storage, "codeidx");
+    std::fs::write(
+        repo.path().join("a.rs"),
+        "pub fn a() {\n    let _ = 1;\n}\n",
+    )
+    .unwrap();
+    let status = status_payload(call(
+        "code_status",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    let disk = &status["freshness"]["disk"];
+    assert_eq!(disk["stale"], 1, "{status}");
+    assert_eq!(disk["changed"], json!(["a.rs"]), "{status}");
+    assert_eq!(
+        disk["hint"], "stale: 1 files changed, run code_watch sync",
+        "{status}"
+    );
+    assert_eq!(
+        namespace_snapshot(&storage, "codeidx"),
+        before,
+        "code_status must never write the namespace"
+    );
+}
+
+#[test]
+fn code_status_degrades_when_the_indexed_root_is_gone() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[("a.rs", "pub fn a() {}\n")]);
+    let cfg = full_config();
+    index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    drop(repo); // the indexed tree disappears
+
+    let status = status_payload(call(
+        "code_status",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    // The tool still answers: metrics and the chunker verdict are kept.
+    assert!(status["metrics"].is_object(), "{status}");
+    assert_eq!(status["freshness"]["verdict"], "current", "{status}");
+    let disk = &status["freshness"]["disk"];
+    assert!(disk["stale"].is_null(), "{status}");
+    assert!(disk["hint"].is_null(), "{status}");
+    assert!(
+        disk["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("cannot read directory")),
+        "the disk check reports why it cannot judge: {status}"
+    );
+}
+
 // ── code_watch: freshness + incremental sync (MGR-22 §3.4 / FIND-299) ──────
 
 /// Parse the `code_watch` payload out of the tool response text.

@@ -151,7 +151,7 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "code_status",
-            "description": "Returns an operational-metrics snapshot of the engine backing the graph. With `namespace`, adds the declared freshness of that namespace's code index: number of indexed files, last index time, the chunker version(s) they were built with, and a current/stale/unknown verdict. Read-only.",
+            "description": "Returns an operational-metrics snapshot of the engine backing the graph. With `namespace`, adds the declared freshness of that namespace's code index: number of indexed files, last index time, the chunker version(s) they were built with, a current/stale/unknown verdict, and a layer-1 disk check (one stat per walked file comparing size+mtime against the stamps stored in the file records; `disk.stale` counts files that may have changed, `disk.hint` says to run code_watch sync, `disk.error` appears when the recorded root is unreachable). The disk check is read-only: it never deletes records nor re-indexes anything, and its verdict is advisory (the content hash of code_watch is the truth). Read-only.",
             "annotations": {
                 "title": "Code Status",
                 "readOnlyHint": true,
@@ -162,7 +162,7 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "namespace": { "type": "string", "description": "Optional namespace: adds a freshness section for its code_index records (indexed files, last index time, chunker version, current/stale/unknown verdict)" }
+                    "namespace": { "type": "string", "description": "Optional namespace: adds a freshness section for its code_index records (indexed files, last index time, chunker version, current/stale/unknown verdict, and the layer-1 disk check with its stale count)" }
                 },
                 "required": []
             }
@@ -336,7 +336,7 @@ pub(crate) fn handle_code_tool(
                     validate_identifier(namespace, "namespace", config.max_namespace_length)
                         .map_err(|e| e.to_json())?;
                     code_freshness(&embedded, namespace, config.max_list_limit)
-                        .map_err(|e| McpError::from(e).to_json())?
+                        .map_err(|e| e.to_json())?
                 }
                 // No namespace: no per-namespace claim to make.
                 None => json!({
@@ -346,6 +346,7 @@ pub(crate) fn handle_code_tool(
                     "stale_files": 0,
                     "last_indexed_at_ms": Value::Null,
                     "chunker_version": Value::Null,
+                    "disk": Value::Null,
                 }),
             };
             Ok(text_content(serialize_content(&json!({
@@ -492,11 +493,19 @@ fn file_entry(record: &vantadb::sdk::MemoryRecord) -> Option<Value> {
 /// match, or the sorted list of variants otherwise (`null` in the list = a
 /// record with no declared version). `last_indexed_at_ms` is the newest
 /// `updated_at_ms` among the file records, `null` when there are none.
+///
+/// `disk` is the layer-1 freshness (`size+mtime` stat against the stamps of
+/// the file records, `vantadb_code::check_disk_freshness`): `null` without a
+/// recorded root, otherwise either `{root, unchanged, changed, missing,
+/// truncated, stale, hint}` where `stale` = changed + missing and `hint` is
+/// the actionable message (null when clean), or `{root, stale: null, hint:
+/// null, error}` when the recorded root cannot be read. Advisory only: it
+/// never writes.
 fn code_freshness(
     embedded: &Embedded,
     namespace: &str,
     max_page: usize,
-) -> Result<Value, vantadb::error::Error> {
+) -> Result<Value, McpError> {
     let mut versions: Vec<Option<String>> = Vec::new();
     let mut last_indexed_at_ms: Option<u64> = None;
     let mut cursor: Option<usize> = None;
@@ -561,6 +570,43 @@ fn code_freshness(
         Value::Array(variants)
     };
 
+    // Layer 1: size+mtime stat of the recorded root against the file records.
+    // Read-only, and advisory: the hash-based `code_watch sync` is the truth.
+    let disk = match vantadb_code::check_disk_freshness(embedded, namespace)
+        .map_err(|e| McpError::internal_error(e.to_string()))?
+    {
+        vantadb_code::DiskCheck::Checked(report) => {
+            let stale = report.stale_count();
+            let hint = if stale > 0 {
+                json!(format!("stale: {stale} files changed, run code_watch sync"))
+            } else if report.truncated {
+                // A truncated walk proves nothing about the unvisited files.
+                json!("truncated walk: freshness is a lower bound, run code_watch sync")
+            } else {
+                Value::Null
+            };
+            json!({
+                "root": report.root,
+                "unchanged": report.unchanged,
+                "changed": report.changed,
+                "missing": report.missing,
+                "truncated": report.truncated,
+                "stale": stale,
+                "hint": hint,
+            })
+        }
+        // A recorded root that cannot be read: report it, never fail the whole
+        // status (the metrics and the chunker verdict are still valid).
+        vantadb_code::DiskCheck::Unreachable { root, error } => json!({
+            "root": root,
+            "stale": Value::Null,
+            "hint": Value::Null,
+            "error": error,
+        }),
+        // No recorded root (nothing indexed, or a truncated pass): no claim.
+        vantadb_code::DiskCheck::Unknown => Value::Null,
+    };
+
     Ok(json!({
         "namespace": namespace,
         "verdict": verdict,
@@ -568,6 +614,7 @@ fn code_freshness(
         "stale_files": stale_files,
         "last_indexed_at_ms": last_indexed_at_ms,
         "chunker_version": chunker_version,
+        "disk": disk,
     }))
 }
 

@@ -270,6 +270,12 @@ pub fn index_repo(
         if let Some(record) = &existing {
             if metadata_str(&record.metadata, "hash").as_deref() == Some(hash.as_str()) {
                 skipped_unchanged += 1;
+                // The hash proves the CONTENT is unchanged: refresh a missing
+                // or mtime-only stale stamp so the layer-1 warning of
+                // `code_status` stays actionable (see `refresh_file_stamp`).
+                if let Some(healed) = refresh_file_stamp(embedded, namespace, record, &meta)? {
+                    file_records.insert(rel.clone(), healed);
+                }
                 continue;
             }
         }
@@ -341,6 +347,17 @@ pub fn index_repo(
             "chunker_version".into(),
             SdkValue::String(CHUNKER_VERSION.into()),
         );
+        // Layer-1 freshness stamp: `code_status` compares it against a quick
+        // stat to warn when the tree changed since the index, without reading
+        // or hashing anything (a mismatch is a hint; the hash is the truth).
+        if let Some((size, mtime_ns)) = file_stamp(&meta) {
+            file_input
+                .metadata
+                .insert("size".into(), SdkValue::Int(size));
+            file_input
+                .metadata
+                .insert("mtime_ns".into(), SdkValue::Int(mtime_ns));
+        }
         file_input
             .metadata
             .insert("symbol_count".into(), SdkValue::Int(keyed.len() as i64));
@@ -586,6 +603,187 @@ fn load_file_records(
         }
     }
     Ok(records)
+}
+
+// ── Layer-1 freshness (stat) ───────────────────────────────────────────────
+
+/// Layer-1 freshness of a namespace: the on-disk `size+mtime` of every walked
+/// file against the stamp stored in its `file:` record.
+///
+/// Cheap (one `stat` per walked file, no reads, no hashing) and read-only: it
+/// never deletes records nor re-indexes anything. It is a warning, not a
+/// verdict -- an mtime can move without a content change (checkout), and a
+/// same-size edit inside one timestamp tick is invisible -- the content hash of
+/// [`watch_repo`] remains the truth.
+///
+/// Declared ceilings: a file the index can never cover (non-UTF-8) stays listed
+/// as changed; an oversized or unstattable file is skipped exactly like the
+/// index skips it; a record whose mtime cannot be represented (pre-epoch, or
+/// past 2262 in ns) has no stamp and stays listed; with `truncated` every count
+/// is a lower bound. The `code_watch` report (`files_skipped`) is the
+/// authoritative account of what cannot be indexed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskFreshness {
+    /// Root directory walked (the one the last complete index pass recorded).
+    pub root: String,
+    /// Walked files whose stamp matches their record.
+    pub unchanged: usize,
+    /// Files `code_watch sync` would revisit (sorted, `/`-separated): stamp
+    /// mismatch, no record yet, or a record with no stamp (freshness cannot
+    /// be proven by stat alone).
+    pub changed: Vec<String>,
+    /// `file:` records whose path left the walked tree (deleted/renamed).
+    /// Empty when the walk was truncated: unvisited files are not missing.
+    pub missing: Vec<String>,
+    /// The walk hit its cap: `changed`/`missing` are lower bounds.
+    pub truncated: bool,
+}
+
+impl DiskFreshness {
+    /// Files that may have changed since the index: `changed` + `missing`.
+    pub fn stale_count(&self) -> usize {
+        self.changed.len() + self.missing.len()
+    }
+}
+
+/// Outcome of the layer-1 freshness check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiskCheck {
+    /// The namespace has no recorded root (nothing indexed, or a truncated
+    /// pass): nothing to compare against, so no freshness is claimed.
+    Unknown,
+    /// The stat comparison ran.
+    Checked(DiskFreshness),
+    /// A root is recorded but the tree cannot be read (moved, deleted,
+    /// permissions): reported as-is, never treated as fresh.
+    Unreachable { root: String, error: String },
+}
+
+/// Detect whether the tree behind `namespace` changed since the index, judging
+/// by `size+mtime` only (layer 1).
+///
+/// Read-only: it stats the walked files and compares them with the stamps of
+/// the `file:` records; it never reads a file, deletes a record nor re-indexes.
+/// The root is the one the last complete index pass recorded in the
+/// namespace's repo-map record ([`DiskCheck::Unknown`] when there is none:
+/// nothing indexed, or a truncated pass). An unreadable root is reported as
+/// [`DiskCheck::Unreachable`], not as an error: a status tool must answer.
+pub fn check_disk_freshness(embedded: &Embedded, namespace: &str) -> Result<DiskCheck, IndexError> {
+    let Some(root) = indexed_root(embedded, namespace)? else {
+        return Ok(DiskCheck::Unknown);
+    };
+    let root_str = root.to_string_lossy().into_owned();
+    if let Err(e) = std::fs::read_dir(&root) {
+        return Ok(DiskCheck::Unreachable {
+            root: root_str,
+            error: format!("cannot read directory {root:?}: {e}"),
+        });
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut truncated = false;
+    collect_source_files(&root, &mut files, &mut truncated, MAX_MAX_FILES);
+    let walked: HashSet<String> = files.iter().map(|abs| rel_path(&root, abs)).collect();
+    let records = load_file_records(embedded, namespace)?;
+
+    let mut changed: Vec<String> = Vec::new();
+    let mut unchanged = 0usize;
+    for abs in &files {
+        // Mirror the indexing pass: an oversized or unreadable file is never
+        // indexed, so it is not claimed changed either.
+        let Ok(meta) = std::fs::metadata(abs) else {
+            continue;
+        };
+        if meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let rel = rel_path(&root, abs);
+        let stored = records
+            .get(&rel)
+            .and_then(|record| record_stamp(&record.metadata));
+        match (file_stamp(&meta), stored) {
+            (Some(disk), Some(record)) if disk == record => unchanged += 1,
+            _ => changed.push(rel),
+        }
+    }
+    changed.sort();
+
+    let mut missing: Vec<String> = if truncated {
+        Vec::new()
+    } else {
+        records
+            .keys()
+            .filter(|path| !walked.contains(*path))
+            .cloned()
+            .collect()
+    };
+    missing.sort();
+
+    Ok(DiskCheck::Checked(DiskFreshness {
+        root: root_str,
+        unchanged,
+        changed,
+        missing,
+        truncated,
+    }))
+}
+
+/// Root recorded by the last complete index pass, read from the namespace's
+/// repo-map record (`None` when the namespace has none).
+fn indexed_root(embedded: &Embedded, namespace: &str) -> Result<Option<PathBuf>, IndexError> {
+    let map_namespace = repo_map::repo_map_namespace(namespace);
+    let record = embedded
+        .get(&map_namespace, repo_map::REPO_MAP_KEY)
+        .map_err(IndexError::Engine)?;
+    Ok(record
+        .and_then(|record| metadata_str(&record.metadata, "root"))
+        .map(PathBuf::from))
+}
+
+/// `(size, mtime in ns since the epoch)` of a file: the layer-1 stamp stored in
+/// its `file:` record. `None` when the mtime cannot be read.
+fn file_stamp(meta: &std::fs::Metadata) -> Option<(i64, i64)> {
+    let mtime = meta.modified().ok()?;
+    let nanos = mtime.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((i64::try_from(meta.len()).ok()?, i64::try_from(nanos).ok()?))
+}
+
+/// The layer-1 stamp stored in a record, `None` when it has none (an index
+/// built before stamps existed).
+fn record_stamp(meta: &vantadb::sdk::MemoryMetadata) -> Option<(i64, i64)> {
+    match (meta.get("size"), meta.get("mtime_ns")) {
+        (Some(SdkValue::Int(size)), Some(SdkValue::Int(mtime_ns))) => Some((*size, *mtime_ns)),
+        _ => None,
+    }
+}
+
+/// Re-stamp a hash-skipped `file:` record when its stamp is missing or differs
+/// from disk.
+///
+/// The caller just proved the CONTENT is unchanged (hash equality), so the
+/// record is updated to the verified state: without it, a checkout that only
+/// touches mtimes would keep [`check_disk_freshness`] warning forever with
+/// nothing for `code_watch sync` to fix. Returns the rewritten record (`None`
+/// when the stamp was already current) so the pass keeps its in-memory file
+/// map consistent with the store (the rank projection rewrites from it).
+fn refresh_file_stamp(
+    embedded: &Embedded,
+    namespace: &str,
+    record: &MemoryRecord,
+    meta: &std::fs::Metadata,
+) -> Result<Option<MemoryRecord>, IndexError> {
+    let Some(stamp) = file_stamp(meta) else {
+        return Ok(None);
+    };
+    if record_stamp(&record.metadata) == Some(stamp) {
+        return Ok(None);
+    }
+    let mut metadata = record.metadata.clone();
+    metadata.insert("size".into(), SdkValue::Int(stamp.0));
+    metadata.insert("mtime_ns".into(), SdkValue::Int(stamp.1));
+    let mut input = MemoryInput::new(namespace, record.key.clone(), record.payload.clone());
+    input.metadata = metadata;
+    let written = embedded.put(input).map_err(IndexError::Engine)?;
+    Ok(Some(written))
 }
 
 /// Resolve the imports of every (re)indexed file against the namespace file map
@@ -1041,36 +1239,36 @@ fn write_repo_map(
         .collect();
     let rendered = repo_map::render_repo_map(root, &map_files, repo_map::REPO_MAP_MAX_TOKENS);
     let map_namespace = repo_map::repo_map_namespace(namespace);
+    let mut metadata = vantadb::sdk::MemoryMetadata::default();
+    metadata.insert("kind".into(), SdkValue::String("repo_map".into()));
+    // Absolute root: `code_status` reads it back from another process, where a
+    // relative root would resolve against a different working directory.
+    metadata.insert("root".into(), SdkValue::String(absolute_root(root)));
+    metadata.insert(
+        "source_namespace".into(),
+        SdkValue::String(namespace.to_string()),
+    );
+    metadata.insert("files".into(), SdkValue::Int(files.len() as i64));
+    metadata.insert(
+        "token_estimate".into(),
+        SdkValue::Int(rendered.token_estimate as i64),
+    );
+    metadata.insert("truncated".into(), SdkValue::Bool(rendered.truncated));
+    // A byte-identical document is not enough to skip: the document embeds only
+    // the root's basename, so a re-index of another tree with the same name (a
+    // worktree, a moved copy) would keep the old root and the freshness check
+    // would stat the wrong tree.
     if let Some(existing) = embedded
         .get(&map_namespace, repo_map::REPO_MAP_KEY)
         .map_err(IndexError::Engine)?
     {
-        if existing.payload == rendered.document {
+        if existing.payload == rendered.document && metadata_matches(&existing.metadata, &metadata)
+        {
             return Ok(false);
         }
     }
     let mut input = MemoryInput::new(map_namespace, repo_map::REPO_MAP_KEY, rendered.document);
-    input
-        .metadata
-        .insert("kind".into(), SdkValue::String("repo_map".into()));
-    input.metadata.insert(
-        "root".into(),
-        SdkValue::String(root.to_string_lossy().into_owned()),
-    );
-    input.metadata.insert(
-        "source_namespace".into(),
-        SdkValue::String(namespace.to_string()),
-    );
-    input
-        .metadata
-        .insert("files".into(), SdkValue::Int(files.len() as i64));
-    input.metadata.insert(
-        "token_estimate".into(),
-        SdkValue::Int(rendered.token_estimate as i64),
-    );
-    input
-        .metadata
-        .insert("truncated".into(), SdkValue::Bool(rendered.truncated));
+    input.metadata = metadata;
     embedded.put(input).map_err(IndexError::Engine)?;
     Ok(true)
 }
@@ -1367,6 +1565,26 @@ fn metadata_strings(meta: &vantadb::sdk::MemoryMetadata, key: &str) -> Vec<Strin
         Some(SdkValue::ListString(values)) => values.clone(),
         _ => Vec::new(),
     }
+}
+
+/// Whether `existing` already holds every value of `desired` (keys it does not
+/// own are other writers' business).
+fn metadata_matches(
+    existing: &vantadb::sdk::MemoryMetadata,
+    desired: &vantadb::sdk::MemoryMetadata,
+) -> bool {
+    desired
+        .iter()
+        .all(|(key, value)| existing.get(key) == Some(value))
+}
+
+/// Absolute form of the index root recorded in the repo-map: a relative root
+/// would resolve against whatever cwd the reader (`code_status`) runs in.
+fn absolute_root(root: &Path) -> String {
+    std::path::absolute(root)
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// File-record payload: path plus a bounded signature list (the symbols carry
@@ -3428,6 +3646,239 @@ export const run = () => {
             record.payload.contains("files by rank:"),
             "the file list is the section that gets cut: {}",
             record.payload
+        );
+    }
+
+    // ── Layer-1 freshness (stat) ───────────────────────────────────────────
+
+    /// `(key, version)` of every record: a rewrite bumps the version, so an
+    /// equal snapshot proves the namespace was not written.
+    fn namespace_snapshot(embedded: &Embedded, ns: &str) -> Vec<(String, u64)> {
+        let mut records: Vec<(String, u64)> = embedded
+            .list(
+                ns,
+                MemoryListOptions {
+                    limit: 100_000,
+                    include_quarantined: true,
+                    ..MemoryListOptions::default()
+                },
+            )
+            .expect("list")
+            .records
+            .iter()
+            .map(|r| (r.key.clone(), r.version))
+            .collect();
+        records.sort();
+        records
+    }
+
+    /// Move the mtime of `path` one hour forward: same-size edits made inside
+    /// one timestamp tick still look like changes, on every filesystem.
+    fn touch_forward(path: &Path) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for touch");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        file.set_times(std::fs::FileTimes::new().set_modified(later))
+            .expect("set mtime");
+    }
+
+    fn open_in_memory() -> Embedded {
+        Embedded::open_with_config(vantadb::config::Config::in_memory()).expect("open db")
+    }
+
+    /// The checked report of `ns` (panics on unknown/unreachable).
+    fn checked(embedded: &Embedded, ns: &str) -> DiskFreshness {
+        match check_disk_freshness(embedded, ns).expect("check") {
+            DiskCheck::Checked(report) => report,
+            other => panic!("expected a checked report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn disk_freshness_reports_changed_files_without_writing() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub fn b() {}\n").unwrap();
+        fs::write(root.join("c.rs"), "pub fn c() {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "disk_fresh_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        // The file record carries the disk stamp of the file it indexed.
+        let record = embedded.get(ns, "file:a.rs").unwrap().expect("a record");
+        let meta = fs::metadata(root.join("a.rs")).unwrap();
+        assert_eq!(
+            record_stamp(&record.metadata),
+            file_stamp(&meta),
+            "the file record must carry size+mtime of the indexed file"
+        );
+
+        let before = namespace_snapshot(&embedded, ns);
+        let before_map = namespace_snapshot(&embedded, &repo_map::repo_map_namespace(ns));
+        fs::write(root.join("b.rs"), "pub fn b() {\n    let _ = 1;\n}\n").unwrap();
+
+        let report = checked(&embedded, ns);
+        assert_eq!(report.changed, vec!["b.rs".to_string()], "{report:?}");
+        assert!(report.missing.is_empty(), "{report:?}");
+        assert_eq!(report.unchanged, 2);
+        assert_eq!(report.stale_count(), 1);
+        assert!(!report.truncated);
+        assert_eq!(
+            namespace_snapshot(&embedded, ns),
+            before,
+            "the freshness check must never write the namespace"
+        );
+        assert_eq!(
+            namespace_snapshot(&embedded, &repo_map::repo_map_namespace(ns)),
+            before_map,
+            "nor the repo-map it reads the root from"
+        );
+    }
+
+    #[test]
+    fn disk_freshness_sees_a_same_size_edit_by_mtime() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "disk_fresh_mtime_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        // Same byte length, different content: only the mtime can tell.
+        fs::write(root.join("a.rs"), "pub fn b() {}\n").unwrap();
+        touch_forward(&root.join("a.rs"));
+
+        let report = checked(&embedded, ns);
+        assert_eq!(
+            report.changed,
+            vec!["a.rs".to_string()],
+            "a same-size edit is caught by mtime: {report:?}"
+        );
+    }
+
+    #[test]
+    fn disk_freshness_reports_missing_records() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub fn b() {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "disk_fresh_missing_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+        fs::remove_file(root.join("b.rs")).unwrap();
+
+        let report = checked(&embedded, ns);
+        assert!(report.changed.is_empty(), "{report:?}");
+        assert_eq!(report.missing, vec!["b.rs".to_string()]);
+        assert_eq!(report.stale_count(), 1, "missing files are stale too");
+    }
+
+    #[test]
+    fn disk_freshness_is_unknown_without_a_recorded_root() {
+        let embedded = open_in_memory();
+        assert_eq!(
+            check_disk_freshness(&embedded, "never_indexed_ns").expect("check"),
+            DiskCheck::Unknown,
+            "no recorded root: no freshness claim (never a false fresh)"
+        );
+    }
+
+    #[test]
+    fn sync_re_stamps_a_hash_skipped_file() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "disk_fresh_heal_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        // mtime-only change: the content is rewritten identically.
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        touch_forward(&root.join("a.rs"));
+        let before = checked(&embedded, ns);
+        assert_eq!(before.changed, vec!["a.rs".to_string()]);
+
+        // The sync verifies the content by hash (unchanged) and re-stamps.
+        let sync = index_repo(&embedded, ns, root, 100).expect("sync");
+        assert_eq!(sync.skipped_unchanged, 1);
+        assert_eq!(sync.indexed_files, 0);
+
+        let after = checked(&embedded, ns);
+        assert!(
+            after.changed.is_empty(),
+            "the hash-verified file must stop warning: {after:?}"
+        );
+    }
+
+    #[test]
+    fn disk_freshness_reports_an_unreachable_root_instead_of_failing() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().to_path_buf();
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "disk_fresh_unreachable_ns";
+        index_repo(&embedded, ns, &root, 100).expect("index");
+        drop(tmp); // the indexed tree disappears
+
+        match check_disk_freshness(&embedded, ns).expect("the status check must not fail") {
+            DiskCheck::Unreachable {
+                root: reported,
+                error,
+            } => {
+                assert_eq!(reported, root.to_string_lossy().into_owned());
+                assert!(
+                    error.contains("cannot read directory"),
+                    "the error names the problem: {error}"
+                );
+            }
+            other => panic!("expected Unreachable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn disk_freshness_never_calls_an_unstamped_record_fresh() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "disk_fresh_unstamped_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        // A record written by a generation that predates the stamp.
+        let record = embedded.get(ns, "file:a.rs").unwrap().expect("record");
+        let mut metadata = record.metadata.clone();
+        metadata.remove("size");
+        metadata.remove("mtime_ns");
+        let mut input = MemoryInput::new(ns, record.key.clone(), record.payload.clone());
+        input.metadata = metadata;
+        embedded.put(input).unwrap();
+
+        let report = checked(&embedded, ns);
+        assert_eq!(
+            report.changed,
+            vec!["a.rs".to_string()],
+            "without a stamp freshness cannot be proven: {report:?}"
         );
     }
 }
