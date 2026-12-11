@@ -106,6 +106,15 @@ Req "d/opencode-mcp-call" (Has $oc "mcp-call") "plugin must use vanta-cli mcp-ca
 Req "d/opencode-no-pwsh" (-not (Has $oc "pwsh")) "plugin must not invoke pwsh"
 Req "d/opencode-parses-result" ((Has $oc "structuredContent") -and (Has $oc "prepend_context")) "plugin must parse MCP result into prepend_context"
 
+# ---- (z) git hook behavioral test (FIND-1084: the pwsh port of test-git-hook.sh)
+$gitHookTest = Join-Path $PSScriptRoot "test-git-hook.ps1"
+if (Test-Path $gitHookTest) {
+    & pwsh -NoProfile -File $gitHookTest *> $null
+    Req "z/git-hook-behavior" ($LASTEXITCODE -eq 0) "test-git-hook.ps1 failed (run it directly for detail)"
+} else {
+    Bad "z/git-hook-behavior" "missing test-git-hook.ps1"
+}
+
 Write-Host "----"
 Write-Host "PASS=$pass FAIL=$fail"
 if ($fail -gt 0) { exit 1 }

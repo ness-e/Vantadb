@@ -73,7 +73,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
-| FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ⬜ PENDING |
 | FIND-1067 | 23 | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura) | decisión del owner | análisis escrito + decisión (sin cambiar firma) | `docs/dev/tasks/FIND-1067.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | JS-01A | 0 | `docs/dev/architecture/adr/` (ADR nueva) | decisión del owner | ADR firmada; cita `js-01-unificacion-paquetes.md` §9/§10 | `docs/dev/tasks/JS-01A.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
@@ -1514,6 +1514,25 @@ evidencia:
 artefactos: vantadb-python/src/lib.rs, vantadb-node/src/lib.rs, docs/api/PYTHON_SDK.md, docs/api/NODE_SDK.md, docs/api/BINDINGS_NAMESPACES.md
 invariantes: path no confiable validado; GIL liberado en Python; spawn_blocking en Node
 deuda: sin test a nivel de lenguaje (requiere wheel y .node); review P2-01 no ejecutado por limite del proveedor
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1084 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1084: cablear el test del hook git al runner pwsh
+Estado: completed
+Última acción: test-git-hook.ps1 escrito (port fiel de 6 casos, sh resuelto desde Git, stub via VANTADB_CLI) y cableado a test-hooks.ps1: PASS=66 FAIL=0
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: pwsh test-hooks.ps1 -> PASS=66 FAIL=0; pwsh test-git-hook.ps1 -> PASS=6 FAIL=0
+evidencia:
+  - claim: el comportamiento del hook git se prueba desde pwsh; evidencia: 6 casos PASS; confianza: alta
+  - claim: queda cableado al runner; evidencia: check z/git-hook-behavior PASS; confianza: alta
+artefactos: skills/vantadb-mcp/assets/hooks/tests/test-git-hook.ps1, test-hooks.ps1
+invariantes: mismos 6 casos que el .sh; sin sh el test falla en vez de dar falso verde
+deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

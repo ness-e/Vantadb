@@ -1363,3 +1363,5 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - `FIND-945`
 - `FIND-977`
 - `FIND-978`
+
+- `FIND-1084` - test del hook git portado a pwsh y cableado al runner (66/66), sh resuelto desde la instalacion de Git; review degradado con waiver

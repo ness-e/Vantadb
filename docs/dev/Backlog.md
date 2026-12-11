@@ -1069,7 +1069,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
 | `FIND-1081` | 🟢 Baja | **docs y catálogo MCP desactualizados: `code_watch` no está en el catálogo de recursos y MCP.md cita 86 tools** | `docs/api/MCP.md` · `vantadb-mcp/src/handlers/resources.rs` | 🟢 2-3h | 🟢 Baja | 🆕 Pendiente | Tras R9 la superficie es de 87 tools con `code_watch`, pero `vanta://tools/catalog` no la lista y `docs/api/MCP.md` conserva conteos viejos. **Medición:** `rg -n 'code_watch' docs/api/MCP.md vantadb-mcp/src/handlers/resources.rs` → 0. | Origen: cierre indexador 2026-12-08 | Ver: `FIND-299` |
-| `FIND-1084` | 🟢 Baja | **el test del hook de git es sh-only y no está cableado al runner pwsh** | `skills/vantadb-mcp/assets/hooks/tests/test-git-hook.sh` | 🟢 2-4h | 🟢 Baja | 🆕 Pendiente | El hook se prueba con un stub de CLI, pero en Windows no corre desde el runner `pwsh` que usa el resto de la suite de hooks (`test-hooks.ps1`), así que en local no se ejecuta. **Medición:** `test-git-hook.sh` 6/6 vía sh; no hay equivalente `.ps1`. | Origen: cierre indexador 2026-12-08 | Ver: `FIND-299` |
 
 ## Media 2026-12-08 - integracion memoria-codigo, frescura y precision SCIP (6)
 
