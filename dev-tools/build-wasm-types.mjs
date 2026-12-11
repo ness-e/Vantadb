@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // build-wasm-types.mjs
 //
-// Replace the .d.ts that wasm-pack generates in `pkg/vantadb_wasm.d.ts` with
+// Replace the .d.ts that wasm-pack generates in `vendor/wasm/vantadb_wasm.d.ts` with
 // a hand-written one from `vantadb-wasm/src/vantadb_wasm.d.ts`.
 //
 // Background: wasm-bindgen 0.2 + wasm-pack 0.15 generate a .d.ts that types
@@ -15,13 +15,13 @@
 // after `wasm-pack build --release`.
 //
 // Usage:
-//   node dev-tools/build-wasm-types.mjs          # apply (overwrite pkg/vantadb_wasm.d.ts)
+//   node dev-tools/build-wasm-types.mjs          # apply (overwrite vendor/wasm/vantadb_wasm.d.ts)
 //   node dev-tools/build-wasm-types.mjs --check  # fail if pkg/ would change (CI gate)
 //
 // Exit codes:
 //   0  merge applied (or already in sync)
 //   1  hand-written source not found
-//   2  generated pkg/vantadb_wasm.d.ts not found
+//   2  generated vendor/wasm/vantadb_wasm.d.ts not found
 //   3  --check mode and pkg/ would change (CI gate)
 //
 // Source of truth: `vantadb-wasm/src/lib.rs` (Rust). When the Rust
@@ -35,7 +35,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 
 const HAND_WRITTEN = join(repoRoot, "vantadb-wasm", "src", "vantadb_wasm.d.ts");
-const TARGET = join(repoRoot, "vantadb-wasm", "pkg", "vantadb_wasm.d.ts");
+const TARGET = join(repoRoot, "vantadb-ts", "vendor", "wasm", "vantadb_wasm.d.ts");
 
 const checkMode = process.argv.includes("--check");
 
@@ -53,15 +53,15 @@ if (checkMode) {
   }
   const current = readFileSync(TARGET, "utf8");
   if (current === handWritten) {
-    console.log("build-wasm-types: --check OK (pkg/vantadb_wasm.d.ts already in sync)");
+    console.log("build-wasm-types: --check OK (vendor/wasm/vantadb_wasm.d.ts already in sync)");
     process.exit(0);
   }
   console.error(
-    "build-wasm-types: --check FAIL (pkg/vantadb_wasm.d.ts would change — " +
+    "build-wasm-types: --check FAIL (vendor/wasm/vantadb_wasm.d.ts would change — " +
       "did you forget to run this script after editing the hand-written source?)",
   );
   process.exit(3);
 }
 
 writeFileSync(TARGET, handWritten, "utf8");
-console.log("build-wasm-types: wrote hand-written .d.ts to pkg/vantadb_wasm.d.ts");
+console.log("build-wasm-types: wrote hand-written .d.ts to vendor/wasm/vantadb_wasm.d.ts");

@@ -173,6 +173,8 @@ evals/results/*.log
 lcov.info
 *.profraw
 vantadb-ts/coverage/
+# vendored build outputs (wasm pkg + native .node) copied before npm pack (JS-01)
+vantadb-ts/vendor/
 clippy_output.txt
 # sin / inicial: cubre e2e/screenshots/
 screenshots/

@@ -1,6 +1,10 @@
-import { Client as WasmClient } from "vantadb-wasm";
+import { Client as WasmClient } from "../vendor/wasm/vantadb_wasm.js";
 
-import type { ListOptionsInput, MemoryRecordInput, SearchRequestInput } from "vantadb-wasm";
+import type {
+  ListOptionsInput,
+  MemoryRecordInput,
+  SearchRequestInput,
+} from "../vendor/wasm/vantadb_wasm.js";
 
 import { DbError, ERROR_CODES, wrapWasmError } from "./errors.js";
 import { _mapRecord, buildSearchRequestBase } from "./guards.js";

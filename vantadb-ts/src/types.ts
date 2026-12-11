@@ -82,7 +82,7 @@ export type NodeId = number | bigint;
  * every JSON *number* is an IEEE-754 double. Python is unaffected
  * (`json.loads` keeps arbitrary precision).
  */
-export type { AstJson } from "vantadb-wasm";
+export type { AstJson } from "../vendor/wasm/vantadb_wasm.js";
 
 /**
  * Metadata/filters as provided by callers: plain JS values (preferred,

@@ -1,4 +1,4 @@
-name: 'RELEASE: NPM — Publish'
+name: "RELEASE: NPM — Publish"
 
 on:
   workflow_dispatch:
@@ -72,6 +72,13 @@ jobs:
         run: wasm-pack build --release
         working-directory: vantadb-wasm
 
+      # JS-01: the wasm output is vendored inside the unified `vantadb` package;
+      # the .d.ts override and the snippets fix below operate on that copy.
+      - name: Vendor WASM build into the unified package (JS-01)
+        run: |
+          mkdir -p vantadb-ts/vendor/wasm
+          cp -r vantadb-wasm/pkg/. vantadb-ts/vendor/wasm/
+
       # WSM-05: replace the auto-generated .d.ts (mostly `any`) with the
       # hand-written source. The wasm-bindgen macro cannot infer JsValue
       # shapes, so this override is required for the npm package to be
@@ -126,8 +133,8 @@ jobs:
     name: Publish vantadb-wasm to npm
     needs: [tests]
     if: >
-      startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'workflow_dispatch' && inputs.package != 'ts')
+      startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' &&
+      inputs.package != 'ts')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -145,7 +152,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       # OIDC trusted publishing requires npm >= 11.5.1 (Node 22 ships npm 10).
-        # Without it, `npm publish` goes out unauthenticated → 404 PUT (2026-09-22).
+      # Without it, `npm publish` goes out unauthenticated → 404 PUT (2026-09-22).
       - name: Upgrade npm for OIDC trusted publishing
         run: npm install -g npm@11
 
@@ -179,8 +186,7 @@ jobs:
 
       - name: Publish to npm
         if: >
-          steps.check-wasm.outputs.exists != 'true' &&
-          (startsWith(github.ref, 'refs/tags/v') ||
+          steps.check-wasm.outputs.exists != 'true' && (startsWith(github.ref, 'refs/tags/v') ||
            github.event_name == 'workflow_dispatch')
         working-directory: vantadb-wasm/pkg
         env:
@@ -196,9 +202,8 @@ jobs:
     # así que el orden wasm->ts se mantiene). Bug del backfill 0.8.0: con
     # package=ts el run terminaba success sin publicar nada (ts=skipped).
     if: >
-      always() &&
-      needs.publish-wasm.result != 'failure' &&
-      (startsWith(github.ref, 'refs/tags/v') ||
+      always() && needs.publish-wasm.result != 'failure' && (startsWith(github.ref, 'refs/tags/v')
+      ||
        (github.event_name == 'workflow_dispatch' && inputs.package != 'wasm'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
