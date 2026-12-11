@@ -978,9 +978,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Iteraciones:**
 
-  | #   | Acción                                                                       | Resultado                                        | Herramienta        |
-  | --- | ---------------------------------------------------------------------------- | ------------------------------------------------ | ------------------ |
-  | B   | Vendor del wasm en `vendor/wasm/` + files/exports + scripts al destino nuevo | pack incluye .wasm/.d.ts/snippets; tsc 0 errores | npm pack --dry-run |
+  | #   | Acción                                                                       | Resultado                                        | Herramienta                            |
+  | --- | ---------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------- |
+  | B   | Vendor del wasm en `vendor/wasm/` + files/exports + scripts al destino nuevo | pack incluye .wasm/.d.ts/snippets; tsc 0 errores | npm pack --dry-run                     |
+  | C   | Vendor del nativo + exports (browser:null) + patch-exports                   | nativo carga en Node; publint 0 errores          | node vendor/native/index.cjs + publint |
 
   **Notas:** steps A-M de `docs/dev/research/js-01-unificacion-paquetes.md` §6 (A ADR ✅, B vendor
   wasm, C vendor nativo+exports, D tipos, E workflow, F manifest, G docs, H retiro owner, I smoke, J

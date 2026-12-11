@@ -40,7 +40,7 @@ import type {
   RebuildReport,
   SearchExplanation,
   SearchRequest as NativeSearchRequest,
-} from "vantadb-node";
+} from "../vendor/native/index.js";
 
 /** Same batch ceiling the MCP `embed_texts` tool enforces (FIND-326). */
 const MAX_EMBED_BATCH = 128;
@@ -233,9 +233,9 @@ export function wrapNativeError(e: unknown, context: string): DbError {
  */
 function normalizeMetadataForNative(
   input: MetadataInput | undefined,
-): import("vantadb-node").VantaMetadata | undefined {
+): import("../vendor/native/index.js").VantaMetadata | undefined {
   if (input === undefined) return undefined;
-  const out: import("vantadb-node").VantaMetadata = {};
+  const out: import("../vendor/native/index.js").VantaMetadata = {};
   for (const [k, v] of Object.entries(input)) {
     if (v === null) {
       out[k] = "Null";
@@ -313,10 +313,10 @@ function normalizeMetadataForNative(
  * message — browsers should use the WASM wrapper (`vantadb.ts`) instead.
  */
 export class NativeVantaDB implements NativeClientBinding {
-  private inner: import("vantadb-node").VantaDb;
+  private inner: import("../vendor/native/index.js").VantaDb;
   private _closed: boolean = false;
 
-  private constructor(inner: import("vantadb-node").VantaDb) {
+  private constructor(inner: import("../vendor/native/index.js").VantaDb) {
     this.inner = inner;
   }
 
@@ -350,13 +350,13 @@ export class NativeVantaDB implements NativeClientBinding {
     options?: NativeConnectOptions,
   ): Promise<NativeVantaDB> {
     try {
-      const { VantaDb } = await import("vantadb-node");
+      const { VantaDb } = await import("../vendor/native/index.js");
       const inner = await VantaDb.connect(path, options ?? undefined);
       return new NativeVantaDB(inner);
     } catch (e) {
       throw wrapNativeError(
         e,
-        "connect (is the native binding built? run `npm run build` in vantadb-node)",
+        "connect (is the native binding built? run `npm run vendor:native` in vantadb-ts)",
       );
     }
   }
@@ -941,7 +941,7 @@ export class NativeVantaDB implements NativeClientBinding {
         fields: fields
           ? (normalizeMetadataForNative(fields as MetadataInput) as Record<
               string,
-              import("vantadb-node").VantaValue
+              import("../vendor/native/index.js").VantaValue
             >)
           : undefined,
       };

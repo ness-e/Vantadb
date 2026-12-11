@@ -104,6 +104,12 @@ jobs:
         working-directory: vantadb-ts
         run: npm ci
 
+      # JS-01C: vendor the native loader (.node matrix artifacts arrive from
+      # the node workflow; the loader + .d.ts are enough for the TS build).
+      - name: Vendor native loader into the unified package (JS-01)
+        working-directory: vantadb-ts
+        run: npm run vendor:native
+
       - name: Build TypeScript
         working-directory: vantadb-ts
         run: npm run build

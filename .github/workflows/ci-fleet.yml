@@ -238,6 +238,13 @@ jobs:
         working-directory: vantadb-wasm
         run: wasm-pack build --release
 
+      # JS-01: the wasm output is vendored inside the unified package; the
+      # .d.ts override below operates on that copy.
+      - name: Vendor WASM build into the unified package (JS-01)
+        run: |
+          mkdir -p vantadb-ts/vendor/wasm
+          cp -r vantadb-wasm/pkg/. vantadb-ts/vendor/wasm/
+
       # WSM-05: replace the auto-generated .d.ts (mostly `any`) with the
       # hand-written source, mirroring release-npm-61.yml.
       - name: Override .d.ts with hand-written source (WSM-05)
@@ -252,6 +259,11 @@ jobs:
       - name: Install TS dependencies
         working-directory: vantadb-ts
         run: npm ci
+
+      # JS-01C: the native loader and .node are vendored inside the package;
+      # regenerate them from the freshly built binding before typechecking.
+      - name: Vendor native loader into the unified package (JS-01)
+        run: node vantadb-ts/scripts/vendor-native.mjs
 
       # FIND-1023: el typecheck de `vantadb-ts` vivia SOLO en
       # release-npm-wasm.yml y en el pre-push (salteable con SKIP=ts, y se

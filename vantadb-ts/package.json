@@ -20,9 +20,10 @@
       "require": "./dist/types.js"
     },
     "./native": {
-      "types": "./dist/native.d.ts",
-      "import": "./dist/native.js",
-      "require": "./dist/native.js"
+      "types": "./vendor/native/index.d.ts",
+      "browser": null,
+      "import": "./vendor/native/index.js",
+      "require": "./vendor/native/index.cjs"
     },
     "./wasm": {
       "types": "./vendor/wasm/vantadb_wasm.d.ts",
@@ -32,6 +33,7 @@
   "files": [
     "dist/",
     "vendor/wasm/",
+    "vendor/native/",
     "README.md",
     "LICENSE"
   ],
@@ -39,6 +41,7 @@
     "build": "tsc",
     "test": "vitest run",
     "lint": "eslint .",
+    "vendor:native": "node scripts/vendor-native.mjs",
     "prepublishOnly": "npm run build",
     "coverage": "npm run build && c8 --all --src ./src --reporter text --reporter json --reporter json-summary node test-runner.mjs",
     "bench": "node bench/bench.mjs",
@@ -65,10 +68,8 @@
     "hybrid-search"
   ],
   "license": "Apache-2.0",
-  "dependencies": {
-    "vantadb-node": "file:../vantadb-node"
-  },
   "devDependencies": {
+    "vantadb-node": "file:../vantadb-node",
     "vantadb-wasm": "file:../vantadb-wasm/pkg",
     "@eslint/js": "^10.0.1",
     "@vitest/coverage-v8": "^4.1.10",
