@@ -1592,6 +1592,8 @@ fn absorbed_canonical(name: &str) -> Option<&'static str> {
         "code_callers" | "code_callees" | "code_impact" | "code_node" => Some("code_explore"),
         "code_status" => Some("capabilities"),
         "code_files" | "code_cycles" => Some("code_search"),
+        // The repo-map projection writes a scene: absorbed under scene_write.
+        "code_repo_map_scene" => Some("scene_write"),
         // Brain consolidated forget tool: absorbed via canonical memory_delete.
         // AUD-MCP-01: vanta_scene, vanta_dream, vanta_graph, and vanta_dispatch are NOT
         // absorbed here so restricted profiles (Memory, Dev, Agent) cannot use them to
@@ -4013,9 +4015,12 @@ pub fn handle_tools_call(
         "wiki_search" | "wiki_read" | "wiki_list" | "wiki_graph" | "wiki_ingest"
         | "wiki_ingest_status" => crate::wiki::handle_wiki_tool(name, args, storage, config),
         "context_assemble" => crate::context::handle_context_tool(name, args, storage, config),
-        "scene_read" | "scene_list" | "scene_query" | "scene_write" | "scene_edit" => {
-            crate::scenes::handle_scene_tool(name, args, storage, config)
-        }
+        "scene_read"
+        | "scene_list"
+        | "scene_query"
+        | "scene_write"
+        | "scene_edit"
+        | "code_repo_map_scene" => crate::scenes::handle_scene_tool(name, args, storage, config),
         "dream_list" | "dream_load" | "dream_discard" | "dream_consolidate" | "dream_promote" => {
             crate::dreams::handle_dream_tool(name, args, storage, config)
         }

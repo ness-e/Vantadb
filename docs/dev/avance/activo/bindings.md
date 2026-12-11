@@ -1929,3 +1929,5 @@ resultado aunque el codigo "funcione".
 - `FIND-1074` - repo-map con presupuesto dinamico (`budget_for` puro, caps 256-4096) - `0806e95e9`; + fix de los conteos MCP de R9/FIND-1071 - `83d251699`
 
 - `FIND-1082` - validacion de path unificada en `vantadb::storage::validate_index_root` (MCP y HTTP comparten una sola verdad) - `b6713952f`; tercera copia en wiki.rs -> `FIND-1099`
+
+- `FIND-1078` - repo-map proyectado a scene con frescura, idempotente; `code_repo_map_scene` cableada como absorbed de scene_write - `9ea10d436`

@@ -67,7 +67,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ✅ COMPLETED |
-| FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⏳ EN PROGRESO |
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
