@@ -6,11 +6,14 @@
 //! `Cargo.toml` declare) and owners (`CODEOWNERS`). It is a PROJECTION of the
 //! index (PROJECTMEM pattern), regenerable at will, never a source of truth.
 //!
-//! Budget: ~1k tokens (the Aider repo-map class, MGR-22 §3.5), estimated as
-//! `ceil(chars / 4)`. Sections are filled in signal order (structure, stack,
-//! commands, owners, then the unbounded file list) and the cut is DECLARED: a
-//! `… truncated` marker in the document plus the `truncated` flag written in
-//! the record metadata. Truncation is never silent.
+//! Budget: the Aider repo-map class (MGR-22 §3.5), estimated as
+//! `ceil(chars / 4)` and sized dynamically by [`budget_for`]: an empty chat
+//! (the map is the only context) gets the whole envelope, and every file
+//! already in the chat shrinks it, inside declared caps. Sections are filled
+//! in signal order (structure, stack, commands, owners, then the unbounded
+//! file list) and the cut is DECLARED: a `… truncated` marker in the document
+//! plus the `truncated` flag written in the record metadata. Truncation is
+//! never silent.
 //!
 //! The document is stored as a plain memory record (`repo-map:summary` under
 //! `{namespace}/repo-map`), not as an L2 scene: the scene layer lives in
@@ -22,8 +25,17 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Default token budget of the repo-map document (Aider repo-map class).
+/// Default token budget of the repo-map document (Aider repo-map class) for
+/// the static path; [`budget_for`] adjusts it to the chat state.
 pub(crate) const REPO_MAP_MAX_TOKENS: usize = 1000;
+/// Floor of the dynamic budget: below it the map is not worth injecting, so a
+/// chat full of files never starves it.
+pub(crate) const REPO_MAP_MIN_TOKENS: usize = 256;
+/// Ceiling of the dynamic budget: the Aider-class envelope of the spec
+/// (MGR-22 §3.5), used whole when the chat is empty.
+pub(crate) const REPO_MAP_MAX_CHAT_TOKENS: usize = 4096;
+/// Tokens the map yields per file already present in the chat.
+const REPO_MAP_CHAT_FILE_TOKENS: usize = 128;
 /// Key of the repo-map record inside its dedicated namespace.
 pub(crate) const REPO_MAP_KEY: &str = "repo-map:summary";
 /// Config files larger than this are ignored (a repo-map must not read a
@@ -64,6 +76,33 @@ pub(crate) struct RenderedRepoMap {
     /// At least one line or section was cut to fit the budget.
     pub truncated: bool,
 }
+
+/// Token budget of the repo-map document for a chat carrying `chat_files` files.
+///
+/// Approximation of Aider's dynamic map budget (MGR-22 §3.5): an empty chat
+/// leaves the map as the only context, so it may use the whole envelope; every
+/// file in the chat already contributes context of its own, so the map shrinks
+/// linearly from the default budget, never below the floor. Pure on purpose:
+/// the caller passes the result to [`render_repo_map`], so a given chat size
+/// always renders the same document.
+pub(crate) const fn budget_for(chat_files: usize) -> usize {
+    if chat_files == 0 {
+        return REPO_MAP_MAX_CHAT_TOKENS;
+    }
+    let shrunk =
+        REPO_MAP_MAX_TOKENS.saturating_sub(chat_files.saturating_mul(REPO_MAP_CHAT_FILE_TOKENS));
+    if shrunk < REPO_MAP_MIN_TOKENS {
+        REPO_MAP_MIN_TOKENS
+    } else {
+        shrunk
+    }
+}
+
+// Compile-time invariants of the dynamic budget: an empty chat always gets
+// more room than a chat with files, and the floor holds for any chat size.
+// The rendered-document side is covered by the runtime tests.
+const _: () = assert!(budget_for(0) > budget_for(1));
+const _: () = assert!(budget_for(usize::MAX) == REPO_MAP_MIN_TOKENS);
 
 /// Render the repo-map document of `root` from the indexed `files`.
 pub(crate) fn render_repo_map(
@@ -478,5 +517,86 @@ mod tests {
         assert!(!rendered.document.contains("commands:"));
         assert!(!rendered.document.contains("owners:"));
         assert!(rendered.document.contains("files by rank:"));
+    }
+
+    #[test]
+    fn budget_for_empty_chat_exceeds_any_chat_with_files() {
+        assert_eq!(
+            budget_for(0),
+            REPO_MAP_MAX_CHAT_TOKENS,
+            "an empty chat gets the whole envelope"
+        );
+        for chat_files in [1usize, 2, 5, 10, 100, 1000] {
+            assert!(
+                budget_for(0) > budget_for(chat_files),
+                "empty chat ({}) must exceed {chat_files} files ({})",
+                budget_for(0),
+                budget_for(chat_files)
+            );
+        }
+        assert!(
+            budget_for(1) >= budget_for(2),
+            "the budget never grows with the chat"
+        );
+        assert_eq!(
+            budget_for(1000),
+            REPO_MAP_MIN_TOKENS,
+            "the floor holds for a huge chat"
+        );
+    }
+
+    #[test]
+    fn repo_map_respects_the_dynamic_budget() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let files: Vec<RepoMapFile> = (0..500)
+            .map(|i| {
+                file(
+                    &format!("src/deeply/nested/module_{i:04}.rs"),
+                    i as f64 / 500.0,
+                    "rust",
+                )
+            })
+            .collect();
+
+        let empty_chat = render_repo_map(tmp.path(), &files, budget_for(0));
+        let busy_chat = render_repo_map(tmp.path(), &files, budget_for(5));
+
+        assert!(
+            empty_chat.token_estimate <= budget_for(0),
+            "document must respect the empty-chat budget: {} > {}",
+            empty_chat.token_estimate,
+            budget_for(0)
+        );
+        assert!(
+            busy_chat.token_estimate <= budget_for(5),
+            "document must respect the busy-chat budget: {} > {}",
+            busy_chat.token_estimate,
+            budget_for(5)
+        );
+        assert!(
+            empty_chat.document.chars().count() > busy_chat.document.chars().count(),
+            "a larger budget must keep more of the map"
+        );
+        assert!(
+            empty_chat.truncated && busy_chat.truncated,
+            "500 files fill either budget"
+        );
+        assert_eq!(
+            empty_chat,
+            render_repo_map(tmp.path(), &files, budget_for(0)),
+            "the same (root, files, budget) always renders the same document"
+        );
+    }
+
+    #[test]
+    fn repo_map_small_input_fits_the_empty_chat_budget() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rendered = render_repo_map(
+            tmp.path(),
+            &[file("src/lib.rs", 1.0, "rust")],
+            budget_for(0),
+        );
+        assert!(!rendered.truncated);
+        assert!(rendered.token_estimate <= budget_for(0));
     }
 }
