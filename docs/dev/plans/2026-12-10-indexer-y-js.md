@@ -71,7 +71,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ⏳ EN PROGRESO |
+| FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ⬜ PENDING |
@@ -1476,6 +1476,25 @@ evidencia:
 artefactos: src/sdk/api/graph.rs, src/sdk/mod.rs, vanta-memory/src/core/conversation, docs/api/EMBEDDED_SDK.md, docs/api/VANTA_MEMORY.md, tests/api/public-api.txt
 invariantes: sin code_namespace configurado el enlace no corre; ambiguo -> sin arista; un fallo de enlace nunca pierde la captura
 deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1080 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1080: benchmark del indexador
+Estado: completed
+Última acción: Bench release con arbol sintetico determinista (100 archivos): primer pase 36,28 s, re-index 149,7 ms; publicado en BENCHMARKS.md 32; commit 1437a6900
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo bench -p vantadb --bench code_index -> corre y publica numeros (criterion 10 muestras + 5 reps manuales)
+evidencia:
+  - claim: el re-index sin cambios es ~240x mas barato que el primer pase; evidencia: 36,28 s vs 149,7 ms; confianza: alta
+  - claim: el bench es determinista (arbol sintetico, no src/sdk); evidencia: benches/code_index.rs; confianza: alta
+artefactos: benches/code_index.rs, docs/user/operations/BENCHMARKS.md 32
+invariantes: no modifica vantadb-code; solo bench y docs
+deuda: review P2-01 no ejecutado (limite del proveedor); cierre por waiver del owner via question 2026-12-10
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
