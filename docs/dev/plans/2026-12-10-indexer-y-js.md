@@ -63,7 +63,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
-| FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⏳ EN PROGRESO |
+| FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ⬜ PENDING |
@@ -1386,11 +1386,18 @@ Próxima tarea si completa: FIND-1071
 === RECITATION FIND-1071 ===
 Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
 Objetivo activo: FIND-1071: tools implementations y cycles
-Estado: in-progress
-Última acción: code_cycles implementada en vantadb-mcp/src/code.rs (definición + dispatch + Tarjan iterativo); 5 unit tests verdes; 4 tests de integración RED solo por el dispatch de handlers/tools.rs; fmt y clippy verdes. code_implementations NO implementada: sin aristas implements/extends (rg → 0).
-Resultado: PARTIAL
-Próxima acción: Aplicar 1 línea en vantadb-mcp/src/handlers/tools.rs:4007-4008 (registrar code_cycles en el match) y re-correr cargo test -p vantadb-mcp --test code_index_tests code_cycles
-Contrato: verificacion: cargo test -p vantadb-mcp --test code_index_tests → 34 passed / 4 failed (Tool not found: code_cycles); cargo test -p vantadb-mcp --lib → 56 passed; cargo fmt --check -p vantadb-mcp ✅; cargo clippy -p vantadb-mcp --all-targets -- -D warnings ✅
-Próxima tarea si completa: FIND-1074
+Estado: completed
+Última acción: code_cycles (Tarjan iterativo sobre imports) implementada, registrada en el dispatch y absorbida bajo code_search; code_implementations bloqueada por FIND-1098; review r1->r3 approve; commits 010980c9a + fixes
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb-mcp --test code_index_tests -> 39/39; cargo test -p vantadb-mcp --lib code::tests -> 6/6; cargo test -p vantadb-mcp --test mcp_tests test_mcp_profile_enforcement_dispatch -> 1/1; fmt y clippy -D warnings limpios
+evidencia:
+  - claim: code_cycles detecta SCCs de Tarjan iterativo sobre imports con orden determinista; evidencia: vantadb-mcp/src/code.rs (cycles_payload) + 4 tests de integracion; confianza: alta
+  - claim: el gate de perfiles la cubre como absorbed de code_search; evidencia: handlers/tools.rs:1594 + mcp_tests; confianza: alta
+  - claim: code_implementations no era implementable sin aristas implements/extends; evidencia: rg -> 0 + FIND-1098; confianza: alta
+artefactos: vantadb-mcp/src/code.rs, vantadb-mcp/src/handlers/tools.rs, vantadb-mcp/tests/code_index_tests.rs, vantadb-mcp/tests/mcp_tests.rs, docs/dev/tasks/FIND-1071.md
+invariantes: cycles solo reporta SCCs de 2+ archivos; read-only; no inventa ciclos
+deuda: code_implementations bloqueada por FIND-1098 (aristas de herencia)
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

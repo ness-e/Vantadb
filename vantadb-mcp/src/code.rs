@@ -16,8 +16,8 @@
 //! | `code_impact` | `graph_bfs(id, max_depth, direction)` reachable subgraph | parameterized |
 //! | `code_node` | `get_node` → `NodeRecord` | n/a |
 //! | `code_status` | `operational_metrics()` snapshot + declared index freshness | `namespace` (optional) |
-//! | `code_files` | `Embedded::list` filtered to `kind=file` records written by `code_index` | n/a |
-//! | `code_cycles` | file records + `imports` edges → strongly connected components (Tarjan) | n/a |
+//! | `code_files` | `Embedded::list` filtered to `kind=file` records written by `code_index` | `namespace` |
+//! | `code_cycles` | file records + `imports` edges → strongly connected components (Tarjan) | `namespace` |
 
 use crate::config::McpConfig;
 use crate::error::McpError;
@@ -1405,5 +1405,43 @@ mod tests {
         assert_eq!(payload["import_edges"], 3, "{payload}");
         assert_eq!(payload["cycles"], json!([["a.py", "b.py"]]), "{payload}");
         assert_eq!(payload["count"], 1, "{payload}");
+    }
+
+    #[test]
+    fn cycles_ignores_a_self_loop() {
+        // The indexer never writes self edges (`targets.remove(src_id)`), but
+        // `cycles_payload` is a public surface over any graph: a self import is
+        // an SCC of size 1 and must not be reported (filter `len() > 1`).
+        use vantadb::sdk::MemoryInput;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let embedded = Embedded::from_engine(storage);
+        embedded.ensure_indexes_current().unwrap();
+
+        let mut input = MemoryInput::new("selfloop", "file:solo.py", "file:solo.py");
+        input
+            .metadata
+            .insert("kind".into(), SdkValue::String("file".into()));
+        let record = embedded.put(input).unwrap();
+        embedded
+            .add_edge(
+                record.node_id,
+                record.node_id,
+                EDGE_IMPORTS,
+                Some(1.0),
+                None,
+            )
+            .unwrap();
+
+        let payload = cycles_payload(&embedded, "selfloop").unwrap();
+        assert_eq!(payload["files_scanned"], 1, "{payload}");
+        assert_eq!(payload["import_edges"], 1, "{payload}");
+        assert_eq!(
+            payload["cycles"],
+            json!([]),
+            "a self loop is not a 2+ file cycle: {payload}"
+        );
+        assert_eq!(payload["count"], 0, "{payload}");
     }
 }

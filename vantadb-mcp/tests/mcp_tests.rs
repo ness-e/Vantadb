@@ -5649,6 +5649,7 @@ fn test_mcp_tool_profiles() {
         "code_node",
         "code_status",
         "code_files",
+        "code_cycles",
     ] {
         assert!(
             !full_names.contains(legacy)
@@ -5765,6 +5766,20 @@ fn test_mcp_profile_enforcement_dispatch() {
     assert_eq!(
         err["message"], "Tool not found: code_search (not in profile memory)",
         "documented wire error (MCP.md §Tool Surface Profiles)"
+    );
+
+    // `code_cycles` is absorbed under `code_search`: out of profile in
+    // `memory` too (the absorbed name follows its canonical tool's profile).
+    let err = call(
+        "code_cycles",
+        json!({ "namespace": "wire02" }),
+        &memory_config,
+    )
+    .expect_err("out-of-profile absorbed call must fail");
+    assert_eq!(err["code"], -32601, "must be method_not_found: {err}");
+    assert_eq!(
+        err["message"], "Tool not found: code_cycles (not in profile memory)",
+        "absorbed tools are gated by their canonical profile"
     );
 
     // Same tool under `agent`: out of profile with the agent name.

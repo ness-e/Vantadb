@@ -114,6 +114,7 @@ Read-only wrappers over the **built-in** GraphRAG pipeline + graph traversal pri
 | `code_node` *(dispatch-only, WIRE-02)* | Fetch one node as a full record | `node_id` |
 | `code_status` *(dispatch-only, WIRE-02)* | Operational-metrics snapshot of the backing engine; with `namespace`, a declared-freshness section of that namespace's code index (`verdict`: `current` \| `stale` \| `unknown`) | `namespace` (opt) |
 | `code_files` *(dispatch-only, WIRE-02)* | Lists the source files indexed by `code_index` in a namespace (file records only — `file:` keys carrying `kind=file`), ordered by PageRank descending (ties by path), paginated | `namespace` (req); `limit` (100, capped by server config), `cursor` (numeric offset); returns `{namespace, files: [{path, rank, language, symbol_count}], count, total_files, next_cursor}` |
+| `code_cycles` *(dispatch-only, WIRE-02)* | Detects import cycles in a namespace: strongly connected components (size > 1) over the `imports` edges between file records (iterative Tarjan, deterministic order) | `namespace` (req); returns `{namespace, files_scanned, import_edges, cycles: [[path, ...], ...], count}` |
 
 ### Git hook: keep the code index fresh (`assets/hooks/git/`)
 

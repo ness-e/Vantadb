@@ -2741,3 +2741,5 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1090` - import SCIP opcional: aristas con procedencia scip y confianza 1.0, mapeadas por rango - `34e432c4b`
 
 - `FIND-1068` - gramatica de Go (tree-sitter-go 0.25.0) cableada en el walk y detect_language; build de la gramatica 5,5 s - `efea4fdc6` `55548ba26`
+
+- `FIND-1071` - code_cycles (Tarjan iterativo sobre imports, absorbed bajo code_search); code_implementations en FIND-1098 - `010980c9a`

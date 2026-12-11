@@ -1645,6 +1645,33 @@ fn code_cycles_reports_mutual_imports_as_sccs() {
 }
 
 #[test]
+fn code_cycles_ignores_a_self_import() {
+    // A file importing itself is an SCC of size 1: the tool reports cycles of
+    // 2+ files, so it must not appear (a regression counting size-1 SCCs would
+    // list every file).
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[(
+        "solo.py",
+        "from solo import helper\n\n\ndef helper():\n    return 1\n",
+    )]);
+    let cfg = full_config();
+    index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+
+    let payload = cycles_payload(call(
+        "code_cycles",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        payload["cycles"],
+        json!([]),
+        "a self import is not a 2+ file cycle: {payload}"
+    );
+    assert_eq!(payload["count"], 0, "{payload}");
+}
+
+#[test]
 fn code_cycles_reports_each_component_sorted_and_deterministic() {
     let (_dir, storage) = setup_storage();
     let repo = write_repo(&[

@@ -1591,7 +1591,7 @@ fn absorbed_canonical(name: &str) -> Option<&'static str> {
         // substitute used to be `code_search`.
         "code_callers" | "code_callees" | "code_impact" | "code_node" => Some("code_explore"),
         "code_status" => Some("capabilities"),
-        "code_files" => Some("code_search"),
+        "code_files" | "code_cycles" => Some("code_search"),
         // Brain consolidated forget tool: absorbed via canonical memory_delete.
         // AUD-MCP-01: vanta_scene, vanta_dream, vanta_graph, and vanta_dispatch are NOT
         // absorbed here so restricted profiles (Memory, Dev, Agent) cannot use them to
