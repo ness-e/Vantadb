@@ -174,7 +174,10 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// (FIND-1077), so the previous generation must rebuild once. `7`: `route`
 /// symbols (Axum/Express/Django registrations) and their `handles` edges
 /// (FIND-1069) join the index, so the previous generation must rebuild once.
-pub const CHUNKER_VERSION: &str = "7";
+/// `8`: the Tauri bridge (`#[tauri::command]` ↔ `invoke('name')`) adds
+/// `invokes` edges and a `tauri_command` symbol marker (FIND-1070), so the
+/// previous generation must rebuild once.
+pub const CHUNKER_VERSION: &str = "8";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
@@ -186,6 +189,9 @@ const EDGE_CALLS: &str = "calls";
 const EDGE_TESTED_BY: &str = "tested_by";
 /// Edge label from a route symbol to the handler it dispatches to (FIND-1069).
 const EDGE_HANDLES: &str = "handles";
+/// Edge label from the TS/JS symbol that calls `invoke('name')` to the Rust
+/// `#[tauri::command]` symbol it names (Tauri IPC bridge, FIND-1070).
+const EDGE_INVOKES: &str = "invokes";
 /// Edge label between a file and a file it imports (resolved, deterministic).
 const EDGE_IMPORTS: &str = "imports";
 /// Weight of a resolved `imports` edge: the module resolution is deterministic
@@ -212,6 +218,11 @@ const TESTED_BY_CONFIDENCE: f32 = CALL_CONFIDENCE;
 /// is resolved by name (no type information), so it declares the same
 /// confidence as a resolved call, never full confidence.
 const ROUTE_CONFIDENCE: f32 = CALL_CONFIDENCE;
+/// Weight of an `invokes` edge (Tauri bridge): the AST proves the literal
+/// `invoke('name')` and a UNIQUE command name chose the target, but the name is
+/// resolved across the namespace without type information of the IPC glue, so
+/// it declares the same confidence as a resolved call, never full confidence.
+const TAURI_CONFIDENCE: f32 = CALL_CONFIDENCE;
 /// Max lines scanned above/inside a symbol looking for its attributes.
 const MAX_ATTRIBUTE_SCAN_LINES: usize = 12;
 /// File-record metadata key of the import specs that did not resolve when the
@@ -219,6 +230,10 @@ const MAX_ATTRIBUTE_SCAN_LINES: usize = 12;
 /// a target that appears afterwards resolves the edge without re-indexing the
 /// importer (FIND-1079).
 const META_UNRESOLVED_IMPORTS: &str = "unresolved_imports";
+/// Symbol metadata marker: the symbol is a `#[tauri::command]` function, so a
+/// literal `invoke('name')` may resolve to it. It lives in the record (not only
+/// in the pass) because the content-hash skip leaves its file unread.
+const META_TAURI_COMMAND: &str = "tauri_command";
 /// Bare symbol name → node ids, for the whole namespace (names and ids only:
 /// payload text never enters this index).
 type SymbolNameIndex = HashMap<String, Vec<u128>>;
@@ -236,6 +251,8 @@ struct SymbolIndexes {
     bare: SymbolNameIndex,
     /// Qualified name → ids (the call resolver).
     qualified: SymbolQualifiedIndex,
+    /// Registered Tauri command name → ids (the Rust half of the bridge).
+    tauri: SymbolNameIndex,
 }
 
 /// One module reference extracted from a source file, before resolution.
@@ -298,6 +315,31 @@ pub(crate) enum RouteFramework {
     Express,
     /// Django (Python): `path("x", view)`.
     Django,
+}
+
+/// One `#[tauri::command]` function extracted from the AST, before it is mapped
+/// to its symbol record.
+///
+/// Tauri names a command after the bare function name and ignores the module
+/// path (`commands::greet` is invoked as `greet`), so the site carries the name
+/// as registered plus the function span that identifies its symbol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TauriCommandSite {
+    /// Registered command name (bare function name).
+    pub name: String,
+    /// 1-based first line of the annotated function.
+    pub line_start: usize,
+    /// 1-based last line of the annotated function.
+    pub line_end: usize,
+}
+
+/// One literal `invoke('name')` call site of a TS/JS file, before resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TauriInvokeSite {
+    /// Command name as written in the literal.
+    pub command: String,
+    /// 1-based line of the call.
+    pub line: usize,
 }
 
 /// How an [`ImportSpec`] module path is interpreted during resolution.
@@ -378,6 +420,11 @@ pub fn index_repo(
     // handler may live in a file indexed later). `BTreeMap` on purpose: the
     // resolution writes edges and must never follow `HashMap` iteration order.
     let mut pending_handlers: BTreeMap<u128, (String, usize)> = BTreeMap::new();
+    // `invoke('name')` sites of the (re)indexed TS/JS symbols, by invoker node
+    // id. Resolved after the loop against the namespace-wide command registry
+    // (the command may live in a file indexed later or skipped by hash).
+    // `BTreeMap` on purpose: the resolution writes edges in a stable order.
+    let mut pending_invokes: BTreeMap<u128, Vec<TauriInvokeSite>> = BTreeMap::new();
 
     let mut indexed_files = 0usize;
     let mut skipped_unchanged = 0usize;
@@ -423,7 +470,14 @@ pub fn index_repo(
         }
 
         let lang = detect_language(abs);
-        let (mut symbols, imports, calls, routes) = extract_for_lang(&source, lang);
+        let FileExtraction {
+            mut symbols,
+            imports,
+            calls,
+            routes,
+            tauri_commands,
+            tauri_invokes,
+        } = extract_for_lang(&source, lang);
         // Symbols of the file's own declarations, before route registrations
         // are appended: call-site assignment sees only these, so a call on a
         // registration line stays with the enclosing function instead of
@@ -452,6 +506,14 @@ pub fn index_repo(
             .iter()
             .map(|sym| (symbol_key(&rel, sym, &mut seen), sym.clone()))
             .collect();
+        // Tauri command symbols of this file: the annotated function span
+        // identifies its symbol precisely (a bare name alone could be
+        // duplicated). Routes are appended after the walked symbols and are
+        // endpoints, never commands.
+        let command_indexes: HashSet<usize> = tauri_commands
+            .iter()
+            .filter_map(|site| find_definition(&keyed, &site.name, site.line_start, site.line_end))
+            .collect();
         let new_keys: HashSet<&str> = keyed.iter().map(|(k, _)| k.as_str()).collect();
         let old_keys: Vec<String> = existing
             .as_ref()
@@ -476,6 +538,7 @@ pub fn index_repo(
                 remove_outgoing_calls(embedded, old.node_id)?;
                 remove_outgoing_tested_by(embedded, old.node_id)?;
                 remove_outgoing_handles(embedded, old.node_id)?;
+                remove_outgoing_invokes(embedded, old.node_id)?;
                 let _ = embedded.remove_edge(record.node_id, old.node_id, EDGE_DEFINES);
                 let _ = embedded.delete(namespace, old_key);
                 stale_symbols_removed += 1;
@@ -533,7 +596,7 @@ pub fn index_repo(
 
         let mut inputs: Vec<MemoryInput> = Vec::with_capacity(keyed.len() + 1);
         inputs.push(file_input);
-        for (key, sym) in &keyed {
+        for (symbol_index, (key, sym)) in keyed.iter().enumerate() {
             let mut input = MemoryInput::new(namespace, key.clone(), sym_payload(&sym.text));
             // The symbol is computed from its file record (ADR-046 §D2):
             // derived, with the file key as its only parent. The engine
@@ -553,6 +616,13 @@ pub fn index_repo(
                 input
                     .metadata
                     .insert("url".into(), SdkValue::String(sym.name.clone()));
+            }
+            if command_indexes.contains(&symbol_index) {
+                // Declared in the record: the registry of a later pass reads
+                // it back even when this file is skipped by content hash.
+                input
+                    .metadata
+                    .insert(META_TAURI_COMMAND.into(), SdkValue::Bool(true));
             }
             input
                 .metadata
@@ -600,7 +670,13 @@ pub fn index_repo(
             remove_outgoing_edges(
                 embedded,
                 record.node_id,
-                &[EDGE_REFERENCES, EDGE_CALLS, EDGE_TESTED_BY, EDGE_HANDLES],
+                &[
+                    EDGE_REFERENCES,
+                    EDGE_CALLS,
+                    EDGE_TESTED_BY,
+                    EDGE_HANDLES,
+                    EDGE_INVOKES,
+                ],
             )?;
         }
         // Same ownership for `imports`: the old file→file edges are dropped and
@@ -612,7 +688,9 @@ pub fn index_repo(
         // `defines` edges (only for keys that are new, so a surviving edge from
         // the previous generation is not duplicated).
         let old_key_set: HashSet<&str> = old_keys.iter().map(|k| k.as_str()).collect();
-        for ((key, sym), record) in keyed.iter().zip(records.iter().skip(1)) {
+        for (symbol_index, ((key, sym), record)) in
+            keyed.iter().zip(records.iter().skip(1)).enumerate()
+        {
             if !old_key_set.contains(key.as_str()) {
                 embedded
                     .add_edge(
@@ -629,9 +707,21 @@ pub fn index_repo(
             // not a resolvable name: its URL is not an identifier and must not
             // feed the reference or call passes.
             if sym.kind != "route" {
+                let bare = bare_symbol_name(&sym.name);
+                // The symbol was just rewritten: its previous Tauri marker (if
+                // any) is purged before the current state is registered, so a
+                // command that lost its attribute stops being a candidate.
+                forget_tauri_id(&mut symbol_indexes.tauri, bare, record.node_id);
+                if command_indexes.contains(&symbol_index) {
+                    symbol_indexes
+                        .tauri
+                        .entry(bare.to_string())
+                        .or_default()
+                        .push(record.node_id);
+                }
                 symbol_indexes
                     .bare
-                    .entry(bare_symbol_name(&sym.name).to_string())
+                    .entry(bare.to_string())
                     .or_default()
                     .push(record.node_id);
                 if sym.name.contains("::") {
@@ -676,6 +766,20 @@ pub fn index_repo(
                 .1
                 .push(call);
         }
+        // `invoke('name')` sites belong to the innermost walked symbol whose
+        // span contains them (a route registration is an endpoint, not an
+        // invoker). Same bound as calls: the per-file cap may have truncated
+        // the list below the walked count.
+        for site in tauri_invokes {
+            if let Some(symbol_index) =
+                assign_line(&keyed[..walked_symbols.min(keyed.len())], site.line)
+            {
+                pending_invokes
+                    .entry(records[symbol_index + 1].node_id)
+                    .or_default()
+                    .push(site);
+            }
+        }
         // Test detection: the syntactic markers of the language decide which
         // symbols are tests; their `tested_by` edges are projected from the
         // final `calls` after the loop.
@@ -714,6 +818,12 @@ pub fn index_repo(
     // indexes and write `handles` edges. Same deterministic strategy as calls:
     // a unique candidate becomes an edge, an ambiguous name never does.
     resolve_handlers(embedded, &pending_handlers, &symbol_indexes)?;
+
+    // Tauri bridge pass (FIND-1070): resolve each literal `invoke('name')`
+    // against the namespace-wide registry of `#[tauri::command]` symbols.
+    // Same deterministic strategy: a unique command name becomes an edge, an
+    // ambiguous or missing one never does.
+    resolve_tauri_invokes(embedded, &pending_invokes, &symbol_indexes.tauri)?;
 
     // Test projection (FIND-1077): each detected test gets a `tested_by` edge
     // to every symbol its resolved `calls` reach. Runs after the call pass and
@@ -817,6 +927,7 @@ fn sweep_orphans(
                 remove_outgoing_calls(embedded, sym.node_id)?;
                 remove_outgoing_tested_by(embedded, sym.node_id)?;
                 remove_outgoing_handles(embedded, sym.node_id)?;
+                remove_outgoing_invokes(embedded, sym.node_id)?;
                 let _ = embedded.delete(namespace, &sym_key);
             }
         }
@@ -1846,6 +1957,15 @@ fn load_symbol_name_index(
                     .or_default()
                     .push(record.node_id);
             }
+            // The Tauri registry spans the namespace for the same reason as
+            // the name indexes: the command's file may be skipped by hash.
+            if metadata_bool(&record.metadata, META_TAURI_COMMAND) {
+                indexes
+                    .tauri
+                    .entry(bare_symbol_name(name).to_string())
+                    .or_default()
+                    .push(record.node_id);
+            }
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
@@ -1868,6 +1988,15 @@ fn forget_symbol_id(indexes: &mut SymbolIndexes, key: &str, id: u128) {
         if let Some(ids) = indexes.qualified.get_mut(name) {
             ids.retain(|candidate| *candidate != id);
         }
+    }
+    forget_tauri_id(&mut indexes.tauri, bare_symbol_name(name), id);
+}
+
+/// Forget a Tauri command id that is no longer a live command symbol (stale
+/// reconcile, or a rewritten symbol that lost its `#[tauri::command]`).
+fn forget_tauri_id(index: &mut SymbolNameIndex, name: &str, id: u128) {
+    if let Some(ids) = index.get_mut(name) {
+        ids.retain(|candidate| *candidate != id);
     }
 }
 
@@ -1943,22 +2072,49 @@ const MAX_EVIDENCE_CANDIDATES: usize = 8;
 fn assign_calls(calls: Vec<CallSite>, keyed: &[(String, SymbolChunk)]) -> Vec<(usize, CallSite)> {
     let mut assigned = Vec::new();
     for call in calls {
-        let mut best: Option<(usize, usize)> = None; // (span in lines, symbol index)
-        for (index, (_, symbol)) in keyed.iter().enumerate() {
-            if call.line < symbol.line_start || call.line > symbol.line_end {
-                continue;
-            }
-            let span = symbol.line_end - symbol.line_start;
-            match best {
-                Some((best_span, _)) if best_span <= span => {}
-                _ => best = Some((span, index)),
-            }
-        }
-        if let Some((_, index)) = best {
+        if let Some(index) = assign_line(keyed, call.line) {
             assigned.push((index, call));
         }
     }
     assigned
+}
+
+/// Index of the innermost symbol whose span contains `line` (the most specific
+/// span wins; ties keep the first symbol in file order, which is
+/// deterministic). `None` when no symbol contains the line.
+fn assign_line(keyed: &[(String, SymbolChunk)], line: usize) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None; // (span in lines, symbol index)
+    for (index, (_, symbol)) in keyed.iter().enumerate() {
+        if line < symbol.line_start || line > symbol.line_end {
+            continue;
+        }
+        let span = symbol.line_end - symbol.line_start;
+        match best {
+            Some((best_span, _)) if best_span <= span => {}
+            _ => best = Some((span, index)),
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
+/// Index of the callable symbol whose span contains the whole
+/// `line_start..=line_end` range and whose bare name is `name`: how a
+/// `#[tauri::command]` site is tied to its `fn`/`method` record (the site span
+/// is the annotated function itself). The name check matters: a command
+/// attribute on a nested fn (not emitted as a symbol) must not mark the
+/// enclosing function, whose span also contains it.
+fn find_definition(
+    keyed: &[(String, SymbolChunk)],
+    name: &str,
+    line_start: usize,
+    line_end: usize,
+) -> Option<usize> {
+    keyed.iter().position(|(_, symbol)| {
+        matches!(symbol.kind, "fn" | "method" | "function" | "def")
+            && bare_symbol_name(&symbol.name) == name
+            && symbol.line_start <= line_start
+            && symbol.line_end >= line_end
+    })
 }
 
 /// Resolve and write the `calls` edges of the symbols (re)indexed this pass.
@@ -2371,6 +2527,75 @@ fn remove_outgoing_handles(embedded: &Embedded, src_id: u128) -> Result<(), Inde
     remove_outgoing_edges(embedded, src_id, &[EDGE_HANDLES])
 }
 
+// ── Tauri bridge (TS invoke → Rust command, resolved from literal names) ──
+
+/// Resolve and write the `invokes` edges of the `invoke('name')` sites found
+/// this pass.
+///
+/// Deterministic by construction (the call resolver's strategy, FIND-1076):
+/// invokers are visited in `BTreeMap` order and the candidates of a command are
+/// sorted and deduplicated. The command name is looked up in the namespace-wide
+/// registry of `#[tauri::command]` symbols; one candidate → an edge of weight
+/// [`TAURI_CONFIDENCE`], several → NO edge (an ambiguous command name is never
+/// collapsed into a guess), none → nothing.
+fn resolve_tauri_invokes(
+    embedded: &Embedded,
+    pending: &BTreeMap<u128, Vec<TauriInvokeSite>>,
+    commands: &SymbolNameIndex,
+) -> Result<(), IndexError> {
+    for (invoker_id, sites) in pending {
+        // target → first line that invoked it: one edge per pair, span stable.
+        let mut targets: BTreeMap<u128, u64> = BTreeMap::new();
+        for site in sites {
+            let mut candidates = commands.get(&site.command).cloned().unwrap_or_default();
+            candidates.retain(|candidate| candidate != invoker_id);
+            candidates.sort_unstable();
+            candidates.dedup();
+            if candidates.len() == 1 {
+                targets.entry(candidates[0]).or_insert(site.line as u64);
+            }
+        }
+        for (target, line) in targets {
+            embedded
+                .add_edge(
+                    *invoker_id,
+                    target,
+                    EDGE_INVOKES,
+                    Some(TAURI_CONFIDENCE),
+                    None,
+                )
+                .map_err(IndexError::Engine)?;
+            embedded
+                .put_edge_evidence(*invoker_id, target, EDGE_INVOKES, tauri_evidence(line))
+                .map_err(IndexError::Engine)?;
+        }
+    }
+    Ok(())
+}
+
+/// Evidence of an `invokes` edge: the AST proved the literal `invoke` call and
+/// the unique command name chose the target.
+fn tauri_evidence(line: u64) -> EdgeEvidence {
+    EdgeEvidence {
+        origin: EvidenceOrigin::Ast,
+        strategy: Some("tauri_invoke".into()),
+        confidence: Some(TAURI_CONFIDENCE),
+        reported_weight: Some(TAURI_CONFIDENCE),
+        span: Some(EvidenceSpan {
+            start_line: line,
+            end_line: line,
+        }),
+        producer: Some(format!("vantadb-code/{CHUNKER_VERSION}")),
+        ..Default::default()
+    }
+}
+
+/// Drop every outgoing `invokes` edge of a symbol (both halves): the invoker
+/// owns them and they are rebuilt from the current invoke sites.
+fn remove_outgoing_invokes(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    remove_outgoing_edges(embedded, src_id, &[EDGE_INVOKES])
+}
+
 /// Drop every outgoing `imports` edge of a file record (both halves): the file
 /// owns its import edges and they are rebuilt from the current extraction.
 fn remove_outgoing_imports(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
@@ -2465,6 +2690,11 @@ fn metadata_str(meta: &vantadb::sdk::MemoryMetadata, key: &str) -> Option<String
         Some(SdkValue::String(s)) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// Whether a metadata value is the boolean `true` (absent/other type → false).
+fn metadata_bool(meta: &vantadb::sdk::MemoryMetadata, key: &str) -> bool {
+    matches!(meta.get(key), Some(SdkValue::Bool(true)))
 }
 
 /// Read a `ListString` metadata value (empty when absent/another type).
@@ -2569,6 +2799,19 @@ struct ParsedHeader {
     is_container: bool,
 }
 
+/// One extraction for a source file: symbols plus the references the
+/// tree-sitter path sees (imports, call sites, route registrations and Tauri
+/// bridge sites). The fallback scanner fills only `symbols`: an unparseable
+/// file has no reliable module, call, route or bridge references.
+struct FileExtraction {
+    symbols: Vec<SymbolChunk>,
+    imports: Vec<ImportSpec>,
+    calls: Vec<CallSite>,
+    routes: Vec<RouteSite>,
+    tauri_commands: Vec<TauriCommandSite>,
+    tauri_invokes: Vec<TauriInvokeSite>,
+}
+
 /// Extract symbols for the specified programming language.
 ///
 /// The tree-sitter chunker (MGR-22 v1) runs first; the legacy line scanners
@@ -2576,28 +2819,19 @@ struct ParsedHeader {
 /// sources that do not parse (they are kept tested on their own).
 #[cfg(test)]
 pub(crate) fn extract_symbols_for_lang(source: &str, lang: &str) -> Vec<SymbolChunk> {
-    extract_for_lang(source, lang).0
+    extract_for_lang(source, lang).symbols
 }
 
-/// One extraction for a source file: symbols plus the import specs and call
-/// sites the tree-sitter path sees (both empty when the fallback scanner runs:
-/// an unparseable file has no reliable module or call references).
-fn extract_for_lang(
-    source: &str,
-    lang: &str,
-) -> (
-    Vec<SymbolChunk>,
-    Vec<ImportSpec>,
-    Vec<CallSite>,
-    Vec<RouteSite>,
-) {
+fn extract_for_lang(source: &str, lang: &str) -> FileExtraction {
     if let Some(extraction) = chunker::extract_ts(source, lang) {
-        return (
-            extraction.symbols,
-            extraction.imports,
-            extraction.calls,
-            extraction.routes,
-        );
+        return FileExtraction {
+            symbols: extraction.symbols,
+            imports: extraction.imports,
+            calls: extraction.calls,
+            routes: extraction.routes,
+            tauri_commands: extraction.tauri_commands,
+            tauri_invokes: extraction.tauri_invokes,
+        };
     }
     let symbols = match lang {
         "rust" => extract_symbols(source),
@@ -2605,7 +2839,14 @@ fn extract_for_lang(
         "typescript" | "tsx" | "javascript" | "jsx" => extract_symbols_typescript(source),
         _ => extract_symbols(source),
     };
-    (symbols, Vec::new(), Vec::new(), Vec::new())
+    FileExtraction {
+        symbols,
+        imports: Vec::new(),
+        calls: Vec::new(),
+        routes: Vec::new(),
+        tauri_commands: Vec::new(),
+        tauri_invokes: Vec::new(),
+    }
 }
 
 /// Extract Python symbols (`def`, `class`, `import`, and methods inside classes).
@@ -5692,6 +5933,236 @@ export const run = () => {
             report.changed,
             vec!["a.rs".to_string()],
             "without a stamp freshness cannot be proven: {report:?}"
+        );
+    }
+
+    // ── `invokes` edges: Tauri command bridge ───────────────────────────────
+
+    /// `(target, weight)` of the forward `invokes` edges of symbol `key`.
+    fn invoke_targets(embedded: &Embedded, ns: &str, key: &str) -> Vec<(u128, f32)> {
+        let record = embedded.get(ns, key).expect("get").expect("symbol record");
+        let node = embedded
+            .get_node(record.node_id)
+            .expect("node")
+            .expect("node exists");
+        node.edges
+            .iter()
+            .filter(|e| !e.reverse && e.label == "invokes")
+            .map(|e| (e.target, e.weight))
+            .collect()
+    }
+
+    #[test]
+    fn tauri_invoke_bridges_to_the_command_symbol() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src-tauri/src")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src-tauri/src/lib.rs"),
+            "#[tauri::command]\nfn greet(name: String) -> String {\n    name\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.ts"),
+            "export function callGreet() {\n    invoke('greet', { name: 'x' });\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_tauri_bridge_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let command = embedded
+            .get(ns, "sym:src-tauri/src/lib.rs#fn:greet")
+            .unwrap()
+            .expect("greet command");
+        let invoker = embedded
+            .get(ns, "sym:src/main.ts#function:callGreet")
+            .unwrap()
+            .expect("callGreet invoker");
+        let targets = invoke_targets(&embedded, ns, "sym:src/main.ts#function:callGreet");
+        assert_eq!(targets.len(), 1, "one bridge edge: {targets:?}");
+        assert_eq!(
+            targets[0].0, command.node_id,
+            "invoke('greet') in TS must point at the Rust #[tauri::command] greet"
+        );
+        assert!(
+            targets[0].1 < 1.0,
+            "a name-resolved bridge must never claim full confidence"
+        );
+        let evidence = embedded
+            .get_edge_evidence(invoker.node_id, command.node_id, "invokes")
+            .expect("get evidence")
+            .expect("the invokes edge declares its resolution");
+        assert_eq!(evidence.evidence.strategy.as_deref(), Some("tauri_invoke"));
+    }
+
+    #[test]
+    fn tauri_bridge_resolves_a_command_from_an_unchanged_file() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src-tauri/src")).unwrap();
+        fs::write(
+            root.join("src-tauri/src/lib.rs"),
+            "#[tauri::command]\nfn greet() {}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_tauri_cross_pass_ns";
+        index_repo(&embedded, ns, root, 100).expect("index the command alone");
+
+        // The TS invoker arrives in a LATER pass: the Rust file is unchanged
+        // and skipped by hash, so the command registry must span the namespace.
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/main.ts"),
+            "export function callGreet() {\n    invoke('greet');\n}\n",
+        )
+        .unwrap();
+        let second = index_repo(&embedded, ns, root, 100).expect("index the invoker");
+        assert_eq!(second.skipped_unchanged, 1, "{second:?}");
+
+        let command = embedded
+            .get(ns, "sym:src-tauri/src/lib.rs#fn:greet")
+            .unwrap()
+            .expect("greet command");
+        let targets = invoke_targets(&embedded, ns, "sym:src/main.ts#function:callGreet");
+        assert_eq!(
+            targets
+                .into_iter()
+                .map(|(target, _)| target)
+                .collect::<Vec<_>>(),
+            vec![command.node_id],
+            "the command of an unchanged file must still resolve"
+        );
+    }
+
+    #[test]
+    fn dynamic_unknown_or_ambiguous_invokes_create_no_edge() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src-tauri/src")).unwrap();
+        fs::write(
+            root.join("src-tauri/src/lib.rs"),
+            "#[tauri::command]\nfn greet() {}\n\n#[tauri::command]\nfn dup() {}\n\npub fn plain() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src-tauri/src/other.rs"),
+            "#[tauri::command]\nfn dup() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/main.ts"),
+            "export function ok() {\n    invoke('greet');\n}\n\nexport function dynamic() {\n    invoke(cmd);\n    invoke(`greet`);\n}\n\nexport function unknown() {\n    invoke('missing');\n}\n\nexport function not_a_command() {\n    invoke('plain');\n}\n\nexport function ambiguous() {\n    invoke('dup');\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_tauri_negative_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        assert_eq!(
+            invoke_targets(&embedded, ns, "sym:src/main.ts#function:ok").len(),
+            1,
+            "the positive case must resolve, or the negatives prove nothing"
+        );
+        for caller in ["dynamic", "unknown", "not_a_command", "ambiguous"] {
+            assert!(
+                invoke_targets(&embedded, ns, &format!("sym:src/main.ts#function:{caller}"))
+                    .is_empty(),
+                "{caller} must not invent a bridge (dynamic string, missing command, \
+                 non-command symbol or ambiguous command name)"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_command_attribute_does_not_mark_the_enclosing_function() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src-tauri/src")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        // The inner fn is not a symbol (the chunker does not descend into a
+        // function body): its attribute must not mark the enclosing `outer`.
+        fs::write(
+            root.join("src-tauri/src/lib.rs"),
+            "fn outer() {\n    #[tauri::command]\n    fn inner() {}\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.ts"),
+            "export function call() {\n    invoke('outer');\n    invoke('inner');\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_tauri_nested_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        assert!(
+            invoke_targets(&embedded, ns, "sym:src/main.ts#function:call").is_empty(),
+            "neither the enclosing fn nor the non-symbol inner fn is a Tauri command"
+        );
+    }
+
+    #[test]
+    fn invokes_edges_are_owned_rebuilt_and_never_duplicated() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src-tauri/src")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src-tauri/src/lib.rs"),
+            "#[tauri::command]\nfn greet() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.ts"),
+            "export function callGreet() {\n    invoke('greet');\n    invoke('greet');\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_tauri_owned_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+        assert_eq!(
+            invoke_targets(&embedded, ns, "sym:src/main.ts#function:callGreet").len(),
+            1,
+            "two invoke sites of the same pair collapse into one edge"
+        );
+
+        // Unchanged pass: skipped by hash, the edge stays exactly once.
+        index_repo(&embedded, ns, root, 100).expect("second index");
+        assert_eq!(
+            invoke_targets(&embedded, ns, "sym:src/main.ts#function:callGreet").len(),
+            1,
+            "an unchanged pass must not duplicate the edge"
+        );
+
+        // The invocation disappears: the invoker owns its edge and rebuilds it.
+        fs::write(
+            root.join("src/main.ts"),
+            "export function callGreet() {\n    const x = 1;\n}\n",
+        )
+        .unwrap();
+        index_repo(&embedded, ns, root, 100).expect("re-index");
+        assert!(
+            invoke_targets(&embedded, ns, "sym:src/main.ts#function:callGreet").is_empty(),
+            "a removed invoke removes its bridge edge"
         );
     }
 }

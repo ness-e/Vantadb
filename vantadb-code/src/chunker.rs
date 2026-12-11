@@ -6,7 +6,10 @@
 //! stay as the fallback: they run when a grammar cannot be loaded or the file
 //! does not parse (tree with `ERROR`), so a broken file never loses symbols.
 
-use crate::{CallSite, ImportKind, ImportSpec, RouteFramework, RouteSite, SymbolChunk};
+use crate::{
+    CallSite, ImportKind, ImportSpec, RouteFramework, RouteSite, SymbolChunk, TauriCommandSite,
+    TauriInvokeSite,
+};
 use tree_sitter::{Language, Node, Parser};
 
 /// Source family, which decides the node-kind mapping of a grammar.
@@ -51,6 +54,12 @@ pub(crate) struct TsExtraction {
     /// Route registrations (Axum/Express/Django) with a literal URL: the raw
     /// material of the `route` symbols and their `handles` edges.
     pub routes: Vec<RouteSite>,
+    /// Rust functions annotated `#[tauri::command]`: the Rust half of the
+    /// Tauri IPC bridge.
+    pub tauri_commands: Vec<TauriCommandSite>,
+    /// Literal `invoke('name')` calls of TS/JS: the frontend half of the
+    /// Tauri IPC bridge.
+    pub tauri_invokes: Vec<TauriInvokeSite>,
 }
 
 /// Parse `source` once and extract symbols, imports and call sites.
@@ -78,6 +87,15 @@ pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
     collect_calls(tree.root_node(), source, family, &mut calls);
     let mut routes = Vec::new();
     collect_routes(tree.root_node(), source, family, &mut routes);
+    let mut tauri_commands = Vec::new();
+    let mut tauri_invokes = Vec::new();
+    collect_tauri(
+        tree.root_node(),
+        source,
+        family,
+        &mut tauri_commands,
+        &mut tauri_invokes,
+    );
     // The recursive walk meets a chained builder outer-first: sort by position
     // so routes are always in source order (stable keys, stable duplicate
     // suffixes, stable handler pairing downstream).
@@ -89,6 +107,8 @@ pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
         imports,
         calls,
         routes,
+        tauri_commands,
+        tauri_invokes,
     })
 }
 
@@ -1056,6 +1076,110 @@ fn strip_quotes(text: &str) -> Option<String> {
     None
 }
 
+// ── Tauri bridge (Rust command ↔ TS invoke) ───────────────────────────────
+
+/// Collect Tauri bridge sites from the whole tree.
+///
+/// Rust half: a function annotated `#[tauri::command]` (the command name is
+/// the bare function name: Tauri ignores the module path). TS/JS half: a call
+/// `invoke('name')` whose first argument is a plain string literal: a command
+/// name built at runtime is not known statically and is never recorded.
+fn collect_tauri(
+    node: Node<'_>,
+    source: &str,
+    family: Family,
+    commands: &mut Vec<TauriCommandSite>,
+    invokes: &mut Vec<TauriInvokeSite>,
+) {
+    match family {
+        Family::Rust => collect_tauri_rust(node, source, commands),
+        Family::Ts => collect_tauri_ts(node, source, invokes),
+        Family::Python | Family::Go => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_tauri(child, source, family, commands, invokes);
+    }
+}
+
+/// Rust: `#[tauri::command] fn name(...)`.
+fn collect_tauri_rust(node: Node<'_>, source: &str, out: &mut Vec<TauriCommandSite>) {
+    if node.kind() != "function_item" || !has_tauri_command_attribute(node, source) {
+        return;
+    }
+    let Some(name) = field_name(node, "name", source) else {
+        return;
+    };
+    let (line_start, line_end) = span(node);
+    out.push(TauriCommandSite {
+        name,
+        line_start,
+        line_end,
+    });
+}
+
+/// Whether a Rust function item carries the `#[tauri::command]` attribute.
+///
+/// Attributes are siblings of the item in the tree, so they are read from the
+/// preceding siblings (comments may sit between them). The path is matched
+/// literally: `#[tauri::command]`, `#[tauri::command(async)]` and the
+/// whitespace form `#[tauri :: command]` are the same marker; `#[command]`
+/// imported via `use tauri::command` is a declared limit.
+fn has_tauri_command_attribute(node: Node<'_>, source: &str) -> bool {
+    let mut sibling = node.prev_sibling();
+    while let Some(previous) = sibling {
+        match previous.kind() {
+            "attribute_item" => {
+                if is_tauri_command_attribute(node_text(previous, source)) {
+                    return true;
+                }
+            }
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        sibling = previous.prev_sibling();
+    }
+    false
+}
+
+/// Whether an attribute text is the Tauri command marker.
+fn is_tauri_command_attribute(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let Some(rest) = compact.strip_prefix("#[") else {
+        return false;
+    };
+    rest.split(['(', ']']).next().unwrap_or("") == "tauri::command"
+}
+
+/// TS/JS: `invoke('name')` with a literal first argument.
+fn collect_tauri_ts(node: Node<'_>, source: &str, out: &mut Vec<TauriInvokeSite>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    if function.kind() != "identifier" || node_text(function, source).trim() != "invoke" {
+        return;
+    }
+    let Some(arguments) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let Some(command) = arguments
+        .named_child(0)
+        .and_then(|argument| string_literal_value(argument, source, Family::Ts))
+    else {
+        return;
+    };
+    if command.is_empty() {
+        return;
+    }
+    out.push(TauriInvokeSite {
+        command,
+        line: node.start_position().row + 1,
+    });
+}
+
 /// Emit an item whose name is its `name` field.
 fn emit_named<'t>(
     node: Node<'t>,
@@ -1536,6 +1660,55 @@ mod tests {
         assert_eq!(
             routes_of("path(\"/tmp\", base)\n", "python")[0].framework,
             RouteFramework::Django
+        );
+    }
+
+    // ── Tauri bridge ─────────────────────────────────────────────────────
+
+    fn tauri_of(source: &str, lang: &str) -> (Vec<TauriCommandSite>, Vec<TauriInvokeSite>) {
+        let extraction = extract_ts(source, lang).expect("grammar parses");
+        (extraction.tauri_commands, extraction.tauri_invokes)
+    }
+
+    #[test]
+    fn tauri_command_attribute_is_detected_on_rust_functions() {
+        let src = "#[tauri::command]\nfn greet() {}\n\n#[tauri::command(async)]\nasync fn save() {}\n\n#[tauri :: command]\nfn spaced() {}\n\n#[test]\nfn not_a_command() {}\n\nfn plain() {}\n";
+        let (commands, invokes) = tauri_of(src, "rust");
+        assert_eq!(
+            commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["greet", "save", "spaced"],
+            "only functions annotated with the literal tauri::command path"
+        );
+        assert_eq!(
+            (commands[0].line_start, commands[0].line_end),
+            (2, 2),
+            "the site spans the annotated function"
+        );
+        assert!(invokes.is_empty(), "no invoke in a Rust source");
+    }
+
+    #[test]
+    fn tauri_invoke_with_a_literal_records_the_command() {
+        let src = "invoke('greet');\ninvoke(\"save\", { value: 1 });\n";
+        let (commands, invokes) = tauri_of(src, "typescript");
+        assert!(commands.is_empty(), "no Rust command in a TS source");
+        assert_eq!(
+            invokes
+                .iter()
+                .map(|i| (i.command.as_str(), i.line))
+                .collect::<Vec<_>>(),
+            vec![("greet", 1), ("save", 2)]
+        );
+    }
+
+    #[test]
+    fn tauri_invoke_with_a_dynamic_argument_is_not_recorded() {
+        let src =
+            "invoke(cmd);\ninvoke(`greet`);\ninvoke('a' + b);\ninvoke('');\nfetch('greet');\n";
+        let (_, invokes) = tauri_of(src, "typescript");
+        assert!(
+            invokes.is_empty(),
+            "only a non-empty plain string literal names a command: {invokes:?}"
         );
     }
 }
