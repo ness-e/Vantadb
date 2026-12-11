@@ -356,13 +356,6 @@ export function buildTargetSpecs(workspaceVersion) {
       transform: transformPackageJson,
     },
     {
-      name: "vantadb-node/package.json",
-      relPath: "vantadb-node/package.json",
-      expected: workspaceVersion,
-      parse: parsePackageVersion,
-      transform: transformPackageJson,
-    },
-    {
       name: "vantadb-node/Cargo.toml",
       relPath: "vantadb-node/Cargo.toml",
       expected: workspaceVersion,

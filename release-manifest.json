@@ -1,5 +1,5 @@
 {
-  "_comment": "Single source of truth for post-release verification (FIND-342). scripts/verify-release.ps1 renders its expected asset/registry list from this file — never hardcode those lists anywhere else. Bump version/tag with each core release. The adapters, providers and vantadb-node ride the core release too (commit 3234edb3: the fan-out publishes them with the core tag and sync-workspace-version.mjs keeps their version aligned with the workspace), so they are verified here as well. documented_only is for artifacts that are NOT published by the core release.",
+  "_comment": "Single source of truth for post-release verification (FIND-342). scripts/verify-release.ps1 renders its expected asset/registry list from this file - never hardcode those lists anywhere else. Bump version/tag with each core release. The adapters and providers ride the core release (commit 3234edb3: the fan-out publishes them with the core tag and sync-workspace-version.mjs keeps their version aligned with the workspace), so they are verified here as well. The JS area has ONE npm package (`vantadb`, JS-01/ADR-0068): `vantadb-wasm` and `vantadb-node` are deprecated names, not published by the core release. documented_only is for artifacts that are NOT published by the core release.",
   "version": "0.10.0",
   "tag": "v0.10.0",
   "github": {
@@ -32,10 +32,6 @@
       "url_template": "https://pypi.org/pypi/vantadb-py/{version}/json"
     },
     { "label": "npm vantadb", "url_template": "https://registry.npmjs.org/vantadb/{version}" },
-    {
-      "label": "npm vantadb-wasm",
-      "url_template": "https://registry.npmjs.org/vantadb-wasm/{version}"
-    },
     {
       "label": "PyPI vantadb-langchain",
       "url_template": "https://pypi.org/pypi/vantadb-langchain/{version}/json"
@@ -75,10 +71,6 @@
     {
       "label": "PyPI vantadb-openai",
       "url_template": "https://pypi.org/pypi/vantadb-openai/{version}/json"
-    },
-    {
-      "label": "npm vantadb-node",
-      "url_template": "https://registry.npmjs.org/vantadb-node/{version}"
     }
   ],
   "documented_only": [
