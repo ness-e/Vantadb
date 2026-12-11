@@ -2,8 +2,10 @@
 //! report types. Foundation for MEM-22 (context compaction).
 //!
 //! LLM-free by construction (Principio 4). Consumes only std + serde +
-//! thiserror; `mmd.rs` additionally persists through the VantaDB SDK.
+//! thiserror; `mmd.rs` and `code_provider.rs` additionally talk to the VantaDB
+//! SDK (persistence / read-only search respectively).
 
+mod code_provider;
 mod compressor;
 mod engine;
 mod mmd;
@@ -13,6 +15,10 @@ mod spill;
 mod token_estimator;
 mod types;
 
+pub use code_provider::{
+    collect_code_context, CodeContextConfig, CodeContextOutcome, ContextHit, HitOrigin,
+    CODE_CONTEXT_MARKER, DEFAULT_CODE_CONTEXT_TOKENS, DEFAULT_CODE_CONTEXT_TOP_K,
+};
 pub use compressor::{
     apply_boundary, build_memory_scores, msg_fingerprint, score_message, AggressiveBoundary,
     MemoryScoreMap,
