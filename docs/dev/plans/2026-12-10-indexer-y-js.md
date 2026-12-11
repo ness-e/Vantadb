@@ -71,7 +71,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ⏳ EN PROGRESO |
 | FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ⬜ PENDING |

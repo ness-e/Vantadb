@@ -5853,6 +5853,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "twox-hash",
+ "vantadb-code",
  "web-time",
  "wide",
  "windows-sys 0.61.2",

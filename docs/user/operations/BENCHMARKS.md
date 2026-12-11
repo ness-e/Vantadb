@@ -3793,3 +3793,21 @@ perímetro) y no es comparable 1:1 con `put`.
 repeticiones); `put_plain` aproxima «audit off» con `BestEffort` + `strict=false` porque
 `MemoryGovernanceAudit` no tiene variante `Off`; el conteo de trabajo usa
 `IndexReader::total_nodes()` como proxy de frames WAL (`total_records_written` es `pub(crate)`).
+
+## 32. Code indexer (`vantadb-code`)
+
+`benches/code_index.rs` (`FIND-1080`), medido 2026-12-10 con
+`cargo bench -p vantadb --bench code_index`. Árbol sintético determinista: 100 archivos
+(50 Rust, 25 TS, 25 Python), 8 definiciones por archivo, generado por el propio bench
+(no `src/sdk`: el repo cambia y rompería la reproducibilidad). Entorno Windows x86_64,
+build release del bench, 10 muestras de criterion y 5 repeticiones manuales.
+
+| Caso | Qué mide | Mediana | p95 | p99 |
+|---|---|---|---|---|
+| `first_pass_100_files` | indexar 100 archivos en un namespace vacío | 36,28 s (criterion: 35,0-37,5 s) | 40,70 s | 40,70 s |
+| `reindex_unchanged_100_files` | segunda pasada sin cambios (skip por hash) | 149,7 ms (criterion: 139-163 ms) | 106,7 ms | 106,7 ms |
+
+**Lectura:** el re-indexado incremental es ~240× más barato que el primer pase, y el
+primer pase está dominado por las escrituras (una por archivo/símbolo, gobernadas por
+el motor). Estos números son la línea base: cualquier optimización futura se compara
+contra ellos, y el perfilado de la escritura es el primer candidato (`FIND-1039`).
