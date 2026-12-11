@@ -15,3 +15,5 @@ pub use engine::{
     IndexRebuildReport, InsertMode, MemoryStats, MergeReport, PipelineMode, PipelineReport,
     StorageEngine, VacuumReport,
 };
+// FIND-1082: the trust-boundary path guard shared by the HTTP and MCP surfaces.
+pub use ops::validate_index_root;

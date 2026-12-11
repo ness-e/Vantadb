@@ -1387,10 +1387,12 @@ pub struct CodeIndexRequest {
 /// [`crate::server::state::ServerHooks::code_index`]. Without it the route
 /// answers `503` — never a silent no-op.
 ///
-/// `path` arrives from the network and is treated as untrusted: rejected when
-/// empty, containing NUL or a `..` component, or when it is not an existing
-/// directory. The route inherits the same auth/RBAC/rate-limit layers as the
-/// rest of `/api/v2/*` and runs in the long-running timeout group.
+/// `path` arrives from the network and is treated as untrusted: it goes
+/// through the shared core guard [`crate::storage::validate_index_root`] (the
+/// same one the MCP `code_index`/`code_watch` handlers use), which rejects
+/// empty paths, NUL bytes, `..` components and non-directories. The route
+/// inherits the same auth/RBAC/rate-limit layers as the rest of `/api/v2/*`
+/// and runs in the long-running timeout group.
 #[tracing::instrument(skip(state))]
 pub async fn code_index(
     State(state): State<Arc<ServerState>>,
@@ -1411,27 +1413,12 @@ pub async fn code_index(
     if namespace.is_empty() || namespace.contains('\0') {
         return bad_request_response("'namespace' must be non-empty and free of NUL bytes");
     }
-    // Trust boundary: same shape checks as the MCP `code_index` handler
-    // (vantadb-mcp/src/code_index.rs) before the path touches the filesystem.
-    let root = std::path::PathBuf::from(&req.path);
-    if req.path.is_empty()
-        || req.path.contains('\0')
-        || root
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return bad_request_response(
-            "'path' must be a safe filesystem path without parent directory traversal ('..')",
-        );
-    }
+    let path = req.path;
     let max_files = req.max_files;
     match run_db_op(&state, move |db| {
-        if !root.is_dir() {
-            return Err(Error::InvalidInput(format!(
-                "'path' must be an existing directory: {}",
-                root.display()
-            )));
-        }
+        // Trust boundary: one shared guard for the HTTP and MCP surfaces
+        // (`vantadb::storage::validate_index_root`) instead of per-surface copies.
+        let root = crate::storage::validate_index_root(&path)?;
         index(db, &namespace, &root, max_files)
     })
     .await
@@ -1955,5 +1942,73 @@ mod tests {
         assert_eq!(res.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(res.protocol_version, "2025-06-18");
         assert!(!res.read_only);
+    }
+
+    /// FIND-1082: the HTTP surface returns the shared validator's message for
+    /// an invalid index root — identical to what the MCP surface renders.
+    #[tokio::test]
+    async fn code_index_path_errors_are_the_shared_validator_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = crate::sdk::Embedded::from_engine(storage.clone());
+        let circuit_breaker = Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+            5,
+            std::time::Duration::from_secs(30),
+        ));
+        let pool = Arc::new(crate::connection_pool::ConnectionPool::new(
+            10,
+            std::time::Duration::from_secs(5),
+        ));
+        let state = Arc::new(ServerState {
+            storage: storage.clone(),
+            db,
+            circuit_breaker,
+            pool,
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+        fn never_indexes(
+            _db: &Embedded,
+            _namespace: &str,
+            _root: &std::path::Path,
+            _max_files: Option<usize>,
+        ) -> Result<serde_json::Value> {
+            panic!("the indexer must not run when the path is invalid")
+        }
+
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "not a dir").unwrap();
+        let missing = dir.path().join("definitely-not-there");
+        for bad in [
+            "../escape".to_string(),
+            String::new(),
+            file.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+        ] {
+            let req = CodeIndexRequest {
+                namespace: "ns".into(),
+                path: bad.clone(),
+                max_files: None,
+            };
+            let resp = code_index(
+                State(state.clone()),
+                Extension(Some(never_indexes as CodeIndexFn)),
+                Json(req),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "input {bad:?}");
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            let expected = crate::storage::validate_index_root(&bad).unwrap_err();
+            assert_eq!(body["error"], expected.to_string(), "input {bad:?}");
+        }
     }
 }

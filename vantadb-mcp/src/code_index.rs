@@ -12,10 +12,9 @@ use crate::validation::{
     error_content, error_content_vanta, serialize_content, text_content, validate_identifier,
 };
 use serde_json::{json, Value};
-use std::path::Path;
 use std::sync::Arc;
 use vantadb::sdk::Embedded;
-use vantadb::storage::StorageEngine;
+use vantadb::storage::{validate_index_root, StorageEngine};
 use vantadb_code::{IndexError, DEFAULT_MAX_FILES, MAX_MAX_FILES};
 
 /// Tool definition for `tools/list` (full profile only).
@@ -86,28 +85,16 @@ pub(crate) fn handle_code_index(
     let namespace = required_str(args, "namespace")?;
     validate_identifier(namespace, "namespace", config.max_namespace_length)
         .map_err(|e| e.to_json())?;
-    let raw_path = validated_path_arg(args)?;
+    let root = validated_path_arg(args)?;
     let max_files = args["max_files"]
         .as_u64()
         .map(|n| n as usize)
         .unwrap_or(DEFAULT_MAX_FILES)
         .clamp(1, MAX_MAX_FILES);
 
-    let root = Path::new(raw_path);
-    if !root.exists() {
-        return Ok(error_content(format!(
-            "code_index: path does not exist: {raw_path}"
-        )));
-    }
-    if !root.is_dir() {
-        return Ok(error_content(format!(
-            "code_index: path is not a directory: {raw_path}"
-        )));
-    }
-
     let embedded = Embedded::from_engine(storage.clone());
     report_content(
-        vantadb_code::index_repo(&embedded, namespace, root, max_files),
+        vantadb_code::index_repo(&embedded, namespace, &root, max_files),
         "code_index",
     )
 }
@@ -126,7 +113,7 @@ pub(crate) fn handle_code_watch(
     let namespace = required_str(args, "namespace")?;
     validate_identifier(namespace, "namespace", config.max_namespace_length)
         .map_err(|e| e.to_json())?;
-    let raw_path = validated_path_arg(args)?;
+    let root = validated_path_arg(args)?;
     let sync = match args.get("sync") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(sync)) => *sync,
@@ -134,49 +121,27 @@ pub(crate) fn handle_code_watch(
         Some(_) => return Err(McpError::invalid_params("'sync' must be a boolean").to_json()),
     };
 
-    let root = Path::new(raw_path);
-    if !root.exists() {
-        return Ok(error_content(format!(
-            "code_watch: path does not exist: {raw_path}"
-        )));
-    }
-    if !root.is_dir() {
-        return Ok(error_content(format!(
-            "code_watch: path is not a directory: {raw_path}"
-        )));
-    }
-
     let embedded = Embedded::from_engine(storage.clone());
     if sync {
         report_content(
-            vantadb_code::watch_repo_sync(&embedded, namespace, root),
+            vantadb_code::watch_repo_sync(&embedded, namespace, &root),
             "code_watch",
         )
     } else {
         report_content(
-            vantadb_code::watch_repo(&embedded, namespace, root),
+            vantadb_code::watch_repo(&embedded, namespace, &root),
             "code_watch",
         )
     }
 }
 
-/// Validate the client-provided `path` at the trust boundary: non-empty, no
-/// NUL, no parent-directory traversal. Existence and type are left to the
-/// caller so each tool names itself in the domain error.
-fn validated_path_arg(args: &Value) -> Result<&str, Value> {
+/// Validate the client-provided `path` through the shared core guard
+/// ([`validate_index_root`]): one truth for the trust boundary across MCP and
+/// HTTP. The domain error is rendered verbatim so both surfaces report the
+/// same message for the same input.
+fn validated_path_arg(args: &Value) -> Result<std::path::PathBuf, Value> {
     let raw_path = required_str(args, "path")?;
-    if raw_path.is_empty()
-        || raw_path.contains('\0')
-        || Path::new(raw_path)
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(McpError::invalid_params(
-            "'path' must be a safe filesystem path without parent directory traversal ('..')",
-        )
-        .to_json());
-    }
-    Ok(raw_path)
+    validate_index_root(raw_path).map_err(|e| McpError::validation(e.to_string()).to_json())
 }
 
 /// Map an index/watch report to MCP content: a serialized success report, or
@@ -202,4 +167,45 @@ fn required_str<'a>(args: &'a Value, field: &str) -> Result<&'a str, Value> {
     args[field]
         .as_str()
         .ok_or_else(|| McpError::invalid_params(format!("Missing or invalid '{field}'")).to_json())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FIND-1082: the MCP surface renders the shared core validator verbatim,
+    /// so MCP and HTTP cannot drift apart for the same invalid input.
+    #[test]
+    fn path_arg_error_is_the_shared_validator_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "not a dir").unwrap();
+        let missing = dir.path().join("definitely-not-there");
+        for bad in [
+            "../escape".to_string(),
+            String::new(),
+            "a\0b".to_string(),
+            file.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+        ] {
+            let args = json!({ "path": bad.clone() });
+            let err = validated_path_arg(&args).unwrap_err();
+            let expected = vantadb::storage::validate_index_root(&bad).unwrap_err();
+            assert_eq!(err["message"], expected.to_string(), "input {bad:?}");
+            assert_eq!(err["code"], -32602, "input {bad:?}");
+            assert_eq!(
+                err["data"]["code"], "VANTADB_VALIDATION_ERROR",
+                "input {bad:?}"
+            );
+        }
+    }
+
+    /// FIND-1082: a directory that exists passes through as the validated root.
+    #[test]
+    fn path_arg_accepts_an_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().to_str().unwrap();
+        let args = json!({ "path": raw });
+        assert_eq!(validated_path_arg(&args).unwrap(), dir.path());
+    }
 }

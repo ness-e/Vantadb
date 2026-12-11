@@ -8696,6 +8696,7 @@ impl core::marker::Unpin for vantadb::VacuumReport
 impl core::marker::UnsafeUnpin for vantadb::VacuumReport
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::VacuumReport
 impl core::panic::unwind_safe::UnwindSafe for vantadb::VacuumReport
+pub fn vantadb::storage::validate_index_root(&str) -> vantadb::error::Result<std::path::PathBuf>
 pub mod vantadb::sync_ext
 pub trait vantadb::sync_ext::MutexExt<T>
 pub fn vantadb::sync_ext::MutexExt::lock_mutex(&self) -> std::sync::poison::mutex::MutexGuard<'_, T>

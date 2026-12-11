@@ -350,6 +350,48 @@ pub(crate) fn prevent_path_traversal(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validate a client-supplied code-index root at the trust boundary.
+///
+/// Single implementation for every surface that indexes a tree (HTTP
+/// `POST /api/v2/code/index`, MCP `code_index`/`code_watch`): rejects an empty
+/// path, embedded NUL bytes, `..` parent-directory components, and paths that
+/// are not an existing directory. Returns the path as given.
+///
+/// The path is deliberately NOT canonicalized: [`std::fs::canonicalize`]
+/// resolves symlinks and on Windows returns a verbatim `\\?\` path, which
+/// would change what the indexer walks and what the caller sees echoed back.
+///
+/// # Errors
+///
+/// [`Error::InvalidInput`] with an actionable message. Both surfaces render
+/// this error's `Display` verbatim, so the same input yields the same message
+/// over HTTP (400) and MCP (-32602).
+pub fn validate_index_root(raw: &str) -> Result<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+
+    if raw.is_empty()
+        || raw.contains('\0')
+        || Path::new(raw)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(Error::InvalidInput(
+            "'path' must be a safe filesystem path without parent directory traversal ('..')"
+                .to_string(),
+        ));
+    }
+    let root = PathBuf::from(raw);
+    if !root.exists() {
+        return Err(Error::InvalidInput(format!("'path' does not exist: {raw}")));
+    }
+    if !root.is_dir() {
+        return Err(Error::InvalidInput(format!(
+            "'path' is not a directory: {raw}"
+        )));
+    }
+    Ok(root)
+}
+
 /// Resolve a user-supplied path against a trusted base directory and verify
 /// the final resolved path stays within the base.  This prevents:
 ///
@@ -646,5 +688,37 @@ mod tests {
             crate::node::NodeFlags::VECTOR_KIND_NONE
         );
         assert_eq!(header.vector_len, 0);
+    }
+
+    /// FIND-1082: the shared trust-boundary guard for a code-index root is the
+    /// contract both surfaces (HTTP and MCP) render identically.
+    #[test]
+    fn validate_index_root_rejects_unsafe_and_non_directory_paths() {
+        for unsafe_path in ["", "a\0b", "../escape", "a/../b"] {
+            let err = validate_index_root(unsafe_path).unwrap_err();
+            assert!(
+                err.to_string().contains("safe filesystem path"),
+                "unsafe path {unsafe_path:?} must be rejected, got: {err}"
+            );
+        }
+
+        let missing = std::env::temp_dir().join("definitely-not-there-find1082");
+        let err = validate_index_root(missing.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("does not exist"), "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "not a dir").unwrap();
+        let err = validate_index_root(file.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("not a directory"), "{err}");
+    }
+
+    /// FIND-1082: an existing directory is accepted and returned unchanged
+    /// (no canonicalization: the indexer must walk the path the caller gave).
+    #[test]
+    fn validate_index_root_accepts_an_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().to_str().unwrap();
+        assert_eq!(validate_index_root(raw).unwrap(), dir.path());
     }
 }
