@@ -6,7 +6,7 @@
 //! stay as the fallback: they run when a grammar cannot be loaded or the file
 //! does not parse (tree with `ERROR`), so a broken file never loses symbols.
 
-use crate::{CallSite, ImportKind, ImportSpec, SymbolChunk};
+use crate::{CallSite, ImportKind, ImportSpec, RouteFramework, RouteSite, SymbolChunk};
 use tree_sitter::{Language, Node, Parser};
 
 /// Source family, which decides the node-kind mapping of a grammar.
@@ -48,6 +48,9 @@ pub(crate) struct TsExtraction {
     /// `calls` edges. A site is recorded only from a real call node, so a name
     /// in a comment or a string is never one.
     pub calls: Vec<CallSite>,
+    /// Route registrations (Axum/Express/Django) with a literal URL: the raw
+    /// material of the `route` symbols and their `handles` edges.
+    pub routes: Vec<RouteSite>,
 }
 
 /// Parse `source` once and extract symbols, imports and call sites.
@@ -73,10 +76,19 @@ pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
     collect_imports(tree.root_node(), source, family, &mut imports);
     let mut calls = Vec::new();
     collect_calls(tree.root_node(), source, family, &mut calls);
+    let mut routes = Vec::new();
+    collect_routes(tree.root_node(), source, family, &mut routes);
+    // The recursive walk meets a chained builder outer-first: sort by position
+    // so routes are always in source order (stable keys, stable duplicate
+    // suffixes, stable handler pairing downstream).
+    routes.sort_by(|a, b| {
+        (a.line_start, a.line_end, &a.url).cmp(&(b.line_start, b.line_end, &b.url))
+    });
     Some(TsExtraction {
         symbols,
         imports,
         calls,
+        routes,
     })
 }
 
@@ -770,6 +782,280 @@ fn identifier_text(node: Node<'_>, source: &str) -> Option<String> {
     Some(text.to_string())
 }
 
+// ── Route extraction ───────────────────────────────────────────────────────
+
+/// Axum HTTP method helpers that wrap a handler: `get(h)`, `post(h)`, …
+const AXUM_ROUTE_METHODS: [&str; 9] = [
+    "get", "post", "put", "delete", "patch", "head", "options", "trace", "any",
+];
+
+/// Express objects recognized as an app/router. A member call on any other
+/// object (`cache.get("k", default)`) is not a route registration.
+const EXPRESS_APP_OBJECTS: [&str; 3] = ["app", "router", "server"];
+
+/// Express methods that register a request handler.
+const EXPRESS_ROUTE_METHODS: [&str; 8] = [
+    "get", "post", "put", "delete", "patch", "all", "options", "head",
+];
+
+/// Collect route registrations from the whole tree.
+///
+/// Only the three frameworks the repo actually uses are recognized (Axum,
+/// Express, Django) and only with a literal URL: a dynamic path (`format!`, a
+/// variable, a template with substitutions) is not a route the index can name,
+/// so it is never invented. A registration is recorded from its real AST node
+/// (a `.route(…)` method call, an `app.get(…)` member call, a `path(…)` call),
+/// never from text.
+fn collect_routes(node: Node<'_>, source: &str, family: Family, out: &mut Vec<RouteSite>) {
+    match family {
+        Family::Rust => collect_routes_rust(node, source, out),
+        Family::Python => collect_routes_python(node, source, out),
+        Family::Ts => collect_routes_ts(node, source, out),
+        // Go: no supported router grammar in this slice.
+        Family::Go => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_routes(child, source, family, out);
+    }
+}
+
+/// Axum: `.route("/x", get(handler))` (a handler may also be passed directly).
+fn collect_routes_rust(node: Node<'_>, source: &str, out: &mut Vec<RouteSite>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    if function.kind() != "field_expression" {
+        return;
+    }
+    let Some(field) = function.child_by_field_name("field") else {
+        return;
+    };
+    if node_text(field, source).trim() != "route" {
+        return;
+    }
+    let Some(arguments) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let args = named_children(arguments);
+    let Some(url) = args
+        .first()
+        .and_then(|arg| string_literal_value(*arg, source, Family::Rust))
+    else {
+        return;
+    };
+    let handler = args.get(1).and_then(|arg| rust_route_handler(*arg, source));
+    out.push(route_site(
+        arguments,
+        source,
+        url,
+        handler,
+        RouteFramework::Axum,
+    ));
+}
+
+/// Handler name of an Axum route argument: `handler`, `module::handler`, or the
+/// first argument of a method helper (`get(handler)`). A closure or any other
+/// expression has no name and yields `None` (no handler is invented).
+fn rust_route_handler(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => identifier_text(node, source),
+        "scoped_identifier" => node
+            .child_by_field_name("name")
+            .and_then(|name| identifier_text(name, source)),
+        "call_expression" => {
+            let function = node.child_by_field_name("function")?;
+            let helper = match function.kind() {
+                "identifier" => identifier_text(function, source)?,
+                "field_expression" => {
+                    identifier_text(function.child_by_field_name("field")?, source)?
+                }
+                _ => return None,
+            };
+            if !AXUM_ROUTE_METHODS.contains(&helper.as_str()) {
+                return None;
+            }
+            let arguments = node.child_by_field_name("arguments")?;
+            rust_route_handler(arguments.named_child(0)?, source)
+        }
+        _ => None,
+    }
+}
+
+/// Express: `app.get("/x", handler)` / `router.post(…)`.
+fn collect_routes_ts(node: Node<'_>, source: &str, out: &mut Vec<RouteSite>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    if function.kind() != "member_expression" {
+        return;
+    }
+    let Some(object) = function.child_by_field_name("object") else {
+        return;
+    };
+    let Some(property) = function.child_by_field_name("property") else {
+        return;
+    };
+    if !EXPRESS_APP_OBJECTS.contains(&node_text(object, source).trim()) {
+        return;
+    }
+    if !EXPRESS_ROUTE_METHODS.contains(&node_text(property, source).trim()) {
+        return;
+    }
+    let Some(arguments) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let args = named_children(arguments);
+    let Some(url) = args
+        .first()
+        .and_then(|arg| string_literal_value(*arg, source, Family::Ts))
+    else {
+        return;
+    };
+    let handler = args.get(1).and_then(|arg| ts_route_handler(*arg, source));
+    out.push(route_site(
+        arguments,
+        source,
+        url,
+        handler,
+        RouteFramework::Express,
+    ));
+}
+
+/// Handler name of an Express route argument: `handler` or `module.handler`
+/// (last property). A call or an anonymous function has no name → `None`.
+fn ts_route_handler(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => identifier_text(node, source),
+        "member_expression" => identifier_text(node.child_by_field_name("property")?, source),
+        _ => None,
+    }
+}
+
+/// Django: `path("x", view)` (only a route in a URLconf: the caller checks the
+/// file name, the chunker cannot know the project convention).
+fn collect_routes_python(node: Node<'_>, source: &str, out: &mut Vec<RouteSite>) {
+    if node.kind() != "call" {
+        return;
+    }
+    let Some(function) = node.child_by_field_name("function") else {
+        return;
+    };
+    if function.kind() != "identifier" || node_text(function, source).trim() != "path" {
+        return;
+    }
+    let Some(arguments) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let args = named_children(arguments);
+    let Some(url) = args
+        .first()
+        .and_then(|arg| string_literal_value(*arg, source, Family::Python))
+    else {
+        return;
+    };
+    let handler = args
+        .get(1)
+        .and_then(|arg| python_route_handler(*arg, source));
+    out.push(route_site(
+        arguments,
+        source,
+        url,
+        handler,
+        RouteFramework::Django,
+    ));
+}
+
+/// Handler name of a Django route argument: `view` or `views.view` (last
+/// attribute). `include(…)` and other calls mount another URLconf or build a
+/// view at import time: no name is invented.
+fn python_route_handler(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => identifier_text(node, source),
+        "attribute" => identifier_text(node.child_by_field_name("attribute")?, source),
+        _ => None,
+    }
+}
+
+/// Named children of a node (field-less iteration, like `walk`).
+fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+/// Build one extracted route registration from its AST node.
+///
+/// `registration` is the arguments node of the registering call, never the
+/// whole call expression: in a chained builder (`Router::new().route(A).route
+/// (B)`) the call expression starts at the receiver, so its span would be the
+/// whole chain for every route and the evidence line would point at the chain
+/// start instead of the registration.
+fn route_site(
+    registration: Node<'_>,
+    source: &str,
+    url: String,
+    handler: Option<String>,
+    framework: RouteFramework,
+) -> RouteSite {
+    let (line_start, line_end) = span(registration);
+    RouteSite {
+        url,
+        handler,
+        line_start,
+        line_end,
+        text: node_text(registration, source).trim_end().to_string(),
+        framework,
+    }
+}
+
+/// Value of a plain string-literal node of `family`; `None` for anything else
+/// (a template with substitutions, an f-string, a prefixed raw/byte string, a
+/// macro): only a literal names a route.
+fn string_literal_value(node: Node<'_>, source: &str, family: Family) -> Option<String> {
+    match family {
+        // `string_literal` is a plain quoted string; raw strings are a
+        // different node kind and are not read.
+        Family::Rust => {
+            if node.kind() != "string_literal" {
+                return None;
+            }
+            let text = node_text(node, source).trim();
+            let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+            Some(inner.to_string())
+        }
+        // `string` covers plain and prefixed strings; `strip_quotes` rejects
+        // the prefixed ones (f-string, raw, bytes).
+        Family::Python | Family::Ts => {
+            if node.kind() != "string" {
+                return None;
+            }
+            strip_quotes(node_text(node, source))
+        }
+        Family::Go => None,
+    }
+}
+
+/// Content of a quoted string literal without its delimiters (single, double
+/// or triple quotes); `None` when the text is not a plain quoted literal.
+fn strip_quotes(text: &str) -> Option<String> {
+    let text = text.trim();
+    for quote in ["'''", "\"\"\"", "'", "\""] {
+        if let Some(inner) = text
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
 /// Emit an item whose name is its `name` field.
 fn emit_named<'t>(
     node: Node<'t>,
@@ -1167,6 +1453,89 @@ mod tests {
         assert_eq!(
             call_pairs(&calls_of(src, "typescript")),
             vec![("foo", Some("x")), ("bar", None), ("baz", Some("this"))]
+        );
+    }
+
+    // ── Routes ────────────────────────────────────────────────────────────
+
+    fn routes_of(source: &str, lang: &str) -> Vec<RouteSite> {
+        extract_ts(source, lang).expect("grammar parses").routes
+    }
+
+    #[test]
+    fn axum_routes_come_from_route_calls() {
+        let src = "fn app() {\n    Router::new().route(\"/users\", get(list_users));\n}\n";
+        let routes = routes_of(src, "rust");
+        assert_eq!(routes.len(), 1, "{routes:?}");
+        assert_eq!(routes[0].url, "/users");
+        assert_eq!(routes[0].handler.as_deref(), Some("list_users"));
+        assert_eq!(routes[0].framework, RouteFramework::Axum);
+        assert_eq!((routes[0].line_start, routes[0].line_end), (2, 2));
+    }
+
+    #[test]
+    fn express_routes_come_from_app_method_calls() {
+        let src = "app.get(\"/users\", listUsers);\nrouter.post(\"/users\", createUser);\n";
+        let routes = routes_of(src, "typescript");
+        assert_eq!(routes.len(), 2, "{routes:?}");
+        assert_eq!(routes[0].url, "/users");
+        assert_eq!(routes[0].handler.as_deref(), Some("listUsers"));
+        assert_eq!(routes[0].framework, RouteFramework::Express);
+        assert_eq!(routes[1].handler.as_deref(), Some("createUser"));
+    }
+
+    #[test]
+    fn django_routes_come_from_path_calls() {
+        let src = "urlpatterns = [\n    path(\"users/\", views.user_list),\n    path(\"admin/\", admin.site.urls),\n]\n";
+        let routes = routes_of(src, "python");
+        assert_eq!(routes.len(), 2, "{routes:?}");
+        assert_eq!(routes[0].url, "users/");
+        assert_eq!(routes[0].handler.as_deref(), Some("user_list"));
+        assert_eq!(routes[0].framework, RouteFramework::Django);
+        assert_eq!(routes[1].handler.as_deref(), Some("urls"));
+    }
+
+    #[test]
+    fn chained_axum_routes_each_span_their_own_registration() {
+        // The call expression of a chained builder starts at the receiver:
+        // a route's span must come from its own arguments, not the chain.
+        let src = "fn app() {\n    Router::new()\n        .route(\"/a\", get(a))\n        .route(\"/b\", get(b));\n}\n";
+        let routes = routes_of(src, "rust");
+        assert_eq!(routes.len(), 2, "{routes:?}");
+        assert_eq!(routes[0].line_start, 3, "{routes:?}");
+        assert_eq!(routes[1].line_start, 4, "{routes:?}");
+        assert!(
+            !routes[1].text.contains("/a"),
+            "each route carries only its own registration: {:?}",
+            routes[1].text
+        );
+    }
+
+    #[test]
+    fn dynamic_route_paths_are_not_routes() {
+        // format! in Rust, a template with a substitution in TS, an f-string
+        // in Python: no literal URL, so no route is invented.
+        assert!(routes_of(
+            "fn app() { Router::new().route(format!(\"/{}\", x), get(h)); }\n",
+            "rust"
+        )
+        .is_empty());
+        assert!(routes_of("app.get(`/users/${id}`, handler);\n", "typescript").is_empty());
+        assert!(routes_of("path(f\"users/{id}/\", view)\n", "python").is_empty());
+    }
+
+    #[test]
+    fn unrelated_calls_are_not_routes() {
+        // `cache.get('k', default)` is a member call, not an Express app.
+        assert!(routes_of("cache.get(\"/k\", fallback);\n", "typescript").is_empty());
+        // A `.route` on something that is not a method call is not a route.
+        assert!(routes_of("fn f() { let route = 1; }\n", "rust").is_empty());
+        // Django `path()` is recognized by the chunker in any Python file: the
+        // URLconf (file name) restriction belongs to the indexer, which knows
+        // the path (asserted in `django_urlconf_route_symbol_handles_its_view`).
+        assert_eq!(
+            routes_of("path(\"/tmp\", base)\n", "python")[0].framework,
+            RouteFramework::Django
         );
     }
 }

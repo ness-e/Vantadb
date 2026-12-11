@@ -171,8 +171,10 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// edges are resolved from tree-sitter call sites (FIND-1076), so the previous
 /// generation (references only) must be rebuilt once with the new extractor.
 /// `6`: `tested_by` edges project the resolved `calls` of the test symbols
-/// (FIND-1077), so the previous generation must rebuild once.
-pub const CHUNKER_VERSION: &str = "6";
+/// (FIND-1077), so the previous generation must rebuild once. `7`: `route`
+/// symbols (Axum/Express/Django registrations) and their `handles` edges
+/// (FIND-1069) join the index, so the previous generation must rebuild once.
+pub const CHUNKER_VERSION: &str = "7";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
@@ -182,6 +184,8 @@ const EDGE_CALLS: &str = "calls";
 /// Edge label from a test symbol to the code it calls (test → code, one hop
 /// over the resolved `calls`; FIND-1077).
 const EDGE_TESTED_BY: &str = "tested_by";
+/// Edge label from a route symbol to the handler it dispatches to (FIND-1069).
+const EDGE_HANDLES: &str = "handles";
 /// Edge label between a file and a file it imports (resolved, deterministic).
 const EDGE_IMPORTS: &str = "imports";
 /// Weight of a resolved `imports` edge: the module resolution is deterministic
@@ -203,6 +207,11 @@ const CALL_CONFIDENCE: f32 = 0.8;
 /// ([`CALL_CONFIDENCE`]) because the link is exactly a resolved call seen from
 /// the test side; detecting the test adds no uncertainty of its own.
 const TESTED_BY_CONFIDENCE: f32 = CALL_CONFIDENCE;
+/// Weight of a `handles` edge resolved from a literal route registration by a
+/// UNIQUE name match: the AST proves the registration, but the handler target
+/// is resolved by name (no type information), so it declares the same
+/// confidence as a resolved call, never full confidence.
+const ROUTE_CONFIDENCE: f32 = CALL_CONFIDENCE;
 /// Max lines scanned above/inside a symbol looking for its attributes.
 const MAX_ATTRIBUTE_SCAN_LINES: usize = 12;
 /// File-record metadata key of the import specs that did not resolve when the
@@ -253,6 +262,42 @@ pub(crate) struct CallSite {
     pub receiver: Option<String>,
     /// 1-based line of the call.
     pub line: usize,
+}
+
+/// One route registration extracted from the AST, before symbol creation.
+///
+/// A route is a named endpoint of a program: the URL it answers and the
+/// handler it dispatches to. Only a literal URL is ever recorded, and the
+/// handler is a name as written (whether a symbol with that name exists is
+/// decided later, against the namespace name indexes, exactly like a call).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RouteSite {
+    /// URL literal of the route (always a string literal, never a dynamic
+    /// expression: `format!`/template/f-string paths are not routes).
+    pub url: String,
+    /// Handler name as the registration writes it (last segment), `None` when
+    /// the registration names no handler (middleware, `include(...)`, closure).
+    pub handler: Option<String>,
+    /// 1-based first line of the registration.
+    pub line_start: usize,
+    /// 1-based last line of the registration.
+    pub line_end: usize,
+    /// Verbatim source of the registration (the route symbol payload).
+    pub text: String,
+    /// Framework family that produced it (the caller decides by file
+    /// convention: Django `path()` is only a route in a URLconf).
+    pub framework: RouteFramework,
+}
+
+/// Framework family of a route registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteFramework {
+    /// Axum (Rust): `.route("/x", get(handler))`.
+    Axum,
+    /// Express (TS/JS): `app.get("/x", handler)`.
+    Express,
+    /// Django (Python): `path("x", view)`.
+    Django,
 }
 
 /// How an [`ImportSpec`] module path is interpreted during resolution.
@@ -328,6 +373,11 @@ pub fn index_repo(
     // their resolved `calls` are projected into `tested_by` edges (FIND-1077).
     // `BTreeSet` on purpose: the projection writes edges in a stable order.
     let mut test_symbols: BTreeSet<u128> = BTreeSet::new();
+    // `(handler name, line)` of every route symbol (re)indexed this pass, by
+    // route node id. Resolved after the loop against the final name indexes (a
+    // handler may live in a file indexed later). `BTreeMap` on purpose: the
+    // resolution writes edges and must never follow `HashMap` iteration order.
+    let mut pending_handlers: BTreeMap<u128, (String, usize)> = BTreeMap::new();
 
     let mut indexed_files = 0usize;
     let mut skipped_unchanged = 0usize;
@@ -373,7 +423,23 @@ pub fn index_repo(
         }
 
         let lang = detect_language(abs);
-        let (mut symbols, imports, calls) = extract_for_lang(&source, lang);
+        let (mut symbols, imports, calls, routes) = extract_for_lang(&source, lang);
+        // Symbols of the file's own declarations, before route registrations
+        // are appended: call-site assignment sees only these, so a call on a
+        // registration line stays with the enclosing function instead of
+        // being re-attributed to the smaller route span (FIND-1069 review F1).
+        let walked_symbols = symbols.len();
+        // Route registrations become symbols (kind `route`) at the end of the
+        // list. Django `path()` is only a route in a URLconf (`urls.py`): in
+        // any other Python file it is an ordinary call and no route is
+        // invented from it.
+        let routes: Vec<RouteSite> = routes
+            .into_iter()
+            .filter(|route| route.framework != RouteFramework::Django || is_urlconf(&rel))
+            .collect();
+        for route in &routes {
+            symbols.push(route_symbol(route));
+        }
         // Source lines for the test detector: attributes are not part of the
         // emitted symbol (the chunker skips them), so they are read here.
         let lines: Vec<&str> = source.lines().collect();
@@ -409,6 +475,7 @@ pub fn index_repo(
                 remove_outgoing_references(embedded, old.node_id)?;
                 remove_outgoing_calls(embedded, old.node_id)?;
                 remove_outgoing_tested_by(embedded, old.node_id)?;
+                remove_outgoing_handles(embedded, old.node_id)?;
                 let _ = embedded.remove_edge(record.node_id, old.node_id, EDGE_DEFINES);
                 let _ = embedded.delete(namespace, old_key);
                 stale_symbols_removed += 1;
@@ -480,6 +547,13 @@ pub fn index_repo(
             input
                 .metadata
                 .insert("symbol_kind".into(), SdkValue::String(sym.kind.into()));
+            if sym.kind == "route" {
+                // The URL is a property of the route node: consumers read it
+                // without parsing the key (which may carry a `~N` suffix).
+                input
+                    .metadata
+                    .insert("url".into(), SdkValue::String(sym.name.clone()));
+            }
             input
                 .metadata
                 .insert("path".into(), SdkValue::String(rel.clone()));
@@ -499,6 +573,23 @@ pub fn index_repo(
         // the file manifest, the rest are its symbols.
         let file_record = &records[0];
 
+        // Route symbols were appended after the walked symbols, in extraction
+        // order: pairing by order ties each registration to its record even
+        // when the per-file cap truncated the tail (both keep a prefix).
+        let route_indexes = keyed
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, sym))| sym.kind == "route")
+            .map(|(index, _)| index);
+        for (symbol_index, route) in route_indexes.zip(routes.iter()) {
+            if let Some(handler) = &route.handler {
+                pending_handlers.insert(
+                    records[symbol_index + 1].node_id,
+                    (handler.clone(), route.line_start),
+                );
+            }
+        }
+
         // A symbol owns its outgoing `references`, `calls` and `tested_by`
         // edges: the previous generation is dropped here, AFTER the atomic
         // batch (a failed write keeps them intact), and rebuilt in the
@@ -509,7 +600,7 @@ pub fn index_repo(
             remove_outgoing_edges(
                 embedded,
                 record.node_id,
-                &[EDGE_REFERENCES, EDGE_CALLS, EDGE_TESTED_BY],
+                &[EDGE_REFERENCES, EDGE_CALLS, EDGE_TESTED_BY, EDGE_HANDLES],
             )?;
         }
         // Same ownership for `imports`: the old file→file edges are dropped and
@@ -534,27 +625,34 @@ pub fn index_repo(
                     .map_err(IndexError::Engine)?;
             }
             // Register the symbol in the name indexes (lookups dedup ids) and
-            // queue its key for the reference pass.
-            symbol_indexes
-                .bare
-                .entry(bare_symbol_name(&sym.name).to_string())
-                .or_default()
-                .push(record.node_id);
-            if sym.name.contains("::") {
+            // queue its key for the reference pass. A route is an endpoint,
+            // not a resolvable name: its URL is not an identifier and must not
+            // feed the reference or call passes.
+            if sym.kind != "route" {
                 symbol_indexes
-                    .qualified
-                    .entry(sym.name.clone())
+                    .bare
+                    .entry(bare_symbol_name(&sym.name).to_string())
                     .or_default()
                     .push(record.node_id);
+                if sym.name.contains("::") {
+                    symbol_indexes
+                        .qualified
+                        .entry(sym.name.clone())
+                        .or_default()
+                        .push(record.node_id);
+                }
+                pending_references.push(key.clone());
             }
-            pending_references.push(key.clone());
             symbols_indexed += 1;
         }
         // Call sites belong to the innermost symbol whose span contains them
         // (a call inside a method never leaks to the file or the class). The
         // `records` vector is input-ordered: index 0 is the file, so symbol
-        // `i` of `keyed` is `records[i + 1]`.
-        let assigned = assign_calls(calls, &keyed);
+        // `i` of `keyed` is `records[i + 1]`. Route symbols are excluded: they
+        // are endpoints, not callers (see `walked_symbols`); the bound is
+        // clamped because the per-file cap may have truncated the list below
+        // the walked count (a file with more walked symbols than the cap).
+        let assigned = assign_calls(calls, &keyed[..walked_symbols.min(keyed.len())]);
         // TS/JS: a symbol that registers `it(`/`test(` calls is a test
         // container (the callback itself is not a symbol of its own).
         let mut test_call_owners: HashSet<usize> = HashSet::new();
@@ -611,6 +709,11 @@ pub fn index_repo(
     // evidence. Runs after the reference pass so an ambiguous call can leave
     // its candidates on the `references` edges that already exist.
     resolve_calls(embedded, &pending_calls, &symbol_indexes)?;
+
+    // Route pass (FIND-1069): resolve each route handler against the final name
+    // indexes and write `handles` edges. Same deterministic strategy as calls:
+    // a unique candidate becomes an edge, an ambiguous name never does.
+    resolve_handlers(embedded, &pending_handlers, &symbol_indexes)?;
 
     // Test projection (FIND-1077): each detected test gets a `tested_by` edge
     // to every symbol its resolved `calls` reach. Runs after the call pass and
@@ -713,6 +816,7 @@ fn sweep_orphans(
                 remove_outgoing_references(embedded, sym.node_id)?;
                 remove_outgoing_calls(embedded, sym.node_id)?;
                 remove_outgoing_tested_by(embedded, sym.node_id)?;
+                remove_outgoing_handles(embedded, sym.node_id)?;
                 let _ = embedded.delete(namespace, &sym_key);
             }
         }
@@ -1721,6 +1825,12 @@ fn load_symbol_name_index(
             if !record.key.starts_with(KEY_SYMBOL_PREFIX) {
                 continue;
             }
+            // A route's URL is not a resolvable name: it never feeds the name
+            // index (a loaded generation would otherwise pollute it and make a
+            // real handler look ambiguous).
+            if metadata_str(&record.metadata, "symbol_kind").as_deref() == Some("route") {
+                continue;
+            }
             let Some(name) = symbol_name_from_key(&record.key) else {
                 continue;
             };
@@ -2198,6 +2308,69 @@ fn remove_outgoing_tested_by(embedded: &Embedded, src_id: u128) -> Result<(), In
     remove_outgoing_edges(embedded, src_id, &[EDGE_TESTED_BY])
 }
 
+// ── Routes (route → handler, resolved from literal registrations) ─────────
+
+/// Resolve and write the `handles` edges of the route symbols (re)indexed this
+/// pass.
+///
+/// Deterministic by construction (the call resolver's strategy, FIND-1076):
+/// route nodes are visited in `BTreeMap` order and the candidates of a handler
+/// are sorted and deduplicated. The handler name is looked up in the namespace
+/// name index; one candidate → an edge of weight [`ROUTE_CONFIDENCE`], several
+/// → NO edge (the ambiguity is never collapsed into a guess), none → nothing.
+fn resolve_handlers(
+    embedded: &Embedded,
+    pending: &BTreeMap<u128, (String, usize)>,
+    indexes: &SymbolIndexes,
+) -> Result<(), IndexError> {
+    for (route_id, (handler, line)) in pending {
+        let mut candidates = indexes.bare.get(handler).cloned().unwrap_or_default();
+        candidates.retain(|candidate| candidate != route_id);
+        candidates.sort_unstable();
+        candidates.dedup();
+        if candidates.len() != 1 {
+            continue;
+        }
+        let target = candidates[0];
+        embedded
+            .add_edge(
+                *route_id,
+                target,
+                EDGE_HANDLES,
+                Some(ROUTE_CONFIDENCE),
+                None,
+            )
+            .map_err(IndexError::Engine)?;
+        embedded
+            .put_edge_evidence(*route_id, target, EDGE_HANDLES, route_evidence(*line))
+            .map_err(IndexError::Engine)?;
+    }
+    Ok(())
+}
+
+/// Evidence of a `handles` edge: the AST proves the registration, the unique
+/// name match chose the handler.
+fn route_evidence(line: usize) -> EdgeEvidence {
+    EdgeEvidence {
+        origin: EvidenceOrigin::Ast,
+        strategy: Some("route_literal".into()),
+        confidence: Some(ROUTE_CONFIDENCE),
+        reported_weight: Some(ROUTE_CONFIDENCE),
+        span: Some(EvidenceSpan {
+            start_line: line as u64,
+            end_line: line as u64,
+        }),
+        producer: Some(format!("vantadb-code/{CHUNKER_VERSION}")),
+        ..Default::default()
+    }
+}
+
+/// Drop every outgoing `handles` edge of a route symbol (both halves): the
+/// route owns them and they are rebuilt from the current registration.
+fn remove_outgoing_handles(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    remove_outgoing_edges(embedded, src_id, &[EDGE_HANDLES])
+}
+
 /// Drop every outgoing `imports` edge of a file record (both halves): the file
 /// owns its import edges and they are rebuilt from the current extraction.
 fn remove_outgoing_imports(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
@@ -2249,6 +2422,13 @@ fn remove_incoming_imports(embedded: &Embedded, target_id: u128) -> Result<(), I
         }
     }
     Ok(())
+}
+
+/// Whether a repo-relative path is a Django URLconf: the conventional
+/// `urls.py` at the root or in a package (`app/urls.py`), matched exactly so
+/// `my_urls.py`/`not_urls.py` are not mistaken for one.
+fn is_urlconf(rel: &str) -> bool {
+    rel == "urls.py" || rel.ends_with("/urls.py")
 }
 
 /// Path of `abs` relative to `root`, with `/` separators (stable keys on all
@@ -2353,6 +2533,18 @@ fn symbol_key(rel: &str, sym: &SymbolChunk, seen: &mut HashMap<String, usize>) -
     }
 }
 
+/// Route registration as an indexable symbol: kind `route`, name = URL (the
+/// URL also rides in the record metadata; see `index_repo`).
+fn route_symbol(route: &RouteSite) -> SymbolChunk {
+    SymbolChunk {
+        name: route.url.clone(),
+        kind: "route",
+        line_start: route.line_start,
+        line_end: route.line_end,
+        text: route.text.clone(),
+    }
+}
+
 // ── Symbol chunker (v0: line-based Rust declaration scanner) ────────────────
 
 /// One extracted symbol chunk.
@@ -2393,9 +2585,19 @@ pub(crate) fn extract_symbols_for_lang(source: &str, lang: &str) -> Vec<SymbolCh
 fn extract_for_lang(
     source: &str,
     lang: &str,
-) -> (Vec<SymbolChunk>, Vec<ImportSpec>, Vec<CallSite>) {
+) -> (
+    Vec<SymbolChunk>,
+    Vec<ImportSpec>,
+    Vec<CallSite>,
+    Vec<RouteSite>,
+) {
     if let Some(extraction) = chunker::extract_ts(source, lang) {
-        return (extraction.symbols, extraction.imports, extraction.calls);
+        return (
+            extraction.symbols,
+            extraction.imports,
+            extraction.calls,
+            extraction.routes,
+        );
     }
     let symbols = match lang {
         "rust" => extract_symbols(source),
@@ -2403,7 +2605,7 @@ fn extract_for_lang(
         "typescript" | "tsx" | "javascript" | "jsx" => extract_symbols_typescript(source),
         _ => extract_symbols(source),
     };
-    (symbols, Vec::new(), Vec::new())
+    (symbols, Vec::new(), Vec::new(), Vec::new())
 }
 
 /// Extract Python symbols (`def`, `class`, `import`, and methods inside classes).
@@ -4449,6 +4651,303 @@ export const run = () => {
         assert!(
             tested_by_targets(&embedded, ns, "sym:test.rs#fn:checks").is_empty(),
             "a removed call removes its tested_by edge"
+        );
+    }
+
+    // ── `handles` edges: route → handler ────────────────────────────────────
+
+    /// `(target, weight)` of the forward `handles` edges of symbol `key`.
+    fn handle_targets(embedded: &Embedded, ns: &str, key: &str) -> Vec<(u128, f32)> {
+        let record = embedded.get(ns, key).expect("get").expect("symbol record");
+        let node = embedded
+            .get_node(record.node_id)
+            .expect("node")
+            .expect("node exists");
+        node.edges
+            .iter()
+            .filter(|e| !e.reverse && e.label == EDGE_HANDLES)
+            .map(|e| (e.target, e.weight))
+            .collect()
+    }
+
+    #[test]
+    fn axum_route_symbol_handles_its_handler() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/app.rs"),
+            "pub fn list_users() {}\n\npub fn app() {\n    Router::new().route(\"/users\", get(list_users));\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_route_axum_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let route = embedded
+            .get(ns, "sym:src/app.rs#route:/users")
+            .unwrap()
+            .expect("route symbol");
+        assert_eq!(
+            metadata_str(&route.metadata, "url").as_deref(),
+            Some("/users")
+        );
+        assert_eq!(
+            metadata_str(&route.metadata, "symbol_kind").as_deref(),
+            Some("route")
+        );
+        let handler = embedded
+            .get(ns, "sym:src/app.rs#fn:list_users")
+            .unwrap()
+            .expect("handler symbol");
+        assert_eq!(
+            handle_targets(&embedded, ns, "sym:src/app.rs#route:/users"),
+            vec![(handler.node_id, ROUTE_CONFIDENCE)],
+            "the route dispatches to the unique handler symbol"
+        );
+        let evidence = embedded
+            .get_edge_evidence(route.node_id, handler.node_id, EDGE_HANDLES)
+            .expect("get evidence")
+            .expect("the handles edge declares its resolution");
+        assert_eq!(evidence.evidence.strategy.as_deref(), Some("route_literal"));
+        assert_eq!(evidence.evidence.confidence, Some(ROUTE_CONFIDENCE));
+        assert_eq!(
+            evidence.evidence.span.map(|span| span.start_line),
+            Some(4),
+            "the evidence points at the registration line"
+        );
+    }
+
+    #[test]
+    fn express_route_symbol_handles_its_handler() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("web")).unwrap();
+        fs::write(
+            root.join("web/routes.ts"),
+            "const app = express();\n\nexport function listUsers() {}\n\napp.get(\"/users\", listUsers);\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_route_express_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let handler = embedded
+            .get(ns, "sym:web/routes.ts#function:listUsers")
+            .unwrap()
+            .expect("handler symbol");
+        let route = embedded
+            .get(ns, "sym:web/routes.ts#route:/users")
+            .unwrap()
+            .expect("route symbol");
+        assert_eq!(
+            metadata_str(&route.metadata, "url").as_deref(),
+            Some("/users")
+        );
+        assert_eq!(
+            metadata_str(&route.metadata, "symbol_kind").as_deref(),
+            Some("route")
+        );
+        assert_eq!(
+            handle_targets(&embedded, ns, "sym:web/routes.ts#route:/users"),
+            vec![(handler.node_id, ROUTE_CONFIDENCE)],
+            "app.get(\"/users\", listUsers) registers the handler"
+        );
+    }
+
+    #[test]
+    fn route_symbols_take_no_call_sites_from_their_enclosing_function() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // The `.patch(patch)` call sits INSIDE the route arguments: the route
+        // span contains it, so a route included in call assignment would steal
+        // the call from the function that really makes it.
+        fs::write(
+            root.join("a.rs"),
+            "pub fn patch() {}\npub fn app() {\n    Router::new()\n        .route(\n            \"/x\",\n            get(patch)\n                .patch(patch),\n        );\n}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_route_no_calls_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let patch = embedded
+            .get(ns, "sym:a.rs#fn:patch")
+            .unwrap()
+            .expect("patch symbol");
+        assert!(
+            call_targets(&embedded, ns, "sym:a.rs#route:/x").is_empty(),
+            "a route is an endpoint, not a caller: it owns no calls"
+        );
+        assert_eq!(
+            call_targets(&embedded, ns, "sym:a.rs#fn:app"),
+            vec![(patch.node_id, CALL_CONFIDENCE)],
+            "the call on the registration line stays with the enclosing function"
+        );
+    }
+
+    #[test]
+    fn handles_edges_are_owned_rebuilt_and_never_duplicated() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(
+            root.join("a.ts"),
+            "const app = express();\nexport function h() {}\napp.get(\"/x\", h);\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_route_owned_ns";
+        index_repo(&embedded, ns, root, 100).expect("first index");
+        assert_eq!(handle_targets(&embedded, ns, "sym:a.ts#route:/x").len(), 1);
+
+        // Unchanged pass: skipped by hash, the edge stays exactly once.
+        index_repo(&embedded, ns, root, 100).expect("second index");
+        assert_eq!(
+            handle_targets(&embedded, ns, "sym:a.ts#route:/x").len(),
+            1,
+            "an unchanged pass must not duplicate the edge"
+        );
+
+        // The route disappears: the route owns its handles edges and rebuilds
+        // them from the current registration (no ghost).
+        fs::write(
+            root.join("a.ts"),
+            "const app = express();\nexport function h() {}\n",
+        )
+        .unwrap();
+        index_repo(&embedded, ns, root, 100).expect("re-index");
+        assert!(
+            embedded.get(ns, "sym:a.ts#route:/x").unwrap().is_none(),
+            "the vanished route record is reconciled"
+        );
+    }
+
+    #[test]
+    fn django_urlconf_route_symbol_handles_its_view() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(
+            root.join("app/urls.py"),
+            "from django.urls import path\n\nfrom . import views\n\nurlpatterns = [\n    path(\"users/\", views.user_list),\n]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("app/views.py"),
+            "def user_list(request):\n    return None\n",
+        )
+        .unwrap();
+        // `path()` outside a URLconf is an ordinary call, not a route.
+        fs::write(
+            root.join("app/routes.py"),
+            "def build():\n    return path(\"x/\", handler)\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_route_django_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let route = embedded
+            .get(ns, "sym:app/urls.py#route:users/")
+            .unwrap()
+            .expect("route symbol");
+        assert_eq!(
+            metadata_str(&route.metadata, "url").as_deref(),
+            Some("users/")
+        );
+        let view = embedded
+            .get(ns, "sym:app/views.py#def:user_list")
+            .unwrap()
+            .expect("view symbol");
+        assert_eq!(
+            handle_targets(&embedded, ns, "sym:app/urls.py#route:users/"),
+            vec![(view.node_id, ROUTE_CONFIDENCE)],
+            "path(\"users/\", views.user_list) dispatches to user_list"
+        );
+        assert!(
+            embedded
+                .get(ns, "sym:app/routes.py#route:x/")
+                .unwrap()
+                .is_none(),
+            "path() outside a URLconf must not become a route"
+        );
+    }
+
+    #[test]
+    fn ambiguous_route_handler_creates_no_handles_edge() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.ts"), "export function handle() {}\n").unwrap();
+        fs::write(root.join("b.ts"), "export function handle() {}\n").unwrap();
+        fs::write(
+            root.join("routes.ts"),
+            "const app = express();\napp.get(\"/x\", handle);\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_route_ambiguous_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        assert!(
+            embedded
+                .get(ns, "sym:routes.ts#route:/x")
+                .unwrap()
+                .is_some(),
+            "the route node exists"
+        );
+        assert!(
+            handle_targets(&embedded, ns, "sym:routes.ts#route:/x").is_empty(),
+            "two symbols named handle: no edge is invented"
+        );
+    }
+
+    #[test]
+    fn symbol_cap_truncation_does_not_break_call_assignment() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // More walked symbols than the per-file cap (300): the capped list is
+        // shorter than the walked count, so the call-assignment bound must be
+        // clamped, not sliced blindly (and the route is truncated away with the
+        // tail: a declared truncation, not a panic).
+        let mut src = String::new();
+        for i in 0..MAX_SYMBOLS_PER_FILE + 5 {
+            src.push_str(&format!("pub fn f{i}() {{}}\n"));
+        }
+        src.push_str("pub fn app() {\n    Router::new().route(\"/x\", get(f0));\n}\n");
+        fs::write(root.join("big.rs"), src).unwrap();
+
+        let embedded = open_in_memory();
+        let report = index_repo(&embedded, "test_cap_ns", root, 100).expect("index");
+        assert!(
+            report.symbols_truncated,
+            "the cap must be declared: {report:?}"
+        );
+        assert!(
+            embedded
+                .get("test_cap_ns", "sym:big.rs#fn:f0")
+                .unwrap()
+                .is_some(),
+            "the prefix survives the cap"
         );
     }
 
