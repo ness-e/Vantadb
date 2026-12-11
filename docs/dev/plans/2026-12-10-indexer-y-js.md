@@ -70,7 +70,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⏳ EN PROGRESO |
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
-| FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
 | FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ⬜ PENDING |
@@ -1456,6 +1456,26 @@ evidencia:
 artefactos: vanta-memory/src/context_engine/code_provider.rs, vanta-memory/src/context_engine/mod.rs
 invariantes: sin namespace de codigo el recall es identico al previo; hits deduplicados por key; budget 1k
 deuda: la fila citaba vanta-memory/src/core/context_engine/ (no existe); el modulo real es vanta-memory/src/context_engine/
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1087 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1087: enlace bidireccional memoria <-> simbolo de codigo
+Estado: completed
+Última acción: Label about + link_memory_to_code + reconcile_code_links en el core; captura L0 con code_ref opt-in; review r1 (F1 Critical) -> r2 approve; docs y re-export cerrados por el orquestador; commit e4b5216d9
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb --lib about -> 6/6; cargo test -p vanta-memory -> lib 455 + integracion; nextest workspace 5253/5253; fmt/clippy 0; public_api PASS (+6, luego +33 por el re-export)
+evidencia:
+  - claim: existe la arista about memoria->codigo con resolucion determinista (path acota, simbolo unico); evidencia: src/sdk/api/graph.rs + 6 tests about; confianza: alta
+  - claim: reconcile re-liga tras reindex y poda huerfanas; evidencia: CodeLinkReconcileReport + test; confianza: alta
+  - claim: la captura L0 expone code_ref opt-in sin cambiar L0Message/L0Capture; evidencia: record_turn_with_options + Default; confianza: alta
+artefactos: src/sdk/api/graph.rs, src/sdk/mod.rs, vanta-memory/src/core/conversation, docs/api/EMBEDDED_SDK.md, docs/api/VANTA_MEMORY.md, tests/api/public-api.txt
+invariantes: sin code_namespace configurado el enlace no corre; ambiguo -> sin arista; un fallo de enlace nunca pierde la captura
+deuda: ninguna
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

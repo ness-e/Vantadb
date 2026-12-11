@@ -65,6 +65,15 @@ role-filters and sanitizes turns, then records them through the idempotent L0
 recorder honoring the persisted cursor or the plugin-start floor
 (`core/hooks/auto_capture.rs:67-88`).
 
+**capture with code references (FIND-1087)** — `core::conversation::record_turn_with_options`
+accepts `L0CaptureOptions { code_ref: Option<L0CodeRef> }` (`record_turn` keeps its
+signature and delegates with `Default`). When the host sets a code namespace,
+`L0CodeRef { path, symbol, code_namespace }` is stored in the turn metadata
+(`code_path`, `code_symbol`) and the turn is linked to the matching code record
+with an `about` edge (`Embedded::link_memory_to_code`); a link failure is logged
+and never loses the capture. `Embedded::reconcile_code_links` re-links from the
+metadata after a reindex and prunes orphan halves.
+
 **recall** — `RecallConfig` (`core/hooks/auto_recall.rs:306`) carries the search
 `mode` (default hybrid), `scope` (`RecallScope`, default `Agent` — accumulates
 across an agent's sessions without the cross-agent leak, D22), `max_results`

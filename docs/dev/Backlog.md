@@ -1077,7 +1077,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-1087` | 🟡 Media | **no hay enlace bidireccional memoria↔símbolo de código** | `src/sdk/api/graph.rs` (`LABEL_DERIVED_FROM`) · `vanta-memory/src/core/conversation/` | 🟡 2-3d | 🟡 Media | 🆕 Pendiente | Cuando el agente captura algo sobre un archivo/función, el recuerdo debería ligarse al símbolo (arista `about` o `derived_from` inverso) para poder navegar del recuerdo al código y del código a lo que el agente aprendió de él. Hoy el único linaje es símbolo→archivo. **Medición:** `rg -n '"about"' src/ vanta-memory/src/` → 0. | Origen: cierre indexador 2026-12-08 (tarea C) | Ver: `FIND-1086` |
 
 ## Media 2026-12-08 - paridad de los bindings JS/TS antes de unificar (5)
 

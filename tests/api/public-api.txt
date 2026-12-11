@@ -6473,6 +6473,37 @@ impl core::marker::Unpin for vantadb::Capabilities
 impl core::marker::UnsafeUnpin for vantadb::Capabilities
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::Capabilities
 impl core::panic::unwind_safe::UnwindSafe for vantadb::Capabilities
+pub struct vantadb::sdk::CodeLinkReconcileReport
+pub vantadb::sdk::CodeLinkReconcileReport::ambiguous: u64
+pub vantadb::sdk::CodeLinkReconcileReport::declared: u64
+pub vantadb::sdk::CodeLinkReconcileReport::errors: u64
+pub vantadb::sdk::CodeLinkReconcileReport::linked: u64
+pub vantadb::sdk::CodeLinkReconcileReport::pruned: u64
+pub vantadb::sdk::CodeLinkReconcileReport::relinked: u64
+pub vantadb::sdk::CodeLinkReconcileReport::scanned: u64
+pub vantadb::sdk::CodeLinkReconcileReport::unresolved: u64
+impl core::clone::Clone for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::CodeLinkReconcileReport
+impl core::cmp::PartialEq for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::StructuralPartialEq for vantadb::sdk::CodeLinkReconcileReport
+impl serde_core::ser::Serialize for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::CodeLinkReconcileReport where vantadb::sdk::CodeLinkReconcileReport: core::default::Default
+pub fn vantadb::sdk::CodeLinkReconcileReport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::Send for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::Sync for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::Unpin for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::UnsafeUnpin for vantadb::sdk::CodeLinkReconcileReport
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::CodeLinkReconcileReport
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::CodeLinkReconcileReport
 pub struct vantadb::sdk::EdgeEvidence
 pub vantadb::sdk::EdgeEvidence::candidates: alloc::vec::Vec<vantadb::sdk::EvidenceCandidate>
 pub vantadb::sdk::EdgeEvidence::confidence: core::option::Option<f32>
@@ -6697,7 +6728,7 @@ pub fn vantadb::Embedded::graph_degree_centrality(&self, &[u128]) -> vantadb::er
 pub fn vantadb::Embedded::graph_page_rank(&self, &[u128], usize, f64, f64) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, f64>>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::link_memory_to_code(&self, &str, &str, &str) -> vantadb::error::Result<core::option::Option<u128>>
-pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::api::graph::CodeLinkReconcileReport>
+pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::CodeLinkReconcileReport>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::search(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemorySearchHit>>
 pub fn vantadb::Embedded::search_page(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<vantadb::MemorySearchPage>
@@ -10439,7 +10470,7 @@ pub fn vantadb::Embedded::graph_degree_centrality(&self, &[u128]) -> vantadb::er
 pub fn vantadb::Embedded::graph_page_rank(&self, &[u128], usize, f64, f64) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, f64>>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::link_memory_to_code(&self, &str, &str, &str) -> vantadb::error::Result<core::option::Option<u128>>
-pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::api::graph::CodeLinkReconcileReport>
+pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::CodeLinkReconcileReport>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::search(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemorySearchHit>>
 pub fn vantadb::Embedded::search_page(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<vantadb::MemorySearchPage>

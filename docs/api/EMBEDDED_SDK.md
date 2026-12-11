@@ -507,6 +507,21 @@ pub struct EdgeEvidence {
 }
 ```
 
+### Memory ↔ code links (FIND-1087)
+
+A memory record can be linked to the code record it is about, with an `about`
+edge (memory → code) that traversal reads in both directions:
+
+| Method | Description |
+|--------|-------------|
+| `link_memory_to_code(namespace, key, code_namespace)` | Links the memory record `namespace/key` to a code record of `code_namespace`. Deterministic: the record's `code_path` metadata narrows the index, and a symbol is linked only when it has a single candidate (ambiguous → no edge, never a guess). Idempotent |
+| `reconcile_code_links(namespace, code_namespace)` | Re-links from the stored `code_path`/`code_symbol` metadata after a reindex and prunes orphan halves (memory or code gone). Returns `CodeLinkReconcileReport` with counters |
+
+The record metadata (`code_path`, `code_symbol`) is the canonical data; the edge
+is derived navigability. A reindex that deletes and re-creates code records is
+repaired by `reconcile_code_links`, the same ownership pattern as the edge
+evidence above.
+
 ### `NodeInput`
 
 ```rust

@@ -14,8 +14,8 @@ pub(crate) mod types;
 pub(crate) mod version_history;
 
 pub use api::graph::{
-    EdgeEvidence, EdgeEvidenceRecord, EdgeEvidenceReport, EdgeEvidenceStatus, EvidenceCandidate,
-    EvidenceOrigin, EvidenceSpan,
+    CodeLinkReconcileReport, EdgeEvidence, EdgeEvidenceRecord, EdgeEvidenceReport,
+    EdgeEvidenceStatus, EvidenceCandidate, EvidenceOrigin, EvidenceSpan,
 };
 pub use api::memory::{ForgetMode, ForgetReport, ForgetTarget};
 pub use api::sharing::{
