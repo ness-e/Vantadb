@@ -39,6 +39,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "vendor:native": "node scripts/vendor-native.mjs",
+    "test:electron:asar": "node ../vantadb-node/tests/electron/asar-check.cjs vendor/native",
     "prepublishOnly": "npm run build",
     "coverage": "npm run build && c8 --all --src ./src --reporter text --reporter json --reporter json-summary node test-runner.mjs",
     "bench": "node bench/bench.mjs",

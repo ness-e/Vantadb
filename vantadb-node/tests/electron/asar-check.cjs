@@ -32,8 +32,8 @@ const path = require("node:path");
 
 const { resolveArtifact } = require("./artifact-layout.cjs");
 
-const pkgRoot = path.resolve(__dirname, "../..");
-const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
+const pkgRoot = path.resolve(process.argv[2] ?? path.resolve(__dirname, "../.."));
+const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8"));
 const electronVersion = pkgJson.devDependencies.electron;
 const PRODUCT_NAME = "VantadbElectronCheck";
 // El `name` del package.json de la app de prueba. En Linux el ejecutable de
@@ -99,7 +99,7 @@ async function main() {
       electronVersion,
       // Sin esto electron-builder baja un Electron propio (~100 MB): usamos el
       // del paquete, asi se empaqueta exactamente el ABI que instala `npm ci`.
-      electronDist: path.join(pkgRoot, "node_modules", "electron", "dist"),
+      electronDist: path.join(__dirname, "../../node_modules/electron/dist"),
       npmRebuild: false,
       files: ["**/*"],
       mac: { identity: null },
