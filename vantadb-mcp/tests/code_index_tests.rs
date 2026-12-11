@@ -1742,3 +1742,186 @@ fn code_cycles_rejects_missing_namespace() {
         Ok(v) => panic!("a missing namespace must be rejected: {v}"),
     }
 }
+
+// ── repo-map scene consumption (FIND-1085) ─────────────────────────────────
+//
+// FIND-1078 projects the `repo-map:summary` record into the L2 scene
+// `repo-map` of `scene/<namespace>`. These tests close the CONSUMPTION side:
+// an agent navigates scenes through `scene_list`/`scene_query`/`scene_read`,
+// so the projected scene must be reachable there, carry its chunker
+// freshness and stay inside the injection budget.
+
+/// MGR-22 §3.5: the repo-map belongs to the Aider-class injectable context
+/// (~1k tokens). The producer budgets the document; the projection only
+/// prepends a fixed header, so the scene must stay in the same class.
+const REPO_MAP_BUDGET_TOKENS: usize = 1000;
+/// Generous ceiling of the fixed header the projection prepends to the
+/// document (namespace, generation, counts, root, record key).
+const SCENE_HEADER_TOKENS: usize = 128;
+
+/// Parse a `tools/call` payload as JSON with a task-specific failure message.
+fn scene_payload(res: Result<Value, Value>, what: &str) -> Value {
+    let text = msg(res);
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{what} must return JSON: {e}\n{text}"))
+}
+
+/// Index the fixture repo into `ns`, project its repo-map record into the
+/// `repo-map` scene, and return the projection report.
+fn project_repo_map_scene(ns: &str, storage: &Arc<StorageEngine>, cfg: &McpConfig) -> Value {
+    let repo = write_repo(&[
+        (
+            "src/lib.rs",
+            "pub fn alpha() {}\npub fn beta() { alpha(); }\n",
+        ),
+        ("src/deep/mod.rs", "pub struct Deep;\n"),
+    ]);
+    index_call(ns, repo.path(), json!({}), storage, cfg);
+    scene_payload(
+        call(
+            "code_repo_map_scene",
+            json!({"namespace": ns}),
+            storage,
+            cfg,
+        ),
+        "code_repo_map_scene",
+    )
+}
+
+#[test]
+fn repo_map_scene_is_listed_and_queryable_with_chunker_freshness() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+    let projection = project_repo_map_scene("code", &storage, &cfg);
+    assert_eq!(
+        projection["projection"]["action"], "created",
+        "{projection}"
+    );
+    assert_eq!(projection["projection"]["stale"], false, "{projection}");
+    let generation = format!("chunker v{}", vantadb_code::CHUNKER_VERSION);
+
+    // scene_list: the scene index of the namespace exposes the projected scene.
+    let listed = scene_payload(
+        call("scene_list", json!({"session_key": "code"}), &storage, &cfg),
+        "scene_list",
+    );
+    let scenes = listed["scenes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("scene_list returns scenes[]: {listed}"));
+    let entry = scenes
+        .iter()
+        .find(|scene| scene["filename"] == "repo-map")
+        .unwrap_or_else(|| panic!("scene_list must expose the projected repo-map scene: {listed}"));
+    let summary = entry["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains(&generation),
+        "the chunker freshness travels in the summary: {summary}"
+    );
+    assert!(summary.contains("repo-map of code"), "{summary}");
+    let files = projection["projection"]["files"]
+        .as_u64()
+        .expect("the projection reports the covered file count");
+    assert!(
+        summary.contains(&format!("{files} files")),
+        "the summary declares the file count: {summary}"
+    );
+    assert!(
+        !summary.contains("stale"),
+        "a fresh projection must not be labelled stale: {summary}"
+    );
+    assert!(
+        entry["updated"].as_str().is_some_and(|t| !t.is_empty()),
+        "the index entry carries the META contract: {entry}"
+    );
+
+    // scene_query: keyword navigation returns the same scene, scored.
+    let queried = scene_payload(
+        call(
+            "scene_query",
+            json!({"session_key": "code", "keyword": "repo-map chunker"}),
+            &storage,
+            &cfg,
+        ),
+        "scene_query",
+    );
+    let hits = queried["hits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("scene_query returns hits[]: {queried}"));
+    let hit = hits
+        .iter()
+        .find(|hit| hit["scene_name"] == "repo-map")
+        .unwrap_or_else(|| {
+            panic!("scene_query must return the projected scene for 'repo-map chunker': {queried}")
+        });
+    assert!(
+        hit["score"].as_u64().is_some_and(|score| score > 0),
+        "term overlap must score the hit: {hit}"
+    );
+    assert_eq!(
+        hit["summary"], entry["summary"],
+        "list and query agree on the summary"
+    );
+}
+
+#[test]
+fn repo_map_scene_read_returns_the_budgeted_document_under_a_freshness_header() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+    let projection = project_repo_map_scene("code", &storage, &cfg);
+    let current = vantadb_code::CHUNKER_VERSION;
+
+    let read = scene_payload(
+        call(
+            "scene_read",
+            json!({"session_key": "code", "scene_name": "repo-map"}),
+            &storage,
+            &cfg,
+        ),
+        "scene_read",
+    );
+    let content = read["scene"]["content"].as_str().unwrap_or_default();
+    assert!(
+        content.contains(&format!(
+            "generation: chunker v{current} · current v{current} · fresh"
+        )),
+        "the header declares the generation and freshness: {content}"
+    );
+    assert!(
+        content.contains("stack: rust"),
+        "the document is embedded: {content}"
+    );
+
+    // The document is the record's payload verbatim under a fixed header: the
+    // scene never re-formats or duplicates the map.
+    let (header, document) = content
+        .split_once("---\n")
+        .unwrap_or_else(|| panic!("the scene has a header separator: {content}"));
+    let record = embedded(&storage)
+        .get("code/repo-map", "repo-map:summary")
+        .unwrap()
+        .unwrap();
+    assert_eq!(document, record.payload, "document embedded verbatim");
+    assert!(
+        header.contains("record: code/repo-map::repo-map:summary"),
+        "the header names its source record: {header}"
+    );
+
+    // Budget: the document keeps the Aider class and the scene adds only the
+    // fixed header on top.
+    let document_tokens = document.chars().count().div_ceil(4);
+    let scene_tokens = content.chars().count().div_ceil(4);
+    assert_eq!(
+        document_tokens as u64,
+        projection["projection"]["token_estimate"]
+            .as_u64()
+            .expect("the projection reports its token estimate"),
+        "the reported size is the embedded document's size"
+    );
+    assert!(
+        document_tokens <= REPO_MAP_BUDGET_TOKENS,
+        "the injected document stays in the Aider class (MGR-22 §3.5): {document_tokens} tokens"
+    );
+    assert!(
+        scene_tokens <= document_tokens + SCENE_HEADER_TOKENS,
+        "the scene is the document plus a fixed header: {scene_tokens} vs {document_tokens} + {SCENE_HEADER_TOKENS}"
+    );
+}
