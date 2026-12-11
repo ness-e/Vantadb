@@ -6,12 +6,13 @@
   "engines": {
     "node": ">=22.19"
   },
-  "main": "dist/vantadb.js",
-  "types": "dist/vantadb.d.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/vantadb.d.ts",
-      "import": "./dist/vantadb.js"
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/browser.js",
+      "import": "./dist/index.js"
     },
     "./types": {
       "types": "./dist/types.d.ts",
@@ -19,7 +20,7 @@
     },
     "./native": {
       "types": "./vendor/native/index.d.ts",
-      "browser": null,
+      "browser": "./dist/native.browser.js",
       "import": "./vendor/native/index.js"
     },
     "./wasm": {

@@ -13,7 +13,7 @@
 // Wired into `.github/workflows/release-npm-61.yml` (publish-ts) after build,
 // before publish. Run locally: `node scripts/smoke-pack.mjs` from vantadb-ts/.
 import { execSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,35 +81,18 @@ try {
     );
   }
   console.log(`[smoke] engines ok: ${JSON.stringify(manifest.engines)}`);
-  const wasmDep = manifest.dependencies?.["vantadb-wasm"];
-  if (typeof wasmDep === "string" && wasmDep.startsWith("file:")) {
-    const localPkg = join(root, "..", "vantadb-wasm", "pkg", "package.json");
-    if (!existsSync(localPkg)) {
-      throw new Error(
-        `vantadb-wasm dep is "${wasmDep}" but no local pkg build exists to derive a version from`,
-      );
-    }
-    const wasmVer = JSON.parse(readFileSync(localPkg, "utf8")).version;
-    manifest.dependencies["vantadb-wasm"] = `^${wasmVer}`;
-    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-    console.log(`[smoke] rewrote vantadb-wasm dep -> ^${wasmVer}`);
-  }
-
-  // --pack-destination overwrites the original tgz in tmp with the fixed one.
-  execSync(`npm pack --pack-destination "${tmp}"`, { cwd: pkgDir, stdio: "ignore" });
-  const fixedTgz = `${manifest.name.replace("/", "-")}-${manifest.version}.tgz`;
 
   // 3. Install in the clean temp dir + minimal quickstart.
   const app = mkdtempSync(join(tmpdir(), "vantadb-smoke-app-"));
   try {
     writeFileSync(join(app, "package.json"), JSON.stringify({ private: true }));
-    installWithRetry(join(tmp, fixedTgz), app);
+    installWithRetry(join(tmp, tgzName), app);
     console.log("[smoke] tarball installed cleanly");
 
     writeFileSync(
       join(app, "quickstart.mjs"),
       [
-        'import { Client } from "vantadb";',
+        'import { Client, NativeVantaDB } from "vantadb";',
         "",
         "const db = Client.create();",
         'const rec = db.put({ namespace: "smoke", key: "k", payload: "hello" });',
@@ -117,6 +100,13 @@ try {
         'const got = db.get({ namespace: "smoke", key: "k" });',
         'if (!got || got.payload !== "hello") throw new Error("get did not return the record");',
         "db.close();",
+        "// native backend: the same tarball must load the vendored .node",
+        "const native = await NativeVantaDB.connect(':memory:');",
+        'const nrec = await native.put({ namespace: "smoke", key: "k", payload: "hello" });',
+        'if (nrec.payload !== "hello") throw new Error("native put returned wrong payload");',
+        'const ngot = await native.get({ namespace: "smoke", key: "k" });',
+        'if (!ngot || ngot.payload !== "hello") throw new Error("native get did not return the record");',
+        "await native.close();",
         'console.log("SMOKE OK");',
         "",
       ].join("\n"),
@@ -126,7 +116,7 @@ try {
     rmSync(app, { recursive: true, force: true });
   }
 
-  console.log(`[smoke] PASSED (${fixedTgz})`);
+  console.log(`[smoke] PASSED (${tgzName})`);
 } catch (e) {
   failed = true;
   console.error(`[smoke] FAILED: ${e.message}`);
