@@ -1077,7 +1077,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-1086` | 🟡 Media | **el recall del agente no consulta el namespace de código: sin provider de contexto** | `vanta-memory/src/core/context_engine/` | 🟠 1-2sem | 🟡 Media | 🆕 Pendiente | En el recall se podría buscar también en el índice de código con la misma búsqueda híbrida y fusionar los resultados (RRF), para que el agente mencione/use el código sin pedirlo explícitamente. Es la parte que cambia el producto de verdad. **Medición:** `rg -n 'repo-map\|code_index\|code:' vanta-memory/src/core/context_engine` → 0. | Origen: cierre indexador 2026-12-08 (tarea B) | Ver: `FIND-1085`, `FIND-1087` |
 | `FIND-1087` | 🟡 Media | **no hay enlace bidireccional memoria↔símbolo de código** | `src/sdk/api/graph.rs` (`LABEL_DERIVED_FROM`) · `vanta-memory/src/core/conversation/` | 🟡 2-3d | 🟡 Media | 🆕 Pendiente | Cuando el agente captura algo sobre un archivo/función, el recuerdo debería ligarse al símbolo (arista `about` o `derived_from` inverso) para poder navegar del recuerdo al código y del código a lo que el agente aprendió de él. Hoy el único linaje es símbolo→archivo. **Medición:** `rg -n '"about"' src/ vanta-memory/src/` → 0. | Origen: cierre indexador 2026-12-08 (tarea C) | Ver: `FIND-1086` |
 
 ## Media 2026-12-08 - paridad de los bindings JS/TS antes de unificar (5)

@@ -1933,3 +1933,5 @@ resultado aunque el codigo "funcione".
 - `FIND-1078` - repo-map proyectado a scene con frescura, idempotente; `code_repo_map_scene` cableada como absorbed de scene_write - `9ea10d436`
 
 - `FIND-1085` - consumo de la scene del repo-map verificado (scene_list/query/read con frescura y budget) - `abe1ee4a2`; flake de memory_scheduler -> `FIND-1100`
+
+- `FIND-1086` - provider de contexto opt-in: el recall consulta el indice de codigo y fusiona por RRF con budget y etiqueta de origen - `26fa6e3b7`
