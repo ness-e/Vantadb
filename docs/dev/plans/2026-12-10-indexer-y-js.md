@@ -12,7 +12,7 @@ description: "40 tareas de las features vantadb-code y JS-01/02 en waves seriali
 > **Estado:** ⬜ NO INICIADO
 > **Fuente:** lote del usuario (lista de IDs, 2026-12-10) + `docs/dev/research/find-299-code-indexing-analysis.md` + `docs/dev/research/js-01-unificacion-paquetes.md`
 > **Regla del lote:** `todas se ejecutan` · **Fuente del lote:** `usuario` (lista de IDs recibida en la sesión del 2026-12-10)
-> **Autonomous:** false
+> **Autonomous:** true
 
 > **Regla del lote (obligatoria — H-05):** las 40 tareas salen del lote que definió el usuario:
 > todas se ejecutan. Cada fila es ✅ DO o declara su **prerrequisito** (2FA del owner, token,
@@ -63,7 +63,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
-| FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⏳ EN PROGRESO |
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ⬜ PENDING |
@@ -1379,5 +1379,18 @@ evidencia: [claim: el puente nace del AST (atributo tauri::command y invoke con 
 invariantes: references/calls/handles intactos; literal-only; ambiguo sin arista; out-edges por dueño; orden determinista
 deuda: solo Tauri (Swift/ObjC/RN/Expo no testeables en Windows); forma global de invoke no detectada; #[command] importado no detectado; invoke por nombre sin origen Tauri (F3); sin retry para invocador saltado por hash ni barrido entrante (F4)
 Próxima tarea si completa: FIND-1071
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1071 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1071: tools implementations y cycles
+Estado: in-progress
+Última acción: code_cycles implementada en vantadb-mcp/src/code.rs (definición + dispatch + Tarjan iterativo); 5 unit tests verdes; 4 tests de integración RED solo por el dispatch de handlers/tools.rs; fmt y clippy verdes. code_implementations NO implementada: sin aristas implements/extends (rg → 0).
+Resultado: PARTIAL
+Próxima acción: Aplicar 1 línea en vantadb-mcp/src/handlers/tools.rs:4007-4008 (registrar code_cycles en el match) y re-correr cargo test -p vantadb-mcp --test code_index_tests code_cycles
+Contrato: verificacion: cargo test -p vantadb-mcp --test code_index_tests → 34 passed / 4 failed (Tool not found: code_cycles); cargo test -p vantadb-mcp --lib → 56 passed; cargo fmt --check -p vantadb-mcp ✅; cargo clippy -p vantadb-mcp --all-targets -- -D warnings ✅
+Próxima tarea si completa: FIND-1074
 === END RECITATION ===
 ~~~
