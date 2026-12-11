@@ -13,9 +13,12 @@
 //   node dev-tools/check-bindings-parity.mjs --update  # rewrite the snapshot
 //   node dev-tools/check-bindings-parity.mjs --json    # machine output
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = process.cwd();
+// Repo root from the script location, not cwd: the gate runs from the repo
+// root in CI but also from `vantadb-ts/` (and from the pre-commit hook).
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "docs/api/bindings-parity.json");
 
 const SURFACES = {
