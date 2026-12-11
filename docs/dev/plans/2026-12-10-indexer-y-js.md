@@ -66,7 +66,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
-| FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
@@ -1411,6 +1411,19 @@ Estado: completed
 Resultado: OK
 Próxima acción: ninguno en esta tarea; el cableado de budget_for al writer/context assembly es de FIND-1078/FIND-1085 y la medicion del numero final de FIND-1080
 Contrato: verificacion: campaign_verify_cmd 'cargo test -p vantadb-code' -> passed (exit 0, 114 passed, 0 failed, 605s) | cargo fmt --check OK | cargo clippy -p vantadb-code --all-targets -- -D warnings OK. evidencia: (1) budget_for(0)=4096 > budget_for(N) para N>0, floor 256 verificado en test y en compile-time (confianza alta). (2) render_repo_map respeta el budget dado: token_estimate <= budget_for(0) y <= budget_for(5), mas budget conserva mas chars, truncacion declarada (confianza alta). (3) mismo (root, files, max_tokens) -> mismo documento, assert de igualdad (confianza alta). (4) REPO_MAP_MAX_TOKENS sigue 1000: el writer de lib.rs:1786 y sus tests no cambian; repo_map es modulo privado, sin superficie publica (confianza alta). invariantes: render_repo_map determinista para el mismo input; truncacion siempre declarada; REPO_MAP_MAX_TOKENS == 1000; modulo privado sin re-export. deuda: ninguna. queda_pendiente: el verify full del workspace tiene 2 fallos pre-existentes ajenos al cambio (vantadb-mcp tool-count 87 vs 86, y self_index_end_to_end timeout 180s bajo nextest cuando bajo cargo test tarda 462s y pasa) y docs-coverage falla por gaps pre-existentes (src/error.rs, skills mirror); la Medicion de la fila del plan (linea 450) cita DEFAULT_MAX_TOKENS, que no existe (el nombre real es REPO_MAP_MAX_TOKENS) - corregirla es del orquestador (plan file fuera de zona).
+Próxima tarea si completa: FIND-1078
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1082 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1082: unificar validación de path MCP/HTTP
+Estado: completed
+Última acción: Validador único validate_index_root en el core; MCP y HTTP lo usan; golden +1; review P2-01 approve; commit b6713952f
+Resultado: OK
+Próxima acción: ninguno (tarea cerrada); siguiente del plan: FIND-1078
+Contrato: cargo test -p vantadb-mcp exit 0; cargo test -p vantadb-server --test server 24/24; fmt/clippy limpios; rg ParentDir en los 2 handlers -> 0
 Próxima tarea si completa: FIND-1078
 === END RECITATION ===
 ~~~
