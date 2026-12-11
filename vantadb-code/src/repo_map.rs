@@ -599,4 +599,14 @@ mod tests {
         assert!(!rendered.truncated);
         assert!(rendered.token_estimate <= budget_for(0));
     }
+
+    #[test]
+    fn repo_map_record_contract_is_pinned_for_consumers() {
+        // Cross-crate contract: `vantadb-mcp/src/scenes.rs` mirrors these two
+        // values to project the record into the L2 scene `repo-map`
+        // (FIND-1078). Changing either silently orphans that consumer, so the
+        // change must be deliberate and the mirror updated.
+        assert_eq!(REPO_MAP_KEY, "repo-map:summary");
+        assert_eq!(repo_map_namespace("code"), "code/repo-map");
+    }
 }
