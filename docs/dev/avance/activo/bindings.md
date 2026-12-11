@@ -1931,3 +1931,5 @@ resultado aunque el codigo "funcione".
 - `FIND-1082` - validacion de path unificada en `vantadb::storage::validate_index_root` (MCP y HTTP comparten una sola verdad) - `b6713952f`; tercera copia en wiki.rs -> `FIND-1099`
 
 - `FIND-1078` - repo-map proyectado a scene con frescura, idempotente; `code_repo_map_scene` cableada como absorbed de scene_write - `9ea10d436`
+
+- `FIND-1085` - consumo de la scene del repo-map verificado (scene_list/query/read con frescura y budget) - `abe1ee4a2`; flake de memory_scheduler -> `FIND-1100`
