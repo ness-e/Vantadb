@@ -17,7 +17,7 @@ export default defineConfig({
     testTimeout: 30000,
     server: {
       deps: {
-        external: [/vantadb-wasm/],
+        external: [/vantadb-wasm/, /vendor[\\/]wasm/],
       },
     },
     coverage: {
