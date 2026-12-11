@@ -989,6 +989,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   | M   | Tamano real del tarball                                                      | 4.6 MB packed / 13.1 MB unpacked con 1 .node; ADR actualizada | npm pack --dry-run                          |
   | E   | Workflow npm unico (wasm + nativo 7x + un publish)                           | release-npm.yml reemplaza los dos; fan-out actualizado        | prettier parse + gate portado               |
   | F   | Manifest y gates a 1 paquete npm                                             | 1 entrada npm; gates verdes                                   | check-npm-versions + sync-workspace-version |
+  | G   | Docs: un solo paquete y backend nativo                                       | check-docs all clear; check-links 0                           | node scripts/docs/check-docs.mjs            |
 
   **Notas:** steps A-M de `docs/dev/research/js-01-unificacion-paquetes.md` §6 (A ADR ✅, B vendor
   wasm, C vendor nativo+exports, D tipos, E workflow, F manifest, G docs, H retiro owner, I smoke, J
