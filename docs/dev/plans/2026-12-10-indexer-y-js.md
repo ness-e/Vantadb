@@ -40,12 +40,20 @@ description: "40 tareas de las features vantadb-code y JS-01/02 en waves seriali
 
 | Resultado | Count |
 |-----------|-------|
-| ✅ DO | 40 |
+| ✅ DO | 32 |
 | 🟡 DEFER | 0 |
 | ❌ SKIP | 0 |
 | 🔴 BLOQUEADO | 0 |
 
-Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas pendientes
+Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas pendientes
+
+
+> **plan-adjust [2026-12-11]:** los IDs `JS-01A`..`JS-01M` no son parseables por el campaign
+> server (`TASK_ID_RE` exige terminar en dígitos), así que el claim los saltaba: se colapsan en
+> la tarea única `JS-01` (sus pasos A-M viven en el task file) y la paridad se desglosa en las
+> filas reales del Backlog `FIND-1091`..`FIND-1095`.
+> - ⬆️ uphill antes: no se podía reclamar el carril JS · después: 2 incógnitas (CJS, tamaño).
+> - ⬇️ downhill antes: 40 · después: 32.
 
 ## Tasks
 
@@ -53,13 +61,19 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
+| JS-01 | 0 | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11) | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md` | 3d | 🔴 | 🔴 | 🟦 | ⬜ PENDING |
+| FIND-1091 | 1 | `vantadb-node/src/` | JS-01 | `cargo check -p vantadb_native` | `docs/dev/tasks/FIND-1091.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1092 | 2 | `vantadb-ts/src/` | FIND-1091 | `npx tsc --noEmit` | `docs/dev/tasks/FIND-1092.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1093 | 3 | `vantadb-ts/src/` · `vantadb-node/src/` | FIND-1092 | `npx tsc --noEmit` | `docs/dev/tasks/FIND-1093.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1094 | 4 | `vantadb-node/src/` | FIND-1093 | `cargo check -p vantadb_native` | `docs/dev/tasks/FIND-1094.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1095 | 5 | `docs/api/BINDINGS_NAMESPACES.md` · `docs/api/parity.md` | FIND-1091..1094 | `node scripts/docs/check-links.mjs` | `docs/dev/tasks/FIND-1095.md` | 1d | 🟢 | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1088 | 1 | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs` | — | `cargo test -p vantadb-code` + test de frescura | `docs/dev/tasks/FIND-1088.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1073 | 2 | `src/server/` · `vantadb-code/src/watch.rs` | FIND-1088 | `cargo test -p vantadb-server --test server` | `docs/dev/tasks/FIND-1073.md` | 3d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
-| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
-| FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
+| FIND-1075 | 3 | `src/sdk/api/graph.rs` · `docs/dev/research/` | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph` | `docs/dev/tasks/FIND-1075.md` | 3d | 🔴 | 🟡 | 🟧 | ✅ COMPLETED |
+| FIND-1076 | 4 | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs` | FIND-1075 | `cargo test -p vantadb-code` con tests de call-site | `docs/dev/tasks/FIND-1076.md` | 3d | 🔴 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1077 | 5 | `vantadb-code/src/lib.rs` | FIND-1076 | `cargo test -p vantadb-code` con `tested_by` | `docs/dev/tasks/FIND-1077.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
+| FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🔴 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
@@ -69,28 +83,14 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⏳ EN PROGRESO |
 | FIND-1085 | 16 | `vantadb-mcp/src/scenes.rs` | FIND-1078 | `cargo test -p vantadb-mcp` con scene | `docs/dev/tasks/FIND-1085.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
+| FIND-1086 | 17 | `vanta-memory/src/core/context_engine/` | FIND-1085 | `cargo test -p vanta-memory` con provider | `docs/dev/tasks/FIND-1086.md` | 3d | 🔴 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1087 | 18 | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/` | FIND-1086 | test de enlace bidireccional | `docs/dev/tasks/FIND-1087.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
+| FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🔴 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ✅ COMPLETED |
 | FIND-1067 | 23 | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura) | decisión del owner | análisis escrito + decisión (sin cambiar firma) | `docs/dev/tasks/FIND-1067.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| JS-01A | 0 | `docs/dev/architecture/adr/` (ADR nueva) | decisión del owner | ADR firmada; cita `js-01-unificacion-paquetes.md` §9/§10 | `docs/dev/tasks/JS-01A.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01L | 0 | `docs/api/BINDINGS_PARITY.md` · `dev-tools/check-bindings-parity.mjs` | JS-01A | `node dev-tools/check-bindings-parity.mjs` → 0 | `docs/dev/tasks/JS-01L.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01N | 1 | `vantadb-ts/src/` · `vantadb-node/src/` · `vantadb-wasm/src/` | JS-01L | `npx tsc --noEmit` + tests de paridad | `docs/dev/tasks/JS-01N.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
-| JS-01B | 2 | `vantadb-ts/` · `vantadb-wasm/pkg` · `dev-tools/build-wasm-types.mjs` · `dev-tools/fix-wasm-pkg-files.mjs` | JS-01A | `npm pack --dry-run` incluye wasm, `.d.ts` y snippets | `docs/dev/tasks/JS-01B.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01C | 3 | `vantadb-ts/package.json` · `vantadb-node/` · `scripts/patch-exports.mjs` | JS-01A | import Node carga nativo; bundle browser sin `.node` | `docs/dev/tasks/JS-01C.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
-| JS-01D | 4 | `vantadb-ts/src/types.ts` · `vantadb-ts/src/index.ts` | JS-01B · JS-01C | `npx tsc --noEmit` + tipos únicos | `docs/dev/tasks/JS-01D.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01J | 5 | `vantadb-ts/package.json` (exports/engines) · build CJS | JS-01C | `require('vantadb')` en el rango declarado de engines | `docs/dev/tasks/JS-01J.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01K | 6 | `vantadb-node/tests/electron/` · paquete unificado | JS-01C | `test:electron:asar` verde | `docs/dev/tasks/JS-01K.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01E | 7 | `.github/workflows/release-npm*.yml` · `.github/workflows/release.yml` | JS-01B · C · D | un solo workflow; `actionlint` 0 | `docs/dev/tasks/JS-01E.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
-| JS-01F | 8 | `release-manifest.json` · `scripts/docs/sync-workspace-version.mjs` · `scripts/docs/check-npm-versions.mjs` | JS-01E | `verify-release.ps1` espera 1 entrada npm | `docs/dev/tasks/JS-01F.md` | 1d | 🟢 | 🟡 | 🟦 | ⬜ PENDING |
-| JS-01G | 9 | `docs/api/TS_SDK.md` · `NODE_SDK.md` · `BINDINGS_NAMESPACES.md` · READMEs · `llms.txt` | JS-01D | check-docs/check-links verdes | `docs/dev/tasks/JS-01G.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01M | 10 | `js-01-unificacion-paquetes.md` (número) · artefacto de medición | JS-01B · C | `npm pack --dry-run` con tamaño reportado | `docs/dev/tasks/JS-01M.md` | 1d | 🟢 | 🟡 | 🟦 | ⬜ PENDING |
-| JS-01I | 11 | `skills/vantadb-mcp/assets/hooks/tests/` (smoke script) | JS-01E | publint + attw + import Node/browser verdes | `docs/dev/tasks/JS-01I.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
-| JS-01H | 12 | npm registry (fuera del repo) | JS-01E · JS-01G | `npm deprecate` ambos paquetes (2FA owner) | `docs/dev/tasks/JS-01H.md` | 1d | 🟢 | 🟡 | 🟦 | ⬜ PENDING |
-| JS-02 | 13 | `vantadb-ts/src/` (diseño) · `docs/dev/research/` | JS-01D | diseño escrito + ADR propuesta | `docs/dev/tasks/JS-02.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
+| JS-02 | 13 | `vantadb-ts/src/` (diseño) · `docs/dev/research/` | JS-01D | diseño escrito + ADR propuesta | `docs/dev/tasks/JS-02.md` | 3d | 🔴 | 🟡 | 🟧 | ⬜ PENDING |
 
 
 ### Task 1: FIND-1033 — accessor público del conteo de frames WAL
@@ -768,385 +768,169 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 
   **Notas:** Decisión owner 2026-12-08: dejarlo fuera y planificar su análisis (esta tarea).
 
-### Task 26: JS-01A — ADR de distribución unificada
+### Task 26: JS-01 - Unificar la distribucion JS/TS en un unico paquete publico
 
-- **Verificación real:** No existe ADR de la unificación; las decisiones D1-D7 están en la spec §9 sin ADR firmada (`docs/dev/architecture/adr/` no tiene el tema).
-- **Medición:** `rg -l 'unificación JS\|fat single package' docs/dev/architecture/adr/` → 0
-- **Gate Justificación:** Es una decisión arquitectónica registrable: el owner la firma (Regla 5: el ADR lo articula el humano).
+- **Verificación real:** 3 paquetes npm vivos (vantadb, vantadb-wasm, vantadb-node) en 0.10.0; `vantadb-ts/package.json:11-27` sin condiciones browser/node y `:65` con dependencia dura del nativo.
+- **Medición:** `npm view vantadb-wasm version` -> 0.10.0 · `npx publint` en vantadb-ts -> 2 errores (deps file:) · `npx @arethetypeswrong/cli --pack .` -> node10 falla, node16-CJS avisa ESM.
+- **Gate Justificación:** decisión arquitectónica del owner registrada en ADR-0068 (accepted 2026-12-11): un paquete, dos backends internos, tipos TS como fuente unica, paridad obligatoria (D4).
 - **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. ADR con una sola opción · 2. divergencia con la spec §9
-- **Pre-mortem:** La ADR se escribe sin alternativas y el próximo agente repropone el modelo B; o contradice D1-D7.
+- **Top 3 riesgos:** publish npm roto (3 incidentes del 0.9.0) · `.node` en asar de Electron · require/CJS contra engines.
+- **Pre-mortem:** el workflow unico publica sin todos los `.node`; el bundle de navegador intenta cargar el binario nativo; el tarball hereda `os`/`cpu` y no instala en edge.
 - **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 1 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** documentation-and-adrs, documentation-skill
-- **MCP:** campaign_verify_cmd
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (engines/CJS, tamano real) · ⬇️ 9 steps (A-M de la spec, sin N que va a FIND-1091..1095)
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release gated (publish npm)
+- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, shipping-and-launch, incremental-implementation, doubt-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
+- **MCP:** campaign_verify_cmd · metasearch/webfetch (npm docs) · playwright (smoke browser)
 
   **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |--------------|--------|------------------------|---------------|
-  | 🟢×🟡 | ADR que no decide | incluir las 2 opciones (fat vs platform packages) con tradeoff | review owner |
-  | 🟢×🟢 | desactualizada | citar la spec y su fecha; supersedes si cambia | cierre |
+  | 🟠×🔴 | publish sin todos los `.node` | portar el gate `Verify all targets present` | JS-01E |
+  | 🟡×🔴 | bundle de browser con el binario nativo | condición `browser` PRIMERO en exports + smoke Vite | JS-01C |
+  | 🟡×🟡 | tarball que no instala fuera de win/darwin/linux | no heredar `os`/`cpu` (D5) | JS-01C |
 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | - | - | - | - |
 
-  **Notas:** Bloquea el carril JS; lo firma el owner.
+  **Notas:** steps A-M de `docs/dev/research/js-01-unificacion-paquetes.md` §6 (A ADR ✅, B vendor wasm, C vendor nativo+exports, D tipos, E workflow, F manifest, G docs, H retiro owner, I smoke, J require/CJS, K Electron, L matriz, M tamano). El paso N (paridad) se desglosa en FIND-1091..1095. H-02: la fila se re-mide al cerrar.
 
-### Task 27: JS-01L — matriz de paridad de bindings con gate
+### Task 27: FIND-1091 - search_vector en el binding nativo
 
-- **Verificación real:** Los `.d.ts` medidos dan 67 métodos wasm y 52 TS mientras `BINDINGS_NAMESPACES.md` cuenta 55 y 49; no hay matriz única ni gate.
-- **Medición:** `rg -c 'export' vantadb-wasm/src/vantadb_wasm.d.ts` vs el conteo del doc → divergen
-- **Gate Justificación:** Es herramienta de verificación (docs + script), no cambia el producto; D4 la hace obligatoria.
+- **Verificación real:** ver el bloque de JS-01 y la spec `js-01-unificacion-paquetes.md`.
+- **Medición:** la de la fila FIND-1091 en `docs/dev/Backlog.md`.
+- **Gate Justificación:** paridad obligatoria (D4 de la ADR-0068): cierra un gap declarado antes de unificar.
 - **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. parsear `.d.ts` generados con regex frágil · 2. matriz que se desactualiza igual
-- **Pre-mortem:** El script cuenta líneas `export` y se rompe con un cambio de formato del generador; o nadie lo corre en CI.
+- **Top 3 riesgos:** el nativo no expone la busqueda ANN cruda
+- **Pre-mortem:** el gap se declara cerrado sin test de paridad que lo fije.
 - **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** documentation-skill, rust-write-tests (para el script), api-and-interface-design
-- **MCP:** campaign_verify_cmd
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟡×🟡 | parser frágil | test del propio script con fixtures de los 3 .d.ts | test |
-  | 🟢×🟡 | no gatea nada | job de CI que lo corre, no solo script local | CI |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** D4 = paridad obligatoria: esta es su base mecánica.
-
-### Task 28: JS-01N — cerrar los gaps de paridad
-
-- **Verificación real:** Gaps medidos: `search_vector` ausente en nativo; capa cognitiva no envuelta en TS; `embed_texts`/`verify_export_integrity` inexistentes en ambas rutas; export/import y audit/repair solo en wasm (`FIND-1091`…`1094`).
-- **Medición:** Las 4 filas de paridad registradas en `docs/dev/Backlog.md` (FIND-1091..1094) con su comando cada una
-- **Gate Justificación:** D4 decidió paridad obligatoria antes de unificar: este es el prerrequisito de producto del carril JS.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. implementar 4 capacidades en 3 superficies · 2. cambios de firma en bindings · 3. tests de paridad incompletos
-- **Pre-mortem:** Cada gap requiere tocar Rust de bindings y el plan lo estima en 3 días; se agota el appetite y queda a medias.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 3 incógnitas · ⬇️ 6 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
+- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
 - **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
-- **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
+- **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |--------------|--------|------------------------|---------------|
-  | 🟠×🔴 | cambio de superficie pública en bindings | Gate D por símbolo público nuevo + golden | Gate D |
-  | 🟡×🟡 | paridad parcial sin test | cada gap con su test de paridad en la matriz | JS-01L |
+  | 🟡×🟡 | cambio de superficie pública sin golden | regenerar public-api con el comando del task file | cierre |
+  | 🟢×🟡 | paridad declarada sin test | test de paridad en la matriz (JS-01L) | test |
 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | - | - | - | - |
 
-  **Notas:** Si no cabe entero, se divide por gap (1091, 1092, 1093, 1094) con el plan intacto.
+  **Notas:** paso `FIND-1091` de la matriz de paridad (JS-01L en la spec). Sin commit hasta verify.
 
-### Task 29: JS-01B — vendor del build WASM dentro de `vantadb`
+### Task 28: FIND-1092 - capa cognitiva envuelta en TS
 
-- **Verificación real:** Hoy el `.wasm` no viaja en el tarball de `vantadb`: lo aporta la dependencia `vantadb-wasm@^X` (`smoke-pack.mjs:84-95`).
-- **Medición:** `npm pack --dry-run` en `vantadb-ts` → sin `.wasm` hoy
-- **Gate Justificación:** Cambio de empaquetado con contrato mecánico (contenido del tarball); sin usuarios activos (90/95/54 descargas npm medidas).
+- **Verificación real:** ver el bloque de JS-01 y la spec `js-01-unificacion-paquetes.md`.
+- **Medición:** la de la fila FIND-1092 en `docs/dev/Backlog.md`.
+- **Gate Justificación:** paridad obligatoria (D4 de la ADR-0068): cierra un gap declarado antes de unificar.
 - **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. `snippets/` fuera del tarball (rompió 0.6.0) · 2. `.d.ts` autogenerado con any · 3. .wasm sin incluir
-- **Pre-mortem:** Se copia el `pkg` sin `snippets/` y el import falla en runtime; o el `.d.ts` generado pisa el escrito a mano.
+- **Top 3 riesgos:** memory_recall/context_assemble/consolidate/reinforce solo en nativo
+- **Pre-mortem:** el gap se declara cerrado sin test de paridad que lo fije.
 - **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** incremental-implementation, git-workflow-and-versioning, security-and-hardening
-- **MCP:** campaign_verify_cmd · playwright (smoke browser)
+- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
+- **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |--------------|--------|------------------------|---------------|
-  | 🟠×🔴 | snippets omitidos | `fix-wasm-pkg-files.mjs` sobre el vendored + `npm pack --dry-run` como gate | test |
-  | 🟡×🟡 | `.d.ts` con any | `build-wasm-types.mjs --check` | gate |
+  | 🟡×🟡 | cambio de superficie pública sin golden | regenerar public-api con el comando del task file | cierre |
+  | 🟢×🟡 | paridad declarada sin test | test de paridad en la matriz (JS-01L) | test |
 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | - | - | - | - |
 
-  **Notas:** 
+  **Notas:** paso `FIND-1092` de la matriz de paridad (JS-01L en la spec). Sin commit hasta verify.
 
-### Task 30: JS-01C — vendor del nativo y exports condicionales
+### Task 29: FIND-1093 - embed_texts y verify_export_integrity en ambas rutas
 
-- **Verificación real:** `vantadb-ts/package.json:11-27` no tiene condiciones `browser`/`node`; declara `vantadb-node` como dependencia dura incluso para navegador (`:65`).
-- **Medición:** `rg -n 'browser' vantadb-ts/package.json` → 0
-- **Gate Justificación:** Superficie pública de empaquetado (exports) con contrato mecánico y decisión D3/D5 ya tomada por el owner.
+- **Verificación real:** ver el bloque de JS-01 y la spec `js-01-unificacion-paquetes.md`.
+- **Medición:** la de la fila FIND-1093 en `docs/dev/Backlog.md`.
+- **Gate Justificación:** paridad obligatoria (D4 de la ADR-0068): cierra un gap declarado antes de unificar.
 - **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. el bundler de navegador mete el `.node` · 2. heredar `os`/`cpu` bloquea plataformas · 3. loader napi pierde el alias VantaDB
-- **Pre-mortem:** Sin `browser` primero, Vite intenta bundlear el `.node` y falla; o el `os/cpu` heredado impide instalar en edge.
+- **Top 3 riesgos:** la doc los promete y no existen
+- **Pre-mortem:** el gap se declara cerrado sin test de paridad que lo fije.
 - **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 4 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** incremental-implementation, security-and-hardening, source-driven-development
-- **MCP:** metasearch/webfetch (Node exports docs), campaign_verify_cmd · playwright
+- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
+- **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |--------------|--------|------------------------|---------------|
-  | 🟠🔴 | bundle de browser roto | condición `browser` PRIMERO + smoke con Vite | test |
-  | 🟡×🟡 | alias VantaDB perdido | `patch-exports.mjs` sobre el loader embebido | gate |
+  | 🟡×🟡 | cambio de superficie pública sin golden | regenerar public-api con el comando del task file | cierre |
+  | 🟢×🟡 | paridad declarada sin test | test de paridad en la matriz (JS-01L) | test |
 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | - | - | - | - |
 
-  **Notas:** D5: no heredar `os`/`cpu`. D7: Windows ARM usa WASM.
+  **Notas:** paso `FIND-1093` de la matriz de paridad (JS-01L en la spec). Sin commit hasta verify.
 
-### Task 31: JS-01D — un solo tipo de entrada
+### Task 30: FIND-1094 - export/import y audit/repair en nativo
 
-- **Verificación real:** Hoy hay 3 superficies `.d.ts` (wasm a mano 1.008 L, node generado 805 L, TS 59 exports). D2 decidió que TS es la única pública.
-- **Medición:** `ls vantadb-wasm/src/vantadb_wasm.d.ts vantadb-node/index.d.ts vantadb-ts/src/types.ts` → 3 superficies
-- **Gate Justificación:** Cambio de tipos que puede ser breaking para importadores: contrato mecánico `tsc --noEmit` y sin usuarios activos.
+- **Verificación real:** ver el bloque de JS-01 y la spec `js-01-unificacion-paquetes.md`.
+- **Medición:** la de la fila FIND-1094 en `docs/dev/Backlog.md`.
+- **Gate Justificación:** paridad obligatoria (D4 de la ADR-0068): cierra un gap declarado antes de unificar.
 - **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. romper imports `./native` o `./types` · 2. tipos que no cubren el nativo
-- **Pre-mortem:** Se borra `./types` y un ejemplo del repo deja de compilar; se detecta con `tsc` del repo, no con el paquete.
+- **Top 3 riesgos:** solo existen en wasm
+- **Pre-mortem:** el gap se declara cerrado sin test de paridad que lo fije.
 - **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 3 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** api-and-interface-design, source-driven-development, test-driven-development
-- **MCP:** campaign_verify_cmd
+- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
+- **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |--------------|--------|------------------------|---------------|
-  | 🟡×🟡 | breaking en subpaths | conservar `./native` y `./wasm` (D3), alias de `./types` | test |
-  | 🟢×🟡 | tipos incompletos | generar desde los `.d.ts` internos en la matriz | JS-01L |
+  | 🟡×🟡 | cambio de superficie pública sin golden | regenerar public-api con el comando del task file | cierre |
+  | 🟢×🟡 | paridad declarada sin test | test de paridad en la matriz (JS-01L) | test |
 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | - | - | - | - |
 
-  **Notas:** 
+  **Notas:** paso `FIND-1094` de la matriz de paridad (JS-01L en la spec). Sin commit hasta verify.
 
-### Task 32: JS-01J — cerrar require/CJS
+### Task 31: FIND-1095 - deriva de la documentacion de bindings
 
-- **Verificación real:** `attw --pack .` medido: node10 falla, node16-CJS avisa ESM, node16-ESM y bundler verdes. `require(esm)` está por defecto desde Node 22.12.0.
-- **Medición:** `npx @arethetypeswrong/cli --pack .` → node10 💀, node16 CJS ⚠️
-- **Gate Justificación:** Decisión de formato con contrato mecánico (`attw`); D1 no la cubre y la spec la deja al owner (JS-01J).
+- **Verificación real:** ver el bloque de JS-01 y la spec `js-01-unificacion-paquetes.md`.
+- **Medición:** la de la fila FIND-1095 en `docs/dev/Backlog.md`.
+- **Gate Justificación:** paridad obligatoria (D4 de la ADR-0068): cierra un gap declarado antes de unificar.
 - **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. doble paquete (dual package hazard) · 2. engines inconsistente con require
-- **Pre-mortem:** Un build CJS separado crea dos instancias del estado; o se declara `>=18` y `require` sigue roto en 18.
+- **Top 3 riesgos:** conteos y citas que no cuadran
+- **Pre-mortem:** el gap se declara cerrado sin test de paridad que lo fije.
 - **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 1 incógnitas · ⬇️ 2 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** api-and-interface-design, source-driven-development, test-driven-development
-- **MCP:** webfetch (Node 22.12 release notes), campaign_verify_cmd
+- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps pendientes
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development, api-and-interface-design, security-and-hardening
+- **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |--------------|--------|------------------------|---------------|
-  | 🟠×🟡 | dual package hazard | CJS que re-exporta el mismo estado o ESM-only con engines altos | diseño |
-  | 🟡×🟡 | engines mentiroso | test en Node 18/20/22 con el rango declarado | test |
+  | 🟡×🟡 | cambio de superficie pública sin golden | regenerar public-api con el comando del task file | cierre |
+  | 🟢×🟡 | paridad declarada sin test | test de paridad en la matriz (JS-01L) | test |
 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | - | - | - | - |
 
-  **Notas:** Node 22.12.0 habilitó require(esm) por defecto; el `>=22.19` actual es más estricto de lo necesario (verificado en la doc oficial).
-
-### Task 33: JS-01K — smoke de Electron con asar
-
-- **Verificación real:** Existen `test:electron:asar` y la devDep `@electron/asar`; la doc de Electron confirma que `process.dlopen` desempaca a un temporal, así que el `.node` funciona pero `asarUnpack` es la práctica recomendada.
-- **Medición:** `npm run test:electron:asar` (hoy sobre `vantadb-node`) → verde; sobre el paquete unificado no existe
-- **Gate Justificación:** Es un smoke, no un cambio de producto: contrato mecánico y bajo riesgo.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. AV/overhead por desempacar; 2. el paquete unificado cambia la ruta del `.node`
-- **Pre-mortem:** El test pasa con la ruta vieja y falla con el paquete unificado porque el loader cambió de sitio.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development
-- **MCP:** campaign_verify_cmd · playwright
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟡×🟡 | ruta del binario cambiada | probar el paquete empaquetado, no el source | test |
-  | 🟢×🟢 | electron-builder no soporta el layout | declarar Electron no soportado si falla (contrato alternativo) | decisión |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** Doc oficial: `--unpack *.node` es recomendable, no imprescindible.
-
-### Task 34: JS-01E — fusionar los workflows de release npm
-
-- **Verificación real:** Hoy son 2 workflows (`release-npm-wasm.yml` publica wasm+ts; `release-npm-node.yml` compila 7 targets) más el fan-out en `release.yml:198-202`.
-- **Medición:** `ls .github/workflows/release-npm*` → 2 ficheros
-- **Gate Justificación:** El release es un camino crítico con 3 publishes fallidos en un día: cambio grande, Gate D por contrato de release.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. romper el publish (trap 5 ETARGET) · 2. matriz 7/7 recortada · 3. permissions/OIDC
-- **Pre-mortem:** El workflow único publica antes de que todos los targets estén presentes; o el OIDC de npm se rompe por el cambio de job.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 2 incógnitas · ⬇️ 4 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release gated (release npm)
-- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, shipping-and-launch, incremental-implementation, doubt-driven-development
-- **MCP:** campaign_verify_cmd · gh (workflow run / actionlint)
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟠×🔴 | publish sin todos los `.node` | portar el gate `Verify all targets present` | test |
-  | 🟡×🔴 | secrets/OIDC | seguir `PUBLISH.md` y probar con `dry_run` | pre-flight |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** Leer `docs/dev/workflow/PUBLISH.md` antes de tocar nada (7 trampas del 0.9.0).
-
-### Task 35: JS-01F — manifiesto y scripts a un solo paquete
-
-- **Verificación real:** `release-manifest.json:34-38,80-82` lista 3 entradas npm; `check-npm-versions.mjs:43-60` gatea 2 manifiestos; `sync-workspace-version.mjs` incluye `vantadb-node`.
-- **Medición:** `rg -c 'vantadb-wasm\|vantadb-node' release-manifest.json` → >0
-- **Gate Justificación:** Cambio mecánico con gate propio (`verify-release.ps1`).
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. dejar un target huérfano en sync; 2. romper `--check` en pre-push
-- **Pre-mortem:** Se borra la entrada npm de wasm del manifiesto pero el lockfile sigue sincronizado y el gate de versiones falla.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, documentation-skill
-- **MCP:** campaign_verify_cmd
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟡×🟡 | targets huérfanos | `--check` en verde antes de commit | gate |
-  | 🟢×🟢 | docs con versiones viejas | regenerar índice | cierre |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** 
-
-### Task 36: JS-01G — documentación del paquete único
-
-- **Verificación real:** 3 READMEs y 3 docs API describen el modelo de paquetes separados; `llms.txt` referencia `vantadb-node`/`vantadb-wasm` como paquetes npm.
-- **Medición:** `rg -l 'vantadb-node\|vantadb-wasm' vantadb-ts/README.md vantadb-node/README.md vantadb-wasm/README.md docs/api/*.md` → varios
-- **Gate Justificación:** Docs-only con gate de links; no toca código.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. enlaces rotos al renombrar; 2. documentar algo que no existe aún
-- **Pre-mortem:** Se escribe la doc del paquete unificado antes de que exista y queda desincronizada de la realidad.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 3 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** documentation-skill, writing-guidelines, humanizer
-- **MCP:** campaign_verify_cmd
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟡🟡 | links rotos | check-links antes de commit | gate |
-  | 🟢🟢 | doc adelantada | documentar el estado de JS-01G, no prometer JS-01E | orden |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** 
-
-### Task 37: JS-01M — medir el tarball real
-
-- **Verificación real:** La spec estima 15-35 MB (3,96 MB wasm medido + ~7,5 MB de `.node` locales); no hay número del tarball final.
-- **Medición:** `npm pack --dry-run` → tamaño en bytes (hoy no incluye vendor)
-- **Gate Justificación:** Medición pura con contrato mecánico.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. tarball enorme para el registry; 2. medición en máquina distinta
-- **Pre-mortem:** El tarball supera lo esperado y el publish se vuelve lento; se documenta y se decide si migrar al modelo por plataforma.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 1 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** performance-optimization
-- **MCP:** campaign_verify_cmd
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟡🟡 | tamaño mayor al estimado | publicar el número y reevaluar el modelo B | decisión |
-  | 🟢🟢 | medición no reproducible | comando y entorno documentados (Regla 11) | cierre |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** 
-
-### Task 38: JS-01I — smoke integral pre-publish
-
-- **Verificación real:** `publint` hoy falla con 2 errores (deps `file:`) y `attw` avisa en node16-CJS: son los gates a poner en verde.
-- **Medición:** `npx publint` → 2 errores hoy
-- **Gate Justificación:** Verificación pura; no cambia producto.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. smoke solo Node; 2. falso verde por caché
-- **Pre-mortem:** El smoke pasa en Node y el bundle de navegador sigue roto; se cubre con `playwright`.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 2 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** test-driven-development, source-driven-development
-- **MCP:** campaign_verify_cmd · playwright
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟡🟡 | sin browser | smoke browser con playwright | test |
-  | 🟢🟢 | cache | dir limpio por corrida | script |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** Los gates `publint` y `attw` ya se corrieron sobre el paquete actual (2026-12-08).
-
-### Task 39: JS-01H — retirar los nombres viejos de npm
-
-- **Verificación real:** `vantadb-wasm` y `vantadb-node` siguen publicados; retirarlos es una acción interactiva del owner (2FA), no de CI.
-- **Medición:** `npm view vantadb-wasm version` → 0.10.0 · `npm view vantadb-node version` → 0.10.0
-- **Gate Justificación:** Es una acción del owner con credenciales, declarada como prerrequisito, no una tarea del agente.
-- **Gate Result:** ✅ DO
-- **Top 3 riesgos:** 1. retirar antes de que el paquete único esté publicado; 2. usuarios inexistentes pero scanners
-- **Pre-mortem:** Se deprecan los paquetes y el unificado aún no está en npm; los instaladores rompen.
-- **Stop conditions:** appetite excedido | rabbit hole | budget agotado | premisa invalidada
-- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 1 steps pendientes
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (justificar en Notas)
-- **Skills (SDP, revisar al ejecutar):** git-workflow-and-versioning, shipping-and-launch
-- **MCP:** campaign_verify_cmd
-
-  **Risk Register:**
-  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
-  |--------------|--------|------------------------|---------------|
-  | 🟠🔴 | retirar antes del publish | orden: JS-01E/G primero, publish del unificado, después deprecate | orden |
-  | 🟢🟢 | 2FA | acción del owner | owner |
-
-  **Iteraciones:**
-  | # | Acción | Resultado | Herramienta |
-  |---|--------|-----------|-------------|
-  | — | — | — | — |
-
-  **Notas:** Es acción del owner, igual que `FIND-454`.
-
-### Task 40: JS-02 — contrato único de runtime JS
+  **Notas:** paso `FIND-1095` de la matriz de paridad (JS-01L en la spec). Sin commit hasta verify.
+### Task 32: JS-02 — contrato único de runtime JS
 
 - **Verificación real:** `vantadb` es sync (WASM) y `vantadb-node` async (napi): dos APIs sobre el mismo núcleo (`native.ts` vs `vantadb.ts`).
 - **Medición:** `rg -n 'Promise' vantadb-ts/src/native.ts vantadb-ts/src/vantadb.ts` → dos modelos coexisten
