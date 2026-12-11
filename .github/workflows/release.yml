@@ -108,7 +108,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: "22"
       - name: Run release-plz
         id: release-plz
         uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5.139
@@ -195,11 +195,10 @@ jobs:
           fi
           echo "Fanning out on tag $TAG"
           gh workflow run release-wheels.yml -R "${{ github.repository }}" --ref "$TAG"
-          gh workflow run release-npm-wasm.yml -R "${{ github.repository }}" --ref "$TAG" -f package=both
-          # FIND-977 (decision del owner: opcion A): el binding nativo publica con
-          # el tren. Su matriz esta restaurada a las 7 entradas de `napi.targets` y
-          # el step `Verify all targets present` se rehusa a publicar recortado.
-          gh workflow run release-npm-node.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
+          # JS-01E: un solo workflow npm publica el paquete unico `vantadb`
+          # (wasm + matriz nativa 7x + un publish). El gate `Verify all targets
+          # present` se rehusa a publicar la matriz recortada.
+          gh workflow run release-npm.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
           # PRE-PUB lanes manuales (dispatch): al lanzar, reactivar estas 3 lineas.
           # gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
           # gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true

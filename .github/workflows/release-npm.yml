@@ -1,0 +1,351 @@
+name: "RELEASE: NPM — vantadb"
+
+# JS-01E: one workflow for the one npm package. It builds the wasm backend, the
+# 7-target native matrix, runs both test suites and publishes a single fat
+# tarball (`vantadb`) with both runtimes vendored inside. The former
+# release-npm-wasm.yml / release-npm-node.yml are replaced by this file.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish package to npm"
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: "Dry run (no actual publish)"
+        required: false
+        default: "false"
+  # FIND-472: sin `push.tags`. El fanout de `release.yml` despacha este workflow
+  # tras publicar en crates.io (`gh workflow run release-npm.yml --ref <tag>`).
+  # Mantener ambos provocaba doble ejecucion concurrente / TOCTOU.
+  pull_request:
+    paths:
+      - "vantadb-wasm/**"
+      - "vantadb-node/**"
+      - "vantadb-ts/**"
+      - ".github/workflows/release-npm.yml"
+
+permissions:
+  contents: read
+  id-token: write # Required for npm trusted publishing (OIDC)
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ── WASM backend + TS fast gate ─────────────────────────────────────────
+  tests:
+    name: Tests (npm/TS)
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    # STABLE-06: measured 2026-09-05 on clean `npm ci` (node v26.8.1):
+    # install ~11s + build ~2s + vitest 278/278 ~16s + eslint ~24s.
+    # NOTE: clean-CI wall adds `wasm-pack build --release` (Rust compile).
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Install wasm-pack (prebuilt binary, same route everywhere)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: wasm-pack
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          install-system-deps: false
+
+      - name: Add wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build WASM package
+        run: wasm-pack build --release
+        working-directory: vantadb-wasm
+
+      # JS-01: the wasm output is vendored inside the unified `vantadb` package;
+      # the .d.ts override and the snippets fix below operate on that copy.
+      - name: Vendor WASM build into the unified package (JS-01)
+        run: |
+          mkdir -p vantadb-ts/vendor/wasm
+          cp -r vantadb-wasm/pkg/. vantadb-ts/vendor/wasm/
+
+      # WSM-05: replace the auto-generated .d.ts (mostly `any`) with the
+      # hand-written source.
+      - name: Override .d.ts with hand-written source (WSM-05)
+        run: node dev-tools/build-wasm-types.mjs
+
+      # WSM-06: wasm-pack omits `snippets/` from pkg `files`.
+      - name: Include wasm-pack snippets in pkg files (WSM-06)
+        run: node dev-tools/fix-wasm-pkg-files.mjs
+
+      - name: Upload WASM build artifact (reused by publish)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-pkg
+          path: vantadb-ts/vendor/wasm
+          if-no-files-found: error
+
+      - name: Install dependencies
+        working-directory: vantadb-ts
+        run: npm ci
+
+      # JS-01C: vendor the native loader (the .node matrix artifacts arrive in
+      # the publish job; the loader + .d.ts are enough for the TS build).
+      - name: Vendor native loader into the unified package (JS-01)
+        working-directory: vantadb-ts
+        run: npm run vendor:native
+
+      - name: Build TypeScript
+        working-directory: vantadb-ts
+        run: npm run build
+
+      - name: Run tests
+        working-directory: vantadb-ts
+        run: npm test
+
+      - name: Lint TypeScript (STABLE-06)
+        working-directory: vantadb-ts
+        run: npm run lint
+
+      # STABLE-06: fail the Fast Gate here (not only at publish) if the
+      # tarball would ship without engines.node or if packing breaks.
+      - name: Verify packed manifest keeps engines (STABLE-06)
+        working-directory: vantadb-ts
+        run: |
+          node -e "const p=require('./package.json'); if(!p.engines||!p.engines.node){console.error('ERROR: engines.node missing from vantadb-ts/package.json — tarball would ship without it (STABLE-06)');process.exit(1);} console.log('engines ok:', JSON.stringify(p.engines));"
+          npm pack --dry-run > /dev/null
+
+  # ── Native backend: 7-target build matrix ─────────────────────────────
+  build-native:
+    name: Build ${{ matrix.target }}
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runs-on: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-latest
+            rust-target: x86_64-unknown-linux-gnu
+          - target: x86_64-unknown-linux-musl
+            runs-on: ubuntu-latest
+            rust-target: x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-latest
+            rust-target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-musl
+            runs-on: ubuntu-latest
+            rust-target: aarch64-unknown-linux-musl
+          - target: x86_64-apple-darwin
+            runs-on: macos-latest
+            rust-target: x86_64-apple-darwin
+          - target: aarch64-apple-darwin
+            runs-on: macos-latest
+            rust-target: aarch64-apple-darwin
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # v1
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.rust-target }}
+
+      # napi-rs: musl y aarch64-gnu desde ubuntu-latest van por `cargo zigbuild`.
+      - name: Install cross-compilation toolchain (Linux cross/musl targets)
+        if: runner.os == 'Linux' && matrix.rust-target != 'x86_64-unknown-linux-gnu'
+        run: python3 -m pip install --break-system-packages ziglang cargo-zigbuild
+
+      - name: Build vantadb-node (${{ matrix.target }})
+        working-directory: vantadb-node
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          npm ci
+          CROSS_FLAG=""
+          if [ "$RUNNER_OS" = "Linux" ] && [ "$RUST_TARGET" != "x86_64-unknown-linux-gnu" ]; then
+            CROSS_FLAG="--cross-compile"
+          fi
+          npx napi build --platform --release --target "$RUST_TARGET" $CROSS_FLAG --js index.cjs
+          npx napi build --platform --release --target "$RUST_TARGET" $CROSS_FLAG --esm --js index.js
+          # FIND-546: napi regen drops the VantaDB -> VantaDb runtime alias
+          node scripts/patch-exports.mjs
+
+      - name: Upload native binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vantadb-node-${{ matrix.target }}
+          path: vantadb-node/*.node
+          if-no-files-found: error
+
+      - name: Upload JS/TS artifacts (only from one job)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vantadb-node-js
+          path: |
+            vantadb-node/index.cjs
+            vantadb-node/index.js
+            vantadb-node/index.d.ts
+          if-no-files-found: error
+
+  test-native:
+    name: Tests (vantadb-node)
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build-native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download Linux build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vantadb-node-x86_64-unknown-linux-gnu
+          path: vantadb-node
+      - name: Download JS/TS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vantadb-node-js
+          path: vantadb-node
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies (vitest binary; artifacts carry no node_modules)
+        run: npm ci
+        working-directory: vantadb-node
+      - name: Run tests
+        run: npm test
+        working-directory: vantadb-node
+
+  # ── One publish for one package ───────────────────────────────────────
+  publish:
+    name: Publish vantadb to npm
+    needs: [tests, build-native, test-native]
+    if: >
+      always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' &&
+      inputs.publish != false))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # FIND-978: un tag `-rc` publicaria la version ESTABLE del manifiesto.
+      - uses: ./.github/actions/stable-tag-guard
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      # OIDC trusted publishing requires npm >= 11.5.1 (Node 22 ships npm 10).
+      - name: Upgrade npm for OIDC trusted publishing
+        run: npm install -g npm@11
+
+      - name: Download WASM build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-pkg
+          path: vantadb-ts/vendor/wasm
+
+      - name: Download all native binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vantadb-node-*
+          path: vantadb-ts/vendor/native
+          merge-multiple: true
+
+      # FIND-977: el numero esperado sale de `napi.targets` (una sola fuente).
+      # Este gate no publica nada: solo impide publicar recortado.
+      - name: Verify all targets present
+        run: |
+          echo "Checking for required native binaries..."
+          ls -la vantadb-ts/vendor/native/*.node
+          want=$(node -p "require('./vantadb-node/package.json').napi.targets.length")
+          count=$(find vantadb-ts/vendor/native -maxdepth 1 -name "*.node" | wc -l)
+          echo "Found $count native binaries; package.json declares $want targets"
+          if [ "$count" -lt "$want" ]; then
+            echo "::error::Build matrix is trimmed ($count of $want napi targets). Publishing now would ship a vantadb that cannot load the native backend on the missing platforms. Restore the full matrix in release-npm.yml (build-native), or drop the platform from napi.targets and from the loader's expectations in the same change."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        working-directory: vantadb-ts
+        run: npm ci
+
+      - name: Build TypeScript
+        working-directory: vantadb-ts
+        run: npm run build
+
+      # TS-05 guard: a tarball without engines.node fails confusingly on
+      # Node < 22.12 (`require(esm)` syntax error).
+      - name: Verify package.json integrity (TS-05)
+        working-directory: vantadb-ts
+        run: |
+          node -e "const p=require('./package.json'); if(!p.engines||!p.engines.node){console.error('ERROR: engines.node missing from vantadb-ts/package.json — tarball would ship without it (TS-05)');process.exit(1);} if(p.dependencies&&Object.keys(p.dependencies).length){console.error('ERROR: runtime dependencies present in the unified package: '+Object.keys(p.dependencies).join(', '));process.exit(1);} console.log('engines ok:', JSON.stringify(p.engines), '| runtime deps: none');"
+
+      # TS-07: install the packed tarball in a clean dir and run the quickstart
+      # against both backends (wasm + native) before anything reaches npm.
+      - name: Smoke-test packed tarball (TS-07, Node)
+        working-directory: vantadb-ts
+        run: node scripts/smoke-pack.mjs
+
+      # JS-01I: the wasm backend must bundle for the browser without the native
+      # loader, and `vantadb/native` must resolve to its browser stub.
+      - name: Smoke-test browser bundle (JS-01I)
+        working-directory: vantadb-ts
+        run: node scripts/smoke-browser.mjs
+
+      - name: Check if version already published
+        id: check-ts
+        working-directory: vantadb-ts
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "vantadb@${VERSION}" version >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::vantadb@${VERSION} already published — skipping publish. On a release tag this means the version was not bumped for the release — gate: scripts/docs/check-npm-versions.mjs, runbook: docs/dev/workflow/PUBLISH.md"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Version ${VERSION} not published — will publish"
+          fi
+
+      - name: Pack for publishing
+        working-directory: vantadb-ts
+        run: npm pack
+
+      - name: Publish to npm
+        if: steps.check-ts.outputs.exists != 'true'
+        working-directory: vantadb-ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: >
+          npm publish ${{ inputs.dry_run == 'true' && '--dry-run' || '' }} ./*.tgz
