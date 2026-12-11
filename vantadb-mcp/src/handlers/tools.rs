@@ -4005,7 +4005,7 @@ pub fn handle_tools_call(
             crate::skills::handle_skill_tool(name, args, storage, config)
         }
         "code_search" | "code_explore" | "code_callers" | "code_callees" | "code_impact"
-        | "code_node" | "code_status" | "code_files" => {
+        | "code_node" | "code_status" | "code_files" | "code_cycles" => {
             crate::code::handle_code_tool(name, args, storage, config)
         }
         "code_index" => crate::code_index::handle_code_index(args, storage, config),

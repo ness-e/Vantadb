@@ -1,6 +1,6 @@
 //! MCP tool handlers for the `code_*` tools (MEM-32).
 //!
-//! Eight query-only tools over the built-in graphrag (`src/graphrag/` +
+//! Nine query-only tools over the built-in graphrag (`src/graphrag/` +
 //! `src/graph.rs` traversal primitives) — D28: no external codegraph
 //! dependency. Every tool is a thin read-only wrapper; all logic lives in the
 //! core SDK (no duplicated semantics).
@@ -17,6 +17,7 @@
 //! | `code_node` | `get_node` → `NodeRecord` | n/a |
 //! | `code_status` | `operational_metrics()` snapshot + declared index freshness | `namespace` (optional) |
 //! | `code_files` | `Embedded::list` filtered to `kind=file` records written by `code_index` | n/a |
+//! | `code_cycles` | file records + `imports` edges → strongly connected components (Tarjan) | n/a |
 
 use crate::config::McpConfig;
 use crate::error::McpError;
@@ -202,6 +203,24 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
                     "cursor": { "type": "number", "description": "Numeric offset cursor from a previous page's next_cursor" },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Changed files of a diff: switches to affected-test selection instead of listing" },
                     "max_depth": { "type": "number", "description": "Max import hops for the affected walk (default 5, capped at 10)" }
+                },
+                "required": ["namespace"]
+            }
+        }),
+        json!({
+            "name": "code_cycles",
+            "description": "Finds circular imports among the source files indexed in a namespace: rebuilds the file-to-file `imports` graph from the code_index file records and reports every strongly connected component with 2+ files (iterative Tarjan), i.e. files that import each other directly or transitively. Each cycle is the sorted list of repo paths; cycles are sorted for a deterministic answer. Read-only.",
+            "annotations": {
+                "title": "Code Cycles",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "namespace": { "type": "string", "description": "Namespace holding the code_index records" }
                 },
                 "required": ["namespace"]
             }
@@ -430,6 +449,16 @@ pub(crate) fn handle_code_tool(
                 "total_files": total,
                 "next_cursor": next_cursor,
             }))))
+        }
+
+        "code_cycles" => {
+            let namespace = required_str(args, "namespace")?;
+            validate_identifier(namespace, "namespace", config.max_namespace_length)
+                .map_err(|e| e.to_json())?;
+            match cycles_payload(&embedded, namespace) {
+                Ok(payload) => Ok(text_content(serialize_content(&payload))),
+                Err(e) => Ok(error_content_vanta(e)),
+            }
         }
 
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
@@ -1120,4 +1149,261 @@ fn neighbors(
         }
     }
     out
+}
+
+// ── `code_cycles`: SCCs over the `imports` graph (FIND-1071) ────────────────
+
+/// Circular imports among the files indexed in `namespace` (FIND-1071).
+///
+/// Reads the `kind=file` records `code_index` wrote, rebuilds the file-to-file
+/// `imports` graph from their forward edges (importer → imported) and reports
+/// every strongly connected component with 2+ files: each member reaches every
+/// other, i.e. they import each other directly or transitively. Targets outside
+/// the indexed file set are ignored (a cycle needs both ends in the namespace).
+///
+/// Deterministic by construction (`BTreeMap`/`BTreeSet`, members and cycles
+/// sorted) and read-only: it never writes records or edges.
+fn cycles_payload(embedded: &Embedded, namespace: &str) -> Result<Value, vantadb::Error> {
+    let records = load_indexed_files(embedded, namespace)?;
+    let paths: BTreeMap<u128, String> = records
+        .iter()
+        .filter_map(|record| file_path(record).map(|path| (record.node_id, path)))
+        .collect();
+
+    let mut adjacency: BTreeMap<u128, Vec<u128>> = BTreeMap::new();
+    let mut import_edges = 0usize;
+    for record in &records {
+        let Some(node) = embedded.get_node(record.node_id)? else {
+            continue;
+        };
+        // Forward half only (the imported file stores the reverse half), and
+        // only edges whose target is an indexed file of this namespace.
+        let mut targets: Vec<u128> = node
+            .edges
+            .iter()
+            .filter(|edge| !edge.reverse && edge.label == EDGE_IMPORTS)
+            .map(|edge| edge.target)
+            .filter(|target| paths.contains_key(target))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        import_edges += targets.len();
+        adjacency.insert(record.node_id, targets);
+    }
+
+    let mut cycles: Vec<Vec<String>> = strongly_connected_components(&adjacency)
+        .into_iter()
+        .filter(|component| component.len() > 1)
+        .map(|component| {
+            let mut files: Vec<String> = component
+                .iter()
+                .filter_map(|id| paths.get(id).cloned())
+                .collect();
+            files.sort();
+            files
+        })
+        .collect();
+    cycles.sort();
+    let count = cycles.len();
+
+    Ok(json!({
+        "namespace": namespace,
+        "files_scanned": paths.len(),
+        "import_edges": import_edges,
+        "cycles": cycles,
+        "count": count,
+    }))
+}
+
+/// Strongly connected components of a directed graph (iterative Tarjan).
+///
+/// One pass, O(V + E): every component is a maximal set of nodes that reach
+/// each other. Iterative on purpose — the frame stack is heap-allocated, so an
+/// import chain as deep as the indexing caps allow can never overflow the
+/// thread stack. Nodes that only appear as successors get their own component.
+fn strongly_connected_components(adjacency: &BTreeMap<u128, Vec<u128>>) -> Vec<Vec<u128>> {
+    struct Frame {
+        node: u128,
+        successors: Vec<u128>,
+        next: usize,
+    }
+
+    let mut discovery: BTreeMap<u128, usize> = BTreeMap::new();
+    let mut low: BTreeMap<u128, usize> = BTreeMap::new();
+    let mut pending: Vec<u128> = Vec::new();
+    let mut on_pending: BTreeSet<u128> = BTreeSet::new();
+    let mut next_index = 0usize;
+    let mut components: Vec<Vec<u128>> = Vec::new();
+    let mut frames: Vec<Frame> = Vec::new();
+
+    let mut roots: BTreeSet<u128> = adjacency.keys().copied().collect();
+    for successors in adjacency.values() {
+        roots.extend(successors.iter().copied());
+    }
+
+    for root in roots {
+        if discovery.contains_key(&root) {
+            continue;
+        }
+        discovery.insert(root, next_index);
+        low.insert(root, next_index);
+        next_index += 1;
+        pending.push(root);
+        on_pending.insert(root);
+        frames.push(Frame {
+            node: root,
+            successors: adjacency.get(&root).cloned().unwrap_or_default(),
+            next: 0,
+        });
+
+        while !frames.is_empty() {
+            let top = frames.len() - 1;
+            let node = frames[top].node;
+            if let Some(&successor) = frames[top].successors.get(frames[top].next) {
+                frames[top].next += 1;
+                match discovery.entry(successor) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(next_index);
+                        low.insert(successor, next_index);
+                        next_index += 1;
+                        pending.push(successor);
+                        on_pending.insert(successor);
+                        frames.push(Frame {
+                            node: successor,
+                            successors: adjacency.get(&successor).cloned().unwrap_or_default(),
+                            next: 0,
+                        });
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry) => {
+                        if on_pending.contains(&successor) {
+                            // Back edge into the open component: the lowlink is
+                            // the successor's discovery index, not its lowlink.
+                            let discovered = *entry.get();
+                            if let Some(node_low) = low.get_mut(&node) {
+                                *node_low = (*node_low).min(discovered);
+                            }
+                        }
+                    }
+                }
+            } else {
+                frames.pop();
+                // The parent's lowlink accounts for this finished subtree.
+                if let Some(parent) = frames.last() {
+                    let node_low = low.get(&node).copied().unwrap_or(usize::MAX);
+                    if let Some(parent_low) = low.get_mut(&parent.node) {
+                        *parent_low = (*parent_low).min(node_low);
+                    }
+                }
+                // Root of an SCC: drain it off the pending stack.
+                if low.get(&node) == discovery.get(&node) {
+                    let mut component = Vec::new();
+                    while let Some(member) = pending.pop() {
+                        on_pending.remove(&member);
+                        component.push(member);
+                        if member == node {
+                            break;
+                        }
+                    }
+                    components.push(component);
+                }
+            }
+        }
+    }
+
+    components
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adjacency map from an edge list; both ends become nodes.
+    fn graph(edges: &[(u128, u128)]) -> BTreeMap<u128, Vec<u128>> {
+        let mut adjacency: BTreeMap<u128, Vec<u128>> = BTreeMap::new();
+        for &(from, to) in edges {
+            adjacency.entry(from).or_default().push(to);
+            adjacency.entry(to).or_default();
+        }
+        for successors in adjacency.values_mut() {
+            successors.sort_unstable();
+            successors.dedup();
+        }
+        adjacency
+    }
+
+    /// Components with sorted members and sorted order: the assertion must not
+    /// depend on Tarjan's discovery order.
+    fn sorted_components(adjacency: &BTreeMap<u128, Vec<u128>>) -> Vec<Vec<u128>> {
+        let mut components = strongly_connected_components(adjacency);
+        for component in &mut components {
+            component.sort_unstable();
+        }
+        components.sort();
+        components
+    }
+
+    #[test]
+    fn scc_groups_nodes_that_reach_each_other() {
+        // 1↔2↔3→1 is one cycle; 4 imports into it but nothing imports 4.
+        let adjacency = graph(&[(1, 2), (2, 1), (2, 3), (3, 1), (4, 1)]);
+        assert_eq!(sorted_components(&adjacency), vec![vec![1, 2, 3], vec![4]]);
+    }
+
+    #[test]
+    fn scc_of_an_acyclic_graph_is_singletons() {
+        let adjacency = graph(&[(1, 2), (2, 3), (3, 4)]);
+        assert_eq!(
+            sorted_components(&adjacency),
+            vec![vec![1], vec![2], vec![3], vec![4]]
+        );
+    }
+
+    #[test]
+    fn scc_reports_disjoint_cycles_separately() {
+        let adjacency = graph(&[(1, 2), (2, 1), (3, 4), (4, 3)]);
+        assert_eq!(sorted_components(&adjacency), vec![vec![1, 2], vec![3, 4]]);
+    }
+
+    #[test]
+    fn scc_ignores_successors_without_out_edges() {
+        // A single directed edge is not a cycle, and 9 has no entry of its own.
+        let adjacency = graph(&[(7, 9)]);
+        assert_eq!(sorted_components(&adjacency), vec![vec![7], vec![9]]);
+    }
+
+    #[test]
+    fn cycles_payload_reads_imports_edges_and_reports_sccs() {
+        use vantadb::sdk::MemoryInput;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let embedded = Embedded::from_engine(storage);
+        embedded.ensure_indexes_current().unwrap();
+
+        let mut nodes: BTreeMap<&str, u128> = BTreeMap::new();
+        for key in ["file:a.py", "file:b.py", "file:c.py"] {
+            let mut input = MemoryInput::new("codeidx", key, key);
+            input
+                .metadata
+                .insert("kind".into(), SdkValue::String("file".into()));
+            let record = embedded.put(input).unwrap();
+            nodes.insert(key, record.node_id);
+        }
+        // a ↔ b is a cycle; c → a only imports into it.
+        for (from, to) in [
+            ("file:a.py", "file:b.py"),
+            ("file:b.py", "file:a.py"),
+            ("file:c.py", "file:a.py"),
+        ] {
+            embedded
+                .add_edge(nodes[from], nodes[to], EDGE_IMPORTS, Some(1.0), None)
+                .unwrap();
+        }
+
+        let payload = cycles_payload(&embedded, "codeidx").unwrap();
+        assert_eq!(payload["files_scanned"], 3, "{payload}");
+        assert_eq!(payload["import_edges"], 3, "{payload}");
+        assert_eq!(payload["cycles"], json!([["a.py", "b.py"]]), "{payload}");
+        assert_eq!(payload["count"], 1, "{payload}");
+    }
 }

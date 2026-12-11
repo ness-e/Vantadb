@@ -1591,3 +1591,127 @@ fn code_watch_rejects_unsafe_path_and_non_boolean_sync() {
     ));
     assert!(err.contains("'sync' must be a boolean"), "{err}");
 }
+
+// ── code_cycles: SCCs over the imports graph (FIND-1071) ───────────────────
+//
+// `code_cycles` reads the file-to-file `imports` edges `code_index` writes and
+// reports every strongly connected component with 2+ files: files that import
+// each other directly or transitively. Read-only and deterministic.
+
+/// Parse the `code_cycles` payload out of the tool response text.
+fn cycles_payload(res: Result<Value, Value>) -> Value {
+    let text = msg(res);
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("code_cycles must return JSON: {e}\n{text}"))
+}
+
+#[test]
+fn code_cycles_reports_mutual_imports_as_sccs() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        (
+            "a.py",
+            "from b import beta\n\n\ndef alpha():\n    return 1\n",
+        ),
+        (
+            "b.py",
+            "from a import alpha\n\n\ndef beta():\n    return 2\n",
+        ),
+        (
+            "c.py",
+            "from a import alpha\n\n\ndef gamma():\n    return 3\n",
+        ),
+        ("d.py", "def delta():\n    return 4\n"),
+    ]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 4, "{rep}");
+
+    let payload = cycles_payload(call(
+        "code_cycles",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(payload["namespace"], "codeidx", "{payload}");
+    assert_eq!(payload["files_scanned"], 4, "{payload}");
+    assert_eq!(payload["import_edges"], 3, "a→b, b→a and c→a: {payload}");
+    assert_eq!(
+        payload["cycles"],
+        json!([["a.py", "b.py"]]),
+        "only the mutual pair is a cycle; c.py imports into it but is not imported back: {payload}"
+    );
+    assert_eq!(payload["count"], 1, "{payload}");
+}
+
+#[test]
+fn code_cycles_reports_each_component_sorted_and_deterministic() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[
+        ("x.py", "from z import f_z\n\n\ndef f_x():\n    return 1\n"),
+        ("y.py", "from x import f_x\n\n\ndef f_y():\n    return 2\n"),
+        ("z.py", "from y import f_y\n\n\ndef f_z():\n    return 3\n"),
+        ("m.py", "from n import f_n\n\n\ndef f_m():\n    return 4\n"),
+        ("n.py", "from m import f_m\n\n\ndef f_n():\n    return 5\n"),
+    ]);
+    let cfg = full_config();
+    index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+
+    let payload = cycles_payload(call(
+        "code_cycles",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(payload["import_edges"], 5, "one import per file: {payload}");
+    assert_eq!(
+        payload["cycles"],
+        json!([["m.py", "n.py"], ["x.py", "y.py", "z.py"]]),
+        "each SCC is one cycle; members and cycles are sorted: {payload}"
+    );
+    assert_eq!(payload["count"], 2, "{payload}");
+
+    // Same index, same answer: nothing depends on map iteration order.
+    let again = cycles_payload(call(
+        "code_cycles",
+        json!({"namespace": "codeidx"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(again, payload, "the answer must be deterministic");
+}
+
+#[test]
+fn code_cycles_empty_namespace_returns_no_cycles() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    let payload = cycles_payload(call(
+        "code_cycles",
+        json!({"namespace": "ghost"}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(payload["namespace"], "ghost", "{payload}");
+    assert_eq!(payload["files_scanned"], 0, "{payload}");
+    assert_eq!(payload["import_edges"], 0, "{payload}");
+    assert_eq!(payload["cycles"], json!([]), "{payload}");
+    assert_eq!(payload["count"], 0, "{payload}");
+}
+
+#[test]
+fn code_cycles_rejects_missing_namespace() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    match call("code_cycles", json!({}), &storage, &cfg) {
+        Err(v) => {
+            let err = v["message"].as_str().unwrap_or_default();
+            assert!(
+                err.contains("namespace"),
+                "the invalid-params error names the argument: {err}"
+            );
+        }
+        Ok(v) => panic!("a missing namespace must be rejected: {v}"),
+    }
+}
