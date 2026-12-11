@@ -1920,3 +1920,6 @@ resultado aunque el codigo "funcione".
 - `FIND-1031` — símbolos `Derived` con padre y frescura en `code_status` · `7e5cdfa5d`
 - Crate propio `vantadb-code` · `bb47e4a6c` · tree-sitter · `9425d6438` · `code_watch` · `8b31e929a` · ruta HTTP · `67a253a81` · imports+PageRank+repo-map · `4f8e9ae8e`
 - Auto-indexado del repo: 294 archivos, 8.797 símbolos, 1.042 imports; manifiesto, procedencia, spot-checks e idempotencia verdes · `6fe112920`
+
+- `FIND-1069` - nodos de ruta (Axum/Express/Django) con arista handles al handler; solo URL literal - `00c92c105` (+13 tests)
+- `FIND-1097` - registrada: self_index no cabe en el timeout del perfil audit

@@ -61,7 +61,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1072 | 6 | `vantadb-mcp/src/code.rs` | FIND-1077 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1072.md` | 3d | 🟠 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
+| FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
 | FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
@@ -1350,5 +1350,18 @@ Resultado: OK
 Próxima acción: ninguno
 Contrato: verificacion: cargo test -p vantadb-code OK | cargo fmt --check OK | cargo clippy -p vantadb-code --all-targets -- -D warnings OK | premisa rg LANGUAGE 4→5 (gramática Go) | grammar-only build 5.5s | invariantes: gramáticas existentes intactas, fallback intacto, sin imports Go inventados, spans exactos
 Próxima tarea si completa: FIND-1069
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1069 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1069: nodos de ruta por framework (Axum/Express/Django) como símbolos kind=route con arista handles al handler
+Estado: completed
+Última acción: 4/4 steps: collect_routes en el AST, símbolo route con metadata url, resolve_handlers determinista, review P2-01 ronda 2 APPROVE, commit 00c92c105
+Resultado: OK
+Próxima acción: ninguno (tarea completa); siguiente del plan: FIND-1070
+Contrato: verificacion: cargo test -p vantadb-code (campaign_verify_cmd) exit 0 · cargo fmt --check -p vantadb-code 0 · cargo clippy -p vantadb-code --all-targets -- -D warnings 0 | evidencia: 13 tests de ruta (Axum/Express/Django, ambiguo, literal-only, propiedad, cap) RED→GREEN capturados; self_index E2E pasa | invariantes: references/calls intactos, literal-only, ambiguo sin arista, out-edges por dueño, orden determinista | deuda: solo 3 frameworks; Express middleware chain toma el primer handler; path() solo en urls.py | queda_pendiente: corregir en Backlog/plan los conteos de tools preexistentes de vantadb-mcp (86 vs 87) y el timeout del perfil audit para self_index
+Próxima tarea si completa: FIND-1070
 === END RECITATION ===
 ~~~
