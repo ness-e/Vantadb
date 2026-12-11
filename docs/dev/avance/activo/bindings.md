@@ -1923,3 +1923,5 @@ resultado aunque el codigo "funcione".
 
 - `FIND-1069` - nodos de ruta (Axum/Express/Django) con arista handles al handler; solo URL literal - `00c92c105` (+13 tests)
 - `FIND-1097` - registrada: self_index no cabe en el timeout del perfil audit
+
+- `FIND-1070` - puente Tauri: invoke('x') TS -> comando Rust con arista invokes y evidencia; Swift/RN/Expo declarados como limite - `58a0f0c04`

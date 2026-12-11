@@ -62,7 +62,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1090 | 7 | `vantadb-code/` · `Cargo.toml` | FIND-1076 | `cargo test -p vantadb-code` con import SCIP | `docs/dev/tasks/FIND-1090.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1068 | 8 | `vantadb-code/src/chunker.rs` · `Cargo.toml` | — | `cargo test -p vantadb-code` con gramática nueva | `docs/dev/tasks/FIND-1068.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
-| FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ⬜ PENDING |
+| FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
@@ -1363,5 +1363,21 @@ Resultado: OK
 Próxima acción: ninguno (tarea completa); siguiente del plan: FIND-1070
 Contrato: verificacion: cargo test -p vantadb-code (campaign_verify_cmd) exit 0 · cargo fmt --check -p vantadb-code 0 · cargo clippy -p vantadb-code --all-targets -- -D warnings 0 | evidencia: 13 tests de ruta (Axum/Express/Django, ambiguo, literal-only, propiedad, cap) RED→GREEN capturados; self_index E2E pasa | invariantes: references/calls intactos, literal-only, ambiguo sin arista, out-edges por dueño, orden determinista | deuda: solo 3 frameworks; Express middleware chain toma el primer handler; path() solo en urls.py | queda_pendiente: corregir en Backlog/plan los conteos de tools preexistentes de vantadb-mcp (86 vs 87) y el timeout del perfil audit para self_index
 Próxima tarea si completa: FIND-1070
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1070 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1070: puentes entre lenguajes (puente Tauri Rust #[tauri::command] <-> TS invoke('nombre') literal)
+Estado: completed
+Última acción: Implementado el puente Tauri en vantadb-code (colecta AST en chunker.rs, registro namespace-wide por metadata tauri_command y arista invokes en lib.rs), con review P2-01 aprobado y commit local 58a0f0c04.
+Resultado: OK
+Próxima acción: ninguna: tarea cerrada; siguiente del plan es FIND-1071
+Contrato: verificacion: cargo test -p vantadb-code OK (self_index 408.32s, doc-tests 0; --lib 111/111) | cargo fmt --check OK | cargo clippy -p vantadb-code --all-targets -- -D warnings OK
+evidencia: [claim: el puente nace del AST (atributo tauri::command y invoke con string literal), evidencia: vantadb-code/src/chunker.rs collect_tauri + tests; confianza: alta] [claim: arista invokes simbolo TS invocador -> simbolo Rust comando con nombre unico y evidencia tauri_invoke, evidencia: vantadb-code/src/lib.rs resolve_tauri_invokes + 5 tests de integracion; confianza: alta]
+invariantes: references/calls/handles intactos; literal-only; ambiguo sin arista; out-edges por dueño; orden determinista
+deuda: solo Tauri (Swift/ObjC/RN/Expo no testeables en Windows); forma global de invoke no detectada; #[command] importado no detectado; invoke por nombre sin origen Tauri (F3); sin retry para invocador saltado por hash ni barrido entrante (F4)
+Próxima tarea si completa: FIND-1071
 === END RECITATION ===
 ~~~
