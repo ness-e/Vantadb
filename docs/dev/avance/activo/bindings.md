@@ -1943,3 +1943,5 @@ resultado aunque el codigo "funcione".
 - `FIND-1032` - superficie del indexador cerrada: crate, ruta HTTP y bindings Py/Node; paridad fina en JS-01N - `dd0da6ba2` · review degradado con waiver
 
 - `FIND-1067` - analisis cerrado: SkillStore escribe InternalMetadata (no la superficie de memoria); si se gobiernan skills, en la tool MCP, no en el store · review degradado con waiver
+
+- `JS-01` - unificacion JS/TS: un paquete `vantadb` con wasm + nativo vendored, exports browser/node, tipos desde top-level, ESM-only, workflow npm unico, docs y READMEs reescritos; smokes Node/browser/asar verdes y tarball 4,6 MB packed - review degradado con waiver; H (npm deprecate) delegada al owner

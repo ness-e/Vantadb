@@ -64,7 +64,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 | --------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------- | -------- | -------- | --------- | ------- | -------------- |
 | FIND-1033 | 0    | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs`                                                       | —                                       | `cargo test -p vantadb --lib wal_accessor`                                                       | `docs/dev/tasks/FIND-1033.md` | 1d       | 🟢       | 🟢        | 🟨      | ✅ COMPLETED   |
 | FIND-1034 | 0    | `src/sdk/builder.rs` · `src/audit.rs`                                                                                                              | —                                       | `cargo test -p vantadb --lib audit`                                                              | `docs/dev/tasks/FIND-1034.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| JS-01     | 0    | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11)          | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md`     | 3d       | 🔴       | 🔴        | 🟦      | ⏳ EN PROGRESO |
+| JS-01     | 0    | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11)          | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md`     | 3d       | 🔴       | 🔴        | 🟦      | ✅ COMPLETED |
 | FIND-1091 | 1    | `vantadb-node/src/`                                                                                                                                | JS-01                                   | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1091.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1092 | 2    | `vantadb-ts/src/`                                                                                                                                  | FIND-1091                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1092.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1093 | 3    | `vantadb-ts/src/` · `vantadb-node/src/`                                                                                                            | FIND-1092                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1093.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
@@ -1586,3 +1586,23 @@ deuda: ninguna
 Próxima tarea si completa:
 === END RECITATION ===
 ```
+
+~~~text
+=== RECITATION JS-01 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
+Objetivo activo: JS-01: unificar la distribucion JS/TS en un unico paquete publico
+Estado: completed
+Última acción: Paquete unico `vantadb`: wasm y nativo vendored, exports condicionales (browser/node), tipos desde top-level, ESM-only, workflow npm unico, manifest y gates a 1 paquete, docs y READMEs reescritos, smokes Node/browser/asar y tamano medido. H (npm deprecate) delegada al owner.
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cd vantadb-ts && npx tsc --noEmit (0) + npm pack --dry-run (4.6 MB / 13.1 MB, 49 files) + npx publint (0 errores) + node ../dev-tools/check-bindings-parity.mjs (ok) + npx vitest run (490 passed)
+evidencia:
+  - claim: el paquete unico carga ambos backends desde el tarball; evidencia: smoke-pack SMOKE OK (wasm + nativo); confianza: alta
+  - claim: el bundle de navegador no lleva el loader nativo; evidencia: smoke-browser wasm bundle ok + native -> stub; confianza: alta
+  - claim: los .node vendored se desempacan y cargan desde un .asar; evidencia: asar-check ok:true; confianza: alta
+artefactos: vantadb-ts/{package.json,src/index.ts,src/browser.ts,src/native.browser.ts,scripts/vendor-native.mjs,scripts/smoke-pack.mjs,scripts/smoke-browser.mjs}, .github/workflows/release-npm.yml, release-manifest.json, docs/api/{BINDINGS_PARITY,NODE_SDK,TS_SDK,BINDINGS_NAMESPACES}.md
+invariantes: un solo paquete npm; sin os/cpu heredados; .node fuera del bundle de navegador; API TS sin cambio de forma (JS-02)
+deuda: H (npm deprecate/unpublish, owner con 2FA); attw sigue marcando node16-CJS por ESM-only (documentado en J); paridad de superficies en FIND-1091..1095
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
