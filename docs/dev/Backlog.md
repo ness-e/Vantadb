@@ -1059,7 +1059,6 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-1067` | 🟡 Media | **`vantadb::skills::SkillStore` escribe con el engine crudo y queda fuera de la gobernanza de escrituras (admisión y audit)** | `src/skills/` (`SkillStore::new(&StorageEngine)`) · `vantadb-mcp/src/skills.rs:262` · `src/sdk/api/memory.rs` (superficie gobernada) | 🟡 1-2d | 🟡 Media | 🆕 Pendiente | El perímetro de proof-of-write es la superficie de memoria (`db.memory.*` + pipeline vanta-memory L0→L3); `SkillStore` escribe con `StorageEngine` directo, así que no paga admisión ni audit. Decisión del owner 2026-12-08: dejarlo fuera por ahora y planificar su análisis antes de cambiarlo (la firma que construye el store y el coste del camino lo afectan). **Medición:** `rg -n 'SkillStore' src/skills/ vanta-memory/src/ vantadb-mcp/src/` → el store se construye sobre el engine en `src/skills/tests.rs:37` y `vantadb-mcp/src/skills.rs:262`, sin pasar por `Embedded::put`. **Análisis a hacer:** qué escribe (skills y versiones), si algún consumidor necesita cuarentena, y qué coste tendría gobernarlo. | Origen: decisión owner 2026-12-08 (spec MGR-22 §7) | Ver: `FIND-973` |
 
 ## Media 2026-12-08 - indexador de código: deudas y brechas vs competencia (17)
 

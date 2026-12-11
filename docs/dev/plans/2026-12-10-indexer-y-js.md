@@ -75,7 +75,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ✅ COMPLETED |
-| FIND-1067 | 23 | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura) | decisión del owner | análisis escrito + decisión (sin cambiar firma) | `docs/dev/tasks/FIND-1067.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1067 | 23 | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura) | decisión del owner | análisis escrito + decisión (sin cambiar firma) | `docs/dev/tasks/FIND-1067.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | JS-01A | 0 | `docs/dev/architecture/adr/` (ADR nueva) | decisión del owner | ADR firmada; cita `js-01-unificacion-paquetes.md` §9/§10 | `docs/dev/tasks/JS-01A.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
 | JS-01L | 0 | `docs/api/BINDINGS_PARITY.md` · `dev-tools/check-bindings-parity.mjs` | JS-01A | `node dev-tools/check-bindings-parity.mjs` → 0 | `docs/dev/tasks/JS-01L.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | JS-01N | 1 | `vantadb-ts/src/` · `vantadb-node/src/` · `vantadb-wasm/src/` | JS-01L | `npx tsc --noEmit` + tests de paridad | `docs/dev/tasks/JS-01N.md` | 3d | 🟠 | 🟡 | 🟧 | ⬜ PENDING |
@@ -1552,6 +1552,25 @@ evidencia:
 artefactos: Cargo.toml, src/server/router.rs, vantadb-python/src/lib.rs, vantadb-node/src/lib.rs
 invariantes: path validado con el validador compartido; crate publish=false
 deuda: paridad de las superficies JS en JS-01N / FIND-1091..1095
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1067 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1067: SkillStore fuera de la gobernanza (analisis)
+Estado: completed
+Última acción: Analisis cerrado: SkillStore escribe InternalMetadata con write_backend_batch, no la superficie de memoria; recomendacion: dejar el store fuera y gobernar en la tool MCP skill_* si se quiere
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: rg -n 'write_backend_batch' src/skills.rs -> :804-805; rg -ln 'SkillStore::new' src vantadb-mcp vantadb-server -> 7 ficheros
+evidencia:
+  - claim: SkillStore no escribe records de memoria de usuario; evidencia: BackendPartition::InternalMetadata (src/skills.rs:816); confianza: alta
+  - claim: gobernar en la tool MCP es el lugar correcto si se decide; evidencia: vantadb-mcp/src/handlers/tools.rs (skill_*) con origen y audit; confianza: media-alta
+artefactos: docs/dev/tasks/FIND-1067.md (analisis y decision)
+invariantes: no se cambia ninguna firma; la decision del owner se mantiene y se precisa
+deuda: ninguna
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

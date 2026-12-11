@@ -1941,3 +1941,5 @@ resultado aunque el codigo "funcione".
 - `FIND-1083` - indexacion local en bindings: `Client.code_index` (Python, GIL liberado) y `VantaDB.codeIndex` (Node, spawn_blocking) reutilizando `vantadb-code`; review degradado con waiver
 
 - `FIND-1032` - superficie del indexador cerrada: crate, ruta HTTP y bindings Py/Node; paridad fina en JS-01N - `dd0da6ba2` · review degradado con waiver
+
+- `FIND-1067` - analisis cerrado: SkillStore escribe InternalMetadata (no la superficie de memoria); si se gobiernan skills, en la tool MCP, no en el store · review degradado con waiver
