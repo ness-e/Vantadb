@@ -64,7 +64,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1069 | 9 | `vantadb-code/src/` | FIND-1068 | `cargo test -p vantadb-code` con nodo de ruta | `docs/dev/tasks/FIND-1069.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1070 | 10 | `vantadb-code/src/` | FIND-1069 | `cargo test -p vantadb-code` con puente documentado | `docs/dev/tasks/FIND-1070.md` | 3d | 🟠 | 🟢 | 🟧 | ✅ COMPLETED |
 | FIND-1071 | 11 | `vantadb-mcp/src/code.rs` | FIND-1068 | `cargo test -p vantadb-mcp --test code_index_tests` | `docs/dev/tasks/FIND-1071.md` | 2d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
-| FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1074 | 12 | `vantadb-code/src/repo_map.rs` | FIND-1080 (dato de coste) | `cargo test -p vantadb-code` con budget dinámico | `docs/dev/tasks/FIND-1074.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1079 | 13 | `vantadb-code/src/lib.rs` | FIND-1028 | `cargo test -p vantadb-code` con re-resolución | `docs/dev/tasks/FIND-1079.md` | 1d | 🟡 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1082 | 14 | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs` | FIND-1032 | `cargo test -p vantadb-mcp` + test HTTP | `docs/dev/tasks/FIND-1082.md` | 1d | 🟡 | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1078 | 15 | `vantadb-code/src/repo_map.rs` | FIND-1074 | `cargo test -p vantadb-code` | `docs/dev/tasks/FIND-1078.md` | 1d | 🟡 | 🟢 | 🟨 | ⬜ PENDING |
@@ -446,8 +446,8 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 
 ### Task 14: FIND-1074 — repo-map con presupuesto dinámico
 
-- **Verificación real:** `DEFAULT_MAX_TOKENS = 1000` es constante; Aider ajusta el mapa según el chat.
-- **Medición:** `rg -n 'DEFAULT_MAX_TOKENS' vantadb-code/src/repo_map.rs` → 1000
+- **Verificación real:** `REPO_MAP_MAX_TOKENS = 1000` es la constante; Aider ajusta el mapa según el chat.
+- **Medición:** `rg -n 'REPO_MAP_MAX_TOKENS: usize' vantadb-code/src/repo_map.rs` → 1000 (sin cambio; `budget_for` es aditivo)
 - **Gate Justificación:** Cambio pequeño y local con contrato medible (el documento sigue bajo budget).
 - **Gate Result:** ✅ DO
 - **Top 3 riesgos:** 1. crecer sin control · 2. cambiar el output determinista del test
@@ -1399,5 +1399,18 @@ artefactos: vantadb-mcp/src/code.rs, vantadb-mcp/src/handlers/tools.rs, vantadb-
 invariantes: cycles solo reporta SCCs de 2+ archivos; read-only; no inventa ciclos
 deuda: code_implementations bloqueada por FIND-1098 (aristas de herencia)
 Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1074 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1074: repo-map con presupuesto dinamico (budget como parametro + budget_for(chat_files) con caps 256-4096)
+Estado: completed
+Última acción: Implementado budget_for como const fn pura con saturating math, invariantes en const _ (compile-time), 3 tests nuevos (orden/caps, respeto del budget en render_repo_map, determinismo), review P2-01 approve por vanta-review y commit local 0806e95e9 verificado por contenido.
+Resultado: OK
+Próxima acción: ninguno en esta tarea; el cableado de budget_for al writer/context assembly es de FIND-1078/FIND-1085 y la medicion del numero final de FIND-1080
+Contrato: verificacion: campaign_verify_cmd 'cargo test -p vantadb-code' -> passed (exit 0, 114 passed, 0 failed, 605s) | cargo fmt --check OK | cargo clippy -p vantadb-code --all-targets -- -D warnings OK. evidencia: (1) budget_for(0)=4096 > budget_for(N) para N>0, floor 256 verificado en test y en compile-time (confianza alta). (2) render_repo_map respeta el budget dado: token_estimate <= budget_for(0) y <= budget_for(5), mas budget conserva mas chars, truncacion declarada (confianza alta). (3) mismo (root, files, max_tokens) -> mismo documento, assert de igualdad (confianza alta). (4) REPO_MAP_MAX_TOKENS sigue 1000: el writer de lib.rs:1786 y sus tests no cambian; repo_map es modulo privado, sin superficie publica (confianza alta). invariantes: render_repo_map determinista para el mismo input; truncacion siempre declarada; REPO_MAP_MAX_TOKENS == 1000; modulo privado sin re-export. deuda: ninguna. queda_pendiente: el verify full del workspace tiene 2 fallos pre-existentes ajenos al cambio (vantadb-mcp tool-count 87 vs 86, y self_index_end_to_end timeout 180s bajo nextest cuando bajo cargo test tarda 462s y pasa) y docs-coverage falla por gaps pre-existentes (src/error.rs, skills mirror); la Medicion de la fila del plan (linea 450) cita DEFAULT_MAX_TOKENS, que no existe (el nombre real es REPO_MAP_MAX_TOKENS) - corregirla es del orquestador (plan file fuera de zona).
+Próxima tarea si completa: FIND-1078
 === END RECITATION ===
 ~~~
