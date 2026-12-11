@@ -5306,7 +5306,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 86 listed tools (92 defined − 6 WIRE-02 absorbed code_*
+/// Verifies: 87 listed tools (93 defined − 6 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -5323,8 +5323,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        86,
-        "expected 86 listed tools (92 defined − 6 WIRE-02 absorbed), got {}",
+        87,
+        "expected 87 listed tools (93 defined − 6 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5351,6 +5351,7 @@ fn test_mcp_tool_annotations_coverage() {
         "bulk_import_file",
         "verify_export_integrity",
         "code_index",
+        "code_watch",
     ]
     .into_iter()
     .collect();
@@ -6414,8 +6415,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        86,
-        "expected 86 listed tools after WIRE-02 absorption, got {}",
+        87,
+        "expected 87 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }
