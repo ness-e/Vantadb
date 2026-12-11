@@ -61,7 +61,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-1033 | 0 | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs` | — | `cargo test -p vantadb --lib wal_accessor` | `docs/dev/tasks/FIND-1033.md` | 1d | 🟢 | 🟢 | 🟨 | ✅ COMPLETED |
 | FIND-1034 | 0 | `src/sdk/builder.rs` · `src/audit.rs` | — | `cargo test -p vantadb --lib audit` | `docs/dev/tasks/FIND-1034.md` | 1d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
-| JS-01 | 0 | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11) | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md` | 3d | 🔴 | 🔴 | 🟦 | ⬜ PENDING |
+| JS-01 | 0 | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11) | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md` | 3d | 🔴 | 🔴 | 🟦 | ⏳ EN PROGRESO |
 | FIND-1091 | 1 | `vantadb-node/src/` | JS-01 | `cargo check -p vantadb_native` | `docs/dev/tasks/FIND-1091.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1092 | 2 | `vantadb-ts/src/` | FIND-1091 | `npx tsc --noEmit` | `docs/dev/tasks/FIND-1092.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1093 | 3 | `vantadb-ts/src/` · `vantadb-node/src/` | FIND-1092 | `npx tsc --noEmit` | `docs/dev/tasks/FIND-1093.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
