@@ -29,6 +29,7 @@ vantadb-ffi-core = { workspace = true }
 # LLM-free: without a runner the pipeline degrades per P4 (never blocks, never
 # loses data); recall falls back to keyword overlap (D38) and reports it.
 vanta-memory = { workspace = true }
+vantadb-code = { workspace = true }
 
 [lints]
 workspace = true

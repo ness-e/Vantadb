@@ -621,3 +621,5 @@ rg "vanta[_-]memory" vantadb-ts vantadb-wasm   # → 0 matches
 > `vantadb-node` is excluded from the sweep since DIST-19 S3: it depends on
 > `vanta-memory` for the `VantaCognitiveAPI` facade (`memoryRecall`,
 > `contextAssemble`, `memoryConsolidate`, `memoryReinforce`).
+
+- `code_index` (Python `Client.code_index` / Node `VantaDB.codeIndex`, FIND-1083): index a source tree into a namespace (symbol records + graph edges).

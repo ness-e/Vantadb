@@ -1937,3 +1937,5 @@ resultado aunque el codigo "funcione".
 - `FIND-1086` - provider de contexto opt-in: el recall consulta el indice de codigo y fusiona por RRF con budget y etiqueta de origen - `26fa6e3b7`
 
 - `FIND-1087` - enlace bidireccional memoria <-> codigo: arista about, reconcile tras reindex y captura L0 con code_ref opt-in - `e4b5216d9`
+
+- `FIND-1083` - indexacion local en bindings: `Client.code_index` (Python, GIL liberado) y `VantaDB.codeIndex` (Node, spawn_blocking) reutilizando `vantadb-code`; review degradado con waiver

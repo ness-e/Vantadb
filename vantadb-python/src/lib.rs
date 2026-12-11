@@ -1443,6 +1443,69 @@ impl Client {
             .map_err(map_vanta_error)
     }
 
+    /// Index a source tree into ``namespace``.
+    ///
+    /// Walks ``path``, chunks each source file by symbol, and writes
+    /// file-per-node memory records plus graph edges (``defines``,
+    /// ``references``, ``calls``, ``imports``) into the target namespace so
+    /// the ``code_*`` query surface can search and traverse the result.
+    /// Idempotent by content hash; changed files reconcile stale symbols.
+    ///
+    /// GIL Policy: RELEASED - allows Python threads to run during indexing.
+    ///
+    /// Args:
+    ///     namespace: Target memory namespace (dedicated, e.g. ``"code"``).
+    ///     path: Root directory to scan.
+    ///     max_files: Maximum files to index (default 200, capped at 2000).
+    ///
+    /// Returns:
+    ///     `dict`: the index report (``indexed_files``, ``skipped_unchanged``,
+    ///     ``symbols_indexed``, ``stale_symbols_removed``, ``files_skipped``,
+    ///     ``truncated``, ``symbols_truncated``, ``orphans_removed``).
+    ///
+    /// Raises:
+    ///     ValueError: if ``path`` is empty, contains NUL, escapes through
+    ///         ``..`` or is not an existing directory.
+    ///     RuntimeError: for engine-level failures.
+    ///
+    /// Example:
+    ///     ```python
+    ///     >>> db.code_index("code", ".")
+    ///     {'indexed_files': 12, 'symbols_indexed': 90, ...}
+    ///     ```
+    #[pyo3(signature = (namespace, path, max_files=200))]
+    fn code_index<'py>(
+        &self,
+        py: Python<'py>,
+        namespace: &str,
+        path: &str,
+        max_files: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let _g = enter(&self.op_gate)?;
+        let root = vantadb::storage::validate_index_root(path).map_err(map_vanta_error)?;
+        let max_files = max_files.clamp(1, vantadb_code::MAX_MAX_FILES);
+        let engine = self.engine.clone();
+        let namespace = namespace.to_string();
+        let report = py
+            .detach(move || vantadb_code::index_repo(&engine, &namespace, &root, max_files))
+            .map_err(|e| match e {
+                vantadb_code::IndexError::Engine(core) => map_vanta_error(core),
+                vantadb_code::IndexError::Path(msg) => PyValueError::new_err(msg),
+            })?;
+        let out = PyDict::new(py);
+        out.set_item("namespace", report.namespace)?;
+        out.set_item("root", report.root)?;
+        out.set_item("indexed_files", report.indexed_files)?;
+        out.set_item("skipped_unchanged", report.skipped_unchanged)?;
+        out.set_item("symbols_indexed", report.symbols_indexed)?;
+        out.set_item("stale_symbols_removed", report.stale_symbols_removed)?;
+        out.set_item("files_skipped", report.files_skipped)?;
+        out.set_item("truncated", report.truncated)?;
+        out.set_item("symbols_truncated", report.symbols_truncated)?;
+        out.set_item("orphans_removed", report.orphans_removed)?;
+        Ok(out)
+    }
+
     /// Search namespace-scoped memory records by vector similarity from an
     /// existing key, without supplying a query vector.
     ///

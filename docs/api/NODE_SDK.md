@@ -492,3 +492,7 @@ the machine-readable contract.
 > **Fairness caveat (by design):** the native backend runs persistent fjall
 > storage (fsync included); the WASM backend in Node is in-memory only (no
 > OPFS outside browsers). Native pays persistence costs WASM never sees.
+
+## Code indexing (FIND-1083)
+
+`await db.codeIndex(namespace, path, maxFiles?)` indexes a source tree into a namespace and returns the index report JSON (same shape as the Python `code_index`). maxFiles defaults to 200 (cap 2000).

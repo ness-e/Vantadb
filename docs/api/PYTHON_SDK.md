@@ -1670,3 +1670,7 @@ cd vantadb-python
 pip install maturin
 maturin develop
 ```
+
+## Code indexing (FIND-1083)
+
+`Client.code_index(namespace, path, max_files=200)` indexes a source tree into a namespace: symbol chunks as file-per-node records plus `defines`/`references`/`calls`/`imports` edges, so the `code_*` query surface can search and traverse it. Idempotent by content hash. Returns a `dict` with the index report (`indexed_files`, `skipped_unchanged`, `symbols_indexed`, `stale_symbols_removed`, `files_skipped`, `truncated`, `symbols_truncated`, `orphans_removed`). Raises `ValueError` for an unsafe or non-directory path.

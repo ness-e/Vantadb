@@ -1260,6 +1260,35 @@ impl VantaDB {
 // `serde_json::Value` (→ `any`), napi default generation covers it.
 #[napi]
 impl VantaDB {
+    /// Index a source tree into `namespace` (MGR-22, FIND-1083): symbol chunks as
+    /// file-per-node records plus `defines`/`references`/`calls`/`imports` edges.
+    /// `maxFiles` defaults to 200 (cap 2000). Returns the index report JSON.
+    #[napi]
+    pub async fn code_index(
+        &self,
+        namespace: String,
+        path: String,
+        max_files: Option<u32>,
+    ) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let root = vantadb::storage::validate_index_root(&path).map_err(map_err)?;
+        let max_files = max_files
+            .map(|n| n as usize)
+            .unwrap_or(vantadb_code::DEFAULT_MAX_FILES)
+            .clamp(1, vantadb_code::MAX_MAX_FILES);
+        let out = tokio::task::spawn_blocking(move || {
+            vantadb_code::index_repo(&engine, &namespace, &root, max_files)
+        })
+        .await
+        .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+        .map_err(|e| match e {
+            vantadb_code::IndexError::Engine(core) => map_err(core),
+            vantadb_code::IndexError::Path(msg) => Error::from_reason(msg),
+        })?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
     /// One auto-recall pass over L1/session/agent/team memory (MEMG-24).
     /// `options`: `{user_text, session_key, scope?, max_results?, min_overlap?,
     /// team_id?, agent_id?, allow_prefixes?, trust_aware?, now_ms?}`. Returns the recall JSON, or
