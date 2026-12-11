@@ -982,6 +982,8 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   | --- | ---------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------- |
   | B   | Vendor del wasm en `vendor/wasm/` + files/exports + scripts al destino nuevo | pack incluye .wasm/.d.ts/snippets; tsc 0 errores | npm pack --dry-run                     |
   | C   | Vendor del nativo + exports (browser:null) + patch-exports                   | nativo carga en Node; publint 0 errores          | node vendor/native/index.cjs + publint |
+  | D   | Tipos: NativeVantaDB re-exportado desde top-level                            | dist/vantadb.d.ts lo re-exporta; tsc 0 errores   | npx tsc --noEmit                       |
+  | J   | ESM-only: sin condicion require                                              | require(esm) OK en node 26; engines >=22.19      | node -e require                        |
 
   **Notas:** steps A-M de `docs/dev/research/js-01-unificacion-paquetes.md` §6 (A ADR ✅, B vendor
   wasm, C vendor nativo+exports, D tipos, E workflow, F manifest, G docs, H retiro owner, I smoke, J

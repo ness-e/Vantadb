@@ -11,19 +11,16 @@
   "exports": {
     ".": {
       "types": "./dist/vantadb.d.ts",
-      "import": "./dist/vantadb.js",
-      "require": "./dist/vantadb.js"
+      "import": "./dist/vantadb.js"
     },
     "./types": {
       "types": "./dist/types.d.ts",
-      "import": "./dist/types.js",
-      "require": "./dist/types.js"
+      "import": "./dist/types.js"
     },
     "./native": {
       "types": "./vendor/native/index.d.ts",
       "browser": null,
-      "import": "./vendor/native/index.js",
-      "require": "./vendor/native/index.cjs"
+      "import": "./vendor/native/index.js"
     },
     "./wasm": {
       "types": "./vendor/wasm/vantadb_wasm.d.ts",
