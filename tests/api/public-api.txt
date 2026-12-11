@@ -6696,6 +6696,9 @@ impl vantadb::Embedded
 pub fn vantadb::Embedded::graph_degree_centrality(&self, &[u128]) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, (usize, usize)>>
 pub fn vantadb::Embedded::graph_page_rank(&self, &[u128], usize, f64, f64) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, f64>>
 impl vantadb::Embedded
+pub fn vantadb::Embedded::link_memory_to_code(&self, &str, &str, &str) -> vantadb::error::Result<core::option::Option<u128>>
+pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::api::graph::CodeLinkReconcileReport>
+impl vantadb::Embedded
 pub fn vantadb::Embedded::search(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemorySearchHit>>
 pub fn vantadb::Embedded::search_page(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<vantadb::MemorySearchPage>
 pub fn vantadb::Embedded::search_page_with_method(&self, vantadb::MemorySearchRequest, core::option::Option<vantadb::index_port::IndexType>) -> vantadb::error::Result<vantadb::MemorySearchPage>
@@ -10434,6 +10437,9 @@ pub fn vantadb::Embedded::graph_topological_sort(&self, &[u128]) -> vantadb::err
 impl vantadb::Embedded
 pub fn vantadb::Embedded::graph_degree_centrality(&self, &[u128]) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, (usize, usize)>>
 pub fn vantadb::Embedded::graph_page_rank(&self, &[u128], usize, f64, f64) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, f64>>
+impl vantadb::Embedded
+pub fn vantadb::Embedded::link_memory_to_code(&self, &str, &str, &str) -> vantadb::error::Result<core::option::Option<u128>>
+pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::api::graph::CodeLinkReconcileReport>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::search(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemorySearchHit>>
 pub fn vantadb::Embedded::search_page(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<vantadb::MemorySearchPage>

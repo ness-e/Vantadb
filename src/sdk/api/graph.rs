@@ -26,6 +26,11 @@ use serde::{Deserialize, Serialize};
 pub(crate) const LABEL_SUPERSEDED_BY: &str = "superseded_by";
 pub(crate) const LABEL_SUPERSEDES_EDGE: &str = "supersedes_edge";
 pub(crate) const LABEL_DERIVED_FROM: &str = "derived_from";
+/// FIND-1087: edge `about` runs memory → code record (forward half on the
+/// memory, reverse on the code record). It is navigability derived from the
+/// code reference the memory record declares in its metadata, not a lineage
+/// field: the sweep rebuilds it and the delete path detaches it.
+pub(crate) const LABEL_ABOUT: &str = "about";
 
 /// Ids marked in the Tombstones partition, resolved **once** per traversal.
 ///
@@ -1106,6 +1111,368 @@ impl Embedded {
     }
 }
 
+// ── Memory ↔ code links (FIND-1087) ────────────────────────────────────────
+//
+// A memory record declares what it is about in its metadata (`code_path`,
+// optional `code_symbol`); the `about` edge to the code record is derived
+// navigability, resolved against the code index and rebuildable at any time.
+// The code index is itself a set of memory records in the target namespace:
+// `file:{rel}` and `sym:{rel}#{kind}:{name}`, with `kind`/`path` in metadata
+// (the symbol name lives only in the key). Design: docs/dev/tasks/FIND-1087.md.
+
+/// Metadata key declaring the repository-relative path a memory record is
+/// about. Ordinary user metadata (no reserved `__vanta_` prefix), so it
+/// round-trips through every export/import path. Mirrored by `vanta-memory`'s
+/// L0 capture; drift is caught by its capture test (it links through this API).
+pub(crate) const META_CODE_PATH: &str = "code_path";
+/// Metadata key declaring the symbol name (inside [`META_CODE_PATH`]) a memory
+/// record is about. Absent ⇒ the link targets the file record itself.
+pub(crate) const META_CODE_SYMBOL: &str = "code_symbol";
+
+/// Outcome of resolving one record's declared code reference.
+enum CodeResolution {
+    /// Exactly one code record matched.
+    Unique(u128),
+    /// Nothing matched (or nothing relevant was declared).
+    None,
+    /// More than one code record matched (homonyms): sorted, deduped ids.
+    Ambiguous(Vec<u128>),
+}
+
+/// Repo-relative path as the code index stores it: `/` separators, no leading
+/// `./`. Only these two normalizations are applied (no case folding): the
+/// index and the memory declaration must agree after them.
+fn normalize_code_path(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    trimmed.strip_prefix("./").unwrap_or(&trimmed).to_string()
+}
+
+/// Symbol name encoded in a `sym:{rel}#{kind}:{name}` index key. The record
+/// does not store the name in metadata, so the key is the only source;
+/// `~N` duplicate suffixes are dropped (they never appear as identifiers).
+fn symbol_name_from_index_key(key: &str) -> Option<&str> {
+    let (_, rest) = key.rsplit_once('#')?;
+    let (_, name) = rest.split_once(':')?;
+    Some(name.split('~').next().unwrap_or(name))
+}
+
+/// Bare (last `::` segment) name of a symbol, matching how the indexer
+/// resolves reference names.
+fn bare_symbol_name(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+/// Outcome of [`Embedded::reconcile_code_links`].
+///
+/// `#[serde(default)]` at container level: every counter is additive, so a
+/// consumer reading an older/newer JSON never fails on a missing field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeLinkReconcileReport {
+    /// Records visited in the memory namespace.
+    pub scanned: u64,
+    /// Records carrying a code reference in their metadata.
+    pub declared: u64,
+    /// Declared records whose `about` edge already matched the resolved target.
+    pub linked: u64,
+    /// Declared records whose missing `about` edge was re-created.
+    pub relinked: u64,
+    /// Declared records with no matching code record.
+    pub unresolved: u64,
+    /// Declared records whose name matched more than one code record.
+    pub ambiguous: u64,
+    /// Stale `about` halves removed (code record gone or no longer resolved).
+    pub pruned: u64,
+    /// Records or halves that could not be processed (kept, reported).
+    pub errors: u64,
+}
+
+impl Embedded {
+    /// Link a memory record to the code record it is about (FIND-1087).
+    ///
+    /// The declaration lives in the memory record's metadata
+    /// ([`META_CODE_PATH`], optional [`META_CODE_SYMBOL`]); this method
+    /// resolves it against `code_namespace` (the namespace indexed by
+    /// `vantadb-code`) and ensures ONE forward `about` edge memory → code
+    /// record, whose reverse half makes the navigation bidirectional
+    /// (`graph_bfs` Forward from the memory, Reverse from the code record).
+    ///
+    /// Resolution is deterministic and never guesses: `path` narrows the index
+    /// to one file, and a symbol is linked only when its name matches exactly
+    /// one record. No match or homonyms → no edge (the declaration stays, so a
+    /// later [`Embedded::reconcile_code_links`] can link it).
+    ///
+    /// Returns the code node id (`Some` also when the edge already existed), or
+    /// `None` when nothing was linked.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`] when the memory record does not exist; storage
+    /// errors (and a code record deleted mid-flight) propagate.
+    #[tracing::instrument(skip(self), err)]
+    pub fn link_memory_to_code(
+        &self,
+        namespace: &str,
+        key: &str,
+        code_namespace: &str,
+    ) -> Result<Option<u128>> {
+        self.check_read_only()?;
+        let Some(record) = self.get(namespace, key)? else {
+            return Err(Error::NotFound {
+                kind: "memory record".into(),
+                id: format!("{namespace}/{key}"),
+            });
+        };
+        let target = match self.resolve_code_ref(&record, code_namespace)? {
+            CodeResolution::Unique(target) => target,
+            CodeResolution::None => return Ok(None),
+            CodeResolution::Ambiguous(candidates) => {
+                tracing::warn!(
+                    namespace = %namespace,
+                    key = %key,
+                    code_namespace = %code_namespace,
+                    ?candidates,
+                    "code link: ambiguous symbol name, no edge created"
+                );
+                return Ok(None);
+            }
+        };
+        self.ensure_edge(record.node_id, target, LABEL_ABOUT)?;
+        Ok(Some(target))
+    }
+
+    /// Sweep one memory namespace and rebuild/prune its `about` edges from the
+    /// code reference each record declares (FIND-1087).
+    ///
+    /// The metadata is canonical and the edge is derived, so the sweep can
+    /// always rebuild it: a reindex of a symbol (delete + re-put under the same
+    /// deterministic id) detaches the memory half, and this call re-creates it.
+    /// Stale halves (code record gone, or the declaration no longer resolves to
+    /// them) are removed from the memory side, and from the peer when it is
+    /// still alive. Records are never deleted, and records without a
+    /// declaration are not touched.
+    ///
+    /// Cost: O(records of `namespace`) paginated, plus one resolution per
+    /// declared record. It is a maintenance call, not a hot path.
+    #[tracing::instrument(skip(self), err)]
+    pub fn reconcile_code_links(
+        &self,
+        namespace: &str,
+        code_namespace: &str,
+    ) -> Result<CodeLinkReconcileReport> {
+        self.check_read_only()?;
+        let mut report = CodeLinkReconcileReport::default();
+        let mut cursor: Option<usize> = None;
+        loop {
+            let page = self.list(
+                namespace,
+                MemoryListOptions {
+                    limit: 500,
+                    cursor,
+                    include_quarantined: true,
+                    ..MemoryListOptions::default()
+                },
+            )?;
+            for record in page.records {
+                report.scanned += 1;
+                if !record.metadata.contains_key(META_CODE_PATH) {
+                    continue;
+                }
+                report.declared += 1;
+                let resolution = match self.resolve_code_ref(&record, code_namespace) {
+                    Ok(resolution) => resolution,
+                    Err(error) => {
+                        tracing::warn!(
+                            key = %record.key,
+                            %error,
+                            "code link sweep: cannot resolve, keeping the record"
+                        );
+                        report.errors += 1;
+                        continue;
+                    }
+                };
+                let target = match resolution {
+                    CodeResolution::Unique(target) => Some(target),
+                    CodeResolution::None => {
+                        report.unresolved += 1;
+                        None
+                    }
+                    CodeResolution::Ambiguous(_) => {
+                        report.ambiguous += 1;
+                        None
+                    }
+                };
+                match self.sync_about_edge_locked(record.node_id, target) {
+                    Ok((created, pruned)) => {
+                        report.pruned += pruned;
+                        if target.is_some() {
+                            if created {
+                                report.relinked += 1;
+                            } else {
+                                report.linked += 1;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(key = %record.key, %error, "code link sweep: cannot sync the edge");
+                        report.errors += 1;
+                    }
+                }
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok(report)
+    }
+
+    /// Resolve the code target declared by a memory record's metadata.
+    fn resolve_code_ref(
+        &self,
+        record: &MemoryRecord,
+        code_namespace: &str,
+    ) -> Result<CodeResolution> {
+        let Some(path) = record
+            .metadata
+            .get(META_CODE_PATH)
+            .and_then(|value| match value {
+                Value::String(path) if !path.trim().is_empty() => Some(normalize_code_path(path)),
+                _ => None,
+            })
+        else {
+            return Ok(CodeResolution::None);
+        };
+        let symbol = record
+            .metadata
+            .get(META_CODE_SYMBOL)
+            .and_then(|value| match value {
+                Value::String(symbol) if !symbol.trim().is_empty() => {
+                    Some(symbol.trim().to_string())
+                }
+                _ => None,
+            });
+        let Some(symbol) = symbol else {
+            // File-level link: the key is exact, so one direct read.
+            return Ok(match self.get(code_namespace, &format!("file:{path}"))? {
+                Some(file) => CodeResolution::Unique(file.node_id),
+                None => CodeResolution::None,
+            });
+        };
+
+        let mut matches: Vec<(String, u128)> = Vec::new();
+        let mut cursor: Option<usize> = None;
+        // ponytail: the path prefix also indexes the `file:` record of the
+        // path, and a page that the post-filter shortens emits no cursor
+        // (`namespaces.rs` cursor rule). A file with >=500 records under its
+        // path can therefore lose the boundary symbol. Degenerate (generated
+        // files), deterministic and non-destructive for existing links. The
+        // durable fix is the `list` cursor itself (post-filter page vs scanned
+        // candidates) or querying by `file_key` instead of `path`; both are
+        // wider than this file and tracked as a FIND.
+        loop {
+            let page = self.list(
+                code_namespace,
+                MemoryListOptions {
+                    // `path` goes FIRST on purpose: `list` builds its scan from
+                    // the first `Eq` op only (namespaces.rs), and the scan is
+                    // capped at `limit` candidates BEFORE the remaining filters
+                    // run. With `kind` first, the candidates were an arbitrary
+                    // tag-ordered page of every symbol in the namespace: a file
+                    // with more symbols than one page could resolve to nothing
+                    // (and the reconcile would prune a valid edge). Querying by
+                    // path makes the scan the file's own records, so paging
+                    // covers all of them.
+                    filter_ops: Some(vec![
+                        MemoryFilterItem {
+                            field: "path".into(),
+                            op: FilterOp::Eq,
+                            value: Value::String(path.clone()),
+                        },
+                        MemoryFilterItem {
+                            field: "kind".into(),
+                            op: FilterOp::Eq,
+                            value: Value::String("symbol".into()),
+                        },
+                    ]),
+                    limit: 500,
+                    cursor,
+                    include_quarantined: true,
+                    ..MemoryListOptions::default()
+                },
+            )?;
+            for candidate in page.records {
+                let Some(name) = symbol_name_from_index_key(&candidate.key) else {
+                    continue;
+                };
+                if name == symbol || bare_symbol_name(name) == symbol {
+                    matches.push((candidate.key, candidate.node_id));
+                }
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        matches.sort();
+        Ok(match matches.len() {
+            0 => CodeResolution::None,
+            1 => CodeResolution::Unique(matches[0].1),
+            _ => CodeResolution::Ambiguous(matches.into_iter().map(|(_, id)| id).collect()),
+        })
+    }
+
+    /// Ensure the `about` edge of `memory_id` points at `target` (if any) and
+    /// drop every other forward `about` half, returning
+    /// `(created, pruned_halves)`. Caller holds no guard: one `purge_lock`
+    /// write guard spans the read-modify-write (same idiom as `add_edge`,
+    /// FIND-773/809).
+    fn sync_about_edge_locked(&self, memory_id: u128, target: Option<u128>) -> Result<(bool, u64)> {
+        let engine = self.engine_handle()?;
+        let about_label = engine.intern_label(LABEL_ABOUT);
+        let mut pruned = 0u64;
+        let _write_guard = self.purge_lock.write();
+        let Some(mut memory) = engine.get(memory_id)? else {
+            return Ok((false, 0));
+        };
+        let mut stale: Vec<u128> = Vec::new();
+        let before = memory.edges.len();
+        memory.edges.retain(|edge| {
+            let keep = edge.reverse || edge.label_id != about_label || target == Some(edge.target);
+            if !keep {
+                stale.push(edge.target);
+            }
+            keep
+        });
+        if memory.edges.len() != before {
+            engine.insert(&memory)?;
+        }
+        for peer_id in stale {
+            pruned += 1;
+            let Ok(Some(mut peer)) = engine.get(peer_id) else {
+                continue;
+            };
+            let before = peer.edges.len();
+            peer.edges.retain(|edge| {
+                !(edge.reverse && edge.label_id == about_label && edge.target == memory_id)
+            });
+            if peer.edges.len() != before {
+                if let Err(error) = engine.insert(&peer) {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        %error,
+                        "code link sweep: cannot detach the reverse half"
+                    );
+                }
+            }
+        }
+        let created = match target {
+            Some(target) => self.ensure_edge_locked(memory_id, target, LABEL_ABOUT)?,
+            None => false,
+        };
+        Ok((created, pruned))
+    }
+}
+
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
@@ -1714,5 +2081,332 @@ mod tests {
             (0, 1, 0),
             "invalid payload over a live edge is corrupt and kept"
         );
+    }
+
+    // ── memory ↔ code link (FIND-1087) ──
+
+    const CODE_NS: &str = "code";
+    const MEMORY_NS: &str = "memories";
+
+    /// Seed one code-index symbol record with an explicit key, the way
+    /// `vantadb-code` writes it (`kind`/`path` in metadata).
+    fn seed_symbol_record(db: &Embedded, rel: &str, key: &str) -> u128 {
+        let mut metadata = MemoryMetadata::new();
+        metadata.insert("kind".into(), Value::String("symbol".into()));
+        metadata.insert("path".into(), Value::String(rel.into()));
+        db.put(MemoryInput {
+            namespace: CODE_NS.into(),
+            key: key.into(),
+            payload: "symbol source".into(),
+            metadata,
+            ..MemoryInput::default()
+        })
+        .expect("symbol record")
+        .node_id
+    }
+
+    /// Seed the code index the way `vantadb-code` writes it: a `file:` record
+    /// (`kind=file`, `path`) and one `sym:{rel}#{kind}:{name}` record per
+    /// symbol, with `kind`/`path` in metadata (the name lives only in the key).
+    fn seed_code_index(db: &Embedded, rel: &str, symbols: &[(&str, &str)]) -> Vec<u128> {
+        let mut file_metadata = MemoryMetadata::new();
+        file_metadata.insert("kind".into(), Value::String("file".into()));
+        file_metadata.insert("path".into(), Value::String(rel.into()));
+        db.put(MemoryInput {
+            namespace: CODE_NS.into(),
+            key: format!("file:{rel}"),
+            payload: format!("{rel} (rust)"),
+            metadata: file_metadata,
+            ..MemoryInput::default()
+        })
+        .expect("file record");
+        symbols
+            .iter()
+            .map(|(kind, name)| {
+                let key = format!("sym:{rel}#{kind}:{name}");
+                seed_symbol_record(db, rel, &key)
+            })
+            .collect()
+    }
+
+    /// A memory record declaring the code reference in its metadata.
+    fn remember_with_code_ref(db: &Embedded, key: &str, path: &str, symbol: Option<&str>) -> u128 {
+        let mut metadata = MemoryMetadata::new();
+        metadata.insert(META_CODE_PATH.into(), Value::String(path.into()));
+        if let Some(symbol) = symbol {
+            metadata.insert(META_CODE_SYMBOL.into(), Value::String(symbol.into()));
+        }
+        db.put(MemoryInput {
+            namespace: MEMORY_NS.into(),
+            key: key.into(),
+            payload: format!("learned about {path}"),
+            metadata,
+            ..MemoryInput::default()
+        })
+        .expect("memory record")
+        .node_id
+    }
+
+    /// Forward `about` targets of a node, sorted.
+    fn about_targets(db: &Embedded, id: u128) -> Vec<u128> {
+        let mut targets: Vec<u128> = db
+            .get_node(id)
+            .expect("read node")
+            .expect("node")
+            .edges
+            .iter()
+            .filter(|edge| !edge.reverse && edge.label == LABEL_ABOUT)
+            .map(|edge| edge.target)
+            .collect();
+        targets.sort_unstable();
+        targets
+    }
+
+    fn bfs(db: &Embedded, root: u128, direction: crate::graph::TraversalDirection) -> Vec<u128> {
+        db.graph_bfs(&[root], 1, direction).expect("bfs")
+    }
+
+    /// Acceptance: a unique symbol is linked and the edge is navigable in both
+    /// directions (memory → symbol forward, symbol → memory reverse).
+    #[test]
+    fn about_edge_links_memory_to_symbol_and_bfs_reaches_both_ways() {
+        let (db, _engine, _probe) = probe_embedded();
+        let symbol_id = seed_code_index(&db, "src/lib.rs", &[("fn", "target")])[0];
+        let memory_id = remember_with_code_ref(&db, "m1", "src/lib.rs", Some("target"));
+
+        let linked = db
+            .link_memory_to_code(MEMORY_NS, "m1", CODE_NS)
+            .expect("link");
+        assert_eq!(linked, Some(symbol_id));
+        assert_eq!(
+            about_targets(&db, memory_id),
+            vec![symbol_id],
+            "exactly one forward about edge"
+        );
+        assert!(
+            bfs(&db, memory_id, crate::graph::TraversalDirection::Forward).contains(&symbol_id),
+            "memory → symbol"
+        );
+        assert!(
+            bfs(&db, symbol_id, crate::graph::TraversalDirection::Reverse).contains(&memory_id),
+            "symbol → memory"
+        );
+
+        // Idempotent: re-running does not duplicate the edge.
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "m1", CODE_NS)
+                .expect("relink"),
+            Some(symbol_id)
+        );
+        assert_eq!(
+            about_targets(&db, memory_id),
+            vec![symbol_id],
+            "ensure_edge is idempotent"
+        );
+    }
+
+    /// Without a symbol name the declared path resolves to its `file:` record
+    /// (exact key, O(1)), and that edge is navigable too.
+    #[test]
+    fn about_edge_targets_the_file_record_when_no_symbol_is_declared() {
+        let (db, _engine, _probe) = probe_embedded();
+        seed_code_index(&db, "src/lib.rs", &[("fn", "target")]);
+        let file_id = db
+            .get(CODE_NS, "file:src/lib.rs")
+            .expect("read file")
+            .expect("file record")
+            .node_id;
+        let memory_id = remember_with_code_ref(&db, "m2", "src/lib.rs", None);
+
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "m2", CODE_NS)
+                .expect("link"),
+            Some(file_id)
+        );
+        assert_eq!(about_targets(&db, memory_id), vec![file_id]);
+        assert!(bfs(&db, memory_id, crate::graph::TraversalDirection::Forward).contains(&file_id));
+        assert!(bfs(&db, file_id, crate::graph::TraversalDirection::Reverse).contains(&memory_id));
+    }
+
+    /// Homonyms (same bare name, same file) are ambiguous: no edge is
+    /// invented, the ladder's "unique candidate or nothing" rule.
+    #[test]
+    fn ambiguous_symbol_name_creates_no_about_edge() {
+        let (db, _engine, _probe) = probe_embedded();
+        seed_code_index(&db, "src/lib.rs", &[("fn", "dup"), ("struct", "dup")]);
+        let memory_id = remember_with_code_ref(&db, "m3", "src/lib.rs", Some("dup"));
+
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "m3", CODE_NS)
+                .expect("link"),
+            None
+        );
+        assert!(about_targets(&db, memory_id).is_empty(), "never guess");
+    }
+
+    /// More symbols than one `list` page, most of them in ANOTHER file: the
+    /// scan is capped at 500 candidates before the remaining filters run, so
+    /// with the wrong filter order the page is 500 records of the other file,
+    /// the path post-filter empties it, and no cursor is emitted. The target is
+    /// built to be the last record of the namespace scan (greatest index tag),
+    /// so it is deterministically unreachable from the first page; querying by
+    /// path reaches it at once.
+    #[test]
+    fn about_edge_resolves_a_symbol_beyond_the_first_list_page() {
+        let (db, engine, _probe) = probe_embedded();
+        let target_rel = "src/target.rs";
+        let other_rel = "src/other.rs";
+        let key_for = |rel: &str, name: &str| format!("sym:{rel}#fn:{name}");
+        let tag = |key: &str| engine.tag_key().derived_payload(key);
+
+        for i in 0..600 {
+            let key = key_for(other_rel, &format!("decoy_{i:03}"));
+            seed_symbol_record(&db, other_rel, &key);
+        }
+        let max_decoy_tag = (0..600)
+            .map(|i| tag(&key_for(other_rel, &format!("decoy_{i:03}"))))
+            .max()
+            .expect("decoys");
+        let target_name = (0..)
+            .map(|i| format!("target_{i:04}"))
+            .find(|name| tag(&key_for(target_rel, name)) > max_decoy_tag)
+            .expect("a tag above every decoy");
+        let target_key = key_for(target_rel, &target_name);
+        let target_id = seed_symbol_record(&db, target_rel, &target_key);
+        let memory_id = remember_with_code_ref(&db, "m7", target_rel, Some(&target_name));
+        // A real database writes the derived-index state at open, which
+        // disables the full-scan fallback of `list`; `from_engine` (the test
+        // harness) does not go through that step, so persist it here or the
+        // fallback would mask the trap.
+        db.rebuild_index().expect("persist the derived index state");
+
+        // Precondition of the test (the trap): a 500-record page keyed by the
+        // first filter does not reach the target.
+        let first_page = db
+            .list(
+                CODE_NS,
+                MemoryListOptions {
+                    filter_ops: Some(vec![
+                        MemoryFilterItem {
+                            field: "kind".into(),
+                            op: FilterOp::Eq,
+                            value: Value::String("symbol".into()),
+                        },
+                        MemoryFilterItem {
+                            field: "path".into(),
+                            op: FilterOp::Eq,
+                            value: Value::String(target_rel.into()),
+                        },
+                    ]),
+                    limit: 500,
+                    ..MemoryListOptions::default()
+                },
+            )
+            .expect("first page");
+        assert!(
+            !first_page
+                .records
+                .iter()
+                .any(|record| record.key == target_key),
+            "the target must be beyond the first page for this test to prove anything: page has {} records",
+            first_page.records.len()
+        );
+
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "m7", CODE_NS)
+                .expect("link"),
+            Some(target_id),
+            "the symbol is beyond the first page of the namespace"
+        );
+        assert_eq!(about_targets(&db, memory_id), vec![target_id]);
+    }
+
+    /// No index, no metadata or no matching symbol: nothing to link, and no
+    /// error (the declaration may be linked later by the reconcile).
+    #[test]
+    fn missing_index_metadata_or_symbol_creates_no_about_edge() {
+        let (db, _engine, _probe) = probe_embedded();
+        seed_code_index(&db, "src/lib.rs", &[("fn", "target")]);
+        // A record without the declaration.
+        db.put(MemoryInput::new(MEMORY_NS, "plain", "no code ref"))
+            .expect("plain record");
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "plain", CODE_NS)
+                .expect("link"),
+            None
+        );
+        // Declared path with no code index at all.
+        remember_with_code_ref(&db, "m4", "src/other.rs", Some("target"));
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "m4", CODE_NS)
+                .expect("link"),
+            None
+        );
+        // Declared symbol that does not exist in the file.
+        remember_with_code_ref(&db, "m5", "src/lib.rs", Some("ghost"));
+        assert_eq!(
+            db.link_memory_to_code(MEMORY_NS, "m5", CODE_NS)
+                .expect("link"),
+            None
+        );
+        // The memory record must exist.
+        let error = db
+            .link_memory_to_code(MEMORY_NS, "absent", CODE_NS)
+            .expect_err("missing record");
+        assert!(matches!(error, Error::NotFound { .. }), "got {error:?}");
+    }
+
+    /// The sweep rebuilds the link after a reindex (delete + re-put under the
+    /// same deterministic id) and prunes a stale half whose symbol is gone.
+    #[test]
+    fn reconcile_code_links_relinks_about_after_reindex_and_prunes_orphans() {
+        let (db, engine, _probe) = probe_embedded();
+        let symbol_id = seed_code_index(&db, "src/lib.rs", &[("fn", "target")])[0];
+        let memory_id = remember_with_code_ref(&db, "m6", "src/lib.rs", Some("target"));
+        db.link_memory_to_code(MEMORY_NS, "m6", CODE_NS)
+            .expect("link");
+
+        // Reindex of the symbol: delete + re-put. The delete detaches the
+        // memory half and nothing recreates it.
+        db.delete(CODE_NS, "sym:src/lib.rs#fn:target")
+            .expect("delete symbol");
+        let report = db
+            .reconcile_code_links(MEMORY_NS, CODE_NS)
+            .expect("reconcile");
+        assert_eq!(
+            (report.declared, report.unresolved, report.relinked),
+            (1, 1, 0),
+            "{report:?}"
+        );
+        assert!(about_targets(&db, memory_id).is_empty());
+
+        // The symbol comes back (same key ⇒ same id): the sweep relinks.
+        seed_code_index(&db, "src/lib.rs", &[("fn", "target")]);
+        let report = db
+            .reconcile_code_links(MEMORY_NS, CODE_NS)
+            .expect("reconcile");
+        assert_eq!((report.relinked, report.linked), (1, 0), "{report:?}");
+        assert_eq!(about_targets(&db, memory_id), vec![symbol_id]);
+
+        // A half that bypassed the delete path (engine-level writer) is pruned,
+        // not left dangling.
+        engine
+            .delete(symbol_id, "asymmetric")
+            .expect("engine delete");
+        let report = db
+            .reconcile_code_links(MEMORY_NS, CODE_NS)
+            .expect("reconcile");
+        assert_eq!(
+            (report.pruned, report.unresolved),
+            (1, 1),
+            "the stale half is removed: {report:?}"
+        );
+        assert!(about_targets(&db, memory_id).is_empty());
+
+        // A second sweep is quiet.
+        let report = db
+            .reconcile_code_links(MEMORY_NS, CODE_NS)
+            .expect("reconcile");
+        assert_eq!((report.relinked, report.pruned), (0, 0), "{report:?}");
     }
 }

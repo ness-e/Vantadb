@@ -77,6 +77,38 @@ pub struct L0Capture {
     pub messages: Vec<L0Message>,
 }
 
+/// A code reference attached to one captured message (FIND-1087): what the
+/// message is about in the indexed source tree. The core linker resolves it
+/// against the code namespace and creates the `about` edge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L0CodeRef {
+    /// Repository-relative path, `/`-separated.
+    pub path: String,
+    /// Symbol name inside the file; `None` links the file record itself.
+    pub symbol: Option<String>,
+}
+
+/// Options of one capture pass (FIND-1087).
+///
+/// [`Default`] is the historical behaviour: no code references are declared
+/// and no code index is consulted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct L0CaptureOptions {
+    /// Cursor floor when no persisted cursor exists yet (the second argument
+    /// of [`L0Recorder::record_turn`]).
+    pub plugin_start_timestamp_ms: Option<u64>,
+    /// Code reference per message, index-aligned with
+    /// [`L0Capture::messages`]. Shorter than the message list is fine
+    /// (missing = none); longer is ignored. A reference is declared only when
+    /// its path is non-empty.
+    pub code_refs: Vec<Option<L0CodeRef>>,
+    /// Namespace of the code index (`file:`/`sym:` records). When set, each
+    /// recorded message that declared a reference is linked through
+    /// [`Embedded::link_memory_to_code`]; a link failure is logged and never
+    /// fails the capture (the metadata is the canonical declaration).
+    pub code_namespace: Option<String>,
+}
+
 /// Outcome of a capture attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L0CaptureResult {
@@ -139,6 +171,11 @@ const META_SESSION: &str = "session_id";
 const META_TS: &str = "timestamp_ms";
 const META_RECORDED_AT: &str = "recorded_at";
 const META_IS_TRIVIAL_NOISE: &str = "is_trivial_noise";
+/// Code-reference keys (FIND-1087), mirrored from the core linker contract.
+/// Duplicated on purpose (the core constants are not exported); drift is
+/// caught by the capture test, which links through the core API.
+const META_CODE_PATH: &str = "code_path";
+const META_CODE_SYMBOL: &str = "code_symbol";
 
 /// Compute Shannon entropy of a text fragment based on character frequency (NOT-04).
 pub fn calculate_entropy(text: &str) -> f64 {
@@ -286,24 +323,52 @@ impl L0Recorder {
     ///
     /// `plugin_start_timestamp_ms` is the floor when no cursor exists yet
     /// (avoids dumping the whole session on first capture).
+    ///
+    /// Equivalent to [`Self::record_turn_with_options`] with default options
+    /// (no code references, no code index).
     pub fn record_turn(
         &self,
         capture: &L0Capture,
         plugin_start_timestamp_ms: Option<u64>,
     ) -> Result<L0CaptureResult, L0Error> {
+        self.record_turn_with_options(
+            capture,
+            &L0CaptureOptions {
+                plugin_start_timestamp_ms,
+                ..L0CaptureOptions::default()
+            },
+        )
+    }
+
+    /// Capture a turn with explicit options (FIND-1087): the historical
+    /// behaviour plus an optional code reference per message, persisted in the
+    /// record metadata and linked to the code index when a namespace is given.
+    ///
+    /// The link is derived navigability: a failure to create it is logged and
+    /// never fails the capture, because the metadata is the canonical
+    /// declaration and the core reconcile can rebuild the edge.
+    pub fn record_turn_with_options(
+        &self,
+        capture: &L0Capture,
+        options: &L0CaptureOptions,
+    ) -> Result<L0CaptureResult, L0Error> {
         let session_ns = l0_namespace(&capture.session_id);
         let cursor_ns = cursor_namespace(&capture.session_id);
 
         let persisted_cursor = self.read_cursor(&cursor_ns)?;
-        let cursor_ms = persisted_cursor.unwrap_or(plugin_start_timestamp_ms.unwrap_or(0));
+        let cursor_ms = persisted_cursor.unwrap_or(options.plugin_start_timestamp_ms.unwrap_or(0));
 
         // Filter: messages older than the cursor are replays. A message AT the
         // cursor is a replay too — except when it is genuinely new (same-ms
         // race: two captures inside one millisecond, e.g. back-to-back
         // `/conversation/add`). The tie-break below tells them apart by
         // stored key+content, so no message is ever lost.
+        //
+        // The original index travels with each pending message: code
+        // references are aligned with `capture.messages`, and filtering
+        // reorders the survivors.
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        let mut pending: Vec<(String, &L0Message)> = Vec::new();
+        let mut pending: Vec<(String, &L0Message, usize)> = Vec::new();
         for (idx, msg) in capture.messages.iter().enumerate() {
             if msg.timestamp_ms < cursor_ms {
                 continue;
@@ -319,7 +384,7 @@ impl L0Recorder {
                         if !seen.insert(key.clone()) {
                             continue; // duplicate within the same batch
                         }
-                        pending.push((key, msg));
+                        pending.push((key, msg, idx));
                     }
                 }
                 continue;
@@ -327,13 +392,13 @@ impl L0Recorder {
             if !seen.insert(base.clone()) {
                 continue; // duplicate within the same batch
             }
-            pending.push((base, msg));
+            pending.push((base, msg, idx));
         }
 
         let mut recorded = Vec::with_capacity(pending.len());
         let mut new_cursor = cursor_ms;
         let recorded_at = now_ms();
-        for (key, msg) in pending {
+        for (key, msg, idx) in pending {
             let mut metadata = MemoryMetadata::new();
             let is_noise = is_trivial_noise(&msg.content);
             metadata.insert(META_ROLE.into(), Value::String(msg.role.to_string()));
@@ -344,6 +409,24 @@ impl L0Recorder {
             metadata.insert(META_TS.into(), Value::Int(msg.timestamp_ms as i64));
             metadata.insert(META_RECORDED_AT.into(), Value::Int(recorded_at as i64));
             metadata.insert(META_IS_TRIVIAL_NOISE.into(), Value::Bool(is_noise));
+
+            // Declared code reference (FIND-1087): canonical in the metadata,
+            // index-aligned with the message list.
+            let code_ref = options.code_refs.get(idx).and_then(Option::as_ref);
+            if let Some(code) = code_ref {
+                let path = code.path.trim();
+                if !path.is_empty() {
+                    metadata.insert(META_CODE_PATH.into(), Value::String(path.to_string()));
+                    if let Some(symbol) = code
+                        .symbol
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|symbol| !symbol.is_empty())
+                    {
+                        metadata.insert(META_CODE_SYMBOL.into(), Value::String(symbol.to_string()));
+                    }
+                }
+            }
 
             // EU AI Act Art. 50 Provenance Metadata (TEC-12)
             if msg.role == L0Role::Assistant {
@@ -368,6 +451,10 @@ impl L0Recorder {
                 vantadb::admission::CONTENT_KIND_KEY.to_string(),
                 Value::String("content".to_string()),
             );
+            // The key is cloned only when a link will be attempted: the
+            // default capture path pays nothing for the code feature.
+            let link_key =
+                (code_ref.is_some() && options.code_namespace.is_some()).then(|| key.clone());
             self.db.put(MemoryInput {
                 namespace: session_ns.clone(),
                 key,
@@ -378,6 +465,22 @@ impl L0Recorder {
                 ttl_ms: None,
                 ..Default::default()
             })?;
+
+            if let (Some(link_key), Some(code_namespace)) =
+                (link_key, options.code_namespace.as_deref())
+            {
+                if let Err(error) =
+                    self.db
+                        .link_memory_to_code(&session_ns, &link_key, code_namespace)
+                {
+                    tracing::warn!(
+                        key = %link_key,
+                        code_namespace = %code_namespace,
+                        %error,
+                        "L0 capture: code link failed; the metadata stays canonical and the core reconcile can rebuild it"
+                    );
+                }
+            }
 
             new_cursor = new_cursor.max(msg.timestamp_ms);
             recorded.push(msg.clone());
@@ -640,5 +743,191 @@ mod tests {
         assert!(!is_trivial_noise("user is Alice")); // proper noun entity
         assert!(!is_trivial_noise("port 8080")); // digits
         assert!(!is_trivial_noise("I prefer dark mode in UI settings")); // len >= 15
+    }
+
+    // ── code references (FIND-1087) ──
+
+    use std::sync::Arc;
+    use vantadb::graph::TraversalDirection;
+
+    /// In-memory-ish embedded db on a temp dir (fjall default backend, as the
+    /// consolidation tests do).
+    fn open_embedded() -> (Embedded, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = vantadb::storage::StorageEngine::open(dir.path().to_str().expect("utf8"))
+            .expect("open");
+        (Embedded::from_engine(Arc::new(storage)), dir)
+    }
+
+    /// Seed one code-index symbol record the way `vantadb-code` writes it.
+    fn seed_symbol(db: &Embedded, rel: &str, kind: &str, name: &str) -> u128 {
+        let mut metadata = MemoryMetadata::new();
+        metadata.insert("kind".into(), Value::String("symbol".into()));
+        metadata.insert("path".into(), Value::String(rel.into()));
+        metadata.insert("symbol_kind".into(), Value::String(kind.into()));
+        db.put(MemoryInput {
+            namespace: "code".into(),
+            key: format!("sym:{rel}#{kind}:{name}"),
+            payload: format!("{name} source"),
+            metadata,
+            ..MemoryInput::default()
+        })
+        .expect("symbol record")
+        .node_id
+    }
+
+    /// Capture one turn declaring a code reference for its only message.
+    fn capture_with_code_ref(
+        db: &Embedded,
+        session: &str,
+        code_namespace: Option<&str>,
+    ) -> L0CaptureResult {
+        L0Recorder::new(db.clone())
+            .record_turn_with_options(
+                &L0Capture {
+                    session_id: session.into(),
+                    messages: vec![L0Message {
+                        id: None,
+                        role: L0Role::User,
+                        content: "the bug is in target".into(),
+                        timestamp_ms: 1_000,
+                    }],
+                },
+                &L0CaptureOptions {
+                    code_refs: vec![Some(L0CodeRef {
+                        path: "src/lib.rs".into(),
+                        symbol: Some("target".into()),
+                    })],
+                    code_namespace: code_namespace.map(str::to_string),
+                    ..L0CaptureOptions::default()
+                },
+            )
+            .expect("capture")
+    }
+
+    fn first_record(db: &Embedded, session: &str) -> MemoryRecord {
+        db.list(&format!("l0/{session}"), MemoryListOptions::default())
+            .expect("list")
+            .records
+            .into_iter()
+            .next()
+            .expect("captured record")
+    }
+
+    /// Acceptance: a captured memory with a code reference is linked to the
+    /// symbol, and the navigation works both ways.
+    #[test]
+    fn captured_code_ref_links_memory_to_symbol_and_bfs_reaches_both_ways() {
+        let (db, _dir) = open_embedded();
+        let symbol_id = seed_symbol(&db, "src/lib.rs", "fn", "target");
+
+        let result = capture_with_code_ref(&db, "sess-1", Some("code"));
+        assert_eq!(result.recorded_count, 1);
+
+        let record = first_record(&db, "sess-1");
+        assert_eq!(
+            record.metadata.get("code_path"),
+            Some(&Value::String("src/lib.rs".into())),
+            "the reference is persisted in the record metadata"
+        );
+        assert_eq!(
+            record.metadata.get("code_symbol"),
+            Some(&Value::String("target".into()))
+        );
+
+        let forward = db
+            .graph_bfs(&[record.node_id], 1, TraversalDirection::Forward)
+            .expect("bfs forward");
+        assert!(forward.contains(&symbol_id), "memory → symbol: {forward:?}");
+        let reverse = db
+            .graph_bfs(&[symbol_id], 1, TraversalDirection::Reverse)
+            .expect("bfs reverse");
+        assert!(
+            reverse.contains(&record.node_id),
+            "symbol → memory: {reverse:?}"
+        );
+    }
+
+    /// Opt-in: without a code namespace the reference is declared but no edge
+    /// is created (no index is consulted).
+    #[test]
+    fn code_ref_without_code_namespace_declares_metadata_only() {
+        let (db, _dir) = open_embedded();
+        let symbol_id = seed_symbol(&db, "src/lib.rs", "fn", "target");
+        capture_with_code_ref(&db, "sess-2", None);
+        let record = first_record(&db, "sess-2");
+        assert_eq!(
+            record.metadata.get("code_path"),
+            Some(&Value::String("src/lib.rs".into()))
+        );
+        assert!(
+            !db.graph_bfs(&[record.node_id], 1, TraversalDirection::Forward)
+                .expect("bfs")
+                .contains(&symbol_id),
+            "no code namespace => no edge"
+        );
+    }
+
+    /// The historical path is untouched: `record_turn` declares no code
+    /// metadata and creates no edge, even when the index has the symbol.
+    #[test]
+    fn record_turn_without_options_writes_no_code_link() {
+        let (db, _dir) = open_embedded();
+        let symbol_id = seed_symbol(&db, "src/lib.rs", "fn", "target");
+        L0Recorder::new(db.clone())
+            .record_turn(
+                &L0Capture {
+                    session_id: "sess-3".into(),
+                    messages: vec![L0Message {
+                        id: None,
+                        role: L0Role::User,
+                        content: "target".into(),
+                        timestamp_ms: 1_000,
+                    }],
+                },
+                None,
+            )
+            .expect("capture");
+        let record = first_record(&db, "sess-3");
+        assert!(!record.metadata.contains_key("code_path"));
+        assert!(!db
+            .graph_bfs(&[record.node_id], 1, TraversalDirection::Forward)
+            .expect("bfs")
+            .contains(&symbol_id));
+    }
+
+    /// A `code_refs` list that does not line up with the messages is ignored,
+    /// never a panic.
+    #[test]
+    fn misaligned_code_refs_are_ignored_without_panic() {
+        let (db, _dir) = open_embedded();
+        let result = L0Recorder::new(db.clone())
+            .record_turn_with_options(
+                &L0Capture {
+                    session_id: "sess-4".into(),
+                    messages: vec![L0Message {
+                        id: None,
+                        role: L0Role::User,
+                        content: "no code ref here".into(),
+                        timestamp_ms: 1_000,
+                    }],
+                },
+                &L0CaptureOptions {
+                    // Longer than the message list: the extra entry is ignored.
+                    code_refs: vec![
+                        Some(L0CodeRef {
+                            path: "src/lib.rs".into(),
+                            symbol: None,
+                        }),
+                        Some(L0CodeRef {
+                            path: "src/other.rs".into(),
+                            symbol: None,
+                        }),
+                    ],
+                    ..L0CaptureOptions::default()
+                },
+            )
+            .expect("capture");
+        assert_eq!(result.recorded_count, 1);
     }
 }
