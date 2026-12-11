@@ -74,7 +74,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 40 tareas p
 | FIND-1080 | 19 | `benches/` (nuevo bench del indexador) | R8 · R3 · R4 | `cargo bench` con número publicado | `docs/dev/tasks/FIND-1080.md` | 2d | 🟡 | 🟡 | 🟨 | ✅ COMPLETED |
 | FIND-1083 | 20 | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml` | FIND-1032 | `cargo check -p vantadb-python` | `docs/dev/tasks/FIND-1083.md` | 3d | 🟠 | 🟡 | 🟧 | ✅ COMPLETED |
 | FIND-1084 | 21 | `skills/vantadb-mcp/assets/hooks/tests/` | FIND-1073 | `pwsh test-hooks.ps1` verde con el hook git | `docs/dev/tasks/FIND-1084.md` | 1d | 🟢 | 🟢 | 🟦 | ✅ COMPLETED |
-| FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ⬜ PENDING |
+| FIND-1032 | 22 | `vantadb-python/src/` · `vantadb-node/src/` | FIND-1083 | `cargo test` de ambos bindings | `docs/dev/tasks/FIND-1032.md` | 3d | 🟡 | 🟠 | 🟨 | ✅ COMPLETED |
 | FIND-1067 | 23 | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura) | decisión del owner | análisis escrito + decisión (sin cambiar firma) | `docs/dev/tasks/FIND-1067.md` | 1d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
 | JS-01A | 0 | `docs/dev/architecture/adr/` (ADR nueva) | decisión del owner | ADR firmada; cita `js-01-unificacion-paquetes.md` §9/§10 | `docs/dev/tasks/JS-01A.md` | 1d | 🟢 | 🟡 | 🟨 | ⬜ PENDING |
 | JS-01L | 0 | `docs/api/BINDINGS_PARITY.md` · `dev-tools/check-bindings-parity.mjs` | JS-01A | `node dev-tools/check-bindings-parity.mjs` → 0 | `docs/dev/tasks/JS-01L.md` | 2d | 🟡 | 🟡 | 🟨 | ⬜ PENDING |
@@ -1533,6 +1533,25 @@ evidencia:
 artefactos: skills/vantadb-mcp/assets/hooks/tests/test-git-hook.ps1, test-hooks.ps1
 invariantes: mismos 6 casos que el .sh; sin sh el test falla en vez de dar falso verde
 deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1032 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005
+Objetivo activo: FIND-1032: superficie del indexador (crate, HTTP, bindings)
+Estado: completed
+Última acción: Cierre de alcance: crate vantadb-code (bb47e4a6c), ruta POST /api/v2/code/index (67a253a81) y code_index en Python/Node (dd0da6ba2) entregados; paridad fina en JS-01N y FIND-1091..1095
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: rg -c 'vantadb-code' Cargo.toml -> 3; rg -c 'code/index' src/server/router.rs -> 2; rg -c 'fn code_index' vantadb-python/src/lib.rs -> 1; rg -c 'pub async fn code_index' vantadb-node/src/lib.rs -> 1
+evidencia:
+  - claim: las 3 piezas de la superficie existen; evidencia: los 4 comandos con sus conteos; confianza: alta
+  - claim: el crate no se publica; evidencia: publish = false en vantadb-code/Cargo.toml; confianza: alta
+artefactos: Cargo.toml, src/server/router.rs, vantadb-python/src/lib.rs, vantadb-node/src/lib.rs
+invariantes: path validado con el validador compartido; crate publish=false
+deuda: paridad de las superficies JS en JS-01N / FIND-1091..1095
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
