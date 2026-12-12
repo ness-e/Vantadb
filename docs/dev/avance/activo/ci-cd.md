@@ -1714,3 +1714,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** publish-pypi ya aceptaba el dispatch con ref de tag; la rama dispatch-desde-rama moria en el step de GitHub Release. Revertido y documentado en el workflow.
 - **Resultado:** ✅ (premisa refutada, sin cambio conductual neto)
 - **Commit:** `ed8d7c22e` + fix `2c23f1adc` (review P2-01: changes-required x2, workflow siempre verde)
+
+### FIND-241: gate de clippy wasm32 (binding + core)
+- **Fecha:** 2026-12-12
+- **Objetivo:** wasm32 no estaba en ningun gate; lint medido verde (14 s warm) en ambos comandos.
+- **Resultado:** ✅
+- **Commit:** e954b829c + fa43f0cd3 (timeout 30m)
