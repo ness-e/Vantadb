@@ -1696,3 +1696,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - `FIND-1006`
 - `FIND-1010`
 - `FIND-1017`
+
+### FIND-329: job ASan sin doctests (verificado, invariante documentado)
+- **Fecha:** 2026-12-12
+- **Objetivo:** confirmar que sanitizer-asan no ejecuta doctests (--lib --tests --bins) y dejar la invariante comentada en el step.
+- **Resultado:** ✅
+- **Commit:** `d588b8e32` + cierre de review

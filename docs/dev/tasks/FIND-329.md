@@ -13,7 +13,7 @@ description: "El job sanitizer-asan ya corre --lib --tests --bins (doctests excl
 - **Fuente:** fila `FIND-329` del [Backlog](../Backlog.md) (origen: cierre CI 2026-10-10, PR #242)
 - **Esfuerzo:** 🟢 30min · **Prioridad:** 🔴 P1 · **Tipo:** CI
 - **Medición:** `rg -n 'sanitizer-asan' -A 30 .github/workflows/ci-rust.yml` → step cargo en `:1949-1951` (medido 2026-12-12, previo al comentario; `:1950-1952` tras él) · caída de doctests medida en la fila (2026-10-10)
-- **Estado:** ⏳ IN PROGRESS (implementación ✅ · review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE, 2026-12-12)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, progreso, ci-cd-and-automation (pin), git-workflow-and-versioning (pin), doubt-driven-development, incremental-implementation, test-driven-development, context-engineering (SDP v3, phase=BUILD) + documentation-skill (Regla 3) + `.opencode/references/clean-code-clean-architecture.md` (Apéndice V) + `.opencode/rules/release-ci.md` (completos).
 
@@ -59,7 +59,7 @@ Sin deuda nueva. Se documenta un invariante existente; no se agrega código ni e
 ## Steps
 
 1. ✅ DISCOVERY: job `:1855–:1977` leído completo; los 3 bloques `run:` auditados; ninguno ejecuta doctests.
-2. ✅ Historial: la causa (sin target flags) verificada en `3584023c0` (2026-10-10).
+2. ✅ Historial: la causa (sin target flags) verificada en `3584023c0` (2026-10-07).
 3. ✅ Experimento decisivo: crate sonda → `--lib --tests --bins` no corre doctests (stable y nightly).
 4. ✅ Fix mínimo: 1 comentario en el step documentando el invariante (`ci-rust.yml:1948`).
 5. ✅ Verify: actionlint exit 0 · `--doc` 0 matches · único `cargo` del job = el test step.
@@ -69,16 +69,16 @@ Sin deuda nueva. Se documenta un invariante existente; no se agrega código ni e
 | Nivel | Gate |
 |-------|------|
 | **Task** | Contrato ✅ (rg + actionlint + sonda) · task file sync ✅ |
-| **Commit** | conventional commit `ci(asan): …` · lo hace el orquestador en serie |
+| **Commit** | conventional commit `docs(ci): …` · lo hace el orquestador en serie |
 | **Release** | N/A — sin publish, cambio workflow-only |
 
 ## Review (GATE P2-01)
 
-- **Revisor:** **pendiente** `vanta-review` (path CI → tier Fast: verify mecánico + spot-check).
-- **Premisa (H-07):** confirmada (mecanismo) — `:1949-1952` corre `--lib --tests --bins`; sonda: sin `Doc-tests`; el fallo de 2026-10-10 era del comando sin target flags (`3584023c0:729-733`).
-- **Enfoque:** no cambiar comportamiento ya correcto; documentar el invariante en el sitio exacto donde un editor lo rompería.
-- **Cómo se probó:** experimento reproducible con crate sonda + actionlint + rg (no auto-reporte).
-- **Veredicto:** pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-12.
+- **Premisa (H-07):** confirmada — `ci-rust.yml:1951-1952` corre `--lib --tests --bins`; `rg -n -- '--doc' .github/workflows/ci-rust.yml` → 0 matches (también en `d588b8e32^`: el fix declarado por la fila ya existía). El fallo histórico de `3584023c0:727-733` (2026-10-07) era el comando sin selección de targets.
+- **Enfoque:** correcto — documentar en `:1948` sin tocar un comando ya correcto; sin otro step ASan con doctests (TSan usa nextest, que no corre doctests). El job Doc-tests vive en `docs-gates.yml:900-931`.
+- **Cómo se probó:** `rg --doc` (0), lectura completa del job `:1855-1979`, padre vs hijo (comando idéntico), job cubridor localizado.
+- **Veredicto:** ✅ APPROVE — "verificado sin cambio conductual" es honesto. Nits corregidos al cerrar: referencia al archivo del job Doc-tests, fecha de `3584023c0` (2026-10-07), prefijo real `docs(ci)`.
 
 ## Notas
 

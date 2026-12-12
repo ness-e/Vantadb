@@ -1945,7 +1945,7 @@ jobs:
       # tests — their own budgets (60s / 120s) cannot hold under ASan's
       # 10-20x slowdown (multi_namespace_stress: 265s vs its 60s assert) —
       # skipped as timing-bound, not correctness.
-      # FIND-329: --lib --tests --bins on purpose (doctests excluded) — doctests cannot link under ASan; the Doc-tests job covers them.
+      # FIND-329: --lib --tests --bins on purpose (doctests excluded) — doctests cannot link under ASan; The Doc-tests job (docs-gates.yml ::doctests) covers them.
       - name: Test with AddressSanitizer
         run: |
           cargo +nightly test \
