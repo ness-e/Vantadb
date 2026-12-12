@@ -313,10 +313,13 @@ jobs:
       !cancelled() && (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result !=
       'success')
     runs-on: ubuntu-latest
-    # FIND-241 (2026-12-12): 15 -> 20. The wasm32 clippy step adds two cold
-    # wasm compilations (measured 46.7 s cold for the core alone on this host;
-    # CI 4 vCPU ~2.5-3x) on a job already measured at 671 s (see :351).
-    timeout-minutes: 20
+    # FIND-241 (2026-12-12): 15 -> 30. The wasm32 clippy step adds two cold
+    # compilations of the dep graph for a second target triple (measured by
+    # review: 17.6 s binding + 180.3 s core, cold) on a job already measured at
+    # 671 s (see the "Clippy per-crate feature combination" comment below) and
+    # running without a cargo cache. 671 + 2.5-3x198 ~ 1166-1265 s, so 20 was
+    # still short; the ceiling is free, a timed-out gate blocks every PR.
+    timeout-minutes: 30
     concurrency:
       group: lint-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
