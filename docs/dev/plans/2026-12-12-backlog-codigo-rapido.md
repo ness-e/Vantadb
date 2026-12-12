@@ -1,0 +1,309 @@
+---
+title: "Plan de ejecución: backlog de código rápido (10 tareas 🟢)"
+kind: plan
+status: active
+description: "Diez tareas de código de esfuerzo 🟢 del Backlog: CI/release, tests huérfanos, guard UB, pool de búsqueda y métricas de conexiones. Lote del usuario: todas se ejecutan."
+---
+
+# Plan de Ejecución: backlog de código rápido (10 tareas 🟢)
+
+> **Inicio:** 2026-12-12
+> **Estado:** ⏳ EN PROGRESO
+> **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-12) — filas `FIND-404`, `FIND-475`, `FIND-478`, `FIND-329`, `FIND-913`, `FIND-1050`, `FIND-241`, `FIND-1053`, `FIND-1059`, `FIND-1061` de [Backlog.md](../Backlog.md)
+> **Regla del lote:** `todas se ejecutan` — **Fuente del lote:** `usuario`
+> **Autonomous:** false
+> **SDP:** campaign_discover_skills_v2 (PLAN) → ci-cd-and-automation, doubt-driven-development, campaign-executor, progreso, planning-and-task-breakdown, git-workflow-and-versioning, observability-and-instrumentation, performance-optimization, systematic-debugging (cargadas); base del comando: brainstorming, writing-plans, idea-refine, spec-driven-development, documentation-skill
+
+> **Regla del lote (H-05):** el lote lo listó el usuario — cada fila es ✅ DO o un
+> prerequisito declarado. Ningún DEFER/SKIP sin `Pregunta:` + `Respuesta:` literales
+> del owner en la fila. Sin SPEC.md en el repo y sin tareas feature-add: el Paso 0 de
+> spec no aplica (las 10 son fixes/CI/tests/perf con contrato ya definido en la fila).
+
+## Resumen
+
+| Resultado | Count |
+|-----------|-------|
+| ✅ DO | 10 |
+| 🟡 DEFER | 0 |
+| ❌ SKIP | 0 |
+| 🔴 BLOQUEADO | 0 |
+
+Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (steps por definir en DISCOVERY de cada task file)
+
+**Waves:** 0 = CI/release (4 ficheros exclusivos, sin solape) · 1 = tests/lint · 2 = core (`vfile_mmap`, `nearest`, `connection_pool`). Sin dependencias entre tareas: el orden de waves respeta el orden del lote y la regla de ≤1 escritor por fichero de workflow.
+
+**Checkpoints:** tras wave 0 → contratos rg + actionlint; tras wave 1 → `cargo check -p vantadb` + tests afectados; tras wave 2 → verify del área tocada (`dev-tools/verify_changed.ps1`) antes de cerrar el plan.
+
+## Tasks
+
+| ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
+|----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
+| FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ⬜ PENDING |
+| FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | el `if` de `publish-pypi` acepta `workflow_dispatch` como sus hermanos y `actionlint` pasa | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ⬜ PENDING |
+| FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-1050 | 1 | `Cargo.toml`, `tests/storage/cache_warming.rs` | — | `cargo nextest run -p vantadb --test cache_warming` exit 0 | `docs/dev/tasks/FIND-1050.md` | 1d | 🟢 1-2h | 🟡 | 🟦 | ⬜ PENDING |
+| FIND-241 | 1 | `src/index/serialize/file.rs`, gate clippy en CI | — | `cargo clippy -p vantadb --target wasm32-unknown-unknown` exit 0, o target en el gate con allowlist declarada | `docs/dev/tasks/FIND-241.md` | 1d | 🟢 1-2h | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1053 | 2 | `src/storage/vfile_mmap.rs` | — | `zeroed(0)` retorna sin `alloc_zeroed` (early-return) + test del guard verde | `docs/dev/tasks/FIND-1053.md` | 1d | 🟢 2-4h | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-1059 | 2 | `src/index/search/nearest.rs` | benchmark before/after (Regla 9) | `HashSet` tomado del pool (rg) + `canonical_p99` before/after registrado en el task file | `docs/dev/tasks/FIND-1059.md` | 1d | 🟢 2-4h | 🟢 | 🟨 | ⬜ PENDING |
+| FIND-1061 | 2 | `src/connection_pool.rs`, `src/bootstrap.rs` | — | contadores wait/timeout/rejects registrados en el registry existente (rg) + test verde | `docs/dev/tasks/FIND-1061.md` | 1d | 🟢 2-4h | 🟢 | 🟦 | ⬜ PENDING |
+
+### Task 1: FIND-404 — `fuzz/Cargo.lock` versionado y reproducible
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `git check-ignore fuzz/Cargo.lock` → exit 0 (ignorado) y `git ls-files fuzz/Cargo.lock` → vacío, medido 2026-12-12; los 4 targets corren en `certification.yml` con `cargo +nightly fuzz run` (fila).
+- **Medición:** `git check-ignore fuzz/Cargo.lock` → `fuzz/Cargo.lock` (exit 0); `git ls-files fuzz/Cargo.lock` → sin salida (2026-12-12)
+- **Gate Justificación:** gap real confirmado, fix mecánico de 1 fichero de ignore + lock generado; lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (reproducibilidad de fuzz) · appetite alcanza (max 1h ≥ 🟢 1h) · es ahora (cierra la fila más barata del lote).
+- **Top 3 riesgos:** 1. generar el lock con toolchain estable difiere del nightly de CI · 2. el lock arrastra versiones nunca probadas por el harness · 3. la regla de ignore vive en otro patrón amplio y reaparece.
+- **Pre-mortem:** el lock no resuelve con `cargo +nightly` y hay que regenerarlo en CI; un `*Cargo.lock` global sigue ignorándolo tras el fix puntual.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ contrato mecánico · Commit ✅ conventional + verify del área · Release N/A (sin publish)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | lock generado con stable ≠ nightly de certification | generar/verificar con el mismo canal que CI declara | DISCOVERY de la tarea |
+  | 🟢×🟡 | otro patrón de `.gitignore` vuelve a ignorar el lock | `git check-ignore -v` tras el fix, no solo quitar la línea | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 2: FIND-475 — `publish-pypi` acepta `workflow_dispatch`
+
+- **Verificación real:** ✅ CÓDIGO-REAL — job `publish-pypi` en `release-wheels.yml:233`, su `if` en `:238` es solo `startsWith(github.ref, 'refs/tags/v')`; el job TestPyPI sí tiene rama dispatch (`:295`) y los hermanos `release-adapters.yml:135-138` / `release-providers.yml:247-250` la aceptan (fila).
+- **Medición:** `rg -n 'if:' .github/workflows/release-wheels.yml` → `:238 startsWith(github.ref, 'refs/tags/v')` sin `workflow_dispatch` (2026-12-12)
+- **Gate Justificación:** asimetría confirmada contra el código; fix = copiar la condición de los hermanos. Lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (palanca manual de re-publicación en release en vuelo) · appetite alcanza · es ahora (ola 0, fichero exclusivo).
+- **Top 3 riesgos:** 1. copiar la condición sin sus `inputs` rompe el dispatch · 2. `actionlint`/yamllint rechaza el formato · 3. el TestPyPI job (`:295`) queda desalineado en sentido contrario.
+- **Pre-mortem:** la condición copiada referencia inputs que `release-wheels.yml` no declara; el job corre en dispatch pero publica a TestPyPI por el otro `if`.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ contrato mecánico + actionlint · Commit ✅ · Release N/A (sin publish en este plan)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | condición con inputs inexistentes en este workflow | espejar literalmente los hermanos y declarar el input si falta | DISCOVERY de la tarea |
+  | 🟢×🟡 | yamllint/actionlint rompe el gate de workflows | correr actionlint local antes del commit | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 3: FIND-478 — sync de release sin `git add -A`
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `rg -n 'git add -A' .github/workflows/release.yml` → `:144` (la fila citaba `:131`, drift +13); el script stagea además `SURFACE_MANIFEST.md`, `docs/index.md` y `llms.txt` regenerados (fila).
+- **Medición:** `rg -n 'git add -A' .github/workflows/release.yml` → `144: git add -A` (2026-12-12)
+- **Gate Justificación:** defecto confirmado en el workflow; fix acotado a adds explícitos de los targets declarados. Lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (un fichero stray en el commit de release es irreversible) · appetite alcanza · es ahora (ola 0).
+- **Top 3 riesgos:** 1. la lista explícita omite un target real y el sync deja de commitear algo · 2. los `gen-*-write` reescriben ficheros fuera de la lista · 3. renames futuros dejan adds muertos.
+- **Pre-mortem:** la lista explícita diverge de los 22 targets del script de sync; un fichero generado nuevo queda fuera y CI lo caza recién en el release.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ contrato mecánico · Commit ✅ · Release N/A (sin publish en este plan)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | add explícito omite un target del sync | derivar la lista de los 22 targets del propio script, no de memoria | DISCOVERY de la tarea |
+  | 🟢×🟡 | `git add` de fichero inexistente aborta el step en CI | verificar existencia o usar pathspec de directorio generado | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 4: FIND-329 — ASan sin doctests que no linkean
+
+- **Verificación real:** ✅ CÓDIGO-REAL — job `sanitizer-asan` en `ci-rust.yml:1855`; steps `run:` en `:1907`, `:1918` y `:1949-1951` (`cargo +nightly test --lib --tests --bins`). La fila midió 11 doctests cayendo bajo ASan (2026-10-10) y el job Doc-tests ya los cubre en verde.
+- **Medición:** `rg -n 'sanitizer-asan' -A 30 .github/workflows/ci-rust.yml` → steps cargo en `:1949-1951` (2026-12-12); caída de doctests medida en la fila (2026-10-10)
+- **Gate Justificación:** ruido de CI confirmado y acotado; fix de 1 línea según la fila. Lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (ASan rojo por doctests que no pueden linkear apaga la señal del job) · appetite alcanza · es ahora.
+- **Top 3 riesgos:** 1. queda un step `--doc` vivo en otro bloque del job · 2. el fix excluye tests reales además de doctests · 3. ASan sigue rojo por otra causa y se confunde con esta.
+- **Pre-mortem:** el step que rompe no es el de `:1949` sino uno de los bloques `run:` previos; la exclusión de doctests deja de correr tests que sí deben correr bajo ASan.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnita (qué step exacto ejecuta doctests hoy — se resuelve en DISCOVERY) · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ contrato mecánico · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | step doctest en otro bloque `run:` del job | auditar los tres bloques del job en DISCOVERY, no solo `:1949` | DISCOVERY de la tarea |
+  | 🟢×🟡 | excluir de más y perder cobertura ASan real | diff mínimo: solo doctests, `--lib --tests --bins` intactos | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 5: FIND-913 — mojibake CP437 fuera de tests de `src/`
+
+- **Verificación real:** ✅ CÓDIGO-REAL — la fila midió **34** coincidencias en 6 ficheros (2026-11-30); scan propio 2026-12-12 con otro set de secuencias halló **30** hits en `src/storage/engine/*`, así que el residual sigue vivo (el conteo exacto lo fija el comando de la fila en DISCOVERY).
+- **Medición:** `rg -c <secuencias CP437 típicas> src/**/*.rs` → **34** en 6 ficheros (fila, 2026-11-30); scan 2026-12-12 → 30 hits en `src/storage/engine/` con set parcial
+- **Gate Justificación:** corrupción de encoding confirmada y mecánica; la fila trae el comando de conteo re-ejecutable. Lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (tests con mojibake degradan mensajes y pueden ocultar aserciones) · appetite alcanza · es ahora (ola 1).
+- **Top 3 riesgos:** 1. el reemplazo toca un literal donde el mojibake es el valor esperado del test · 2. aparecen secuencias en ficheros no listados · 3. el conteo cambia por usar otro set de secuencias que el de la fila.
+- **Pre-mortem:** un test aserta sobre el string corrupto y el «fix» lo rompe; el set de secuencias usado en el cierre no coincide con el de la medición.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ conteo 0 + suite afectada verde · Commit ✅ sin deuda neta · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | test que aserta el literal corrupto | correr la suite de cada fichero tocado antes de cerrar | verify de la tarea |
+  | 🟢×🟢 | set de secuencias divergente entre medición y cierre | reusar el comando exacto de la fila del Backlog | DISCOVERY de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 6: FIND-1050 — test `cache_warming` registrado y verde
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `tests/storage/cache_warming.rs` existe y `rg -n cache_warming Cargo.toml` → sin matches (exit 1, 2026-12-12): Cargo no lo auto-descubre.
+- **Medición:** `rg -n cache_warming Cargo.toml` → sin salida; fichero presente en disco (2026-12-12)
+- **Gate Justificación:** cobertura fantasma confirmada; fix = `[[test]]` (o mover a path auto-descubierto) y comprobar que pasa. Lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (un test que nunca corre es peor que ninguno) · appetite alcanza (1d ≥ 1-2h) · es ahora.
+- **Top 3 riesgos:** 1. el test nunca corrió: al registrarlo, puede fallar y abrir otro frente · 2. el nombre del target colisiona con otro `[[test]]` · 3. el test depende de estado que el harness no provee.
+- **Pre-mortem:** al registrarlo falla por bit-rot (no corría desde que se escribió) y la tarea se convierte en arreglar el test, no solo registrarlo.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ test registrado y verde · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | el test huérfano está podrido y falla al correr | correrlo en DISCOVERY antes de darlo por fix de registro | DISCOVERY de la tarea |
+  | 🟢×🟢 | colisión de nombre de target | revisar los `[[test]]` existentes de `Cargo.toml` | DISCOVERY de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 7: FIND-241 — clippy wasm32 gateado o lint corregido
+
+- **Verificación real:** 🟡 VERIFICAR — la fila midió (2026-11-27) que ningún paso de clippy en `ci-rust.yml` usa `--target wasm32`; en HEAD la línea citada driftó (`file.rs:146` hoy es el cierre de un `match`, el `unsafe` está en `:140`): el lint concreto se identifica corriendo clippy en DISCOVERY.
+- **Medición:** `rg -n "cargo clippy" .github/workflows/ci-rust.yml` → 3 pasos, ninguno con `--target wasm32` (fila, 2026-11-27)
+- **Gate Justificación:** el gap (target sin gate) sigue declarado y es barato de cerrar; la decisión fix-vs-allowlist se toma con el lint real a la vista. Lote del usuario.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (wasm32 es superficie de producto sin lint) · appetite alcanza · es ahora.
+- **Top 3 riesgos:** 1. el lint es un falso positivo del target y «corregirlo» toca código correcto · 2. agregar el target al gate vuelve lento el job · 3. hay más de un lint y el contrato de 1 línea no alcanza.
+- **Pre-mortem:** clippy wasm32 tira una cascada de lints preexistentes y la tarea de 1-2h se convierte en limpieza del target entero.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 1 incógnita (lint concreto y si es fix o allowlist) · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ clippy wasm32 exit 0 o gate con allowlist declarada · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | cascada de lints wasm32 preexistentes | medir el conteo exacto en DISCOVERY; si explota, allowlist acotada con deuda declarada | DISCOVERY de la tarea |
+  | 🟢×🟡 | el target en el gate alarga el job de clippy | añadir como paso separado acotado, no dentro del clippy principal | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 8: FIND-1053 — guard `len == 0` en `AlignedBytes::zeroed`
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `src/storage/vfile_mmap.rs:467-485` leído en HEAD: `zeroed` construye el layout y llama `alloc_zeroed` sin rama para `len == 0`; la invariante `len >= STORAGE_ALIGNMENT` es solo un comentario (`:468`).
+- **Medición:** lectura `vfile_mmap.rs:467-485` → sin early-return para 0 (2026-12-12)
+- **Gate Justificación:** UB latente confirmado por lectura; fix = early-return + test, patrón conocido y acotado a 1 función.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (UB latente en path de storage) · appetite alcanza (1d ≥ 2-4h) · es ahora.
+- **Top 3 riesgos:** 1. callers que pasen 0 esperan un buffer válido y el early-return cambia el contrato · 2. el `Drop` con layout 0 también toca el path · 3. Miri no está disponible y el test queda solo unitario.
+- **Pre-mortem:** un caller pasa 0 y usa el slice resultante asumiendo puntero no-nulo; el guard protege el alloc pero no el uso posterior.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ guard + test verde · Commit ✅ SAFETY comentado · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | caller con 0 asume buffer válido | auditar callers de `zeroed` en DISCOVERY (blast radius) | DISCOVERY de la tarea |
+  | 🟢×🟡 | `Drop` libera layout que nunca se alocó | el early-return debe dejar estado coherente con el `Drop` existente | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 9: FIND-1059 — `HashSet` de visitados desde el pool
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `nearest.rs:145-146` crea `HashSet::with_capacity_and_hasher` por llamada (hay `clear()` en `:154`/`:174` dentro de la función, pero el set nace nuevo en cada consulta); los `NeighborVec` sí salen del pool (`pool::take_nl`, fila).
+- **Medición:** `rg -n 'HashSet|take_nl|visited' src/index/search/nearest.rs` → `:145 HashSet::with_capacity_and_hasher` por query (2026-12-12)
+- **Gate Justificación:** alloc en hot path confirmado por lectura; el patrón pool ya existe en el mismo módulo. Regla 9: el cierre exige bench before/after.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (hot path de búsqueda) · appetite alcanza · es ahora (ola 2, último por medir bien, no por dudar).
+- **Top 3 riesgos:** 1. el pool devuelve el set sucio y `visited` contamina la consulta siguiente · 2. la ganancia no se mide (ruido entre corridas) · 3. el hasher con estado (RandomState) no es reutilizable tal cual.
+- **Pre-mortem:** el set pooleado no se limpia en un camino de retorno temprano y la búsqueda devuelve resultados de otra consulta; o el bench no muestra diferencia y el cambio queda sin evidencia.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ pool + bench registrado · Commit ✅ sin regresión de recall · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | set pooleado sin limpiar en algún retorno | `clear()` garantizado al devolver al pool, en el único punto de salida | DISCOVERY de la tarea |
+  | 🟡×🟡 | ganancia dentro del ruido del bench | before/after con el bench canónico y mismos parámetros, registrado en el task file | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+### Task 10: FIND-1061 — métricas de espera/timeout/rechazos del pool
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `rg metricas en connection_pool.rs` (2026-12-12): solo aparece la config de timeout (`acquire_timeout`, `:22-63`); cero contadores. El registry existente está en `src/bootstrap.rs:101-104` (fila).
+- **Medición:** `rg -n 'metric|counter|register' src/connection_pool.rs` → sin contadores, solo config de timeout (2026-12-12)
+- **Gate Justificación:** control sin observación confirmado; fix = contadores en el registry existente, sin infraestructura nueva (YAGNI).
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (la contención se vuelve visible antes del `Timeout`) · appetite alcanza · es ahora.
+- **Top 3 riesgos:** 1. los contadores se incrementan fuera del camino real (timeout del `tokio::time::timeout`) · 2. cardinalidad mal puesta (labels por usuario/endpoint) · 3. el registry de `bootstrap.rs` no expone lectura para test.
+- **Pre-mortem:** el contador de timeouts nunca incrementa porque el error se mapea antes; o se expone con labels de alta cardinalidad y el registry lo rechaza.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en DISCOVERY del task file
+- **DoD multi-nivel:** Task ✅ contadores registrados + test verde · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | contador en rama muerta (el timeout se mapea antes) | test que fuerza timeout real del pool y aserta el contador | DISCOVERY de la tarea |
+  | 🟢×🟡 | labels de alta cardinalidad | solo dimensiones fijas del pool (sin ids ni endpoints) | verify de la tarea |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+
+  **Notas:** Branch / Commit / decisiones tomadas durante la ejecución.
+
+## Cierre del plan
+
+Al completar la última tarea, el server escribe `status: completed` — no se cierra a mano. Archivado vía skill `progreso` (Trigger 1 + D2) con su `.budget.json`.
+
+```
+/pipeline run docs/dev/plans/2026-12-12-backlog-codigo-rapido.md
+```

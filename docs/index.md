@@ -12,7 +12,7 @@ description: "Canonical index of the VantaDB documentation corpus."
      Grouped by kind, then by status, then by title.
      Source of truth: the frontmatter of the files listed below. -->
 
-1171 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
+1172 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
 
 ## Top level (3)
 
@@ -75,7 +75,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [Write receipts (VER-10) — attestation of writes](./api/WRITE_RECEIPTS.md)                    | reference | Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), the cited WAL frame record_hash, VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan |
 | [vanta-proxy Reference (Endpoints, Opt-in Features, Config)](./api/PROXY.md)                  | reference | vanta-proxy is a transparent LLM wire proxy: by default it forwards bytes                                                                                                                                                                                        |
 
-## Internal / contributor (1031)
+## Internal / contributor (1032)
 
 ### Architecture decision records — 71
 
@@ -258,11 +258,12 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [weaviate/weaviate - dossier de extracción](./dev/extraccion/weaviate/README.md)                                   | index | Seis fichas del informe Weaviate (recibo por ítem, leases de recursos, capabilities de búsqueda, matriz índice/compresión, publicación revisionada y diagnóstico de recuperación) como filas del esquema canónico de 10 columnas                                                                                                                                                                         |
 | [Reviews archivados (2026-08-26) — migrados a Notion](./dev/reviews/README.md)                                     | index | Los 45 reports archivados se conservan en Notion (página "Reviews 2026"), con el análisis de vigencia de cada uno _(archived)_                                                                                                                                                                                                                                                                           |
 
-### Plans — 10
+### Plans — 11
 
 | Document                                                                                                               | Kind | Summary                                                                                                                                                                                                                                                                                                               |
 | ---------------------------------------------------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [BND-08 — Checklist de publicación `vantadb-node` (para el humano)](./dev/plans/artifacts/bnd-08-publish-checklist.md) | plan | Nota local vs CI: el tarball local incluye UN solo .node (win32-x64-msvc, el build de                                                                                                                                                                                                                                 |
+| [Plan de ejecución: backlog de código rápido (10 tareas 🟢)](./dev/plans/2026-12-12-backlog-codigo-rapido.md)          | plan | Diez tareas de código de esfuerzo 🟢 del Backlog: CI/release, tests huérfanos, guard UB, pool de búsqueda y métricas de conexiones. Lote del usuario: todas se ejecutan.                                                                                                                                              |
 | [Plan de ejecución: estabilización CI/CD y deuda del harness](./dev/plans/2026-12-03-estabilizacion-ci.md)             | plan | Las cinco tareas que quedaron abiertas tras la auditoría CI/CD del 2026-12-03: FIND-955, FIND-941, FIND-926, las métricas de clippy/caché y el comentario de release-plz.toml. _(completed)_                                                                                                                          |
 | [Upstream PR draft — CrewAI](./dev/plans/artifacts/mkt-18f-prs/crewai.md)                                              | plan | Prereq (bloquea merge upstream): publicar vantadb-crewai en PyPI (tag adapters-v0.5.0)                                                                                                                                                                                                                                |
 | [Upstream PR draft — DSPy](./dev/plans/artifacts/mkt-18f-prs/dspy.md)                                                  | plan | Prereq (bloquea merge upstream): publicar vantadb-dspy en PyPI (tag adapters-v0.5.0)                                                                                                                                                                                                                                  |
