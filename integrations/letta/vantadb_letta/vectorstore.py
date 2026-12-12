@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 
 DEFAULT_NAMESPACE = "letta"
 DEFAULT_TOP_K = 4

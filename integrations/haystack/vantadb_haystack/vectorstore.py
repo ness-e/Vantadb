@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 
 from haystack.dataclasses import Document
 from haystack.document_stores.types import DuplicatePolicy

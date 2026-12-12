@@ -4,7 +4,7 @@ import math
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 from llama_index.core.bridge.pydantic import PrivateAttr
 from llama_index.core.schema import BaseNode, MetadataMode, TextNode, NodeRelationship, RelatedNodeInfo
 from llama_index.core.vector_stores.types import (

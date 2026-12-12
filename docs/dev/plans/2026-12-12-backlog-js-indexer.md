@@ -33,7 +33,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | --------- | ---- | ------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------- | ----------------------------- | -------- | -------- | --------- | ------- | ------------ |
 | FIND-1081 | 0    | `docs/api/MCP.md` · `vantadb-mcp/src/handlers/resources.rs`   | -                   | `node scripts/docs/check-docs.mjs` all clear                                  | `docs/dev/tasks/FIND-1081.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
 | FIND-1099 | 0    | `src/` (handler wiki)                                         | -                   | `cargo test -p vantadb --lib` wiki verde                                      | `docs/dev/tasks/FIND-1099.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
-| FIND-1048 | 0    | `integrations/` · `adapters/`                                 | -                   | grep sin `vantadb_py` en imports de adapters                                  | `docs/dev/tasks/FIND-1048.md` | 1d       | 🟢       | 🟡        | 🟦      | ⬜ PENDING   |
+| FIND-1048 | 0    | `integrations/` · `adapters/`                                 | -                   | grep sin `vantadb_py` en imports de adapters                                  | `docs/dev/tasks/FIND-1048.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
 | FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ⬜ PENDING   |
 | FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
@@ -442,6 +442,25 @@ evidencia:
 artefactos: vantadb-mcp/src/wiki.rs, vantadb-mcp/tests/wiki_tests.rs
 invariantes: traversal/vacio/no-directorio siguen rechazados con mensaje accionable
 deuda: review P2-01 no ejecutado (limite del proveedor); flake memory_scheduler observado es FIND-1100
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1048 ===
+Campaign ID: b0fd99d1-5617-4874-8d4e-45f2e255fffb
+Objetivo activo: FIND-1048: adapters con el nombre canonico vantadb
+Estado: completed
+Última acción: 12 imports migrados a `import vantadb as vanta` (8 adapters + test); rg import vantadb_py = 0; AST OK en 53 ficheros de integrations
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: rg -c 'import vantadb_py' integrations -> 0; python ast.parse sobre integrations/**/*.py -> OK (53)
+evidencia:
+  - claim: ningun adapter importa el alias deprecado; evidencia: grep exhaustivo antes/despues; confianza: alta
+  - claim: el paquete canonico expone la superficie completa; evidencia: vantadb/__init__.py re-exporta todo con warning suprimido; confianza: alta
+artefactos: integrations/{vantadb_shared,letta,mem0,haystack,dspy,llamaindex,crewai,langchain}/ (12 ficheros)
+invariantes: el alias vantadb_py sigue existiendo hasta 1.0.0; sin DeprecationWarning al importar los adapters
+deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

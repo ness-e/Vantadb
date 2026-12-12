@@ -3758,3 +3758,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
   degradado con waiver
 - `JS-02-2` - docs del contrato async y snapshot de paridad actualizado (wasm 68 / native 56 /
   ts 76) · review degradado con waiver
+
+- `FIND-1048` - los 8 adapters importan el nombre canónico `vantadb` (12 imports); el alias
+  `vantadb_py` queda solo para usuarios externos hasta 1.0.0 · review degradado con waiver

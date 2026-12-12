@@ -6,7 +6,7 @@ import math
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, Callable
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 from mem0.vector_stores.base import VectorStoreBase
 
 logger = logging.getLogger(__name__)

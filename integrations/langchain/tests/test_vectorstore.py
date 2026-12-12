@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from vantadb_langchain import VantaDBVectorStore
 from langchain_core.documents import Document
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 
 
 class FakeEmbeddings:
