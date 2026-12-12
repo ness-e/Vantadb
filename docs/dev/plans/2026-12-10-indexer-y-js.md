@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: indexador de código (vantadb-code) y unificación JS"
 kind: plan
-status: active
+status: completed
 description:
   "40 tareas de las features vantadb-code y JS-01/02 en waves serializadas por zona exclusiva:
   corrección del indexador, paridad de bindings y empaquetado npm único."
@@ -70,32 +70,32 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 | FIND-1093 | 3    | `vantadb-ts/src/` · `vantadb-node/src/`                                                                                                            | FIND-1092                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1093.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1094 | 4    | `vantadb-node/src/`                                                                                                                                | FIND-1093                               | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1094.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1095 | 5    | `docs/api/BINDINGS_NAMESPACES.md` · `docs/api/BINDINGS_PARITY.md`                                                                                  | FIND-1091..1094                         | `node scripts/docs/check-links.mjs`                                                              | `docs/dev/tasks/FIND-1095.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED   |
-| FIND-1088 | 1    | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs`                                                                                              | —                                       | `cargo test -p vantadb-code` + test de frescura                                                  | `docs/dev/tasks/FIND-1088.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1088 | 1    | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs`                                                                                              | —                                       | `cargo test -p vantadb-code` + test de frescura                                                  | `docs/dev/tasks/FIND-1088.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1073 | 2    | `src/server/` · `vantadb-code/src/watch.rs`                                                                                                        | FIND-1088                               | `cargo test -p vantadb-server --test server`                                                     | `docs/dev/tasks/FIND-1073.md` | 3d       | 🟡       | 🟢        | 🟨      | ✅ COMPLETED   |
 | FIND-1075 | 3    | `src/sdk/api/graph.rs` · `docs/dev/research/`                                                                                                      | vet del owner sobre extender `add_edge` | diseño escrito + `cargo test -p vantadb --lib graph`                                             | `docs/dev/tasks/FIND-1075.md` | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
 | FIND-1076 | 4    | `vantadb-code/src/chunker.rs` · `vantadb-code/src/lib.rs`                                                                                          | FIND-1075                               | `cargo test -p vantadb-code` con tests de call-site                                              | `docs/dev/tasks/FIND-1076.md` | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
-| FIND-1077 | 5    | `vantadb-code/src/lib.rs`                                                                                                                          | FIND-1076                               | `cargo test -p vantadb-code` con `tested_by`                                                     | `docs/dev/tasks/FIND-1077.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| FIND-1072 | 6    | `vantadb-mcp/src/code.rs`                                                                                                                          | FIND-1077                               | `cargo test -p vantadb-mcp --test code_index_tests`                                              | `docs/dev/tasks/FIND-1072.md` | 3d       | 🟠       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1077 | 5    | `vantadb-code/src/lib.rs`                                                                                                                          | FIND-1076                               | `cargo test -p vantadb-code` con `tested_by`                                                     | `docs/dev/tasks/FIND-1077.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1072 | 6    | `vantadb-mcp/src/code.rs`                                                                                                                          | FIND-1077                               | `cargo test -p vantadb-mcp --test code_index_tests`                                              | `docs/dev/tasks/FIND-1072.md` | 3d       | 🔴       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1090 | 7    | `vantadb-code/` · `Cargo.toml`                                                                                                                     | FIND-1076                               | `cargo test -p vantadb-code` con import SCIP                                                     | `docs/dev/tasks/FIND-1090.md` | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
-| FIND-1068 | 8    | `vantadb-code/src/chunker.rs` · `Cargo.toml`                                                                                                       | —                                       | `cargo test -p vantadb-code` con gramática nueva                                                 | `docs/dev/tasks/FIND-1068.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| FIND-1069 | 9    | `vantadb-code/src/`                                                                                                                                | FIND-1068                               | `cargo test -p vantadb-code` con nodo de ruta                                                    | `docs/dev/tasks/FIND-1069.md` | 3d       | 🟠       | 🟢        | 🟧      | ✅ COMPLETED   |
-| FIND-1070 | 10   | `vantadb-code/src/`                                                                                                                                | FIND-1069                               | `cargo test -p vantadb-code` con puente documentado                                              | `docs/dev/tasks/FIND-1070.md` | 3d       | 🟠       | 🟢        | 🟧      | ✅ COMPLETED   |
-| FIND-1071 | 11   | `vantadb-mcp/src/code.rs`                                                                                                                          | FIND-1068                               | `cargo test -p vantadb-mcp --test code_index_tests`                                              | `docs/dev/tasks/FIND-1071.md` | 2d       | 🟡       | 🟢        | 🟨      | ✅ COMPLETED   |
+| FIND-1068 | 8    | `vantadb-code/src/chunker.rs` · `Cargo.toml`                                                                                                       | —                                       | `cargo test -p vantadb-code` con gramática nueva                                                 | `docs/dev/tasks/FIND-1068.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1069 | 9    | `vantadb-code/src/`                                                                                                                                | FIND-1068                               | `cargo test -p vantadb-code` con nodo de ruta                                                    | `docs/dev/tasks/FIND-1069.md` | 3d       | 🔴       | 🟢        | 🟧      | ✅ COMPLETED   |
+| FIND-1070 | 10   | `vantadb-code/src/`                                                                                                                                | FIND-1069                               | `cargo test -p vantadb-code` con puente documentado                                              | `docs/dev/tasks/FIND-1070.md` | 3d       | 🔴       | 🟢        | 🟧      | ✅ COMPLETED   |
+| FIND-1071 | 11   | `vantadb-mcp/src/code.rs`                                                                                                                          | FIND-1068                               | `cargo test -p vantadb-mcp --test code_index_tests`                                              | `docs/dev/tasks/FIND-1071.md` | 3d       | 🟡       | 🟢        | 🟨      | ✅ COMPLETED   |
 | FIND-1074 | 12   | `vantadb-code/src/repo_map.rs`                                                                                                                     | FIND-1080 (dato de coste)               | `cargo test -p vantadb-code` con budget dinámico                                                 | `docs/dev/tasks/FIND-1074.md` | 1d       | 🟡       | 🟢        | 🟨      | ✅ COMPLETED   |
 | FIND-1079 | 13   | `vantadb-code/src/lib.rs`                                                                                                                          | FIND-1028                               | `cargo test -p vantadb-code` con re-resolución                                                   | `docs/dev/tasks/FIND-1079.md` | 1d       | 🟡       | 🟢        | 🟨      | ✅ COMPLETED   |
 | FIND-1082 | 14   | `vantadb-mcp/src/code_index.rs` · `src/server/handlers.rs`                                                                                         | FIND-1032                               | `cargo test -p vantadb-mcp` + test HTTP                                                          | `docs/dev/tasks/FIND-1082.md` | 1d       | 🟡       | 🟢        | 🟦      | ✅ COMPLETED   |
-| FIND-1078 | 15   | `vantadb-code/src/repo_map.rs`                                                                                                                     | FIND-1074                               | `cargo test -p vantadb-code`                                                                     | `docs/dev/tasks/FIND-1078.md` | 1d       | 🟡       | 🟢        | 🟨      | ⏳ EN PROGRESO |
-| FIND-1085 | 16   | `vantadb-mcp/src/scenes.rs`                                                                                                                        | FIND-1078                               | `cargo test -p vantadb-mcp` con scene                                                            | `docs/dev/tasks/FIND-1085.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1078 | 15   | `vantadb-code/src/repo_map.rs`                                                                                                                     | FIND-1074                               | `cargo test -p vantadb-code`                                                                     | `docs/dev/tasks/FIND-1078.md` | 1d       | 🟡       | 🟢        | 🟨      | ✅ COMPLETED |
+| FIND-1085 | 16   | `vantadb-mcp/src/scenes.rs`                                                                                                                        | FIND-1078                               | `cargo test -p vantadb-mcp` con scene                                                            | `docs/dev/tasks/FIND-1085.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1086 | 17   | `vanta-memory/src/core/context_engine/`                                                                                                            | FIND-1085                               | `cargo test -p vanta-memory` con provider                                                        | `docs/dev/tasks/FIND-1086.md` | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
-| FIND-1087 | 18   | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/`                                                                                     | FIND-1086                               | test de enlace bidireccional                                                                     | `docs/dev/tasks/FIND-1087.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| FIND-1080 | 19   | `benches/` (nuevo bench del indexador)                                                                                                             | R8 · R3 · R4                            | `cargo bench` con número publicado                                                               | `docs/dev/tasks/FIND-1080.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1087 | 18   | `src/sdk/api/graph.rs` · `vanta-memory/src/core/conversation/`                                                                                     | FIND-1086                               | test de enlace bidireccional                                                                     | `docs/dev/tasks/FIND-1087.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
+| FIND-1080 | 19   | `benches/` (nuevo bench del indexador)                                                                                                             | R8 · R3 · R4                            | `cargo bench` con número publicado                                                               | `docs/dev/tasks/FIND-1080.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1083 | 20   | `vantadb-python/Cargo.toml` · `vantadb-node/Cargo.toml`                                                                                            | FIND-1032                               | `cargo check -p vantadb-python`                                                                  | `docs/dev/tasks/FIND-1083.md` | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
 | FIND-1084 | 21   | `skills/vantadb-mcp/assets/hooks/tests/`                                                                                                           | FIND-1073                               | `pwsh test-hooks.ps1` verde con el hook git                                                      | `docs/dev/tasks/FIND-1084.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED   |
 | FIND-1032 | 22   | `vantadb-python/src/` · `vantadb-node/src/`                                                                                                        | FIND-1083                               | `cargo test` de ambos bindings                                                                   | `docs/dev/tasks/FIND-1032.md` | 3d       | 🟡       | 🟠        | 🟨      | ✅ COMPLETED   |
 | FIND-1067 | 23   | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura)                                                                                     | decisión del owner                      | análisis escrito + decisión (sin cambiar firma)                                                  | `docs/dev/tasks/FIND-1067.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | JS-02     | 13   | `vantadb-ts/src/` (diseño) · `docs/dev/research/`                                                                                                  | JS-01D                                  | diseño escrito + ADR propuesta                                                                   | `docs/dev/tasks/JS-02.md`     | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
 
-### Task 1: FIND-1033 — accessor público del conteo de frames WAL
+### Task 1: FIND-1033 - accessor público del conteo de frames WAL
 
 - **Verificación real:** `total_records_written` es `pub(crate)` en el WalCoordinator
   (`coordinators.rs:486`) y `wal_coordinator()` también (`mod.rs:593`): benches y tests externos no
@@ -116,6 +116,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_detect_changes · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. exponer internals del WAL | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                   | Respuesta (mitigación)                     | Trigger / Due |
   | ------------ | ---------------------------------------- | ------------------------------------------ | ------------- |
@@ -131,7 +135,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** El bench y el e2e usan proxies mientras esto falte (`FIND-1080`, task file de
   `FIND-299`).
 
-### Task 2: FIND-1034 — loggers de audit concurrentes sobre el mismo fichero
+### Task 2: FIND-1034 - loggers de audit concurrentes sobre el mismo fichero
 
 - **Verificación real:** Cada `Embedded::from_engine` inicializa su propio `AuditLogger` sobre el
   mismo `audit.jsonl`; dos wrappers concurrentes interleavean la cadena Merkle (detectado al cerrar
@@ -153,6 +157,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_detect_changes · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. introducir un lock global que ahogue escrituras | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                               | Respuesta (mitigación)                               | Trigger / Due |
   | ------------ | ------------------------------------ | ---------------------------------------------------- | ------------- |
@@ -168,7 +176,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** Preexistente, no de T7. Dominio storage/engine: el task puede requerir review
   adversarial (P2-01).
 
-### Task 3: FIND-1088 — frescura automática al consultar (capa 1)
+### Task 3: FIND-1088 - frescura automática al consultar (capa 1)
 
 - **Verificación real:** `code_status` reporta `chunker_version` pero no si el disco cambió desde el
   índice; `mtime` no se guarda (`rg mtime vantadb-code/src` → 0).
@@ -188,6 +196,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. `stat` por consulta demasiado caro en repos grandes | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                      | Respuesta (mitigación)                         | Trigger / Due |
   | ------------ | ------------------------------------------- | ---------------------------------------------- | ------------- |
@@ -202,7 +214,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** La capa 2 (watcher real) es `FIND-1073` y depende de esta.
 
-### Task 4: FIND-1073 — watcher en vivo (capa 2)
+### Task 4: FIND-1073 - watcher en vivo (capa 2)
 
 - **Verificación real:** No hay watcher de código: `notify` solo se usa en el hot-reload de config;
   el índice depende de `code_watch` on-demand + hook.
@@ -223,6 +235,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. eventos de FS no fiables por editor/red | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                         | Respuesta (mitigación)                                    | Trigger / Due |
   | ------------ | ------------------------------ | --------------------------------------------------------- | ------------- |
@@ -238,7 +254,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** Los docs de `notify` documentan que eventos varían por editor y que en NFS no hay
   eventos: la reconciliación por hash es obligatoria.
 
-### Task 5: FIND-1075 — procedencia completa por arista
+### Task 5: FIND-1075 - procedencia completa por arista
 
 - **Verificación real:** `add_edge` recibe label/peso/fecha, no un objeto de procedencia; las
   `references` llevan peso 0,5 sin estrategia ni candidatos.
@@ -260,6 +276,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   campaign_discover_skills_v2
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. romper los ~30 call sites de add_edge | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                          | Respuesta (mitigación)                                       | Trigger / Due |
   | ------------ | ------------------------------- | ------------------------------------------------------------ | ------------- |
@@ -274,7 +294,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Su resultado de diseño alimenta `FIND-1076` y `FIND-1090`.
 
-### Task 6: FIND-1076 — calls reales desde el árbol
+### Task 6: FIND-1076 - calls reales desde el árbol
 
 - **Verificación real:** Las aristas sym→sym nacen de menciones textuales (`is_symbol_referenced`),
   no de `call_expression`; el falso positivo de comentario/string es posible.
@@ -295,6 +315,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. resolución de nombres ambigua | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                       | Respuesta (mitigación)                                         | Trigger / Due        |
   | ------------ | ---------------------------- | -------------------------------------------------------------- | -------------------- |
@@ -310,7 +334,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** El árbol ya distingue un sitio de llamada de un comentario por construcción; la
   dificultad es resolver el callee.
 
-### Task 7: FIND-1077 — aristas tested_by
+### Task 7: FIND-1077 - aristas tested_by
 
 - **Verificación real:** `rg -n 'tested_by' vantadb-code/src` → 0; los tests se indexan como
   cualquier símbolo sin relación con el código que prueban.
@@ -329,6 +353,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. detectar tests por atributo/nombre mal | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                | Respuesta (mitigación)                                    | Trigger / Due |
   | ------------ | --------------------- | --------------------------------------------------------- | ------------- |
@@ -343,7 +371,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Habilita `FIND-1072`.
 
-### Task 8: FIND-1072 — selección de tests por diff (affected/tests_for)
+### Task 8: FIND-1072 - selección de tests por diff (affected/tests_for)
 
 - **Verificación real:** `rg -n 'tests_for\|affected' vantadb-mcp/src/code*.rs` → 0; no hay tool que
   dado un diff devuelva tests.
@@ -363,6 +391,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. fail-closed hacia menos tests | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                    | Respuesta (mitigación)                          | Trigger / Due |
   | ------------ | ------------------------- | ----------------------------------------------- | ------------- |
@@ -377,7 +409,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** CodeGraph (`affected`) y Graphify (`tests_for`) son la referencia.
 
-### Task 9: FIND-1090 — importación SCIP opcional
+### Task 9: FIND-1090 - importación SCIP opcional
 
 - **Verificación real:** `rg -n 'scip' Cargo.toml vantadb-code/Cargo.toml` → 0; no hay camino para
   resolución exacta del compilador.
@@ -398,6 +430,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. el output SCIP es enorme | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                      | Respuesta (mitigación)                                 | Trigger / Due  |
   | ------------ | --------------------------- | ------------------------------------------------------ | -------------- |
@@ -412,7 +448,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Indexers verificados 2026-12-08: rust-analyzer, scip-python, scip-typescript, etc.
 
-### Task 10: FIND-1068 — más lenguajes con tree-sitter
+### Task 10: FIND-1068 - más lenguajes con tree-sitter
 
 - **Verificación real:** `rg -n 'LANGUAGE' vantadb-code/src/chunker.rs` → 4 lenguajes (Rust, Python,
   TS, TSX); CodeGraph soporta 20+.
@@ -433,6 +469,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. peso de build por gramática C | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo              | Respuesta (mitigación)                                  | Trigger / Due |
   | ------------ | ------------------- | ------------------------------------------------------- | ------------- |
@@ -448,7 +488,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** Decidir la lista por uso real (filas de Backlog) antes de añadir; Go, Java o C son
   candidatos.
 
-### Task 11: FIND-1069 — nodos de ruta por framework
+### Task 11: FIND-1069 - nodos de ruta por framework
 
 - **Verificación real:** `rg -n -i 'route' vantadb-code/src` → 0 nodos de ruta; CodeGraph detecta
   Django, Express, Axum, etc.
@@ -467,6 +507,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · context7 (frameworks), campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. alcance infinito | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo              | Respuesta (mitigación)                            | Trigger / Due |
   | ------------ | ------------------- | ------------------------------------------------- | ------------- |
@@ -481,7 +525,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Se apoya en las aristas imports de R10.
 
-### Task 12: FIND-1070 — puentes entre lenguajes
+### Task 12: FIND-1070 - puentes entre lenguajes
 
 - **Verificación real:** El grafo no cruza lenguajes: solo `imports` por archivo y `references` por
   nombre dentro del namespace.
@@ -500,6 +544,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · metasearch (bridges de CodeGraph) · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. heurísticas sin evidencia | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                | Respuesta (mitigación)                 | Trigger / Due |
   | ------------ | --------------------- | -------------------------------------- | ------------- |
@@ -514,7 +562,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** CodeGraph documenta los puentes que resuelve; se puede empezar por el caso Tauri.
 
-### Task 13: FIND-1071 — tools implementations y cycles
+### Task 13: FIND-1071 - tools implementations y cycles
 
 - **Verificación real:** `rg -n 'implementations\|cycles' vantadb-mcp/src/code*.rs` → 0; CodeGraph
   las tiene.
@@ -534,6 +582,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. inflar la superficie de tools | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                      | Respuesta (mitigación)                             | Trigger / Due |
   | ------------ | --------------------------- | -------------------------------------------------- | ------------- |
@@ -548,7 +600,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Profile full; actualizar conteos de tools si se listan.
 
-### Task 14: FIND-1074 — repo-map con presupuesto dinámico
+### Task 14: FIND-1074 - repo-map con presupuesto dinámico
 
 - **Verificación real:** `REPO_MAP_MAX_TOKENS = 1000` es la constante; Aider ajusta el mapa según el
   chat.
@@ -568,6 +620,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. crecer sin control | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                  | Respuesta (mitigación)                  | Trigger / Due |
   | ------------ | ----------------------- | --------------------------------------- | ------------- |
@@ -582,7 +638,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Depende del bench de `FIND-1080` para justificar el número.
 
-### Task 15: FIND-1079 — re-resolución de imports en archivos sin cambios
+### Task 15: FIND-1079 - re-resolución de imports en archivos sin cambios
 
 - **Verificación real:** El skip por hash evita re-procesar un archivo, así que una arista no
   resuelta sigue sin resolver hasta que cambie el contenido o la versión de chunker.
@@ -600,6 +656,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. re-escanear todo anula el incremental | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                 | Respuesta (mitigación)                                     | Trigger / Due |
   | ------------ | ---------------------- | ---------------------------------------------------------- | ------------- |
@@ -614,7 +674,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Su alternativa es documentar el límite y cerrar; decidir en discovery.
 
-### Task 16: FIND-1082 — unificar validación de path MCP/HTTP
+### Task 16: FIND-1082 - unificar validación de path MCP/HTTP
 
 - **Verificación real:** Los dos handlers validan lo mismo por separado (R11 lo dejó declarado como
   deuda).
@@ -632,6 +692,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. divergir la validación al unificar | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                        | Respuesta (mitigación)                    | Trigger / Due |
   | ------------ | --------------------------------------------- | ----------------------------------------- | ------------- |
@@ -647,7 +711,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** La ruta HTTP no está en `is_body_namespace_route`: credenciales namespace-scoped usan
   el chequeo global (fail-closed).
 
-### Task 17: FIND-1078 — repo-map como scene
+### Task 17: FIND-1078 - repo-map como scene
 
 - **Verificación real:** El documento se escribe como record `repo-map:summary` en
   `{namespace}/repo-map`, no como scene (razón de layering documentada en `repo_map.rs`).
@@ -665,6 +729,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. invertir el layering desde el indexador | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                | Respuesta (mitigación)                               | Trigger / Due |
   | ------------ | --------------------- | ---------------------------------------------------- | ------------- |
@@ -679,7 +747,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Se confunde fácil con `FIND-1085` (su consecuencia en context assembly).
 
-### Task 18: FIND-1085 — proyectar el repo-map a scene
+### Task 18: FIND-1085 - proyectar el repo-map a scene
 
 - **Verificación real:** No hay scene `repo-map`: el agente solo lo lee con `memory_get`.
 - **Medición:** `rg -n 'repo-map' vantadb-mcp/src/scenes.rs` → 0
@@ -697,6 +765,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. scene enorme en contexto | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                   | Respuesta (mitigación)                             | Trigger / Due |
   | ------------ | ------------------------ | -------------------------------------------------- | ------------- |
@@ -711,7 +783,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:**
 
-### Task 19: FIND-1086 — provider de contexto sobre el namespace de código
+### Task 19: FIND-1086 - provider de contexto sobre el namespace de código
 
 - **Verificación real:** El recall del agente no consulta el índice de código
   (`rg repo-map|code: vanta-memory/src/core/context_engine` → 0).
@@ -731,6 +803,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_get_architecture · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. inflar el contexto por turno | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                      | Respuesta (mitigación)                     | Trigger / Due |
   | ------------ | --------------------------- | ------------------------------------------ | ------------- |
@@ -745,7 +821,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Es la tarea B de la integración memoria↔código; la de mayor valor de producto.
 
-### Task 20: FIND-1087 — enlace memoria ↔ símbolo de código
+### Task 20: FIND-1087 - enlace memoria ↔ símbolo de código
 
 - **Verificación real:** No hay arista `about` ni enlace inverso: el único linaje es símbolo→archivo
   (`LABEL_DERIVED_FROM`).
@@ -764,6 +840,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_detect_changes · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. aristas huérfanas al borrar memoria o código | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                | Respuesta (mitigación)                              | Trigger / Due |
   | ------------ | --------------------- | --------------------------------------------------- | ------------- |
@@ -778,7 +858,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Es la tarea C de la integración.
 
-### Task 21: FIND-1080 — benchmark del indexador
+### Task 21: FIND-1080 - benchmark del indexador
 
 - **Verificación real:** La campaña midió 294 archivos / 8.797 símbolos / 1.042 imports → 434 s en
   la primera pasada debug; no hay bench release ni línea base publicada.
@@ -798,6 +878,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. bench inestable por disco/CPU | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                    | Respuesta (mitigación)                         | Trigger / Due |
   | ------------ | ------------------------- | ---------------------------------------------- | ------------- |
@@ -813,7 +897,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
   **Notas:** El 434 s está dominado por la heurística de references (ya reemplazada por R4):
   re-medir con el código actual.
 
-### Task 22: FIND-1083 — indexación local desde Python/Node
+### Task 22: FIND-1083 - indexación local desde Python/Node
 
 - **Verificación real:** `rg -n 'vantadb-code' vantadb-python/Cargo.toml vantadb-node/Cargo.toml` →
   0: solo MCP y server pueden indexar.
@@ -833,6 +917,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. meter `vantadb-mcp` (axum/tokio) en el wheel | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo             | Respuesta (mitigación)                                   | Trigger / Due |
   | ------------ | ------------------ | -------------------------------------------------------- | ------------- |
@@ -847,7 +935,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** Node es crate standalone: su check es aparte.
 
-### Task 23: FIND-1084 — cablear el test del hook git al runner pwsh
+### Task 23: FIND-1084 - cablear el test del hook git al runner pwsh
 
 - **Verificación real:** `test-git-hook.sh` existe y corre 6/6 vía sh; no hay equivalente `.ps1` en
   el runner de hooks.
@@ -865,6 +953,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. duplicar la lógica del hook en dos lenguajes | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                      | Respuesta (mitigación)                     | Trigger / Due |
   | ------------ | --------------------------- | ------------------------------------------ | ------------- |
@@ -879,7 +971,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:**
 
-### Task 24: FIND-1032 — cierre de la fila parcial de superficie
+### Task 24: FIND-1032 - cierre de la fila parcial de superficie
 
 - **Verificación real:** Crate creado (`bb47e4a6c`) y ruta HTTP (`67a253a81`) hechos; la indexación
   desde Py/Node quedaba en `FIND-1083`.
@@ -896,6 +988,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. cerrar antes de la paridad de bindings | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo           | Respuesta (mitigación)                               | Trigger / Due |
   | ------------ | ---------------- | ---------------------------------------------------- | ------------- |
@@ -910,7 +1006,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** El cierre formal exige `Medición:` del resultado en la fila.
 
-### Task 25: FIND-1067 — SkillStore fuera de la gobernanza de escrituras
+### Task 25: FIND-1067 - SkillStore fuera de la gobernanza de escrituras
 
 - **Verificación real:** `SkillStore` se construye sobre `StorageEngine` (`src/skills/tests.rs:37`,
   `vantadb-mcp/src/skills.rs:262`) y no pasa por `Embedded::put`: no paga admisión ni audit.
@@ -930,6 +1026,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · codebase-memory-mcp_get_architecture · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. gobernarlo mete coste en un camino rápido | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                        | Respuesta (mitigación)                              | Trigger / Due |
   | ------------ | ----------------------------- | --------------------------------------------------- | ------------- |
@@ -969,6 +1069,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd · metasearch/webfetch (npm docs) · playwright (smoke browser)
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | publish npm roto (3 incidentes del 0.9.0) | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                           | Respuesta (mitigación)                              | Trigger / Due |
   | ------------ | ------------------------------------------------ | --------------------------------------------------- | ------------- |
@@ -1013,6 +1117,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | el nativo no expone la busqueda ANN cruda | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                  | Respuesta (mitigación)                            | Trigger / Due |
   | ------------ | --------------------------------------- | ------------------------------------------------- | ------------- |
@@ -1044,6 +1152,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | memory_recall/context_assemble/consolidate/reinforce solo en nativo | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                  | Respuesta (mitigación)                            | Trigger / Due |
   | ------------ | --------------------------------------- | ------------------------------------------------- | ------------- |
@@ -1075,6 +1187,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | la doc los promete y no existen | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                  | Respuesta (mitigación)                            | Trigger / Due |
   | ------------ | --------------------------------------- | ------------------------------------------------- | ------------- |
@@ -1106,6 +1222,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | solo existen en wasm | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                  | Respuesta (mitigación)                            | Trigger / Due |
   | ------------ | --------------------------------------- | ------------------------------------------------- | ------------- |
@@ -1137,6 +1257,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** campaign_verify_cmd · codegraph_codegraph_explore
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | conteos y citas que no cuadran | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                                  | Respuesta (mitigación)                            | Trigger / Due |
   | ------------ | --------------------------------------- | ------------------------------------------------- | ------------- |
@@ -1151,7 +1275,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 
   **Notas:** paso `FIND-1095` de la matriz de paridad (JS-01L en la spec). Sin commit hasta verify.
 
-### Task 32: JS-02 — contrato único de runtime JS
+### Task 32: JS-02 - contrato único de runtime JS
 
 - **Verificación real:** `vantadb` es sync (WASM) y `vantadb-node` async (napi): dos APIs sobre el
   mismo núcleo (`native.ts` vs `vantadb.ts`).
@@ -1171,6 +1295,10 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 - **MCP:** codegraph_codegraph_explore · campaign_verify_cmd
 
   **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  | ------------ | ------ | ---------------------- | ------------- |
+  | 🟡×🟡 | 1. romper consumidores con una API Promise | gate del contrato + review P2-01 | cierre |
+
 
   | Prob×Impacto | Riesgo                      | Respuesta (mitigación)                           | Trigger / Due |
   | ------------ | --------------------------- | ------------------------------------------------ | ------------- |
@@ -1720,3 +1848,16 @@ deuda: implementacion (plan nuevo); paridad de superficies FIND-1091..1095; revi
 Próxima tarea si completa:
 === END RECITATION ===
 ```
+
+~~~text
+=== RECITATION FIND-1078 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
+Objetivo activo: FIND-1078: repo-map como scene
+Estado: completed
+Última acción: Implementacion commiteada (9ea10d436) con review independiente de vanta-review aprobado en el task file; cierre formal completado ahora (sin sesion registrada, contexto descrito desde el task file)
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb-code + cargo test -p vantadb-mcp | review independiente aprobado en docs/dev/tasks/FIND-1078.md
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
