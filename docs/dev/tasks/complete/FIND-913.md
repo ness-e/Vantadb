@@ -59,11 +59,11 @@ Sin deuda nueva; se paga drift de encoding acumulado.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-12.
-- **Premisa (H-07):** confirmada por re-medición propia del detector.
-- **Enfoque:** decodificación exacta (cp437→utf-8), sin adivinar palabras; alcance = todo `src/` por contrato.
-- **Cómo se probó:** detector re-ejecutado (0), `cargo check --tests` 0, nextest de módulos afectados 1233 passed.
-- **Veredicto:** ✅ APPROVE.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-12, dos rondas (`ses_d93d6202cffee3xH6GwlOOEbwd`, `ses_d93cd9c07ffexCd31uui5heBm0`).
+- **Premisa (H-07):** confirmada por re-medición propia: 115/115 líneas borradas del diff son mojibake genuino; ninguna línea legítima tocada.
+- **Enfoque:** decodificación exacta (cp437→utf-8), sin adivinar palabras; el gate por roundtrip distingue mojibake de `├` legítimo de diagramas.
+- **Cómo se probó:** detector con gate → 0 · universal (sin gate) → 0 tras corregir `src/sdk/serialization/mod.rs:1241` (`你好`) · `cargo check -p vantadb --tests` → 0 · nextest de módulos afectados 1233 passed.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (R1 cierre no ejecutado, R2 una línea fuera del gate) → ronda 2 🔴 CHANGES-REQUIRED (R2 ✅ cerrado; R1 = el cierre MCP que ejecuta este ACCEPT; el revisor pidió re-invocarlo para el APPROVE final). El código quedó verificado sin defectos en ambas rondas.
 
 ## Notas
 

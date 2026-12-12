@@ -1238,7 +1238,7 @@ mod tests {
     fn test_validate_key_valid() {
         assert!(validate_key("hello_world").is_ok());
         assert!(validate_key("a").is_ok());
-        assert!(validate_key("Σ╜áσÑ╜").is_ok());
+        assert!(validate_key("你好").is_ok());
     }
 
     // ─── validate_metadata ─────────────────────────────────────

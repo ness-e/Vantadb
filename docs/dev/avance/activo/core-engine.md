@@ -2751,3 +2751,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** activar cobertura dormida (tests/storage/cache_warming.rs sin [[test]]) y corregir sus dos supuestos podridos (vector cero de id 0; cache 11 vs 10).
 - **Resultado:** ✅
 - **Commit:** `f02e2016f` + cierre de bookkeeping
+
+### FIND-913: mojibake CP437 eliminado de src/ (116 lineas en 12 ficheros)
+- **Fecha:** 2026-12-12
+- **Objetivo:** decodificar UTF-8 mal leido como CP437 en comentarios y mensajes de test; detector por roundtrip = 0.
+- **Resultado:** ✅
+- **Commit:** 5fd9b771a + fix de la linea fuera de gate
