@@ -465,8 +465,19 @@ pub(crate) struct AlignedBytes {
 
 impl AlignedBytes {
     pub(crate) fn zeroed(len: usize) -> Result<Self> {
-        // Callers pass `len >= STORAGE_ALIGNMENT`, so size is non-zero. Even so,
-        // report, rather than panic on, a layout-overflow (H01-CODE-001): this
+        // FIND-1053: `alloc_zeroed` with a zero-size layout is UB. Callers
+        // normally pass `len >= STORAGE_ALIGNMENT`, but nothing enforces it
+        // (the invariant was documented, not checked) - guard it here and keep
+        // `Drop` skip-dealloc for len 0 in sync with this early return.
+        if len == 0 {
+            // 4-aligned dangling pointer: `NonNull::<u32>::dangling` is aligned
+            // to 4, and no byte is ever dereferenced because `len == 0`.
+            return Ok(Self {
+                ptr: std::ptr::NonNull::<u32>::dangling().cast(),
+                len: 0,
+            });
+        }
+        // Even so, report rather than panic on a layout-overflow (H01-CODE-001): this
         // is a long-lived store path where the error must propagate.
         let layout =
             std::alloc::Layout::from_size_align(len, 4).map_err(|_| Error::Validation {
@@ -522,6 +533,12 @@ impl AlignedBytes {
 
 impl Drop for AlignedBytes {
     fn drop(&mut self) {
+        // FIND-1053: a zero-length buffer was never allocated (the guard in
+        // `zeroed` returns a dangling aligned pointer), so dealloc would pair a
+        // zero-size layout with no allocation - skip it.
+        if self.len == 0 {
+            return;
+        }
         // SAFETY: `self.ptr` was allocated with `{len, align 4}` in `zeroed` and
         // `len` never changes, so this deallocate layout exactly matches the
         // allocation layout (allocator contract).
@@ -588,6 +605,29 @@ mod tests {
         // proving the handler never ran and installed cleanly.
         assert!(!SIGBUS_OCCURRED.load(Ordering::SeqCst));
         assert!(SIGBUS_FAULT_ADDR.load(Ordering::SeqCst).is_null());
+    }
+
+    // ── FIND-1053: zero-length AlignedBytes ──
+
+    #[test]
+    fn test_aligned_bytes_zero_len_is_safe() {
+        // alloc_zeroed with a zero-size layout is UB; the guard must return an
+        // empty, aligned buffer that drops without dealloc.
+        let buf = AlignedBytes::zeroed(0).expect("zeroed(0) should not allocate");
+        assert_eq!(buf.len(), 0);
+        assert!(buf.as_slice().is_empty());
+        assert_eq!(
+            buf.as_ptr() as usize % 4,
+            0,
+            "dangling pointer must be 4-aligned"
+        );
+        drop(buf);
+
+        // And it composes with grow: 0 -> non-zero reallocates normally.
+        let mut grown = AlignedBytes::zeroed(0).unwrap();
+        grown.grow_zeroed(8).unwrap();
+        assert_eq!(grown.len(), 8);
+        assert!(grown.as_slice().iter().all(|&b| b == 0));
     }
 
     // ── AUD-044: shim MmapMut flush write-back ──
