@@ -156,6 +156,10 @@ jobs:
               docs/api/MCP.md \
               docs/api/SURFACE_MANIFEST.md \
               docs/index.md \
+              docs/api/index.md \
+              docs/specs/index.md \
+              docs/user/index.md \
+              docs/dev/architecture/adr/README.md \
               llms.txt \
               integrations/crewai/pyproject.toml \
               integrations/dspy/pyproject.toml \

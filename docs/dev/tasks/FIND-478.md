@@ -54,19 +54,19 @@ tags: [vantadb, release, ci]
 ### Step 1: derivar los targets del script
 - **Archivos:** `scripts/docs/sync-workspace-version.mjs` (solo lectura)
 - **Acción:** leer `buildTargetSpecs()` + `runRegenerationSteps()` y listar cada path escribible por `--write`.
-- **Verify:** 21 specs (5 base + 9 integrations + 3 providers + `SURFACE_MANIFEST` + `release-manifest.json` + `package-lock.json` + `Cargo.toml`) + `docs/index.md` y `llms.txt` regenerados por `gen-index.mjs` = **23 paths distintos** (`SURFACE_MANIFEST.md` es spec y además regenerado por `gen-surface-manifest.mjs`).
+- **Verify:** 21 specs (5 base + 9 integrations + 3 providers + `SURFACE_MANIFEST` + `release-manifest.json` + `package-lock.json` + `Cargo.toml`) + los **6** ficheros que escribe `gen-index.mjs` (`docs/index.md`, `llms.txt`, `docs/api/index.md`, `docs/specs/index.md`, `docs/user/index.md`, `docs/dev/architecture/adr/README.md`) = **27 paths distintos** (`SURFACE_MANIFEST.md` es spec y además regenerado por `gen-surface-manifest.mjs`). Corrección post-review (2026-12-12): la primera versión contó solo 2 de los 6 generados.
 - **Estado:** COMPLETED
 
 ### Step 2: reemplazar el add
 - **Archivos:** `.github/workflows/release.yml`
-- **Acción:** sustituir `git add -A` por `git add --` con los 23 paths enumerados + comentario que declara el script como fuente.
+- **Acción:** sustituir `git add -A` por `git add --` con los 27 paths enumerados + comentario que declara el script como fuente.
 - **Verify:** `rg -n 'git add -A' .github/workflows/release.yml` → exit 1 (sin matches).
 - **Estado:** COMPLETED
 
 ### Step 3: verify mecánico final
 - **Archivos:** `.github/workflows/release.yml`
 - **Acción:** actionlint + cross-check de la lista contra los targets reales del script (corrida `--check`, read-only).
-- **Verify:** `actionlint` exit 0 · cross-check: `script targets: 21 + 2 regenerated = 23 · OK: every sync target is in the release.yml add list`.
+- **Verify:** `actionlint` exit 0 · derivación real (read-only): `node scripts/docs/gen-index.mjs` → `generated files (6)`; los 21 specs salen de `buildTargetSpecs()` leído en el script. (La primera versión citaba una salida `--check` del script que no existe; corregido post-review.)
 - **Estado:** COMPLETED
 
 ## Dependencias
@@ -74,16 +74,16 @@ tags: [vantadb, release, ci]
 
 ## Review (GATE — agente distinto, P2-01)
 
-- **Revisor:** `vanta-review` (pendiente)
-- **Premisa (H-07):** confirmada — `rg -n 'git add -A' .github/workflows/release.yml` → `144: git add -A` re-ejecutado 2026-12-12 (la fila citaba `:131`: drift de línea, la premisa "hay un add -A" se sostiene).
-- **Enfoque:** pendiente.
-- **Cómo se probó:** pendiente.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, sesión fresca, solo lectura) — ronda 1: 🔴 CHANGES-REQUIRED (lista 23/27 + evidencia Step 3 inexistente). Fixes aplicados por el orquestador el 2026-12-12 (4 paths agregados, evidencia corregida); confirmación pendiente.
+- **Premisa (H-07):** confirmada — `rg -n 'git add -A' .github/workflows/release.yml` → exit 1 sin matches (antes `:144`).
+- **Enfoque:** adds explícitos 1:1 con `buildTargetSpecs` + `REGEN_SCRIPTS` + los 6 generados de `gen-index.mjs` (27 en total tras el fix).
+- **Cómo se probó:** rg exit 1 · actionlint exit 0 · `node scripts/docs/gen-index.mjs` → generated files (6) · `git ls-files` 27/27 · probe pathspec inexistente → exit 128 (fail-closed con `set -euo pipefail`).
+- **Veredicto:** 🔴 CHANGES-REQUIRED (ronda 1) — fixes aplicados, re-review de confirmación pendiente.
 
 ## Notas
 
 - La lista se deriva del script, no de memoria: `buildTargetSpecs()` (`sync-workspace-version.mjs:348-441`) + `REGEN_SCRIPTS` (`:306-317`).
-- Pre-mortem #2 (pathspec inexistente): los 23 paths existen y están trackeados en HEAD (`git ls-files`, 2026-12-12). En `origin/main` (2026-12-04) faltan `vantadb/ts/*` y `vantadb/native/Cargo.toml` porque nacieron hoy con `FIND-1101`; script y workflow viajan en el mismo commit, así que en la rama del Release PR existen juntos.
+- Pre-mortem #2 (pathspec inexistente): los 27 paths existen y están trackeados en HEAD (`git ls-files`, verificado 2026-12-12). En `origin/main` faltan `vantadb/ts/*` y `vantadb/native/Cargo.toml` (nacieron con FIND-1101, aún sin push): riesgo **preexistente** — el script de sync falla antes de llegar al `git add` si un spec no se lee, así que este diff no lo introduce.
 - Gate SECURITY: no aplica cambio de trust boundary (se acota el stage, no se agrega input).
 - Gate PERFORMANCE: no aplica (sin hot path).
 - Fase 1 (evidencia de debugging): no aplica — tipo CI, no bug de código con repro.
