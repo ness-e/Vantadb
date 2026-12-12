@@ -27,7 +27,7 @@ fn in_memory_engine() -> StorageEngine {
 /// Insert a simple Hot-tier node so it goes into the volatile cache.
 fn insert_node(engine: &StorageEngine, id: u128) {
     let mut node = UnifiedNode::new(id);
-    node.vector = VectorRepresentations::Full(vec![id as f32 * 0.1; 4]);
+    node.vector = VectorRepresentations::Full(vec![(id as f32 + 1.0) * 0.1; 4]);
     node.tier = NodeTier::Hot;
     engine.insert(&node).expect("insert should succeed");
 }
@@ -55,7 +55,9 @@ fn test_cache_warming_basic_crud_no_regression() {
     }
 
     // get_many should work
-    let nodes = engine.get_many(&[1, 2, 3]).expect("get_many should succeed");
+    let nodes = engine
+        .get_many(&[1, 2, 3])
+        .expect("get_many should succeed");
     assert_eq!(nodes.len(), 3);
 
     // delete should work
@@ -110,7 +112,8 @@ fn test_cache_warming_does_not_break_get_many() {
     }
 
     // Fetch all 5 nodes
-    let nodes = engine.get_many(&[10, 11, 12, 13, 14])
+    let nodes = engine
+        .get_many(&[10, 11, 12, 13, 14])
         .expect("get_many should succeed");
     assert_eq!(nodes.len(), 5, "should retrieve all 5 nodes");
 
@@ -159,12 +162,9 @@ fn test_cache_warming_multiple_gets() {
         assert!(node.is_some(), "node {} should exist", i);
     }
 
-    // All 10 should now be in cache
-    assert_eq!(
-        cache_size(&engine),
-        11, // 10 + hnsw top-layer entry point
-        "all nodes should be cached"
-    );
+    // All 10 should now be in cache (the HNSW entry point is one of the 10
+    // inserted nodes, not an extra cache entry).
+    assert_eq!(cache_size(&engine), 10, "all nodes should be cached");
 }
 
 #[test]
@@ -189,8 +189,8 @@ fn test_cache_warming_persistent_engine() {
         backend_kind: vantadb::BackendKind::InMemory,
         ..Config::default()
     };
-    let engine = StorageEngine::open_with_config(db_path, Some(config))
-        .expect("Failed to open engine");
+    let engine =
+        StorageEngine::open_with_config(db_path, Some(config)).expect("Failed to open engine");
 
     // Basic warmup + CRUD cycle
     insert_node(&engine, 1);

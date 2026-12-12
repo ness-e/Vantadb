@@ -416,6 +416,10 @@ name = "tombstone_ann_vstore"
 path = "tests/storage/tombstone_ann_vstore.rs"
 
 [[test]]
+name = "cache_warming"
+path = "tests/storage/cache_warming.rs"
+
+[[test]]
 name = "chaos_integrity"
 path = "tests/storage/chaos_integrity.rs"
 required-features = ["failpoints"]
