@@ -613,9 +613,10 @@ mod tests {
     fn test_aligned_bytes_zero_len_is_safe() {
         // alloc_zeroed with a zero-size layout is UB; the guard must return an
         // empty, aligned buffer that drops without dealloc.
-        let buf = AlignedBytes::zeroed(0).expect("zeroed(0) should not allocate");
+        let mut buf = AlignedBytes::zeroed(0).expect("zeroed(0) should not allocate");
         assert_eq!(buf.len(), 0);
         assert!(buf.as_slice().is_empty());
+        assert!(buf.as_mut_slice().is_empty());
         assert_eq!(
             buf.as_ptr() as usize % 4,
             0,
