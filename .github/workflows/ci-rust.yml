@@ -313,7 +313,10 @@ jobs:
       !cancelled() && (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result !=
       'success')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # FIND-241 (2026-12-12): 15 -> 20. The wasm32 clippy step adds two cold
+    # wasm compilations (measured 46.7 s cold for the core alone on this host;
+    # CI 4 vCPU ~2.5-3x) on a job already measured at 671 s (see :351).
+    timeout-minutes: 20
     concurrency:
       group: lint-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

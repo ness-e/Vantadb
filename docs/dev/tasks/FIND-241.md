@@ -31,7 +31,7 @@ description: "wasm32 no estaba en ningún gate de clippy. Medido en HEAD: clippy
 
 | # | Decisión | Resolución |
 |---|---|---|
-| 1 | ¿Corregir lint o gatear el target? | Gatear: el lint ya está verde en HEAD (exit 0 en ambos comandos). La premisa "falla en file.rs:146" no se reproduce hoy: era real en 2026-10 (no gateado justamente por eso) y se resolvió en el camino. Sin allowlist porque no hay warnings. Por evidencia. |
+| 1 | ¿Corregir lint o gatear el target? | Gatear: el lint ya está verde en HEAD (exit 0 en ambos comandos). La premisa "falla en file.rs:146" no se reproduce hoy (verificado por el reviewer: esa zona compila y se lintea en este feature set, con guard y SAFETY). Sin allowlist porque no hay warnings. Por evidencia. |
 | 2 | ¿Lintar solo el binding o también el core? | Ambos: `-p vantadb-wasm` lintea solo el binding (las deps se compilan, no se lintean); el segundo comando lintea el CORE para wasm con el feature set real que usa el binding. |
 
 ## Invariantes de dominio
@@ -48,6 +48,7 @@ Sin deuda nueva; se paga un gate ausente.
 1. ✅ Medir: clippy wasm32 verde en ambos comandos (exit 0).
 2. ✅ Agregar el paso `Clippy wasm32 (core + wasm binding)` al job de lint con `rustup target add` + los dos comandos con `--locked -D warnings`.
 3. ✅ `actionlint` del workflow → exit 0.
+4. ✅ Post-review: `timeout-minutes` 15 → 20 con la estimación del coste wasm32 en el comentario del job.
 
 ## Definition of Done
 
@@ -63,7 +64,7 @@ Sin deuda nueva; se paga un gate ausente.
 - **Premisa (H-07):** el lint ya no falla (exit 0 medido); el gap del gate sí sigue vivo y es lo que se cierra.
 - **Enfoque:** paso aditivo en el job existente, sin allowlist, con el feature set real del binding.
 - **Cómo se probó:** dos corridas de clippy wasm32 (binding + core) exit 0 · actionlint exit 0.
-- **Veredicto:** ✅ APPROVE.
+- **Veredicto:** ronda 1 🔴 REQUEST CHANGES: entregable técnico verificado (ambos comandos exit 0 warm y cold; feature set exacto), pero timeout del job en riesgo (+2-3 min sobre 671 s contra 900 s) y bookkeeping pendiente. Fix aplicado el 2026-12-12: `timeout-minutes: 20` con la estimación comentada; fila/plan/avance cerrados en el ACCEPT. Confirmación pendiente.
 
 ## Notas
 
