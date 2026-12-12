@@ -28,6 +28,7 @@ import type {
   ScanInput,
   SearchHit,
   SearchRequest,
+  SearchVectorInput,
   SimilarToKeyInput,
   SupersedeInput,
   TextIndexAuditReport,
@@ -356,6 +357,7 @@ export interface NativeClientBinding {
     request?: SearchRequest,
   ): Promise<SearchHit[]>;
   searchWithMethod(request: SearchRequest, method?: string | null): Promise<SearchHit[]>;
+  searchVector(input: SearchVectorInput): Promise<{ node_id: string; distance: number }[]>;
   deleteByFilter(
     inputOrNamespace: DeleteByFilterInput | string,
     filter?: FilterSpec,
@@ -1590,6 +1592,18 @@ export class NativeVantaDB implements NativeClientBinding {
         };
       });
     });
+  }
+
+  /**
+   * Raw ANN search by vector, without namespace scoping (FIND-1098: parity
+   * with the WASM `searchVector`). Returns `{node_id, distance}` entries —
+   * distance is lower-is-better. A missing `topK` defaults to 10.
+   */
+  async searchVector(input: SearchVectorInput): Promise<{ node_id: string; distance: number }[]> {
+    this._assertOpen();
+    return this._native("searchVector", () =>
+      this.inner.searchVector(new Float32Array(input.vector), input.topK ?? 10),
+    );
   }
 
   /**

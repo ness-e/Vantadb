@@ -13,22 +13,56 @@
 import { DbError, ERROR_CODES } from "./errors.js";
 import { Client as WasmClient } from "./vantadb.js";
 
-import type { NativeConnectOptions } from "./native.js";
 import type {
+  ConsolidateOptions,
+  ContextAssembleOptions,
+  ContextAssembleResult,
+  DreamRun,
+  MemoryRecallOptions,
+  MemoryRecallResult,
+  NativeConnectOptions,
+  RecalledMemory,
+  ReinforceOutcome,
+  VacuumReport,
+} from "./native.js";
+import type {
+  AstJson,
+  BatchSearchRequest,
   Capabilities,
   Config,
   CountInput,
+  DeleteByFilterInput,
   DeleteInput,
+  EmbeddingHealth,
+  EmbedTextsResult,
+  ExportIntegrityVerification,
+  ExportReport,
+  FilterSpec,
+  ForgetOptions,
   GetInput,
+  GraphDegreeEntry,
+  GraphRagResult,
+  ImportReport,
+  IndexRebuildReport,
   ListInput,
   MemoryInput,
   MemoryListPage,
   MemoryRecord,
+  NodeId,
+  NodeRecord,
+  OperationalMetrics,
+  PurgeCertificate,
   QueryResult,
   ScanInput,
   SearchHit,
   SearchRequest,
+  SearchVectorInput,
+  SimilarToKeyInput,
+  SupersedeInput,
+  TextIndexAuditReport,
+  TextIndexRepairReport,
 } from "./types.js";
+import type { AbortHandle, GraphEdgeRecord, SearchExplanation } from "../vendor/native/index.js";
 
 /**
  * Options of `Client.open` (ADR-0069).
@@ -71,6 +105,81 @@ export interface NativeRuntime {
   query(iql: string): Promise<QueryResult>;
   capabilities(): Promise<Capabilities>;
   close(): Promise<void>;
+
+  // Memory remainder (FIND-1102)
+  forget(options: ForgetOptions): Promise<PurgeCertificate | boolean>;
+  deleteByFilter(input: DeleteByFilterInput): Promise<bigint>;
+  supersede(input: SupersedeInput): Promise<void>;
+  searchMulti(request: BatchSearchRequest): Promise<SearchHit[]>;
+  similarToKey(input: SimilarToKeyInput): Promise<SearchHit[]>;
+  explainSearch(request: SearchRequest): Promise<SearchExplanation>;
+  searchVector(input: SearchVectorInput): Promise<{ node_id: string; distance: number }[]>;
+
+  // Graph (basic)
+  insertNode(
+    id: NodeId,
+    content?: string,
+    vector?: number[],
+    fields?: Record<string, unknown>,
+  ): Promise<void>;
+  deleteNode(id: NodeId, reason?: string): Promise<void>;
+  addEdge(
+    source: NodeId,
+    target: NodeId,
+    label?: string,
+    weight?: number,
+    createdAtMs?: number,
+  ): Promise<void>;
+  removeEdge(source: NodeId, target: NodeId, label?: string): Promise<void>;
+  graphDegree(roots: NodeId[]): Promise<GraphDegreeEntry[]>;
+  graphIsDag(roots: NodeId[]): Promise<boolean>;
+  graphragSearch(
+    namespace: string,
+    query?: string,
+    queryVector?: number[],
+  ): Promise<GraphRagResult>;
+
+  // System / maintenance
+  flush(): Promise<void>;
+  compactLayout(): Promise<bigint>;
+  compactWal(): Promise<void>;
+  purgeExpired(): Promise<bigint>;
+  rebuildIndex(): Promise<IndexRebuildReport>;
+  reindexHnswFromText(namespace: string, pageSize?: number): Promise<IndexRebuildReport>;
+  auditTextIndex(namespace?: string): Promise<TextIndexAuditReport>;
+  auditTextIndexDeep(namespace?: string): Promise<TextIndexAuditReport>;
+  repairTextIndex(): Promise<TextIndexRepairReport>;
+  exportAll(path: string): Promise<ExportReport>;
+  exportNamespace(path: string, namespace: string, filter?: FilterSpec): Promise<ExportReport>;
+  importFile(path: string): Promise<ImportReport>;
+  verifyExportIntegrity(path: string): Promise<ExportIntegrityVerification>;
+  embedTexts(texts: string[]): Promise<EmbedTextsResult>;
+  embeddingHealth(): Promise<EmbeddingHealth>;
+
+  // Native-only (rejected on WASM)
+  vacuum(): Promise<VacuumReport>;
+  reopen(path?: string): Promise<void>;
+  versions(namespace: string, key: string): Promise<MemoryRecord[]>;
+  listRecordVersions(namespace: string, key: string): Promise<MemoryRecord[]>;
+  getVersion(namespace: string, key: string, version: number): Promise<MemoryRecord | null>;
+  getRecordAtVersion(namespace: string, key: string, version: number): Promise<MemoryRecord | null>;
+  findNodesByLabel(label: string): Promise<string[]>;
+  getEdges(nodeId: NodeId): Promise<GraphEdgeRecord[]>;
+  graphShortestPath(
+    source: NodeId,
+    target: NodeId,
+    maxDepth?: number,
+    direction?: string,
+  ): Promise<string[]>;
+  searchWithMethod(request: SearchRequest, method?: string | null): Promise<SearchHit[]>;
+  metricsPrometheus(): Promise<string>;
+  memoryRecall(options: MemoryRecallOptions): Promise<MemoryRecallResult | null>;
+  contextAssemble(
+    options: ContextAssembleOptions,
+    abort?: AbortHandle,
+  ): Promise<ContextAssembleResult>;
+  memoryConsolidate(options: ConsolidateOptions): Promise<DreamRun>;
+  memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord>;
 }
 
 type NativeOpener = (path: string, options?: NativeConnectOptions) => Promise<NativeRuntime>;
@@ -257,5 +366,300 @@ export class Client {
 
   async query(iql: string): Promise<QueryResult> {
     return this._native ? this._native.query(iql) : this._wasm!.query(iql);
+  }
+
+  // ── Memory remainder (common surface, FIND-1102) ─────────────────────
+
+  async forget(options: ForgetOptions): Promise<PurgeCertificate | boolean> {
+    return this._native ? this._native.forget(options) : this._wasm!.forget(options);
+  }
+
+  async deleteByFilter(input: DeleteByFilterInput): Promise<bigint> {
+    return this._native ? this._native.deleteByFilter(input) : this._wasm!.deleteByFilter(input);
+  }
+
+  async supersede(input: SupersedeInput): Promise<void> {
+    return this._native ? this._native.supersede(input) : this._wasm!.supersede(input);
+  }
+
+  async searchMulti(request: BatchSearchRequest): Promise<SearchHit[]> {
+    return this._native ? this._native.searchMulti(request) : this._wasm!.searchMulti(request);
+  }
+
+  async similarToKey(input: SimilarToKeyInput): Promise<SearchHit[]> {
+    return this._native ? this._native.similarToKey(input) : this._wasm!.similarToKey(input);
+  }
+
+  /**
+   * Explain a search. The WASM binding reports `Record<string, unknown>`;
+   * the facade declares the typed native shape and casts the WASM value.
+   */
+  async explainSearch(request: SearchRequest): Promise<SearchExplanation> {
+    return this._native
+      ? this._native.explainSearch(request)
+      : (this._wasm!.explainSearch(request) as unknown as SearchExplanation);
+  }
+
+  async searchVector(input: SearchVectorInput): Promise<{ node_id: string; distance: number }[]> {
+    return this._native ? this._native.searchVector(input) : this._wasm!.searchVector(input);
+  }
+
+  // ── Graph (basic common surface) ─────────────────────────────────────
+  // `graphBfs`/`graphDfs`/`graphFilteredTraversal`/`graphTopologicalSort`
+  // and `getNode` are NOT here: their return shapes diverge between
+  // backends (native ids-only / GraphNodeRecord vs WASM rich results).
+  // They stay on the escape hatches (`db.wasm` / `db.native`).
+
+  async insertNode(
+    id: NodeId,
+    content?: string,
+    vector?: number[],
+    fields?: Record<string, unknown>,
+  ): Promise<void> {
+    return this._native
+      ? this._native.insertNode(id, content, vector, fields)
+      : this._wasm!.insertNode(id, content, vector, fields as never);
+  }
+
+  async deleteNode(id: NodeId, reason: string = "deleted"): Promise<void> {
+    return this._native ? this._native.deleteNode(id, reason) : this._wasm!.deleteNode(id, reason);
+  }
+
+  async addEdge(
+    source: NodeId,
+    target: NodeId,
+    label: string = "",
+    weight?: number,
+    createdAtMs?: number,
+  ): Promise<void> {
+    return this._native
+      ? this._native.addEdge(source, target, label, weight, createdAtMs)
+      : this._wasm!.addEdge(source, target, label, weight, createdAtMs);
+  }
+
+  async removeEdge(source: NodeId, target: NodeId, label: string = ""): Promise<void> {
+    return this._native
+      ? this._native.removeEdge(source, target, label)
+      : this._wasm!.removeEdge(source, target, label);
+  }
+
+  async graphDegree(roots: NodeId[]): Promise<GraphDegreeEntry[]> {
+    return this._native ? this._native.graphDegree(roots) : this._wasm!.graphDegree(roots);
+  }
+
+  async graphIsDag(roots: NodeId[]): Promise<boolean> {
+    return this._native ? this._native.graphIsDag(roots) : this._wasm!.graphIsDag(roots);
+  }
+
+  async graphragSearch(
+    namespace: string,
+    query?: string,
+    queryVector?: number[],
+  ): Promise<GraphRagResult> {
+    return this._native
+      ? this._native.graphragSearch(namespace, query, queryVector)
+      : this._wasm!.graphragSearch(namespace, query, queryVector);
+  }
+
+  // ── System / maintenance (common surface) ────────────────────────────
+
+  async flush(): Promise<void> {
+    return this._native ? this._native.flush() : this._wasm!.flush();
+  }
+
+  async compactLayout(): Promise<bigint> {
+    return this._native ? this._native.compactLayout() : this._wasm!.compactLayout();
+  }
+
+  async compactWal(): Promise<void> {
+    return this._native ? this._native.compactWal() : this._wasm!.compactWal();
+  }
+
+  async purgeExpired(): Promise<bigint> {
+    return this._native ? this._native.purgeExpired() : this._wasm!.purgeExpired();
+  }
+
+  /** The WASM binding reports `unknown`; the facade declares the typed shape. */
+  async rebuildIndex(): Promise<IndexRebuildReport> {
+    return this._native
+      ? this._native.rebuildIndex()
+      : (this._wasm!.rebuildIndex() as unknown as IndexRebuildReport);
+  }
+
+  async reindexHnswFromText(namespace: string, pageSize?: number): Promise<IndexRebuildReport> {
+    return this._native
+      ? this._native.reindexHnswFromText(namespace, pageSize)
+      : (this._wasm!.reindexHnswFromText(namespace, pageSize) as unknown as IndexRebuildReport);
+  }
+
+  async auditTextIndex(namespace?: string): Promise<TextIndexAuditReport> {
+    return this._native
+      ? this._native.auditTextIndex(namespace)
+      : (this._wasm!.auditTextIndex(namespace) as unknown as TextIndexAuditReport);
+  }
+
+  async auditTextIndexDeep(namespace?: string): Promise<TextIndexAuditReport> {
+    return this._native
+      ? this._native.auditTextIndexDeep(namespace)
+      : (this._wasm!.auditTextIndexDeep(namespace) as unknown as TextIndexAuditReport);
+  }
+
+  async repairTextIndex(): Promise<TextIndexRepairReport> {
+    return this._native
+      ? this._native.repairTextIndex()
+      : (this._wasm!.repairTextIndex() as unknown as TextIndexRepairReport);
+  }
+
+  async exportAll(path: string): Promise<ExportReport> {
+    return this._native ? this._native.exportAll(path) : this._wasm!.exportAll(path);
+  }
+
+  async exportNamespace(
+    path: string,
+    namespace: string,
+    filter?: FilterSpec,
+  ): Promise<ExportReport> {
+    return this._native
+      ? this._native.exportNamespace(path, namespace, filter)
+      : this._wasm!.exportNamespace(path, namespace, filter);
+  }
+
+  async importFile(path: string): Promise<ImportReport> {
+    return this._native ? this._native.importFile(path) : this._wasm!.importFile(path);
+  }
+
+  async verifyExportIntegrity(path: string): Promise<ExportIntegrityVerification> {
+    return this._native
+      ? this._native.verifyExportIntegrity(path)
+      : this._wasm!.verifyExportIntegrity(path);
+  }
+
+  async embedTexts(texts: string[]): Promise<EmbedTextsResult> {
+    return this._native ? this._native.embedTexts(texts) : this._wasm!.embedTexts(texts);
+  }
+
+  async embeddingHealth(): Promise<EmbeddingHealth> {
+    return this._native ? this._native.embeddingHealth() : this._wasm!.embeddingHealth();
+  }
+
+  // ── Native-only surface (rejects on WASM) ────────────────────────────
+
+  private _requireNative(method: string): NativeRuntime {
+    if (!this._native) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        `${method}: native backend only (this Client runs WASM). Use db.native via Client.open({ backend: "native" }) or stay on the WASM surface.`,
+      );
+    }
+    return this._native;
+  }
+
+  async vacuum(): Promise<VacuumReport> {
+    return this._requireNative("vacuum").vacuum();
+  }
+
+  async reopen(path?: string): Promise<void> {
+    return this._requireNative("reopen").reopen(path);
+  }
+
+  async versions(namespace: string, key: string): Promise<MemoryRecord[]> {
+    return this._requireNative("versions").versions(namespace, key);
+  }
+
+  async listRecordVersions(namespace: string, key: string): Promise<MemoryRecord[]> {
+    return this._requireNative("listRecordVersions").listRecordVersions(namespace, key);
+  }
+
+  async getVersion(namespace: string, key: string, version: number): Promise<MemoryRecord | null> {
+    return this._requireNative("getVersion").getVersion(namespace, key, version);
+  }
+
+  async getRecordAtVersion(
+    namespace: string,
+    key: string,
+    version: number,
+  ): Promise<MemoryRecord | null> {
+    return this._requireNative("getRecordAtVersion").getRecordAtVersion(namespace, key, version);
+  }
+
+  async findNodesByLabel(label: string): Promise<string[]> {
+    return this._requireNative("findNodesByLabel").findNodesByLabel(label);
+  }
+
+  async getEdges(nodeId: NodeId): Promise<GraphEdgeRecord[]> {
+    return this._requireNative("getEdges").getEdges(nodeId);
+  }
+
+  async graphShortestPath(
+    source: NodeId,
+    target: NodeId,
+    maxDepth?: number,
+    direction?: string,
+  ): Promise<string[]> {
+    return this._requireNative("graphShortestPath").graphShortestPath(
+      source,
+      target,
+      maxDepth,
+      direction,
+    );
+  }
+
+  async searchWithMethod(request: SearchRequest, method?: string | null): Promise<SearchHit[]> {
+    return this._requireNative("searchWithMethod").searchWithMethod(request, method);
+  }
+
+  async metricsPrometheus(): Promise<string> {
+    return this._requireNative("metricsPrometheus").metricsPrometheus();
+  }
+
+  async memoryRecall(options: MemoryRecallOptions): Promise<MemoryRecallResult | null> {
+    return this._requireNative("memoryRecall").memoryRecall(options);
+  }
+
+  async contextAssemble(
+    options: ContextAssembleOptions,
+    abort?: AbortHandle,
+  ): Promise<ContextAssembleResult> {
+    return this._requireNative("contextAssemble").contextAssemble(options, abort);
+  }
+
+  async memoryConsolidate(options: ConsolidateOptions): Promise<DreamRun> {
+    return this._requireNative("memoryConsolidate").memoryConsolidate(options);
+  }
+
+  async memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord> {
+    return this._requireNative("memoryReinforce").memoryReinforce(hit, outcome);
+  }
+
+  // ── WASM-only surface (rejects on native) ────────────────────────────
+
+  private _requireWasm(method: string): WasmClient {
+    if (!this._wasm) {
+      throw new DbError(
+        ERROR_CODES.NOT_SUPPORTED,
+        `${method}: WASM backend only (this Client runs native). Use db.wasm via Client.open({ backend: "wasm" }) or stay on the common surface.`,
+      );
+    }
+    return this._wasm;
+  }
+
+  async operationalMetrics(): Promise<OperationalMetrics> {
+    return this._requireWasm("operationalMetrics").operationalMetrics();
+  }
+
+  async generateSnippet(
+    payload: string,
+    query: string,
+    withHighlighting: boolean = false,
+  ): Promise<string | undefined> {
+    return this._requireWasm("generateSnippet").generateSnippet(payload, query, withHighlighting);
+  }
+
+  async parse(query: string): Promise<AstJson> {
+    return this._requireWasm("parse").parse(query);
+  }
+
+  async recoverArchivedNodes(summaryId: NodeId): Promise<NodeRecord[]> {
+    return this._requireWasm("recoverArchivedNodes").recoverArchivedNodes(summaryId);
   }
 }

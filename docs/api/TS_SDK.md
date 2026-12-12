@@ -68,6 +68,13 @@ await db.close();
 - `db.backend` reports the backend actually in use; `db.wasm` / `db.native` expose the
   backend-specific surfaces.
 - `Client.create()` and `Client.connect()` are deprecated aliases of the same contract.
+- The common surface (memory, basic graph, system/maintenance and export/import) is delegated on
+  both backends (FIND-1102). Backend-specific methods (`vacuum`, `reopen`, version history, the
+  cognitive layer on native; `operationalMetrics`, `parse`, `generateSnippet`,
+  `recoverArchivedNodes` on WASM) reject with `VANTADB_NOT_SUPPORTED` on the other backend.
+- Not delegated, because their return shapes diverge between backends: `graphBfs`, `graphDfs`,
+  `graphFilteredTraversal`, `graphTopologicalSort`, `getNode` and `importRecords` — use the escape
+  hatches (`db.wasm` / `db.native`) for those.
 
 > The synchronous WASM API below (`Client.create()` returning a ready client) is still exported from
 > `vantadb-ts/src/vantadb.js` during the migration window.

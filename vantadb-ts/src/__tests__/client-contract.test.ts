@@ -58,6 +58,58 @@ describe.each(backends)("Client contract (%s backend)", (name, options) => {
     await db.close();
     await db.close();
   });
+
+  it("exercises the graph + explain + searchVector common surface", async () => {
+    const db = await Client.open(options);
+    try {
+      await db.insertNode("1", "node one", [1, 0, 0]);
+      await db.insertNode("2", "node two", [0, 1, 0]);
+      await db.addEdge("1", "2", "links");
+      const degrees = await db.graphDegree(["1", "2"]);
+      expect(degrees.map((d) => d.id).sort()).toEqual(["1", "2"]);
+      expect(await db.graphIsDag(["1", "2"])).toBe(true);
+
+      const explanation = await db.explainSearch({
+        namespace: "contract",
+        query_vector: [1, 0, 0],
+        top_k: 1,
+        explain: true,
+      });
+      expect(explanation).toBeTypeOf("object");
+
+      const hits = await db.searchVector({ vector: [1, 0, 0], topK: 2 });
+      expect(hits.map((h) => h.node_id)).toContain("1");
+      expect(typeof hits[0].distance).toBe("number");
+
+      await db.removeEdge("1", "2", "links");
+      await db.deleteNode("1");
+      await db.deleteNode("2");
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("keeps system surface async and fail-closed where a backend lacks it", async () => {
+    const db = await Client.open(options);
+    try {
+      const vacuum = db.vacuum();
+      expect(vacuum).toBeInstanceOf(Promise);
+      if (name === "wasm") {
+        await expect(vacuum).rejects.toMatchObject({ code: "VANTADB_NOT_SUPPORTED" });
+      } else {
+        const report = await vacuum;
+        expect(typeof report.scanned_nodes).toBe("number");
+      }
+      await expect(db.purgeExpired()).resolves.toBeTypeOf("bigint");
+      await expect(db.compactWal()).resolves.toBeUndefined();
+      await expect(db.flush()).resolves.toBeUndefined();
+      // No embedding provider is compiled in either facade backend: both
+      // reject (wasm NOT_SUPPORTED, native provider error), never fabricate.
+      await expect(db.embedTexts(["hola"])).rejects.toBeInstanceOf(DbError);
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 describe("Client backend selection", () => {
@@ -90,6 +142,32 @@ describe("Client backend selection", () => {
     try {
       expect(db.wasm).toBeDefined();
       expect(() => db.native).toThrowError(DbError);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("rejects wasm-only surface on the native backend", async () => {
+    const db = await Client.open({ backend: "native", path: ":memory:" });
+    try {
+      await expect(db.operationalMetrics()).rejects.toMatchObject({
+        code: "VANTADB_NOT_SUPPORTED",
+      });
+      await expect(db.parse("SELECT 1")).rejects.toMatchObject({
+        code: "VANTADB_NOT_SUPPORTED",
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("rejects native-only surface on the wasm backend", async () => {
+    const db = await Client.open({ backend: "wasm" });
+    try {
+      await expect(db.memoryRecall({ user_text: "hola", session_key: "s" })).rejects.toMatchObject({
+        code: "VANTADB_NOT_SUPPORTED",
+      });
+      await expect(db.reopen()).rejects.toMatchObject({ code: "VANTADB_NOT_SUPPORTED" });
     } finally {
       await db.close();
     }

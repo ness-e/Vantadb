@@ -3770,3 +3770,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `MGR-24` - cerrada como investigacion+spec: spec restaurada al arbol con addendum S8 (estado
   medido y orden del linker); MGR-23 sigue abierta · review degradado con waiver
+
+- `FIND-1102` - fase 2 del facade async: superficie comun completa delegada en ambos backends y
+  backend-especificos con `NOT_SUPPORTED` · review degradado con waiver

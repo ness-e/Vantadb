@@ -41,7 +41,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
-| FIND-1102 | 4    | `vantadb-ts/src/client.ts`                                    | JS-02 (cerrado)     | `npx vitest run` con contrato extendido en ambos backends                     | `docs/dev/tasks/FIND-1102.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
+| FIND-1102 | 4    | `vantadb-ts/src/client.ts`                                    | JS-02 (cerrado)     | `npx vitest run` con contrato extendido en ambos backends                     | `docs/dev/tasks/FIND-1102.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1101 | 5    | `vantadb-ts/` · `vantadb-wasm/` · `vantadb-node/` · workflows | todo lo anterior    | `npm pack --dry-run` + `cargo test -p vantadb-code` + harness 13/13           | `docs/dev/tasks/FIND-1101.md` | 1d       | 🟡       | 🟢        | 🟧      | ⬜ PENDING   |
 
 ### Task 1: FIND-1081 - docs y catálogo MCP
@@ -593,6 +593,25 @@ evidencia:
 artefactos: docs/dev/research/mgr-23-24-memoria-proyecto.md
 invariantes: MGR-23 sigue abierta; sin codigo nuevo
 deuda: implementacion del linker = plan nuevo (orden en S8.3); review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1102 ===
+Campaign ID: e8f145cb-684f-4e7f-8b57-b5108a0a095c
+Objetivo activo: FIND-1102: fase 2 del facade async (superficie comun completa)
+Estado: completed
+Última acción: Delegacion de la interseccion completa (memoria/grafo basico/sistema/export-import) + searchVector en el wrapper nativo + backend-especificos con NOT_SUPPORTED; 6 exclusiones por shape divergente documentadas; vitest 506 passed, smokes verdes, parity sin deriva
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cd vantadb-ts && npx tsc --noEmit -> 0; npx vitest run -> 506 passed; eslint 0; smoke-pack PASSED; smoke-browser PASSED; parity ok (68/56/76)
+evidencia:
+  - claim: el mismo codigo async corre en ambos backends mas alla de memoria; evidencia: tests de contrato 16 passed (grafo, explain, searchVector, gates NOT_SUPPORTED); confianza: alta
+  - claim: el bundle de navegador sigue sin loader; evidencia: smoke-browser PASSED con el facade crecido; confianza: alta
+artefactos: vantadb-ts/src/{client,native}.ts, vantadb-ts/src/__tests__/client-contract.test.ts, vantadb-ts/scripts/smoke-pack.mjs, docs/api/TS_SDK.md
+invariantes: NOT_SUPPORTED accionable; sin loader en browser; alias deprecados vivos
+deuda: 6 metodos por shape divergente solo via escape hatches (declarado); review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```
