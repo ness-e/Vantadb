@@ -32,11 +32,12 @@ npm install vantadb
 ```ts
 import { Client } from "vantadb";
 
-// In-memory database (default)
-const db = Client.create();
+// One async contract for both runtimes (ADR-0069):
+// native in Node (when the platform .node is available), WASM elsewhere.
+const db = await Client.open();
 
 // Store a record
-db.put({
+await db.put({
   namespace: "agent/main",
   key: "memory-1",
   payload: "The user prefers dark mode in all applications.",
@@ -45,7 +46,7 @@ db.put({
 });
 
 // Hybrid search
-const hits = db.search({
+const hits = await db.search({
   namespace: "agent/main",
   query_vector: [0.1, 0.2, 0.3],
   text_query: "display mode",
@@ -54,12 +55,22 @@ const hits = db.search({
 
 console.log(hits[0].record.payload);
 
-// Generate a highlighted snippet
-const snippet = db.generateSnippet(hits[0].record.payload, "display mode", true);
-console.log(snippet);
-
-db.close();
+await db.close();
 ```
+
+### Runtime contract (ADR-0069)
+
+- `Client.open(options?)` is the single factory: `backend: "auto" | "wasm" | "native"` (default
+  `auto`), `path` (persistent database - native backend only), `native` and `wasm` per-backend
+  options.
+- Every public method is async on both backends, and errors always arrive as rejections (`DbError`
+  with a stable code).
+- `db.backend` reports the backend actually in use; `db.wasm` / `db.native` expose the
+  backend-specific surfaces.
+- `Client.create()` and `Client.connect()` are deprecated aliases of the same contract.
+
+> The synchronous WASM API below (`Client.create()` returning a ready client) is still exported from
+> `vantadb-ts/src/vantadb.js` during the migration window.
 
 ## API Reference
 

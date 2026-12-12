@@ -38,14 +38,15 @@ npm install vantadb
 ```ts
 import { Client } from "vantadb";
 
-// In-memory (default)
-const db = Client.create();
+// One async contract for both runtimes (ADR-0069): the native backend in Node
+// (when the platform .node is available), WASM everywhere else.
+const db = await Client.open();
 
-// Or persistent:
-// const db = Client.open("./vanta_data");
+// Or persistent (native backend):
+// const db = await Client.open({ path: "./vanta_data" });
 
 // Store
-db.put({
+await db.put({
   namespace: "memories",
   key: "greeting",
   payload: "Hello, world!",
@@ -54,7 +55,7 @@ db.put({
 });
 
 // Search
-const hits = db.search({
+const hits = await db.search({
   namespace: "memories",
   query_vector: [0.1, 0.2, 0.3],
   top_k: 10,
@@ -62,13 +63,16 @@ const hits = db.search({
 
 console.log(hits[0].record.payload); // "Hello, world!"
 
-db.close();
+await db.close();
 ```
 
-> **Sync API:** every method on `Client` is synchronous — `put`, `search`, `get`, `list` return
-> their value directly, never a `Promise` (only the `fetch` calls in the examples are awaited). The
-> asynchronous API lives in the native backend (`NativeVantaDB`, exported from this same package;
-> see [`docs/api/NODE_SDK.md`](../docs/api/NODE_SDK.md)).
+> **Runtime contract (ADR-0069):** `Client.open(options?)` is the single factory
+> (`backend: "auto" | "wasm" | "native"`, `path`, `native`, `wasm`), every public method is async on
+> both backends and errors always arrive as rejections (`DbError` with a stable code). `db.backend`
+> says which runtime is active; `db.wasm` / `db.native` expose the backend-specific surfaces.
+> `Client.create()` and `Client.connect()` remain as deprecated aliases. See
+> [`docs/api/TS_SDK.md`](../docs/api/TS_SDK.md#runtime-contract-adr-0069) and
+> [`docs/api/NODE_SDK.md`](../docs/api/NODE_SDK.md) for the native backend.
 
 ## Module Formats (ESM / CommonJS)
 

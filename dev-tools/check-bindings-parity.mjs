@@ -27,6 +27,7 @@ const SURFACES = {
   ts: [
     { file: "vantadb-ts/src/vantadb.ts", cls: "Client" },
     { file: "vantadb-ts/src/native.ts", cls: "NativeVantaDB" },
+    { file: "vantadb-ts/src/client.ts", cls: "Client" },
   ],
 };
 

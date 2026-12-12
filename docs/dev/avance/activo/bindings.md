@@ -3752,3 +3752,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - `JS-02` - diseno del contrato unico de runtime JS entregado (`js-02-contrato-runtime.md`) +
   ADR-0069 proposed: un Client async en ambos backends; implementacion = plan nuevo · review
   degradado con waiver
+
+- `JS-02-1` - facade async unificado: `Client.open()` con backend wasm/nativo, superficie comun
+  delegada, alias deprecados y escape hatches; 10 tests de contrato en ambos backends · review
+  degradado con waiver
+- `JS-02-2` - docs del contrato async y snapshot de paridad actualizado (wasm 68 / native 56 /
+  ts 76) · review degradado con waiver

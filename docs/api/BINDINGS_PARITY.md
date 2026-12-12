@@ -50,8 +50,9 @@ node dev-tools/check-bindings-parity.mjs           # gate: exits 1 on drift
 node dev-tools/check-bindings-parity.mjs --update  # rewrite the snapshot after a reviewed change
 ```
 
-Counts at the snapshot (2026-12-11): **wasm 68 · native 46 · TS 70** members. The TS number is the
-union of `Client` and `NativeVantaDB`.
+Counts at the snapshot (2026-12-12): **wasm 68 · native 56 · TS 76** members. The TS number is the
+union of `Client` (WASM facade), `NativeVantaDB` and the unified `Client` (async runtime contract,
+ADR-0069).
 
 The matrix above is the _semantic_ classification (which capability exists where) and is maintained
 by hand; the snapshot is the _mechanical_ truth (which method names exist). The gate catches the
