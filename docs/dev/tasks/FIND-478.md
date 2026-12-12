@@ -2,7 +2,7 @@
 title: "FIND-478: sync de release con adds explícitos"
 kind: task
 status: active
-description: "El step de sync del Release PR usaba `git add -A`; se reemplaza por adds explícitos de los 23 paths que `sync-workspace-version.mjs --write` puede tocar, derivados del propio script y verificados por contrato rg + actionlint"
+description: "El step de sync del Release PR usaba `git add -A`; se reemplaza por adds explícitos de los 27 paths que `sync-workspace-version.mjs --write` y `gen-index.mjs --write` pueden tocar, derivados del propio script y verificados por contrato rg + actionlint"
 tags: [vantadb, release, ci]
 ---
 
@@ -15,7 +15,7 @@ tags: [vantadb, release, ci]
 - **Tipo:** CI (GitHub Actions) · **Gate:** ✅ DO (lote del usuario)
 - **Medición:** `rg -n 'git add -A' .github/workflows/release.yml` → `144: git add -A` (2026-12-12, antes) → sin matches (al cerrar)
 - **Creado:** 2026-12-12
-- **Estado:** ⏳ IN PROGRESS — implementación y verify hechos; review `vanta-review` pendiente
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE en confirmación, 2026-12-12)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 
 ## Blast Radius
@@ -78,7 +78,7 @@ tags: [vantadb, release, ci]
 - **Premisa (H-07):** confirmada — `rg -n 'git add -A' .github/workflows/release.yml` → exit 1 sin matches (antes `:144`).
 - **Enfoque:** adds explícitos 1:1 con `buildTargetSpecs` + `REGEN_SCRIPTS` + los 6 generados de `gen-index.mjs` (27 en total tras el fix).
 - **Cómo se probó:** rg exit 1 · actionlint exit 0 · `node scripts/docs/gen-index.mjs` → generated files (6) · `git ls-files` 27/27 · probe pathspec inexistente → exit 128 (fail-closed con `set -euo pipefail`).
-- **Veredicto:** 🔴 CHANGES-REQUIRED (ronda 1) — fixes aplicados, re-review de confirmación pendiente.
+- **Veredicto:** ✅ APPROVE en confirmación (2026-12-12) — 27 paths exactos (`release.yml:148-175`), `rg 'git add -A'` exit 1, actionlint exit 0, los 27 trackeados. Nit de la confirmación (description decía 23) corregido al cerrar.
 
 ## Notas
 

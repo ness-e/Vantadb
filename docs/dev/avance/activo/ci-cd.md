@@ -1702,3 +1702,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** confirmar que sanitizer-asan no ejecuta doctests (--lib --tests --bins) y dejar la invariante comentada en el step.
 - **Resultado:** ✅
 - **Commit:** `d588b8e32` + cierre de review
+
+### FIND-478: sync de release sin git add -A (27 adds explicitos)
+- **Fecha:** 2026-12-12
+- **Objetivo:** el step de sync stagea exactamente los 21 targets del script + los 6 de gen-index; fail-closed ante pathspec inexistente.
+- **Resultado:** ✅
+- **Commit:** `3cec313b6` + fix `0bcafeaf5` (review fresco APPROVE en confirmacion)
