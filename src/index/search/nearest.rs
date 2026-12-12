@@ -142,11 +142,9 @@ impl CPIndex {
             }
         };
         let mut curr_entry_points = vec![ep];
-        let mut visited: std::collections::HashSet<u128, RandomState> =
-            std::collections::HashSet::with_capacity_and_hasher(
-                ef_search.max(top_k).saturating_mul(3),
-                RandomState::new(),
-            );
+        // FIND-1059: recycled from the per-thread pool (capacity survives).
+        let mut visited: std::collections::HashSet<u128, RandomState> = super::pool::take_visited();
+        visited.reserve(ef_search.max(top_k).saturating_mul(3));
 
         let mut profile = SearchProfile::new();
         let max_l = self.max_layer.load(std::sync::atomic::Ordering::Acquire);
@@ -187,6 +185,8 @@ impl CPIndex {
             &mut profile,
         );
         profile.log(ef_search, top_k);
+        // FIND-1059: return the set to the pool before leaving the hot path.
+        super::pool::give_visited(visited);
 
         let mut result: Vec<NodeSimMin> = w.into_sorted_vec();
         result.retain(|ns| !ns.0.is_nan());

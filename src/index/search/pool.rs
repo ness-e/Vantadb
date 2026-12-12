@@ -1,5 +1,11 @@
 //! Per-thread pool of `NeighborVec` lists for reuse across `search_layer`
 //! calls — reduces SmallVec heap allocations when neighbor lists exceed 32.
+//! Also pools the per-query `visited` set (FIND-1059) so its capacity survives
+//! across queries instead of one allocation per query.
+
+use std::collections::HashSet;
+
+use ahash::RandomState;
 
 use crate::index::graph::NeighborVec;
 
@@ -8,6 +14,8 @@ pub(super) const MAX_POOL_CAPACITY: usize = 8;
 
 thread_local! {
     static NL_POOL: std::cell::RefCell<Vec<NeighborVec>> = const { std::cell::RefCell::new(Vec::new()) };
+    static VISITED_POOL: std::cell::RefCell<Vec<HashSet<u128, RandomState>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Extrae un `NeighborVec` reciclado del pool del hilo actual o aloca uno nuevo si está vacío.
@@ -31,10 +39,54 @@ pub(super) fn give_nl(mut v: NeighborVec) {
     });
 }
 
+/// Extrae el set `visited` reciclado del hilo (conserva su capacidad) o crea uno vacío.
+#[inline]
+pub(super) fn take_visited() -> HashSet<u128, RandomState> {
+    VISITED_POOL
+        .with(|pool| pool.borrow_mut().pop())
+        .unwrap_or_default()
+}
+
+/// Devuelve el set `visited` al pool del hilo, limpio. Si el pool está lleno se descarta.
+#[inline]
+pub(super) fn give_visited(mut visited: HashSet<u128, RandomState>) {
+    visited.clear();
+    VISITED_POOL.with(|pool| {
+        let mut p = pool.borrow_mut();
+        if p.len() < MAX_POOL_CAPACITY {
+            p.push(visited);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use smallvec::smallvec;
+
+    #[test]
+    fn test_visited_pool_recycles_clean_set() {
+        // FIND-1059: drenar, sembrar con capacidad y verificar limpieza al reciclar.
+        VISITED_POOL.with(|p| p.borrow_mut().clear());
+        let mut v = take_visited();
+        v.insert(7);
+        v.reserve(64);
+        let cap = v.capacity();
+        assert!(cap >= 64);
+        give_visited(v);
+        let recycled = take_visited();
+        assert!(recycled.is_empty(), "el set reciclado debe venir limpio");
+        assert!(
+            recycled.capacity() >= cap.min(64),
+            "la capacidad se conserva"
+        );
+        // Capacidad acotada como el pool de NeighborVec.
+        for _ in 0..20 {
+            give_visited(take_visited());
+        }
+        assert!(VISITED_POOL.with(|p| p.borrow().len()) <= MAX_POOL_CAPACITY);
+        VISITED_POOL.with(|p| p.borrow_mut().clear());
+    }
 
     #[test]
     fn test_nl_pool_bounded_capacity() {
