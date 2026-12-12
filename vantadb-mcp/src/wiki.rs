@@ -273,23 +273,18 @@ pub(crate) fn handle_wiki_tool(
         "wiki_ingest" => {
             let (namespace, slug) = required_scope(args)?;
             let root = required_str(args, "root")?;
-            if root.is_empty()
-                || root.contains('\0')
-                || std::path::Path::new(root)
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return Err(McpError::invalid_params(
-                    "'root' must be a safe filesystem path without parent directory traversal ('..')",
-                )
-                .to_json());
-            }
-            let path = PathBuf::from(root);
-            if !path.is_dir() {
-                return Ok(error_content(format!(
-                    "Source root is not a directory: {root}"
-                )));
-            }
+            // FIND-1099: one trust-boundary guard for every MCP filesystem
+            // entry point (code_index/code_watch/wiki_ingest). The shared
+            // validator checks empty/NUL/`..` + existence + is_dir and its
+            // messages stay actionable; preserving the local wording would
+            // re-open the third-copy divergence FIND-1082 closed.
+            let path = match vantadb::storage::validate_index_root(root) {
+                Ok(path) => path,
+                Err(vantadb::Error::InvalidInput(msg)) => {
+                    return Err(McpError::invalid_params(msg).to_json());
+                }
+                Err(e) => return Ok(domain_err(e)),
+            };
             // IMPL-112-S1: server-side runner (env + `<storage>/data/vanta-ingest.toml`,
             // never tool input — inputSchema unchanged by contract S6).
             // Default (no config, no model) → `None`: the exact pre-S1 path,

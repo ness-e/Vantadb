@@ -3072,3 +3072,6 @@ podian curar con codigo y el resto no:
 
 - `FIND-1081` - `code_watch` en el catálogo MCP (96 nombres contados) y conteo de `MCP.md` derivado
   · review degradado con waiver
+
+- `FIND-1099` - `wiki_ingest` comparte `validate_index_root` con code_index/HTTP (una sola copia del
+  guard de path) · review degradado con waiver

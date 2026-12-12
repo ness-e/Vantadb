@@ -32,7 +32,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | ID        | Wave | Ficheros / zona exclusiva                                     | Prerequisito        | Contrato                                                                      | Task file                     | Appetite | Esfuerzo | Prioridad | Cynefin | Estado       |
 | --------- | ---- | ------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------- | ----------------------------- | -------- | -------- | --------- | ------- | ------------ |
 | FIND-1081 | 0    | `docs/api/MCP.md` · `vantadb-mcp/src/handlers/resources.rs`   | -                   | `node scripts/docs/check-docs.mjs` all clear                                  | `docs/dev/tasks/FIND-1081.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
-| FIND-1099 | 0    | `src/` (handler wiki)                                         | -                   | `cargo test -p vantadb --lib` wiki verde                                      | `docs/dev/tasks/FIND-1099.md` | 1d       | 🟢       | 🟢        | 🟦      | ⬜ PENDING   |
+| FIND-1099 | 0    | `src/` (handler wiki)                                         | -                   | `cargo test -p vantadb --lib` wiki verde                                      | `docs/dev/tasks/FIND-1099.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
 | FIND-1048 | 0    | `integrations/` · `adapters/`                                 | -                   | grep sin `vantadb_py` en imports de adapters                                  | `docs/dev/tasks/FIND-1048.md` | 1d       | 🟢       | 🟡        | 🟦      | ⬜ PENDING   |
 | FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ⬜ PENDING   |
 | FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
@@ -423,6 +423,25 @@ evidencia:
 artefactos: vantadb-mcp/src/handlers/resources.rs, docs/api/MCP.md
 invariantes: total_tools derivado de las familias; required coincide con el schema real
 deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1099 ===
+Campaign ID: 88d9260a-2bd3-415d-80af-53217b4758bb
+Objetivo activo: FIND-1099: validacion de path compartida en wiki.rs
+Estado: completed
+Última acción: wiki_ingest usa validate_index_root del core (sin ParentDir local); test nuevo de refusos; wiki_tests 10 passed + wiki_async_ingest 3 passed; fmt 0
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test --test wiki_tests (10 passed) + --test wiki_async_ingest (3 passed) + cargo fmt --check (0)
+evidencia:
+  - claim: una sola copia del guard; evidencia: rg ParentDir en wiki.rs -> 0; confianza: alta
+  - claim: las refusos se conservan; evidencia: test_wiki_ingest_rejects_unsafe_roots_via_shared_validator; confianza: alta
+artefactos: vantadb-mcp/src/wiki.rs, vantadb-mcp/tests/wiki_tests.rs
+invariantes: traversal/vacio/no-directorio siguen rechazados con mensaje accionable
+deuda: review P2-01 no ejecutado (limite del proveedor); flake memory_scheduler observado es FIND-1100
 Próxima tarea si completa:
 === END RECITATION ===
 ```
