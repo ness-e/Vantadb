@@ -3767,3 +3767,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-299` - cerrada por re-medicion: los 4 slices del roadmap MGR-22 estan entregados
   (tree-sitter, watcher, scene, ranking, code_files, FIND-300) · review degradado con waiver
+
+- `MGR-24` - cerrada como investigacion+spec: spec restaurada al arbol con addendum S8 (estado
+  medido y orden del linker); MGR-23 sigue abierta · review degradado con waiver

@@ -40,7 +40,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
 | FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
-| MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
+| MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1102 | 4    | `vantadb-ts/src/client.ts`                                    | JS-02 (cerrado)     | `npx vitest run` con contrato extendido en ambos backends                     | `docs/dev/tasks/FIND-1102.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1101 | 5    | `vantadb-ts/` · `vantadb-wasm/` · `vantadb-node/` · workflows | todo lo anterior    | `npm pack --dry-run` + `cargo test -p vantadb-code` + harness 13/13           | `docs/dev/tasks/FIND-1101.md` | 1d       | 🟡       | 🟢        | 🟧      | ⬜ PENDING   |
 
@@ -574,6 +574,25 @@ evidencia:
 artefactos: docs/dev/tasks/FIND-299.md (tabla de evidencia)
 invariantes: ninguna superficie cambia (cierre sin codigo)
 deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION MGR-24 ===
+Campaign ID: 7aaecc97-4a6f-438e-ae96-5951f4bfa957
+Objetivo activo: MGR-24: PI-3 trazabilidad bug-fix + mineria de patrones (cierre)
+Estado: completed
+Última acción: Spec restaurada desde 542b352a0 + addendum S8 con re-medicion contra HEAD y evaluacion LinkFormer/LinkAnchor/KGCompass/EALink; MGR-23 queda abierta aparte; docs gates verdes
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: spec en arbol (132 lineas restauradas + addendum); check-docs all clear; check-links 0; estado medido (bugfix tools en skills.rs:203, sin linker en src/)
+evidencia:
+  - claim: el diseno S3 esta en el arbol con su cierre; evidencia: docs/dev/research/mgr-23-24-memoria-proyecto.md S8; confianza: alta
+  - claim: tested_by y bugfix ya existen (parcial del diseno); evidencia: FIND-1077 + tools en skills.rs; confianza: alta
+artefactos: docs/dev/research/mgr-23-24-memoria-proyecto.md
+invariantes: MGR-23 sigue abierta; sin codigo nuevo
+deuda: implementacion del linker = plan nuevo (orden en S8.3); review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```
