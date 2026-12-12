@@ -40,7 +40,7 @@ Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ✅ COMPLETED |
-| FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | premisa refutada: `if` tag-only + vía `--ref <tag>` documentada en el workflow; `actionlint` exit 0 (plan-adjust 2026-12-12) | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | premisa refutada: `if` tag-only + vía `--ref <tag>` documentada en el workflow; `actionlint` exit 0 (plan-adjust 2026-12-12) | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ✅ COMPLETED |
 | FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
@@ -360,6 +360,23 @@ evidencia: lista 21 specs + 6 gen-index derivados del script en vivo
 artefactos: .github/workflows/release.yml, docs/dev/tasks/FIND-478.md
 invariantes: fail-closed ante pathspec inexistente (set -e)
 deuda: ninguna; drift futuro de la lista mitigado por comentario-fuente en el workflow
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-475 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-475: re-publicacion manual de wheels (premisa refutada)
+Estado: completed
+Última acción: Fix (a) aplicado (2c23f1adc) + bookkeeping corregido (beacc07bd); re-review confirmo workflow APPROVE y pre-aprobo el cierre tras corregir lineas :31/:38 (ya aplicadas). Plan restaurado desde HEAD tras corrupcion por restart (archivo en NULs, recuperado de beacc07bd).
+Resultado: OK
+Próxima acción: Waves 1-2: FIND-913, FIND-1050, FIND-241 (wave 1) y FIND-1053, FIND-1059, FIND-1061 (wave 2) con subagentes + review fresco
+Contrato: verificacion: rg publish_pypi exit 1; actionlint 0; re-review workflow + bookkeeping OK
+evidencia: premisa refutada - la via --ref <tag> ya existia (release.yml, PUBLISH.md); rama dispatch moria en Attach
+artefactos: .github/workflows/release-wheels.yml, docs/dev/tasks/FIND-475.md
+invariantes: tag path intacto; verify-pypi-install tag-gated sin cambios
+deuda: ninguna; cierre honesto = premisa refutada documentada
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
