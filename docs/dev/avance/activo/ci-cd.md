@@ -1708,3 +1708,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** el step de sync stagea exactamente los 21 targets del script + los 6 de gen-index; fail-closed ante pathspec inexistente.
 - **Resultado:** ✅
 - **Commit:** `3cec313b6` + fix `0bcafeaf5` (review fresco APPROVE en confirmacion)
+
+### FIND-475: premisa refutada - la via manual de re-publicacion es --ref <tag> (workflow solo documenta)
+- **Fecha:** 2026-12-12
+- **Objetivo:** publish-pypi ya aceptaba el dispatch con ref de tag; la rama dispatch-desde-rama moria en el step de GitHub Release. Revertido y documentado en el workflow.
+- **Resultado:** ✅ (premisa refutada, sin cambio conductual neto)
+- **Commit:** `ed8d7c22e` + fix `2c23f1adc` (review P2-01: changes-required x2, workflow siempre verde)

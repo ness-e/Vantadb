@@ -40,8 +40,8 @@ Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ✅ COMPLETED |
-| FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | el `if` de `publish-pypi` acepta `workflow_dispatch` como sus hermanos y `actionlint` pasa | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
-| FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | premisa refutada: `if` tag-only + vía `--ref <tag>` documentada en el workflow; `actionlint` exit 0 (plan-adjust 2026-12-12) | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ✅ COMPLETED |
 | FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1050 | 1 | `Cargo.toml`, `tests/storage/cache_warming.rs` | — | `cargo nextest run -p vantadb --test cache_warming` exit 0 | `docs/dev/tasks/FIND-1050.md` | 1d | 🟢 1-2h | 🟡 | 🟦 | ⬜ PENDING |
@@ -346,3 +346,20 @@ Próxima tarea si completa:
 ## Plan-adjusts
 
 - plan-adjust 2026-12-12: FIND-475 — contrato ajustado post-review: la rama dispatch resulto inerte (premisa refutada en lo operativo); resolucion = revertir a tag-only y documentar la via --ref <tag> en el workflow. El resto del plan no cambia.
+
+~~~text
+=== RECITATION FIND-478 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-478: sync de release sin git add -A
+Estado: completed
+Última acción: Review confirmacion APPROVE (ses_d93fc2a19ffeUA1ae76epsROqG); nit description 23->27 corregido; cierre 8e3065d12; implementacion 3cec313b6 + fix 0bcafeaf5 (27 targets).
+Resultado: OK
+Próxima acción: Bookkeeping FIND-475 (fix a aplicado, re-review pide solo docs) y cierre; luego waves 1-2
+Contrato: verificacion: rg git add -A exit 1; actionlint 0; re-review APPROVE con 27 paths recontados
+evidencia: lista 21 specs + 6 gen-index derivados del script en vivo
+artefactos: .github/workflows/release.yml, docs/dev/tasks/FIND-478.md
+invariantes: fail-closed ante pathspec inexistente (set -e)
+deuda: ninguna; drift futuro de la lista mitigado por comentario-fuente en el workflow
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~

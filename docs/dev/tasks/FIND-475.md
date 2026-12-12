@@ -10,7 +10,7 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 
 ## Metadata
 - **Plan file:** [2026-12-12-backlog-codigo-rapido.md](../plans/2026-12-12-backlog-codigo-rapido.md) (Task 2, wave 0)
-- **Fuente:** `docs/dev/Backlog.md:382` (fila FIND-475)
+- **Fuente:** `docs/dev/Backlog.md:382` (fila FIND-475; retirada al cerrar, 2026-12-12)
 - **Esfuerzo:** 🟢 1h
 - **Prioridad:** 🟢
 - **Tipo:** CI/CD (GitHub Actions)
@@ -18,7 +18,7 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 - **Medición:** `rg -n 'if:' .github/workflows/release-wheels.yml` → `238: if: startsWith(github.ref, 'refs/tags/v')` sin rama `workflow_dispatch` (2026-12-12, antes del fix; re-ejecutada al cierre)
 - **Creado:** 2026-12-12
 - **last-synced:** 2026-12-12
-- **Estado:** ⏳ IN PROGRESS (implementación + verify mecánico; Review P2-01 pendiente, delegado a `vanta-review` por instrucción del orquestador)
+- **Estado:** ✅ COMPLETED (premisa refutada; review fresco `vanta-review` — workflow ✅, bookkeeping corregido, 2026-12-12)
 - **Incógnitas (uphill):** 0 abiertas
 - **Pendientes (downhill):** 0 steps de ejecución restantes
 
@@ -28,14 +28,14 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 |-----------|---------|
 | Callers | `release.yml:197` (fanout `gh workflow run release-wheels.yml -R … --ref "$TAG"`), dispatches manuales documentados (`PUBLISH.md`, `docs/dev/workflow/README.md`, `TRIGGERS.md`) |
 | Callees | `.github/actions/rust-setup`, `.github/actions/stable-tag-guard`, `PyO3/maturin-action`, `pypa/gh-action-pypi-publish` |
-| Implicaciones | Solo cambia el gating del job `publish-pypi`. El path por tag queda intacto; el path PR sigue sin publicar. Ningún caller depende de la condición, solo del nombre del workflow |
+| Implicaciones | Sin cambio conductual neto tras el fix (a): solo un comentario en el workflow documentando la vía `--ref <tag>`. El path por tag queda intacto; el path PR sigue sin publicar. Ningún caller depende de la condición, solo del nombre del workflow |
 
 ## Impacto mapeado (Regla 0)
 
 - **Archivos leídos (completos):** `.github/workflows/release-wheels.yml` (400 líneas), `.github/actions/stable-tag-guard/action.yml`
 - **Archivos referenciados hacia dentro (imports/includes/dependencias):** `./.github/actions/rust-setup`, `./.github/actions/stable-tag-guard`; secrets `TEST_PYPI_TOKEN`, `PYPI_TOKEN`; environment `release`
 - **Archivos que referencian a los editados (referencias entrantes):** `release.yml:197` (por nombre de workflow); `PUBLISH.md:181-189,456,477`, `TRIGGERS.md:47`, `docs/dev/workflow/README.md:56`, `docs/dev/workflow/release-wheels-60.md` (documentación, por nombre)
-- **Veredicto impacto:** bajo — el único comportamiento que cambia es que `workflow_dispatch` ahora puede planificar `publish-pypi`.
+- **Veredicto impacto:** bajo — sin cambio conductual neto tras el fix (a): la rama dispatch se revirtió y solo quedó un comentario con la vía manual correcta (`--ref <tag>`).
 
 ## Contrato
 
@@ -47,20 +47,20 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 |---|----------|----------------------|--------------------|----------|
 | 1 | ¿Declarar `publish_pypi` o usar solo el input existente `publish_testpypi`? | A: declarar `publish_pypi` y espejar la condición de los hermanos (más fiel, +4 líneas) / B: `inputs.publish_testpypi != 'true'` solamente (sin input nuevo, pero sin off-switch explícito) | A | ✅ decidido-por-evidencia: con la condición de los hermanos y sin el input, `actionlint` falla `property "publish_pypi" is not defined in object type {publish_testpypi: any}` (medido 2026-12-12 en copia temporal) |
 | 2 | ¿La rama dispatch-desde-rama sirve como palanca manual? | A: revertir a tag-only y documentar `--ref <tag>` (la vía que ya funcionaba) / B: gatear steps tag-only y mantener la rama con default `false` | A | ✅ decidido-por-evidencia (review P2-01 ronda 1): `Attach wheel artifacts` (action-gh-release) exige tag y corre antes del publish → la rama B publicaría sin Release o moriría antes; `--ref <tag>` ya era la palanca (release.yml:224, PUBLISH.md) |
-| 2 | Default del input `publish_pypi` | "true" (espejo de los hermanos) / "false" (más conservador, pero dispatch no publicaría sin pedirlo) | "true" | ✅ decidido-por-evidencia: `release-adapters.yml:6-9` y `release-providers.yml:6-9` usan `"true"`; el Backlog también asume dispatch-publica |
-| 3 | ¿Alinear también `verify-pypi-install` (`:349`)? | A: no tocarlo / B: espejar la rama dispatch | A | ✅ decidido-por-evidencia: su step "Extract version from tag" (`:368`) hace `echo "${GITHUB_REF#refs/tags/v}"` — en un dispatch de rama produciría una versión inválida. Queda tag-gated a propósito (pre-mortem #2 evaluado, ver Notas) |
+| 3 | Default del input `publish_pypi` (moot tras el fix (a): el input ya no existe) | "true" (espejo de los hermanos) / "false" (más conservador, pero dispatch no publicaría sin pedirlo) | "true" | ✅ decidido-por-evidencia: `release-adapters.yml:6-9` y `release-providers.yml:6-9` usan `"true"`; el Backlog también asume dispatch-publica |
+| 4 | ¿Alinear también `verify-pypi-install` (`:349`)? | A: no tocarlo / B: espejar la rama dispatch | A | ✅ decidido-por-evidencia: su step "Extract version from tag" (`:368`) hace `echo "${GITHUB_REF#refs/tags/v}"` — en un dispatch de rama produciría una versión inválida. Queda tag-gated a propósito (pre-mortem #2 evaluado, ver Notas) |
 
 ## Invariantes de dominio (handoff — MUST)
 
 - **Invariantes a preservar:** (1) el tag path `startsWith(github.ref, 'refs/tags/v')` sigue habilitando `publish-pypi`; (2) `publish-pypi` nunca corre en `pull_request`; (3) el brazo tag no consulta `publish_testpypi` (preexistente): un dispatch `--ref <tag>` con `publish_testpypi=true` publica a prod igual que un push de tag — el invariante anterior ("no corre si publish_testpypi == 'true'") era falso y quedó corregido post-review; (4) `publish-testpypi` y su job `verify-testpypi-install` no cambian.
-- **Comandos de verificación:** `actionlint .github/workflows/release-wheels.yml` → exit 0; `rg -n "publish_pypi" .github/workflows/release-wheels.yml` → `6`, `247`.
+- **Comandos de verificación:** `actionlint .github/workflows/release-wheels.yml` → exit 0; `rg -n "publish_pypi" .github/workflows/release-wheels.yml` → exit 1, 0 matches (input y rama revertidos por fix (a)); `rg -n "if: startsWith" .github/workflows/release-wheels.yml` → job tag-only.
 - **Deuda pendiente:** Review P2-01 (vanta-review) — pendiente por instrucción del orquestador; no es deuda de código.
 
 ## Recitation (canónico)
 
 | Campo recitation (MCP) | ← fuente en este task file |
 |------------------------|----------------------------|
-| `activeGoal` | `# FIND-475: publish-pypi acepta workflow_dispatch` |
+| `activeGoal` | `# FIND-475: re-publicación manual de wheels — la vía es `--ref <tag>` (premisa refutada, fix (a))` |
 | `lastAction` | Step 3 ✅: `actionlint` exit 0 con la condición nueva |
 | `result` | `OK` (implementación); Review P2-01 pendiente |
 | `nextAction` | ninguno de ejecución — el orquestador despacha `vanta-review` y commitea |
@@ -70,7 +70,7 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 `contract`:
 
     contract:
-      verificacion: "actionlint .github/workflows/release-wheels.yml → exit 0 ✅ · rg -n 'publish_pypi|workflow_dispatch' → 6:publish_pypi, 247:inputs.publish_pypi ✅"
+      verificacion: "actionlint .github/workflows/release-wheels.yml → exit 0 ✅ · rg publish_pypi → exit 1 (0 matches, revertido) ✅ · if tag-only en :242 ✅"
       evidencia:
         - claim: "El if de publish-pypi no aceptaba workflow_dispatch"
           evidencia: "rg -n 'if:' .github/workflows/release-wheels.yml → 238: if: startsWith(github.ref, 'refs/tags/v') (antes del fix)"
@@ -84,7 +84,7 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
       artefactos:
         - ".github/workflows/release-wheels.yml"
         - "docs/dev/tasks/FIND-475.md"
-      invariantes: "tag path intacto; sin publish en PR; sin publish si publish_testpypi=true; jobs TestPyPI sin cambios"
+      invariantes: "tag path intacto; sin publish en PR; el brazo tag no consulta publish_testpypi (preexistente); jobs TestPyPI sin cambios"
       deuda: "Review P2-01 pendiente (vanta-review) por instrucción del orquestador"
       queda_pendiente: "Despachar vanta-review y commitear (orquestador)"
 
@@ -97,7 +97,7 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 | Nivel | Gate |
 |-------|------|
 | **Task** | ✅ Contrato mecánico (actionlint exit 0 + rg del if nuevo) |
-| **Commit** | ✅ Atómico (1 archivo de workflow + task file), conventional commit `fix(ci): FIND-475 …` — lo hace el orquestador en serie |
+| **Commit** | ✅ Atómico (1 archivo de workflow + task file), conventional commit `fix(release): FIND-475 …` — lo hace el orquestador en serie |
 | **Release** | N/A — cambio de configuración de CI, sin publish en esta ola (justificado en Notas) |
 
 ## Herramientas necesarias
@@ -129,13 +129,13 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 
 ### Step 1: Declarar el input `publish_pypi`
 - **Archivos:** `.github/workflows/release-wheels.yml`
-- **Acción:** agregar `publish_pypi` (description "Upload built wheels to Production PyPI", required false, default "true") antes de `publish_testpypi`, espejo de los hermanos.
+- **Acción:** agregar `publish_pypi` (description "Upload built wheels to Production PyPI", required false, default "true") antes de `publish_testpypi`, espejo de los hermanos. **Revertido por fix (a)** (review ronda 1): input eliminado.
 - **Verify:** `rg -n "publish_pypi" .github/workflows/release-wheels.yml`
 - **Estado:** COMPLETED
 
 ### Step 2: Espejar la condición en el `if` de `publish-pypi`
 - **Archivos:** `.github/workflows/release-wheels.yml`
-- **Acción:** `if: >` con `startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi != 'false' && inputs.publish_testpypi != 'true')`.
+- **Acción:** `if: >` con `startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi != 'false' && inputs.publish_testpypi != 'true')`. **Revertido por fix (a)**: volvió a tag-only simple con comentario de la vía `--ref <tag>`.
 - **Verify:** `rg -n -A3 "if: >" .github/workflows/release-wheels.yml`
 - **Estado:** COMPLETED
 
@@ -154,7 +154,7 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 - **Premisa (H-07):** refutada en lo operativo (ver arriba); literalmente cierta (el `if` no tenía rama dispatch, medido `:238`).
 - **Enfoque:** espejo de hermanos (correcto como espejo, inerte como palanca); revertido a tag-only con la vía manual documentada.
 - **Cómo se probó:** actionlint exit 0 (3 workflows); `rg publish_pypi` → solo en este task file; `verify-pypi-install` sigue tag-gated (correcto, no tocado).
-- **Veredicto:** 🔴 CHANGES-REQUIRED (ronda 1) — fix (a) aplicado, re-review de confirmación pendiente.
+- **Veredicto:** 🔴 CHANGES-REQUIRED (ronda 1) → re-review de confirmación: workflow ✅ APPROVE, bookkeeping requerido aplicado (invariante, comandos, Backlog, tabla del plan, líneas :31/:38); el reviewer confirmó que con eso el cierre es APPROVE sin nueva ronda. Cerrada por el orquestador 2026-12-12.
 
 ## Notas
 
