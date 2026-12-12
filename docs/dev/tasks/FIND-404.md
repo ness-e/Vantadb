@@ -13,7 +13,7 @@ description: "El lockfile de fuzz deja de estar gitignored: regenerado (181 paqu
 - **Fuente:** fila `FIND-404` del Backlog
 - **Esfuerzo:** 🟢 1h · **Prioridad:** 🟠 Media · **Tipo:** CI/tooling
 - **Medición:** `git check-ignore -v fuzz/Cargo.lock` → `.gitignore:29` (exit 0, ignorado) · `git ls-files fuzz/Cargo.lock` → vacío (2026-12-12, Paso 0 del plan)
-- **Estado:** ✅ COMPLETED (review degradado por límite del proveedor)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE, 2026-12-12)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, ci-cd-and-automation, doubt-driven-development, progreso, planning-and-task-breakdown, git-workflow-and-versioning, systematic-debugging (SDP del plan) + `.opencode/references/clean-code-clean-architecture.md` Apéndice V (leído completo el apéndice normativo) + `.opencode/rules/release-ci.md` leído. Subagente `vanta-chaos` lanzado y caído por `rate_limit_error` → fallback inline con gates (pipeline-run.md checklist pre-spawn).
 
@@ -60,9 +60,8 @@ Sin deuda nueva; se retira una excepción de reproducibilidad.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** `vanta-review` no ejecutado — el subagente ejecutor (`vanta-chaos`) cayó por `rate_limit_error` del proveedor y el fallback inline no tiene segundo agente disponible en la ventana.
-- **Auto-revisión (degradado):** el cambio es mecánico y verificable por contrato (exit codes de git); el lock lo genera Cargo, no edición manual. Riesgo residual: ninguno funcional (no se toca código).
-- **Veredicto:** ⚠️ DEGRADADO (auto-revisión inline, fallback pipeline-run.md:160).
+- **Revisor:** `vanta-review` (sesión fresca, read-only) — 2026-12-12, tras la pausa por rate limit del proveedor.
+- **Veredicto:** ✅ APPROVE — contrato re-ejecutado (ls-files exit 0, check-ignore exit 1, `cargo metadata --locked` exit 0); regla única retirada (ningún otro patrón ignora el lock); lock generado por Cargo y consistente (182 bloques = 181 deps + raíz); zona del commit limpia.
 
 ## Notas
 
