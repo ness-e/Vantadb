@@ -273,15 +273,15 @@ doc — `initialize` interpolates `handlers::tools::listed_tool_count()` and
 > 2026-12-06 as `85` in `full`, `16` in `brain` — and
 > `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list` fails if they ever diverge.
 > The `vanta://tools/catalog` resource counts its own families into `total_tools` (**96** names
-> after `code_watch`, FIND-1081). The `91` / `97` / `99` below describe the _universe_, not a
-> profile: `91` listable across profiles, `97` defined (`91` + `6` absorbed `code_*` projections),
-> `99` reachable through `vanta_dispatch` (`91` + `8` absorbed dispatch-only names: the 2 API-04
-> aliases and the 6 `code_*` projections).
+> after `code_watch`, FIND-1081). The `91` / `98` / `100` below describe the _universe_, not a
+> profile: `91` listable across profiles, `98` defined (`91` + `7` absorbed `code_*` projections),
+> `100` reachable through `vanta_dispatch` (`91` + `9` absorbed dispatch-only names: the 2 API-04
+> aliases and the 7 `code_*` projections).
 
 | Family                 | Count                                                           | Source module                                                                |
 | ---------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Core                   | 56 defined (50 in `full` + 6 `brain`-exclusive in `tools/list`) | `handlers/tools.rs` — defined in `handle_tools_list()`                       |
-| `code_*`               | 3 listed (9 defined)                                            | `code.rs` + `code_index.rs` — 6 projections absorbed dispatch-only (WIRE-02) |
+| `code_*`               | 3 listed (10 defined)                                           | `code.rs` + `code_index.rs` — 7 projections absorbed dispatch-only (WIRE-02) |
 | `skill_*` / `bugfix_*` | 9                                                               | `skills.rs`                                                                  |
 | `wiki_*`               | 6                                                               | `wiki.rs`                                                                    |
 | `context_assemble`     | 1                                                               | `context.rs`                                                                 |

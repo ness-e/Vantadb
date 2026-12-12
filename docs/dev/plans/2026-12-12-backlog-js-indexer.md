@@ -38,7 +38,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
-| FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
+| FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1102 | 4    | `vantadb-ts/src/client.ts`                                    | JS-02 (cerrado)     | `npx vitest run` con contrato extendido en ambos backends                     | `docs/dev/tasks/FIND-1102.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
@@ -537,6 +537,25 @@ evidencia:
 artefactos: .config/nextest.toml, .github/workflows/ci-rust.yml
 invariantes: techo global de 180s intacto para el resto; override solo por nombre de test
 deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1098 ===
+Campaign ID: 465d6af0-c71e-416a-91da-c10b03d00c46
+Objetivo activo: FIND-1098: aristas implements/extends y tool code_implementations
+Estado: completed
+Última acción: Colectores de herencia (Rust impl/super-traits, TS extends/implements, Py bases) + traits como simbolos + resolucion unico-o-nada con evidencia + tool code_implementations absorbed; vantadb-code lib 121 passed, code_index_tests 43 passed, conteos MCP actualizados (87 listadas intactas)
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb-code --lib -> 121 passed; cargo test -p vantadb-mcp --test code_index_tests -> 43 passed; clippy -D warnings limpio; fmt 0; check-docs all clear
+evidencia:
+  - claim: las declaraciones reales producen aristas con evidencia y las ambiguas ninguna; evidencia: 6 tests nuevos de herencia + 2 de tool, verdes; confianza: alta
+  - claim: la tool responde en las 4 direcciones; evidencia: test forwarding Foo->traits y reverse Greet->{Foo,Friendly}; confianza: alta
+artefactos: vantadb-code/src/{chunker,lib}.rs, vantadb-mcp/src/code.rs, vantadb-mcp/src/handlers/tools.rs, vantadb-mcp/tests/{code_index_tests,mcp_tests}.rs, docs/api/MCP.md
+invariantes: unico-o-nada (sin aristas inventadas); ownership sin duplicados; conteos contratados 87/96 intactos
+deuda: code_implementations fuera del catalogo (espejo de code_cycles); review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

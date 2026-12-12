@@ -22,17 +22,17 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools.
 // Defaults are pessimistic (readOnlyHint false, destructiveHint true,
 // idempotentHint false, openWorldHint true) — we set them explicitly.
-// Summary (93 tool definitions, 51 base + 42 extend; WIRE-02 lists 87 across
-// profiles and absorbs 6 `code_*` projections as dispatch-only, on top of the
-// 2 API-04 aliases `search_memory`/`collection_list` — all 8 absorbed names
+// Summary (94 tool definitions, 51 base + 43 extend; WIRE-02 lists 87 across
+// profiles and absorbs 7 `code_*` projections as dispatch-only, on top of the
+// 2 API-04 aliases `search_memory`/`collection_list` — all 9 absorbed names
 // stay dispatchable through their canonical listed tool):
-// - readOnlyHint true (50 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
+// - readOnlyHint true (51 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
 // - readOnlyHint false (43 tools): memory_put, memory_put_batch, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
 // - destructiveHint true (14 tools): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote
-// - destructiveHint false (79 tools): all others — additive or read-only
-// - idempotentHint true (69 tools): all readOnly true (50) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
+// - destructiveHint false (80 tools): all others — additive or read-only
+// - idempotentHint true (70 tools): all readOnly true (51) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
 // - openWorldHint true (5 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index, code_watch — host filesystem path
-// - openWorldHint false (88 tools): closed embedded DB
+// - openWorldHint false (89 tools): closed embedded DB
 // This comment intentionally contains readOnlyHint, destructiveHint, idempotentHint, openWorldHint literals for grep coverage verification (MCP-38 contract: every listed tool carries the 4 hints; `rg -o` reaches ≥70 hits across src — no hand-maintained grand totals: measure with `rg -o "readOnlyHint|destructiveHint|idempotentHint|openWorldHint" <paths> | measure` at review time).
 // Example annotation block per tool: {"title":"...","readOnlyHint":bool,"destructiveHint":bool,"idempotentHint":bool,"openWorldHint":bool}
 // Per-tool registry for extended surface (40 tools) — each line carries the 4 hints so `rg readOnlyHint handlers/tools.rs` reaches ≥70 even before counting the distributed files:
@@ -1591,7 +1591,7 @@ fn absorbed_canonical(name: &str) -> Option<&'static str> {
         // substitute used to be `code_search`.
         "code_callers" | "code_callees" | "code_impact" | "code_node" => Some("code_explore"),
         "code_status" => Some("capabilities"),
-        "code_files" | "code_cycles" => Some("code_search"),
+        "code_files" | "code_cycles" | "code_implementations" => Some("code_search"),
         // The repo-map projection writes a scene: absorbed under scene_write.
         "code_repo_map_scene" => Some("scene_write"),
         // Brain consolidated forget tool: absorbed via canonical memory_delete.
@@ -4006,10 +4006,16 @@ pub fn handle_tools_call(
         | "skill_files_write" | "skill_extract" | "bugfix_record" | "bugfix_query" => {
             crate::skills::handle_skill_tool(name, args, storage, config)
         }
-        "code_search" | "code_explore" | "code_callers" | "code_callees" | "code_impact"
-        | "code_node" | "code_status" | "code_files" | "code_cycles" => {
-            crate::code::handle_code_tool(name, args, storage, config)
-        }
+        "code_search"
+        | "code_explore"
+        | "code_callers"
+        | "code_callees"
+        | "code_impact"
+        | "code_node"
+        | "code_status"
+        | "code_files"
+        | "code_cycles"
+        | "code_implementations" => crate::code::handle_code_tool(name, args, storage, config),
         "code_index" => crate::code_index::handle_code_index(args, storage, config),
         "code_watch" => crate::code_index::handle_code_watch(args, storage, config),
         "wiki_search" | "wiki_read" | "wiki_list" | "wiki_graph" | "wiki_ingest"

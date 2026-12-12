@@ -1925,3 +1925,95 @@ fn repo_map_scene_read_returns_the_budgeted_document_under_a_freshness_header() 
         "the scene is the document plus a fixed header: {scene_tokens} vs {document_tokens} + {SCENE_HEADER_TOKENS}"
     );
 }
+
+// ── code_implementations: inheritance relations (FIND-1098) ────────────────
+
+/// Parse the `code_implementations` payload out of the tool response text.
+fn implementations_payload(res: Result<Value, Value>) -> Value {
+    let text = msg(res);
+    serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("code_implementations must return JSON: {e}\n{text}"))
+}
+
+fn inheritance_ids(payload: &Value, field: &str) -> Vec<String> {
+    payload[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("{field} must be an array: {payload}"))
+        .iter()
+        .filter_map(|record| record["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn code_implementations_reports_implements_extends_and_reverse() {
+    let (_dir, storage) = setup_storage();
+    let repo = write_repo(&[(
+        "a.rs",
+        "pub trait Greet {}\npub trait Friendly: Greet {}\npub struct Foo;\nimpl Greet for Foo {}\nimpl Friendly for Foo {}\n",
+    )]);
+    let cfg = full_config();
+    let rep = index_call("codeidx", repo.path(), json!({}), &storage, &cfg);
+    assert_eq!(rep["indexed_files"], 1, "{rep}");
+
+    let db = embedded(&storage);
+    let id_of = |key: &str| {
+        db.get("codeidx", key)
+            .expect("get symbol")
+            .unwrap_or_else(|| panic!("{key} must be indexed"))
+            .node_id
+            .to_string()
+    };
+    let (foo, greet, friendly) = (
+        id_of("sym:a.rs#struct:Foo"),
+        id_of("sym:a.rs#trait:Greet"),
+        id_of("sym:a.rs#trait:Friendly"),
+    );
+
+    // Forward from the derived type: two implements, no extends.
+    let payload = implementations_payload(call(
+        "code_implementations",
+        json!({"node_id": foo}),
+        &storage,
+        &cfg,
+    ));
+    let mut got = inheritance_ids(&payload, "implements");
+    got.sort();
+    let mut want = vec![greet.clone(), friendly.clone()];
+    want.sort();
+    assert_eq!(got, want, "Foo implements both traits: {payload}");
+    assert_eq!(inheritance_ids(&payload, "extends"), Vec::<String>::new());
+
+    // Reverse from the base trait: Foo implements it, Friendly extends it.
+    let payload = implementations_payload(call(
+        "code_implementations",
+        json!({"node_id": greet}),
+        &storage,
+        &cfg,
+    ));
+    assert_eq!(
+        inheritance_ids(&payload, "implementers"),
+        vec![foo.clone()],
+        "Foo is Greet's implementer: {payload}"
+    );
+    assert_eq!(
+        inheritance_ids(&payload, "subclasses"),
+        vec![friendly],
+        "Friendly extends Greet (super-trait): {payload}"
+    );
+}
+
+#[test]
+fn code_implementations_missing_node_is_a_domain_error() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+    let text = msg(call(
+        "code_implementations",
+        json!({"node_id": "999999999999999999999999999"}),
+        &storage,
+        &cfg,
+    ));
+    assert!(
+        text.contains("Node not found"),
+        "a missing node must say so, never an empty payload: {text}"
+    );
+}

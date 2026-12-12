@@ -5306,7 +5306,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 87 listed tools (93 defined − 6 WIRE-02 absorbed code_*
+/// Verifies: 87 listed tools (94 defined − 7 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -5324,7 +5324,7 @@ fn test_mcp_tool_annotations_coverage() {
     assert_eq!(
         tools.len(),
         87,
-        "expected 87 listed tools (93 defined − 6 WIRE-02 absorbed), got {}",
+        "expected 87 listed tools (94 defined − 7 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5505,8 +5505,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 87 listed tools (51 base + 42 extend − 6 WIRE-02 absorbed
-    // code_* projections; 93 defined total).
+    // Full profile — 87 listed tools (51 base + 43 extend − 7 WIRE-02 absorbed
+    // code_* projections; 94 defined total).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5516,7 +5516,7 @@ fn test_mcp_tool_profiles() {
     assert_eq!(
         full_tools.len(),
         87,
-        "Full profile should list 87 tools (93 defined − 6 WIRE-02 absorbed), got {}",
+        "Full profile should list 87 tools (94 defined − 7 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 

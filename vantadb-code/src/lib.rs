@@ -177,7 +177,7 @@ const KEY_SYMBOL_PREFIX: &str = "sym:";
 /// `8`: the Tauri bridge (`#[tauri::command]` ↔ `invoke('name')`) adds
 /// `invokes` edges and a `tauri_command` symbol marker (FIND-1070), so the
 /// previous generation must rebuild once.
-pub const CHUNKER_VERSION: &str = "8";
+pub const CHUNKER_VERSION: &str = "9";
 /// Edge label between a file record and its symbols.
 const EDGE_DEFINES: &str = "defines";
 /// Edge label between referencing symbols.
@@ -192,6 +192,12 @@ const EDGE_HANDLES: &str = "handles";
 /// Edge label from the TS/JS symbol that calls `invoke('name')` to the Rust
 /// `#[tauri::command]` symbol it names (Tauri IPC bridge, FIND-1070).
 const EDGE_INVOKES: &str = "invokes";
+/// Edge label from a type to a trait it implements (`impl Trait for Type`,
+/// TS `implements`), FIND-1098.
+const EDGE_IMPLEMENTS: &str = "implements";
+/// Edge label from a type to a type/trait/interface it extends (TS/Py class
+/// bases, Rust super-traits), FIND-1098.
+const EDGE_EXTENDS: &str = "extends";
 /// Edge label between a file and a file it imports (resolved, deterministic).
 const EDGE_IMPORTS: &str = "imports";
 /// Weight of a resolved `imports` edge: the module resolution is deterministic
@@ -223,6 +229,11 @@ const ROUTE_CONFIDENCE: f32 = CALL_CONFIDENCE;
 /// resolved across the namespace without type information of the IPC glue, so
 /// it declares the same confidence as a resolved call, never full confidence.
 const TAURI_CONFIDENCE: f32 = CALL_CONFIDENCE;
+/// Weight of an `implements`/`extends` edge (FIND-1098): the AST proves the
+/// declaration (`impl Trait for Type`, `class X extends Y`), but both ends are
+/// resolved by bare name without type information, so it declares the same
+/// confidence as a resolved call, never full confidence.
+const INHERITANCE_CONFIDENCE: f32 = CALL_CONFIDENCE;
 /// Max lines scanned above/inside a symbol looking for its attributes.
 const MAX_ATTRIBUTE_SCAN_LINES: usize = 12;
 /// File-record metadata key of the import specs that did not resolve when the
@@ -278,6 +289,34 @@ pub(crate) struct CallSite {
     /// the qualified name `Receiver::callee` before falling back to the name.
     pub receiver: Option<String>,
     /// 1-based line of the call.
+    pub line: usize,
+}
+
+/// Which inheritance relation a declaration states (FIND-1098).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InheritanceKind {
+    /// `impl Trait for Type` / TS `implements` (derived → trait).
+    Implements,
+    /// TS/Py `extends`/bases, Rust super-traits (derived → base).
+    Extends,
+}
+
+/// One inheritance declaration extracted from the AST, before resolution.
+///
+/// The derived type is named as written in the declaration and the base is the
+/// LAST segment of the base type as written (`fmt::Display` → `Display`,
+/// `mod.Base` → `Base`): whether symbols with those names exist — and which
+/// ones — is decided later by the resolver against the namespace name indexes,
+/// exactly like a call site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InheritanceSite {
+    /// Bare name of the derived type (`Foo` in `impl Bar for Foo`).
+    pub derived: String,
+    /// Bare (last-segment) name of the base type/trait.
+    pub base: String,
+    /// Which relation the declaration states.
+    pub kind: InheritanceKind,
+    /// 1-based line of the declaration.
     pub line: usize,
 }
 
@@ -425,6 +464,10 @@ pub fn index_repo(
     // (the command may live in a file indexed later or skipped by hash).
     // `BTreeMap` on purpose: the resolution writes edges in a stable order.
     let mut pending_invokes: BTreeMap<u128, Vec<TauriInvokeSite>> = BTreeMap::new();
+    // Inheritance declarations of the (re)indexed files (FIND-1098): the
+    // derived symbol id when this file declares it, `None` when it lives in
+    // another file (resolved post-loop by unique bare name, like a call).
+    let mut pending_inheritance: Vec<(Option<u128>, InheritanceSite)> = Vec::new();
 
     let mut indexed_files = 0usize;
     let mut skipped_unchanged = 0usize;
@@ -477,6 +520,7 @@ pub fn index_repo(
             routes,
             tauri_commands,
             tauri_invokes,
+            inheritance,
         } = extract_for_lang(&source, lang);
         // Symbols of the file's own declarations, before route registrations
         // are appended: call-site assignment sees only these, so a call on a
@@ -539,6 +583,7 @@ pub fn index_repo(
                 remove_outgoing_tested_by(embedded, old.node_id)?;
                 remove_outgoing_handles(embedded, old.node_id)?;
                 remove_outgoing_invokes(embedded, old.node_id)?;
+                remove_outgoing_inheritance(embedded, old.node_id)?;
                 let _ = embedded.remove_edge(record.node_id, old.node_id, EDGE_DEFINES);
                 let _ = embedded.delete(namespace, old_key);
                 stale_symbols_removed += 1;
@@ -676,6 +721,8 @@ pub fn index_repo(
                     EDGE_TESTED_BY,
                     EDGE_HANDLES,
                     EDGE_INVOKES,
+                    EDGE_IMPLEMENTS,
+                    EDGE_EXTENDS,
                 ],
             )?;
         }
@@ -788,6 +835,18 @@ pub fn index_repo(
                 test_symbols.insert(record.node_id);
             }
         }
+        // Inheritance sites (FIND-1098): the derived symbol is matched inside
+        // this file first (the common case — a class and its `extends` live
+        // together); a cross-file derived type (Rust `impl` in another file)
+        // falls back to unique bare-name resolution after the loop.
+        for site in inheritance {
+            let derived_id = keyed[..walked_symbols.min(keyed.len())]
+                .iter()
+                .zip(records.iter().skip(1))
+                .find(|((_, sym), _)| bare_symbol_name(&sym.name) == site.derived)
+                .map(|(_, record)| record.node_id);
+            pending_inheritance.push((derived_id, site));
+        }
         indexed_files += 1;
     }
 
@@ -824,6 +883,12 @@ pub fn index_repo(
     // Same deterministic strategy: a unique command name becomes an edge, an
     // ambiguous or missing one never does.
     resolve_tauri_invokes(embedded, &pending_invokes, &symbol_indexes.tauri)?;
+
+    // Inheritance pass (FIND-1098): resolve each declaration's derived and
+    // base names against the final name indexes and write
+    // `implements`/`extends` edges. Same deterministic strategy: unique
+    // candidates or nothing.
+    resolve_inheritance(embedded, &pending_inheritance, &symbol_indexes)?;
 
     // Test projection (FIND-1077): each detected test gets a `tested_by` edge
     // to every symbol its resolved `calls` reach. Runs after the call pass and
@@ -928,6 +993,7 @@ fn sweep_orphans(
                 remove_outgoing_tested_by(embedded, sym.node_id)?;
                 remove_outgoing_handles(embedded, sym.node_id)?;
                 remove_outgoing_invokes(embedded, sym.node_id)?;
+                remove_outgoing_inheritance(embedded, sym.node_id)?;
                 let _ = embedded.delete(namespace, &sym_key);
             }
         }
@@ -2272,6 +2338,101 @@ fn remove_outgoing_calls(embedded: &Embedded, src_id: u128) -> Result<(), IndexE
     remove_outgoing_edges(embedded, src_id, &[EDGE_CALLS])
 }
 
+/// Drop every outgoing `implements`/`extends` edge of a symbol (both halves):
+/// the derived symbol owns them and they are rebuilt from the current
+/// declarations (FIND-1098).
+fn remove_outgoing_inheritance(embedded: &Embedded, src_id: u128) -> Result<(), IndexError> {
+    remove_outgoing_edges(embedded, src_id, &[EDGE_IMPLEMENTS, EDGE_EXTENDS])
+}
+
+/// Resolve and write the `implements`/`extends` edges of the declarations
+/// collected this pass (FIND-1098).
+///
+/// Deterministic by construction: targets collapse per derived symbol in a
+/// `BTreeMap` (one edge per pair, first line wins), derived symbols are
+/// visited in id order, and each derived symbol's previous generation is
+/// dropped before its edges are rewritten — the same ownership rule as
+/// `calls`, applied here because the derived symbol may live in a file this
+/// pass did not rewrite (cross-file Rust `impl`).
+///
+/// Resolution of one site: the derived end is the symbol matched in its own
+/// file, else the unique bare-name candidate; the base end is the unique
+/// bare-name candidate. Anything else (missing or ambiguous) writes nothing:
+/// an invented supertype is worse than a missing edge.
+fn resolve_inheritance(
+    embedded: &Embedded,
+    pending: &[(Option<u128>, InheritanceSite)],
+    indexes: &SymbolIndexes,
+) -> Result<(), IndexError> {
+    // derived id → (target id, label) → first declaration line.
+    let mut by_derived: BTreeMap<u128, BTreeMap<(u128, &'static str), u64>> = BTreeMap::new();
+    for (derived_id, site) in pending {
+        let src = match derived_id {
+            Some(id) => *id,
+            None => match unique_candidate(&indexes.bare, &site.derived) {
+                Some(id) => id,
+                None => continue,
+            },
+        };
+        let Some(dst) = unique_candidate(&indexes.bare, &site.base) else {
+            continue;
+        };
+        if dst == src {
+            continue;
+        }
+        let label = match site.kind {
+            InheritanceKind::Implements => EDGE_IMPLEMENTS,
+            InheritanceKind::Extends => EDGE_EXTENDS,
+        };
+        by_derived
+            .entry(src)
+            .or_default()
+            .entry((dst, label))
+            .or_insert(site.line as u64);
+    }
+    for (src, targets) in by_derived {
+        remove_outgoing_inheritance(embedded, src)?;
+        for ((dst, label), line) in targets {
+            embedded
+                .add_edge(src, dst, label, Some(INHERITANCE_CONFIDENCE), None)
+                .map_err(IndexError::Engine)?;
+            embedded
+                .put_edge_evidence(src, dst, label, inheritance_evidence(line))
+                .map_err(IndexError::Engine)?;
+        }
+    }
+    Ok(())
+}
+
+/// The single node id registered under `name`, or `None` when the name is
+/// missing or ambiguous (the resolver never guesses a target).
+fn unique_candidate(index: &SymbolNameIndex, name: &str) -> Option<u128> {
+    let mut ids = index.get(name)?.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+/// Evidence of a resolved inheritance edge: the AST proved the declaration,
+/// the unique name matches chose both ends.
+fn inheritance_evidence(line: u64) -> EdgeEvidence {
+    EdgeEvidence {
+        origin: EvidenceOrigin::Ast,
+        strategy: Some("inheritance_decl".into()),
+        confidence: Some(INHERITANCE_CONFIDENCE),
+        reported_weight: Some(INHERITANCE_CONFIDENCE),
+        span: Some(EvidenceSpan {
+            start_line: line,
+            end_line: line,
+        }),
+        producer: Some(format!("vantadb-code/{CHUNKER_VERSION}")),
+        ..Default::default()
+    }
+}
+
 // ── Tests (test → code, projected from the resolved `calls`) ──────────────
 
 /// Whether the language is one of the JS/TS family (TS conventions apply).
@@ -2810,6 +2971,7 @@ struct FileExtraction {
     routes: Vec<RouteSite>,
     tauri_commands: Vec<TauriCommandSite>,
     tauri_invokes: Vec<TauriInvokeSite>,
+    inheritance: Vec<InheritanceSite>,
 }
 
 /// Extract symbols for the specified programming language.
@@ -2831,6 +2993,7 @@ fn extract_for_lang(source: &str, lang: &str) -> FileExtraction {
             routes: extraction.routes,
             tauri_commands: extraction.tauri_commands,
             tauri_invokes: extraction.tauri_invokes,
+            inheritance: extraction.inheritance,
         };
     }
     let symbols = match lang {
@@ -2846,6 +3009,9 @@ fn extract_for_lang(source: &str, lang: &str) -> FileExtraction {
         routes: Vec::new(),
         tauri_commands: Vec::new(),
         tauri_invokes: Vec::new(),
+        // The line scanners read no declaration structure: a fallback file
+        // contributes no inheritance sites (same degradation as calls).
+        inheritance: Vec::new(),
     }
 }
 
@@ -4463,6 +4629,220 @@ export const run = () => {
             .filter(|e| !e.reverse && e.label == EDGE_CALLS)
             .map(|e| (e.target, e.weight))
             .collect()
+    }
+
+    /// Outgoing `(target, weight)` edges of `key` under `label` (FIND-1098 tests).
+    fn labeled_targets(embedded: &Embedded, ns: &str, key: &str, label: &str) -> Vec<(u128, f32)> {
+        let record = embedded.get(ns, key).expect("get").expect("symbol record");
+        let node = embedded
+            .get_node(record.node_id)
+            .expect("node")
+            .expect("node exists");
+        node.edges
+            .iter()
+            .filter(|e| !e.reverse && e.label == label)
+            .map(|e| (e.target, e.weight))
+            .collect()
+    }
+
+    #[test]
+    fn rust_impl_trait_for_type_creates_an_implements_edge_with_evidence() {
+        use std::fs;
+        use vantadb::sdk::EdgeEvidenceStatus;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(
+            root.join("a.rs"),
+            "pub struct Foo;\npub trait Bar {}\nimpl Bar for Foo {}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_inheritance_rust_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let foo = embedded
+            .get(ns, "sym:a.rs#struct:Foo")
+            .unwrap()
+            .expect("Foo struct");
+        let bar = embedded
+            .get(ns, "sym:a.rs#trait:Bar")
+            .unwrap()
+            .expect("Bar trait is now a symbol");
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:a.rs#struct:Foo", EDGE_IMPLEMENTS),
+            vec![(bar.node_id, INHERITANCE_CONFIDENCE)],
+            "impl Bar for Foo resolves to one implements edge"
+        );
+        let evidence = embedded
+            .get_edge_evidence(foo.node_id, bar.node_id, EDGE_IMPLEMENTS)
+            .expect("get evidence")
+            .expect("the implements edge declares its resolution");
+        assert_eq!(evidence.status, EdgeEvidenceStatus::Attached);
+        assert_eq!(
+            evidence.evidence.strategy.as_deref(),
+            Some("inheritance_decl")
+        );
+        assert_eq!(
+            evidence.evidence.span.map(|span| span.start_line),
+            Some(3),
+            "the evidence points at the impl line"
+        );
+    }
+
+    #[test]
+    fn cross_file_rust_impl_resolves_the_derived_type_by_unique_name() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(root.join("a.rs"), "pub struct Foo;\npub trait Bar {}\n").unwrap();
+        // The impl lives in a file that declares neither end.
+        fs::write(root.join("b.rs"), "impl Bar for Foo {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_inheritance_cross_file_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let bar = embedded
+            .get(ns, "sym:a.rs#trait:Bar")
+            .unwrap()
+            .expect("Bar trait");
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:a.rs#struct:Foo", EDGE_IMPLEMENTS),
+            vec![(bar.node_id, INHERITANCE_CONFIDENCE)],
+            "a cross-file impl still resolves both ends by unique name"
+        );
+    }
+
+    #[test]
+    fn ts_class_extends_and_implements_create_edges() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(
+            root.join("a.ts"),
+            "interface Shape { area(): number }\n\
+             class Circle implements Shape { area(): number { return 1; } }\n\
+             class Square extends Circle {}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_inheritance_ts_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let shape = embedded
+            .get(ns, "sym:a.ts#interface:Shape")
+            .unwrap()
+            .expect("Shape interface");
+        let circle = embedded
+            .get(ns, "sym:a.ts#class:Circle")
+            .unwrap()
+            .expect("Circle class");
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:a.ts#class:Circle", EDGE_IMPLEMENTS),
+            vec![(shape.node_id, INHERITANCE_CONFIDENCE)],
+            "implements resolves to the interface symbol"
+        );
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:a.ts#class:Square", EDGE_EXTENDS),
+            vec![(circle.node_id, INHERITANCE_CONFIDENCE)],
+            "extends resolves to the base class symbol"
+        );
+    }
+
+    #[test]
+    fn python_class_bases_create_extends_edges() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        fs::write(
+            root.join("a.py"),
+            "class Base:\n    pass\n\n\nclass Mixin:\n    pass\n\n\nclass Child(Base, Mixin):\n    pass\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_inheritance_py_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        let base = embedded
+            .get(ns, "sym:a.py#class:Base")
+            .unwrap()
+            .expect("Base class");
+        let mixin = embedded
+            .get(ns, "sym:a.py#class:Mixin")
+            .unwrap()
+            .expect("Mixin class");
+        let mut targets = labeled_targets(&embedded, ns, "sym:a.py#class:Child", EDGE_EXTENDS);
+        targets.sort_by_key(|(id, _)| *id);
+        let mut expected = vec![
+            (base.node_id, INHERITANCE_CONFIDENCE),
+            (mixin.node_id, INHERITANCE_CONFIDENCE),
+        ];
+        expected.sort_by_key(|(id, _)| *id);
+        assert_eq!(targets, expected, "each superclass is one extends edge");
+    }
+
+    #[test]
+    fn ambiguous_base_name_creates_no_inheritance_edge() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // Two different traits share the bare name `Dup`: the impl in c.rs
+        // cannot choose between them, so it must invent nothing.
+        fs::write(root.join("a.rs"), "pub trait Dup {}\n").unwrap();
+        fs::write(root.join("b.rs"), "pub trait Dup {}\n").unwrap();
+        fs::write(root.join("c.rs"), "pub struct Foo;\nimpl Dup for Foo {}\n").unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_inheritance_ambiguous_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:c.rs#struct:Foo", EDGE_IMPLEMENTS),
+            Vec::<(u128, f32)>::new(),
+            "an ambiguous base name never becomes a guessed edge"
+        );
+    }
+
+    #[test]
+    fn inheritance_edges_are_owned_rebuilt_and_never_duplicated() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let file = root.join("a.rs");
+        fs::write(
+            &file,
+            "pub struct Foo;\npub trait Bar {}\nimpl Bar for Foo {}\n",
+        )
+        .unwrap();
+
+        let embedded = open_in_memory();
+        let ns = "test_inheritance_ownership_ns";
+        index_repo(&embedded, ns, root, 100).expect("index");
+        index_repo(&embedded, ns, root, 100).expect("index again (hash skip)");
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:a.rs#struct:Foo", EDGE_IMPLEMENTS).len(),
+            1,
+            "re-indexing an unchanged file does not duplicate the edge"
+        );
+
+        // Remove the impl: the derived symbol is rewritten, its outgoing
+        // inheritance edges are dropped and rebuilt (to none).
+        fs::write(&file, "pub struct Foo;\npub trait Bar {}\n").unwrap();
+        index_repo(&embedded, ns, root, 100).expect("index after removing the impl");
+        assert_eq!(
+            labeled_targets(&embedded, ns, "sym:a.rs#struct:Foo", EDGE_IMPLEMENTS),
+            Vec::<(u128, f32)>::new(),
+            "a removed impl removes its edge (the derived symbol owns it)"
+        );
     }
 
     #[test]

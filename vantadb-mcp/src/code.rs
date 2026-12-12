@@ -225,6 +225,24 @@ pub(crate) fn code_tool_definitions() -> Vec<Value> {
                 "required": ["namespace"]
             }
         }),
+        json!({
+            "name": "code_implementations",
+            "description": "Reports the inheritance relations of an indexed type symbol: what it implements (`implements` edges: Rust `impl Trait for T`, TS `implements`), what it extends (`extends`: TS/Py class bases, Rust super-traits), what implements it, and what extends it. Edges come from real AST declarations resolved by unique name (FIND-1098), so an ambiguous or missing name produces no relation. Read-only.",
+            "annotations": {
+                "title": "Code Implementations",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "string", "description": "Decimal u128 id of the type symbol (from code_search/code_node)" }
+                },
+                "required": ["node_id"]
+            }
+        }),
     ]
 }
 
@@ -459,6 +477,17 @@ pub(crate) fn handle_code_tool(
                 Ok(payload) => Ok(text_content(serialize_content(&payload))),
                 Err(e) => Ok(error_content_vanta(e)),
             }
+        }
+
+        "code_implementations" => {
+            let node_id = required_node(args)?;
+            let record = match fetch_record(&embedded, node_id)? {
+                Some(record) => record,
+                None => return Ok(error_content(format!("Node not found: {}", node_id))),
+            };
+            Ok(text_content(serialize_content(&implementations_payload(
+                &embedded, node_id, &record,
+            ))))
         }
 
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
@@ -1149,6 +1178,52 @@ fn neighbors(
         }
     }
     out
+}
+
+// ── `code_implementations`: inheritance relations of one type (FIND-1098) ──
+
+/// Inheritance relations of `node_id` from its own edge list: forward
+/// `implements`/`extends` (what the type declares) and reverse halves (what
+/// declares this type). Each category carries the full neighbor records,
+/// sorted by node id for a deterministic answer.
+fn implementations_payload(
+    embedded: &Embedded,
+    node_id: u128,
+    record: &vantadb::sdk::NodeRecord,
+) -> Value {
+    let mut implements: Vec<u128> = Vec::new();
+    let mut extends: Vec<u128> = Vec::new();
+    let mut implementers: Vec<u128> = Vec::new();
+    let mut subclasses: Vec<u128> = Vec::new();
+    for edge in &record.edges {
+        match (edge.label.as_str(), edge.reverse) {
+            ("implements", false) => implements.push(edge.target),
+            ("extends", false) => extends.push(edge.target),
+            ("implements", true) => implementers.push(edge.target),
+            ("extends", true) => subclasses.push(edge.target),
+            _ => {}
+        }
+    }
+    let fetch = |ids: &mut Vec<u128>| -> Vec<Value> {
+        ids.sort_unstable();
+        ids.dedup();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids.iter() {
+            if let Ok(Some(neighbor)) = embedded.get_node(*id) {
+                if let Ok(value) = serde_json::to_value(&neighbor) {
+                    out.push(value);
+                }
+            }
+        }
+        out
+    };
+    json!({
+        "node_id": node_id.to_string(),
+        "implements": fetch(&mut implements),
+        "extends": fetch(&mut extends),
+        "implementers": fetch(&mut implementers),
+        "subclasses": fetch(&mut subclasses),
+    })
 }
 
 // ── `code_cycles`: SCCs over the `imports` graph (FIND-1071) ────────────────

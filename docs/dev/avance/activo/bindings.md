@@ -3761,3 +3761,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-1048` - los 8 adapters importan el nombre canónico `vantadb` (12 imports); el alias
   `vantadb_py` queda solo para usuarios externos hasta 1.0.0 · review degradado con waiver
+
+- `FIND-1098` - aristas `implements`/`extends` desde el AST (Rust/TS/Py) con evidencia, traits como
+  símbolos, y tool `code_implementations` · review degradado con waiver

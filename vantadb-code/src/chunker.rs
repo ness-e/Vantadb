@@ -7,8 +7,8 @@
 //! does not parse (tree with `ERROR`), so a broken file never loses symbols.
 
 use crate::{
-    CallSite, ImportKind, ImportSpec, RouteFramework, RouteSite, SymbolChunk, TauriCommandSite,
-    TauriInvokeSite,
+    CallSite, ImportKind, ImportSpec, InheritanceKind, InheritanceSite, RouteFramework, RouteSite,
+    SymbolChunk, TauriCommandSite, TauriInvokeSite,
 };
 use tree_sitter::{Language, Node, Parser};
 
@@ -60,6 +60,9 @@ pub(crate) struct TsExtraction {
     /// Literal `invoke('name')` calls of TS/JS: the frontend half of the
     /// Tauri IPC bridge.
     pub tauri_invokes: Vec<TauriInvokeSite>,
+    /// Inheritance declarations (`impl Trait for T`, `class X extends Y`, …):
+    /// the raw material of the `implements`/`extends` edges (FIND-1098).
+    pub inheritance: Vec<InheritanceSite>,
 }
 
 /// Parse `source` once and extract symbols, imports and call sites.
@@ -96,6 +99,8 @@ pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
         &mut tauri_commands,
         &mut tauri_invokes,
     );
+    let mut inheritance = Vec::new();
+    collect_inheritance(tree.root_node(), source, family, &mut inheritance);
     // The recursive walk meets a chained builder outer-first: sort by position
     // so routes are always in source order (stable keys, stable duplicate
     // suffixes, stable handler pairing downstream).
@@ -109,6 +114,7 @@ pub(crate) fn extract_ts(source: &str, lang: &str) -> Option<TsExtraction> {
         routes,
         tauri_commands,
         tauri_invokes,
+        inheritance,
     })
 }
 
@@ -194,6 +200,9 @@ fn visit_rust<'t>(
             }
         }
         "trait_item" => {
+            // FIND-1098: the trait itself is a symbol now — an `implements`
+            // edge needs a node to point at (interfaces already were, in TS).
+            emit_named(node, source, "trait", doc, out);
             if let Some(name) = field_name(node, "name", source) {
                 let mut nested: Vec<String> = containers.to_vec();
                 nested.push(name);
@@ -792,6 +801,227 @@ fn push_call(out: &mut Vec<CallSite>, callee: String, receiver: Option<String>, 
     });
 }
 
+// ── Inheritance extraction (FIND-1098) ─────────────────────────────────────
+
+/// Inheritance declarations of the tree, per family. Only real declaration
+/// nodes are read: a name in a comment or a string is never a supertype.
+/// Go has none (embedding is composition, not inheritance).
+fn collect_inheritance(
+    node: Node<'_>,
+    source: &str,
+    family: Family,
+    out: &mut Vec<InheritanceSite>,
+) {
+    match family {
+        Family::Rust => collect_inheritance_rust(node, source, out),
+        Family::Python => collect_inheritance_python(node, source, out),
+        Family::Ts => collect_inheritance_ts(node, source, out),
+        Family::Go => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_inheritance(child, source, family, out);
+    }
+}
+
+/// Record one inheritance declaration; empty names never become sites.
+fn push_inheritance(
+    out: &mut Vec<InheritanceSite>,
+    derived: String,
+    base: String,
+    kind: InheritanceKind,
+    line: usize,
+) {
+    if derived.is_empty() || base.is_empty() {
+        return;
+    }
+    out.push(InheritanceSite {
+        derived,
+        base,
+        kind,
+        line,
+    });
+}
+
+/// Rust: `impl Trait for Type` (`implements`) and super-traits
+/// (`trait Sub: Super`, `extends`). An inherent `impl Type` has no trait
+/// child and records nothing.
+fn collect_inheritance_rust(node: Node<'_>, source: &str, out: &mut Vec<InheritanceSite>) {
+    match node.kind() {
+        "impl_item" => {
+            let (Some(trait_node), Some(type_node)) = (
+                node.child_by_field_name("trait"),
+                node.child_by_field_name("type"),
+            ) else {
+                return;
+            };
+            if let (Some(derived), Some(base)) =
+                (type_name(type_node, source), type_name(trait_node, source))
+            {
+                push_inheritance(
+                    out,
+                    derived,
+                    base,
+                    InheritanceKind::Implements,
+                    node.start_position().row + 1,
+                );
+            }
+        }
+        "trait_item" => {
+            let Some(name) = field_name(node, "name", source) else {
+                return;
+            };
+            // tree-sitter-rust: the supertrait list is the `bounds` field
+            // (`trait_bounds`, named children are the bound types).
+            let Some(bounds) = node.child_by_field_name("bounds") else {
+                return;
+            };
+            let mut cursor = bounds.walk();
+            for child in bounds.named_children(&mut cursor) {
+                if let Some(base) = type_name(child, source) {
+                    push_inheritance(
+                        out,
+                        name.clone(),
+                        base,
+                        InheritanceKind::Extends,
+                        node.start_position().row + 1,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Python: `class X(Base, Mixin)` — each superclass is an `extends` site.
+fn collect_inheritance_python(node: Node<'_>, source: &str, out: &mut Vec<InheritanceSite>) {
+    if node.kind() != "class_definition" {
+        return;
+    }
+    let Some(name) = field_name(node, "name", source) else {
+        return;
+    };
+    let Some(supers) = node.child_by_field_name("superclasses") else {
+        return;
+    };
+    let mut cursor = supers.walk();
+    for child in supers.named_children(&mut cursor) {
+        if let Some(base) = python_base_name(child, source) {
+            push_inheritance(
+                out,
+                name.clone(),
+                base,
+                InheritanceKind::Extends,
+                node.start_position().row + 1,
+            );
+        }
+    }
+}
+
+/// Base name of a Python superclass expression: the identifier, the last
+/// segment of a dotted name, or the head of a subscript (`Generic[T]`).
+fn python_base_name(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => identifier_text(node, source),
+        "dotted_name" => node_text(node, source)
+            .rsplit('.')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "subscript" => node
+            .child_by_field_name("value")
+            .and_then(|value| python_base_name(value, source)),
+        _ => None,
+    }
+}
+
+/// TS/JS: `class X extends Y implements Z` and `interface A extends B`.
+/// The heritage clauses live outside the class body, which is never scanned.
+fn collect_inheritance_ts(node: Node<'_>, source: &str, out: &mut Vec<InheritanceSite>) {
+    if !matches!(
+        node.kind(),
+        "class_declaration" | "abstract_class_declaration" | "interface_declaration"
+    ) {
+        return;
+    }
+    let Some(name) = field_name(node, "name", source) else {
+        return;
+    };
+    let body = node.child_by_field_name("body");
+    collect_ts_heritage(
+        node,
+        source,
+        &name,
+        node.start_position().row + 1,
+        body,
+        out,
+    );
+}
+
+fn collect_ts_heritage(
+    node: Node<'_>,
+    source: &str,
+    derived: &str,
+    line: usize,
+    body: Option<Node<'_>>,
+    out: &mut Vec<InheritanceSite>,
+) {
+    if Some(node) == body {
+        return;
+    }
+    match node.kind() {
+        "extends_clause" => {
+            let value = node
+                .child_by_field_name("value")
+                .or_else(|| node.named_child(0));
+            if let Some(base) = value.and_then(|v| ts_type_name(v, source)) {
+                push_inheritance(
+                    out,
+                    derived.to_string(),
+                    base,
+                    InheritanceKind::Extends,
+                    line,
+                );
+            }
+            return;
+        }
+        "implements_clause" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if let Some(base) = ts_type_name(child, source) {
+                    push_inheritance(
+                        out,
+                        derived.to_string(),
+                        base,
+                        InheritanceKind::Implements,
+                        line,
+                    );
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_ts_heritage(child, source, derived, line, body, out);
+    }
+}
+
+/// Bare name of a TS type reference: `Foo`, `Foo<T>` → `Foo`, `a.b.C` → `C`.
+fn ts_type_name(node: Node<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "type_identifier" | "identifier" => identifier_text(node, source),
+        "generic_type" => node
+            .child_by_field_name("name")
+            .and_then(|name| ts_type_name(name, source)),
+        "member_expression" => node
+            .child_by_field_name("property")
+            .and_then(|property| identifier_text(property, source)),
+        _ => None,
+    }
+}
+
 /// Text of a node when it is a single identifier token (no whitespace): a
 /// callee is an identifier, never an arbitrary expression text.
 fn identifier_text(node: Node<'_>, source: &str) -> Option<String> {
@@ -1312,6 +1542,9 @@ mod tests {
             vec![
                 ("method", "Foo::m"),
                 ("method", "Bar::n"),
+                // FIND-1098: the trait itself is a symbol now (an `implements`
+                // edge needs a node to point at).
+                ("trait", "Greet"),
                 ("method", "Greet::greet"),
                 ("method", "Greet::provided"),
             ]
