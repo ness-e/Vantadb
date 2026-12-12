@@ -3075,3 +3075,6 @@ podian curar con codigo y el resto no:
 
 - `FIND-1099` - `wiki_ingest` comparte `validate_index_root` con code_index/HTTP (una sola copia del
   guard de path) · review degradado con waiver
+
+- `FIND-1100` - el test del scheduler serializa su acceso a `VANTADB_SCHEDULER_INTERVAL_MS` (env
+  global bajo corrida paralela); 5/5 y 3/3 verdes · review degradado con waiver

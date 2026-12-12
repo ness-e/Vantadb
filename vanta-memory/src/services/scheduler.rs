@@ -470,8 +470,17 @@ mod tests {
 
     /// R-5, measured: `_opt` is the primitive and `from_env` is its `unwrap_or`,
     /// so the declared interval comes back as declared and is never re-read.
+    ///
+    /// FIND-1100: this test holds `VANTADB_SCHEDULER_INTERVAL_MS` for its
+    /// whole body. `std::env` is process-global and `cargo test` runs tests
+    /// in parallel threads, so any other test reading the same variable in
+    /// the same process races this one's set/remove sequence. The lock makes
+    /// env-mutating tests mutually exclusive — scoped to the env-touching
+    /// tests only, the rest of the suite keeps running in parallel.
     #[test]
     fn interval_env_resolves_once_and_the_wrapper_only_falls_back() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         const VAR: &str = "VANTADB_SCHEDULER_INTERVAL_MS";
 
         std::env::remove_var(VAR);

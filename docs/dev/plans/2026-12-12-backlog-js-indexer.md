@@ -34,7 +34,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1081 | 0    | `docs/api/MCP.md` · `vantadb-mcp/src/handlers/resources.rs`   | -                   | `node scripts/docs/check-docs.mjs` all clear                                  | `docs/dev/tasks/FIND-1081.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
 | FIND-1099 | 0    | `src/` (handler wiki)                                         | -                   | `cargo test -p vantadb --lib` wiki verde                                      | `docs/dev/tasks/FIND-1099.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
 | FIND-1048 | 0    | `integrations/` · `adapters/`                                 | -                   | grep sin `vantadb_py` en imports de adapters                                  | `docs/dev/tasks/FIND-1048.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
-| FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ⬜ PENDING   |
+| FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ✅ COMPLETED |
 | FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ⬜ PENDING   |
@@ -460,6 +460,25 @@ evidencia:
   - claim: el paquete canonico expone la superficie completa; evidencia: vantadb/__init__.py re-exporta todo con warning suprimido; confianza: alta
 artefactos: integrations/{vantadb_shared,letta,mem0,haystack,dspy,llamaindex,crewai,langchain}/ (12 ficheros)
 invariantes: el alias vantadb_py sigue existiendo hasta 1.0.0; sin DeprecationWarning al importar los adapters
+deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1100 ===
+Campaign ID: 6d6376de-f3a3-4070-ba8f-3e33f878557b
+Objetivo activo: FIND-1100: flake de memory_scheduler bajo corrida paralela
+Estado: completed
+Última acción: ENV_LOCK local en el test que muta VANTADB_SCHEDULER_INTERVAL_MS (std::env es global y los tests corren en paralelo); 5/5 aisladas y 3/3 completas verdes; fmt 0
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vanta-memory --lib scheduler x5 -> exit 0; cargo test -p vanta-memory --lib x3 -> 455 passed; cargo fmt --check -> 0
+evidencia:
+  - claim: el flake era la carrera sobre la env var compartida; evidencia: reproducido 1 vez en FIND-1099 y 5+3 corridas verdes tras el lock; confianza: alta
+  - claim: el nombre citado en la fila ya no existe; evidencia: grep scheduler_tick -> 0 en HEAD; confianza: alta
+artefactos: vanta-memory/src/services/scheduler.rs
+invariantes: la semantica R-5 del test no cambia; el resto de la suite sigue en paralelo
 deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
