@@ -477,6 +477,61 @@ export interface ImportReport {
   duration_ms: number;
 }
 
+/** Stable report of a text-index repair (FIND-1094). */
+export interface TextIndexRepairReport {
+  record_count: number;
+  posting_entries: number;
+  doc_stats_entries: number;
+  term_stats_entries: number;
+  namespace_stats_entries: number;
+  duration_ms: number;
+  success: boolean;
+}
+
+/** Stable report of an HNSW rebuild (FIND-1094). */
+export interface IndexRebuildReport {
+  scanned_nodes: number;
+  indexed_vectors: number;
+  skipped_tombstones: number;
+  duration_ms: number;
+  derived_rebuild_ms: number;
+  index_path: string;
+  success: boolean;
+}
+
+/**
+ * Read-only text-index consistency audit (FIND-1094). Compares postings and
+ * BM25/phrase stats against canonical records; the deep variant also checks
+ * values, positions, term frequencies and document lengths.
+ */
+export interface TextIndexAuditReport {
+  schema_version: number;
+  tokenizer: string;
+  tokenizer_version: number;
+  key_format: string;
+  namespace_filter: string | null;
+  namespaces_audited: string[];
+  records_scanned: number;
+  expected_entries: number;
+  actual_entries: number;
+  missing_entries: number;
+  unexpected_entries: number;
+  value_mismatches: number;
+  unreadable_entries: number;
+  mismatches: number;
+  deep_audit: boolean;
+  position_errors: number;
+  tf_errors: number;
+  df_errors: number;
+  doc_len_errors: number;
+  logical_corruptions: number;
+  state_valid: boolean;
+  state_status: string;
+  duration_ms: number;
+  passed: boolean;
+  status: string;
+}
+
 export interface OperationalMetrics {
   startup_ms: string;
   wal_replay_ms: string;

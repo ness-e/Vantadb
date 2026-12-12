@@ -826,6 +826,47 @@ export declare class VantaDb {
    */
   checkpointLoad(path: string, quarantine?: boolean | undefined | null): Promise<any>;
   /**
+   * Export one namespace to a JSONL file (parity with the WASM
+   * `export_namespace`, FIND-1094). `filter` is an optional AND-combined
+   * metadata filter (`[{field, op, value}]`).
+   */
+  exportNamespace(
+    path: string,
+    namespace: string,
+    filter?: any | undefined | null,
+  ): Promise<ExportReport>;
+  /**
+   * Import memory records from a JSON array (parity with the WASM
+   * `import_records`, FIND-1094). Each item is a full `MemoryRecord` (as
+   * returned by the query surface); existing keys are not overwritten.
+   */
+  importRecords(records: MemoryRecord[]): Promise<ImportReport>;
+  /**
+   * Paginated HNSW rebuild from the text records of a namespace (parity
+   * with the WASM `reindex_hnsw_from_text`, FIND-1094). `pageSize` defaults
+   * to the core's page size.
+   */
+  reindexHnswFromText(
+    namespace: string,
+    pageSize?: number | undefined | null,
+  ): Promise<TextIndexRepairReport>;
+  /**
+   * Text-index consistency audit for an optional namespace (parity with
+   * the WASM `audit_text_index`, FIND-1094).
+   */
+  auditTextIndex(namespace?: string | undefined | null): Promise<TextIndexAuditReport>;
+  /**
+   * Deep text-index audit (verifies postings against records) for an
+   * optional namespace (parity with the WASM `audit_text_index_deep`,
+   * FIND-1094).
+   */
+  auditTextIndexDeep(namespace?: string | undefined | null): Promise<TextIndexAuditReport>;
+  /**
+   * Repair the text index from the records (parity with the WASM
+   * `repair_text_index`, FIND-1094).
+   */
+  repairTextIndex(): Promise<TextIndexRepairReport>;
+  /**
    * Verify a JSONL export against its `<path>.manifest.json` sidecar
    * (MEMG-15, FIND-1093). Same report as the Python `verify_export_integrity`:
    * `{schema_version, path, status, expected_sha256, actual_sha256, records,

@@ -11,10 +11,13 @@ import type {
   EmbeddingHealth,
   EmbedTextsResult,
   ExportIntegrityVerification,
+  ExportReport,
   FilterSpec,
   ForgetOptions,
   GetInput,
   GraphRagResult,
+  ImportReport,
+  IndexRebuildReport,
   ListInput,
   MemoryInput,
   MemoryListPage,
@@ -27,6 +30,8 @@ import type {
   SearchRequest,
   SimilarToKeyInput,
   SupersedeInput,
+  TextIndexAuditReport,
+  TextIndexRepairReport,
 } from "./types.js";
 
 import type {
@@ -37,6 +42,7 @@ import type {
   GraphFilterOptions,
   GraphNodeInput,
   GraphNodeRecord,
+  MemoryRecord as NativeMemoryRecord,
   RebuildReport,
   SearchExplanation,
   SearchRequest as NativeSearchRequest,
@@ -258,6 +264,16 @@ export interface NativeClientBinding {
   ): Promise<GraphRagResult>;
   vacuum(): Promise<VacuumReport>;
   reopen(path?: string): Promise<void>;
+
+  // Export / import / text index (FIND-1094)
+  exportAll(path: string): Promise<ExportReport>;
+  exportNamespace(path: string, namespace: string, filter?: FilterSpec): Promise<ExportReport>;
+  importRecords(records: MemoryRecord[]): Promise<ImportReport>;
+  importFile(path: string): Promise<ImportReport>;
+  reindexHnswFromText(namespace: string, pageSize?: number): Promise<IndexRebuildReport>;
+  auditTextIndex(namespace?: string): Promise<TextIndexAuditReport>;
+  auditTextIndexDeep(namespace?: string): Promise<TextIndexAuditReport>;
+  repairTextIndex(): Promise<TextIndexRepairReport>;
 
   // Cognitive layer (FIND-1092)
   memoryRecall(options: MemoryRecallOptions): Promise<MemoryRecallResult | null>;
@@ -1011,6 +1027,147 @@ export class NativeVantaDB implements NativeClientBinding {
   async memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord> {
     this._assertOpen();
     return this._native("memoryReinforce", () => this.inner.memoryReinforce(hit, outcome));
+  }
+
+  /**
+   * Export every namespace to a JSONL file (FIND-1094). Same engine call as
+   * {@link checkpointSave} (`export_all`), exposed under the WASM parity name.
+   *
+   * @param path - Destination JSONL path (a `.manifest.json` sidecar is
+   *   written next to it).
+   * @returns The export report.
+   * @throws {DbError} If the instance is closed or the export fails.
+   */
+  async exportAll(path: string): Promise<ExportReport> {
+    this._assertOpen();
+    return this._native(
+      "exportAll",
+      async () => (await this.inner.checkpointSave(path)) as ExportReport,
+    );
+  }
+
+  /**
+   * Export one namespace to a JSONL file (FIND-1094).
+   *
+   * @param path - Destination JSONL path.
+   * @param namespace - Namespace to export.
+   * @param filter - Optional AND-combined metadata filter.
+   * @returns The export report.
+   * @throws {DbError} If the instance is closed, the filter is invalid or the
+   *   export fails.
+   */
+  async exportNamespace(
+    path: string,
+    namespace: string,
+    filter?: FilterSpec,
+  ): Promise<ExportReport> {
+    this._assertOpen();
+    return this._native(
+      "exportNamespace",
+      async () =>
+        (await this.inner.exportNamespace(path, namespace, filter as unknown)) as ExportReport,
+    );
+  }
+
+  /**
+   * Import memory records from an array (FIND-1094). Existing keys are not
+   * overwritten; the report counts inserted/skipped/errors.
+   *
+   * @param records - Full memory records (as returned by the query surface).
+   * @returns The import report.
+   * @throws {DbError} If the instance is closed, a record is malformed or the
+   *   import fails.
+   */
+  async importRecords(records: MemoryRecord[]): Promise<ImportReport> {
+    this._assertOpen();
+    return this._native(
+      "importRecords",
+      async () =>
+        // The native d.ts types u128 fields as number; this SDK keeps the
+        // string|number wire fidelity (AST-010). Same JSON at runtime.
+        (await this.inner.importRecords(
+          records as unknown as NativeMemoryRecord[],
+        )) as ImportReport,
+    );
+  }
+
+  /**
+   * Import records from a JSONL file (FIND-1094). Unlike {@link checkpointLoad}
+   * (which quarantines by default), this is the WASM-parity import: content is
+   * trusted as-is (`quarantine: false`).
+   *
+   * @param path - JSONL file to import.
+   * @returns The import report.
+   * @throws {DbError} If the instance is closed or the import fails.
+   */
+  async importFile(path: string): Promise<ImportReport> {
+    this._assertOpen();
+    return this._native(
+      "importFile",
+      async () => (await this.inner.checkpointLoad(path, false)) as ImportReport,
+    );
+  }
+
+  /**
+   * Rebuild the HNSW index from the text records of a namespace, paged to
+   * bound memory (FIND-1094).
+   *
+   * @param namespace - Namespace whose records carry the vectors.
+   * @param pageSize - Records per page (the core caps it).
+   * @returns The rebuild report.
+   * @throws {DbError} If the instance is closed or the rebuild fails.
+   */
+  async reindexHnswFromText(namespace: string, pageSize?: number): Promise<IndexRebuildReport> {
+    this._assertOpen();
+    return this._native(
+      "reindexHnswFromText",
+      async () => (await this.inner.reindexHnswFromText(namespace, pageSize)) as IndexRebuildReport,
+    );
+  }
+
+  /**
+   * Read-only text-index consistency audit (FIND-1094).
+   *
+   * @param namespace - Optional namespace filter.
+   * @returns The audit report (`status` is `ok` or `repair_recommended`).
+   * @throws {DbError} If the instance is closed or the audit fails.
+   */
+  async auditTextIndex(namespace?: string): Promise<TextIndexAuditReport> {
+    this._assertOpen();
+    return this._native(
+      "auditTextIndex",
+      async () => (await this.inner.auditTextIndex(namespace)) as TextIndexAuditReport,
+    );
+  }
+
+  /**
+   * Deep text-index audit: also verifies values, positions, term frequencies
+   * and document lengths (FIND-1094).
+   *
+   * @param namespace - Optional namespace filter.
+   * @returns The audit report with `deep_audit: true`.
+   * @throws {DbError} If the instance is closed or the audit fails.
+   */
+  async auditTextIndexDeep(namespace?: string): Promise<TextIndexAuditReport> {
+    this._assertOpen();
+    return this._native(
+      "auditTextIndexDeep",
+      async () => (await this.inner.auditTextIndexDeep(namespace)) as TextIndexAuditReport,
+    );
+  }
+
+  /**
+   * Repair the text index from canonical records (FIND-1094).
+   *
+   * @returns The repair report.
+   * @throws {DbError} If the instance is closed or the repair fails.
+   */
+  async repairTextIndex(): Promise<TextIndexRepairReport> {
+    this._assertOpen();
+    return this._native(
+      "repairTextIndex",
+      async () => (await this.inner.repairTextIndex()) as TextIndexRepairReport,
+    );
   }
 
   /**

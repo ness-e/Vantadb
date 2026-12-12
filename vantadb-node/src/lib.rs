@@ -1623,6 +1623,111 @@ impl VantaDB {
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 
+    /// Export one namespace to a JSONL file (parity with the WASM
+    /// `export_namespace`, FIND-1094). `filter` is an optional AND-combined
+    /// metadata filter (`[{field, op, value}]`).
+    #[napi(ts_return_type = "Promise<ExportReport>")]
+    pub async fn export_namespace(
+        &self,
+        path: String,
+        namespace: String,
+        filter: Option<Value>,
+    ) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let filter = match filter.as_ref() {
+            Some(value) if !value.is_null() => Some(parse_filter_items(value)?),
+            _ => None,
+        };
+        let out = spawn_blocking(move || engine.export_namespace(&path, &namespace, filter)).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Import memory records from a JSON array (parity with the WASM
+    /// `import_records`, FIND-1094). Each item is a full `MemoryRecord` (as
+    /// returned by the query surface); existing keys are not overwritten.
+    #[napi(ts_return_type = "Promise<ImportReport>")]
+    pub async fn import_records(
+        &self,
+        #[napi(ts_arg_type = "MemoryRecord[]")] records: Value,
+    ) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let arr = records
+            .as_array()
+            .ok_or_else(|| Error::from_reason("records must be an array"))?;
+        let records = arr
+            .iter()
+            .cloned()
+            .map(|value| {
+                serde_json::from_value::<vantadb::sdk::MemoryRecord>(normalize_integral_numbers(
+                    value,
+                ))
+                .map_err(|e| Error::from_reason(format!("record must be a MemoryRecord: {e}")))
+            })
+            .collect::<napi::Result<Vec<_>>>()?;
+        if records.len() > vantadb::MAX_BATCH_SIZE {
+            return Err(napi::Error::new(
+                napi::Status::InvalidArg,
+                format!(
+                    "record batch size {} exceeds max {}",
+                    records.len(),
+                    vantadb::MAX_BATCH_SIZE
+                ),
+            ));
+        }
+        let out = spawn_blocking(move || engine.import_records(records, false)).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Paginated HNSW rebuild from the text records of a namespace (parity
+    /// with the WASM `reindex_hnsw_from_text`, FIND-1094). `pageSize` defaults
+    /// to the core's page size.
+    #[napi(ts_return_type = "Promise<TextIndexRepairReport>")]
+    pub async fn reindex_hnsw_from_text(
+        &self,
+        namespace: String,
+        page_size: Option<u32>,
+    ) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let page_size = page_size.map(|n| n as usize);
+        let out =
+            spawn_blocking(move || engine.reindex_hnsw_from_text(&namespace, page_size)).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Text-index consistency audit for an optional namespace (parity with
+    /// the WASM `audit_text_index`, FIND-1094).
+    #[napi(ts_return_type = "Promise<TextIndexAuditReport>")]
+    pub async fn audit_text_index(&self, namespace: Option<String>) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let out = spawn_blocking(move || engine.audit_text_index(namespace.as_deref())).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Deep text-index audit (verifies postings against records) for an
+    /// optional namespace (parity with the WASM `audit_text_index_deep`,
+    /// FIND-1094).
+    #[napi(ts_return_type = "Promise<TextIndexAuditReport>")]
+    pub async fn audit_text_index_deep(&self, namespace: Option<String>) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let out = spawn_blocking(move || engine.audit_text_index_deep(namespace.as_deref())).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Repair the text index from the records (parity with the WASM
+    /// `repair_text_index`, FIND-1094).
+    #[napi(ts_return_type = "Promise<TextIndexRepairReport>")]
+    pub async fn repair_text_index(&self) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let out = spawn_blocking(move || engine.repair_text_index()).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
     /// Verify a JSONL export against its `<path>.manifest.json` sidecar
     /// (MEMG-15, FIND-1093). Same report as the Python `verify_export_integrity`:
     /// `{schema_version, path, status, expected_sha256, actual_sha256, records,
@@ -2010,6 +2115,33 @@ fn build_config(path: &str, options: Option<&Value>) -> napi::Result<Config> {
         }
     }
     Ok(config)
+}
+
+/// Normalize integral JSON floats to integers (recursively).
+///
+/// JS numbers are all f64: a u64 field that round-trips through JS (e.g.
+/// `created_at_ms` from `get()`) comes back as `1797036758841.0`, which
+/// serde_json refuses to deserialize into `u64` ("invalid type: floating
+/// point ... expected u64"). Coercing integral floats keeps the wire faithful
+/// for integer fields and is a no-op for real fractions (scores, confidence).
+fn normalize_integral_numbers(value: Value) -> Value {
+    match value {
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() && f.fract() == 0.0 && (0.0..=u64::MAX as f64).contains(&f) => {
+                Value::Number(serde_json::Number::from(f as u64))
+            }
+            _ => Value::Number(n),
+        },
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(normalize_integral_numbers).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, normalize_integral_numbers(v)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 fn parse_memory_input(value: &Value) -> napi::Result<MemoryInput> {
@@ -2777,6 +2909,25 @@ mod tests {
         });
         let input = parse_memory_input(&raw).expect("record parses");
         assert_eq!(input.sparse_vector.unwrap().0.get(&9), Some(&0.5_f32));
+    }
+
+    #[test]
+    fn normalize_integral_numbers_coerces_js_floats_only() {
+        let raw = json!({
+            "created_at_ms": 1797036758841.0,
+            "confidence": 0.5,
+            "exact": 1.0,
+            "nested": [2.0, { "version": 3.0 }],
+            "label": "x",
+        });
+        let out = normalize_integral_numbers(raw);
+        assert!(out["created_at_ms"].is_u64(), "integral float becomes u64");
+        assert_eq!(out["created_at_ms"], json!(1797036758841_u64));
+        assert!(out["confidence"].is_f64(), "real fraction untouched");
+        assert_eq!(out["exact"], json!(1_u64));
+        assert_eq!(out["nested"][0], json!(2_u64));
+        assert_eq!(out["nested"][1]["version"], json!(3_u64));
+        assert_eq!(out["label"], json!("x"));
     }
 
     #[test]

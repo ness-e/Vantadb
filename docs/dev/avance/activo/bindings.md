@@ -3742,3 +3742,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - `FIND-1093` - paridad: `verify_export_integrity` y `embed_texts` reales en la ruta nativa (smoke
   ok/fail-closed honesto); ruta WASM fail-closed justificada (sin fs ni provider) · review degradado
   con waiver
+
+- `FIND-1094` - paridad: export/import JSONL y audit/repair/reindex de texto en el binding nativo (8
+  rutas con smoke); normalizacion de floats integrales de JS con test · review degradado con waiver
