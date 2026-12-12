@@ -81,9 +81,9 @@ try {
     join(app, "wasm-entry.mjs"),
     [
       'import { Client } from "vantadb";',
-      "const db = Client.create();",
-      'db.put({ namespace: "browser", key: "k", payload: "hello" });',
-      "db.close();",
+      'const db = await Client.open({ backend: "wasm" });',
+      'await db.put({ namespace: "browser", key: "k", payload: "hello" });',
+      "await db.close();",
       'console.log("BROWSER SMOKE OK");',
       "",
     ].join("\n"),
