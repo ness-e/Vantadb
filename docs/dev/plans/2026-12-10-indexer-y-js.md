@@ -66,7 +66,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 | FIND-1034 | 0    | `src/sdk/builder.rs` · `src/audit.rs`                                                                                                              | —                                       | `cargo test -p vantadb --lib audit`                                                              | `docs/dev/tasks/FIND-1034.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | JS-01     | 0    | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11)          | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md`     | 3d       | 🔴       | 🔴        | 🟦      | ✅ COMPLETED   |
 | FIND-1091 | 1    | `vantadb-node/src/`                                                                                                                                | JS-01                                   | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1091.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| FIND-1092 | 2    | `vantadb-ts/src/`                                                                                                                                  | FIND-1091                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1092.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
+| FIND-1092 | 2    | `vantadb-ts/src/`                                                                                                                                  | FIND-1091                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1092.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1093 | 3    | `vantadb-ts/src/` · `vantadb-node/src/`                                                                                                            | FIND-1092                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1093.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1094 | 4    | `vantadb-node/src/`                                                                                                                                | FIND-1093                               | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1094.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1095 | 5    | `docs/api/BINDINGS_NAMESPACES.md` · `docs/api/parity.md`                                                                                           | FIND-1091..1094                         | `node scripts/docs/check-links.mjs`                                                              | `docs/dev/tasks/FIND-1095.md` | 1d       | 🟢       | 🟢        | 🟦      | ⬜ PENDING     |
@@ -1621,6 +1621,25 @@ evidencia:
   - claim: el id u128 viaja como string; evidencia: SearchHit usa u128_serde; confianza: alta
 artefactos: vantadb-node/src/lib.rs, vantadb-node/dts-header.d.ts, vantadb-node/index.d.ts
 invariantes: validacion del vector en el core; operacion en spawn_blocking; top_k con clamp compartido
+deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1092 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
+Objetivo activo: FIND-1092: capa cognitiva envuelta en TS
+Estado: completed
+Última acción: NativeVantaDB.memoryRecall/contextAssemble/memoryConsolidate/memoryReinforce con tipos derivados de vanta-memory; tsc 0 y smoke runtime de las 4 rutas
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cd vantadb-ts && npx tsc --noEmit -> 0; smoke: contextAssemble {mode:None,3 msgs}; memoryRecall null; consolidate not-idle; reinforce sin identidad
+evidencia:
+  - claim: las 4 APIs cognitivas del nativo quedan envueltas y tipadas; evidencia: src/native.ts (interfaces + metodos) y smoke; confianza: alta
+  - claim: contextAssemble no exige DB abierta (funcion pura); evidencia: docstring nativo + ausencia de _assertOpen; confianza: alta
+artefactos: vantadb-ts/src/native.ts
+invariantes: recall null nunca bloque vacio; consolidate fail-closed; reinforce rechaza tokens/hits invalidos; el nativo no entra al bundle browser
 deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===

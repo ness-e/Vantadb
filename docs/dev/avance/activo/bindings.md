@@ -3734,3 +3734,7 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-1091` - paridad: `searchVector` en el binding nativo con la forma del wasm
   (`{node_id, distance}`); .node reconstruido y smoke real · review degradado con waiver
+
+- `FIND-1092` - paridad: capa cognitiva envuelta en TS (`memoryRecall`, `contextAssemble`,
+  `memoryConsolidate`, `memoryReinforce`) con tipos derivados de `vanta-memory` · review degradado
+  con waiver

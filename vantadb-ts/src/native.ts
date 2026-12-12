@@ -94,6 +94,143 @@ export interface VacuumReport {
   success: boolean;
 }
 
+// ── Cognitive layer (FIND-1092) ─────────────────────────────────────────
+// Typed wrappers over the native `VantaCognitiveAPI` facade. The wire shapes
+// mirror `vanta-memory`: `AutoRecallParams`/`RecallResult`
+// (`core/hooks/auto_recall.rs`), `ChatMessage`/`AssembleOutput`
+// (`context_engine/`), `DreamRun` (`core/dream/mod.rs`) and `ReinforceOutcome`.
+
+/** Cross-session reach of the L1 recall pool (D22). */
+export type RecallScope = "session" | "agent" | "team";
+
+/** Search strategy executed (after resource degradation). */
+export type RecallMode = "keyword" | "embedding" | "hybrid";
+
+/** One recalled L1 memory with its keyword-overlap score. */
+export interface RecalledMemory {
+  content: string;
+  score: number;
+  /** Serialized `MemoryType` tag (`persona`, `episodic`, ...). */
+  type: string;
+  /** Source namespace the memory was read from (VER-04 audit). */
+  source_namespace?: string;
+  /** Source record key inside `source_namespace` (VER-04 audit). */
+  source_key?: string;
+}
+
+/** Governance summary of one recall pass (VER-04): fed vs denied namespaces. */
+export interface RecallGovernance {
+  sources: string[];
+  denied: string[];
+}
+
+/** Options of `NativeVantaDB.memoryRecall` (`AutoRecallParams` + config subset). */
+export interface MemoryRecallOptions {
+  /** Text of the turn to recall against. */
+  user_text: string;
+  /** Session whose L1 records seed the pool. */
+  session_key: string;
+  scope?: RecallScope;
+  max_results?: number;
+  min_overlap?: number;
+  team_id?: string;
+  agent_id?: string;
+  /** Namespace prefixes allowed to feed the injection (empty = all). */
+  allow_prefixes?: string[];
+  /** Opt into the composite re-rank (S8/FIND-320). */
+  trust_aware?: boolean;
+  /** Epoch ms (default: wall clock); only feeds the opt-in path. */
+  now_ms?: number;
+}
+
+/** Result of one auto-recall pass; `null` means "nothing to inject". */
+export interface MemoryRecallResult {
+  /** L1 context to prepend to the user prompt. */
+  prepend_context: string | null;
+  /** Stable context to append to the system prompt (cacheable). */
+  append_system_context: string | null;
+  recalled_memories: RecalledMemory[];
+  persona: string | null;
+  effective_mode: RecallMode;
+  governance: RecallGovernance;
+}
+
+/** Role of a chat message (`ChatRole` wire enum). */
+export type ChatRole = "system" | "user" | "assistant" | "tool_call" | "tool_result";
+
+/** One message of a chat history (`ChatMessage`). */
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+  /** Optional wire id (e.g. a tool-call id) for the offload cursor. */
+  id?: string;
+}
+
+/** Aggressiveness of the last compaction pass (native `Debug` name of `CompactionMode`). */
+export type CompactionMode = "None" | "Mild" | "Aggressive" | "Emergency";
+
+/** Options of `NativeVantaDB.contextAssemble` (pure function, no engine state). */
+export interface ContextAssembleOptions {
+  messages: ChatMessage[];
+  /** Positive token budget for the compacted history. */
+  token_budget: number;
+  /** Leading messages never compacted. */
+  protected_prefix?: number;
+  /** Compaction ratio override (> 0). */
+  compaction_ratio?: number;
+  /** Minimum messages kept. */
+  min_keep?: number;
+}
+
+/** Result of one compaction pass. */
+export interface ContextAssembleResult {
+  messages: ChatMessage[];
+  report: {
+    mode: CompactionMode;
+    msgs_conserved: number;
+    msgs_before: number;
+    tokens_before: number;
+    tokens_after: number;
+  };
+  /** True iff the aggressive pass ran (feed back with `apply_boundary`). */
+  has_boundary: boolean;
+}
+
+/** Options of `NativeVantaDB.memoryConsolidate` (dream primitives). */
+export interface ConsolidateOptions {
+  session_id: string;
+  /** Epoch ms of the run. */
+  now_ms: number;
+  /** Last activity of the session (default: `now_ms`). */
+  last_active_at_ms?: number;
+  /** Idle threshold before consolidating. */
+  idle_threshold_ms?: number;
+}
+
+/** Provenance of a resolved contradiction. */
+export interface ContradictionProvenance {
+  [key: string]: unknown;
+}
+
+/** One LLM-free consolidation run (`DreamRun`). */
+export interface DreamRun {
+  run_id: string;
+  session_id: string;
+  started_at_ms: number;
+  ended_at_ms: number;
+  inputs_scanned: number;
+  input_ids: string[];
+  merged_ids: string[];
+  contradicted_ids: ContradictionProvenance[];
+  normalized_count: number;
+  runner_label: string;
+  /** Consolidated records written to `dream/<session>/<run_id>`. */
+  consolidated: MemoryRecord[];
+}
+
+/** Wire names of `ReinforceOutcome` (unknown tokens are rejected). */
+export type ReinforceOutcome = "used" | "corrected" | "unused";
+
 /**
  * Interface representing the complete contractual surface of the native VantaDB
  * client (`NativeVantaDB`). Ensures parity between the TypeScript SDK wrapper
@@ -121,6 +258,15 @@ export interface NativeClientBinding {
   ): Promise<GraphRagResult>;
   vacuum(): Promise<VacuumReport>;
   reopen(path?: string): Promise<void>;
+
+  // Cognitive layer (FIND-1092)
+  memoryRecall(options: MemoryRecallOptions): Promise<MemoryRecallResult | null>;
+  contextAssemble(
+    options: ContextAssembleOptions,
+    abort?: AbortHandle | undefined | null,
+  ): Promise<ContextAssembleResult>;
+  memoryConsolidate(options: ConsolidateOptions): Promise<DreamRun>;
+  memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord>;
 
   // Versions (FIND-359)
   versions(namespace: string, key: string): Promise<MemoryRecord[]>;
@@ -816,6 +962,73 @@ export class NativeVantaDB implements NativeClientBinding {
         abort ?? undefined,
       ),
     );
+  }
+
+  /**
+   * One auto-recall pass over L1/session/agent/team memory (MEMG-24,
+   * FIND-1092): keyword/embedding/hybrid recall with governance.
+   *
+   * @param options - Turn text, session key and the optional scope/config
+   *   subset (`scope`, `max_results`, `min_overlap`, `team_id`, `agent_id`,
+   *   `allow_prefixes`, `trust_aware`, `now_ms`).
+   * @returns The recall result, or `null` when there is nothing to inject
+   *   (never an empty block).
+   * @throws {DbError} If the instance is closed or the recall fails.
+   */
+  async memoryRecall(options: MemoryRecallOptions): Promise<MemoryRecallResult | null> {
+    this._assertOpen();
+    return this._native("memoryRecall", () => this.inner.memoryRecall(options));
+  }
+
+  /**
+   * Compact a chat history under a token budget (FIND-1092). Pure function:
+   * no engine state, so it works even while the database is closing.
+   *
+   * @param options - History, positive token budget and optional compaction
+   *   knobs (`protected_prefix`, `compaction_ratio`, `min_keep`).
+   * @param abort - Optional cooperative `AbortHandle` (same detach semantics
+   *   as `query`).
+   * @returns The compacted history plus its report.
+   * @throws {DbError} If `token_budget` is not a positive integer or the
+   *   compaction fails.
+   */
+  async contextAssemble(
+    options: ContextAssembleOptions,
+    abort?: AbortHandle | undefined | null,
+  ): Promise<ContextAssembleResult> {
+    return this._native("contextAssemble", () =>
+      this.inner.contextAssemble(options, abort ?? undefined),
+    );
+  }
+
+  /**
+   * LLM-free consolidation pass over one session (FIND-1092; dream
+   * primitives: dedup, contradiction provenance, date normalization).
+   *
+   * @param options - Session id, `now_ms` and the optional idle knobs.
+   * @returns The consolidation run (consolidated records live under
+   *   `dream/<session>/<run_id>`, never replacing the originals).
+   * @throws {DbError} If the instance is closed, the session is not idle
+   *   (fail-closed) or the run fails.
+   */
+  async memoryConsolidate(options: ConsolidateOptions): Promise<DreamRun> {
+    this._assertOpen();
+    return this._native("memoryConsolidate", () => this.inner.memoryConsolidate(options));
+  }
+
+  /**
+   * Reinforce one recalled memory (FIND-1092).
+   *
+   * @param hit - A `recalled_memories[]` item from {@link memoryRecall}.
+   * @param outcome - `used` | `corrected` | `unused` (unknown tokens are
+   *   rejected by the binding, never inferred).
+   * @returns The updated record.
+   * @throws {DbError} If the instance is closed, the hit is malformed or the
+   *   outcome token is unknown.
+   */
+  async memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord> {
+    this._assertOpen();
+    return this._native("memoryReinforce", () => this.inner.memoryReinforce(hit, outcome));
   }
 
   /**
