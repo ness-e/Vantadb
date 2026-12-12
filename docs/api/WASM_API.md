@@ -25,7 +25,7 @@ semantics (notably the **score vs distance** convention, WSM-10).
 
 | Layer | Lives in | Purpose |
 |---|---|---|
-| **Binding types (canonical WASM surface)** | [`vantadb-wasm/src/vantadb_wasm.dts`](../../vantadb-wasm/src/vantadb_wasm.d.ts) | Hand-written TypeScript declarations of every wasm-bindgen export. Source of truth for the JS-visible shape. |
+| **Binding types (canonical WASM surface)** | [`vantadb/wasm/src/vantadb_wasm.dts`](../../vantadb/wasm/src/vantadb_wasm.d.ts) | Hand-written TypeScript declarations of every wasm-bindgen export. Source of truth for the JS-visible shape. |
 | **Wrapper API (TS ergonomics layer)** | [`TS_SDK.md`](TS_SDK.md) | The `vantadb-ts` package — typed methods, async wrappers, sub-client accessors. |
 | **Runtime (browser console build)** | [`WASM_STANDALONE.md`](WASM_STANDALONE.md) + [`WASM_PERSISTENCE.md`](WASM_PERSISTENCE.md) | How to build / run the standalone browser console; OPFS / IndexedDB / Worker backends. |
 
@@ -92,7 +92,7 @@ The WASM binding carries the v2 memory wire natively:
 The full rationale and the pinned-CI tests live in
 [`TS_SDK.md` → "Score, not distance (W1/API-02)"](TS_SDK.md#score-not-distance-w1api-02-supersedes-code-091).
 The Node-side rationale is documented inline in
-[`vantadb-node/src/lib.rs` `search()` docstring](../../vantadb-node/src/lib.rs).
+[`vantadb/native/src/lib.rs` `search()` docstring](../../vantadb/native/src/lib.rs).
 The cross-binding parity note for the bindings namespace map is in
 [`BINDINGS_NAMESPACES.md`](BINDINGS_NAMESPACES.md#score-vs-distance-convention-code-091--wsm-10).
 
@@ -102,7 +102,7 @@ The cross-binding parity note for the bindings namespace map is in
   [`TS_SDK.md`](TS_SDK.md). The score-vs-distance section is at the top of
   the `search()` reference.
 - **Calling the WASM binding directly from JS?** Read this file, then the
-  binding types file [`vantadb-wasm/src/vantadb_wasm.d.ts`](../../vantadb-wasm/src/vantadb_wasm.d.ts).
+  binding types file [`vantadb/wasm/src/vantadb_wasm.d.ts`](../../vantadb/wasm/src/vantadb_wasm.d.ts).
 - **Building the standalone browser console?** See
   [`WASM_STANDALONE.md`](WASM_STANDALONE.md).
 - **Persistence backends (OPFS / IDB / Worker)?** See

@@ -8,7 +8,7 @@
  * declared fallback path — same kernel, no parallelism).
  *
  * Prerequisites:
- *   pwsh vantadb-wasm/threads-kernel/build.ps1     # builds the .wasm
+ *   pwsh vantadb/wasm/threads-kernel/build.ps1     # builds the .wasm
  *
  * Usage:
  *   node benchmarks/wasm_threads_bench.mjs [options]
@@ -38,7 +38,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DEFAULT_WASM = path.join(
   ROOT,
-  "vantadb-wasm",
+  "vantadb",
+  "wasm",
   "threads-kernel",
   "target",
   "wasm32-unknown-unknown",
@@ -220,7 +221,7 @@ function median(values) {
 async function main() {
   if (!fs.existsSync(WASM_PATH)) {
     console.error(`wasm module not found: ${WASM_PATH}`);
-    console.error("Build it first: pwsh vantadb-wasm/threads-kernel/build.ps1");
+    console.error("Build it first: pwsh vantadb/wasm/threads-kernel/build.ps1");
     process.exit(2);
   }
 

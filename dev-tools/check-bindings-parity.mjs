@@ -17,17 +17,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Repo root from the script location, not cwd: the gate runs from the repo
-// root in CI but also from `vantadb-ts/` (and from the pre-commit hook).
+// root in CI but also from `vantadb/ts/` (and from the pre-commit hook).
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "docs/api/bindings-parity.json");
 
 const SURFACES = {
-  wasm: [{ file: "vantadb-wasm/src/vantadb_wasm.d.ts", cls: "Client" }],
-  native: [{ file: "vantadb-node/index.d.ts", cls: "VantaDb" }],
+  wasm: [{ file: "vantadb/wasm/src/vantadb_wasm.d.ts", cls: "Client" }],
+  native: [{ file: "vantadb/native/index.d.ts", cls: "VantaDb" }],
   ts: [
-    { file: "vantadb-ts/src/vantadb.ts", cls: "Client" },
-    { file: "vantadb-ts/src/native.ts", cls: "NativeVantaDB" },
-    { file: "vantadb-ts/src/client.ts", cls: "Client" },
+    { file: "vantadb/ts/src/vantadb.ts", cls: "Client" },
+    { file: "vantadb/ts/src/native.ts", cls: "NativeVantaDB" },
+    { file: "vantadb/ts/src/client.ts", cls: "Client" },
   ],
 };
 

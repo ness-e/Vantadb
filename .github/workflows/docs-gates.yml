@@ -1,4 +1,4 @@
-name: 'GATES: Docs - lint, links, secrets, API surface, examples, rustdoc'
+name: "GATES: Docs - lint, links, secrets, API surface, examples, rustdoc"
 
 # CI-08 Step 4 (SRV-10.md tabla migracion): consolida 6 workflows (16 jobs 1:1
 # tras fusionar docs-secrets×2 y retirar lint-markdown subsumido por baseline 0).
@@ -67,7 +67,7 @@ on:
   pull_request:
     branches: [main, develop]
   schedule:
-    - cron: '23 7 * * 1'
+    - cron: "23 7 * * 1"
   workflow_dispatch:
 
 # FIND-771: en `push` NO se cancela; en `pull_request` SI. No es una concesion:
@@ -155,7 +155,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      PATTERNS: '^(docs/|scripts/|src/|tests/|vantadb-python/vantadb_py/|vantadb-python/vantadb/|vantadb-ts/src/|vantadb-ts/package\.json$|vantadb-node/package\.json$|vantadb-[^/]+/|vanta-memory/|vanta-proxy/|providers/|\.github/workflows/|\.github/actions/|Cargo\.toml$|Cargo\.lock$|README\.md$|llms\.txt$|\.github/markdownlint-cli2\.yaml$|release-manifest\.json$|cliff\.toml$)'
+      PATTERNS: '^(docs/|scripts/|src/|tests/|vantadb-python/vantadb_py/|vantadb-python/vantadb/|vantadb/ts/src/|vantadb/ts/package\.json$|vantadb/native/package\.json$|vantadb-[^/]+/|vanta-memory/|vanta-proxy/|providers/|\.github/workflows/|\.github/actions/|Cargo\.toml$|Cargo\.lock$|README\.md$|llms\.txt$|\.github/markdownlint-cli2\.yaml$|release-manifest\.json$|cliff\.toml$)'
     outputs:
       # Lo consume el `if:` de los 3 jobs caros. Sin esta declaracion,
       # `needs.docs-scope.outputs.docs` no existe para actionlint ni para el
@@ -325,7 +325,7 @@ jobs:
           echo "All tracked API doc headers match workspace version $VER."
 
   # FIND-230: the sibling of `check-api-version` for npm packaging. A stale
-  # `vantadb-ts/package.json` made the 0.8.0 tag ask npm for an already
+  # `vantadb/ts/package.json` made the 0.8.0 tag ask npm for an already
   # published version, so release-npm-61 skipped the publish in a green run
   # (run 37045932895). Pure string comparison, no network, no build.
   check-npm-versions:
@@ -542,10 +542,12 @@ jobs:
       # is easier to hold than a rule set; markdownlint's own --fix is
       # deliberately not used, because these files are hand-written prose.
       - name: Lint
-        run: npx markdownlint-cli2 --config .github/markdownlint-cli2.yaml "docs/**/*.md" 2>&1 | tee /tmp/lint.txt || true
+        run:
+          npx markdownlint-cli2 --config .github/markdownlint-cli2.yaml "docs/**/*.md" 2>&1 | tee
+          /tmp/lint.txt || true
       - name: Fail if the error count exceeds the recorded baseline
         env:
-          BASELINE: '0'
+          BASELINE: "0"
         run: |
           # A missing/empty log is not "0 errors" — fail loudly instead of
           # reporting a green gate on a log that was never written.
@@ -641,7 +643,9 @@ jobs:
 
       - name: Machine-readable report on failure
         if: failure() && steps.base.outputs.sha != ''
-        run: node scripts/docs/check-api-docs.mjs --changed "${{ steps.base.outputs.sha }}..HEAD" --json
+        run:
+          node scripts/docs/check-api-docs.mjs --changed "${{ steps.base.outputs.sha }}..HEAD"
+          --json
         continue-on-error: true # CATEGORY: INFORMATIONAL - extra detail for a red build; the gate step already failed
   doc-examples:
     # FIND-816: de los 3 jobs caros (84 % del coste medido de este fichero), es
@@ -677,13 +681,13 @@ jobs:
         with:
           # FIND-963: restore-only. 2 entradas de 231 MB para un job que ejecuta
           # ejemplos de documentacion; no esta en ningun ruleset.
-          save-if: 'false'
+          save-if: "false"
           install-system-deps: true
           swap-mb: 4096
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.11'
+          python-version: "3.11"
           cache: pip
 
       - name: Build vantadb_py wheel (maturin)
@@ -733,7 +737,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.11'
+          python-version: "3.11"
       - name: Install pydoclint (pinned)
         run: python -m pip install pydoclint==0.11.0
       - name: Docstrings must match signatures (numpy style)
@@ -779,8 +783,8 @@ jobs:
     # prefiere el ahorro, el precio es el agujero de FIND-787 en un required.
     needs: [docs-scope]
     if: >-
-      (github.event_name != 'schedule') &&
-      (needs.docs-scope.outputs.docs == 'true' || needs.docs-scope.result != 'success')
+      (github.event_name != 'schedule') && (needs.docs-scope.outputs.docs == 'true' ||
+      needs.docs-scope.result != 'success')
 
     name: Generate API reference (rustdoc)
     runs-on: ubuntu-latest
@@ -799,7 +803,7 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           toolchain: 1.95.0
-          components: ''
+          components: ""
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: true
@@ -917,7 +921,7 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           toolchain: 1.95.0
-          components: ''
+          components: ""
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: true

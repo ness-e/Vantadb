@@ -3773,3 +3773,5 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-1102` - fase 2 del facade async: superficie comun completa delegada en ambos backends y
   backend-especificos con `NOT_SUPPORTED` · review degradado con waiver
+
+- `FIND-1101` - layout unificado `vantadb/{ts,wasm,native}` (222 ficheros, gates completos verdes salvo docs-coverage preexistente) · review degradado con waiver

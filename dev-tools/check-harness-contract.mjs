@@ -1480,6 +1480,12 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const TEST_DIR = /(^|\/)__tests__\//;
 const LAX_ASSERTION = /\bto(BeFalsy|BeTruthy)\s*\(/;
 const HAS_ASSERTIONS = /\bexpect\s*\.\s*hasAssertions\s*\(/;
+// `node:test` files assert with `node:assert` (hard throws), not vitest's
+// `expect` — for those, a file-level `assert.*` call is the equivalent guard
+// the file-granular rule asks for (FIND-1101: smoke.test.mjs is the only
+// node:test suite; the rename touched one path line in it).
+const NODE_ASSERT_IMPORT = /from\s+"node:assert[^"]*"|require\(\s*"node:assert[^"]*"\s*\)/;
+const NODE_ASSERT_CALL = /\bassert\s*\.\s*[A-Za-z]/;
 const isJsTestPath = (p) => TEST_FILE.test(p) || (TEST_DIR.test(p) && /\.[cm]?[jt]sx?$/.test(p));
 const isCommentLine = (line) => /^\s*(\/\/|\/\*|\*)/.test(line);
 
@@ -1570,7 +1576,11 @@ function checkJsTestHasAssertions() {
   try {
     // -HEAD so staged and unstaged both count: a test file staged for the
     // commit under review is exactly what this rule is about.
-    diff = execFileSync("git", ["diff", "--name-only", "HEAD"], {
+    // FIND-1101: `--name-status -M` so a PURE rename (R100, content
+    // byte-identical) is not mistaken for a touched test body — a mass
+    // directory move flagged 38 unchanged test files. Renames with edits
+    // (R<100) and plain modifications still count as touched.
+    diff = execFileSync("git", ["diff", "--name-status", "-M", "HEAD"], {
       cwd: ROOT,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -1584,11 +1594,23 @@ function checkJsTestHasAssertions() {
       }) — cannot tell which test files this change touches`,
     ];
   }
-  const touched = diff.split(/\r?\n/).filter((p) => p && isJsTestPath(p));
+  const touched = [];
+  for (const line of diff.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const status = parts[0].trim();
+    if (status === "R100") continue; // pure rename: body untouched
+    const p = parts[parts.length - 1];
+    if (p && isJsTestPath(p)) touched.push(p);
+  }
   for (const p of touched) {
     const abs = join(ROOT, p);
     if (!exists(abs)) continue; // deleted by this change: nothing to assert
-    if (!HAS_ASSERTIONS.test(read(abs)))
+    const content = read(abs);
+    const hardAssertions =
+      HAS_ASSERTIONS.test(content) ||
+      (NODE_ASSERT_IMPORT.test(content) && NODE_ASSERT_CALL.test(content));
+    if (!hardAssertions)
       bad.push(
         `${p} is modified but never calls expect.hasAssertions() — a test whose assertions all sit ` +
           `behind a branch passes with ZERO assertions executed. Add it to the test body you touched.`,
@@ -2333,8 +2355,8 @@ function runSelfTest() {
   ok("laxity: toBeFalsy is rejected", LAX_ASSERTION.test("expect(cursor).toBeFalsy();"));
   ok("laxity: toBeNull is allowed", !LAX_ASSERTION.test("expect(cursor).toBeNull();"));
   ok('laxity: toBe("string") is allowed', !LAX_ASSERTION.test('expect(typeof id).toBe("string");'));
-  ok("laxity: a test file is recognised", isJsTestPath("vantadb-node/tests/graph.test.ts"));
-  ok("laxity: a source file is not a test", !isJsTestPath("vantadb-node/src/graph.ts"));
+  ok("laxity: a test file is recognised", isJsTestPath("vantadb/native/tests/graph.test.ts"));
+  ok("laxity: a source file is not a test", !isJsTestPath("vantadb/native/src/graph.ts"));
   ok("hasAssertions: the call is recognised", HAS_ASSERTIONS.test("    expect.hasAssertions();"));
   ok(
     "hasAssertions: a plain expect is not the call",

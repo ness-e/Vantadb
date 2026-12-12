@@ -4,9 +4,9 @@ import { pathToFileURL } from "node:url";
 import { Client } from "vantadb";
 
 export async function runQuickstart() {
-  const db = Client.create();
+  const db = await Client.open({ backend: "wasm" });
   try {
-    const rec = db.put({
+    const rec = await db.put({
       namespace: "demo/quickstart",
       key: "fact_001",
       payload: "The user prefers concise technical answers.",
@@ -15,10 +15,10 @@ export async function runQuickstart() {
     });
     console.log(`put: ${rec.namespace}/${rec.key}`);
 
-    const got = db.get({ namespace: "demo/quickstart", key: "fact_001" });
+    const got = await db.get({ namespace: "demo/quickstart", key: "fact_001" });
     console.log(`get: ${got.payload}`);
 
-    const hits = db.search({
+    const hits = await db.search({
       namespace: "demo/quickstart",
       query_vector: [0.15, 0.25, 0.35, 0.45],
       text_query: "concise answers",
@@ -29,7 +29,7 @@ export async function runQuickstart() {
     }
     return { put: rec.key, got: got.key, hits: hits.length };
   } finally {
-    db.close();
+    await db.close();
   }
 }
 

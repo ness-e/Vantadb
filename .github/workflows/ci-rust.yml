@@ -287,7 +287,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: rustfmt
           swap-mb: 0
@@ -310,8 +310,8 @@ jobs:
     # Sobre `skipped` como 'Success' requerido, ver el comentario de abajo.
     needs: [rust-scope]
     if: >-
-      !cancelled() && (needs.rust-scope.outputs.rust == 'true' ||
-      needs.rust-scope.result != 'success')
+      !cancelled() && (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result !=
+      'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -322,7 +322,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: false
           install-system-deps: true
@@ -409,9 +409,9 @@ jobs:
     needs: [rust-scope]
     runs-on: ubuntu-latest
     if: >-
-      !cancelled() && github.actor != 'dependabot[bot]' &&
-      (github.ref == 'refs/heads/main' || github.base_ref == 'main') &&
-      (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
+      !cancelled() && github.actor != 'dependabot[bot]' && (github.ref == 'refs/heads/main' ||
+      github.base_ref == 'main') && (needs.rust-scope.outputs.rust == 'true' ||
+      needs.rust-scope.result != 'success')
     timeout-minutes: 30
     concurrency:
       group: semver-${{ github.ref }}
@@ -421,7 +421,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: false
           install-llvm-cov: false
@@ -465,9 +465,9 @@ jobs:
     needs: [rust-scope]
     runs-on: ubuntu-latest
     if: >-
-      !cancelled() && github.actor != 'dependabot[bot]' &&
-      (github.ref == 'refs/heads/main' || github.base_ref == 'main') &&
-      (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
+      !cancelled() && github.actor != 'dependabot[bot]' && (github.ref == 'refs/heads/main' ||
+      github.base_ref == 'main') && (needs.rust-scope.outputs.rust == 'true' ||
+      needs.rust-scope.result != 'success')
     timeout-minutes: 45
     concurrency:
       group: public-api-${{ github.ref }}
@@ -477,7 +477,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           # FIND-953 (2026-12-02): este job llevaba `toolchain: nightly` FLOTANTE
           # y sin `VANTADB_PUBLIC_API_TOOLCHAIN`, asi que su hijo pedia `nightly`
           # a secas. Medido en el PR #295: 11176 lineas de diff, todas
@@ -496,7 +496,9 @@ jobs:
         env:
           # FIND-953: mismo pin para el hijo que genera el rustdoc JSON.
           VANTADB_PUBLIC_API_TOOLCHAIN: nightly-2026-10-01
-        run: cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked --no-tests=fail
+        run:
+          cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked
+          --no-tests=fail
 
   public-api-golden:
     # FIND-925 (2026-12-01): el UNICO test que detecta una ruptura de la API
@@ -573,8 +575,7 @@ jobs:
     name: Public API Golden (develop)
     needs: [rust-scope]
     if: >-
-      !cancelled() &&
-      (github.ref == 'refs/heads/develop' || github.base_ref == 'develop') &&
+      !cancelled() && (github.ref == 'refs/heads/develop' || github.base_ref == 'develop') &&
       (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result != 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -593,7 +594,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           # FIND-931 (2026-12-01): PIN, no `nightly` flotante. El primer run del
           # job (`f7adc6166`) lo demostro: instaló nightly 1.102.0, el golden se
           # habia generado con 1.101.0, y rustc anadio los auto-traits
@@ -608,7 +609,7 @@ jobs:
           install-system-deps: true
           swap-mb: 4096
 
-      - name: Public API golden matches the committed snapshot        # `--status-level pass`: el perfil `default` solo imprime los tests
+      - name: Public API golden matches the committed snapshot # `--status-level pass`: el perfil `default` solo imprime los tests
         # lentos (>60 s: es el `SLOW` de la medicion de arriba). El contrato de
         # FIND-925 exige que el PASS con su tiempo aparezca en el log del run de
         # `develop`, y eso no puede depender de que el test tarde mas de 60 s.
@@ -621,8 +622,8 @@ jobs:
           # a medir el calendario.
           VANTADB_PUBLIC_API_TOOLCHAIN: nightly-2026-10-01
         run: >-
-          cargo nextest run -p vantadb --test public_api --run-ignored
-          ignored-only --locked --status-level pass --no-tests=fail
+          cargo nextest run -p vantadb --test public_api --run-ignored ignored-only --locked
+          --status-level pass --no-tests=fail
 
       # ── FIND-967 (2026-12-03): QUE cambio, no solo QUE COINCIDE ────────────
       # El gate de arriba compara el golden commiteado contra el generado: si el
@@ -743,7 +744,7 @@ jobs:
           printf '%s\n' "$changed"
 
           api=""
-          for p in src/ vantadb-python/ vantadb-ts/ vantadb-server/ vantadb-wasm/; do
+          for p in src/ vantadb-python/ vantadb/ts/ vantadb-server/ vantadb/wasm/; do
             if printf '%s\n' "$changed" | grep -q "^$p"; then
               api="${p%/}"
               break
@@ -804,7 +805,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: true
           install-system-deps: true
@@ -859,8 +860,8 @@ jobs:
         # (`self_index_end_to_end`, 365-820 s debug) actually runs in CI;
         # the profile carries its own slow-timeout override (1200 s).
         run:
-          cargo nextest run --profile audit --features encryption,cli,arrow,tls,opentelemetry
-          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp -p vantadb-code
+          cargo nextest run --profile audit --features encryption,cli,arrow,tls,opentelemetry -p
+          vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp -p vantadb-code
           --locked
 
       # ── Dos invocaciones, UNA huella de features ───────────────────────────
@@ -908,9 +909,9 @@ jobs:
         # `NEXTEST_NO_TESTS=pass` en el entorno no puede convertir este step en
         # verde. Y con una suite por invocacion, el chequeo cubre ESTA suite.
         run: >-
-          cargo nextest run -p vantadb --profile chaos --ignore-default-filter
-          --features "tui,failpoints" --locked --no-tests=fail
-          -E 'test(chaos_integrity_failpoints) or test(chaos_migration)'
+          cargo nextest run -p vantadb --profile chaos --ignore-default-filter --features
+          "tui,failpoints" --locked --no-tests=fail -E 'test(chaos_integrity_failpoints) or
+          test(chaos_migration)'
 
       - name: Feature-gated suite — TUI
         # FIND-1006 (2026-12-06): los 13 tests de `src/tui/` (`src/lib.rs:170`
@@ -927,9 +928,8 @@ jobs:
         # run: 15 passed` con la union, 13 de ellos `tui::*`, 2.14 s de
         # test-time.
         run: >-
-          cargo nextest run -p vantadb --profile chaos --ignore-default-filter
-          --features "tui,failpoints" --locked --no-tests=fail
-          -E 'test(tui)'
+          cargo nextest run -p vantadb --profile chaos --ignore-default-filter --features
+          "tui,failpoints" --locked --no-tests=fail -E 'test(tui)'
 
       - name: Upload test report (failures only)
         if: failure()
@@ -949,7 +949,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: 1.95.0
           components: clippy
           install-nextest: true
@@ -958,8 +958,8 @@ jobs:
       - name: Cargo check (Windows smoke test)
         # FIND-392: -p per default-member + --locked (same coverage as before).
         run:
-          cargo check -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server
-          -p vantadb-mcp --locked
+          cargo check -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
+          --locked
 
       - name: Clippy (Windows)
         # CATEGORY: EXPERIMENTAL — excludes experimental crates.
@@ -971,9 +971,8 @@ jobs:
         shell: pwsh
         # FIND-392: -p per default-member + --locked (same coverage as before).
         run:
-          cargo nextest run --profile ci-windows --features "cli,arrow,tls,opentelemetry"
-          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
-          --locked
+          cargo nextest run --profile ci-windows --features "cli,arrow,tls,opentelemetry" -p vantadb
+          -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp --locked
 
       - name: Upload test report (failures only)
         if: failure()
@@ -993,7 +992,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: clippy
           install-nextest: true
           shared-key: macos-stable
@@ -1009,8 +1008,8 @@ jobs:
       - name: Cargo check (macOS smoke test)
         # FIND-392: -p per default-member + --locked (same coverage as before).
         run:
-          cargo check -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server
-          -p vantadb-mcp --locked
+          cargo check -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
+          --locked
 
       - name: Clippy (macOS)
         # CATEGORY: EXPERIMENTAL — excludes experimental crates.
@@ -1022,9 +1021,8 @@ jobs:
         shell: bash
         # FIND-392: -p per default-member + --locked (same coverage as before).
         run:
-          cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry"
-          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
-          --locked
+          cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry" -p vantadb -p
+          vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp --locked
 
       - name: Upload test report (failures only)
         if: failure()
@@ -1203,7 +1201,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: true
           install-system-deps: true
           swap-mb: 8192
@@ -1227,8 +1225,8 @@ jobs:
       - name: Run the lazy-hook gate (mcp, embed-local only)
         if: matrix.features == 'embed-local'
         run: >-
-          cargo nextest run -p vantadb-mcp --test find927_lazy_embed_hook
-          --features embed-local --profile audit --locked --no-tests=fail
+          cargo nextest run -p vantadb-mcp --test find927_lazy_embed_hook --features embed-local
+          --profile audit --locked --no-tests=fail
 
   test-no-embedding-provider:
     name: Tests (no embedding provider)
@@ -1298,7 +1296,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: true
           install-system-deps: true
           swap-mb: 8192
@@ -1306,9 +1304,9 @@ jobs:
 
       - name: Run the no-provider tests (EGO-07)
         run:
-          cargo nextest run -p vantadb --lib --profile audit --no-default-features
-          --features "fjall" -E "test(/embed_on_put.*without_provider/)"
-          --no-tests=fail --locked --status-level pass
+          cargo nextest run -p vantadb --lib --profile audit --no-default-features --features
+          "fjall" -E "test(/embed_on_put.*without_provider/)" --no-tests=fail --locked
+          --status-level pass
 
   msrv:
     name: MSRV Check (1.95.0)
@@ -1320,7 +1318,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: 1.95.0
           install-nextest: false
           install-llvm-cov: false
@@ -1341,7 +1339,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           install-nextest: false
           install-llvm-cov: false
@@ -1360,7 +1358,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           components: llvm-tools-preview
           install-nextest: true
           install-llvm-cov: true
@@ -1430,9 +1428,9 @@ jobs:
     # FIND-725: the WASM gate decided on `github.event.head_commit.modified`, which
     # holds the files of the LAST commit of the push only. A multi-commit push whose
     # tip was a docs commit skipped the browser tests even when an earlier commit of
-    # the same push touched vantadb-wasm/ (run 45510840907: head `ec1bf9d58` = docs
+    # the same push touched vantadb/wasm/ (run 45510840907: head `ec1bf9d58` = docs
     # => `WASM (wasm-pack browser tests)` reported `skipped`). This job answers
-    # "did the push touch vantadb-wasm/?" over the whole push range and publishes it
+    # "did the push touch vantadb/wasm/?" over the whole push range and publishes it
     # as an output; `wasm-test` consumes it.
     #
     # The trigger was never wrong: `on.push.paths` already uses a two-dot diff of the
@@ -1491,10 +1489,10 @@ jobs:
             exit 0
           fi
 
-          # `--no-renames`: with rename detection a file MOVED out of vantadb-wasm/
+          # `--no-renames`: with rename detection a file MOVED out of vantadb/wasm/
           # prints only its new path — a false negative. `-z` + `quotePath=false`:
-          # git C-quotes non-ASCII paths by default ("vantadb-wasm/src/\303\261.rs"),
-          # so the leading quote breaks the `^vantadb-wasm/` match.
+          # git C-quotes non-ASCII paths by default ("vantadb/wasm/src/\303\261.rs"),
+          # so the leading quote breaks the `^vantadb/wasm/` match.
           if ! changed="$(git -c core.quotePath=false diff --name-only --no-renames -z "$PUSH_BEFORE" "$PUSH_AFTER" | tr '\0' '\n')"; then
             echo "::warning::git diff $PUSH_BEFORE..$PUSH_AFTER failed — fail-open: running the WASM tests"
             echo "wasm=true" >> "$GITHUB_OUTPUT"
@@ -1503,7 +1501,7 @@ jobs:
 
           echo "--- files changed in $PUSH_BEFORE..$PUSH_AFTER ---"
           printf '%s\n' "$changed"
-          if printf '%s\n' "$changed" | grep -q '^vantadb-wasm/'; then
+          if printf '%s\n' "$changed" | grep -q '^vantadb/wasm/'; then
             echo "wasm=true" >> "$GITHUB_OUTPUT"
           else
             echo "wasm=false" >> "$GITHUB_OUTPUT"
@@ -1522,8 +1520,8 @@ jobs:
     # would skip the tests — the silent-coverage hole this task closes, reopened
     # through the dependency. `result != 'success'` is the fail-open branch.
     if: >-
-      !cancelled() && github.actor != 'dependabot[bot]' &&
-      (needs.wasm-scope.outputs.wasm == 'true' || needs.wasm-scope.result != 'success')
+      !cancelled() && github.actor != 'dependabot[bot]' && (needs.wasm-scope.outputs.wasm == 'true'
+      || needs.wasm-scope.result != 'success')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1553,7 +1551,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
@@ -1593,12 +1591,14 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
       - name: Check release combo — vanta-cli (server + jemalloc)
-        run: cargo check --release --features "server,jemalloc" --package vantadb --bin vanta-cli --locked
+        run:
+          cargo check --release --features "server,jemalloc" --package vantadb --bin vanta-cli
+          --locked
 
       - name: Check release combo — vantadb-server (jemalloc)
         run: cargo check --release --features "jemalloc" --package vantadb-server --locked
@@ -1630,12 +1630,14 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-system-deps: true
           swap-mb: 4096
 
       - name: Check server-full (the documented self-hosted build)
-        run: cargo check --locked --features "cli,server,tls,opentelemetry,advanced-tokenizer,remote-inference" --package vantadb
+        run:
+          cargo check --locked --features
+          "cli,server,tls,opentelemetry,advanced-tokenizer,remote-inference" --package vantadb
 
   audit:
     name: Security Audit
@@ -1650,7 +1652,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -1702,9 +1704,9 @@ jobs:
       - name: OSV scan (npm + standalone Cargo lockfiles)
         run: |
           osv-scanner scan source \
-            --lockfile ./vantadb-node/Cargo.lock \
-            --lockfile ./vantadb-node/package-lock.json \
-            --lockfile ./vantadb-ts/package-lock.json \
+            --lockfile ./vantadb/native/Cargo.lock \
+            --lockfile ./vantadb/native/package-lock.json \
+            --lockfile ./vantadb/ts/package-lock.json \
             --lockfile ./benchmarks/package-lock.json \
             --lockfile ./examples/typescript/package-lock.json \
             --config ./osv-scanner.toml
@@ -1726,7 +1728,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -1750,7 +1752,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: miri
           install-system-deps: true
@@ -1802,8 +1804,8 @@ jobs:
       # Do not silence it with a tolerance.
       - name: Miri Test (vanta-memory — cascade compaction)
         run:
-          cargo +nightly miri test --manifest-path Cargo.toml -p vanta-memory
-          --test cascade_compaction_count --locked
+          cargo +nightly miri test --manifest-path Cargo.toml -p vanta-memory --test
+          cascade_compaction_count --locked
         env:
           MIRI_NO_HOST_FALLBACK: 1
           MIRIFLAGS: "-Zmiri-disable-isolation"
@@ -1837,7 +1839,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: false
@@ -1895,7 +1897,7 @@ jobs:
       - name: Install nightly
         uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly
           components: rust-src
           install-system-deps: true
@@ -2020,7 +2022,7 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
         with:
-          use-sccache: 'false' # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
+          use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
           toolchain: nightly-2026-10-02
           components: rust-src
           install-nextest: true
@@ -2044,7 +2046,9 @@ jobs:
         # the engine-frame rule in the next step is.
         env:
           RUSTFLAGS: "-Zsanitizer=thread -Cunsafe-allow-abi-mismatch=sanitizer"
-          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt:halt_on_error=0:exitcode=0:print_suppressions=1"
+          TSAN_OPTIONS:
+            "suppressions=${{ github.workspace
+            }}/.github/tsan-suppressions.txt:halt_on_error=0:exitcode=0:print_suppressions=1"
         run: |
           set -euo pipefail
           cargo nextest run -p vantadb --profile audit \

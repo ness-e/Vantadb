@@ -12,46 +12,46 @@ import { runQuickstart } from "./node-quickstart.mjs";
 const NS = "test/smoke";
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 
-test("CRUD lifecycle on the real SDK", () => {
-  const db = Client.create();
+test("CRUD lifecycle on the real SDK", async () => {
+  const db = await Client.open({ backend: "wasm" });
   try {
-    db.put({
+    await db.put({
       namespace: NS,
       key: "a",
       payload: "alpha",
       metadata: { n: 1 },
       vector: [1, 0, 0],
     });
-    db.put({ namespace: NS, key: "b", payload: "beta", vector: [0, 1, 0] });
+    await db.put({ namespace: NS, key: "b", payload: "beta", vector: [0, 1, 0] });
 
-    const got = db.get({ namespace: NS, key: "a" });
+    const got = await db.get({ namespace: NS, key: "a" });
     assert.equal(got.payload, "alpha");
     assert.deepEqual(got.metadata.n, { Int: 1 });
-    assert.equal(db.get({ namespace: NS, key: "missing" }), null);
+    assert.equal(await db.get({ namespace: NS, key: "missing" }), null);
 
-    assert.equal(db.delete({ namespace: NS, key: "b" }), true);
-    assert.equal(db.get({ namespace: NS, key: "b" }), null);
+    assert.equal(await db.delete({ namespace: NS, key: "b" }), true);
+    assert.equal(await db.get({ namespace: NS, key: "b" }), null);
 
-    const page = db.list({ namespace: NS });
+    const page = await db.list({ namespace: NS });
     assert.equal(page.records.length, 1);
   } finally {
-    db.close();
+    await db.close();
   }
 });
 
-test("hybrid search returns the stored record", () => {
-  const db = Client.create();
+test("hybrid search returns the stored record", async () => {
+  const db = await Client.open({ backend: "wasm" });
   try {
-    db.put({ namespace: NS, key: "v1", payload: "vector hit", vector: [1, 0, 0] });
-    db.put({ namespace: NS, key: "t1", payload: "exact phrase token" });
+    await db.put({ namespace: NS, key: "v1", payload: "vector hit", vector: [1, 0, 0] });
+    await db.put({ namespace: NS, key: "t1", payload: "exact phrase token" });
 
-    const vec = db.search({ namespace: NS, query_vector: [0.9, 0.1, 0.0], top_k: 5 });
+    const vec = await db.search({ namespace: NS, query_vector: [0.9, 0.1, 0.0], top_k: 5 });
     assert.ok(vec.some((h) => h.record.key === "v1"));
 
-    const txt = db.search({ namespace: NS, text_query: "phrase", top_k: 5 });
+    const txt = await db.search({ namespace: NS, text_query: "phrase", top_k: 5 });
     assert.ok(txt.some((h) => h.record.key === "t1"));
 
-    const mixed = db.search({
+    const mixed = await db.search({
       namespace: NS,
       query_vector: [0.9, 0.1, 0.0],
       text_query: "phrase",
@@ -60,15 +60,15 @@ test("hybrid search returns the stored record", () => {
     assert.ok(mixed.length >= 1);
     assert.ok(mixed.every((h) => h.record && typeof h.record.key === "string"));
   } finally {
-    db.close();
+    await db.close();
   }
 });
 
-test("closed client lifecycle", () => {
-  const db = Client.create();
-  db.put({ namespace: NS, key: "x", payload: "y" });
-  db.close();
-  assert.throws(() => db.get({ namespace: NS, key: "x" }));
+test("closed client lifecycle", async () => {
+  const db = await Client.open({ backend: "wasm" });
+  await db.put({ namespace: NS, key: "x", payload: "y" });
+  await db.close();
+  await assert.rejects(db.get({ namespace: NS, key: "x" }));
 });
 
 test("quickstart example returns a valid summary", async () => {
@@ -107,7 +107,7 @@ test("existing TS examples use canonical Client import, no VantaDB import", () =
     "langchain/index.ts",
     "llamaindex/index.ts",
   ];
-  const base = resolve(HERE, "../../vantadb-ts/examples");
+  const base = resolve(HERE, "../../vantadb/ts/examples");
   for (const f of files) {
     const src = readFileSync(resolve(base, f), "utf8");
     assert.match(src, /import \{ Client \} from "vantadb"/, `${f}: missing canonical import`);

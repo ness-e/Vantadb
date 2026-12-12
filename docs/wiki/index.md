@@ -42,12 +42,12 @@ Asignación de crates/paquetes y módulos públicos del core (`src/lib.rs`) a p�
 | Ruta | Naturaleza | Página |
 |---|---|---|
 | `vantadb-node` | [HECHO] crate napi-rs + paquete npm `vantadb-node`; NO es miembro del workspace (ausente de `Cargo.toml:780-792`); publicado 0.9.0 en npm (verificado 2026-11-06 contra registry.npmjs.org); clasificación EXPERIMENTAL declarada en docs — el manifiesto generado está desactualizado en este punto | [api/node](api/node.md) |
-| `vantadb-ts` | [HECHO] paquete npm `vantadb` (TypeScript puro, no crate cargo); envuelve `vantadb-wasm` y `vantadb-node` como dependencias `file:` (`vantadb-ts/package.json`); publicado 0.9.0 en npm (verificado 2026-11-06) | [api/typescript](api/typescript.md) |
+| `vantadb-ts` | [HECHO] paquete npm `vantadb` (TypeScript puro, no crate cargo); envuelve `vantadb-wasm` y `vantadb-node` como dependencias `file:` (`vantadb/ts/package.json`); publicado 0.9.0 en npm (verificado 2026-11-06) | [api/typescript](api/typescript.md) |
 | `providers/openai`, `providers/ollama`, `providers/litellm` | [HECHO] crates Rust + shim Python; NO son miembros del workspace (`Cargo.toml:796`); estado EXPERIMENTAL, canal PyPI preparado no publicado | [modules/ecosystem](modules/ecosystem.md) |
 | `integrations/*` (langchain, llamaindex, crewai, dspy, haystack, letta, mem0, ollama, openai) | [HECHO] adaptadores Python con `pyproject.toml` propio | [modules/ecosystem](modules/ecosystem.md) |
 | `fuzz/` | [HECHO] harness cargo-fuzz fuera del workspace (`Cargo.toml:793-795`) | [modules/evals](modules/evals.md) |
 | `evals/` | [HECHO] harnesses Python de evaluación de memoria (locomo, longmemeval, head-to-head) | [modules/evals](modules/evals.md) |
-| `vantadb-wasm/threads-kernel/` | [HECHO] crate kernel WASM experimental | [api/wasm](api/wasm.md) |
+| `vantadb/wasm/threads-kernel/` | [HECHO] crate kernel WASM experimental | [api/wasm](api/wasm.md) |
 
 ### Módulos públicos del core (`src/lib.rs`)
 

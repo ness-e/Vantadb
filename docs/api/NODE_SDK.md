@@ -40,7 +40,7 @@ npm install vantadb
 
 > **Note:** requires Node.js 18+. The package ships pre-built `.node` binaries for Windows (x64),
 > Linux (x64/arm64, gnu/musl) and macOS (x64/arm64); Windows ARM uses the WASM backend. Building
-> from source requires a Rust toolchain with the napi CLI: `npm run build` in `vantadb-node/`.
+> from source requires a Rust toolchain with the napi CLI: `npm run build` in `vantadb/native/`.
 
 ## Quick Start
 
@@ -147,7 +147,7 @@ await db.close();
 ## API Reference
 
 Full typed surface: `index.d.ts` (auto-generated at build time by napi-rs — see
-[`vantadb-node/`](../../vantadb-node/) when built). Summary:
+[`vantadb/native/`](../../vantadb/native/) when built). Summary:
 
 | Method                                                        | Description                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -280,7 +280,7 @@ The full per-transport field map (Rust core / WASM binding / TS wrapper / Node /
 lives in
 [`WASM_API.md` → "Score vs distance semantics (WSM-10)"](WASM_API.md#score-vs-distance-semantics-wsm-10).
 The Node-side rationale (the formula and the range per `distance_metric`) is documented inline in
-the Rust source [`vantadb-node/src/lib.rs` `search()` docstring](../../vantadb-node/src/lib.rs).
+the Rust source [`vantadb/native/src/lib.rs` `search()` docstring](../../vantadb/native/src/lib.rs).
 
 `explainSearch(request)` returns `{ route, hits, fusion_report }` where each hit carries
 `matched_tokens`, `matched_phrases`, and per-term BM25 contributions (`bm25_terms`), plus RRF ranks
@@ -477,7 +477,7 @@ same operation mix. It prints numbers only — performance **claims** are publis
 lead.
 
 ```bash
-# from vantadb-node/
+# from vantadb/native/
 npm run bench                        # both backends, defaults
 npm run bench -- --records 1000 --dim 384 --searches 200
 npm run bench -- --backend native    # single backend

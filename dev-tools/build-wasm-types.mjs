@@ -2,7 +2,7 @@
 // build-wasm-types.mjs
 //
 // Replace the .d.ts that wasm-pack generates in `vendor/wasm/vantadb_wasm.d.ts` with
-// a hand-written one from `vantadb-wasm/src/vantadb_wasm.d.ts`.
+// a hand-written one from `vantadb/wasm/src/vantadb_wasm.d.ts`.
 //
 // Background: wasm-bindgen 0.2 + wasm-pack 0.15 generate a .d.ts that types
 // most cross-boundary values as `any` (the macro cannot infer JsValue
@@ -24,7 +24,7 @@
 //   2  generated vendor/wasm/vantadb_wasm.d.ts not found
 //   3  --check mode and pkg/ would change (CI gate)
 //
-// Source of truth: `vantadb-wasm/src/lib.rs` (Rust). When the Rust
+// Source of truth: `vantadb/wasm/src/lib.rs` (Rust). When the Rust
 // signatures change, update the hand-written .d.ts in the same PR.
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -34,8 +34,8 @@ import { dirname, join, resolve } from "node:path";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 
-const HAND_WRITTEN = join(repoRoot, "vantadb-wasm", "src", "vantadb_wasm.d.ts");
-const TARGET = join(repoRoot, "vantadb-ts", "vendor", "wasm", "vantadb_wasm.d.ts");
+const HAND_WRITTEN = join(repoRoot, "vantadb", "wasm", "src", "vantadb_wasm.d.ts");
+const TARGET = join(repoRoot, "vantadb", "ts", "vendor", "wasm", "vantadb_wasm.d.ts");
 
 const checkMode = process.argv.includes("--check");
 

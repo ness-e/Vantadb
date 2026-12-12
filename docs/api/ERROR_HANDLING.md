@@ -310,7 +310,7 @@ subclasses (`MOD-20`). All inherit from `RuntimeError` for backward compat.
 | Language | Type | Defined in |
 |----------|------|-----------|
 | Python | `vantadb.Error` (exception class, extends `RuntimeError`) + 10 subclasses | `vantadb-python/src/convert.rs` (`create_exception!`), re-exported from `vantadb/src/lib.rs` |
-| TypeScript | `DbError` (class) — **its `name` string is `"VantaError"`** | `vantadb-ts/src/errors.ts` |
+| TypeScript | `DbError` (class) — **its `name` string is `"VantaError"`** | `vantadb/ts/src/errors.ts` |
 | Rust | `vantadb::Error` (`#[non_exhaustive]` enum, 32 variants) | `src/error.rs` |
 
 The Python subclasses mirror the Rust enum 1:1 (`NotFoundError` ←
@@ -495,7 +495,7 @@ with HTTP status codes `400 / 404 / 409 / 422 / 429 / 500`. Mapping from
 - [`docs/api/MCP.md`](MCP.md) — MCP JSON-RPC codes + Vanta `-320xx` table
 - [`docs/api/HTTP_API.md`](HTTP_API.md) — HTTP error envelope
 - `src/error.rs` — canonical Rust definition
-- `vantadb-ts/src/errors.ts` — TypeScript canonical
+- `vantadb/ts/src/errors.ts` — TypeScript canonical
 - `vantadb-mcp/src/error.rs` — MCP canonical
 - Plan `2026-09-02-error-observability-excellence` — task lineage
 

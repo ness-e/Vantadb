@@ -54,10 +54,10 @@ exclude = [
     "vantadb-server/",
     "vantadb-mcp/",
     "vantadb-python/",
-    "vantadb-wasm/",
-    "vantadb-node/",
+    "vantadb/wasm/",
+    "vantadb/native/",
     "vanta-proxy/",
-    "vantadb-ts/",
+    "vantadb/ts/",
 ]
 
 [badges]
@@ -823,7 +823,7 @@ members = [
     "vantadb-python",
     "vantadb-server",
     "vantadb-mcp",
-    "vantadb-wasm",
+    "vantadb/wasm",
     # WIRE-07: neutral std-only FFI leaf (OpGate + ERR-022 clamp policy) shared
     # by node/python/wasm. Not in default-members: it is a dependency-only crate
     # (built transitively via those bindings).

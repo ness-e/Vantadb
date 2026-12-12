@@ -9,7 +9,7 @@ description: "TODO: Los siguientes archivos contienen .unwrap() exclusivamente d
 > Baseline de todo código `unsafe`, `.unwrap()`, y `.expect()` en producción del workspace VantaDB.
 > Excluye módulos `#[cfg(test)]`, archivos de test, y doc-comments.
 >
-> **Cobertura:** `src/` (core), `vantadb-python/src/`, `vantadb-wasm/src/`, `vantadb-mcp/src/`,
+> **Cobertura:** `src/` (core), `vantadb-python/src/`, `vantadb/wasm/src/`, `vantadb-mcp/src/`,
 > `vantadb-server/src/`, más integraciones FFI (openai, crewai, litellm, haystack, mem0, dspy).
 
 ---
@@ -36,7 +36,7 @@ description: "TODO: Los siguientes archivos contienen .unwrap() exclusivamente d
 | `vantadb-haystack/` | 0 | 4 | 0 |
 | `vantadb-mem0/` | 0 | 9 | 0 |
 | `vantadb-dspy/` | 0 | 2 | 0 |
-| `vantadb-wasm/` | 0 | 0 | 1 |
+| `vantadb/wasm/` | 0 | 0 | 1 |
 | `vantadb-mcp/` | 0 | 0 | 0 |
 | `vantadb-server/` | 0 | 0 | 0 |
 | `vantadb-python/` | 0 | 0 | 0 |
@@ -182,7 +182,7 @@ TODO: Los siguientes archivos contienen `.unwrap()` exclusivamente dentro de `mo
 - `src/storage/engine/tests.rs` (archivo de test completo)
 - `src/vector/governor.rs` (~2 unwraps, mod tests en línea 193)
 - `src/text_index.rs` (~2 expects, mod tests en línea 698)
-- `vantadb-wasm/src/lib.rs` (~25 unwraps, test module after `#[cfg(test)]`)
+- `vantadb/wasm/src/lib.rs` (~25 unwraps, test module after `#[cfg(test)]`)
 
 ---
 

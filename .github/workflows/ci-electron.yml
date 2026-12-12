@@ -1,4 +1,4 @@
-name: 'CI: Electron — native .node load + asarUnpack'
+name: "CI: Electron — native .node load + asarUnpack"
 
 # DIST-21 (P0). Dos fallos del binding nativo de `vantadb-node` son invisibles
 # para todo lo que corre hoy — ni vitest (Node) ni `release-npm-node.yml` los
@@ -16,28 +16,28 @@ name: 'CI: Electron — native .node load + asarUnpack'
 # `asarUnpack: ["**/*.node"]` deja el binario fuera del archivo y que la app
 # empaquetada arranca.
 #
-# `paths:` acotado a `vantadb-node/**`: el check NO es required en el ruleset
+# `paths:` acotado a `vantadb/native/**`: el check NO es required en el ruleset
 # (si algun dia se añade, hay que quitar el filtro o el check quedaria Pending
 # para todo PR que no toque el binding — FIND-770/FIND-807 en ci-rust.yml).
 # Ningun otro path puede romper la carga nativa.
 on:
   push:
-    branches: ['main', 'develop']
+    branches: ["main", "develop"]
     paths:
-      - 'vantadb-node/**'
-      - '.github/workflows/ci-electron.yml'
+      - "vantadb/native/**"
+      - ".github/workflows/ci-electron.yml"
   pull_request:
-    branches: ['main', 'develop']
+    branches: ["main", "develop"]
     paths:
-      - 'vantadb-node/**'
-      - '.github/workflows/ci-electron.yml'
+      - "vantadb/native/**"
+      - ".github/workflows/ci-electron.yml"
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   # macOS: sin certificado no hay firma; que electron-builder no la busque.
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -139,7 +139,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: vantadb-node
         env:
-          ELECTRON_DISABLE_SANDBOX: '1'
+          ELECTRON_DISABLE_SANDBOX: "1"
         run: xvfb-run -a npm run test:electron
 
       - name: asarUnpack deja el .node fuera de app.asar (Windows / macOS)
@@ -153,5 +153,5 @@ jobs:
         env:
           # Mismo motivo que el step anterior: el paquete empaquetado que este
           # check ejecuta tambien arranca el sandbox de Chromium.
-          ELECTRON_DISABLE_SANDBOX: '1'
+          ELECTRON_DISABLE_SANDBOX: "1"
         run: xvfb-run -a npm run test:electron:asar

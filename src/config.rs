@@ -81,7 +81,7 @@ fn redact_url_userinfo(url: &str) -> Cow<'_, str> {
 // underlying engine (HNSW `ef_search`, allocation budget) can safely accept it.
 
 // Maximum length of an f32 vector at the FFI trust boundary.
-// Pre-existing: WASM 10_000_000 (`vantadb-wasm/src/lib.rs` legacy), Node
+// Pre-existing: WASM 10_000_000 (`vantadb/wasm/src/lib.rs` legacy), Node
 // `MAX_VEC_DIM * 4 = 40_000` (10k * sizeof(f32)). Take the larger.
 pub const MAX_F32_VEC_LEN: usize = 10_000_000;
 

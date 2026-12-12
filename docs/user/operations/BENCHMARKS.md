@@ -419,7 +419,7 @@ Micro-bench puro `f32` — sin alloc, inline O(1). Mide overhead de helpers cent
 
 > **Superseded for side-by-side comparison by [§16](#16-ab-vantadb-node-native-napi-vs-vantadb-ts-wasm--perf-bench-01):** this initial `2026-08-30` sandbox run ran under `bun 1.3.14` (where the WASM side could not initialize) at `10k × 1536d`, on **`0.5.0`** prebuilt bindings — historical, not re-run on the current binary (workspace `0.10.0`). For the complete paired Node ≥22 A/B run across both `vantadb-node` and `vantadb-ts` (`search_hybrid` improved from `1869 ms` to `115.07 ms` native / `290.98 ms` WASM at `2k × 384d`), see **§16** below.
 >
-> **Source of truth:** `vantadb-node/bench/bench-abi.mjs` (extended 2026-08-30 with per-op p50/p95/p99 percentiles).
+> **Source of truth:** `vantadb/native/bench/bench-abi.mjs` (extended 2026-08-30 with per-op p50/p95/p99 percentiles).
 >
 > **Reproduce (Regla 11 — medición antes de decidir):**
 >
@@ -427,12 +427,12 @@ Micro-bench puro `f32` — sin alloc, inline O(1). Mide overhead de helpers cent
 > # canónico (pre-mortem Fallo 2: dataset determinístico seed 42)
 > # Reducido aquí a 10k × 1536d × 100q por budget wall en este sandbox (bun);
 > # la shape completa (100k × 1536d × 1k) es válida con Node ≥22 + release build (~5-10 min).
-> bun vantadb-node/bench/bench-abi.mjs --backend native --records 10000 --dim 1536 --searches 100
+> bun vantadb/native/bench/bench-abi.mjs --backend native --records 10000 --dim 1536 --searches 100
 > ```
 >
 > **Fairness caveat (by design, not a bug):** `vantadb-node` (napi) usa persistent fjall storage on disk → paga fsync; `vantadb-ts` (WASM) en Node usa engine in-memory (Node no tiene OPFS). Comparar la rama WASM en el browser (con OPFS/IDB) es justo; en Node, el native siempre será más lento en insert por fsync.
 >
-> **Limitación del sandbox (2026-08-30):** este ambiente corre bajo **bun 1.3.14** (Node 22+ no instalado). Bun no soporta ESM `import ... from "*.wasm"` desde paquetes npm sin plugin, por lo que la rama WASM falla en init (`wasm.vantadb_new undefined`). La rama nativa sí corrió completa. El comando canónico para la rama WASM es **Node ≥22**, donde `vantadb-ts` corre sus tests OK via vitest con `server.deps.external: [/vantadb-wasm/]` (ESM wasm nativo de Node 22+).
+> **Limitación del sandbox (2026-08-30):** este ambiente corre bajo **bun 1.3.14** (Node 22+ no instalado). Bun no soporta ESM `import ... from "*.wasm"` desde paquetes npm sin plugin, por lo que la rama WASM falla en init (`wasm.vantadb_new undefined`). La rama nativa sí corrió completa. El comando canónico para la rama WASM es **Node ≥22**, donde `vantadb-ts` corre sus tests OK via vitest con `server.deps.external: [/vantadb/wasm/]` (ESM wasm nativo de Node 22+).
 
 ### Resultados medidos — vantadb-node (napi native)
 
@@ -466,9 +466,9 @@ Dataset canónico: **10 000 inserts × 1536d + 100 search queries**, seed 42, to
 
 | Backend | Artefacto | Tamaño |
 | :--- | :--- | ---: |
-| **`vantadb-node` napi** | `vantadb-node/vantadb_native.win32-x64-msvc.node` | **4.51 MB** |
-| **`vantadb-ts` WASM** | `vantadb-wasm/pkg/vantadb_wasm_bg.wasm` | **1.35 MB** |
-| `vantadb-ts` JS glue | `vantadb-ts/dist/*.js` (sin source maps) | 0.13 MB |
+| **`vantadb-node` napi** | `vantadb/native/vantadb_native.win32-x64-msvc.node` | **4.51 MB** |
+| **`vantadb-ts` WASM** | `vantadb/wasm/pkg/vantadb_wasm_bg.wasm` | **1.35 MB** |
+| `vantadb-ts` JS glue | `vantadb/ts/dist/*.js` (sin source maps) | 0.13 MB |
 
 Lectura: el `.node` nativo es ~3.3× más grande que el `.wasm` (4.5 MB vs 1.35 MB), pero el WASM paga el costo de cold-start (`init()` async + compilación streaming del módulo ~50-150 ms en Node 22+, hasta ~500 ms en browser). El native está precompilado y carga instantáneo.
 
@@ -1082,7 +1082,7 @@ Worker threads de LLVM con stack por defecto insuficiente en esta máquina/toolc
 
 ## 15. JS/WASM Bench: vantadb-ts (TS-09) — insert + search p50/p95/p99
 
-> **Source of truth:** `vantadb-ts/bench/bench.mjs` (harness) + `vantadb-ts/bench/smoke.mjs`
+> **Source of truth:** `vantadb/ts/bench/bench.mjs` (harness) + `vantadb/ts/bench/smoke.mjs`
 > (smoke 50 x 8d x 5q que aserta la linea `JSON:` machine-readable).
 > Scope: **Node.js primero** — engine WASM in-memory (Node no tiene OPFS).
 > Backends persistentes de browser (OPFS/IDB) pendientes, no medidos aca.
@@ -1158,7 +1158,7 @@ Corridas crudas (p50/p95/p99): insert (717.21/1449.01/1453.48) · (667.61/924.95
 
 ## 16. A/B vantadb-node (native napi) vs vantadb-ts (WASM) — PERF-BENCH-01
 
-> **Source of truth:** `vantadb-node/bench/bench-abi.mjs` (ambas ramas en un proceso,
+> **Source of truth:** `vantadb/native/bench/bench-abi.mjs` (ambas ramas en un proceso,
 > mismo dataset por corrida) + logs crudos en `$env:TEMP\opencode\bench_ab_run{A,B,C}.log`
 > (no versionados; los numeros de abajo son su transcripcion).
 > Cierra la decision condicionada de §10 ("native primario en Node, condicionada a numeros").
@@ -1173,11 +1173,11 @@ Corridas crudas (p50/p95/p99): insert (717.21/1449.01/1453.48) · (667.61/924.95
 > **Reproduce (Regla 11):**
 >
 > ```bash
-> node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
+> node vantadb/native/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
 > # ×3 corridas, mediana + rango (pre-mortem: varianza GC/timers — nunca mejor corrida)
 > ```
 >
-> Prereqs: `vantadb-node` con `*.node` prebuilt + `vantadb-ts/dist/` construido
+> Prereqs: `vantadb-node` con `*.node` prebuilt + `vantadb/ts/dist/` construido
 > (`cd vantadb-ts && npm run build`). Rama WASM requiere Node ≥22 (ESM `.wasm` nativo).
 >
 > **Fairness caveat (by design, no bug):** `native` = `VantaDb.connect(dir)` persistente
@@ -1216,9 +1216,9 @@ Comando: `(Get-Item <path>).Length` (PowerShell).
 
 | Backend | Artefacto | Bytes | MiB |
 | :--- | :--- | ---: | ---: |
-| **`vantadb-node` napi** | `vantadb-node/vantadb_native.win32-x64-msvc.node` | 5 379 072 | 5.13 |
-| **`vantadb-ts` WASM** | `vantadb-wasm/pkg/vantadb_wasm_bg.wasm` | 2 512 705 | 2.40 |
-| `vantadb-ts` JS glue | `vantadb-wasm/pkg/vantadb_wasm_bg.js` + `vantadb-ts/dist/vantadb.js` | 69 859 + 40 042 | 0.10 |
+| **`vantadb-node` napi** | `vantadb/native/vantadb_native.win32-x64-msvc.node` | 5 379 072 | 5.13 |
+| **`vantadb-ts` WASM** | `vantadb/wasm/pkg/vantadb_wasm_bg.wasm` | 2 512 705 | 2.40 |
+| `vantadb-ts` JS glue | `vantadb/wasm/pkg/vantadb_wasm_bg.js` + `vantadb/ts/dist/vantadb.js` | 69 859 + 40 042 | 0.10 |
 
 Difieren de §10 (4.51 MB / 1.35 MB): toolchain y perfil de build distintos —
 se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo 3).
@@ -1235,7 +1235,7 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
 | VantaDB version | 0.5.0 (`vantadb-node` + `vantadb-ts` + `vantadb-wasm`, prebuilt) |
 | Dataset seed | 42 (deterministico, hardcoded en `bench-abi.mjs`) |
 | Storage | native: fjall persistente en tempdir (se borra por corrida); wasm: in-memory |
-| Comando | `node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200` (×3) |
+| Comando | `node vantadb/native/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200` (×3) |
 
 ### Lectura y cierre de §10
 
@@ -1256,7 +1256,7 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
 ### Re-medición 2026-11-29 — `search_hybrid` deja de pagar por candidato (FIND-668)
 
 > **Source of truth:** `evals/node_abi_search_probe.mjs` (addon N-API prebuilt,
-> `top_k=10`, 20 queries, LCG determinístico) + `vantadb-node/bench/bench-abi.mjs`
+> `top_k=10`, 20 queries, LCG determinístico) + `vantadb/native/bench/bench-abi.mjs`
 > (arnés oficial, reparado en el mismo cambio).
 >
 > **Reproduce (Regla 11):**
@@ -1265,11 +1265,11 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
 > # probe (addon prebuilt; NO recompila Rust): 500/2 000/10 000 registros
 > node evals/node_abi_search_probe.mjs --sweep 500,2000,10000 --searches 20
 > # arnés oficial (ambas ramas en un proceso)
-> node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
+> node vantadb/native/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
 > ```
 >
 > El arnés oficial **no arrancaba** desde 2026-08: importaba
-> `../../vantadb-ts/dist/vantadb.js` a nivel de módulo y pedía un export
+> `../../vantadb/ts/dist/vantadb.js` a nivel de módulo y pedía un export
 > `VantaDB` que la SDK publica como `Client` — con el módulo sin construir, la
 > mitad nativa tampoco corría. Ahora la rama WASM se carga bajo demanda y, si el
 > `dist` no existe o no exporta `Client`, imprime `SKIP wasm backend` y sigue.
@@ -3716,7 +3716,7 @@ Measured `2026-10-30` (`node benchmarks/wasm_bench.mjs`, `seed=42`, Node `v26.8.
 
 | Engine | Ingest (ms) | Search p50 (ms) | Search p95 (ms) | Search p99 (ms) | QPS | Recall@10 | Bundle (`.wasm` gzip) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **VantaDB WASM** (incremental HNSW, no rebuild) | 1,154.0 | 1.720 | 2.386 | 2.081 | 581 | **1.000** | 728 KB (~739 KB total, [README](../../../vantadb-wasm/README.md)) |
+| **VantaDB WASM** (incremental HNSW, no rebuild) | 1,154.0 | 1.720 | 2.386 | 2.081 | 581 | **1.000** | 728 KB (~739 KB total, [README](../../../vantadb/wasm/README.md)) |
 | EdgeVec | 396.5 | 0.209 | 0.608 | 0.850 | 3,782 | 0.597 | ~100 KB |
 | minimemory (`flat` exact scan) | 5.7 | 0.247 | 0.534 | 3.622 | 2,963 | 1.000 | ~200 KB |
 

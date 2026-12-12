@@ -128,7 +128,7 @@ panics — no new `catch_unwind` wrappers were needed.
 | Boundary | Mechanism | Evidence |
 |----------|-----------|----------|
 | **Python (PyO3 0.29)** | every `#[pyfunction]`/`#[pymethods]` call is wrapped in `std::panic::catch_unwind` and re-raised as `pyo3_runtime.PanicException` (derives `BaseException`) | `pyo3-0.29.0/src/impl_/trampoline.rs:301` (`PanicTrap` + `catch_unwind`), `pyo3-0.29.0/src/panic.rs` |
-| **WASM (wasm-bindgen)** | a Rust panic becomes a wasm trap — surfacing in JS as a catchable `RuntimeError` — with the real message printed via `console_error_panic_hook` | `vantadb-wasm/src/lib.rs:1901` (`console_error_panic_hook::set_once()`); JS callers `try/catch` the trap |
+| **WASM (wasm-bindgen)** | a Rust panic becomes a wasm trap — surfacing in JS as a catchable `RuntimeError` — with the real message printed via `console_error_panic_hook` | `vantadb/wasm/src/lib.rs:1901` (`console_error_panic_hook::set_once()`); JS callers `try/catch` the trap |
 | **HTTP server** | query tasks run in `tokio::spawn`; panics are caught by tokio's task boundary (`JoinError`) and mapped to the sanitized `panic_error_response` | `src/server/handlers.rs:129,192,678` |
 | **CLI / server bins** | `anyhow::Result` main + `.context()` prints the full chain (context + sources) on stderr | `src/bin/vanta-cli.rs:26`, `vantadb-server/src/main.rs:31` |
 

@@ -170,7 +170,7 @@ def verify_channel_2_wasm():
     assertions = []
     details = {}
 
-    wasm_ts_dist = (REPO_ROOT / "vantadb-ts" / "dist" / "vantadb.js").resolve().as_uri()
+    wasm_ts_dist = (REPO_ROOT / "vantadb" / "ts" / "dist" / "vantadb.js").resolve().as_uri()
 
     with tempfile.TemporaryDirectory(prefix="dx10_wasm_") as tmp_dir:
         esm_script = os.path.join(tmp_dir, "verify_wasm.mjs")
@@ -266,7 +266,7 @@ def verify_channel_3_node():
     assertions = []
     details = {}
 
-    node_native_dist = (REPO_ROOT / "vantadb-node" / "index.js").resolve().as_uri()
+    node_native_dist = (REPO_ROOT / "vantadb" / "native" / "index.js").resolve().as_uri()
 
     with tempfile.TemporaryDirectory(prefix="dx10_node_") as tmp_dir:
         esm_script = os.path.join(tmp_dir, "verify_node.mjs")

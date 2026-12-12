@@ -1,14 +1,14 @@
 /**
  * Native (N-API) search-latency probe — FIND-668.
  *
- * `vantadb-node/bench/bench-abi.mjs` measures both backends, but it imports
- * `../../vantadb-ts/dist/vantadb.js` at module load, so it cannot run at all
+ * `vantadb/native/bench/bench-abi.mjs` measures both backends, but it imports
+ * `../ts/dist/vantadb.js` at module load, so it cannot run at all
  * unless the WASM/TS workspace is built (`SyntaxError: The requested module ...
  * does not provide an export named 'VantaDB'`). That is why the pathological
  * `search_hybrid` number in `docs/user/operations/BENCHMARKS.md` §10/§15/§16 had
  * never been reproduced against a current build.
  *
- * This probe loads ONLY the prebuilt native addon (`vantadb-node/index.cjs` ->
+ * This probe loads ONLY the prebuilt native addon (`vantadb/native/index.cjs` ->
  * `vantadb_native.<platform>.node`): no Rust rebuild, no WASM dist.
  *
  * It times the three operations over the SAME corpus and the SAME top_k, which
@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, "..");
-const { VantaDb: NativeVantaDb } = require(join(REPO, "vantadb-node", "index.cjs"));
+const { VantaDb: NativeVantaDb } = require(join(REPO, "vantadb", "native", "index.cjs"));
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -197,7 +197,7 @@ const main = async () => {
         dim: DIM,
         top_k: TOP_K,
         searches: SEARCHES,
-        addon: "vantadb-node/index.cjs (prebuilt napi addon)",
+        addon: "vantadb/native/index.cjs (prebuilt napi addon)",
       },
       results,
     };

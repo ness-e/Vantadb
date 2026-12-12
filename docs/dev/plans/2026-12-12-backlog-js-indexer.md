@@ -1,7 +1,7 @@
 ---
 title: "Plan: backlog JS/indexador - 10 filas de cierre y fase 2"
 kind: plan
-status: active
+status: completed
 description:
   "Ejecuta FIND-299, MGR-24, FIND-1081, FIND-1097, FIND-1098, FIND-1096, FIND-1099, FIND-1100,
   FIND-1066 y FIND-1048 (cierre del indexador y detalles JS/core), FIND-1101 (layout
@@ -42,7 +42,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1102 | 4    | `vantadb-ts/src/client.ts`                                    | JS-02 (cerrado)     | `npx vitest run` con contrato extendido en ambos backends                     | `docs/dev/tasks/FIND-1102.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
-| FIND-1101 | 5    | `vantadb-ts/` · `vantadb-wasm/` · `vantadb-node/` · workflows | todo lo anterior    | `npm pack --dry-run` + `cargo test -p vantadb-code` + harness 13/13           | `docs/dev/tasks/FIND-1101.md` | 1d       | 🟡       | 🟢        | 🟧      | ⬜ PENDING   |
+| FIND-1101 | 5    | `vantadb-ts/` · `vantadb-wasm/` · `vantadb-node/` · workflows | todo lo anterior    | `npm pack --dry-run` + `cargo test -p vantadb-code` + harness 13/13           | `docs/dev/tasks/FIND-1101.md` | 1d       | 🟡       | 🟢        | 🟧      | ✅ COMPLETED   |
 
 ### Task 1: FIND-1081 - docs y catálogo MCP
 
@@ -615,3 +615,22 @@ deuda: 6 metodos por shape divergente solo via escape hatches (declarado); revie
 Próxima tarea si completa:
 === END RECITATION ===
 ```
+
+~~~text
+=== RECITATION FIND-1101 ===
+Campaign ID: 79b57d37-4f55-4971-ad2b-81b76d99535b
+Objetivo activo: FIND-1101: layout vantadb/{ts,wasm,native} del monorepo JS
+Estado: completed
+Última acción: Move completo ejecutado (222 ficheros): paths, profundidades relativas, regex corruptos y junctions regeneradas; colaterales sanados (gate rename-blind, superficie vantadb-code declarada, ejemplos async). Suites ts 506 / native 89 / examples 7 verdes, pack+publint+smokes verdes, harness 13/13
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo metadata (workspace+native) 0; tsc 0; vitest ts 506 passed; native 89 passed; examples 7 passed; npm pack 5.5MB; publint 0; smoke-pack/browser PASSED; cargo check code/mcp/wasm/native 0; fmt 0; parity ok; check-docs all clear; check-links 0; harness 13/13; sync 21 OK; verify-surface OK
+evidencia:
+  - claim: el paquete se construye y empaqueta igual desde la ruta nueva; evidencia: pack+smokes verdes desde vantadb/ts; confianza: alta
+  - claim: la unica falla restante es preexistente; evidencia: verify_changed docs-coverage con 0 menciones ya en HEAD (config 4 items, AdmissionRejected, skills mirror); confianza: alta
+artefactos: vantadb/{ts,wasm,native}/ (move), Cargo.toml, .github/workflows/*, scripts/docs/*, dev-tools/check-harness-contract.mjs, examples/typescript/*
+invariantes: artefacto npm sin cambio; nombres de paquete intactos; historico de docs no reescrito
+deuda: package-stats.json snapshot viejo hasta su regen; review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~

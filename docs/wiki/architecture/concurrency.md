@@ -25,7 +25,7 @@ Audiencia: usuarios que ejecutan el engine multi-hilo y contribuidores que tocan
 
 ## WASM
 
-`[HECHO]` El target `wasm32-unknown-unknown` es single-threaded en la build actual: `OpGate::drain` no bloquea ahí por diseño (fuente citada arriba). `[HECHO]` Existe un crate `vantadb-wasm/threads-kernel` separado (fuera del grafo público por defecto) y documentación de diseño en `docs/dev/architecture/WASM_THREADS.md` — su estado es experimental; no asumir SharedArrayBuffer activo.
+`[HECHO]` El target `wasm32-unknown-unknown` es single-threaded en la build actual: `OpGate::drain` no bloquea ahí por diseño (fuente citada arriba). `[HECHO]` Existe un crate `vantadb/wasm/threads-kernel` separado (fuera del grafo público por defecto) y documentación de diseño en `docs/dev/architecture/WASM_THREADS.md` — su estado es experimental; no asumir SharedArrayBuffer activo.
 
 ## Qué NO está verificado aquí
 

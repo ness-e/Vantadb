@@ -10,7 +10,7 @@ tags: [vantadb, api, wasm, standalone-console]
 # WASM Standalone Console (Vanta Studio — mode `wasm`)
 
 The Vanta Studio console can run **100% in the browser** with no server: the
-WASM engine (`vantadb-wasm/pkg`) plus OPFS/IndexedDB persistence. This is the
+WASM engine (`vantadb/wasm/pkg`) plus OPFS/IndexedDB persistence. This is the
 `vite build --mode wasm` build (`desktop/dist-wasm/`, WASM-03).
 
 ## Build & run

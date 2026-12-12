@@ -102,7 +102,7 @@ Convenciones del repo (Rust: `?`+`Result`, sin `unwrap` en prod, clippy `-D warn
 - **S4/S6b (aprobación/programador):** diseño primero en `FIND-110-spec` / `FIND-113-spec` (cero código); ship solo con dueño defendible, si no re-DEFER honesto.
 - **TUI REPL:** los mutantes IQL deben funcionar en sesión (`src/tui/repl.rs`, engine read-only hoy) o quedar el límite documentado en su help con motivo (decide FIND-117, no re-diseñar el TUI).
 - **Ask-first `~/.cargo/bin` → APROBADO** para FIND-98 (reinstall parity 79→87) vía Gate P 2026-09-18; si el lock persiste → STOP sin forzar.
-- **`vantadb-ts/examples/`:** referenciar desde README/QUICKSTART salvo motivo escrito para mover (decide SHOW-05-resto).
+- **`vantadb/ts/examples/`:** referenciar desde README/QUICKSTART salvo motivo escrito para mover (decide SHOW-05-resto).
 
 ## Success Criteria (campaña MVP)
 

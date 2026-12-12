@@ -16,9 +16,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "vantadb-python/**"
-      - "vantadb-ts/**"
-      - "vantadb-node/**"
-      - "vantadb-wasm/**"
+      - "vantadb/ts/**"
+      - "vantadb/native/**"
+      - "vantadb/wasm/**"
       - "vantadb-ffi-core/**"
       - "tests/parity/**"
       - "dev-tools/parity-compare.mjs"
@@ -45,9 +45,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "vantadb-python/**"
-      - "vantadb-ts/**"
-      - "vantadb-node/**"
-      - "vantadb-wasm/**"
+      - "vantadb/ts/**"
+      - "vantadb/native/**"
+      - "vantadb/wasm/**"
       - "vantadb-ffi-core/**"
       - "tests/parity/**"
       - "dev-tools/parity-compare.mjs"
@@ -231,8 +231,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: |
-            vantadb-ts/package-lock.json
-            vantadb-node/package-lock.json
+            vantadb/ts/package-lock.json
+            vantadb/native/package-lock.json
 
       - name: Build WASM package
         working-directory: vantadb-wasm
@@ -242,8 +242,8 @@ jobs:
       # .d.ts override below operates on that copy.
       - name: Vendor WASM build into the unified package (JS-01)
         run: |
-          mkdir -p vantadb-ts/vendor/wasm
-          cp -r vantadb-wasm/pkg/. vantadb-ts/vendor/wasm/
+          mkdir -p vantadb/ts/vendor/wasm
+          cp -r vantadb/wasm/pkg/. vantadb/ts/vendor/wasm/
 
       # WSM-05: replace the auto-generated .d.ts (mostly `any`) with the
       # hand-written source, mirroring release-npm-61.yml.
@@ -263,11 +263,11 @@ jobs:
       # JS-01C: the native loader and .node are vendored inside the package;
       # regenerate them from the freshly built binding before typechecking.
       - name: Vendor native loader into the unified package (JS-01)
-        run: node vantadb-ts/scripts/vendor-native.mjs
+        run: node vantadb/ts/scripts/vendor-native.mjs
 
       # FIND-1023: el typecheck de `vantadb-ts` vivia SOLO en
       # release-npm-wasm.yml y en el pre-push (salteable con SKIP=ts, y se
-      # saltea justo cuando falta `vantadb-wasm/pkg/`), asi que una regresion
+      # saltea justo cuando falta `vantadb/wasm/pkg/`), asi que una regresion
       # de tipos llegaba a develop sin que ningun gate la viera: `c129fa47d`
       # dejo 4 x TS2345 en `src/vantadb.ts` y paso verde (FIND-1022).
       # Precondiciones ya resueltas arriba en este job: el pkg del wasm esta

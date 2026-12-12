@@ -5,7 +5,7 @@
 //   Every version declaration that a *distribution channel* publishes must agree
 //   with the others and with the workspace. Today they are four files bumped by
 //   hand (`Formula/`, `packaging/homebrew/`, `packaging/winget/`, `Cargo.toml`,
-//   `vantadb-node/package.json`) and nothing compared them.
+//   `vantadb/native/package.json`) and nothing compared them.
 //
 // WHY THIS EXISTS (onboarding review, 2026-12-02)
 //   `packaging/homebrew/vantadb.rb` said `version "0.10.0"` while its four
@@ -20,7 +20,7 @@
 //   - winget `PackageVersion` (only if the manifest exists — the channel may be
 //     retired, and a retired channel is not drift)
 //   - `[workspace.package] version` in `Cargo.toml`
-//   - `version` in `vantadb-node/package.json`
+//   - `version` in `vantadb/native/package.json`
 //
 //   FAIL  (exit 1): two sources that declare a version disagree with each other.
 //   WARN  (exit 0): they agree but none matches the latest tag — the legitimate
@@ -82,7 +82,7 @@ export const SOURCES = [
   { id: "workspace", path: "Cargo.toml", kind: "cargo", required: true, group: "dev" },
   {
     id: "vantadb-node",
-    path: "vantadb-node/package.json",
+    path: "vantadb/native/package.json",
     kind: "npm",
     required: true,
     group: "dev",
@@ -300,7 +300,7 @@ function selfTest() {
     src("homebrew-formula", "Formula/vantadb.rb", pick(over, "hb", "0.9.0")),
     src("winget", "packaging/winget/ness-e.VantaDB.yaml", pick(over, "wg", "0.9.0")),
     src("workspace", "Cargo.toml", pick(over, "ws", "0.9.0"), true),
-    src("vantadb-node", "vantadb-node/package.json", pick(over, "npm", "0.9.0"), true),
+    src("vantadb-node", "vantadb/native/package.json", pick(over, "npm", "0.9.0"), true),
   ];
 
   check('parse: ruby `version "0.9.0"`', () => {

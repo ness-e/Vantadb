@@ -4,10 +4,10 @@
 # here MUST have owner + expiry + tracked-reference, same as deny.toml.
 # Scope: the CI job `osv` runs TWO scans with this config — the root
 # ./Cargo.lock (step "OSV scan (root lockfile)") and the standalone/npm
-# lockfiles listed in the second step (vantadb-node/Cargo.lock + the npm
+# lockfiles listed in the second step (vantadb/native/Cargo.lock + the npm
 # package-lock.json of vantadb-node, vantadb-ts, benchmarks and
 # examples/typescript — AUDIT-2026-12-06-deps). Still NOT covered: fuzz/,
-# providers/* and vantadb-wasm/threads-kernel (separate lockfiles, no scanner).
+# providers/* and vantadb/wasm/threads-kernel (separate lockfiles, no scanner).
 
 # RUSTSEC-2023-0089 (atomic-polyfill unmaintained) - REMOVED 2026-11-23: the
 # advisory no longer matches ./Cargo.lock. postcard is 1.1.3 and the lock has
@@ -51,7 +51,7 @@ reason = "Renewed 2026-11-24: the direct-dependency migration already landed (FI
 
 # GHSA-c6wh-w8c3-cv3g: glob (absolute `ignore` pattern silently bypassed when
 # root/cwd contains braces), MODERATE, npm — only reachable from
-# vantadb-node/package-lock.json, devDependency (electron-builder packaging).
+# vantadb/native/package-lock.json, devDependency (electron-builder packaging).
 # The patched line is glob 14.x, which drops the v7 CJS default export that
 # @electron/asar@3.4.1 and rimraf@2.6.3 call as a function; there is no 7.x
 # patch, so the only real remediation is an upstream @electron/asar 4 bump

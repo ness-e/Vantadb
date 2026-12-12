@@ -410,7 +410,7 @@ mod wire_schema_parity {
         // (confidence, quarantine, valid-time) and the u128-as-string ids.
         // Python .pyi is excluded: vantadb-python/** is foreign WIP (see task file).
         let ts = fs::read_to_string(repo_root().join("vantadb-ts").join("src").join("types.ts"))
-            .expect("read vantadb-ts/src/types.ts");
+            .expect("read vantadb/ts/src/types.ts");
         for field in [
             "node_id",
             "superseded_by",
@@ -425,7 +425,7 @@ mod wire_schema_parity {
         ] {
             assert!(
                 ts.contains(field),
-                "vantadb-ts/src/types.ts must declare wire field '{field}' \
+                "vantadb/ts/src/types.ts must declare wire field '{field}' \
                  (drift vs docs/api/wire-schema.json)"
             );
         }

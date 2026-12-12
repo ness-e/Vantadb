@@ -128,7 +128,7 @@ on:
   push:
     tags: ["v*.*.*"]
   pull_request:
-    paths: ["vantadb-wasm/**", "vantadb-ts/**"]
+    paths: ["vantadb/wasm/**", "vantadb/ts/**"]
 ```
 
 - **Verify:** `TRIGGERS.md` release table matches each file's `on:` block; tag namespaces in `PUBLISH.md` (`v*.*.*` → wheels/npm, `node-v*.*.*` → npm-node, `adapters-v*.*.*` → adapters, `v*` → sbom, `release.published` → binaries).

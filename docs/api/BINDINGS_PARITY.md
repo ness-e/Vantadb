@@ -14,9 +14,9 @@ Three surfaces exist for the web area, and they are not three versions of the sa
 
 | Surface        | Source                         | Runtime                                   | What it adds                                                                        |
 | -------------- | ------------------------------ | ----------------------------------------- | ----------------------------------------------------------------------------------- |
-| `vantadb-wasm` | `vantadb-wasm/` (wasm-bindgen) | browser, edge, Deno/Bun, Node (in-memory) | the only browser runtime; OPFS/IndexedDB/worker persistence; `threads-kernel` spike |
-| `vantadb-node` | `vantadb-node/` (napi-rs)      | Node >= 18, Electron                      | native fs persistence, `vacuum`, `reopen`, `AbortHandle`, cognitive layer           |
-| `vantadb` (TS) | `vantadb-ts/`                  | both, per entrypoint                      | types, the error contract, normalization, the `./native` subpath                    |
+| `vantadb-wasm` | `vantadb/wasm/` (wasm-bindgen) | browser, edge, Deno/Bun, Node (in-memory) | the only browser runtime; OPFS/IndexedDB/worker persistence; `threads-kernel` spike |
+| `vantadb-node` | `vantadb/native/` (napi-rs)      | Node >= 18, Electron                      | native fs persistence, `vacuum`, `reopen`, `AbortHandle`, cognitive layer           |
+| `vantadb` (TS) | `vantadb/ts/`                  | both, per entrypoint                      | types, the error contract, normalization, the `./native` subpath                    |
 
 ## Capability matrix
 
@@ -34,10 +34,10 @@ Three surfaces exist for the web area, and they are not three versions of the sa
 | vacuum / versions / getVersion / reopen / searchWithMethod              | ❌                                  | ✅                                         | node `index.d.ts`                                   |
 | memory_recall / context_assemble / consolidate / reinforce / checkpoint | ❌                                  | ✅                                         | node `index.d.ts:767-803`                           |
 | memory_capture / query_structured / search_batch                        | ❌                                  | ❌                                         | solo el core Python (`docs/wiki/api/python.md:37`)  |
-| embed_texts / verify_export_integrity                                   | ⚠️ fail-closed (sin fs ni provider) | ✅ (FIND-1093)                             | `vantadb-ts/src/vantadb.ts` · `native.ts`           |
+| embed_texts / verify_export_integrity                                   | ⚠️ fail-closed (sin fs ni provider) | ✅ (FIND-1093)                             | `vantadb/ts/src/vantadb.ts` · `native.ts`           |
 | Persistencia fs real (fjall/WAL)                                        | ❌                                  | ✅                                         | wasm usa `BackendKind::InMemory` en Node            |
-| OPFS / IndexedDB / worker / auto-save                                   | ✅                                  | n/a                                        | `vantadb-wasm/src/{opfs,idb,worker}.rs`             |
-| Threads                                                                 | ❌ (spike)                          | ✅ (tokio + rayon)                         | `threads-kernel/`, `vantadb-node/Cargo.toml`        |
+| OPFS / IndexedDB / worker / auto-save                                   | ✅                                  | n/a                                        | `vantadb/wasm/src/{opfs,idb,worker}.rs`             |
+| Threads                                                                 | ❌ (spike)                          | ✅ (tokio + rayon)                         | `threads-kernel/`, `vantadb/native/Cargo.toml`        |
 
 ## The gate
 

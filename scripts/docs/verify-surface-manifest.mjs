@@ -46,14 +46,15 @@ function main() {
       pattern: /\|\s*`vantadb-python`\s*\|\s*`vantadb_py`\s*\|\s*[^|]+\|\s*\*\*PUBLIC\*\*/,
     },
     {
-      surface: "vantadb-wasm",
+      surface: "vantadb/wasm",
       status: "PUBLIC",
-      pattern: /\|\s*`vantadb-wasm`\s*\|\s*`vantadb-wasm`\s*\|\s*[^|]+\|\s*\*\*PUBLIC\*\*/,
+      pattern: /\|\s*`vantadb\/wasm`\s*\|\s*`vantadb-wasm`\s*\|\s*[^|]+\|\s*\*\*PUBLIC\*\*/,
     },
     {
-      surface: "vantadb-node",
+      surface: "vantadb/native",
       status: "PUBLIC",
-      pattern: /\|\s*`vantadb-node`\s*\|\s*`vantadb-node \(npm\)`\s*\|\s*[^|]+\|\s*\*\*PUBLIC\*\*/,
+      pattern:
+        /\|\s*`vantadb\/native`\s*\|\s*`vantadb-node \(npm\)`\s*\|\s*[^|]+\|\s*\*\*PUBLIC\*\*/,
     },
     {
       surface: "vantadb-server",

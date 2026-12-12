@@ -31,7 +31,7 @@ Pipeline completo de integración continua para el núcleo Rust del proyecto. Ej
 | `msrv` | `cargo check` con toolchain 1.94.1 | ubuntu | 15m |
 | `minimal-versions` | `cargo +nightly check -Zminimal-versions` (continue-on-error) | ubuntu | 30m |
 | `coverage` | `cargo llvm-cov nextest` + enforce threshold ≥80% (ADR-0015) + subida de `lcov.info` | ubuntu | 30m |
-| `wasm-test` | `wasm-pack test --chrome --headless` (continue-on-error; solo PR o push que toque `vantadb-wasm/`) | ubuntu | 10m |
+| `wasm-test` | `wasm-pack test --chrome --headless` (continue-on-error; solo PR o push que toque `vantadb/wasm/`) | ubuntu | 10m |
 | `experimental-check` | `cargo check` de `vantadb-server`/`vantadb-mcp`/`vantadb-wasm` + providers por `--manifest-path` | ubuntu | 15m |
 | `release-combo` | `cargo check --release` del combo del release (`server,jemalloc` + `jemalloc`, `RUSTFLAGS=-D warnings`) — pre-gate de `release-binaries` | ubuntu | 15m |
 | `audit` | `cargo audit` (seguridad en dependencias) | ubuntu | 5m |

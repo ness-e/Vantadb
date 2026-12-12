@@ -4,7 +4,7 @@
 // PURPOSE
 //   Fail when an npm package version that rides a release train no longer
 //   matches `[workspace.package] version` in Cargo.toml. On 0.8.0 the tag run
-//   asked npm for `vantadb@0.7.0` (stale `vantadb-ts/package.json`), the
+//   asked npm for `vantadb@0.7.0` (stale `vantadb/ts/package.json`), the
 //   registry already had 0.7.0, and `release-npm-61.yml` skipped the publish —
 //   in a GREEN run that said nothing. The TypeScript SDK never shipped with
 //   the release; it was backfilled by hand hours later.
@@ -40,7 +40,7 @@ const WORKSPACE_MANIFEST = "Cargo.toml";
  * the silent skip this gate exists to prevent. Keep the list explicit and small.
  */
 export const TARGETS = [
-  { name: "vantadb", path: "vantadb-ts/package.json", policy: "workspace" },
+  { name: "vantadb", path: "vantadb/ts/package.json", policy: "workspace" },
   {
     name: "mcp-server",
     path: "server.json",
@@ -223,10 +223,10 @@ function selfTest() {
     if (!cond) throw new Error(msg);
   };
 
-  const tsPack = { name: "vantadb", path: "vantadb-ts/package.json", policy: "workspace" };
+  const tsPack = { name: "vantadb", path: "vantadb/ts/package.json", policy: "workspace" };
   const nodePack = {
     name: "vantadb-node",
-    path: "vantadb-node/package.json",
+    path: "vantadb/native/package.json",
     policy: "never-published",
     neverPublished: ["0.7.0"],
   };
@@ -270,7 +270,7 @@ function selfTest() {
     const r = evaluate({ workspace: "0.8.0", packages: [{ ...tsPack, version: "0.7.0" }] });
     assert(!r.pass, "expected fail");
     const m = r.failures[0].message;
-    assert(m.includes("vantadb-ts/package.json"), "must name the file");
+    assert(m.includes("vantadb/ts/package.json"), "must name the file");
     assert(m.includes("0.7.0"), "must carry the found version");
     assert(m.includes("0.8.0"), "must carry the expected version");
   });

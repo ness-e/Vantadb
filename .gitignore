@@ -56,15 +56,16 @@ vanta-server-rc*.exe.sha256
 # artefactos `npm pack` (no son fuente)
 *.tgz
 # addons napi-rs (`npm run build` los regenera)
-vantadb-node/*.node
+vantadb/native/*.node
 
 # ── 4. DBs locales, fixtures de test y estado runtime ───────
 # !!! PATRONES AMPLIOS heredados (no anadir mas; preferir rutas
 # explicitas). `*db/` obliga las negaciones de abajo: tanto
-# `skills/vantadb/` como `vantadb-python/vantadb/` terminan en "db".
+# `skills/vantadb/` como `vantadb-python/vantadb/` y el monorepo
+# `vantadb/` (FIND-1101) terminan en "db".
 **/test_load_db_*/
 vantadb-python/test_load_db_4cbc46ae/
-vantadb-ts/test_load_db*/
+vantadb/ts/test_load_db*/
 *.db
 *.rdb
 vanta.db*
@@ -104,8 +105,9 @@ release_test/
 # NEGACION OBLIGATORIA (termina en "db")
 !skills/vantadb/
 !vantadb-python/vantadb/
+!vantadb/
 # AMPLIO: cualquier dir tests_*/test_*
-# (ej. vantadb-ts/test_perf_15_16_db_*/)
+# (ej. vantadb/ts/test_perf_15_16_db_*/)
 tests_*/
 test_*/
 
@@ -172,9 +174,9 @@ evals/results/*.log
 !metricas/README.md
 lcov.info
 *.profraw
-vantadb-ts/coverage/
+vantadb/ts/coverage/
 # vendored build outputs (wasm pkg + native .node) copied before npm pack (JS-01)
-vantadb-ts/vendor/
+vantadb/ts/vendor/
 clippy_output.txt
 # sin / inicial: cubre e2e/screenshots/
 screenshots/

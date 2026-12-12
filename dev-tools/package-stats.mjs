@@ -81,8 +81,8 @@ const localVersion = (dir) =>
 
 // npm: package.json manifests (vantadb-wasm's npm manifest lives in a
 // gitignored build dir, so its crate version is the source of truth).
-const NPM_DIRS = ["vantadb-ts", "vantadb-node"];
-const WASM_DIR = "vantadb-wasm";
+const NPM_DIRS = ["vantadb/ts", "vantadb/native"];
+const WASM_DIR = "vantadb/wasm";
 
 // PyPI: every pyproject under integrations/ and providers/ + the core SDK.
 const pypiDirs = ["vantadb-python"];

@@ -56,7 +56,7 @@ pwsh -NoProfile -File install.ps1 -DryRun
 > **Note**: the Python examples in §5 use `vantadb-py==0.9.0` from PyPI
 > (`pip install vantadb-py==0.9.0` — verified 2026-10-20: vector/text/hybrid
 > search green in a clean venv, no Rust toolchain).
-> TypeScript examples live in [`vantadb-ts/examples/`](../../vantadb-ts/examples/)
+> TypeScript examples live in [`vantadb/ts/examples/`](../../vantadb/ts/examples/)
 > (LangChain, LlamaIndex, Vercel AI SDK — indexed in [examples/README.md](../../examples/README.md)).
 > The steps below (§1-§4) are the from-source path for contributors.
 

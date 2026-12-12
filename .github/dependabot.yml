@@ -109,7 +109,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts/examples/langchain"
+    directory: "/vantadb/ts/examples/langchain"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -125,7 +125,7 @@ updates:
     open-pull-requests-limit: 0
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts/examples/llamaindex"
+    directory: "/vantadb/ts/examples/llamaindex"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -141,7 +141,7 @@ updates:
     open-pull-requests-limit: 0
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts/examples/vercel-ai"
+    directory: "/vantadb/ts/examples/vercel-ai"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -234,11 +234,11 @@ updates:
     # Security. Mismo criterio que npm/pip/providers.
     open-pull-requests-limit: 0
 
-# (docker ecosystem entry removed 2026-10-02 - docker support eliminated repo-wide)
+  # (docker ecosystem entry removed 2026-10-02 - docker support eliminated repo-wide)
 
-# --- pip: providers (alertas de seguridad sí, PRs no) ---
-# Añadido 2026-10-30: providers/* tienen pyproject.toml con deps Python y solo
-# estaban cubiertos como `cargo`, dejando sus deps pip sin alertas.
+  # --- pip: providers (alertas de seguridad sí, PRs no) ---
+  # Añadido 2026-10-30: providers/* tienen pyproject.toml con deps Python y solo
+  # estaban cubiertos como `cargo`, dejando sus deps pip sin alertas.
   - package-ecosystem: "pip"
     directory: "/providers/openai"
     target-branch: "develop"

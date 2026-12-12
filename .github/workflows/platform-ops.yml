@@ -1,33 +1,33 @@
-name: 'OPS: Platform - CodeQL'
+name: "OPS: Platform - CodeQL"
 
 # CodeQL static analysis for Rust, Python, and JavaScript/TypeScript.
 on:
   push:
     branches: [main, develop]
     paths:
-      - 'src/**'
-      - 'vantadb-server/**'
-      - 'vantadb-python/**'
-      - 'vantadb-ts/**'
-      - 'vantadb-mcp/**'
-      - 'vanta-memory/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/platform-ops.yml'
+      - "src/**"
+      - "vantadb-server/**"
+      - "vantadb-python/**"
+      - "vantadb/ts/**"
+      - "vantadb-mcp/**"
+      - "vanta-memory/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/platform-ops.yml"
   pull_request:
     branches: [main, develop]
     paths:
-      - 'src/**'
-      - 'vantadb-server/**'
-      - 'vantadb-python/**'
-      - 'vantadb-ts/**'
-      - 'vantadb-mcp/**'
-      - 'vanta-memory/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/platform-ops.yml'
+      - "src/**"
+      - "vantadb-server/**"
+      - "vantadb-python/**"
+      - "vantadb/ts/**"
+      - "vantadb-mcp/**"
+      - "vanta-memory/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/platform-ops.yml"
   schedule:
-    - cron: '0 0 * * 0'
+    - cron: "0 0 * * 0"
   workflow_dispatch:
 
 concurrency:

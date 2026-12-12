@@ -125,13 +125,13 @@ description: "Censo del worktree, historia, deuda, dependencias y límites de me
 | vantadb-mcp/Cargo.toml | vantadb-mcp | workspace 0.9.0 | false |
 | vantadb-python/Cargo.toml | vantadb_py | workspace 0.9.0 | false; canal Python separado |
 | vantadb-server/Cargo.toml | vantadb-server | workspace 0.9.0 | false |
-| vantadb-wasm/Cargo.toml | vantadb-wasm | workspace 0.9.0 | permitida; canal npm separado |
-| vantadb-node/Cargo.toml | vantadb-node | 0.9.0 | false; fuera del workspace |
+| vantadb/wasm/Cargo.toml | vantadb-wasm | workspace 0.9.0 | permitida; canal npm separado |
+| vantadb/native/Cargo.toml | vantadb-node | 0.9.0 | false; fuera del workspace |
 | providers/openai/Cargo.toml | vantadb-openai | 0.9.0 | false; independiente |
 | providers/ollama/Cargo.toml | vantadb-ollama | 0.9.0 | false; independiente |
 | providers/litellm/Cargo.toml | vantadb-litellm | 0.9.0 | false; independiente |
 | fuzz/Cargo.toml | vantadb-fuzz | 0.0.0 | false; excluido |
-| vantadb-wasm/threads-kernel/Cargo.toml | vantadb-wasm-threads-kernel | 0.1.0 | false; independiente |
+| vantadb/wasm/threads-kernel/Cargo.toml | vantadb-wasm-threads-kernel | 0.1.0 | false; independiente |
 
 [HECHO] Los ocho primeros son miembros del workspace. Default-members: `.`, `vantadb-python`, `vanta-memory`, `vantadb-server`, `vantadb-mcp`. `vantadb-ts` es npm, no crate. Las integraciones Python presentes cubren LangChain, LlamaIndex, CrewAI, DSPy, Haystack, Letta, mem0, Ollama y OpenAI, más utilidades compartidas; ver [ecosistema](../../../wiki/modules/ecosystem.md).
 

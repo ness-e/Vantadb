@@ -240,7 +240,7 @@ cycle**, not from `flush()`:
 
 ### Public contract impact
 
-- **Preserved:** `OperationalMetrics` in `vantadb-ts/src/types.ts` (lines
+- **Preserved:** `OperationalMetrics` in `vantadb/ts/src/types.ts` (lines
   122–160) and the Rust snapshot (`src/metrics/core/snapshot.rs`,
   `MemoryBreakdownSnapshot`) keep their flat fields
   (`process_rss_bytes`, `process_virtual_bytes`, `mmap_resident_bytes`,
@@ -251,7 +251,7 @@ cycle**, not from `flush()`:
   optional field on `OperationalMetrics`; keep all existing fields for one
   release, then deprecate only fields that are superseded. No field is removed
   in this proposal.
-- WASM/Python conversions (`vantadb-wasm/src/lib.rs:194-199`,
+- WASM/Python conversions (`vantadb/wasm/src/lib.rs:194-199`,
   `src/sdk/serialization/conversions.rs`) are unaffected in phase 2.
 
 ---
@@ -311,7 +311,7 @@ When this design is approved, the implementation task (e.g. `OBS-*` or a new
 6. Re-verify DISC-05: `cargo test --test memory_telemetry -- --nocapture`
    plus a manual PromQL check that the five series are individually
    monotone-stable under ingest and eviction.
-7. No changes to `vantadb-ts/src/types.ts` unless the additive
+7. No changes to `vantadb/ts/src/types.ts` unless the additive
    `memory_by_category` field is explicitly requested.
 
 ---

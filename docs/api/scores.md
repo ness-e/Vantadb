@@ -94,7 +94,7 @@ must be rewritten — not deleted.
 
 - **Core:** `src/sdk/search/mod.rs:234-245` (and the HTTP-side mirror `src/sdk/api/search.rs:23-31`) rejects **zero-norm cosine query vectors** (`f32_l2_norm < EPSILON`) with `Error::InvalidInput("zero-norm cosine query vector is undefined; use a non-zero vector or the euclidean distance metric (AUDREP-55, ERR-028)")`.
 - **Rationale:** cosine `dot/(||a||·||b||)` is `0/0` undefined when `||query||=0`.
-- **No binding drift left (FND-06 H1 — resolved):** the TypeScript SDK passes the request through **untouched** in both backends — `vantadb-ts/src/vantadb.ts` (WASM) and `vantadb-ts/src/native.ts` (napi) both delegate to the core and surface the ERR-028 error as a `DbError`; `vantadb-python` does the same. **Do not automate a fallback in new bindings** — surface ERR-028 (R-8 boundary-violation).
+- **No binding drift left (FND-06 H1 — resolved):** the TypeScript SDK passes the request through **untouched** in both backends — `vantadb/ts/src/vantadb.ts` (WASM) and `vantadb/ts/src/native.ts` (napi) both delegate to the core and surface the ERR-028 error as a `DbError`; `vantadb-python` does the same. **Do not automate a fallback in new bindings** — surface ERR-028 (R-8 boundary-violation).
 - **Kernel is safe, the request path is strict:** `cosine_sim_with_query_norm` returns `0.0` on a zero-norm query (`src/index/distance/metrics.rs:39-52`), but the search path **must** reject at request validation (`src/sdk/search/`) to avoid silent empty results.
 
 ## Score Semantics by Binding

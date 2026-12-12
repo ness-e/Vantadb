@@ -22,8 +22,8 @@ tags: [vantadb, operations, test-map, testing]
 | **Python bindings** (`vantadb-python/`) | `cd vantadb-python && cargo test` | `maturin develop && pytest tests/` | ci-rust-10 (via workspace) |
 | **Python integrations** (`integrations/*/`) | `pytest integrations/<name>/tests/` | — | — (no CI gate) |
 | **Integration adapters** (`vantadb-{openai,langchain,…}/`) | `cargo test -p vantadb-<name>` | `pytest` if Python-side tests exist | ci-rust-10 (compilation) |
-| **WASM crate** (`vantadb-wasm/`) | `cargo check -p vantadb-wasm` | `wasm-pack test --chrome --headless` | ci-rust-10 (check + wasm job) |
-| **TS SDK** (`vantadb-ts/`) | `cd vantadb-ts && npx vitest run` | `cd vantadb-ts && npm run build` | — (no CI gate for TS SDK) |
+| **WASM crate** (`vantadb/wasm/`) | `cargo check -p vantadb-wasm` | `wasm-pack test --chrome --headless` | ci-rust-10 (check + wasm job) |
+| **TS SDK** (`vantadb/ts/`) | `cd vantadb-ts && npx vitest run` | `cd vantadb-ts && npm run build` | — (no CI gate for TS SDK) |
 | **Web frontend** (`web/`) | `cd web && npx tsc --noEmit && npm run lint` | `cd web && npm run build` | ci-web-11 |
 | **Server** (`vantadb-server/`) | `cargo nextest run -p vantadb-server` | `cargo test --release -p vantadb-server --test e2e` | heavy-certification-50 (other-heavy) |
 | **MCP** (`vantadb-mcp/`) | `cargo nextest run -p vantadb-mcp` | `cargo test --release -p vantadb-mcp --test mcp_tests` | heavy-certification-50 (other-heavy) |
@@ -118,7 +118,7 @@ Tests are organized in `tests/` (core crate) by category:
 
 | Project | Test runner | Config | Run command |
 |---|---|---|---|
-| **TypeScript SDK** (`vantadb-ts/`) | vitest | `vantadb-ts/vitest.config.ts` | `cd vantadb-ts && npx vitest run` |
+| **TypeScript SDK** (`vantadb/ts/`) | vitest | `vantadb/ts/vitest.config.ts` | `cd vantadb-ts && npx vitest run` |
 | **Web** (`web/`) | — (solo build) | `web/next.config.ts`, `web/tsconfig.json` | `cd web && npx tsc --noEmit && npm run build` |
 
 ## Nextest Profiles (`.config/nextest.toml`)

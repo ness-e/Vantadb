@@ -21,7 +21,7 @@ Legend: Y = yes, — = no. `paths` means a path filter applies (see file).
 | `main-ancestry.yml` | —                                              | Y (`main`, unfiltered)                         | —             | —        | `release-plz-*` exempt (FIND-633)              |
 | `docs-gates.yml`    | Y (`main`, `develop`, paths)                   | Y (`main`, `develop`, paths)                   | Y (Mon 07:23) | Y        | —                                              |
 | `ci-fleet.yml`      | Y (`main`, `develop`, paths)                   | Y (`main`, `develop`, paths)                   | Y (Sun 03:00) | Y        | 5 jobs (CI-08 Step 4)                          |
-| `ci-electron.yml`   | Y (`main`, `develop`, paths `vantadb-node/**`) | Y (`main`, `develop`, paths `vantadb-node/**`) | —             | Y        | Electron real ×3 OSes + `asarUnpack` (DIST-21) |
+| `ci-electron.yml`   | Y (`main`, `develop`, paths `vantadb/native/**`) | Y (`main`, `develop`, paths `vantadb/native/**`) | —             | Y        | Electron real ×3 OSes + `asarUnpack` (DIST-21) |
 | `platform-ops.yml`  | Y (`main`, `develop`, paths)                   | Y (`main`, `develop`, paths)                   | Y (Sun 00:00) | Y        | CodeQL                                         |
 | `ci-gate.yml`       | —                                              | —                                              | —             | —        | `workflow_call`                                |
 

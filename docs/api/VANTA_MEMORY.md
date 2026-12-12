@@ -219,7 +219,7 @@ is a host agent runtime via `DIST-19` (`VantaCognitiveAPI`) — e.g. Ego.
 
 | Primitive | Status | Tracked in | Consumer / trigger |
 |---|---|---|---|
-| Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb-node/src/lib.rs:48,1227`) — the knob is the host's |
+| Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb/native/src/lib.rs:48,1227`) — the knob is the host's |
 | Reflection (`reflect_session`, `load_reflection_run`) | **Host API by decision** (2026-12-01): no in-repo caller, retained on purpose | `FIND-290` | A host calls it and owns retention of `reflection/` + promotion to L1 (`WIRE-15`) |
 | L1 decay pass + prune gate (`run_decay_pass`, `is_prune_eligible`) | Read-only pass delivered; auto-prune out of contract | `FIND-289` | Maintenance cycle of the host/scheduler |
 | Task checkpoints (`begin`/`advance`/`load`) | **Host API by decision** (2026-12-06): API + resume test delivered, no in-repo consumer — the pipeline already recovers in-band (consolidated marker + L1 cursor + per-task retry) | `FIND-288` | Host wires `begin`/`advance`/`load` per task; resume-after-compaction stays its concern |
@@ -721,7 +721,7 @@ metric on the fixture improves the fresh+important record's rank 2 → 1
 legacy order; the existing entry points keep the legacy ordering
 **byte-identical** (opt-in by construction — no caller changes behavior).
 **In-repo consumer** (measured 2026-12-01): `vantadb-node` imports it
-(`vantadb-node/src/lib.rs:48`) and calls it with `CompositeScoring::default()` when
+(`vantadb/native/src/lib.rs:48`) and calls it with `CompositeScoring::default()` when
 `memoryRecall` receives `trust_aware: true` (`:1227`, landed by FIND-320 S8). Every
 other caller stays on the legacy ordering — that is the opt-in contract, not an
 unfinished wiring. Host contract and the cost of it: [Host API for composite scoring
@@ -781,7 +781,7 @@ Measurement it rests on (`HEAD` 2026-12-01, `rg` over `*.rs`):
 
 | Symbol | Production callers | Everything else |
 |---|---|---|
-| `perform_auto_recall_scored` | **1** — `vantadb-node/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134`, re-export in `core/hooks/mod.rs:11` |
+| `perform_auto_recall_scored` | **1** — `vantadb/native/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134`, re-export in `core/hooks/mod.rs:11` |
 | `reflect_session` | **0** | definition `reflection/mod.rs:351` + 9 call sites in `vanta-memory/tests/reflection.rs` |
 | `load_reflection_run` | **0** | definition `reflection/mod.rs:322` + 1 call site in the same test file |
 

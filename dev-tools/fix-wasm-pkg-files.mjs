@@ -23,8 +23,8 @@ import { dirname, join, resolve } from "node:path";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 
-const MANIFEST = join(repoRoot, "vantadb-ts", "vendor", "wasm", "package.json");
-const SNIPPETS_DIR = join(repoRoot, "vantadb-ts", "vendor", "wasm", "snippets");
+const MANIFEST = join(repoRoot, "vantadb", "ts", "vendor", "wasm", "package.json");
+const SNIPPETS_DIR = join(repoRoot, "vantadb", "ts", "vendor", "wasm", "snippets");
 
 if (!existsSync(MANIFEST)) {
   console.error(`fix-wasm-pkg-files: manifest not found: ${MANIFEST}`);

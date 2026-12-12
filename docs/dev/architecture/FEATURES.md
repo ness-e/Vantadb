@@ -57,7 +57,7 @@ Inventario honesto de las features declaradas en `Cargo.toml` `[features]` (del 
 | `wal-shipping` | 🟡 opt-in | Envío async de WAL a réplica remota (`reqwest`) | `src/lib.rs:138` (`wal_shipping`). Feature real, documentada en ADR-0014 como separada de PITR; Candidata Pro |
 | `pitr` | 💀 removed | ~~`wal_archiver` — archivado WAL + point-in-time recovery~~ | **Removido 2026-08-25 (FIND-26):** dead code sin wiring desde el engine (RES-02); el código vive en git history. Ver ADR-0014 (superseded) y backlog CORE-02 si se reviviera PITR |
 | `bayesian_decay` | 🟡 opt-in | Variantes de eviction con decay Bayesian Beta-Binomial | `src/eviction.rs` (17 gates) |
-| `wasm` | 💀 no-op | Sin `#[cfg]` en código del crate core | 0 matches en `src/`/`tests/`; únicamente referenciada por la dependencia de `vantadb-wasm/Cargo.toml:21` (`default-features = false, features = ["wasm"]`). **Candidate for removal** (la dependencia funciona sin ella) — extracción trivial, fuera de alcance de este task |
+| `wasm` | 💀 no-op | Sin `#[cfg]` en código del crate core | 0 matches en `src/`/`tests/`; únicamente referenciada por la dependencia de `vantadb/wasm/Cargo.toml:21` (`default-features = false, features = ["wasm"]`). **Candidate for removal** (la dependencia funciona sin ella) — extracción trivial, fuera de alcance de este task |
 | `embed-local` | 🟡 opt-in · ✅ ci | Embedder local in-process (`ort` + `tokenizers`): inferencia sin proveedor externo | `Cargo.toml:166`, `src/lib.rs:120-121` (`cfg(any(remote-inference, embed-local))`); CI: job `Tests (embeddings features)`, leg `embed-local`, `--lib`. *Fila agregada en `FIND-808` (ronda 2): era la única feature declarada en `Cargo.toml` sin fila* |
 
 ## Cobertura en CI
@@ -99,7 +99,7 @@ regresiones de cobertura.
 
 ## Candidates for removal (no ejecutados en este task)
 
-- `wasm` (💀 no-op): ver tabla. Borrar implica tocar `vantadb-wasm/Cargo.toml`.
+- `wasm` (💀 no-op): ver tabla. Borrar implica tocar `vantadb/wasm/Cargo.toml`.
 
 ## Cross-References
 

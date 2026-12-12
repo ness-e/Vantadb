@@ -16,14 +16,14 @@ limits are, and where each mechanism applies.
 
 | Backend | Entry points | Persistence file/key | When to use |
 | --- | --- | --- | --- |
-| **OPFS** (Origin Private File System) | `connect_persistent(dir)` → `save()` / `load()` | `db_state.json` in a directory inside the OPFS root | Default; file-oriented, atomic-rename writes, CRC-32 footer (see `vantadb-wasm/src/opfs.rs`) |
+| **OPFS** (Origin Private File System) | `connect_persistent(dir)` → `save()` / `load()` | `db_state.json` in a directory inside the OPFS root | Default; file-oriented, atomic-rename writes, CRC-32 footer (see `vantadb/wasm/src/opfs.rs`) |
 | **IndexedDB** | `connect_idb(path)` → `save_idb()` / `load_idb()` / `delete_idb()` | object store `state`, key `db_state.json` in database `VantaDB` | Fallback when OPFS is unavailable (e.g. some embedded WebViews) |
 | **Worker** (OPFS in a dedicated Web Worker) | `connect_worker(name)` + `worker_write` / `worker_read` / `worker_delete` (only when built with `--features opfs`) | same OPFS file, off main thread | Large payloads that should not block the UI thread; `WORKER_TIMEOUT_MS = 5000` |
 
 The JS-side storage bridge is injected inline (no external file): the
-IndexedDB bridge lives in `vantadb-wasm/src/idb.rs` and registers
+IndexedDB bridge lives in `vantadb/wasm/src/idb.rs` and registers
 `globalThis.vantaIdbStorage`. The worker bridge ships as
-`vantadb-wasm/src/opfs_bridge.js`.
+`vantadb/wasm/src/opfs_bridge.js`.
 
 The persisted format is a JSON array of `MemoryRecord`s. `save()` /
 `save_idb()` skip the file write entirely when nothing changed since the last
@@ -124,7 +124,7 @@ target (`wasm-pack build --target no-modules`) with a classic `<script>` tag.
 The `no-modules` target cannot use inline JS snippets (`inline_js`); the
 generated glue emits a CommonJS `require()` for them (documented wasm-bindgen
 limitation). The E2E harness works around this with a `require` shim that
-serves the real snippet file — see `vantadb-wasm/e2e/persist.html`.
+serves the real snippet file — see `vantadb/wasm/e2e/persist.html`.
 
 > **CDN note (verified 2026-08-27):** `cdn.jsdelivr.net/npm/vantadb@latest/+esm` fails for the same reason — jsDelivr's Rollup pipeline cannot resolve the `.wasm` ES import in the bundler glue (`import * as wasm from "./vantadb_wasm_bg.wasm"`) and serves a stub that throws `Failed to bundle using Rollup: failed to resolve an internal import` (curl `https://cdn.jsdelivr.net/npm/vantadb-wasm@0.5.0/+esm`). Use `https://esm.sh/vantadb` instead — esm.sh inlines the `.wasm` binary as a base64 byte array so the glue initializes without a sidecar fetch — or rebuild with `wasm-pack build --target web` (uses `fetch()` + `WebAssembly.instantiateStreaming`).
 
@@ -145,7 +145,7 @@ feature) and uses the synchronous handles to avoid blocking the main thread.
 
 ## E2E verification
 
-`vantadb-wasm/e2e/` contains a real-browser persistence test:
+`vantadb/wasm/e2e/` contains a real-browser persistence test:
 
 - `persist.html` — harness page (seed: put 10 records + save; verify after a
   real `page.reload()`: read back 10 records). Runs against OPFS and IndexedDB.
@@ -157,7 +157,7 @@ Run:
 
 ```bash
 wasm-pack build vantadb-wasm --target no-modules --out-dir e2e/pkg-nomodules
-node vantadb-wasm/e2e/e2e-persistence.mjs
+node vantadb/wasm/e2e/e2e-persistence.mjs
 ```
 
 Result (2026-08-19, Edge 151 over `http://127.0.0.1`):
@@ -180,5 +180,5 @@ ALL PASS
   CRC-32 write path and the IndexedDB bridge: its claims that there is no
   atomic rename / no checksum / no IDB tests are stale (see `opfs.rs` and
   `tests/wasm_tests.rs`).
-- The demo (`vantadb-wasm/demo/app.js`) never calls `save()`/`save_idb()`,
+- The demo (`vantadb/wasm/demo/app.js`) never calls `save()`/`save_idb()`,
   so its persistence claim is not exercised.

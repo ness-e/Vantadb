@@ -12,7 +12,7 @@
     "serve": "python -m http.server 8766 --bind 127.0.0.1 --directory ../.."
   },
   "dependencies": {
-    "vantadb": "file:../../vantadb-ts",
-    "vantadb-wasm": "file:../../vantadb-wasm/pkg-node"
+    "vantadb": "file:../../vantadb/ts",
+    "vantadb-wasm": "file:../../vantadb/wasm/pkg-node"
   }
 }

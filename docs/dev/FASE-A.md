@@ -71,7 +71,7 @@ Bloqueos: / Preguntas: / Errores: / Cambios derivados: [ ]
 - [x] Instala en limpio certificado en los 5 canales de distribución (`DX-10`: Python, TS/WASM, Node native, CLI scripts, MCP `--profile brain`).
 - [ ] QUICKSTART ejecutado por desarrolladores externos (`get` confirma persistencia durable local).
 - [x] 0 bugs críticos abiertos (suite core, integration tests y sanitizers en verde).
-- [x] Versión idéntica en código, paquetes y documentación — verificado `2026-11-07`: `0.10.0` en `Cargo.toml`, `vantadb-python/pyproject.toml`, `vantadb-ts/package.json` y `vantadb-node/package.json`.
+- [x] Versión idéntica en código, paquetes y documentación — verificado `2026-11-07`: `0.10.0` en `Cargo.toml`, `vantadb-python/pyproject.toml`, `vantadb/ts/package.json` y `vantadb/native/package.json`.
 
 ### Calidad
 - [x] Unitarios en operaciones críticas + suite de integración en verde (`cargo nextest run -p vantadb --lib`).

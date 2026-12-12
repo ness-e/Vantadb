@@ -67,10 +67,10 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 │                                       failover, redact, cache, rate-limit, cost
 ├── desktop/                31,250 LOC — Vanta Studio (Tauri v2 + React 19): 12 lentes, 3 transportes
 ├── vantadb-server/         1,930 LOC  — binario wrapper HTTP/MCP
-├── vantadb-node/           3,586 LOC  — bindings napi-rs (0.5.0 STALE)
+├── vantadb/native/           3,586 LOC  — bindings napi-rs (0.5.0 STALE)
 ├── vantadb-python/         8,087 LOC  — bindings PyO3 (versión dinámica ✅)
-├── vantadb-ts/             6,810 LOC  — SDK TypeScript sobre WASM
-├── vantadb-wasm/           ~2,500 LOC — crate wasm-bindgen: OPFS/IndexedDB/Worker
+├── vantadb/ts/             6,810 LOC  — SDK TypeScript sobre WASM
+├── vantadb/wasm/           ~2,500 LOC — crate wasm-bindgen: OPFS/IndexedDB/Worker
 ├── providers/              2,274 LOC  — PyO3 openai/ollama/litellm (no publicados)
 ├── integrations/           ~2,500 LOC — 9 adapters Python puros (no publicados)
 ├── examples/               ~3,000 LOC — 10 py + 4 rust + 2 demos + Colab (roto)
@@ -241,7 +241,7 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 
 ---
 
-### 3.9 `vantadb-wasm/` · **8.0/10**
+### 3.9 `vantadb/wasm/` · **8.0/10**
 
 - Motor **InMemory por diseño** (no compila fjall); persistencia = snapshot JSON diferencial (`PersistCache` solo dirty/deleted; write fallido invalida la cache — nunca skip silencioso).
 - **Durabilidad browser mejor de lo que su propia doc dice**: escritura atómica tmp+move con **CRC-32 footer verificado en lectura** (`opfs.rs:291-365`), pre-flight quota check vía `navigator.storage.estimate()` (bloquea >100%, warn 90%), `navigator.locks` para serializar writes IDB, auto-save opt-in con debounce 2s + best-effort en `pagehide` (WSM-03). **CRASH_MODEL.md está stale en 3 puntos** (dice "future" de cosas ya implementadas).
@@ -330,7 +330,7 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 5. 🟠 Cementerio: 939 archivos de task con 604 completadas sin archivar; IDs reutilizados (FIND-63 = 3 bugs distintos); contadores stale (Backlog declara "70 abiertas" con 109 filas reales).
 6. 🟡 MCP.md se contradice internamente (línea 12 "0.6.1" vs línea 512 "0.5.0 as of this doc"); TRIGGERS.md documenta el estado deseado del trigger corrupto; graphrag README overclaima "LLM-powered Semantic Compression Engine" como primitiva core (vive en vanta-memory).
 7. 🟡 README_ES con drift (badge Colab `main` vs `develop`; omite fila de examples y nota de naming); 7 blogs con `version: 0.5.0`; MCP_REGISTRY.md y hardening.md en 0.5.0.
-8. 🟡 Versiones stale cruzadas: `vantadb-node/package.json` 0.5.0, providers 0.5.0, llms.txt 0.5.0 (y promete features que el boundary no reivindica), CITATION.cff 0.5.0, Homebrew 0.5.0, Dockerfile APP_VERSION 0.5.0.
+8. 🟡 Versiones stale cruzadas: `vantadb/native/package.json` 0.5.0, providers 0.5.0, llms.txt 0.5.0 (y promete features que el boundary no reivindica), CITATION.cff 0.5.0, Homebrew 0.5.0, Dockerfile APP_VERSION 0.5.0.
 9. ✅ 38/38 links relativos del README existen.
 
 ---

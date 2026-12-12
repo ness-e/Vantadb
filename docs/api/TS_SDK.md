@@ -77,7 +77,7 @@ await db.close();
   hatches (`db.wasm` / `db.native`) for those.
 
 > The synchronous WASM API below (`Client.create()` returning a ready client) is still exported from
-> `vantadb-ts/src/vantadb.js` during the migration window.
+> `vantadb/ts/src/vantadb.js` during the migration window.
 
 ## API Reference
 
@@ -656,7 +656,7 @@ the tagged form on the way in:
 | Already-tagged `Value` — `{ lang: { String: "en" } }`                        | passed through unchanged (`{ Null: null }` too, normalized to `"Null"`)         |
 
 So `{ theme: "dark" }` and `{ theme: { String: "dark" } }` are equivalent inputs; **records returned
-by the engine always use the tagged form**. `normalizeValue()` (`vantadb-ts/src/metadata.ts`)
+by the engine always use the tagged form**. `normalizeValue()` (`vantadb/ts/src/metadata.ts`)
 rejects a mismatched payload (e.g. `{ ListInt: [1.5] }`) with a `DbError` rather than coercing it.
 
 ### `MemoryRecord`
@@ -735,7 +735,7 @@ interface Config {
 ## Error Handling
 
 Every error thrown by the SDK is an instance of the `DbError` class (see
-[`vantadb-ts/src/errors.ts`](../../vantadb-ts/src/errors.ts)). All errors carry a stable `code` from
+[`vantadb/ts/src/errors.ts`](../../vantadb/ts/src/errors.ts)). All errors carry a stable `code` from
 the 13-element `ERROR_CODES` contract — **branch on `code`, never on `message` text**.
 
 > **Canonical reference:** [`docs/api/ERROR_HANDLING.md`](ERROR_HANDLING.md) documents the full code
@@ -898,10 +898,10 @@ try {
 
 The WASM wrapper above is the default backend (in-memory, browsers/Bun/Deno). For **real filesystem
 persistence on Node.js** (fjall backend with WAL/fsync — which WASM cannot provide, CODE-089), use
-the **native backend** [`NativeVantaDB`](../../vantadb-ts/src/native.ts), powered by the vendored
+the **native backend** [`NativeVantaDB`](../../vantadb/ts/src/native.ts), powered by the vendored
 native binding (`vantadb/native`) napi-rs binding (async API, platform-specific `.node` binaries).
 
-> **Engines:** the native backend requires `node>=22.19` (source: `vantadb-ts/package.json`
+> **Engines:** the native backend requires `node>=22.19` (source: `vantadb/ts/package.json`
 > `engines`). The WASM wrapper additionally works on Node.js 18+, Bun, Deno, and browsers (see
 > `## Runtimes` below).
 
@@ -926,7 +926,7 @@ await db.close();
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Browser / Bun / Deno / zero-install           | WASM wrapper (`Client.create()` / `connect()`)                                                      |
 | Node.js + persistent on-disk (crash-safe WAL) | Native backend (`NativeVantaDB.connect(path)`)                                                      |
-| SSR / server components                       | Create lazily in client-only code; on Node prefer native (see `vantadb-ts/README.md` §SSR guidance) |
+| SSR / server components                       | Create lazily in client-only code; on Node prefer native (see `vantadb/ts/README.md` §SSR guidance) |
 
 **Notes:**
 
@@ -937,10 +937,10 @@ await db.close();
   wrapper instead.
 - Error surface is identical: `wrapNativeError` maps to the same 13-code `ERROR_CODES` contract as
   `wrapWasmError` (`VANTADB_*`, branch on `code`), covered by
-  `vantadb-ts/src/__tests__/native-error.test.ts` (TS-02/ERR-TS-01).
+  `vantadb/ts/src/__tests__/native-error.test.ts` (TS-02/ERR-TS-01).
 - Package layout: `vantadb/native` → `dist/native.js` + `dist/native.d.ts` (shipped inside
   `files: ["dist/"]`; verify with `npm pack --dry-run`). See also
-  [`vantadb-ts/README.md` → one package, two backends](../../vantadb-ts/README.md#one-package-two-backends).
+  [`vantadb/ts/README.md` → one package, two backends](../../vantadb/ts/README.md#one-package-two-backends).
 
 ## Runtimes
 

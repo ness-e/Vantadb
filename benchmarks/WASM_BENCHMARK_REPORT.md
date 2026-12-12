@@ -50,7 +50,7 @@
 
 | Engine | Raw | Gzipped |
 |---|---|---|
-| **VantaDB** (measured 2026-10-04, see `vantadb-wasm/README.md`) | 1.77 MB (`.wasm`) / 1.83 MB total | 728 KB (`.wasm`) / ~739 KB total |
+| **VantaDB** (measured 2026-10-04, see `vantadb/wasm/README.md`) | 1.77 MB (`.wasm`) / 1.83 MB total | 728 KB (`.wasm`) / ~739 KB total |
 | **EdgeVec** | ~300 KB | ~100 KB |
 | **minimemory** | 493 KB | ~200 KB |
 | **altor-vec** | 170 KB | ~54 KB |

@@ -23,7 +23,7 @@ coordination, crash consistency, test coverage, and documentation.
 | Field | Value |
 |-------|-------|
 | **Defined in** | `vantadb/src/backends/in_memory.rs` |
-| **Enabled by** | `vantadb-wasm/src/lib.rs:65` — hardcodes `BackendKind::InMemory` |
+| **Enabled by** | `vantadb/wasm/src/lib.rs:65` — hardcodes `BackendKind::InMemory` |
 | **What it stores** | All KV partitions in `BTreeMap`s inside WASM linear memory |
 | **Persistence** | None. All data lost when WASM instance is dropped (tab reload/navigate) |
 | **WAL** | Skipped — `src/storage/engine/init.rs:41-45`: no WAL, no VantaFile for InMemory |
@@ -33,8 +33,8 @@ coordination, crash consistency, test coverage, and documentation.
 
 | Field | Value |
 |-------|-------|
-| **Defined in** | `vantadb-wasm/src/opfs.rs` |
-| **Enabled by** | `connect_persistent()` in `vantadb-wasm/src/lib.rs:294` |
+| **Defined in** | `vantadb/wasm/src/opfs.rs` |
+| **Enabled by** | `connect_persistent()` in `vantadb/wasm/src/lib.rs:294` |
 | **What it provides** | `read_file`, `write_file`, `delete_file`, `append_file` |
 | **How persistence works** | `save()` serializes ALL in-memory records to `db_state.json` as one JSON blob via `opfs.write_file`. `load()` reads `db_state.json` back into memory |
 | **Granularity** | Full dump only — no incremental persistence |
@@ -45,8 +45,8 @@ coordination, crash consistency, test coverage, and documentation.
 
 | Field | Value |
 |-------|-------|
-| **Defined in** | `vantadb-wasm/src/idb.rs` |
-| **Enabled by** | `connect_idb()` in `vantadb-wasm/src/lib.rs:314` |
+| **Defined in** | `vantadb/wasm/src/idb.rs` |
+| **Enabled by** | `connect_idb()` in `vantadb/wasm/src/lib.rs:314` |
 | **How persistence works** | Same `db_state.json` key. `save_idb()` writes all records to IDB, `load_idb()` reads them back |
 | **Inline JS bridge** | `#[wasm_bindgen(inline_js = r#"..."#)]` at line 5-54 — injects IndexedDB + BroadcastChannel JS at wasm-bindgen registration time |
 | **BroadcastChannel** | Named `"vantadb-sync"`. Sends `{type: "data-changed", key}` on write/delete |
@@ -57,8 +57,8 @@ coordination, crash consistency, test coverage, and documentation.
 
 | Field | Value |
 |-------|-------|
-| **Defined in** | `vantadb-wasm/src/worker.rs` (proxy), `vantadb-wasm/src/opfs_bridge.js` (worker spawn) |
-| **Enabled by** | `connect_worker()` in `vantadb-wasm/src/lib.rs:334` (feature-gated: `#[cfg(feature = "opfs")]`) |
+| **Defined in** | `vantadb/wasm/src/worker.rs` (proxy), `vantadb/wasm/src/opfs_bridge.js` (worker spawn) |
+| **Enabled by** | `connect_worker()` in `vantadb/wasm/src/lib.rs:334` (feature-gated: `#[cfg(feature = "opfs")]`) |
 | **How it works** | JS `spawnOpfsWorker()` creates a Worker from a Blob URL. Rust `OpfsWorkerProxy` sends `WorkerRequest` messages via `MessageChannel` |
 | **Message protocol** | Init / Read / Write / Append / Delete with typed responses and timeout (5s) |
 | **Retry** | Exponential backoff: 1s, 2s, max 2 retries on timeout/abort errors |

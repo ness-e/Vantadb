@@ -19,7 +19,7 @@ Quality gate para la documentación del proyecto. Verifica que los archivos Mark
 1. **`lint-markdown`**: ejecuta `npx markdownlint-cli2 "docs/**/*.md"` — lintea todos los MD con reglas configurables de markdownlint
 2. **`check-format`**: script bash que itera sobre todos los `*.md` en `docs/`, verifica que tengan frontmatter YAML (delimitado por `---`) y que contengan el campo `title:`
 3. **`check-api-version`**: valida `docs/api/openapi.yaml` + `docs/api/MCP.md` contra `[workspace.package] version` (incluye paridad OpenAPI/router)
-4. **`check-npm-versions`**: valida que `vantadb-ts/package.json` (estricto) y `vantadb-node/package.json` (excepción never-published) sigan la versión del workspace (FIND-230)
+4. **`check-npm-versions`**: valida que `vantadb/ts/package.json` (estricto) y `vantadb/native/package.json` (excepción never-published) sigan la versión del workspace (FIND-230)
 5. **`check-frontier`**: valida el product frontier (docs vs features/routes)
 
 ## ¿Qué tests usa?

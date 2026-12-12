@@ -198,7 +198,7 @@ vendored dentro (wasm + los 7 `.node` de la matriz nativa):
 - Tags `v*.*.*` publican (`environment: release`, OIDC trusted publishing): build wasm -> matriz
   nativa 7x -> tests -> un `npm publish` del tarball unico. El job de publish se niega a publicar si
   falta algun target de `napi.targets` (gate `Verify all targets present`).
-- PRs que tocan `vantadb-wasm/**`, `vantadb-node/**` o `vantadb-ts/**` corren tests + matriz (sin
+- PRs que tocan `vantadb/wasm/**`, `vantadb/native/**` o `vantadb/ts/**` corren tests + matriz (sin
   publicar).
 - `workflow_dispatch`: `publish` (bool, default true) + `dry_run`.
 
@@ -230,7 +230,7 @@ node scripts/docs/sync-workspace-version.mjs --write
 
 Este script sincroniza automáticamente con la versión de `[workspace.package]` en `Cargo.toml`:
 
-1. `vantadb-ts/package.json`: actualiza `"version": "<version>"`.
+1. `vantadb/ts/package.json`: actualiza `"version": "<version>"`.
 2. `server.json`: actualiza `"version": "<version>"` (descriptor público del registro MCP).
 3. `docs/api/openapi.yaml`: actualiza `  version: "<version>"` en el bloque `info:`.
 4. `docs/api/MCP.md`: actualiza `Current MCP implementation version: <version>`.
@@ -254,7 +254,7 @@ El script puede ejecutarse manualmente o en CI:
 - `node scripts/docs/sync-workspace-version.mjs --self-test`: ejecuta validaciones de transformación
   en memoria (exit 0).
 
-`vantadb-ts/package.json` debe estar **en la misma versión que `[workspace.package]`** para que el
+`vantadb/ts/package.json` debe estar **en la misma versión que `[workspace.package]`** para que el
 tag publique el tren completo. Si queda atrás, `release-npm-61.yml` pregunta por la versión vieja,
 npm responde "ya publicada" y el publish **se saltea en un run verde** — pasó en 0.8.0: TS quedó en
 0.7.0, el tag `v0.8.0` publicó wasm y para `vantadb` solo imprimió
@@ -262,7 +262,7 @@ npm responde "ya publicada" y el publish **se saltea en un run verde** — pasó
 fue manual (`e62e0f62` + dispatch).
 
 Regla mecánica: el gate **`Check npm package versions`** (`gate-docs.yml`, script
-`scripts/docs/check-npm-versions.mjs` — mismo script local y CI) falla si `vantadb-ts/package.json`
+`scripts/docs/check-npm-versions.mjs` — mismo script local y CI) falla si `vantadb/ts/package.json`
 ≠ versión del workspace.
 
 `vantadb-node`: **publicado en npm desde v0.9.0** — misma regla `policy: 'workspace'` que `vantadb`
@@ -398,7 +398,7 @@ Publishable crates for context (they complete the release-plz invariant):
 | ------------------------------ | ----------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vantadb` (core + `vanta-cli`) | publishable       | crates.io + GitHub Release binaries                                                   | `release.yml` (release-plz) + `release-binaries.yml` | The only crates.io-published crate today (0.9.0 live)                                                                                                             |
 | `vantadb-wasm`                 | `publish = false` | npm `vantadb-wasm` (deprecado: se distribuye dentro de `vantadb` como `vantadb/wasm`) | `release-npm.yml` (`v*.*.*`)                         | WASM bindings ship via npm only — `release = false` in `release-plz.toml`, and the manifest blocks `cargo publish` (H04-03: this row used to claim "publishable") |
-| `vantadb-wasm/threads-kernel`  | `publish = false` | None — compiled into the wasm threads build                                           | `release-npm.yml` (transitive)                       | STRAT-04 spike (`WASM_THREADS.md`); sub-crate of the wasm build, not a workspace member, never distributed                                                        |
+| `vantadb/wasm/threads-kernel`  | `publish = false` | None — compiled into the wasm threads build                                           | `release-npm.yml` (transitive)                       | STRAT-04 spike (`WASM_THREADS.md`); sub-crate of the wasm build, not a workspace member, never distributed                                                        |
 
 ### Invariant — `release-plz.toml` consistency
 
@@ -419,7 +419,7 @@ Re-verify by command — both must match this page:
 
 ```powershell
 # (a) manifest scan → exactly the 12 `publish = false` crates (10 in the decision
-#     table above + vantadb-wasm + vantadb-wasm/threads-kernel, documented in the
+#     table above + vantadb-wasm + vantadb/wasm/threads-kernel, documented in the
 #     "publishable crates for context" table as explicit opt-outs)
 rg -n "^\s*publish = false" --glob "**/Cargo.toml" -g "!target/**" -g "!node_modules/**"
 

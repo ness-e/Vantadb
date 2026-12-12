@@ -1121,7 +1121,7 @@ Compila `vantadb-node` en 3 OSes, carga el `.node` dentro de un proceso **Electr
 (put/get/close/reopen sobre disco) y empaqueta con `electron-builder --dir` para verificar que
 `asarUnpack: ["**/*.node"]` deja el binario fuera de `app.asar`. Dos fallos que ni vitest ni
 `release-npm.yml` ven: ABI drift (`dlopen` falla en el cliente, no en CI) y `.node` dentro del asar.
-`paths:` acotado a `vantadb-node/**`; el check **no** es required, porque con filtro de paths
+`paths:` acotado a `vantadb/native/**`; el check **no** es required, porque con filtro de paths
 quedaría `Pending` en todo PR que no toque el binding.
 
 Dos detalles medidos en el primer run que llegó a Electron (`5a614422e`, 1/3):
@@ -1138,7 +1138,7 @@ Dos detalles medidos en el primer run que llegó a Electron (`5a614422e`, 1/3):
   `dist/linux-unpacked/` (`linux-arm64-unpacked` si el arch es no-default), macOS
   `dist/mac-arm64/<Producto>.app/` — un nivel **más abajo**, con `Contents/Resources/app.asar` en
   vez de `resources/app.asar`. Lo resuelve una tabla declarativa en
-  `vantadb-node/tests/electron/artifact-layout.cjs` (referencias a `app-builder-lib` en la cabecera,
+  `vantadb/native/tests/electron/artifact-layout.cjs` (referencias a `app-builder-lib` en la cabecera,
   self-check offline con fixtures de las tres formas) que exige **exactamente una** coincidencia
   completa; el JSON de éxito emite `artifactShape`. Las tres aserciones de asar (`.node` en
   `app.asar.unpacked/`, entrada sin `offset` + `unpacked: true` con tamaño de disco, ejecutable

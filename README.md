@@ -157,7 +157,7 @@ Add a global `--db` to record the database path in the generated config.
 | Use the embedded CLI | [CLI Reference](#embedded-cli) |
 | Run as a local server | [Server Mode](#server-mode--self-healing-daemon) |
 | Follow a tutorial | [Tutorials](docs/user/tutorials/) |
-| Run runnable examples | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
+| Run runnable examples | [Demo + Colab](examples/README.md) · [TypeScript](vantadb/ts/examples/) |
 | Read the FAQ | [FAQ](docs/user/FAQ.md) |
 | Read architecture docs | [Documentation](#documentation) |
 | Contribute safely | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |

@@ -15,7 +15,7 @@ Audiencia: usuarios Node que evalúan el binding nativo. Referencia canónica:
 ## Estado
 
 `[HECHO]` El crate `vantadb-node` (napi-rs,
-[`vantadb-node/src/lib.rs`](../../../vantadb-node/src/lib.rs)) publica el paquete npm `vantadb-node`
+[`vantadb/native/src/lib.rs`](../../../vantadb/native/src/lib.rs)) publica el paquete npm `vantadb-node`
 0.9.0 — publicación comprobada contra
 [registry.npmjs.org/vantadb-node](https://registry.npmjs.org/vantadb-node) el 2026-11-06
 (`dist-tags.latest = 0.9.0`). `[HECHO]` El [SURFACE_MANIFEST](../../api/SURFACE_MANIFEST.md) está
@@ -24,7 +24,7 @@ EXPERIMENTAL queda como clasificación de madurez declarada (canal vs madurez so
 `[HECHO]` No es miembro del workspace cargo (ausente de `Cargo.toml:780-792`). La decisión napi-rs
 está en ADR-0050; el canal de release es `release-npm-node.yml` sobre tags `node-v*`. `[HECHO]`
 `vantadb-ts` lo consume como dependencia `file:../vantadb-node` — dependencia normal (no
-`optionalDependencies`) que habilita la ruta nativa alternativa (`vantadb-ts/package.json:63-66`,
+`optionalDependencies`) que habilita la ruta nativa alternativa (`vantadb/ts/package.json:63-66`,
 export `./native`).
 
 ## Superficie frente a WASM/TS
@@ -51,5 +51,5 @@ misma semántica de métodos camelCase pero ejecutando el motor nativo, sin las 
 
 ## Fuentes
 
-`vantadb-node/` · `vantadb-ts/src/native.ts` · [NODE_SDK](../../api/NODE_SDK.md) ·
+`vantadb/native/` · `vantadb/ts/src/native.ts` · [NODE_SDK](../../api/NODE_SDK.md) ·
 [BINDINGS_NAMESPACES](../../api/BINDINGS_NAMESPACES.md) · ADR-0050 · [paridad](parity.md)

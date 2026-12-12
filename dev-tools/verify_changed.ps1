@@ -45,7 +45,7 @@ try {
     $docsScript = "$ProjectRoot\scripts\validate-docs-coverage.ps1"
     if (Test-Path $docsScript) {
         $docsDiff = git diff --name-only HEAD 2>$null
-        $docsTouched = @($docsDiff | Where-Object { $_ -match '(^|/)(src/|[^/]*-python/|vantadb-ts/|vantadb-wasm/|docs/api/)' })
+        $docsTouched = @($docsDiff | Where-Object { $_ -match '(^|/)(src/|[^/]*-python/|vantadb/ts/|vantadb/wasm/|docs/api/)' })
         if ($docsTouched.Count -gt 0) {
             run "docs-coverage" ("pwsh", "-NoProfile", "$docsScript")
         }

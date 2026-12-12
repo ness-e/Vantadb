@@ -6,7 +6,7 @@
 //   monorepo to match `[workspace.package] version` from the root Cargo.toml.
 //
 // TRACKED TARGETS
-//   1. vantadb-ts/package.json: top-level "version"
+//   1. vantadb/ts/package.json: top-level "version"
 //   2. server.json: top-level "version" (preserves 2-space formatting + trailing newline)
 //   3. docs/api/openapi.yaml: `  version: "<version>"` under `info:`
 //   4. docs/api/MCP.md: `Current MCP implementation version: <version>`
@@ -17,7 +17,7 @@
 //   7. release-manifest.json: "version" and "tag" (FIND-342: single source of
 //      truth for post-release verification - its own comment says to bump
 //      version/tag with each core release)
-//   8. vantadb-ts/package-lock.json: root "version" (2 places: root and
+//   8. vantadb/ts/package-lock.json: root "version" (2 places: root and
 //      packages[""]). The lockfile ships inside the published npm tarball.
 //   9. Cargo.toml [workspace.dependencies]: literal "version" requirements of
 //      the internal path deps `vantadb` and `vanta-memory` (FIND-468). Members
@@ -349,15 +349,15 @@ export function buildTargetSpecs(workspaceVersion) {
   const expectedBound = getPyprojectExpectedBound(workspaceVersion);
   const specs = [
     {
-      name: "vantadb-ts/package.json",
-      relPath: "vantadb-ts/package.json",
+      name: "vantadb/ts/package.json",
+      relPath: "vantadb/ts/package.json",
       expected: workspaceVersion,
       parse: parsePackageVersion,
       transform: transformPackageJson,
     },
     {
-      name: "vantadb-node/Cargo.toml",
-      relPath: "vantadb-node/Cargo.toml",
+      name: "vantadb/native/Cargo.toml",
+      relPath: "vantadb/native/Cargo.toml",
       expected: workspaceVersion,
       parse: parseNodeCargoVersion,
       transform: transformNodeCargoToml,
@@ -422,8 +422,8 @@ export function buildTargetSpecs(workspaceVersion) {
   });
 
   specs.push({
-    name: "vantadb-ts/package-lock.json",
-    relPath: "vantadb-ts/package-lock.json",
+    name: "vantadb/ts/package-lock.json",
+    relPath: "vantadb/ts/package-lock.json",
     expected: workspaceVersion,
     parse: parseNodeLockVersion,
     transform: transformNodeLockJson,
@@ -537,7 +537,7 @@ export function selfTest() {
     assert(out.includes('"tag": "v0.9.0"'), "tag not bumped");
   });
 
-  // 9. vantadb-ts/package-lock.json: solo raiz y packages[""], no las deps
+  // 9. vantadb/ts/package-lock.json: solo raiz y packages[""], no las deps
   check("package-lock.json: bumps root version twice, leaves dependency versions", () => {
     const fixture =
       '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
@@ -696,13 +696,13 @@ export function selfTest() {
         '[package]\nname = "vantadb-node"\nversion = "0.9.0"\n[dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.9.0" }\n[dev-dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.8.0" }\n';
       assert(
         parseNodeCargoVersion(nodeCargoDriftedSecond) !== "0.9.0",
-        `vantadb-node/Cargo.toml second occurrence drift missed: got ${parseNodeCargoVersion(
+        `vantadb/native/Cargo.toml second occurrence drift missed: got ${parseNodeCargoVersion(
           nodeCargoDriftedSecond,
         )}`,
       );
       assert(
         parseNodeCargoVersion(transformNodeCargoToml(nodeCargoDriftedSecond, "0.9.0")) === "0.9.0",
-        "vantadb-node/Cargo.toml transform should synchronize all occurrences",
+        "vantadb/native/Cargo.toml transform should synchronize all occurrences",
       );
 
       const wsDepsDriftedSecond =

@@ -15,7 +15,7 @@ Audiencia: usuarios del runtime browser/WASM. Referencias canónicas:
 
 ## Superficie
 
-`[HECHO]` El crate expone sus operaciones vía `wasm_bindgen` en `vantadb-wasm/src/lib.rs`; el
+`[HECHO]` El crate expone sus operaciones vía `wasm_bindgen` en `vantadb/wasm/src/lib.rs`; el
 inventario normativo por dominio (memory/graph/wiki/system, incl. `recover_archived_nodes`) está en
 [BINDINGS_NAMESPACES](../../api/BINDINGS_NAMESPACES.md). Canal declarado: npm `vantadb-wasm`
 compilado con wasm-pack (`release-npm.yml`); consumo habitual a través del wrapper
@@ -43,7 +43,7 @@ se activa y las ops async completan después en el event loop (`vantadb-ffi-core
 `[HECHO]` El binding hace observables dos alteraciones silenciosas de datos:
 `nan_sanitization_count` (NaN/Inf→0.0 al serializar hacia JS/JSON) y `metadata_drop_count` (fallos
 de serialización de metadata), ambos acumulados y expuestos vía `operational_metrics()`
-([`vantadb-wasm/src/lib.rs:15-46`](../../../vantadb-wasm/src/lib.rs#L15-L46)).
+([`vantadb/wasm/src/lib.rs:15-46`](../../../vantadb/wasm/src/lib.rs#L15-L46)).
 
 ## Semántica
 
@@ -52,6 +52,6 @@ alineado al core). `u128` ids como string decimal; traversals `bigint[]`.
 
 ## Fuentes
 
-`vantadb-wasm/src/` · `vantadb-wasm/threads-kernel/` · [WASM_API](../../api/WASM_API.md) ·
+`vantadb/wasm/src/` · `vantadb/wasm/threads-kernel/` · [WASM_API](../../api/WASM_API.md) ·
 [WASM_PERSISTENCE](../../api/WASM_PERSISTENCE.md) · [CRASH_MODEL](../../dev/wasm/CRASH_MODEL.md) ·
 [WASM_THREADS](../../dev/architecture/WASM_THREADS.md)

@@ -24,7 +24,7 @@ tags: [vantadb, api, bindings, namespaces]
 > import/export, metrics, lifecycle).
 >
 > **Sub-client docs:** TypeScript examples in
-> [`vantadb-ts/README.md` → Domain Sub-clients](../../vantadb-ts/README.md#domain-sub-clients) ·
+> [`vantadb/ts/README.md` → Domain Sub-clients](../../vantadb/ts/README.md#domain-sub-clients) ·
 > Python examples in [`PYTHON_SDK.md` → Domain Sub-clients](./PYTHON_SDK.md#domain-sub-clients).
 
 ## Domain Taxonomy
@@ -111,7 +111,7 @@ from the name alone. Since W1/API-02 every transport names the relevance field `
 **Per-binding evidence (same-PR):** Python `tests/test_w1_surface.py` · TS
 `src/__tests__/vanta.test.ts` (score semantics) + `tests/graph.test.ts` (bigint roots) · Node
 `tests/api.test.ts` (`score` shape) · WASM: the same TS suite runs against the real
-`vantadb-wasm/pkg` artifact (Node ESM wasm), and the binding source (`search_hit_to_js`,
+`vantadb/wasm/pkg` artifact (Node ESM wasm), and the binding source (`search_hit_to_js`,
 `put_batch`, `search_multi`) is the reference implementation for the matrix. A new W1 capability
 must land in all four bindings with a matrix row.
 
@@ -130,14 +130,14 @@ WASM↔Node parity on `context_text`/ids) · Node `tests/graphrag.test.ts`.
 - **Scenario (single source of inputs):** `tests/parity/scenario.json` — `put` ×3 with fixed
   vectors, hybrid search (vector + text), `add_edge` ×2 + `graph_bfs`, IQL write + read.
 - **Producers:** Python `tests/test_cross_language_parity.py` · WASM
-  `vantadb-ts/src/__tests__/parity.test.ts` (real `vantadb-wasm/pkg` artifact) · Node
+  `vantadb/ts/src/__tests__/parity.test.ts` (real `vantadb/wasm/pkg` artifact) · Node
   `tests/parity.test.ts`. Each emits `target/bindings-parity/<binding>.json` (gitignored) and
   carries its own sanity asserts.
 - **Comparator:** `dev-tools/parity-compare.mjs` — canonical SHA-256 per step; exit 1 on divergence,
   missing artifact, or a step covered by fewer than two bindings (no vacuous pass).
 - **Harness limitation (not an API gap):** the Node binding **does** expose `query(iql, abort?)`
-  (FIND-268 landed — `vantadb-node/index.d.ts`, `QueryResult` wire shape shared with WASM/Python),
-  but the Node parity producer (`vantadb-node/tests/parity.test.ts`) still emits `excluded: ["iql"]`
+  (FIND-268 landed — `vantadb/native/index.d.ts`, `QueryResult` wire shape shared with WASM/Python),
+  but the Node parity producer (`vantadb/native/tests/parity.test.ts`) still emits `excluded: ["iql"]`
   and skips the step → `iql` runs on Python + WASM until the producer is taught to emit it.
 - **Normalization (documented tolerance):** ids as decimal strings; search hits sorted by (score
   desc, id asc) with scores quantized to 6 decimals (≈5e-7); BFS sequence as produced (the core
@@ -183,7 +183,7 @@ is ever requested.
 `test_mcp_search_abstention_signal_in_structured_content`) · HTTP `vantadb-server/tests/e2e.rs`
 (`test_e2e_search_abstention_signal_and_v2_fields`).
 
-## SDK Surface Differences (verified 2026-09-15 via grep en `vantadb-ts/src/vantadb.ts`; re-verified 2026-10-04 — TS-11 slice 1)
+## SDK Surface Differences (verified 2026-09-15 via grep en `vantadb/ts/src/vantadb.ts`; re-verified 2026-10-04 — TS-11 slice 1)
 
 | Capability                                                                                                      | WASM                                      | TS                      | Python                                                                                                                                                              |
 | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -209,7 +209,7 @@ is ever requested.
 (namespace+key) in WASM/TS/Node; Python node ops are now `insert_node`/`get_node`/`delete_node`
 (matching the other three bindings), so the bare `get`/`delete` collision is gone.
 
-## WASM (`vantadb-wasm/src/lib.rs`)
+## WASM (`vantadb/wasm/src/lib.rs`)
 
 | Method                      | Domain | Notes                                                                                                                                     |
 | --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -271,7 +271,7 @@ The full mechanical count of the WASM surface lives in [`BINDINGS_PARITY.md`](BI
 (gate `dev-tools/check-bindings-parity.mjs`); this domain table is the hand-classified subset, not
 the total.
 
-## TypeScript (`vantadb-ts/src/vantadb.ts`) — public methods (authoritative count: [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)) (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24; +`verifyExportIntegrity`/`embedTexts`/`embeddingHealth` FIND-310/FIND-326 2026-12-06)
+## TypeScript (`vantadb/ts/src/vantadb.ts`) — public methods (authoritative count: [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)) (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24; +`verifyExportIntegrity`/`embedTexts`/`embeddingHealth` FIND-310/FIND-326 2026-12-06)
 
 (`native.ts` implements the `vantadb-node` backend — `capabilities`, `close`, `reopen`, `flush`,
 `put`, `putBatch`, `get`, `delete`, `forget`, `list`, `scan`, `listNamespaces`, `search`, `query`
@@ -495,7 +495,7 @@ thin wrapper.
 Legend: `—` = not exposed (declared out of scope); `✅ minimal` = recall + capture only, **landed**
 for the 0.9.0 train (DIST-02, 2026-10-04 — smoke e2e con wheel local; api-contract R-1 resolved);
 `✅ facade` = the DIST-19 S3 `VantaCognitiveAPI` thin facade shipped in `vantadb-node` (napi-rs —
-the only binding runtime without the WASM blockers; see `vantadb-node/src/lib.rs` § "DIST-19 S3").
+the only binding runtime without the WASM blockers; see `vantadb/native/src/lib.rs` § "DIST-19 S3").
 TS (`vantadb` npm) wraps the WASM build (D42 — zero WASM changes), so a TS exposure is blocked by
 the same WASM constraints; its native path (`NativeVantaDB` → `vantadb-node`) does not forward the
 facade methods.

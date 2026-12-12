@@ -89,7 +89,7 @@ Sin dependencias, sin build, sin red. Un *fingerprint* normalizado y ordenado de
 |---|---|---|---|
 | **rust** (1300) | Parse estático de `src/lib.rs`: `pub mod` alcanzable transitivamente, `pub fn/struct/enum/trait/type/const` de primer nivel, métodos de `impl` inherentes, y los `pub use` de la raíz del crate | Los nombres públicos con su tipo | Aridad de genéricos, tipos de firma, `#[cfg]` bajo features no-default, items generados por macro, `include!` |
 | **python** (378) | Los *stubs* `.pyi` + las listas `__all__` | `Client`, `AsyncClient`, sus métodos, propiedades, excepciones, reexports | Firmas (van en el stub, no en el fingerprint) |
-| **ts** (484) | Parse estático de `vantadb-ts/src/*.ts` | `export` decls, miembros de clase e interfaz, propiedades de object-literal | Genéricos, tipos de parámetro, todo lo tras `export *` de otro módulo |
+| **ts** (484) | Parse estático de `vantadb/ts/src/*.ts` | `export` decls, miembros de clase e interfaz, propiedades de object-literal | Genéricos, tipos de parámetro, todo lo tras `export *` de otro módulo |
 
 Nótese `llms.txt` no entra en la superficie: es documentación, no API.
 
