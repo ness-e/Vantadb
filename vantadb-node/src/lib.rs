@@ -1073,6 +1073,25 @@ impl VantaDB {
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 
+    /// Search nodes by raw vector without namespace scoping (FIND-1091, parity
+    /// with the WASM `search_vector`). Returns one `{node_id, distance}` entry
+    /// per result: `node_id` is the u128 id as a decimal string and `distance`
+    /// is a lower-is-better raw L2 / cosine distance (mirrors `SearchHit` in
+    /// the Rust core; `docs/api/BINDINGS_PARITY.md`).
+    #[napi(ts_return_type = "Promise<SearchVectorHit[]>")]
+    pub async fn search_vector(
+        &self,
+        #[napi(ts_arg_type = "Float32Array")] vector: Float32Array,
+        top_k: u32,
+    ) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        let vector = typed_vector(&vector, "vector")?;
+        let top_k = clamp_top_k(top_k as usize);
+        let out = spawn_blocking(move || engine.search_vector(&vector, top_k)).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
     /// Search across multiple namespaces in a single call. The `namespace`
     /// field on `request` is ignored; every namespace in `namespaces` is
     /// searched independently and results are merged by descending score.

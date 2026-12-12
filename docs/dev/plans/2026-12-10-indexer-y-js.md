@@ -64,8 +64,8 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 | --------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------- | -------- | -------- | --------- | ------- | -------------- |
 | FIND-1033 | 0    | `src/storage/engine/coordinators.rs` · `src/storage/engine/mod.rs` · `src/sdk/api/memory.rs`                                                       | —                                       | `cargo test -p vantadb --lib wal_accessor`                                                       | `docs/dev/tasks/FIND-1033.md` | 1d       | 🟢       | 🟢        | 🟨      | ✅ COMPLETED   |
 | FIND-1034 | 0    | `src/sdk/builder.rs` · `src/audit.rs`                                                                                                              | —                                       | `cargo test -p vantadb --lib audit`                                                              | `docs/dev/tasks/FIND-1034.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| JS-01     | 0    | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11)          | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md`     | 3d       | 🔴       | 🔴        | 🟦      | ✅ COMPLETED |
-| FIND-1091 | 1    | `vantadb-node/src/`                                                                                                                                | JS-01                                   | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1091.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
+| JS-01     | 0    | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11)          | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md`     | 3d       | 🔴       | 🔴        | 🟦      | ✅ COMPLETED   |
+| FIND-1091 | 1    | `vantadb-node/src/`                                                                                                                                | JS-01                                   | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1091.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1092 | 2    | `vantadb-ts/src/`                                                                                                                                  | FIND-1091                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1092.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1093 | 3    | `vantadb-ts/src/` · `vantadb-node/src/`                                                                                                            | FIND-1092                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1093.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1094 | 4    | `vantadb-node/src/`                                                                                                                                | FIND-1093                               | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1094.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
@@ -1587,7 +1587,7 @@ Próxima tarea si completa:
 === END RECITATION ===
 ```
 
-~~~text
+```text
 === RECITATION JS-01 ===
 Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
 Objetivo activo: JS-01: unificar la distribucion JS/TS en un unico paquete publico
@@ -1603,6 +1603,25 @@ evidencia:
 artefactos: vantadb-ts/{package.json,src/index.ts,src/browser.ts,src/native.browser.ts,scripts/vendor-native.mjs,scripts/smoke-pack.mjs,scripts/smoke-browser.mjs}, .github/workflows/release-npm.yml, release-manifest.json, docs/api/{BINDINGS_PARITY,NODE_SDK,TS_SDK,BINDINGS_NAMESPACES}.md
 invariantes: un solo paquete npm; sin os/cpu heredados; .node fuera del bundle de navegador; API TS sin cambio de forma (JS-02)
 deuda: H (npm deprecate/unpublish, owner con 2FA); attw sigue marcando node16-CJS por ESM-only (documentado en J); paridad de superficies en FIND-1091..1095
-Próxima tarea si completa: 
+Próxima tarea si completa:
 === END RECITATION ===
-~~~
+```
+
+```text
+=== RECITATION FIND-1091 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
+Objetivo activo: FIND-1091: search_vector en el binding nativo
+Estado: completed
+Última acción: searchVector(vector, topK) agregado a VantaDB (napi), tipo SearchVectorHit en dts-header; .node release reconstruido, smoke real OK y re-vendorizado en vantadb-ts
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo check --lib -> Finished; node searchVector -> [{distance:1,node_id:"1"}]; cd vantadb-ts && npx tsc --noEmit -> 0
+evidencia:
+  - claim: el nativo expone la busqueda ANN cruda con la forma del wasm; evidencia: smoke con hits [{node_id:string, distance:number}]; confianza: alta
+  - claim: el id u128 viaja como string; evidencia: SearchHit usa u128_serde; confianza: alta
+artefactos: vantadb-node/src/lib.rs, vantadb-node/dts-header.d.ts, vantadb-node/index.d.ts
+invariantes: validacion del vector en el core; operacion en spawn_blocking; top_k con clamp compartido
+deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```

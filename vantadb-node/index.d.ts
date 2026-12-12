@@ -228,6 +228,14 @@ export interface MemorySearchHit {
   explanation?: SearchExplanationHit | null;
 }
 
+/** Hit returned by `searchVector()` (raw ANN, FIND-1091). */
+export interface SearchVectorHit {
+  /** u128 node id as a decimal string. */
+  node_id: string;
+  /** Raw distance: lower is more similar (cosine / euclidean). */
+  distance: number;
+}
+
 /** Stable runtime capabilities returned by `capabilities()`. */
 export interface Capabilities {
   runtime_profile: "Enterprise" | "Performance" | "LowResource";
@@ -473,8 +481,10 @@ export declare class VantaDb {
    * same path by default, or `path` to switch directories.
    *
    * The gate is replaced (fresh durability barrier); in-flight ops drain
-   * before the swap (R-4). On open failure the handle is left cleanly
-   * closed (reservation freed) rather than half-open.
+   * before the swap (R-4). The path reservation moves in one critical
+   * section (FIND-548), so a concurrent open can never take the path this
+   * handle is reopening. On open failure the handle is left cleanly closed
+   * (reservation freed) rather than half-open.
    */
   reopen(path?: string | undefined | null): Promise<void>;
   /** Flush the WAL and memory-mapped files to disk. */
@@ -675,9 +685,9 @@ export declare class VantaDb {
   compactWal(): Promise<void>;
   /**
    * Scan memory records and physically delete those whose TTL has expired.
-   * Returns the number of records actually purged: a record re-written between
-   * the expiry scan and the delete is skipped (deferred to a later sweep), so
-   * the count can be lower than the number of expired candidates.
+   * Returns the number of records actually purged: a record re-written
+   * between the expiry scan and the delete is skipped (deferred to a later
+   * sweep), so the count can be lower than the number of expired candidates.
    */
   purgeExpired(): Promise<bigint>;
   /**
@@ -705,6 +715,14 @@ export declare class VantaDb {
     request: SearchRequest,
     method?: string | undefined | null,
   ): Promise<MemorySearchHit[]>;
+  /**
+   * Search nodes by raw vector without namespace scoping (FIND-1091, parity
+   * with the WASM `search_vector`). Returns one `{node_id, distance}` entry
+   * per result: `node_id` is the u128 id as a decimal string and `distance`
+   * is a lower-is-better raw L2 / cosine distance (mirrors `SearchHit` in
+   * the Rust core; `docs/api/BINDINGS_PARITY.md`).
+   */
+  searchVector(vector: Float32Array, topK: number): Promise<SearchVectorHit[]>;
   /**
    * Search across multiple namespaces in a single call. The `namespace`
    * field on `request` is ignored; every namespace in `namespaces` is
@@ -754,6 +772,12 @@ export declare class VantaDb {
    * detach semantics as `search` (DIST-20 S4).
    */
   query(iql: string, abort?: AbortHandle | undefined | null): Promise<QueryResult>;
+  /**
+   * Index a source tree into `namespace` (MGR-22, FIND-1083): symbol chunks as
+   * file-per-node records plus `defines`/`references`/`calls`/`imports` edges.
+   * `maxFiles` defaults to 200 (cap 2000). Returns the index report JSON.
+   */
+  codeIndex(namespace: string, path: string, maxFiles?: number | undefined | null): Promise<any>;
   /**
    * One auto-recall pass over L1/session/agent/team memory (MEMG-24).
    * `options`: `{user_text, session_key, scope?, max_results?, min_overlap?,

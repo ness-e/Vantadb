@@ -228,6 +228,14 @@ export interface MemorySearchHit {
   explanation?: SearchExplanationHit | null;
 }
 
+/** Hit returned by `searchVector()` (raw ANN, FIND-1091). */
+export interface SearchVectorHit {
+  /** u128 node id as a decimal string. */
+  node_id: string;
+  /** Raw distance: lower is more similar (cosine / euclidean). */
+  distance: number;
+}
+
 /** Stable runtime capabilities returned by `capabilities()`. */
 export interface Capabilities {
   runtime_profile: "Enterprise" | "Performance" | "LowResource";
