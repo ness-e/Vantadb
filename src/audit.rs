@@ -426,6 +426,21 @@ impl AuditLogger {
             entry.operation = Some(entry.op.clone());
         }
 
+        // FIND-1096: rotate BEFORE chaining. The previous order computed
+        // `prev_entry_hash` (and hashed the entry) against the tail of the
+        // segment about to be archived, then reset the guard to GENESIS
+        // after the entry was already sealed — so the first line of the new
+        // file cited a predecessor that lives in the archived segment and
+        // `verify_merkle_trail` reported a broken chain at line 1.
+        // Rotating first (under the same locks) makes the chain head the
+        // GENESIS of the fresh segment this entry actually lands in.
+        if let AuditSink::File(writer) = &mut *sink {
+            if self.should_rotate(writer) {
+                self.rotate_locked(writer)?;
+                *hash_guard = GENESIS_HASH.to_string();
+            }
+        }
+
         entry.prev_entry_hash = hash_guard.clone();
         entry.entry_hash = String::new();
 
@@ -443,12 +458,6 @@ impl AuditLogger {
         // Serialize once; a failed append must not leave a torn line behind.
         let line = serde_json::to_vec(&entry).map_err(crate::error::Error::serialization)?;
 
-        if let AuditSink::File(writer) = &mut *sink {
-            if self.should_rotate(writer) {
-                self.rotate_locked(writer)?;
-                *hash_guard = GENESIS_HASH.to_string();
-            }
-        }
         if let Err(e) = sink.append(&line) {
             *sink = AuditSink::Unavailable(e.to_string());
             return Err(e.into());
@@ -843,6 +852,49 @@ mod tests {
             total, 10,
             "no event may be lost while under the retention cap"
         );
+    }
+
+    #[test]
+    fn test_merkle_chain_survives_rotation() {
+        // FIND-1096: every retained segment must start at GENESIS and chain
+        // internally. Before the fix the head was read (and the entry sealed)
+        // BEFORE rotating, so the first line of the new file cited the
+        // previous segment's head and verification failed at its line 1;
+        // after the fix rotation happens first, under the same locks.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let logger = AuditLogger::with_rotation(&path, 600, 5).unwrap();
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        for _ in 0..10 {
+            logger.record(&event).unwrap();
+        }
+
+        let mut segments: Vec<std::path::PathBuf> = Vec::new();
+        for i in (1..=5u32).rev() {
+            let p = dir.path().join(format!("audit.jsonl.{i}"));
+            if p.exists() {
+                let report = verify_merkle_trail(&p)
+                    .unwrap_or_else(|e| panic!("segment {p:?} must verify on its own: {e:?}"));
+                assert!(report.events_verified > 0, "segment {p:?} has entries");
+                segments.push(p);
+            }
+        }
+        segments.push(path.clone());
+
+        // Segments are archived newest-first on disk (`.5` is the oldest
+        // retained); the trail reads oldest → active. Each segment starts
+        // its own chain at GENESIS (the rotation boundary) and the boundary
+        // itself is the only discontinuity: `verify_merkle_trail` accepts
+        // it by restarting at GENESIS whenever a line cites GENESIS. So
+        // "the whole trail verifies" is checked segment by segment, which
+        // is exactly the property the per-file verifier promises.
+        let mut total = 0usize;
+        for seg in &segments {
+            total += verify_merkle_trail(seg)
+                .unwrap_or_else(|e| panic!("segment {seg:?} must verify: {e:?}"))
+                .events_verified;
+        }
+        assert_eq!(total, 10, "every retained event verifies");
     }
 
     #[test]

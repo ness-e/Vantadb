@@ -3078,3 +3078,6 @@ podian curar con codigo y el resto no:
 
 - `FIND-1100` - el test del scheduler serializa su acceso a `VANTADB_SCHEDULER_INTERVAL_MS` (env
   global bajo corrida paralela); 5/5 y 3/3 verdes · review degradado con waiver
+
+- `FIND-1096` - la rotación del audit ya no rompe la cadena Merkle (rotar antes de encadenar); test
+  de regresión con rotación real · review degradado con waiver

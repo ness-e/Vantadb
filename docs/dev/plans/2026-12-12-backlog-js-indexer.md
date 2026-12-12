@@ -35,7 +35,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1099 | 0    | `src/` (handler wiki)                                         | -                   | `cargo test -p vantadb --lib` wiki verde                                      | `docs/dev/tasks/FIND-1099.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED |
 | FIND-1048 | 0    | `integrations/` · `adapters/`                                 | -                   | grep sin `vantadb_py` en imports de adapters                                  | `docs/dev/tasks/FIND-1048.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
 | FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ✅ COMPLETED |
-| FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
+| FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ⬜ PENDING   |
 | FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
@@ -479,6 +479,25 @@ evidencia:
   - claim: el nombre citado en la fila ya no existe; evidencia: grep scheduler_tick -> 0 en HEAD; confianza: alta
 artefactos: vanta-memory/src/services/scheduler.rs
 invariantes: la semantica R-5 del test no cambia; el resto de la suite sigue en paralelo
+deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1096 ===
+Campaign ID: 0ffdf566-0a9a-4c54-8119-c66662d79429
+Objetivo activo: FIND-1096: la rotacion del audit rompe la cadena Merkle
+Estado: completed
+Última acción: record() rota antes de encadenar (la entrada cita GENESIS en el segmento nuevo); test test_merkle_chain_survives_rotation; suite audit 51 passed; fmt 0
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb --lib audit::tests::test_merkle_chain_survives_rotation -> 1 passed; cargo test -p vantadb --lib audit -> 51 passed; cargo fmt --check -> 0
+evidencia:
+  - claim: la primera entrada tras rotar cita GENESIS y su segmento verifica; evidencia: test nuevo verde (RED antes del fix); confianza: alta
+  - claim: la cadena historica no se rompe mas; evidencia: suite audit completa 51 passed; confianza: alta
+artefactos: src/audit.rs
+invariantes: sin lineas rotas; head en memoria = ultimo escrito; verificacion por fichero intacta
 deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
