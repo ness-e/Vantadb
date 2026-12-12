@@ -43,8 +43,8 @@ Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 | FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | premisa refutada: `if` tag-only + vía `--ref <tag>` documentada en el workflow; `actionlint` exit 0 (plan-adjust 2026-12-12) | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ✅ COMPLETED |
-| FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
-| FIND-1050 | 1 | `Cargo.toml`, `tests/storage/cache_warming.rs` | — | `cargo nextest run -p vantadb --test cache_warming` exit 0 | `docs/dev/tasks/FIND-1050.md` | 1d | 🟢 1-2h | 🟡 | 🟦 | ⬜ PENDING |
+| FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⏳ EN PROGRESO |
+| FIND-1050 | 1 | `Cargo.toml`, `tests/storage/cache_warming.rs` | — | `cargo nextest run -p vantadb --test cache_warming` exit 0 | `docs/dev/tasks/FIND-1050.md` | 1d | 🟢 1-2h | 🟡 | 🟦 | ✅ COMPLETED |
 | FIND-241 | 1 | `src/index/serialize/file.rs`, gate clippy en CI | — | `cargo clippy -p vantadb --target wasm32-unknown-unknown` exit 0, o target en el gate con allowlist declarada | `docs/dev/tasks/FIND-241.md` | 1d | 🟢 1-2h | 🟢 | 🟨 | ⬜ PENDING |
 | FIND-1053 | 2 | `src/storage/vfile_mmap.rs` | — | `zeroed(0)` retorna sin `alloc_zeroed` (early-return) + test del guard verde | `docs/dev/tasks/FIND-1053.md` | 1d | 🟢 2-4h | 🟡 | 🟨 | ⬜ PENDING |
 | FIND-1059 | 2 | `src/index/search/nearest.rs` | benchmark before/after (Regla 9) | `HashSet` tomado del pool (rg) + `canonical_p99` before/after registrado en el task file | `docs/dev/tasks/FIND-1059.md` | 1d | 🟢 2-4h | 🟢 | 🟨 | ⬜ PENDING |
@@ -377,6 +377,23 @@ evidencia: premisa refutada - la via --ref <tag> ya existia (release.yml, PUBLIS
 artefactos: .github/workflows/release-wheels.yml, docs/dev/tasks/FIND-475.md
 invariantes: tag path intacto; verify-pypi-install tag-gated sin cambios
 deuda: ninguna; cierre honesto = premisa refutada documentada
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1050 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-1050: test cache_warming registrado y verde
+Estado: completed
+Última acción: Registrado [[test]]; 2 supuestos podridos corregidos (vector cero id 0; cache 10 no 11); review fresco CHANGES-REQUIRED solo por bookkeeping (codigo aprobado) y bookkeeping aplicado; verify_cmd del server exit 0 (265s).
+Resultado: OK
+Próxima acción: FIND-913 en curso inline (fix aplicado, tests de modulos afectados corriendo); luego FIND-241 y wave 2
+Contrato: verificacion: cargo nextest -p vantadb --test cache_warming exit 0 (server verify passed, 9/9)
+evidencia: review fresco confirmo 10 correcto contra src/cache_warmer.rs:293-309 y src/storage/engine/insert.rs:688-695
+artefactos: Cargo.toml, tests/storage/cache_warming.rs, docs/dev/tasks/FIND-1050.md
+invariantes: API publica intacta; engine no relajado
+deuda: supuestos vacuous de otros 3 tests del fichero (hnsw_top_layer no testea warmup, cache_hit no mide cache, eviction vacuo) -> FIND aparte
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

@@ -2745,3 +2745,9 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1071` - code_cycles (Tarjan iterativo sobre imports, absorbed bajo code_search); code_implementations en FIND-1098 - `010980c9a`
 
 - `FIND-1080` - bench release del indexador publicado (36,28 s primer pase / 149,7 ms re-index, 100 archivos) - `1437a6900` · review degradado con waiver del owner
+
+### FIND-1050: test cache_warming registrado y verde (9/9)
+- **Fecha:** 2026-12-12
+- **Objetivo:** activar cobertura dormida (tests/storage/cache_warming.rs sin [[test]]) y corregir sus dos supuestos podridos (vector cero de id 0; cache 11 vs 10).
+- **Resultado:** ✅
+- **Commit:** `f02e2016f` + cierre de bookkeeping
