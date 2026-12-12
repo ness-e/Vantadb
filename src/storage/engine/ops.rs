@@ -172,7 +172,7 @@ impl StorageEngine {
     }
 
     /// Drain the pending HNSW mutation batch and apply all operations
-    /// under a single `insert_lock` acquisition (P1 ΓÇö Rayon micro-batching).
+    /// under a single `insert_lock` acquisition (P1 — Rayon micro-batching).
     ///
     /// Returns `Ok(true)` if any ops were flushed.
     #[tracing::instrument(skip(self), level = "trace", err)]
@@ -185,7 +185,7 @@ impl StorageEngine {
     ///
     /// Caller MUST already hold `insert_lock` (see [`Self::flush_pending_hnsw`]
     /// and `flush()`'s ERR-010 checkpoint critical section). Never acquires the
-    /// lock itself ΓÇö doing so from a context that holds the guard would
+    /// lock itself — doing so from a context that holds the guard would
     /// deadlock, since `insert_lock` is not reentrant.
     pub(crate) fn drain_hnsw_batch_locked(&self) -> Result<bool> {
         let ops = {
@@ -225,9 +225,9 @@ impl StorageEngine {
         }
 
         // Opportunistic drain (P1 micro-batching): take the batch whenever the
-        // insert lock is free. When the lock is busy ΓÇö another writer, or the
+        // insert lock is free. When the lock is busy — another writer, or the
         // current thread's own outer guard already held by insert()/delete()/
-        // flush() (ERR-010) ΓÇö the op stays queued and is drained by the next
+        // flush() (ERR-010) — the op stays queued and is drained by the next
         // holder: flush() drains the batch at the start of its checkpoint
         // critical section, so WAL-vs-index ordering is preserved either way.
         //
@@ -237,7 +237,7 @@ impl StorageEngine {
         if let Some(_guard) = self.insert_lock.try_lock() {
             let ops = {
                 let mut pending = self.pending_hnsw_batch.lock();
-                // could have been drained by another thread ΓÇö double-check
+                // could have been drained by another thread — double-check
                 if pending.is_empty() {
                     return Ok(());
                 }
@@ -293,7 +293,7 @@ impl StorageEngine {
         cursor: &str,
         limit: usize,
     ) -> Result<(Vec<UnifiedNode>, String)> {
-        // An empty cursor means "first page, no filter" ΓÇö parsing it as 0
+        // An empty cursor means "first page, no filter" — parsing it as 0
         // would exclude node id 0 from every scan (ERR-010 collateral).
         let cursor_id: Option<u128> = if cursor.is_empty() {
             None

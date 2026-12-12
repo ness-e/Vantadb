@@ -772,7 +772,7 @@ pub struct SkillWriteResult {
 mod tests {
     use super::*;
 
-    // ΓöÇΓöÇ RuntimeProfile ΓöÇΓöÇ
+    // ── RuntimeProfile ──
 
     #[test]
     fn test_runtime_profile_variants() {
@@ -821,7 +821,7 @@ mod tests {
         assert_eq!(d, "LowResource");
     }
 
-    // ΓöÇΓöÇ StorageTier ΓöÇΓöÇ
+    // ── StorageTier ──
 
     #[test]
     fn test_storage_tier_variants() {
@@ -834,7 +834,7 @@ mod tests {
         assert_eq!(h, "Hot");
     }
 
-    // ΓöÇΓöÇ Value ΓöÇΓöÇ
+    // ── Value ──
 
     #[test]
     fn test_vanta_value_string() {
@@ -935,7 +935,7 @@ mod tests {
         assert!(d.contains("Bool") || d.contains("false"));
     }
 
-    // ΓöÇΓöÇ Capabilities ΓöÇΓöÇ
+    // ── Capabilities ──
 
     #[test]
     fn test_capabilities_default() {
@@ -953,7 +953,7 @@ mod tests {
         assert!(!caps.read_only);
     }
 
-    // ΓöÇΓöÇ OperationalMetrics ΓöÇΓöÇ
+    // ── OperationalMetrics ──
 
     #[test]
     fn test_operational_metrics_defaults() {
@@ -1078,7 +1078,7 @@ mod tests {
         assert!(dbg.contains("startup_ms"));
     }
 
-    // ΓöÇΓöÇ Capabilities clone/debug ΓöÇΓöÇ
+    // ── Capabilities clone/debug ──
 
     #[test]
     fn test_capabilities_clone() {
@@ -1107,7 +1107,7 @@ mod tests {
         assert!(dbg.contains("read_only"));
     }
 
-    // ΓöÇΓöÇ Value Debug variant coverage ΓöÇΓöÇ
+    // ── Value Debug variant coverage ──
 
     #[test]
     fn test_vanta_value_debug_variants() {

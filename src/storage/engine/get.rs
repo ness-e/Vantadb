@@ -617,7 +617,7 @@ impl StorageEngine {
         if top_ids.is_empty() {
             return;
         }
-        // Use get() for each ΓÇö it checks cache first and fetches from stores.
+        // Use get() for each — it checks cache first and fetches from stores.
         for &id in &top_ids {
             let _ = self.get(id);
         }

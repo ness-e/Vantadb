@@ -18,7 +18,7 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn delete(&self, id: u128, _reason: &str) -> Result<()> {
         self.check_pressure()?;
-        // Inside transaction ΓåÆ buffer in the txn's write set; stats, indexes
+        // Inside transaction → buffer in the txn's write set; stats, indexes
         // and store writes are applied only at commit (ERR-013).
         {
             if self.txn.has_active() {
@@ -230,7 +230,7 @@ impl StorageEngine {
         }
 
         // Phase 2-3: WAL batch append + HNSW removal under one insert_lock guard
-        // (ERR-010) ΓÇö see batch_insert()/flush().
+        // (ERR-010) — see batch_insert()/flush().
         let _guard = self.acquire_insert_lock("acquire insert_lock in delete_batch")?;
 
         // Phase 2: WAL batch append

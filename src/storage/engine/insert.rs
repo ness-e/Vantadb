@@ -144,7 +144,7 @@ impl StorageEngine {
     /// WAL is appended first, then File, then KV backend. If KV write fails after
     /// File succeeds, the entry is tombstoned (P4). WAL replay post-crash covers all
     /// other mid-operation failure gaps. In-process errors (non-crash) between WAL commit
-    /// and store I/O may leave partial state ΓÇö caller should retry at the operation level.
+    /// and store I/O may leave partial state — caller should retry at the operation level.
     /// Full saga/2PC is deferred to ACID Phase 0.
     #[tracing::instrument(skip(self, node), level = "debug", err)]
     pub fn insert(&self, node: &UnifiedNode) -> Result<()> {
@@ -162,7 +162,7 @@ impl StorageEngine {
     ) -> Result<Option<[u8; crate::wal::CHAIN_HASH_SIZE]>> {
         self.check_pressure()?;
 
-        // Inside transaction ΓåÆ buffer in the txn's write set; stats, indexes
+        // Inside transaction → buffer in the txn's write set; stats, indexes
         // and store writes are applied only at commit (ERR-013). Applying
         // cardinality/index updates eagerly here would leave them inflated
         // when the transaction aborts.
@@ -622,12 +622,12 @@ impl StorageEngine {
 
     /// Apply an insert to the stores (vstore, KV backend, HNSW, cache).
     ///
-    /// Does NOT write to WAL ΓÇö the caller is responsible for WAL logging.
-    /// Does NOT check active_txns ΓÇö only called outside the buffering path.
+    /// Does NOT write to WAL — the caller is responsible for WAL logging.
+    /// Does NOT check active_txns — only called outside the buffering path.
     #[tracing::instrument(skip(self, node), level = "debug", err)]
     pub(crate) fn apply_insert(&self, node: &UnifiedNode) -> Result<()> {
         // Serialize the KV payload first (pure input-derived work) so the
-        // vector_store write lock is held only for the actual mmap append ΓÇö
+        // vector_store write lock is held only for the actual mmap append —
         // ERR-035: the writes were serializing backend.put (WAL/I-O) under the
         // write lock, blocking every read-side search for its full duration.
         let key = node.id.to_le_bytes();
@@ -645,14 +645,14 @@ impl StorageEngine {
             let mut vstore = self.vstore0()?;
             let local_off = crate::storage::ops::write_node_to_vstore(&mut vstore, node)?;
             (local_off, crate::lsm::pack_offset(0, local_off))
-        }; // vstore guard dropped here ΓÇö readers can proceed
+        }; // vstore guard dropped here — readers can proceed
 
         // ERR-014: register the HNSW mutation BEFORE publishing the KV metadata.
-        // try_push_pending_hnsw queues the op ΓÇö insert() holds insert_lock, so
-        // the opportunistic drain is skipped ΓÇö and the drain below applies it to
+        // try_push_pending_hnsw queues the op — insert() holds insert_lock, so
+        // the opportunistic drain is skipped — and the drain below applies it to
         // the index synchronously. A concurrent get() therefore can never observe
         // metadata (backend.put) whose HNSW entry does not yet exist, which was
-        // the insertΓåÆget staleness window: the KV record became visible (and the
+        // the insert→get staleness window: the KV record became visible (and the
         // WAL record was appended earlier in insert()) before the index drain.
         self.try_push_pending_hnsw(PendingHnswOp {
             id: node.id,
@@ -734,7 +734,7 @@ impl StorageEngine {
 
         // PERF-30: auto-flush when total node count exceeds flush_threshold.
         // insert() may hold insert_lock here (ERR-010, non-reentrant), so
-        // only auto-flush when the lock is free ΓÇö otherwise the checkpoint
+        // only auto-flush when the lock is free — otherwise the checkpoint
         // would block on the very guard we hold. Skipped flushes happen at the
         // next uncontended call or user-initiated flush().
         if let Some(threshold) = self.config.flush_threshold {
@@ -754,7 +754,7 @@ impl StorageEngine {
     ///
     /// ERR-037: the previous per-node `self.get()` did a full read-path per node
     /// (active-txn lock, cache write lock, KV metadata read, HNSW lookup, vstore
-    /// mmap vector read + clone) ΓÇö the vector payload was cloned and discarded.
+    /// mmap vector read + clone) — the vector payload was cloned and discarded.
     /// This probe returns only `relational` + `edges` (all bookkeeping needs),
     /// from a shared read-only cache peek or the KV metadata blob, skipping the
     /// HNSW/vstore vector I/O entirely.
@@ -810,10 +810,10 @@ impl StorageEngine {
     ///
     /// ERR-037 follow-up: the per-node probe acquired `active_txns` + `cache`
     /// locks per node. On cache-hit-heavy batches (overwrite re-inserts) 12
-    /// rayon threads ├ù N tiny critical sections became an SRWLOCK acquisition
+    /// rayon threads × N tiny critical sections became an SRWLOCK acquisition
     /// storm that cost more than the avoided vector clone (overwrite_10000:
-    /// +146% ΓåÆ +86%). One read-lock pass per chunk keeps the same check order
-    /// (txn buffer ΓåÆ cache ΓåÆ backend), so semantics are unchanged.
+    /// +146% → +86%). One read-lock pass per chunk keeps the same check order
+    /// (txn buffer → cache → backend), so semantics are unchanged.
     #[cfg(feature = "rayon")]
     fn existing_for_batch_many(&self, ids: &[u128]) -> Vec<Option<ExistingMeta>> {
         let mut result: Vec<Option<ExistingMeta>> = vec![None; ids.len()];
@@ -864,13 +864,13 @@ impl StorageEngine {
                     }
                     false // resolved (present or tombstone-None)
                 } else {
-                    true // still missing ΓåÆ backend
+                    true // still missing → backend
                 }
             });
         }
 
         // Backend metadata reads for the remaining misses. Serial per chunk:
-        // the chunk is Γëñ256 ids, so a nested par_iter would cost more in
+        // the chunk is ≤256 ids, so a nested par_iter would cost more in
         // rayon spawn/steal overhead than it saves (measured: nested 10000-id
         // backend misses were ~2.5x slower than the same work flat-parallel).
         for &i in &missing {
@@ -899,7 +899,7 @@ impl StorageEngine {
     /// and acquiring the HNSW insert lock once for all nodes.
     ///
     /// HNSW behaviour follows `BatchInsertOptions::default()`, which uses
-    /// `InsertMode::Auto` ΓÇö small batches insert incrementally, large batches
+    /// `InsertMode::Auto` — small batches insert incrementally, large batches
     /// require a separate `rebuild_vector_index()` call.
     pub fn batch_insert(&self, nodes: &[UnifiedNode]) -> Result<()> {
         self.batch_insert_with_opts(nodes, BatchInsertOptions::default())
@@ -907,8 +907,8 @@ impl StorageEngine {
 
     /// Insert multiple nodes with caller-supplied options.
     ///
-    /// **P1** ΓÇö `skip_existing_check` avoids per-node existence check.
-    /// **P3** ΓÇö `skip_wal` skips WAL record generation + `batch_append`.
+    /// **P1** — `skip_existing_check` avoids per-node existence check.
+    /// **P3** — `skip_wal` skips WAL record generation + `batch_append`.
     ///
     /// **Batch-wide atomicity (FIND-640):** with WAL durability enabled
     /// (`!opts.skip_wal && wal.is_some()`) the whole batch is framed in an
@@ -924,11 +924,11 @@ impl StorageEngine {
     /// chunk stays independently durable; opt-in for regenerable bulk loads).
     ///
     /// HNSW behavior is controlled by `InsertMode`:
-    /// - `InsertMode::Incremental` ΓÇö inserts each node into the HNSW index
+    /// - `InsertMode::Incremental` — inserts each node into the HNSW index
     ///   as it is written. Good for small batches.
-    /// - `InsertMode::Rebuild` ΓÇö skips HNSW insertion; caller must call
+    /// - `InsertMode::Rebuild` — skips HNSW insertion; caller must call
     ///   `rebuild_vector_index()` afterward. Good for large batches.
-    /// - `InsertMode::Auto` (default) ΓÇö chooses between the two above
+    /// - `InsertMode::Auto` (default) — chooses between the two above
     ///   based on batch size vs `incremental_threshold` (default: 1000).
     ///
     /// MUST NOT be called while holding `insert_lock` (non-reentrant): the

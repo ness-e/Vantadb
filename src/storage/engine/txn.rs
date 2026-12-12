@@ -223,7 +223,7 @@ impl TxnManager {
 }
 
 impl StorageEngine {
-    // ΓöÇΓöÇΓöÇ Transaction Support ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── Transaction Support ──────────────────────────────────
 
     /// Begin a write transaction.
     ///
@@ -243,7 +243,7 @@ impl StorageEngine {
     ///
     /// The snapshot captures a point-in-time view of committed data.
     /// Reads via [`Self::get_with_snapshot`] see only data committed at or
-    /// before this txn_id ΓÇö uncommitted and later-committed data is
+    /// before this txn_id — uncommitted and later-committed data is
     /// invisible.
     #[tracing::instrument(skip(self), level = "debug")]
     pub fn begin_snapshot(&self) -> Snapshot {
@@ -580,14 +580,14 @@ impl StorageEngine {
             let mut vstore = self.vstore0()?;
             let local_off = crate::storage::ops::write_node_to_vstore(&mut vstore, node)?;
             (local_off, crate::lsm::pack_offset(0, local_off))
-        }; // vstore guard dropped here ΓÇö readers can proceed
+        }; // vstore guard dropped here — readers can proceed
 
         if let Err(e) = self.backend.put(
             crate::backend::BackendPartition::Default,
             &key,
             &metadata_val,
         ) {
-            // P4: tombstone on KV failure ΓÇö re-acquire the guard only for this fix-up
+            // P4: tombstone on KV failure — re-acquire the guard only for this fix-up
             let mut vstore = self.vstore0()?;
             // ADR-0057 W3: in an encrypted segment the header lives inside the
             // ciphertext, so the node is re-sealed instead of being patched

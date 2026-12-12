@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(result, None);
     }
 
-    // ΓöÇΓöÇΓöÇ now_ms ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── now_ms ────────────────────────────────────────────────
 
     #[test]
     fn test_now_ms_non_zero() {
@@ -1144,7 +1144,7 @@ mod tests {
         );
     }
 
-    // ΓöÇΓöÇΓöÇ memory_node_id ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── memory_node_id ────────────────────────────────────────
 
     #[test]
     fn test_memory_node_id_deterministic() {
@@ -1182,7 +1182,7 @@ mod tests {
         );
     }
 
-    // ΓöÇΓöÇΓöÇ validate_namespace ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── validate_namespace ────────────────────────────────────
 
     #[test]
     fn test_validate_namespace_empty() {
@@ -1213,7 +1213,7 @@ mod tests {
         assert!(validate_namespace("default").is_ok());
     }
 
-    // ΓöÇΓöÇΓöÇ validate_key ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── validate_key ──────────────────────────────────────────
 
     #[test]
     fn test_validate_key_empty() {
@@ -1241,7 +1241,7 @@ mod tests {
         assert!(validate_key("Σ╜áσÑ╜").is_ok());
     }
 
-    // ΓöÇΓöÇΓöÇ validate_metadata ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── validate_metadata ─────────────────────────────────────
 
     #[test]
     fn test_validate_metadata_reserved_prefix() {
@@ -1267,7 +1267,7 @@ mod tests {
         assert!(validate_metadata(&MemoryMetadata::new()).is_ok());
     }
 
-    // ΓöÇΓöÇΓöÇ namespace_index_key / namespace_index_prefix ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── namespace_index_key / namespace_index_prefix ──────────
 
     #[test]
     fn test_namespace_index_key_format() {
@@ -1293,7 +1293,7 @@ mod tests {
         assert_eq!(prefix, b"myns\0");
     }
 
-    // ΓöÇΓöÇΓöÇ encoded_scalar_value ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── encoded_scalar_value ──────────────────────────────────
 
     #[test]
     fn test_encoded_scalar_value_string() {
@@ -1342,7 +1342,7 @@ mod tests {
         assert!(encoded_scalar_value(&Value::ListDateTime(vec![])).is_err());
     }
 
-    // ΓöÇΓöÇΓöÇ payload_index_prefix / payload_index_key ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── payload_index_prefix / payload_index_key ──────────────
 
     #[test]
     fn test_payload_index_prefix_string() {
@@ -1379,7 +1379,7 @@ mod tests {
         );
     }
 
-    // ΓöÇΓöÇΓöÇ node_id_bytes / decode_node_id ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── node_id_bytes / decode_node_id ────────────────────────
 
     #[test]
     fn test_node_id_roundtrip() {
@@ -1403,7 +1403,7 @@ mod tests {
         assert_eq!(decode_node_id(&bytes), Some(0));
     }
 
-    // ΓöÇΓöÇΓöÇ get_string_field / get_u64_field ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── get_string_field / get_u64_field ──────────────────────
 
     #[test]
     fn test_get_string_field_present() {
@@ -1452,7 +1452,7 @@ mod tests {
         assert_eq!(get_u64_field(&fields, "name"), None);
     }
 
-    // ΓöÇΓöÇΓöÇ memory_record_from_node ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── memory_record_from_node ───────────────────────────────
 
     fn make_memory_node(id: u128, namespace: &str, key: &str) -> UnifiedNode {
         use crate::node::FieldValue;
@@ -1624,7 +1624,7 @@ mod tests {
         assert_eq!(record.expires_at_ms, Some(0));
     }
 
-    // ΓöÇΓöÇΓöÇ memory_record_to_node_owned ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── memory_record_to_node_owned ───────────────────────────
 
     #[test]
     fn test_memory_record_to_node_owned_roundtrip() {
@@ -1718,7 +1718,7 @@ mod tests {
         assert_eq!(node.vector, expected);
     }
 
-    // ΓöÇΓöÇΓöÇ export_line_from_record / record_from_export_line ΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── export_line_from_record / record_from_export_line ─────
 
     #[test]
     fn test_export_line_roundtrip() {
@@ -2184,7 +2184,7 @@ mod tests {
         assert_eq!(record.superseded_at_ms, None);
     }
 
-    // ΓöÇΓöÇΓöÇ matches_memory_filters ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── matches_memory_filters ────────────────────────────────
 
     #[test]
     fn test_matches_memory_filters_exact() {
@@ -2272,7 +2272,7 @@ mod tests {
         assert!(!matches_memory_filters(&record, &bad));
     }
 
-    // ΓöÇΓöÇ matches_advanced_filters ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ── matches_advanced_filters ──────────────────────────────────────────────
 
     fn make_record_with_meta(pairs: &[(&str, Value)]) -> MemoryRecord {
         let mut record = MemoryRecord {

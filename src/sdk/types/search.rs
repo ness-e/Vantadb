@@ -302,7 +302,7 @@ pub struct TextIndexAuditReport {
 mod tests {
     use super::*;
 
-    // ΓöÇΓöÇ Reports ΓöÇΓöÇ
+    // ── Reports ──
 
     #[test]
     fn test_index_rebuild_report() {
@@ -335,7 +335,7 @@ mod tests {
         assert!(r.success);
     }
 
-    // ΓöÇΓöÇ HybridFusionReport ΓöÇΓöÇ
+    // ── HybridFusionReport ──
 
     #[test]
     fn test_hybrid_fusion_report() {
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(r.fused_candidates, 70);
     }
 
-    // ΓöÇΓöÇ Bm25TermContribution ΓöÇΓöÇ
+    // ── Bm25TermContribution ──
 
     #[test]
     fn test_bm25_term_contribution() {
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(c.tf, 3);
     }
 
-    // ΓöÇΓöÇ SearchExplanation ΓöÇΓöÇ
+    // ── SearchExplanation ──
 
     #[test]
     fn test_search_explanation_empty() {
@@ -377,7 +377,7 @@ mod tests {
         assert!(expl.fusion_report.is_none());
     }
 
-    // ΓöÇΓöÇ SearchExplanationHit ΓöÇΓöÇ
+    // ── SearchExplanationHit ──
 
     #[test]
     fn test_search_explanation_hit() {
@@ -396,7 +396,7 @@ mod tests {
         assert!(hit.rrf_text_rank.is_some());
     }
 
-    // ΓöÇΓöÇ TextIndexAuditReport ΓöÇΓöÇ
+    // ── TextIndexAuditReport ──
 
     #[test]
     fn test_text_index_audit_report_ok() {
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(r.status, "ok");
     }
 
-    // ΓöÇΓöÇ HybridFusionReport clone/debug ΓöÇΓöÇ
+    // ── HybridFusionReport clone/debug ──
 
     #[test]
     fn test_hybrid_fusion_report_clone_debug() {
@@ -447,7 +447,7 @@ mod tests {
         assert!(dbg.contains("rrf_k"));
     }
 
-    // ΓöÇΓöÇ Bm25TermContribution clone ΓöÇΓöÇ
+    // ── Bm25TermContribution clone ──
 
     #[test]
     fn test_bm25_term_contribution_clone() {
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(c, cloned);
     }
 
-    // ΓöÇΓöÇ SearchExplanationHit clone ΓöÇΓöÇ
+    // ── SearchExplanationHit clone ──
 
     #[test]
     fn test_search_explanation_hit_clone() {
@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(hit, cloned);
     }
 
-    // ΓöÇΓöÇ SearchExplanation with fusion ΓöÇΓöÇ
+    // ── SearchExplanation with fusion ──
 
     #[test]
     fn test_search_explanation_with_fusion() {
@@ -499,7 +499,7 @@ mod tests {
         assert_eq!(expl.fusion_report.unwrap().fused_candidates, 12);
     }
 
-    // ΓöÇΓöÇ IndexRebuildReport clone ΓöÇΓöÇ
+    // ── IndexRebuildReport clone ──
 
     #[test]
     fn test_index_rebuild_report_clone() {
@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(r, cloned);
     }
 
-    // ΓöÇΓöÇ TextIndexRepairReport clone ΓöÇΓöÇ
+    // ── TextIndexRepairReport clone ──
 
     #[test]
     fn test_text_index_repair_report_clone() {
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(r, cloned);
     }
 
-    // ΓöÇΓöÇ TextIndexAuditReport failure ΓöÇΓöÇ
+    // ── TextIndexAuditReport failure ──
 
     #[test]
     fn test_text_index_audit_report_failure() {
