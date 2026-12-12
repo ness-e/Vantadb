@@ -39,10 +39,10 @@ Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ⏳ EN PROGRESO |
+| FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ✅ COMPLETED |
 | FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | el `if` de `publish-pypi` acepta `workflow_dispatch` como sus hermanos y `actionlint` pasa | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
-| FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ⬜ PENDING |
+| FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ✅ COMPLETED |
 | FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-1050 | 1 | `Cargo.toml`, `tests/storage/cache_warming.rs` | — | `cargo nextest run -p vantadb --test cache_warming` exit 0 | `docs/dev/tasks/FIND-1050.md` | 1d | 🟢 1-2h | 🟡 | 🟦 | ⬜ PENDING |
 | FIND-241 | 1 | `src/index/serialize/file.rs`, gate clippy en CI | — | `cargo clippy -p vantadb --target wasm32-unknown-unknown` exit 0, o target en el gate con allowlist declarada | `docs/dev/tasks/FIND-241.md` | 1d | 🟢 1-2h | 🟢 | 🟨 | ⬜ PENDING |
@@ -308,3 +308,41 @@ Al completar la última tarea, el server escribe `status: completed` — no se c
 ```
 /pipeline run docs/dev/plans/2026-12-12-backlog-codigo-rapido.md
 ```
+
+~~~text
+=== RECITATION FIND-404 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-404: fuzz/Cargo.lock versionado y reproducible
+Estado: completed
+Última acción: Review fresco vanta-review APPROVE (ses_d9401c129ffeWqOc8giB67SFIp); implementacion inline 9fffa2b2b; dictamen 1ef31a4fe; verify passed.
+Resultado: OK
+Próxima acción: Cierre FIND-475/478/329 segun reviews frescos; luego waves 1-2
+Contrato: verificacion: campaign_verify_cmd ls-files passed=true; review fresh APPROVE reviewer_context+author_context registrados
+evidencia: vanta-review APPROVE + metadata --locked 0
+artefactos: .gitignore, fuzz/Cargo.lock, docs/dev/tasks/FIND-404.md
+invariantes: resto de .gitignore intacto
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-329 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-329: ASan sin doctests que no linkean
+Estado: completed
+Última acción: Review fresco APPROVE; nits corregidos (docs-gates ref, fecha 3584023c0, prefijo docs(ci)); cierre b93c377fb. Premisa: el job ya excluia doctests; el fix fue documentar la invariante.
+Resultado: OK
+Próxima acción: Fixes FIND-478 (4 paths + evidencia) y FIND-475 (premisa refutada, fix a) con re-review; luego waves 1-2
+Contrato: verificacion: rg --doc ci-rust.yml exit 1 (0 matches); review fresco APPROVE
+evidencia: vanta-review confirmo job :1855-1979, comando identico al padre, cobertura en docs-gates.yml:900-931
+artefactos: .github/workflows/ci-rust.yml, docs/dev/tasks/FIND-329.md
+invariantes: --lib --tests --bins intacto; sin cambio conductual
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+## Plan-adjusts
+
+- plan-adjust 2026-12-12: FIND-475 — contrato ajustado post-review: la rama dispatch resulto inerte (premisa refutada en lo operativo); resolucion = revertir a tag-only y documentar la via --ref <tag> en el workflow. El resto del plan no cambia.

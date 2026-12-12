@@ -1,11 +1,12 @@
 ---
-title: "FIND-475: publish-pypi acepta workflow_dispatch"
+title: "FIND-475: re-publicación manual de wheels — la vía es --ref <tag>"
 kind: task
 status: active
+description: "Premisa refutada en review: el dispatch con --ref de tag ya pasaba el gate tag-only; la rama dispatch desde rama moría en el step de GitHub Release. Se revirtió y quedó documentado en el workflow."
 tags: [vantadb, ci, release-wheels, workflow-dispatch]
 ---
 
-# FIND-475: `publish-pypi` acepta `workflow_dispatch`
+# FIND-475: re-publicación manual de wheels — la vía es `--ref <tag>`
 
 ## Metadata
 - **Plan file:** [2026-12-12-backlog-codigo-rapido.md](../plans/2026-12-12-backlog-codigo-rapido.md) (Task 2, wave 0)
@@ -38,19 +39,20 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 
 ## Contrato
 
-"`actionlint .github/workflows/release-wheels.yml` pasa (exit 0) y el `if` de `publish-pypi` incluye la rama `(github.event_name == 'workflow_dispatch' && inputs.publish_pypi != 'false' && inputs.publish_testpypi != 'true')`, espejo de `release-adapters.yml:146-149` / `release-providers.yml:193-196`."
+"`actionlint .github/workflows/release-wheels.yml` pasa (exit 0); el `if` de `publish-pypi` queda tag-only (`startsWith(github.ref, 'refs/tags/v')`) y la vía manual documentada en el workflow es el dispatch con `--ref <tag>` (PUBLISH.md "Fallback manual"), que ya funcionaba. La rama dispatch-desde-rama se revirtió: moría en el step `Attach wheel artifacts` (`action-gh-release` exige tag) antes del publish — premisa refutada en review (ver §Spec fila 2 y §Review)."
 
 ## Spec (SDD)
 
 | # | Decisión | Opciones (+tradeoff) | Default recomendado | Resuelto |
 |---|----------|----------------------|--------------------|----------|
 | 1 | ¿Declarar `publish_pypi` o usar solo el input existente `publish_testpypi`? | A: declarar `publish_pypi` y espejar la condición de los hermanos (más fiel, +4 líneas) / B: `inputs.publish_testpypi != 'true'` solamente (sin input nuevo, pero sin off-switch explícito) | A | ✅ decidido-por-evidencia: con la condición de los hermanos y sin el input, `actionlint` falla `property "publish_pypi" is not defined in object type {publish_testpypi: any}` (medido 2026-12-12 en copia temporal) |
+| 2 | ¿La rama dispatch-desde-rama sirve como palanca manual? | A: revertir a tag-only y documentar `--ref <tag>` (la vía que ya funcionaba) / B: gatear steps tag-only y mantener la rama con default `false` | A | ✅ decidido-por-evidencia (review P2-01 ronda 1): `Attach wheel artifacts` (action-gh-release) exige tag y corre antes del publish → la rama B publicaría sin Release o moriría antes; `--ref <tag>` ya era la palanca (release.yml:224, PUBLISH.md) |
 | 2 | Default del input `publish_pypi` | "true" (espejo de los hermanos) / "false" (más conservador, pero dispatch no publicaría sin pedirlo) | "true" | ✅ decidido-por-evidencia: `release-adapters.yml:6-9` y `release-providers.yml:6-9` usan `"true"`; el Backlog también asume dispatch-publica |
 | 3 | ¿Alinear también `verify-pypi-install` (`:349`)? | A: no tocarlo / B: espejar la rama dispatch | A | ✅ decidido-por-evidencia: su step "Extract version from tag" (`:368`) hace `echo "${GITHUB_REF#refs/tags/v}"` — en un dispatch de rama produciría una versión inválida. Queda tag-gated a propósito (pre-mortem #2 evaluado, ver Notas) |
 
 ## Invariantes de dominio (handoff — MUST)
 
-- **Invariantes a preservar:** (1) el tag path `startsWith(github.ref, 'refs/tags/v')` sigue habilitando `publish-pypi`; (2) `publish-pypi` nunca corre en `pull_request`; (3) `publish-pypi` no corre si `publish_testpypi == 'true'`; (4) `publish-testpypi` y su job `verify-testpypi-install` no cambian.
+- **Invariantes a preservar:** (1) el tag path `startsWith(github.ref, 'refs/tags/v')` sigue habilitando `publish-pypi`; (2) `publish-pypi` nunca corre en `pull_request`; (3) el brazo tag no consulta `publish_testpypi` (preexistente): un dispatch `--ref <tag>` con `publish_testpypi=true` publica a prod igual que un push de tag — el invariante anterior ("no corre si publish_testpypi == 'true'") era falso y quedó corregido post-review; (4) `publish-testpypi` y su job `verify-testpypi-install` no cambian.
 - **Comandos de verificación:** `actionlint .github/workflows/release-wheels.yml` → exit 0; `rg -n "publish_pypi" .github/workflows/release-wheels.yml` → `6`, `247`.
 - **Deuda pendiente:** Review P2-01 (vanta-review) — pendiente por instrucción del orquestador; no es deuda de código.
 
@@ -148,11 +150,11 @@ tags: [vantadb, ci, release-wheels, workflow-dispatch]
 
 ## Review (GATE — agente distinto, P2-01)
 
-- **Revisor:** `vanta-review`
-- **Premisa (H-07):** pendiente de re-ejecutar por el revisor. Medición del implementador: `rg -n 'if:' .github/workflows/release-wheels.yml` (antes) → `238: if: startsWith(github.ref, 'refs/tags/v')`; (después) → `245: if: >` + `247` rama dispatch.
-- **Enfoque:** pendiente.
-- **Cómo se probó:** evidencia disponible: `actionlint` exit 0; experimento en copia temporal sin el input → actionlint exit 1.
-- **Veredicto:** ⏳ pendiente (por instrucción del orquestador; no ejecutado en esta invocación).
+- **Revisor:** `vanta-review` (P2-01, sesión fresca, read-only) — ronda 1: 🔴 CHANGES-REQUIRED. Premisa refutada en lo operativo: el dispatch `--ref <tag>` ya pasaba el gate viejo (`release.yml:224` dispara `--ref "$TAG"`; PUBLISH.md lo documenta), y la rama dispatch-desde-rama nueva moría en `Attach wheel artifacts` (`action-gh-release` exige tag) antes del publish → delta inerte con camino de fallo nuevo. Fix (a) del reviewer aplicado por el orquestador (2026-12-12): revertidas la rama y el input, documentada la vía `--ref <tag>` en el workflow. Invariante (3) corregido (era falso). Confirmación pendiente.
+- **Premisa (H-07):** refutada en lo operativo (ver arriba); literalmente cierta (el `if` no tenía rama dispatch, medido `:238`).
+- **Enfoque:** espejo de hermanos (correcto como espejo, inerte como palanca); revertido a tag-only con la vía manual documentada.
+- **Cómo se probó:** actionlint exit 0 (3 workflows); `rg publish_pypi` → solo en este task file; `verify-pypi-install` sigue tag-gated (correcto, no tocado).
+- **Veredicto:** 🔴 CHANGES-REQUIRED (ronda 1) — fix (a) aplicado, re-review de confirmación pendiente.
 
 ## Notas
 
