@@ -141,7 +141,34 @@ jobs:
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
+            # Explicit targets only: this is exactly the set of paths
+            # `sync-workspace-version.mjs --write` can modify (its
+            # buildTargetSpecs list + the gen-surface-manifest/gen-index
+            # regenerations). If a target is added there, add it here too.
+            git add -- \
+              Cargo.toml \
+              server.json \
+              release-manifest.json \
+              vantadb/ts/package.json \
+              vantadb/ts/package-lock.json \
+              vantadb/native/Cargo.toml \
+              docs/api/openapi.yaml \
+              docs/api/MCP.md \
+              docs/api/SURFACE_MANIFEST.md \
+              docs/index.md \
+              llms.txt \
+              integrations/crewai/pyproject.toml \
+              integrations/dspy/pyproject.toml \
+              integrations/haystack/pyproject.toml \
+              integrations/langchain/pyproject.toml \
+              integrations/letta/pyproject.toml \
+              integrations/llamaindex/pyproject.toml \
+              integrations/mem0/pyproject.toml \
+              integrations/ollama/pyproject.toml \
+              integrations/openai/pyproject.toml \
+              providers/openai/Cargo.toml \
+              providers/ollama/Cargo.toml \
+              providers/litellm/Cargo.toml
             NEW_VER=$(node -e 'const fs=require("fs");const m=fs.readFileSync("Cargo.toml","utf8").match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);console.log(m[1]);')
             git commit -m "chore(release): sync monorepo surface manifests to v${NEW_VER}"
             # The checkout uses persist-credentials: false (RULES: least
