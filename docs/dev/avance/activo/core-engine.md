@@ -2757,3 +2757,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** decodificar UTF-8 mal leido como CP437 en comentarios y mensajes de test; detector por roundtrip = 0.
 - **Resultado:** ✅
 - **Commit:** 5fd9b771a + fix de la linea fuera de gate
+
+### FIND-1053: guard len==0 en AlignedBytes::zeroed (UB latente)
+- **Fecha:** 2026-12-12
+- **Objetivo:** alloc_zeroed con layout 0 es UB: early-return con dangling 4-alineado, Drop salta dealloc, test del contrato.
+- **Resultado:** ✅
+- **Commit:** 47cd5338d + ec366884c (nit del review)
