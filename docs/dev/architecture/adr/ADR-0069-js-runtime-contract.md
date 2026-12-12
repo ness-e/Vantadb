@@ -1,7 +1,7 @@
 ---
 title: "ADR-0069: One async JS runtime contract for both `vantadb` backends"
 kind: adr
-status: proposed
+status: accepted
 description:
   "the unified JS package exposes one Client class with an async factory and async methods; the WASM
   sync API stays as a deprecated alias"
@@ -11,8 +11,8 @@ created: "2026-12-11"
 
 # ADR-0069: One async JS runtime contract for both `vantadb` backends
 
-> **Estado:** `proposed` — el diseño está en `docs/dev/research/js-02-contrato-runtime.md`; el owner
-> la firma pasándola a `accepted`. El agente no puede aceptarla por sí mismo.
+> **Estado:** `accepted` (2026-12-12) — el owner la firmó. El diseño completo está en
+> `docs/dev/research/js-02-contrato-runtime.md`; la implementación se planifica aparte.
 
 ## Context and problem statement
 

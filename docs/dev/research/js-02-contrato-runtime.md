@@ -11,8 +11,8 @@ tags: [javascript, typescript, bindings, api, design]
 
 # JS-02: contrato único de runtime JS
 
-> **Estado:** diseño para decisión del owner (ADR-0069 `proposed`). Este plan solo entrega el
-> diseño; la implementación sería un plan nuevo. **Fuentes medidas:**
+> **Estado:** diseño aceptado (ADR-0069 `accepted`, 2026-12-12); la implementación se planifica en
+> un plan nuevo. **Fuentes medidas:**
 > `vantadb-ts/src/{vantadb,native}.ts`, `vantadb-node/index.d.ts`,
 > `vantadb-wasm/src/vantadb_wasm.d.ts`, `docs/api/BINDINGS_PARITY.md` (gate
 > `dev-tools/check-bindings-parity.mjs`: wasm 68 · native 46 · TS 70).
