@@ -39,7 +39,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
 | FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
-| FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
+| FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1102 | 4    | `vantadb-ts/src/client.ts`                                    | JS-02 (cerrado)     | `npx vitest run` con contrato extendido en ambos backends                     | `docs/dev/tasks/FIND-1102.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-1101 | 5    | `vantadb-ts/` · `vantadb-wasm/` · `vantadb-node/` · workflows | todo lo anterior    | `npm pack --dry-run` + `cargo test -p vantadb-code` + harness 13/13           | `docs/dev/tasks/FIND-1101.md` | 1d       | 🟡       | 🟢        | 🟧      | ⬜ PENDING   |
@@ -556,6 +556,24 @@ evidencia:
 artefactos: vantadb-code/src/{chunker,lib}.rs, vantadb-mcp/src/code.rs, vantadb-mcp/src/handlers/tools.rs, vantadb-mcp/tests/{code_index_tests,mcp_tests}.rs, docs/api/MCP.md
 invariantes: unico-o-nada (sin aristas inventadas); ownership sin duplicados; conteos contratados 87/96 intactos
 deuda: code_implementations fuera del catalogo (espejo de code_cycles); review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-299 ===
+Campaign ID: 6739dc85-271b-4d18-b284-7c4007c51634
+Objetivo activo: FIND-299: MGR-22 restante v1 (re-medicion y cierre)
+Estado: completed
+Última acción: Re-medicion completa contra HEAD: los 4 slices del roadmap 3.7 estan entregados (tree-sitter 5 gramaticas, code_watch+hook+watcher, scene repo-map con stack/comandos/owners, PageRank+budget, code_files) y FIND-300/FIND-120 cerradas; cierre sin codigo
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: tabla de evidencia por slice con comandos sobre HEAD (grammar() chunker.rs:26-42, secciones repo_map.rs:121-130, hook presente, page_rank/budget_for/code_files presentes)
+evidencia:
+  - claim: no queda trabajo implementable bajo la fila; evidencia: cada item del roadmap 3.7 verificado o cerrado en fila hermana; confianza: alta
+artefactos: docs/dev/tasks/FIND-299.md (tabla de evidencia)
+invariantes: ninguna superficie cambia (cierre sin codigo)
+deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

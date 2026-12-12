@@ -3764,3 +3764,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-1098` - aristas `implements`/`extends` desde el AST (Rust/TS/Py) con evidencia, traits como
   símbolos, y tool `code_implementations` · review degradado con waiver
+
+- `FIND-299` - cerrada por re-medicion: los 4 slices del roadmap MGR-22 estan entregados
+  (tree-sitter, watcher, scene, ranking, code_files, FIND-300) · review degradado con waiver
