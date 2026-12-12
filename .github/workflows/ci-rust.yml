@@ -855,9 +855,12 @@ jobs:
         # tests (`index/serialize/file.rs:964` and `server/bootstrap.rs:1106,
         # :1125,:1136`) assert the "encrypted file in a build without the
         # feature" path, so that half of the matrix must stay plaintext.
+        # FIND-1097: `vantadb-code` joins this lane so its E2E
+        # (`self_index_end_to_end`, 365-820 s debug) actually runs in CI;
+        # the profile carries its own slow-timeout override (1200 s).
         run:
           cargo nextest run --profile audit --features encryption,cli,arrow,tls,opentelemetry
-          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp
+          -p vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp -p vantadb-code
           --locked
 
       # ── Dos invocaciones, UNA huella de features ───────────────────────────

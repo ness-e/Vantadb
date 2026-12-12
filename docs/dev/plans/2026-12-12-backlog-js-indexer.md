@@ -37,7 +37,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ✅ COMPLETED |
 | FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
-| FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ⬜ PENDING   |
+| FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
 | FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | MGR-24    | 3    | `vantadb-mcp/src/` · `docs/`                                  | re-medición previa  | trazabilidad y minería entregadas o acotadas                                  | `docs/dev/tasks/MGR-24.md`    | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
@@ -518,6 +518,25 @@ evidencia:
 artefactos: src/config.rs, src/sdk/api/memory.rs, src/sdk/api/admin.rs, src/sdk/types.rs, src/sdk/serialization/conversions.rs, tests/quarantine_containment.rs, tests/api/public-api.txt, docs/user/operations/CONFIGURATION.md
 invariantes: re-sellado sticky nunca capado; purge sigue saltando cuarentena; default sin cambio
 deuda: conteo depende del indice escalar (ponytail en codigo); import no enforceado; review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1097 ===
+Campaign ID: aec36d6a-7578-4f9f-9090-7d770aebdfed
+Objetivo activo: FIND-1097: self_index no cabe en el timeout del perfil audit
+Estado: completed
+Última acción: Override por test en nextest.toml (240s x5) + vantadb-code en la lane Linux audit de ci-rust; verificado: cargo nextest run --profile audit -p vantadb-code -> 1 passed en 705s
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb-code -E test(self_index_end_to_end) -> 1 passed (705.022s, slow); list selecciona el test; harness 13/13
+evidencia:
+  - claim: el E2E ya no muere a los 180s y corre en CI; evidencia: corrida real bajo el perfil audit + -p vantadb-code en la lane test; confianza: alta
+  - claim: el techo cubre la varianza medida; evidencia: 705s local < 1200s de techo; confianza: alta
+artefactos: .config/nextest.toml, .github/workflows/ci-rust.yml
+invariantes: techo global de 180s intacto para el resto; override solo por nombre de test
+deuda: review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

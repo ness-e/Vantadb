@@ -133,6 +133,17 @@ store-failure-output = true
 filter = 'test(public_api_snapshot_matches_committed_file)'
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# FIND-1097 (2026-12-12): `self_index_end_to_end` indexes the whole `src/`
+# tree (294 files, ~8.8k symbols) and takes 365-820 s in debug (measured
+# locally). The profile ceiling above (60s x 3 = 180 s) killed it on every
+# run, so the indexer E2E never validated in CI — and the package was not
+# even in the lane's `-p` list. Ceiling: 240 s x 5 = 1200 s (the job allows
+# 60 min; the profile global-timeout is 30 min). `vantadb-code` joined the
+# Linux audit lane's package list in the same change.
+[[profile.audit.overrides]]
+filter = 'test(self_index_end_to_end)'
+slow-timeout = { period = "240s", terminate-after = 5 }
+
 [profile.experimental]
 default-filter = "test(integration) or test(parser) or test(executor) or test(governor) or test(columnar) or test(mcp_integration) or test(structured_api_v2) or test(graph)"
 fail-fast = false

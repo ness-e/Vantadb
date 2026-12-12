@@ -3084,3 +3084,6 @@ podian curar con codigo y el resto no:
 
 - `FIND-1066` - tope configurable de cuarentena por namespace (`ResourceLimit` al llenar, `None` por
   defecto) y gauges vivos en `operational_metrics` · review degradado con waiver
+
+- `FIND-1097` - `self_index` corre en CI: override de 1200 s en el perfil audit y `vantadb-code`
+  sumado a la lane Linux (705 s passed) · review degradado con waiver
