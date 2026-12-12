@@ -93,7 +93,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 | FIND-1084 | 21   | `skills/vantadb-mcp/assets/hooks/tests/`                                                                                                           | FIND-1073                               | `pwsh test-hooks.ps1` verde con el hook git                                                      | `docs/dev/tasks/FIND-1084.md` | 1d       | 🟢       | 🟢        | 🟦      | ✅ COMPLETED   |
 | FIND-1032 | 22   | `vantadb-python/src/` · `vantadb-node/src/`                                                                                                        | FIND-1083                               | `cargo test` de ambos bindings                                                                   | `docs/dev/tasks/FIND-1032.md` | 3d       | 🟡       | 🟠        | 🟨      | ✅ COMPLETED   |
 | FIND-1067 | 23   | `docs/dev/research/` (análisis) · `src/skills/` (solo lectura)                                                                                     | decisión del owner                      | análisis escrito + decisión (sin cambiar firma)                                                  | `docs/dev/tasks/FIND-1067.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| JS-02     | 13   | `vantadb-ts/src/` (diseño) · `docs/dev/research/`                                                                                                  | JS-01D                                  | diseño escrito + ADR propuesta                                                                   | `docs/dev/tasks/JS-02.md`     | 3d       | 🔴       | 🟡        | 🟧      | ⬜ PENDING     |
+| JS-02     | 13   | `vantadb-ts/src/` (diseño) · `docs/dev/research/`                                                                                                  | JS-01D                                  | diseño escrito + ADR propuesta                                                                   | `docs/dev/tasks/JS-02.md`     | 3d       | 🔴       | 🟡        | 🟧      | ✅ COMPLETED   |
 
 ### Task 1: FIND-1033 — accessor público del conteo de frames WAL
 
@@ -1698,6 +1698,25 @@ evidencia:
 artefactos: docs/api/BINDINGS_NAMESPACES.md, docs/dev/plans/2026-12-10-indexer-y-js.md
 invariantes: ningun conteo documentado contradice el gate; enlaces resuelven
 deuda: wikilink presupuestado ajeno; review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION JS-02 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
+Objetivo activo: JS-02: contrato unico de runtime JS
+Estado: completed
+Última acción: Diseno entregado (docs/dev/research/js-02-contrato-runtime.md) + ADR-0069 proposed: un Client con Client.open() async, metodos async en ambos backends, errores como rechazo, backend auto/wasm/native y NOT_SUPPORTED para capacidades ausentes; implementacion = plan nuevo
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: diseno escrito con tabla de decision y 4 opciones evaluadas; ADR-0069 proposed; node dev-tools/check-bindings-parity.mjs -> ok (wasm 68 / native 46 / ts 70)
+evidencia:
+  - claim: el mismo codigo no es correcto en ambos backends hoy; evidencia: await sobre WASM es identidad y no esperar rompe en nativo; confianza: alta
+  - claim: async unico es la unica forma que el nativo puede cumplir; evidencia: I/O de disco no puede ser sync sin bloquear el event loop; confianza: alta
+artefactos: docs/dev/research/js-02-contrato-runtime.md, docs/dev/architecture/adr/ADR-0069-js-runtime-contract.md
+invariantes: DbError + codigo estable; .node fuera del bundle browser; u128 como string
+deuda: implementacion (plan nuevo); paridad de superficies FIND-1091..1095; review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

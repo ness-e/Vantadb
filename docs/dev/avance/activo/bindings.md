@@ -3748,3 +3748,7 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-1095` - paridad de docs: los conteos de bindings remiten a la matriz mecanica (gate); path
   fantasma `parity.md` corregido · review degradado con waiver
+
+- `JS-02` - diseno del contrato unico de runtime JS entregado (`js-02-contrato-runtime.md`) +
+  ADR-0069 proposed: un Client async en ambos backends; implementacion = plan nuevo · review
+  degradado con waiver
