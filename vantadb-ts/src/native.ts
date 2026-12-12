@@ -533,27 +533,18 @@ export class NativeVantaDB implements NativeClientBinding {
 
   /**
    * Verify a JSONL export against its `<path>.manifest.json` sidecar
-   * (MEMG-15, FIND-310), through `vantadb-node`'s `verify_export_integrity`.
+   * (MEMG-15, FIND-310/FIND-1093), through the vendored native binding's
+   * `verify_export_integrity`.
    *
-   * Fails closed with `VANTADB_NOT_SUPPORTED` while the addon does not expose
-   * the primitive — `no_manifest` is a status, never an invented `ok`.
+   * `no_manifest` is a status, never an invented `ok`.
    *
    * @param path - Path to the JSONL export file.
-   * @throws {DbError} `VANTADB_NOT_SUPPORTED` when the addon has no verify
-   *   primitive, or the propagated engine error.
+   * @throws {DbError} If the instance is closed or the engine fails.
    */
   async verifyExportIntegrity(path: string): Promise<ExportIntegrityVerification> {
     this._assertOpen();
-    const impl = this._optionalNode<[string], unknown>("verify_export_integrity");
-    if (impl == null) {
-      throw new DbError(
-        ERROR_CODES.NOT_SUPPORTED,
-        "verifyExportIntegrity: vantadb-node does not expose `verify_export_integrity(path)` yet " +
-          "(FIND-310); it must forward `Embedded::verify_export_integrity` from the Rust SDK.",
-      );
-    }
     return this._native("verifyExportIntegrity", async () => {
-      const out = await impl(path);
+      const out = await this.inner.verifyExportIntegrity(path);
       const report = out as Partial<ExportIntegrityVerification> | null;
       if (!report || typeof report.status !== "string") {
         throw new DbError(
@@ -566,17 +557,17 @@ export class NativeVantaDB implements NativeClientBinding {
   }
 
   /**
-   * Embed a batch of texts with the active provider (FIND-326).
+   * Embed a batch of texts with the active provider (FIND-326/FIND-1093).
    *
-   * Forwards to `vantadb-node`'s `embed_texts`, which must return the EMB-13
-   * envelope `{embeddings, model, dim, dimensions, count, fallback, warning?}`
-   * (same contract as the MCP tool and the Python SDK). Fails closed with
-   * `VANTADB_NOT_SUPPORTED` while the addon does not expose the primitive —
-   * embeddings are never fabricated.
+   * Forwards to the vendored native binding's `embed_texts`, which returns the
+   * EMB-13 envelope `{embeddings, model, dim, dimensions, count, fallback,
+   * warning?}` (same contract as the MCP tool and the Python SDK). Embeddings
+   * are never fabricated: without a compiled provider the call fails with the
+   * rebuild hint.
    *
    * @param texts - Batch of 1-128 non-empty strings.
-   * @throws {DbError} `VANTADB_VALIDATION_ERROR` for a bad batch,
-   *   `VANTADB_NOT_SUPPORTED` when the addon has no embedding primitive.
+   * @throws {DbError} `VANTADB_VALIDATION_ERROR` for a bad batch, or the
+   *   provider error (never a silent dummy vector).
    */
   async embedTexts(texts: string[]): Promise<EmbedTextsResult> {
     this._assertOpen();
@@ -600,17 +591,8 @@ export class NativeVantaDB implements NativeClientBinding {
         );
       }
     });
-    const impl = this._optionalNode<[string[]], unknown>("embed_texts");
-    if (impl == null) {
-      throw new DbError(
-        ERROR_CODES.NOT_SUPPORTED,
-        "embedTexts: vantadb-node does not expose `embed_texts(texts)` yet (EGO-07 / FIND-326). " +
-          "It must return the EMB-13 envelope {embeddings, model, dim, fallback, warning?}; " +
-          "deterministic dummy vectors are never served.",
-      );
-    }
     return this._native("embedTexts", async () => {
-      const out = await impl(texts);
+      const out = await this.inner.embedTexts(texts);
       return assertEmbeddingEnvelope(out, "embedTexts") as EmbedTextsResult;
     });
   }

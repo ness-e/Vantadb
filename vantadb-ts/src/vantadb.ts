@@ -1260,9 +1260,9 @@ export class Client {
     if (impl == null) {
       throw new DbError(
         ERROR_CODES.NOT_SUPPORTED,
-        "verifyExportIntegrity: this Client wraps the WASM binding, which exposes no export-integrity " +
-          "primitive (it never writes a sidecar). Use `vantadb/native` (NativeVantaDB over " +
-          "vantadb-node) for verifiable file exports (FIND-310).",
+        "verifyExportIntegrity: this Client wraps the WASM backend, which exposes no export-integrity " +
+          "primitive (it never writes a sidecar). Use the native backend (`NativeVantaDB` from " +
+          "`vantadb/native`) for verifiable file exports (FIND-310, FIND-1093).",
       );
     }
     return this._wasm("verifyExportIntegrity", () => {
@@ -1328,9 +1328,9 @@ export class Client {
     if (impl == null) {
       throw new DbError(
         ERROR_CODES.NOT_SUPPORTED,
-        "embedTexts: this Client wraps the WASM binding, which ships no embedding provider " +
-          "(FIND-255). Use `vantadb/native` (NativeVantaDB over vantadb-node) for embeddings " +
-          "(FIND-326); deterministic dummy vectors are never served.",
+        "embedTexts: this Client wraps the WASM backend, which ships no embedding provider " +
+          "(FIND-255). Use the native backend (`NativeVantaDB` from `vantadb/native`) for " +
+          "embeddings (FIND-326, FIND-1093); deterministic dummy vectors are never served.",
       );
     }
     return this._wasm("embedTexts", () => {

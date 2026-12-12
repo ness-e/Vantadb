@@ -20,24 +20,24 @@ Three surfaces exist for the web area, and they are not three versions of the sa
 
 ## Capability matrix
 
-| Capability                                                              | wasm                   | native                                     | Evidence                                            |
-| ----------------------------------------------------------------------- | ---------------------- | ------------------------------------------ | --------------------------------------------------- |
-| put / get / delete / list / count / supersede / forget / search         | ✅                     | ✅                                         | wasm `Client`: `put`, `search`… · node `index.d.ts` |
-| put_batch                                                               | ✅                     | ✅                                         | wasm · node                                         |
-| search_vector (raw ANN)                                                 | ✅                     | ❌                                         | wasm d.ts · `BINDINGS_NAMESPACES.md:87`             |
-| query IQL                                                               | ✅                     | ✅                                         | wasm · node `index.d.ts:756`                        |
-| parse / generate_snippet                                                | ✅                     | ❌                                         | wasm                                                |
-| explain search                                                          | ✅                     | ✅                                         | wasm · node                                         |
-| recover_archived_nodes                                                  | ✅                     | ❌                                         | wasm                                                |
-| export / import JSONL                                                   | ✅                     | ❌ (solo `checkpoint_save` = `export_all`) | wasm · node                                         |
-| audit / repair / reindex de texto                                       | ✅                     | ❌                                         | wasm                                                |
-| vacuum / versions / getVersion / reopen / searchWithMethod              | ❌                     | ✅                                         | node `index.d.ts`                                   |
-| memory_recall / context_assemble / consolidate / reinforce / checkpoint | ❌                     | ✅                                         | node `index.d.ts:767-803`                           |
-| memory_capture / query_structured / search_batch                        | ❌                     | ❌                                         | solo el core Python (`docs/wiki/api/python.md:37`)  |
-| embed_texts / verify_export_integrity                                   | ⚠️ wrapper fail-closed | ❌                                         | `vantadb-ts/src/vantadb.ts` · `native.ts`           |
-| Persistencia fs real (fjall/WAL)                                        | ❌                     | ✅                                         | wasm usa `BackendKind::InMemory` en Node            |
-| OPFS / IndexedDB / worker / auto-save                                   | ✅                     | n/a                                        | `vantadb-wasm/src/{opfs,idb,worker}.rs`             |
-| Threads                                                                 | ❌ (spike)             | ✅ (tokio + rayon)                         | `threads-kernel/`, `vantadb-node/Cargo.toml`        |
+| Capability                                                              | wasm                                | native                                     | Evidence                                            |
+| ----------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------ | --------------------------------------------------- |
+| put / get / delete / list / count / supersede / forget / search         | ✅                                  | ✅                                         | wasm `Client`: `put`, `search`… · node `index.d.ts` |
+| put_batch                                                               | ✅                                  | ✅                                         | wasm · node                                         |
+| search_vector (raw ANN)                                                 | ✅                                  | ❌                                         | wasm d.ts · `BINDINGS_NAMESPACES.md:87`             |
+| query IQL                                                               | ✅                                  | ✅                                         | wasm · node `index.d.ts:756`                        |
+| parse / generate_snippet                                                | ✅                                  | ❌                                         | wasm                                                |
+| explain search                                                          | ✅                                  | ✅                                         | wasm · node                                         |
+| recover_archived_nodes                                                  | ✅                                  | ❌                                         | wasm                                                |
+| export / import JSONL                                                   | ✅                                  | ❌ (solo `checkpoint_save` = `export_all`) | wasm · node                                         |
+| audit / repair / reindex de texto                                       | ✅                                  | ❌                                         | wasm                                                |
+| vacuum / versions / getVersion / reopen / searchWithMethod              | ❌                                  | ✅                                         | node `index.d.ts`                                   |
+| memory_recall / context_assemble / consolidate / reinforce / checkpoint | ❌                                  | ✅                                         | node `index.d.ts:767-803`                           |
+| memory_capture / query_structured / search_batch                        | ❌                                  | ❌                                         | solo el core Python (`docs/wiki/api/python.md:37`)  |
+| embed_texts / verify_export_integrity                                   | ⚠️ fail-closed (sin fs ni provider) | ✅ (FIND-1093)                             | `vantadb-ts/src/vantadb.ts` · `native.ts`           |
+| Persistencia fs real (fjall/WAL)                                        | ❌                                  | ✅                                         | wasm usa `BackendKind::InMemory` en Node            |
+| OPFS / IndexedDB / worker / auto-save                                   | ✅                                  | n/a                                        | `vantadb-wasm/src/{opfs,idb,worker}.rs`             |
+| Threads                                                                 | ❌ (spike)                          | ✅ (tokio + rayon)                         | `threads-kernel/`, `vantadb-node/Cargo.toml`        |
 
 ## The gate
 
@@ -58,5 +58,4 @@ by hand; the snapshot is the _mechanical_ truth (which method names exist). The 
 drift of the second, and any change to it forces a review of the first.
 
 Known divergences are tracked as `FIND-1091` (search_vector), `FIND-1092` (cognitive layer),
-`FIND-1093` (embed_texts/verify), `FIND-1094` (export/import, audit) and `FIND-1095` (documentation
-drift).
+`FIND-1094` (export/import, audit) and `FIND-1095` (documentation drift).

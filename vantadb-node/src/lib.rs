@@ -66,6 +66,73 @@ fn clamp_top_k(requested: usize) -> usize {
     effective
 }
 
+// ── FIND-1093: embedding surface (EMB-13 envelope, parity with MCP/Python) ──
+/// Same batch ceiling the MCP `embed_texts` tool enforces.
+const MAX_EMBED_BATCH: usize = 128;
+
+/// `(embeddings, fallback, warning)` — the EMB-13 envelope payload.
+type EmbedTextsOutcome = (Vec<Vec<f32>>, bool, Option<String>);
+
+/// Embed a batch through the provider selected by `VANTADB_EMBEDDING_PROVIDER`.
+///
+/// Only compiled with `--features embed-local`; without it `embed_texts`
+/// reports that this build has no provider instead of serving deterministic
+/// dummy vectors (a default build must never fake semantic signal, FIND-681).
+#[cfg(feature = "embed-local")]
+fn embed_texts_via_provider(texts: &[String]) -> Result<EmbedTextsOutcome, String> {
+    let cfg = vantadb::config::Config::default().llm_cfg();
+    let provider_name =
+        std::env::var("VANTADB_EMBEDDING_PROVIDER").unwrap_or_else(|_| "ollama".to_string());
+    let provider = vantadb::llm::get_embedding_provider();
+    let synthetic = provider.is_synthetic();
+    let warning = || {
+        format!(
+            "Embedding provider '{provider_name}' is not serving real vectors in this build \
+             (missing model files / ONNX Runtime dylib / unavailable remote endpoint). \
+             Start the configured provider or set VANTADB_EMBEDDING_PROVIDER=local with the \
+             model files present. [EMB-13 Q5]"
+        )
+    };
+    match provider.embed_batch(texts) {
+        Ok(vectors) => {
+            if vectors.len() != texts.len() {
+                return Err(format!(
+                    "embedding provider '{provider_name}' returned {} vectors for {} texts",
+                    vectors.len(),
+                    texts.len()
+                ));
+            }
+            if synthetic && cfg.strict_embeddings {
+                Err(format!(
+                    "strict embeddings mode: provider '{provider_name}' has no usable session"
+                ))
+            } else {
+                Ok((vectors, synthetic, synthetic.then(warning)))
+            }
+        }
+        Err(e) => {
+            if cfg.strict_embeddings {
+                Err(format!("embedding provider '{provider_name}' failed: {e}"))
+            } else {
+                Err(format!(
+                    "embedding provider '{provider_name}' failed: {e} (this binding never \
+                     substitutes deterministic dummy vectors — see FIND-681)"
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "embed-local"))]
+fn embed_texts_via_provider(_texts: &[String]) -> Result<EmbedTextsOutcome, String> {
+    Err(
+        "this vantadb native build has no embedding provider compiled in. Rebuild with \
+         `npm run build -- --features embed-local` (local ONNX), then select one with \
+         VANTADB_EMBEDDING_PROVIDER. Deterministic dummy vectors are never served (FIND-681)."
+            .to_string(),
+    )
+}
+
 /// DIST-20 (S4) cooperative cancellation token for long engine ops.
 ///
 /// Why not the DOM `AbortSignal` (spec draft): napi's `AbortSignal` is
@@ -1554,6 +1621,84 @@ impl VantaDB {
         .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
         .map_err(Error::from_reason)?;
         serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Verify a JSONL export against its `<path>.manifest.json` sidecar
+    /// (MEMG-15, FIND-1093). Same report as the Python `verify_export_integrity`:
+    /// `{schema_version, path, status, expected_sha256, actual_sha256, records,
+    /// namespaces, limits}`; `no_manifest` is never reported as `ok`.
+    #[napi(ts_return_type = "Promise<ExportIntegrityVerification>")]
+    pub async fn verify_export_integrity(&self, path: String) -> napi::Result<Value> {
+        let (gate, engine) = self.snapshot();
+        let _g = enter(&gate)?;
+        if path.is_empty() {
+            return Err(napi::Error::new(
+                napi::Status::InvalidArg,
+                "`path` must be a non-empty file path",
+            ));
+        }
+        let out = spawn_blocking(move || engine.verify_export_integrity(&path)).await?;
+        serde_json::to_value(&out).map_err(serde_map_err)
+    }
+
+    /// Embed a batch of texts with the active embedding provider (FIND-1093).
+    /// Returns the EMB-13 envelope `{embeddings, model, dim, dimensions, count,
+    /// fallback}` plus `warning` when the provider is degraded. Deterministic
+    /// dummy vectors are never served silently (FIND-681).
+    #[napi(ts_return_type = "Promise<EmbedTextsResult>")]
+    pub async fn embed_texts(&self, texts: Vec<String>) -> napi::Result<Value> {
+        if texts.is_empty() {
+            return Err(napi::Error::new(
+                napi::Status::InvalidArg,
+                "texts must not be empty",
+            ));
+        }
+        if texts.len() > MAX_EMBED_BATCH {
+            return Err(napi::Error::new(
+                napi::Status::InvalidArg,
+                format!("texts exceeds the maximum of {MAX_EMBED_BATCH} items per call"),
+            ));
+        }
+        for (idx, text) in texts.iter().enumerate() {
+            if text.trim().is_empty() {
+                return Err(napi::Error::new(
+                    napi::Status::InvalidArg,
+                    format!("texts[{idx}] must not be empty"),
+                ));
+            }
+            if text.contains('\0') {
+                return Err(napi::Error::new(
+                    napi::Status::InvalidArg,
+                    format!("texts[{idx}] contains a NUL byte"),
+                ));
+            }
+        }
+        // No `op_gate`: inference touches the process-global provider, not this
+        // handle's engine (same reasoning as the Python binding, review M3).
+        let (embeddings, fallback, warning) =
+            tokio::task::spawn_blocking(move || embed_texts_via_provider(&texts))
+                .await
+                .map_err(|e| Error::from_reason(format!("blocking task failed: {e}")))?
+                .map_err(Error::from_reason)?;
+        let dim = embeddings.first().map(|v| v.len()).unwrap_or(0);
+        let count = embeddings.len();
+        #[cfg(feature = "embed-local")]
+        let model = "local".to_string();
+        #[cfg(not(feature = "embed-local"))]
+        let model =
+            std::env::var("VANTADB_EMBEDDING_PROVIDER").unwrap_or_else(|_| "ollama".to_string());
+        let mut out = json!({
+            "embeddings": embeddings,
+            "model": model,
+            "dim": dim,
+            "dimensions": dim,
+            "count": count,
+            "fallback": fallback,
+        });
+        if let Some(warning) = warning {
+            out["warning"] = json!(warning);
+        }
+        Ok(out)
     }
 }
 

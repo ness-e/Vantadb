@@ -67,7 +67,7 @@ Status: ⬆️ uphill = 18 incógnitas abiertas · ⬇️ downhill = 32 tareas p
 | JS-01     | 0    | `vantadb-ts/` · `vantadb-node/` · `vantadb-wasm/` · `.github/workflows/release-npm*.yml` · `release-manifest.json` · `scripts/docs/` · `docs/api/` | ADR-0068 (accepted 2026-12-11)          | `npx tsc --noEmit` + `npm pack --dry-run` + `npx publint` + `npx @arethetypeswrong/cli --pack .` | `docs/dev/tasks/JS-01.md`     | 3d       | 🔴       | 🔴        | 🟦      | ✅ COMPLETED   |
 | FIND-1091 | 1    | `vantadb-node/src/`                                                                                                                                | JS-01                                   | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1091.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1092 | 2    | `vantadb-ts/src/`                                                                                                                                  | FIND-1091                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1092.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
-| FIND-1093 | 3    | `vantadb-ts/src/` · `vantadb-node/src/`                                                                                                            | FIND-1092                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1093.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
+| FIND-1093 | 3    | `vantadb-ts/src/` · `vantadb-node/src/`                                                                                                            | FIND-1092                               | `npx tsc --noEmit`                                                                               | `docs/dev/tasks/FIND-1093.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
 | FIND-1094 | 4    | `vantadb-node/src/`                                                                                                                                | FIND-1093                               | `cargo check -p vantadb_native`                                                                  | `docs/dev/tasks/FIND-1094.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING     |
 | FIND-1095 | 5    | `docs/api/BINDINGS_NAMESPACES.md` · `docs/api/parity.md`                                                                                           | FIND-1091..1094                         | `node scripts/docs/check-links.mjs`                                                              | `docs/dev/tasks/FIND-1095.md` | 1d       | 🟢       | 🟢        | 🟦      | ⬜ PENDING     |
 | FIND-1088 | 1    | `vantadb-code/src/lib.rs` · `vantadb-mcp/src/code.rs`                                                                                              | —                                       | `cargo test -p vantadb-code` + test de frescura                                                  | `docs/dev/tasks/FIND-1088.md` | 2d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED   |
@@ -1641,6 +1641,25 @@ evidencia:
 artefactos: vantadb-ts/src/native.ts
 invariantes: recall null nunca bloque vacio; consolidate fail-closed; reinforce rechaza tokens/hits invalidos; el nativo no entra al bundle browser
 deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1093 ===
+Campaign ID: 97782115-ee2f-4c09-9115-2cdf05a25005 **Inicio:** 2026-12-10 **Estado:** ⬜ NO
+Objetivo activo: FIND-1093: embed_texts y verify_export_integrity en ambas rutas
+Estado: completed
+Última acción: Ruta nativa implementada: verify_export_integrity (ok real con manifest) y embed_texts (EMB-13, fail-closed sin provider) en vantadb-node; NativeVantaDB llama directo; ruta WASM queda fail-closed justificada y documentada
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo check --lib (y --features embed-local) -> Finished; smoke verify -> ok records 1 ns [n]; embed -> fail-closed con remedio; cd vantadb-ts && npx tsc --noEmit -> 0; npx vitest run -> 490 passed
+evidencia:
+  - claim: la ruta nativa verifica un export real contra su manifest; evidencia: checkpointSave + verifyExportIntegrity -> status ok, expected==actual; confianza: alta
+  - claim: la ruta wasm no puede implementarlos; evidencia: wasm sin fs ni embed-local (vantadb-wasm/Cargo.toml); confianza: alta
+artefactos: vantadb-node/src/lib.rs, vantadb-node/index.d.ts, vantadb-ts/src/native.ts, vantadb-ts/src/vantadb.ts, docs/api/BINDINGS_PARITY.md, docs/api/BINDINGS_NAMESPACES.md
+invariantes: no_manifest nunca ok; sin vectores dummy; lote validado; inferencia sin OpGate
+deuda: embeddingHealth sigue fail-closed en el nativo (fuera de alcance); review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

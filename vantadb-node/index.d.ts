@@ -825,5 +825,19 @@ export declare class VantaDb {
    * quarantined unless the host opts out explicitly).
    */
   checkpointLoad(path: string, quarantine?: boolean | undefined | null): Promise<any>;
+  /**
+   * Verify a JSONL export against its `<path>.manifest.json` sidecar
+   * (MEMG-15, FIND-1093). Same report as the Python `verify_export_integrity`:
+   * `{schema_version, path, status, expected_sha256, actual_sha256, records,
+   * namespaces, limits}`; `no_manifest` is never reported as `ok`.
+   */
+  verifyExportIntegrity(path: string): Promise<ExportIntegrityVerification>;
+  /**
+   * Embed a batch of texts with the active embedding provider (FIND-1093).
+   * Returns the EMB-13 envelope `{embeddings, model, dim, dimensions, count,
+   * fallback}` plus `warning` when the provider is degraded. Deterministic
+   * dummy vectors are never served silently (FIND-681).
+   */
+  embedTexts(texts: Array<string>): Promise<EmbedTextsResult>;
 }
 export type VantaDB = VantaDb;

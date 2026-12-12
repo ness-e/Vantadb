@@ -3738,3 +3738,7 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - `FIND-1092` - paridad: capa cognitiva envuelta en TS (`memoryRecall`, `contextAssemble`,
   `memoryConsolidate`, `memoryReinforce`) con tipos derivados de `vanta-memory` · review degradado
   con waiver
+
+- `FIND-1093` - paridad: `verify_export_integrity` y `embed_texts` reales en la ruta nativa (smoke
+  ok/fail-closed honesto); ruta WASM fail-closed justificada (sin fs ni provider) · review degradado
+  con waiver
