@@ -612,6 +612,11 @@ pub struct OperationalMetrics {
     pub recall_strategy: u64,
     /// Offload (memory compaction) latency in milliseconds (last observed).
     pub offload_latency_ms: u64,
+    /// FIND-1066: live gauge — records currently in quarantine (all namespaces).
+    /// Computed on read, not a process counter.
+    pub quarantined_records: u64,
+    /// FIND-1066: live gauge — quarantined records past their review deadline.
+    pub quarantine_overdue_records: u64,
 }
 
 /// Stable capabilities summary exposed to external SDKs.
@@ -1003,6 +1008,8 @@ mod tests {
             recall_latency_ms: 30,
             recall_strategy: 3,
             offload_latency_ms: 60,
+            quarantined_records: 4,
+            quarantine_overdue_records: 1,
         };
         assert_eq!(m.startup_ms, 100);
         assert_eq!(m.hnsw_nodes_count, 500);
@@ -1062,6 +1069,8 @@ mod tests {
             recall_latency_ms: 41,
             recall_strategy: 42,
             offload_latency_ms: 43,
+            quarantined_records: 44,
+            quarantine_overdue_records: 45,
         };
         let cloned = m.clone();
         assert_eq!(m, cloned);

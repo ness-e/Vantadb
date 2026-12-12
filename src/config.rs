@@ -1174,6 +1174,14 @@ pub struct Config {
     /// disables the automatic deadline. Never promotes by itself (I1).
     /// Configured via `VANTADB_QUARANTINE_REVIEW_DEFAULT_DAYS` (default: 30).
     pub quarantine_review_default_days: u32,
+    /// FIND-1066: per-namespace cap on quarantined records. When set, a write
+    /// that would enter a NEW record into quarantine (admission auto-quarantine
+    /// or explicit `quarantine_apply`) is rejected with `ResourceLimit` once
+    /// the namespace queue is full — the explicit policy for a full queue is
+    /// "reject, never silently drop content under review" (ADR-046 §D5).
+    /// `None` (default) = unbounded (legacy behavior). Configured via
+    /// `VANTADB_MAX_QUARANTINED_RECORDS` (`0` disables).
+    pub max_quarantined_records: Option<usize>,
     /// Selective-abstention threshold (ADR-046 §D2, SCH-05): when set (finite,
     /// within `[0,1]`), search results below the threshold are dropped and an
     /// empty result set carries an explicit `abstained` signal instead of
@@ -1399,6 +1407,7 @@ impl fmt::Debug for Config {
                 "quarantine_review_default_days",
                 &self.quarantine_review_default_days,
             )
+            .field("max_quarantined_records", &self.max_quarantined_records)
             .field("confidence_threshold", &self.confidence_threshold)
             .field("ttl_sweep_interval_ms", &self.ttl_sweep_interval_ms)
             .field("self_healing", &self.self_healing)
@@ -1858,6 +1867,15 @@ impl Default for Config {
             quarantine_review_default_days: {
                 let v = parse_env_or("VANTADB_QUARANTINE_REVIEW_DEFAULT_DAYS", 30u32);
                 debug!(val = v, "VANTADB_QUARANTINE_REVIEW_DEFAULT_DAYS");
+                v
+            },
+            max_quarantined_records: {
+                // `VANTADB_MAX_QUARANTINED_RECORDS=0` disables the cap entirely.
+                let v = parse_env_or::<u32>("VANTADB_MAX_QUARANTINED_RECORDS", 0)
+                    .try_into()
+                    .ok()
+                    .filter(|&n: &usize| n > 0);
+                debug!(val = ?v, "VANTADB_MAX_QUARANTINED_RECORDS");
                 v
             },
             confidence_threshold: {

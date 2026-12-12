@@ -722,6 +722,8 @@ fn test_operational_metrics_serialize() {
         recall_latency_ms: 30,
         recall_strategy: 3,
         offload_latency_ms: 60,
+        quarantined_records: 0,
+        quarantine_overdue_records: 0,
     };
     let json = serde_json::to_string(&metrics).unwrap();
     let back: OperationalMetrics = serde_json::from_str(&json).unwrap();

@@ -36,7 +36,7 @@ FIND-1101) · ⬇️ downhill = 12 tareas pendientes
 | FIND-1048 | 0    | `integrations/` · `adapters/`                                 | -                   | grep sin `vantadb_py` en imports de adapters                                  | `docs/dev/tasks/FIND-1048.md` | 1d       | 🟢       | 🟡        | 🟦      | ✅ COMPLETED |
 | FIND-1100 | 0    | `vanta-memory/src/services/scheduler.rs`                      | -                   | `cargo test -p vanta-memory --lib scheduler` verde 5/5                        | `docs/dev/tasks/FIND-1100.md` | 1d       | 🟢       | 🟢        | 🟨      | ✅ COMPLETED |
 | FIND-1096 | 1    | `src/audit.rs`                                                | -                   | `cargo test -p vantadb --lib audit` verde                                     | `docs/dev/tasks/FIND-1096.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
-| FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
+| FIND-1066 | 2    | `src/` (cola de cuarentena)                                   | FIND-1096           | `cargo test -p vanta-memory` (o el crate dueño) verde                         | `docs/dev/tasks/FIND-1066.md` | 1d       | 🟡       | 🟡        | 🟨      | ✅ COMPLETED |
 | FIND-1097 | 1    | `.config/nextest.toml`                                        | -                   | `self_index` no corta a 180 s en el perfil audit                              | `docs/dev/tasks/FIND-1097.md` | 1d       | 🟢       | 🟡        | 🟦      | ⬜ PENDING   |
 | FIND-1098 | 2    | `vantadb-code/src/` · `vantadb-mcp/src/code.rs`               | FIND-299 (medición) | `cargo test -p vantadb-code` con aristas implements/extends                   | `docs/dev/tasks/FIND-1098.md` | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
 | FIND-299  | 2    | `vantadb-code/src/`                                           | re-medición previa  | `cargo test -p vantadb-code` + remanente acotado entregado o SKIP documentada | `docs/dev/tasks/FIND-299.md`  | 3d       | 🟡       | 🟡        | 🟨      | ⬜ PENDING   |
@@ -499,6 +499,25 @@ evidencia:
 artefactos: src/audit.rs
 invariantes: sin lineas rotas; head en memoria = ultimo escrito; verificacion por fichero intacta
 deuda: review P2-01 no ejecutado (limite del proveedor)
+Próxima tarea si completa:
+=== END RECITATION ===
+```
+
+```text
+=== RECITATION FIND-1066 ===
+Campaign ID: 28dede67-b56e-4c7c-acdd-a3bf6b35256c
+Objetivo activo: FIND-1066: tope y metricas de la cola de cuarentena
+Estado: completed
+Última acción: max_quarantined_records (None por defecto) enforceado en los puntos de entrada a cuarentena de put/put_batch/quarantine_apply con tally por lote; gauges vivos en operational_metrics; tests de cap y de conteos verdes; clippy/fmt limpios; golden +6 aditivo
+Resultado: OK
+Próxima acción: ninguno
+Contrato: verificacion: cargo test -p vantadb --test quarantine_containment -> 31 passed; --lib quarantine_counts_reports -> 1 passed; --test sdk_serialization -> 28 passed; clippy -D warnings limpio; public_api regen PASS (+6)
+evidencia:
+  - claim: la entrada nueva se rechaza al llenar el cupo y el batch no deja parciales; evidencia: 3 tests de cap verdes tras mover el check de admision al punto de entrada; confianza: alta
+  - claim: sin cap no cambia nada; evidencia: check cortocircuita en None + test disabled_by_default; confianza: alta
+artefactos: src/config.rs, src/sdk/api/memory.rs, src/sdk/api/admin.rs, src/sdk/types.rs, src/sdk/serialization/conversions.rs, tests/quarantine_containment.rs, tests/api/public-api.txt, docs/user/operations/CONFIGURATION.md
+invariantes: re-sellado sticky nunca capado; purge sigue saltando cuarentena; default sin cambio
+deuda: conteo depende del indice escalar (ponytail en codigo); import no enforceado; review P2-01 no ejecutado (limite del proveedor)
 Próxima tarea si completa:
 === END RECITATION ===
 ```

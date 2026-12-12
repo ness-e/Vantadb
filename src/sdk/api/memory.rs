@@ -418,6 +418,80 @@ impl Embedded {
         record.quarantine_review_due_ms = self.quarantine_review_due_ms(now);
     }
 
+    /// FIND-1066: live `(total, overdue)` quarantine counts, optionally scoped
+    /// to one namespace. Candidates come from the scalar index (the same
+    /// selection `purge_expired` uses), so an absent index undercounts rather
+    /// than scanning the whole store — ponytail: an exact count with the
+    /// index disabled would need a full metadata scan here.
+    pub(crate) fn quarantine_counts(&self, namespace: Option<&str>) -> Result<(usize, usize)> {
+        let engine = self.engine_handle()?;
+        let now = now_ms() as i64;
+        let mut total = 0usize;
+        let mut overdue = 0usize;
+        for node_id in engine.scalar_lookup_int_le(FIELD_QUARANTINED_AT_MS, i64::MAX) {
+            let Some(bytes) =
+                engine.get_from_partition(BackendPartition::Default, &node_id.to_le_bytes())?
+            else {
+                continue;
+            };
+            let Ok(metadata) = crate::storage::ops::deserialize_node_payload::<
+                crate::storage::ops::NodeMetadata,
+            >(&bytes, "node metadata") else {
+                continue;
+            };
+            let fields = &metadata.relational;
+            if let Some(ns) = namespace {
+                let matches_ns =
+                    matches!(fields.get(FIELD_NAMESPACE), Some(FieldValue::String(s)) if s == ns);
+                if !matches_ns {
+                    continue;
+                }
+            }
+            if !matches!(fields.get(FIELD_QUARANTINED_AT_MS), Some(FieldValue::Int(at)) if *at >= 0)
+            {
+                continue;
+            }
+            total += 1;
+            if let Some(FieldValue::Int(due)) = fields.get(FIELD_QUARANTINE_REVIEW_DUE_MS) {
+                if *due > 0 && *due <= now {
+                    overdue += 1;
+                }
+            }
+        }
+        Ok((total, overdue))
+    }
+
+    /// FIND-1066: reject when `namespace`'s quarantine queue is at the
+    /// configured cap. `projected` is the caller-owned tally of quarantines
+    /// already admitted in this batch (0 for a single write).
+    fn check_quarantine_cap(
+        &self,
+        namespace: &str,
+        projected: &mut BTreeMap<String, usize>,
+    ) -> Result<()> {
+        let Some(cap) = self.config.max_quarantined_records else {
+            return Ok(());
+        };
+        let current = match projected.entry(namespace.to_string()) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                let (count, _) = self.quarantine_counts(Some(namespace))?;
+                *v.insert(count)
+            }
+            std::collections::btree_map::Entry::Occupied(o) => *o.get(),
+        };
+        if current >= cap {
+            return Err(Error::ResourceLimit(format!(
+                "namespace '{namespace}' quarantine queue is full ({current}/{cap}); \
+                 promote or reject quarantined records first, or raise \
+                 VANTADB_MAX_QUARANTINED_RECORDS"
+            )));
+        }
+        if let Some(slot) = projected.get_mut(namespace) {
+            *slot += 1;
+        }
+        Ok(())
+    }
+
     /// F4 (SCH-05 review): metadata-only read of an existing record's
     /// quarantine state for the raw bulk path, which replaces the node
     /// wholesale and must not clear an existing quarantine (sticky, I2).
@@ -1579,6 +1653,10 @@ impl Embedded {
         let quarantine_entered =
             quarantine.at_ms.is_none() && (input.quarantine || admission_quarantine.is_some());
         if quarantine_entered {
+            // FIND-1066: a NEW entry must fit the namespace cap. The explicit
+            // flag reaches here without an admission token, so entry — not
+            // admission — is the choke point.
+            self.check_quarantine_cap(&input.namespace, &mut BTreeMap::new())?;
             quarantine.at_ms = Some(timestamp);
             // IA-7: an admission `Quarantine` stamps `policy_match` /
             // `system:admission`; the explicit client flag keeps
@@ -1976,6 +2054,9 @@ impl Embedded {
         let mut stale_lineage: Vec<Vec<(u128, &'static str)>> = Vec::with_capacity(inputs.len());
         // SCH-05 review F3: T1 entries of this batch, audited post-commit.
         let mut entered_quarantine: Vec<(String, String, &'static str)> = Vec::new();
+        // FIND-1066: projected quarantine counts for the whole batch, so a
+        // batch cannot overshoot the cap between staging and commit.
+        let mut quarantine_budget: BTreeMap<String, usize> = BTreeMap::new();
 
         for (idx, input) in inputs.iter().enumerate() {
             let node_id = memory_node_id(&input.namespace, &input.key);
@@ -2013,6 +2094,10 @@ impl Embedded {
             let quarantine_entered =
                 quarantine.at_ms.is_none() && (input.quarantine || admission_q.is_some());
             if quarantine_entered {
+                // FIND-1066: entry is the choke point (the explicit flag
+                // reaches here without an admission token); the budget
+                // tally makes the whole batch fail before any commit.
+                self.check_quarantine_cap(&input.namespace, &mut quarantine_budget)?;
                 quarantine.at_ms = Some(timestamp);
                 // IA-7: admission stamps `policy_match` / `system:admission`;
                 // the explicit client flag keeps `explicit_write` /
@@ -3389,6 +3474,13 @@ impl Embedded {
         };
         if record.quarantined_at_ms.is_some() {
             return Ok(record); // sticky: already quarantined (I2)
+        }
+        // FIND-1066: explicit policy for a full queue — reject the new entry
+        // (never silently drop content under review). Sticky re-apply above
+        // does not grow the queue and is never capped.
+        {
+            let mut budget = BTreeMap::new();
+            self.check_quarantine_cap(namespace, &mut budget)?;
         }
         let now = now_ms();
         self.enter_quarantine(&mut record, reason, "system:quarantine_apply", now);
@@ -6502,5 +6594,54 @@ mod tests {
         drop(engine);
         db.close().expect("close");
         assert_eq!(db.wal_records_written(), 0);
+    }
+
+    // ── Quarantine queue gauges (FIND-1066) ──
+
+    /// FIND-1066: `quarantine_counts` sees the whole queue and only the
+    /// entries past their review deadline as overdue. `enter_quarantine` with
+    /// a past `now` stamps a deadline (now + 30d) that is already in the past
+    /// relative to the wall clock — the deterministic way to age an entry in
+    /// a unit test.
+    #[test]
+    fn quarantine_counts_reports_total_and_overdue() {
+        let db = Embedded::in_memory().expect("in-memory db");
+
+        // One fresh entry (due in 30 days: not overdue).
+        let fresh = db
+            .put(MemoryInput {
+                quarantine: true,
+                ..MemoryInput::new("ns", "fresh", "fresh body")
+            })
+            .expect("put fresh quarantined");
+        assert!(fresh.quarantined_at_ms.is_some());
+
+        // One aged entry: entered "at" epoch+1ms, so its 30-day deadline is
+        // decades behind the wall clock.
+        let mut aged = db
+            .put(MemoryInput::new("ns", "aged", "aged body"))
+            .expect("put aged active")
+            .clone();
+        db.enter_quarantine(&mut aged, "explicit_write", "system:test", 1);
+        let engine = db.engine_handle().expect("engine");
+        let (node, _) = memory_record_to_node_owned(aged);
+        engine.insert(&node).expect("persist aged quarantine");
+
+        let (total, overdue) = db.quarantine_counts(None).expect("counts");
+        assert_eq!(total, 2, "both quarantined records are counted");
+        assert_eq!(overdue, 1, "only the aged entry is past its deadline");
+
+        let (ns_total, ns_overdue) = db.quarantine_counts(Some("ns")).expect("namespace counts");
+        assert_eq!((ns_total, ns_overdue), (2, 1));
+
+        let (other_total, _) = db
+            .quarantine_counts(Some("other"))
+            .expect("other-namespace counts");
+        assert_eq!(other_total, 0, "the namespace filter excludes the rest");
+
+        // The operational snapshot exposes the same gauges.
+        let metrics = db.operational_metrics();
+        assert_eq!(metrics.quarantined_records, 2);
+        assert_eq!(metrics.quarantine_overdue_records, 1);
     }
 }

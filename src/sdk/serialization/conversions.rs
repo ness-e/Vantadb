@@ -73,6 +73,10 @@ impl From<crate::metrics::OperationalMetricsSnapshot> for OperationalMetrics {
             recall_latency_ms: metrics.recall_latency_ms,
             recall_strategy: metrics.recall_strategy,
             offload_latency_ms: metrics.offload_latency_ms,
+            // FIND-1066: live gauges with no snapshot counterpart — filled in
+            // by `operational_metrics()` after conversion.
+            quarantined_records: 0,
+            quarantine_overdue_records: 0,
         }
     }
 }

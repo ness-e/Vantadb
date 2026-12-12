@@ -876,3 +876,102 @@ fn supersede_keeps_quarantine_and_aligns_invalid_at_orthogonally() {
     );
     assert_eq!(promoted.invalid_at_ms, Some(t_inv));
 }
+
+// ── FIND-1066: per-namespace quarantine cap ──
+
+fn db_with_quarantine_cap(cap: usize) -> Embedded {
+    Embedded::open_with_config(Config {
+        storage_path: ":memory:".into(),
+        backend_kind: BackendKind::InMemory,
+        max_quarantined_records: Some(cap),
+        ..Default::default()
+    })
+    .expect("open in-memory database")
+}
+
+#[test]
+fn quarantine_cap_rejects_new_entries_when_namespace_queue_is_full() {
+    let db = db_with_quarantine_cap(1);
+
+    // k1 takes the single slot.
+    db.put(quarantined_input("ns", "k1", "content one"))
+        .expect("first quarantined write fits");
+
+    // A second auto-quarantine is rejected with an actionable ResourceLimit.
+    let err = db
+        .put(quarantined_input("ns", "k2", "content two"))
+        .expect_err("second quarantined write exceeds the cap");
+    assert!(
+        err.to_string().contains("quarantine queue is full"),
+        "the rejection names the policy: {err}"
+    );
+
+    // Non-quarantining writes are unaffected by the quarantine cap.
+    db.put(MemoryInput::new("ns", "k3", "plain content"))
+        .expect("plain writes are not capped");
+
+    // The explicit door is capped too...
+    let err = db
+        .quarantine_apply("ns", "k3", None)
+        .expect_err("quarantine_apply respects the cap");
+    assert!(
+        err.to_string().contains("quarantine queue is full"),
+        "{err}"
+    );
+
+    // ...but freeing a slot (promote k1) admits it again.
+    db.quarantine_promote("ns", "k1")
+        .expect("promote frees the slot");
+    let applied = db
+        .quarantine_apply("ns", "k3", None)
+        .expect("apply fits after the promote");
+    assert!(applied.quarantined_at_ms.is_some());
+
+    // Sticky re-apply on an already-quarantined record is never capped (I2):
+    // it does not grow the queue.
+    let again = db
+        .quarantine_apply("ns", "k3", None)
+        .expect("sticky re-apply is not a new entry");
+    assert!(again.quarantined_at_ms.is_some());
+}
+
+#[test]
+fn quarantine_cap_batch_counts_projected_entries() {
+    let db = db_with_quarantine_cap(2);
+
+    // A batch that would quarantine 3 records into a cap-2 namespace is
+    // rejected as a whole (the projected tally, not the live count, decides).
+    let err = db
+        .put_batch(vec![
+            quarantined_input("ns", "a", "content a"),
+            quarantined_input("ns", "b", "content b"),
+            quarantined_input("ns", "c", "content c"),
+        ])
+        .expect_err("the batch overshoots the cap");
+    assert!(
+        err.to_string().contains("quarantine queue is full"),
+        "{err}"
+    );
+    assert!(
+        listed_keys(&db, "ns", true).is_empty(),
+        "a rejected batch writes nothing"
+    );
+
+    // Two fit exactly.
+    db.put_batch(vec![
+        quarantined_input("ns", "a", "content a"),
+        quarantined_input("ns", "b", "content b"),
+    ])
+    .expect("two entries fit a cap of two");
+    assert_eq!(listed_keys(&db, "ns", true).len(), 2);
+}
+
+#[test]
+fn quarantine_cap_disabled_by_default() {
+    let db = in_memory_db();
+    for i in 0..5 {
+        db.put(quarantined_input("ns", &format!("k{i}"), "content"))
+            .expect("no cap by default");
+    }
+    assert_eq!(listed_keys(&db, "ns", true).len(), 5);
+}

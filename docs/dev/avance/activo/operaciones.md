@@ -3081,3 +3081,6 @@ podian curar con codigo y el resto no:
 
 - `FIND-1096` - la rotación del audit ya no rompe la cadena Merkle (rotar antes de encadenar); test
   de regresión con rotación real · review degradado con waiver
+
+- `FIND-1066` - tope configurable de cuarentena por namespace (`ResourceLimit` al llenar, `None` por
+  defecto) y gauges vivos en `operational_metrics` · review degradado con waiver

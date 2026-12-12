@@ -1927,6 +1927,7 @@ pub vantadb::config::Config::max_blocking_threads: usize
 pub vantadb::config::Config::max_connections: usize
 pub vantadb::config::Config::max_namespace_bytes: core::option::Option<u64>
 pub vantadb::config::Config::max_namespace_records: core::option::Option<usize>
+pub vantadb::config::Config::max_quarantined_records: core::option::Option<usize>
 pub vantadb::config::Config::max_records_per_namespace: core::option::Option<u64>
 pub vantadb::config::Config::memory_default_ttl_ms: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
 pub vantadb::config::Config::memory_governance: vantadb::config::MemoryGovernanceCfg
@@ -7551,6 +7552,8 @@ pub vantadb::sdk::OperationalMetrics::planner_text_only_queries: u64
 pub vantadb::sdk::OperationalMetrics::planner_vector_only_queries: u64
 pub vantadb::sdk::OperationalMetrics::process_rss_bytes: u64
 pub vantadb::sdk::OperationalMetrics::process_virtual_bytes: u64
+pub vantadb::sdk::OperationalMetrics::quarantine_overdue_records: u64
+pub vantadb::sdk::OperationalMetrics::quarantined_records: u64
 pub vantadb::sdk::OperationalMetrics::recall_hit_count: u64
 pub vantadb::sdk::OperationalMetrics::recall_latency_ms: u64
 pub vantadb::sdk::OperationalMetrics::recall_strategy: u64
@@ -10190,6 +10193,7 @@ pub vantadb::Config::max_blocking_threads: usize
 pub vantadb::Config::max_connections: usize
 pub vantadb::Config::max_namespace_bytes: core::option::Option<u64>
 pub vantadb::Config::max_namespace_records: core::option::Option<usize>
+pub vantadb::Config::max_quarantined_records: core::option::Option<usize>
 pub vantadb::Config::max_records_per_namespace: core::option::Option<u64>
 pub vantadb::Config::memory_default_ttl_ms: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
 pub vantadb::Config::memory_governance: vantadb::config::MemoryGovernanceCfg
@@ -11155,6 +11159,8 @@ pub vantadb::OperationalMetrics::planner_text_only_queries: u64
 pub vantadb::OperationalMetrics::planner_vector_only_queries: u64
 pub vantadb::OperationalMetrics::process_rss_bytes: u64
 pub vantadb::OperationalMetrics::process_virtual_bytes: u64
+pub vantadb::OperationalMetrics::quarantine_overdue_records: u64
+pub vantadb::OperationalMetrics::quarantined_records: u64
 pub vantadb::OperationalMetrics::recall_hit_count: u64
 pub vantadb::OperationalMetrics::recall_latency_ms: u64
 pub vantadb::OperationalMetrics::recall_strategy: u64
