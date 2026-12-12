@@ -378,3 +378,9 @@ tags: [vantadb, avance, security, audit, fuzz, miri, ffi]
 - **Resultado:** ✅
 - **Commit:** `7bbb5246b`
 
+
+### FIND-404: fuzz/Cargo.lock versionado (fuera de .gitignore)
+- **Fecha:** 2026-12-12
+- **Objetivo:** fuzzing reproducible: lock regenerado (181 paquetes) y commiteado; regla de .gitignore retirada.
+- **Resultado:** ✅
+- **Commit:** (este commit)

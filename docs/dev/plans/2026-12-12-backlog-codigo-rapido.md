@@ -7,6 +7,7 @@ description: "Diez tareas de código de esfuerzo 🟢 del Backlog: CI/release, t
 
 # Plan de Ejecución: backlog de código rápido (10 tareas 🟢)
 
+> **Campaign ID:** 9248d713-7ca8-422d-9ce1-cdad590f776a
 > **Inicio:** 2026-12-12
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-12) — filas `FIND-404`, `FIND-475`, `FIND-478`, `FIND-329`, `FIND-913`, `FIND-1050`, `FIND-241`, `FIND-1053`, `FIND-1059`, `FIND-1061` de [Backlog.md](../Backlog.md)
@@ -38,7 +39,7 @@ Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ⬜ PENDING |
+| FIND-404 | 0 | `.gitignore`, `fuzz/Cargo.lock` | — | `git ls-files --error-unmatch fuzz/Cargo.lock` exit 0 y `git check-ignore fuzz/Cargo.lock` exit 1 | `docs/dev/tasks/FIND-404.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ⏳ EN PROGRESO |
 | FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | el `if` de `publish-pypi` acepta `workflow_dispatch` como sus hermanos y `actionlint` pasa | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⬜ PENDING |
 | FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ⬜ PENDING |

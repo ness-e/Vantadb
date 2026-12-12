@@ -23,10 +23,8 @@ release/
 .cargo/*
 !.cargo/config.toml
 !.cargo/audit.toml
-# Fuzz lockfile — intencionalmente ignorado.
-# Decision: fuzz/ es secundario; el churn del lockfile mete ruido.
-# Revisar si builds fuzz reproducibles pasan a ser requisito de CI.
-fuzz/Cargo.lock
+# Fuzz lockfile — versionado (FIND-404): los builds de fuzz en CI son
+# reproducibles; el lock vive en el repo como el del workspace.
 # Outputs de release locales (no publicados)
 vanta-server-rc*.exe
 vanta-server-rc*.exe.sha256
