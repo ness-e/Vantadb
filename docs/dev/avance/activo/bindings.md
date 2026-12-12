@@ -3745,3 +3745,6 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 
 - `FIND-1094` - paridad: export/import JSONL y audit/repair/reindex de texto en el binding nativo (8
   rutas con smoke); normalizacion de floats integrales de JS con test · review degradado con waiver
+
+- `FIND-1095` - paridad de docs: los conteos de bindings remiten a la matriz mecanica (gate); path
+  fantasma `parity.md` corregido · review degradado con waiver

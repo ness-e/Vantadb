@@ -209,7 +209,7 @@ is ever requested.
 (namespace+key) in WASM/TS/Node; Python node ops are now `insert_node`/`get_node`/`delete_node`
 (matching the other three bindings), so the bare `get`/`delete` collision is gone.
 
-## WASM (`vantadb-wasm/src/lib.rs`) — 54 pub fns
+## WASM (`vantadb-wasm/src/lib.rs`)
 
 | Method                      | Domain | Notes                                                                                                                                     |
 | --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -266,10 +266,12 @@ is ever requested.
 | `bulk_import`               | system | portability                                                                                                                               |
 | `bulk_import_bytes`         | system | portability                                                                                                                               |
 
-**Totals:** memory 18 · graph 11 · wiki 1 · system 22 = 52 listed (+3 auto-save helpers not listed)
-= 55 ✔ (matches the 55 `pub fn` in `impl Client`)
+**Totals:** memory 18 · graph 11 · wiki 1 · system 22 = 52 listed (+3 auto-save helpers not listed).
+The full mechanical count of the WASM surface lives in [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)
+(gate `dev-tools/check-bindings-parity.mjs`); this domain table is the hand-classified subset, not
+the total.
 
-## TypeScript (`vantadb-ts/src/vantadb.ts`) — 49 public methods (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24; +`verifyExportIntegrity`/`embedTexts`/`embeddingHealth` FIND-310/FIND-326 2026-12-06)
+## TypeScript (`vantadb-ts/src/vantadb.ts`) — public methods (authoritative count: [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)) (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24; +`verifyExportIntegrity`/`embedTexts`/`embeddingHealth` FIND-310/FIND-326 2026-12-06)
 
 (`native.ts` implements the `vantadb-node` backend — `capabilities`, `close`, `reopen`, `flush`,
 `put`, `putBatch`, `get`, `delete`, `forget`, `list`, `scan`, `listNamespaces`, `search`, `query`
@@ -334,7 +336,8 @@ instead of fabricating a result.)
 | `embedTexts`             | system | ⚠️            | `Client` (WASM) fails closed; `NativeVantaDB.embedTexts` llama `embed_texts` (EMB-13) del nativo; sin `--features embed-local` falla con el remedio (FIND-326, FIND-1093) |
 | `embeddingHealth`        | system | ⚠️            | `NativeVantaDB.embeddingHealth` forwards `embedding_health` (DEF-08) (FIND-326)                                                                                           |
 
-**Totals:** memory 17 · graph 11 · wiki 1 · system 20 = 49 ✔
+**Totals:** memory 17 · graph 11 · wiki 1 · system 20 = 49 listed (authoritative count:
+[`BINDINGS_PARITY.md`](BINDINGS_PARITY.md))
 
 **Not exposed in TS (wasm-only or Python-only), deferred per D43/D42:**
 `graph_page_rank`/`graph_degree_centrality` (Python-only), `bulk_import`/`bulk_import_bytes`
