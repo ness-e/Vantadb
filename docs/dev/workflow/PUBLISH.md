@@ -236,7 +236,8 @@ Este script sincroniza automáticamente con la versión de `[workspace.package]`
 4. `docs/api/MCP.md`: actualiza `Current MCP implementation version: <version>`.
 5. Todos los 9 adapters en
    `integrations/{crewai,dspy,haystack,langchain,letta,llamaindex,mem0,ollama,openai}/pyproject.toml`:
-   actualiza la cota superior `"vantadb-py>=X.Y.Z,<0.N.0"` a `<0.${minor+1}.0`.
+   actualiza AMBAS cotas: `"vantadb-py>=<version>,<0.${minor+1}.0"` (la inferior
+   igual a la versión workspace; lo exige `sync-workspace-version.mjs`, FIND-1041).
 6. `docs/api/SURFACE_MANIFEST.md`: regenera el inventario de superficies públicas vía
    `node scripts/docs/gen-surface-manifest.mjs --write`.
 

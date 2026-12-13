@@ -160,18 +160,23 @@ export function transformMcpMd(text, newVersion) {
 
 export const PROVIDER_PACKAGES = ["openai", "ollama", "litellm"];
 
+export function parsePyprojectLowerBound(text) {
+  return matchAllOccurrences(text, /['"]vantadb-py>=([^,'"]+),/g);
+}
+
 export function parsePyprojectVersionAndBound(text) {
   const ver = parseTomlSectionVersions(text, "[project]");
   const bound = parsePyprojectUpperBound(text);
-  if (!ver || !bound) return null;
-  return `${ver} (${bound})`;
+  const lower = parsePyprojectLowerBound(text);
+  if (!ver || !bound || !lower) return null;
+  return `${ver} (>=${lower},${bound})`;
 }
 
 export function transformPyprojectToml(text, newVersion) {
   const newBound = getPyprojectExpectedBound(newVersion);
   return transformTomlSectionVersion(text, "[project]", newVersion).replace(
-    /(['"]vantadb-py>=[^,'"]+,)<0\.\d+\.0(['"])/g,
-    `$1${newBound}$2`,
+    /(['"])vantadb-py>=[^'"]*(['"])/g,
+    `$1vantadb-py>=${newVersion},${newBound}$2`,
   );
 }
 
@@ -457,7 +462,7 @@ export function buildTargetSpecs(workspaceVersion, internalCrates = INTERNAL_CRA
     specs.push({
       name: `integrations/${pkg}/pyproject.toml`,
       relPath: `integrations/${pkg}/pyproject.toml`,
-      expected: `${workspaceVersion} (${expectedBound})`,
+      expected: `${workspaceVersion} (>=${workspaceVersion},${expectedBound})`,
       parse: parsePyprojectVersionAndBound,
       transform: transformPyprojectToml,
     });
@@ -595,19 +600,21 @@ export function selfTest() {
     assert(out.includes("Current MCP implementation version: `v0.9.0`"), `output mismatch: ${out}`);
   });
 
-  // 6. pyproject.toml upper bound transform: <0.9.0 -> <0.10.0 for 0.9.0
-  check("pyproject.toml: transforms vantadb-py upper bound <0.9.0 -> <0.10.0", () => {
+  // 6. pyproject.toml bounds transform (FIND-1041): BOTH bounds track the
+  // workspace version — a stale lower bound (pins unified at 0.10.0) is drift.
+  check("pyproject.toml: transforms vantadb-py bounds to the workspace version", () => {
     const fixture = 'dependencies = [\n    "vantadb-py>=0.6.1,<0.9.0",\n    "dspy>=2.6,<3",\n]\n';
     const out = transformPyprojectToml(fixture, "0.9.0");
     assert(parsePyprojectUpperBound(out) === "<0.10.0", `got ${parsePyprojectUpperBound(out)}`);
-    assert(out.includes('"vantadb-py>=0.6.1,<0.10.0"'), `output mismatch: ${out}`);
+    assert(out.includes('"vantadb-py>=0.9.0,<0.10.0"'), `output mismatch: ${out}`);
   });
 
-  check("pyproject.toml: preserves lower bound 0.5.0 when updating upper bound", () => {
+  check("pyproject.toml: a stale lower bound is rewritten, not preserved (FIND-1041)", () => {
     const fixture = 'dependencies = [\n    "vantadb-py>=0.5.0,<0.9.0",\n    "openai>=1.0,<2",\n]\n';
     const out = transformPyprojectToml(fixture, "0.9.0");
     assert(parsePyprojectUpperBound(out) === "<0.10.0", `got ${parsePyprojectUpperBound(out)}`);
-    assert(out.includes('"vantadb-py>=0.5.0,<0.10.0"'), `output mismatch: ${out}`);
+    assert(parsePyprojectLowerBound(out) === "0.9.0", `got ${parsePyprojectLowerBound(out)}`);
+    assert(out.includes('"vantadb-py>=0.9.0,<0.10.0"'), `output mismatch: ${out}`);
   });
 
   // 7. SURFACE_MANIFEST.md header transform
@@ -729,14 +736,14 @@ export function selfTest() {
       const pyprojectDriftedSecondBound =
         '[project]\nname = "vantadb-crewai"\nversion = "0.9.0"\ndependencies = [\n  "vantadb-py>=0.6.1,<0.10.0",\n]\n[project.optional-dependencies]\ndev = [\n  "vantadb-py>=0.6.1,<0.9.0",\n]\n';
       assert(
-        parsePyprojectVersionAndBound(pyprojectDriftedSecondBound) !== "0.9.0 (<0.10.0)",
+        parsePyprojectVersionAndBound(pyprojectDriftedSecondBound) !== "0.9.0 (>=0.9.0,<0.10.0)",
         `pyproject.toml second occurrence drift missed: got ${parsePyprojectVersionAndBound(
           pyprojectDriftedSecondBound,
         )}`,
       );
       const pyprojectSynced = transformPyprojectToml(pyprojectDriftedSecondBound, "0.9.0");
       assert(
-        parsePyprojectVersionAndBound(pyprojectSynced) === "0.9.0 (<0.10.0)",
+        parsePyprojectVersionAndBound(pyprojectSynced) === "0.9.0 (>=0.9.0,<0.10.0)",
         `pyproject.toml after transform should match, got ${parsePyprojectVersionAndBound(
           pyprojectSynced,
         )}`,

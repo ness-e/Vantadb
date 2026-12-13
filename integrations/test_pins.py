@@ -28,19 +28,24 @@ ADAPTERS = sorted(p.name for p in ROOT.iterdir() if (p / "pyproject.toml").is_fi
 # dentro de los wheels ollama/openai y no tiene pyproject propio).
 EXPECTED = ["crewai", "dspy", "haystack", "langchain", "letta", "llamaindex", "mem0", "ollama", "openai"]
 
-# M-15: canonical ceiling + allowed floors for the `vantadb-py` pin.
-VANTADB_CEILING = "<0.11.0"
-EXPECTED_VANTADB_FLOORS = {
-    "crewai": "0.6.1",
-    "dspy": "0.6.1",
-    "haystack": "0.6.1",
-    "langchain": "0.6.1",
-    "letta": "0.6.1",
-    "llamaindex": "0.6.1",
-    "mem0": "0.6.1",
-    "ollama": "0.5.0",
-    "openai": "0.5.0",
-}
+# M-15: canonical ceiling + floor for the `vantadb-py` pin.
+# FIND-1041: both bounds DERIVE from the workspace version (same rule as
+# sync-workspace-version.mjs) — a per-adapter hardcoded floor map reintroduced
+# exactly the drift this gate exists to catch.
+def _workspace_version() -> str:
+    data = tomllib.loads((ROOT.parent / "Cargo.toml").read_text(encoding="utf-8"))
+    return data["workspace"]["package"]["version"]
+
+
+def _expected_ceiling(version: str) -> str:
+    major_s, minor_s = version.split(".")[:2]
+    major, minor = int(major_s), int(minor_s)
+    return f"<0.{minor + 1}.0" if major == 0 else f"<{major + 1}.0.0"
+
+
+WORKSPACE_VERSION = _workspace_version()
+VANTADB_CEILING = _expected_ceiling(WORKSPACE_VERSION)
+EXPECTED_VANTADB_FLOOR = WORKSPACE_VERSION
 
 
 def _deps(adapter: str) -> list[str]:
@@ -86,7 +91,7 @@ def test_vantadb_pin_has_floor_and_ceiling(adapter: str):
     assert ("<", VANTADB_CEILING.lstrip("<")) in specifiers, (
         f"{adapter}: techo de vantadb-py {req} != canónico {VANTADB_CEILING}"
     )
-    expected_floor = EXPECTED_VANTADB_FLOORS[adapter]
+    expected_floor = EXPECTED_VANTADB_FLOOR
     assert expected_floor in floors, (
         f"{adapter}: piso de vantadb-py {sorted(floors)} != esperado >={expected_floor}"
     )
