@@ -1,7 +1,7 @@
 ---
 title: "FIND-958: version-sync --check en la batería readiness del pre-push"
 kind: task
-status: active
+status: completed
 description: "El gate de coherencia de versión corría solo en CI; un desfase de manifiestos viajó a GitHub y tumbó 10 checks. Agregado como gate version-sync (0.1 s) en dev-tools/readiness.ps1, con su id de skip en el hook."
 ---
 
@@ -13,7 +13,7 @@ description: "El gate de coherencia de versión corría solo en CI; un desfase d
 - **Fuente:** fila `FIND-958` del Backlog
 - **Esfuerzo:** 🟡 30 min · **Prioridad:** 🟠 Alta · **Tipo:** CI/hooks
 - **Medición:** `rg -n 'sync-workspace-version' .githooks/pre-push` → exit 1 (ausente) · `node scripts/docs/sync-workspace-version.mjs --check` → `OK: All 21 manifests synchronized` en 0.1 s (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md. Ejecución inline (fallback de proveedor); review fresco al cierre.
 
@@ -59,8 +59,11 @@ Sin deuda nueva; se cierra la asimetría local/CI medida en el PR #295.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only, sesión `ses_d91169e1dffemwsL4GnQoCDGAP`) — 2026-12-13.
+- **Premisa (H-07):** confirmada contra el padre (`d76e988f8^`: ausente en hook y readiness, presente solo en CI `:359`).
+- **Enfoque:** correcto — una sola fuente (readiness), el hook solo reenvía skips; subject censado por el propio gate (21 manifiestos).
+- **Cómo se probó:** corrida aislada `[2/7] version-sync ... ok` exit 0 (re-ejecutada por el revisor) + skip se nombra a sí mismo.
+- **Veredicto:** ✅ APPROVE (0 Critical, 0 Required; nits no bloqueantes de orden/fecha del comentario).
 
 ## Notas
 

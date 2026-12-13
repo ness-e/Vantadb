@@ -1720,3 +1720,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** wasm32 no estaba en ningun gate; lint medido verde (14 s warm) en ambos comandos.
 - **Resultado:** ✅
 - **Commit:** e954b829c + fa43f0cd3 (timeout 30m)
+
+### FIND-958: gate version-sync en readiness (pre-push caza el desfase local)
+- **Fecha:** 2026-12-13
+- **Objetivo:** sync-workspace-version --check tambien local (0.1 s), no solo en CI.
+- **Resultado:** ✅
+- **Commit:** d76e988f8
