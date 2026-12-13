@@ -1,0 +1,65 @@
+---
+title: "FIND-315: el bench BEIR fuerza HNSW (flat_threshold=0 por defecto)"
+kind: task
+status: active
+description: "Con SciFact (5.183 nodos) la búsqueda de VantaDB rutea al escaneo exacto por el flat_threshold default de 10.000, así que el recall publicado medía fuerza bruta. El bench ahora fija VANTADB_FLAT_THRESHOLD=0 por defecto (respetando un valor explícito del operador) y el reporte ya declaraba el modo."
+---
+
+# FIND-315
+
+## Metadata
+
+- **Plan file:** `docs/dev/plans/2026-12-13-backlog-codigo-workspace.md` (Task 7, wave 0)
+- **Fuente:** fila `FIND-315` del Backlog
+- **Esfuerzo:** 🟢 2-4h · **Prioridad:** 🟡 P2 · **Tipo:** Benchmarks
+- **Medición:** corpus SciFact 5.183 nodos < `flat_threshold` default 10.000 (`src/config.rs:513`); el bench ya leía y reportaba threshold+modo (`beir_recall_bench.py:594-602,638`) pero no lo forzaba (2026-12-13)
+- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
+- **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md (sesión). Ejecución inline; review fresco al cierre si la cuota lo permite.
+
+## Impacto mapeado (Regla 0)
+
+- **Referencias entrantes:** el reporte JSON del bench (`engine_config.vanta_flat_threshold*`) y la tabla publicada en docs.
+- **El defecto:** con ambos engines exactos (flat scan = fuerza bruta), `index-recall` = 1.0 por construcción y el número no decía nada del grafo HNSW que es el producto medido.
+- **Veredicto impacto:** solo harness; el motor no cambia.
+
+## Contrato
+
+Una corrida del bench sin env explícito produce `vanta_search_mode_at_corpus_size = "hnsw"` con `VANTADB_FLAT_THRESHOLD=0` efectivo; un valor explícito del operador se respeta y queda declarado en `flat_env_source`.
+
+## Spec
+
+| # | Decisión | Resolución |
+|---|---|---|
+| 1 | ¿Forzar HNSW o solo declarar el modo? | Forzar por defecto (`setdefault` a 0 en `main()`): declarar sin forzar dejaba el número publicado en flat. El operador puede volver al default del motor seteando el env explícitamente, y el reporte lo declara. Por evidencia. |
+
+## Invariantes de dominio
+
+- **A preservar:** con el env ya seteado por el operador el bench no lo pisa (`setdefault`); otros datasets sobre el umbral no cambian de modo.
+- **Deuda pendiente:** ninguna.
+
+## Deuda técnica (Regla 6)
+
+Sin deuda nueva; el número publicado vuelve a medir el grafo.
+
+## Steps
+
+1. ✅ `os.environ.setdefault("VANTADB_FLAT_THRESHOLD", "0")` al inicio de `main()`, con el porqué en comentario.
+2. ✅ Verificar: `python -m py_compile` → 0 (el bench completo no corre en este host: sin deps de benchmark/ONNX; el reporte declara modo+umbral desde el mismo env).
+
+## Definition of Done
+
+| Nivel | Gate |
+|-------|------|
+| **Task** | Contrato ✅ (defaults forzado + declarado) · task file sync ✅ |
+| **Commit** | conventional commit · fila retirada al cierre con review |
+| **Release** | Gated: ningún publish en este commit |
+
+## Review (GATE P2-01)
+
+- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
+- **Veredicto:** ⏳ pendiente.
+
+## Notas
+
+- El número publicado cambiará (ahora sí es HNSW): no es una regresión, es la primera medición del grafo en este corpus.

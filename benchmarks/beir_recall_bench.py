@@ -503,6 +503,14 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
     parser.add_argument("--self-test", action="store_true", help="Offline self-test (recall math + parser + sampler) and exit")
     args = parser.parse_args()
 
+    # FIND-315: force the HNSW path for VantaDB searches in this bench. The
+    # default flat_threshold (10,000) routes Scifact's 5,183-node corpus to
+    # the exact flat scan, so the published recall measured brute force, not
+    # the graph. 0 disables the flat path (src/config.rs); an explicit
+    # operator-provided value is respected (setdefault), and the JSON report
+    # below declares threshold + mode from this same env var.
+    os.environ.setdefault("VANTADB_FLAT_THRESHOLD", "0")
+
     if args.self_test:
         sys.exit(run_self_test())
 
