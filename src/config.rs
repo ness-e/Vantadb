@@ -140,7 +140,10 @@ pub enum SyncMode {
     /// prioritized over ingest speed (e.g., financial transactions).
     Always,
     /// Flushes data periodically to disk (default). Combines high throughput with
-    /// reasonable durability guarantees.
+    /// reasonable durability guarantees. With no explicit `flush_threshold`, it
+    /// syncs every 128 appended records (FIND-1045): up to 127 records since
+    /// the last sync can be lost on crash — pass an explicit threshold of 1
+    /// (or use `Always`) when zero extra loss is required.
     #[default]
     Periodic,
     /// Disables explicit flushing to disk. Relies entirely on the OS page cache.

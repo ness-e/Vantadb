@@ -1123,9 +1123,16 @@ impl WalWriter {
     }
 
     /// Conditionally sync based on sync mode and flush threshold.
-    /// Default threshold for `Periodic` when none is configured: 1 (sync every write)
-    /// to avoid losing more than one record on crash.
-    const DEFAULT_PERIODIC_THRESHOLD: u64 = 1;
+    /// Default threshold for `Periodic` when none is configured: 128 records
+    /// (FIND-1045). Measured on this host (release probe, 20k single appends):
+    /// threshold 1 ~= Always (239-738 rec/s — the "intermediate" mode was the
+    /// slowest), 16 -> 3.7k rec/s (5x), 128 -> 30.6k rec/s (41x vs Always),
+    /// 1024 -> 221k rec/s. 128 keeps the crash-loss window bounded and
+    /// explicit: at most 127 records appended since the last sync can be
+    /// lost on crash (vs 0 extra at threshold 1). Callers that need the
+    /// old zero-extra-loss guarantee pass `flush_threshold = 1` explicitly
+    /// or use `SyncMode::Always`.
+    const DEFAULT_PERIODIC_THRESHOLD: u64 = 128;
 
     fn maybe_sync(&mut self) -> Result<()> {
         match self.sync_mode {
@@ -3743,6 +3750,31 @@ mod tests {
             live,
             std::collections::HashSet::from([2u128]),
             "the replayed state must be identical after the redaction"
+        );
+    }
+    /// FIND-1045: with NO explicit threshold, `Periodic` must not sync on
+    /// the first records — it syncs once the count since the last sync
+    /// reaches `DEFAULT_PERIODIC_THRESHOLD` (128), and not before.
+    #[test]
+    fn test_periodic_default_threshold_syncs_at_128() {
+        use crate::config::SyncMode;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("vanta.wal");
+        let mut w = WalWriter::open(&dir, SyncMode::Periodic).unwrap();
+        let below = WalWriter::DEFAULT_PERIODIC_THRESHOLD - 1;
+        for i in 0..below {
+            w.append(&WalRecord::Insert(UnifiedNode::new(i as u128)))
+                .unwrap();
+        }
+        assert_eq!(
+            w.records_since_sync, below,
+            "no auto-sync below the default threshold"
+        );
+        w.append(&WalRecord::Insert(UnifiedNode::new(below as u128)))
+            .unwrap();
+        assert_eq!(
+            w.records_since_sync, 0,
+            "auto-sync fires exactly at the default threshold"
         );
     }
 }
