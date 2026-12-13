@@ -1732,3 +1732,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** modo opt-in que re-evalua los comandos documentados contra el cli.rs del tag y avisa sin fallar.
 - **Resultado:** ✅
 - **Commit:** 3776da0e7 + opcionales del review
+
+### FIND-947: una sola formula Homebrew tracked (Formula/ canonica)
+- **Fecha:** 2026-12-13
+- **Objetivo:** eliminar el duplicado packaging/homebrew/vantadb.rb; procedencia fusionada en Formula/vantadb.rb.
+- **Resultado:** ✅
+- **Commit:** c15d9fda8 + c5ae89b86

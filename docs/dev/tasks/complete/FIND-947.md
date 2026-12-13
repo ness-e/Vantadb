@@ -1,7 +1,7 @@
 ---
 title: "FIND-947: una sola fórmula Homebrew tracked (Formula/vantadb.rb)"
 kind: task
-status: active
+status: completed
 description: "Había dos fórmulas tracked para el mismo producto (Formula/vantadb.rb y packaging/homebrew/vantadb.rb) con el mismo cuerpo. Queda Formula/ como canónica con la procedencia fusionada; la otra se elimina y el gate deja de leerla."
 ---
 
@@ -13,7 +13,7 @@ description: "Había dos fórmulas tracked para el mismo producto (Formula/vanta
 - **Fuente:** fila `FIND-947` del Backlog
 - **Esfuerzo:** 🟡 1h · **Prioridad:** 🟡 Baja · **Tipo:** Packaging
 - **Medición:** `git ls-files Formula/vantadb.rb packaging/homebrew/vantadb.rb` → ambas tracked (2026-12-13) · cuerpos idénticos salvo header (mismos 4 sha256, misma versión, mismo install/test)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE en confirmación, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md. Ejecución inline (fallback de proveedor); review fresco al cierre.
 
@@ -60,8 +60,11 @@ Sin deuda nueva; se elimina una fuente de verdad duplicada.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (rounds 1-2, contexto fresco, read-only; sesiones `ses_d910aca4effe0TE62eDCyihdme` y `ses_d91055cb5ffe3jf6RaQRZ7ykfO`) — 2026-12-13.
+- **Premisa (H-07):** confirmada (ambas tracked pre-fix; cuerpo ejecutable idéntico 39/39 líneas no-comentario en las tres versiones).
+- **Enfoque:** correcto — canónica `Formula/` (la que bumpa PUBLISH.md y sirve un tap), borrado sobre symlink; gate sigue cazando drift entre grupos.
+- **Cómo se probó:** gate exit 0 + self-test 13/13 + drift sintético fail (re-ejecutado por el revisor).
+- **Veredicto:** ronda 1 🔴 REQUEST CHANGES (procedencia auto-atribuida falsa en el header fusionado + puntero vivo a path borrado en avance/docs.md). Fixes `c5ae89b86`; confirmación ✅ APPROVE. Nit de rango (`:16-21` → `:17-22`) corregido en este cierre. Ruby no instalado: cuerpo byte-idéntico, riesgo de sintaxis nulo.
 
 ## Notas
 
