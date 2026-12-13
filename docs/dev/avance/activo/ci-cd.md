@@ -1756,3 +1756,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** uploads de resultados siempre y pipefail en los 14 benches con tee; ningun fallo posterior al arranque pierde la evidencia.
 - **Resultado:** ✅ (cierre degradado con waiver)
 - **Commit:** 967a27579
+
+### FIND-1041: pins de SDK unificados y cota inferior en el gate de version
+- **Fecha:** 2026-12-13
+- **Objetivo:** pin vantadb-py >=workspace,<next-minor en los 9 adapters; el sync exige ambas cotas y test_pins deriva de la version workspace.
+- **Resultado:** ✅
+- **Commit:** 3e923b449 + b7e8fd3eb

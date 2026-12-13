@@ -3093,3 +3093,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** observabilidad del pool de conexiones (histograma de espera, timeout) y de los dos productores de 429.
 - **Resultado:** ✅
 - **Commit:** acd6f392c + a580d779a + 6c08638fb
+
+### FIND-253: setup medido por separado en los 5 engines del bench competitivo
+- **Fecha:** 2026-12-13
+- **Objetivo:** setup_time_ms simetrico en los 5 engines; el ingest solo contiene las llamadas de insercion.
+- **Resultado:** ✅
+- **Commit:** 777a4b9c9 + 04397c2e0

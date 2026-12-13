@@ -1,7 +1,7 @@
 ---
 title: "FIND-253: setup medido por separado en los 5 engines del bench competitivo"
 kind: task
-status: active
+status: completed
 description: "El timer de ingest de VantaDB excluía el setup mientras Lance/Chroma lo incluían. Ahora los 5 engines miden setup_time_ms por separado (connect/cliente + colección + prep) y el ingest solo contiene las llamadas de inserción."
 ---
 
@@ -13,7 +13,7 @@ description: "El timer de ingest de VantaDB excluía el setup mientras Lance/Chr
 - **Fuente:** fila `FIND-253` del Backlog
 - **Esfuerzo:** 🟢 2-3h · **Prioridad:** 🟡 P2 · **Tipo:** Benchmarks
 - **Medición:** `rg -n 'start_time = time.perf_counter' benchmarks/competitive_bench.py` → Vanta `:301` tras el setup; Lance `:397` antes de `connect` (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE en confirmación, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md (ya cargadas en la sesión del plan). Ejecución inline; review fresco al cierre si la cuota lo permite.
 
@@ -62,7 +62,7 @@ Sin deuda nueva; se paga comparabilidad del bench competitivo.
 - **Premisa (H-07):** confirmada contra el padre (mismos números de línea).
 - **Enfoque:** correcto en Lance/Qdrant/Milvus; asimétrico en dos puntos: Chroma prep dentro del timer y la prep de Vanta fuera de ambos timers.
 - **Cómo se probó:** lectura del diff por engine + py_compile (bench no ejecutable sin deps en este host, pre-existente).
-- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED: (1) prep de Chroma (ids/documents) dentro del ingest — precomputada ahora en setup; (2) prep de Vanta (keys/payloads/metadatas) invisible en ambas columnas — movida dentro del timer de setup; (3) nada fijaba el boundary nuevo — self-check `setup timer captures client init` agregado. Confirmación pendiente.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED: (1) prep de Chroma (ids/documents) dentro del ingest — precomputada ahora en setup; (2) prep de Vanta (keys/payloads/metadatas) invisible en ambas columnas — movida dentro del timer de setup; (3) nada fijaba el boundary nuevo — self-check `setup timer captures client init` agregado. Confirmación ✅ APPROVE (sesión `ses_d8eb43012ffeNNN07R0QDRMbu4`): Chroma prep en setup, prep de Vanta dentro de setup_time, check nuevo pina el boundary; py_compile exit 0.
 
 ## Notas
 
