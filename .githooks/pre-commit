@@ -45,8 +45,9 @@ if command -v pre-commit >/dev/null 2>&1; then
     # index content. The file SET is byte-identical to what pre-commit derives
     # itself (git.py::get_staged_files uses this exact diff command), but a
     # partially staged file is validated on the working-tree version while the
-    # commit takes the index version — see the warning below. Whole-tree hooks
-    # (cargo fmt --check, cargo clippy, verify_staged clippy) can now fail on a
+    # commit takes the index version — see the warning below. FIND-942: the fmt
+    # gate is now per-staged-file (rustfmt), so unformatted WIP no longer blocks
+    # a commit; cargo clippy still measures the whole crate and can fail on a
     # file another agent is editing, and can report a false "files were modified"
     # if that agent writes during the run. Loud and non-destructive either way.
     # Bypass for a foreign file:
@@ -88,7 +89,7 @@ if command -v pre-commit >/dev/null 2>&1; then
         if [ -n "$WIP_LIST" ]; then
             echo "pre-commit: [FIND-726] unstaged changes in tracked files — left untouched:"
             echo "$WIP_LIST" | head -n 10 | sed 's/^/  /'
-            echo "pre-commit: whole-tree gates (cargo fmt --check, clippy) do see them."
+            echo "pre-commit: whole-tree gate (cargo clippy) still sees them."
             echo "pre-commit: if one fails on a file you did not stage, use:"
             echo "pre-commit:   SKIP=cargo-fmt,cargo-clippy git commit ..."
         fi
@@ -119,15 +120,23 @@ else
     echo "pre-commit: binary not found (pipx install pre-commit). Minimal fallback:"
     STAGED_RS=$(git diff --cached --name-only --diff-filter=ACMR | grep '\.rs$' || true)
     if [ -n "$STAGED_RS" ]; then
-        if command -v cargo >/dev/null 2>&1; then
-            if cargo fmt --all -- --check 2>/dev/null; then
-                echo "pre-commit: cargo fmt ok."
+        # FIND-942: per-staged-file rustfmt, never the whole tree — the old
+        # `cargo fmt --all -- --check` blocked commits on foreign WIP.
+        if command -v rustfmt >/dev/null 2>&1; then
+            FMT_OUT=$(printf '%s\n' "$STAGED_RS" | while IFS= read -r f; do
+                [ -f "$f" ] || continue
+                rustfmt --edition 2021 --check "$f" || exit 1
+            done)
+            if [ $? -eq 0 ]; then
+                echo "pre-commit: cargo fmt ok (staged files only)."
             else
-                echo "pre-commit: cargo fmt FAILED. Run: cargo fmt"
+                echo "pre-commit: cargo fmt FAILED on staged file(s):"
+                echo "$FMT_OUT"
+                echo "pre-commit: Run: cargo fmt"
                 FAILED=1
             fi
         else
-            echo "pre-commit: cargo not found, skipping fmt (no verification)."
+            echo "pre-commit: rustfmt not found, skipping fmt (no verification)."
         fi
     else
         echo "pre-commit: no staged Rust files; nothing to check."

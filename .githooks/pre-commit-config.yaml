@@ -26,9 +26,13 @@ repos:
     hooks:
       - id: cargo-fmt
         name: cargo fmt --check
-        entry: cargo fmt --check
+        # FIND-942: per-file over the STAGED .rs only (pass_filenames). The old
+        # `cargo fmt --check` judged the whole tree, so another lane's
+        # unformatted WIP blocked any commit (measured 6 blocked attempts).
+        # Same per-file idiom as dev-tools/fmt-range.ps1 in the pre-push hook.
+        entry: rustfmt --edition 2021 --check
         language: system
-        pass_filenames: false
+        pass_filenames: true
         files: '\.rs$'
       - id: cargo-clippy
         name: cargo clippy (subset rápido)
