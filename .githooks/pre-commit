@@ -123,17 +123,22 @@ else
         # FIND-942: per-staged-file rustfmt, never the whole tree — the old
         # `cargo fmt --all -- --check` blocked commits on foreign WIP.
         if command -v rustfmt >/dev/null 2>&1; then
-            FMT_OUT=$(printf '%s\n' "$STAGED_RS" | while IFS= read -r f; do
+            # `if ! VAR=$(...)`: under `set -e` a bare assignment whose command
+            # substitution fails aborts the hook BEFORE the verdict branch runs
+            # — blocking silently and skipping the gates below (FIND-942 R2).
+            if ! FMT_OUT=$(printf '%s\n' "$STAGED_RS" | while IFS= read -r f; do
+                case "$f" in
+                    fuzz/*|vantadb/native/*) continue ;; # nested workspaces: CI scope only
+                esac
                 [ -f "$f" ] || continue
-                rustfmt --edition 2021 --check "$f" || exit 1
-            done)
-            if [ $? -eq 0 ]; then
-                echo "pre-commit: cargo fmt ok (staged files only)."
-            else
+                rustfmt --edition 2021 --config skip_children=true --check "$f" || exit 1
+            done); then
                 echo "pre-commit: cargo fmt FAILED on staged file(s):"
                 echo "$FMT_OUT"
                 echo "pre-commit: Run: cargo fmt"
                 FAILED=1
+            else
+                echo "pre-commit: cargo fmt ok (staged files only)."
             fi
         else
             echo "pre-commit: rustfmt not found, skipping fmt (no verification)."

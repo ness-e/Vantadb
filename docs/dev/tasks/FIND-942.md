@@ -48,6 +48,7 @@ Sin deuda nueva; se paga la cuarta puerta del defecto de árbol completo.
 1. ✅ Yaml: `cargo-fmt` pasa a `rustfmt --edition 2021 --check` con `pass_filenames: true`.
 2. ✅ Fallback del shim: bucle rustfmt sobre `STAGED_RS` con veredicto por exit code; comentarios de trade-off actualizados (clippy sigue viendo el árbol).
 3. ✅ Verificar: `bash -n` OK · `pre-commit run cargo-fmt --files src/connection_pool.rs` → Passed con WIP ajeno en el árbol · sonda con formato malo → FAIL exit 1 · sonda eliminada.
+4. ✅ Post-review (ronda 1): `--config skip_children=true` en ambos sitios (sin esto, un fichero con `mod` re-juzga todo su subárbol: `src/lib.rs` arrastraba 295 ficheros); fallback reescrito a `if ! VAR=$(…)` (bajo `set -e` la asignación bare abortaba en silencio antes del veredicto y se saltaba 3 gates); `fuzz/` y `vantadb/native/` excluidos del hook (workspaces anidados que el `cargo fmt` raíz/CI no cubren; 2 ficheros con drift pre-existente solo-local).
 
 ## Definition of Done
 
@@ -59,8 +60,11 @@ Sin deuda nueva; se paga la cuarta puerta del defecto de árbol completo.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only, sesión `ses_d9103ed0cffekIKRbG7ngEfVV0`) — 2026-12-13.
+- **Premisa (H-07):** confirmada por reproducción controlada en crate temporal (hermano sucio bloquea `cargo fmt`, no bloquea el per-fichero).
+- **Enfoque:** correcto en el idioma (per-fichero), incompleto en 3 bordes: (R1) `mod` arrastra subárboles sin `skip_children`; (R2) `set -e` mata la rama de error del fallback (bloqueo silencioso + 3 gates salteados); (R3) 2 ficheros fuera del scope CI quedarían en rojo solo-local.
+- **Cómo se probó:** crate controlado + sonda por `--files` (pasa/falla) + barrido de los 777 `.rs` por fichero.
+- **Veredicto:** ronda 1 🔴 CHANGES REQUIRED (R1/R2/R3). Fixes aplicados el 2026-12-13; confirmación pendiente.
 
 ## Notas
 

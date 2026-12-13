@@ -25,15 +25,22 @@ repos:
   - repo: local
     hooks:
       - id: cargo-fmt
-        name: cargo fmt --check
+        name: rustfmt --check (staged .rs)
         # FIND-942: per-file over the STAGED .rs only (pass_filenames). The old
         # `cargo fmt --check` judged the whole tree, so another lane's
         # unformatted WIP blocked any commit (measured 6 blocked attempts).
         # Same per-file idiom as dev-tools/fmt-range.ps1 in the pre-push hook.
-        entry: rustfmt --edition 2021 --check
+        # skip_children: without it rustfmt follows `mod` declarations and
+        # re-judges the whole subtree (src/lib.rs drags 295 files) — the same
+        # foreign-WIP block through the back door.
+        # exclude: fuzz/ and vantadb/native/ are nested workspaces the root
+        # `cargo fmt` never checks (and CI does not require); two of their
+        # files carry pre-existing format drift only this gate would see.
+        entry: rustfmt --edition 2021 --config skip_children=true --check
         language: system
         pass_filenames: true
         files: '\.rs$'
+        exclude: '^(fuzz|vantadb/native)/'
       - id: cargo-clippy
         name: cargo clippy (subset rápido)
         entry: cargo clippy -p vantadb --no-default-features --features cli,fjall,memmap2,fs2,roaring --tests -j 2 -- -D warnings
