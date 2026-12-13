@@ -26,6 +26,8 @@
 //! the lease expires (MEM-66) — no data loss.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tempfile::tempdir;
@@ -33,8 +35,8 @@ use vanta_memory::core::abstractions::{LlmError, LlmRunParams, LlmRunner, Memory
 use vanta_memory::core::conversation::{L0Capture, L0Message, L0Recorder, L0Role};
 use vanta_memory::core::record::read_session_records;
 use vanta_memory::core::state::{TaskKind, TaskPayload};
-use vanta_memory::services::scheduler::run_pass;
-use vanta_memory::utils::{FakeClock, LocalStateBackend};
+use vanta_memory::services::scheduler::{run_pass, spawn_memory_scheduler};
+use vanta_memory::utils::{FakeClock, LocalStateBackend, SystemClock};
 use vantadb::config::Config;
 use vantadb::sdk::Embedded;
 use vantadb::storage::BackendKind;
@@ -337,5 +339,87 @@ fn panicked_pass_claim_is_reclaimed_after_lease_expiry() {
     assert_eq!(records.len(), 1, "no data loss after the panicked pass");
     assert!(records[0].content.contains("dark mode"));
 
+    db.close().expect("close");
+}
+
+/// FIND-293: runner that panics on its FIRST extraction call and delegates
+/// everything after to `RecoveryRunner`. The panic unwinds through
+/// `run_pass` inside `spawn_blocking`, surfacing at the loop as a
+/// `JoinError` — the exact branch the loop must survive.
+#[cfg(feature = "http-server")]
+#[derive(Clone)]
+struct PanicOnceRunner {
+    panicked: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "http-server")]
+impl LlmRunner for PanicOnceRunner {
+    fn run(&self, params: &LlmRunParams) -> Result<String, LlmError> {
+        if params.task_id == "l1-extraction" && !self.panicked.swap(true, Ordering::SeqCst) {
+            panic!("FIND-293 deterministic loop crash hook: first extraction panics");
+        }
+        RecoveryRunner.run(params)
+    }
+}
+
+/// FIND-293: the background LOOP (not just `run_pass`) survives a panicked
+/// pass: the `Err(join_error)` arm logs and the ticker keeps firing, so work
+/// enqueued AFTER the crash is processed on a later tick. Waits are
+/// condition-based polls with deadlines, never fixed sleeps.
+#[cfg(feature = "http-server")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduler_loop_survives_panicked_pass_and_processes_next_tick() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("db").to_string_lossy().to_string();
+    let db = Embedded::open_with_config(fjall_config(&db_path)).expect("open fjall");
+    capture_turn(&db, "loop-a", "beta prefers light mode");
+    capture_turn(&db, "loop-b", "alpha prefers dark mode");
+
+    let queue = Arc::new(LocalStateBackend::new(SystemClock));
+    queue.enqueue_task(l1_task("loop-a"));
+
+    let runner = PanicOnceRunner {
+        panicked: Arc::new(AtomicBool::new(false)),
+    };
+    let panicked = Arc::clone(&runner.panicked);
+    let scheduler = spawn_memory_scheduler(
+        Arc::clone(&queue),
+        db.clone(),
+        Duration::from_millis(50),
+        move || Some(runner.clone()),
+    );
+
+    // The first tick's pass must panic inside the runner (JoinError arm).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !panicked.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "the panicking extraction never ran within 10s"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The loop is alive after the JoinError: fresh work enqueued now is
+    // claimed and processed on a later tick by the recovered runner.
+    queue.enqueue_task(l1_task("loop-b"));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let records = read_session_records(&db, "loop-b").expect("read l1 loop-b");
+        if !records.is_empty() {
+            assert!(
+                records[0].content.contains("dark mode"),
+                "loop-b processed by the recovered runner, got: {}",
+                records[0].content
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "loop did not process new work within 15s after the panicked pass"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    scheduler.shutdown().await;
     db.close().expect("close");
 }
