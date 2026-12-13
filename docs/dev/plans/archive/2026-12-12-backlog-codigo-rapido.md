@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: backlog de código rápido (10 tareas 🟢)"
 kind: plan
-status: active
+status: completed
 description: "Diez tareas de código de esfuerzo 🟢 del Backlog: CI/release, tests huérfanos, guard UB, pool de búsqueda y métricas de conexiones. Lote del usuario: todas se ejecutan."
 ---
 
@@ -43,12 +43,12 @@ Status: ⬆️ uphill = 2 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 | FIND-475 | 0 | `.github/workflows/release-wheels.yml` | — | premisa refutada: `if` tag-only + vía `--ref <tag>` documentada en el workflow; `actionlint` exit 0 (plan-adjust 2026-12-12) | `docs/dev/tasks/FIND-475.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-478 | 0 | `.github/workflows/release.yml` | — | `rg -n 'git add -A' .github/workflows/release.yml` sin matches (adds explícitos) | `docs/dev/tasks/FIND-478.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-329 | 0 | `.github/workflows/ci-rust.yml` (job `sanitizer-asan`) | — | ningún step del job ASan ejecuta doctests (sin `--doc`; `--lib --tests --bins` vigente) | `docs/dev/tasks/FIND-329.md` | max 1h | 🟢 30min | 🔴 | 🟦 | ✅ COMPLETED |
-| FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ⏳ EN PROGRESO |
+| FIND-913 | 1 | tests en `src/sdk/types/search.rs`, `src/sdk/types.rs`, `src/index/search/tests.rs`, `src/cli_handlers/crud.rs`, `src/cli_handlers/data.rs`, `src/storage/engine/txn.rs` | — | conteo de secuencias CP437 en `src/` = **0** con el comando de la fila + suite afectada verde | `docs/dev/tasks/FIND-913.md` | max 1h | 🟢 1h | 🟢 | 🟦 | ✅ COMPLETED |
 | FIND-1050 | 1 | `Cargo.toml`, `tests/storage/cache_warming.rs` | — | `cargo nextest run -p vantadb --test cache_warming` exit 0 | `docs/dev/tasks/FIND-1050.md` | 1d | 🟢 1-2h | 🟡 | 🟦 | ✅ COMPLETED |
-| FIND-241 | 1 | `src/index/serialize/file.rs`, gate clippy en CI | — | `cargo clippy -p vantadb --target wasm32-unknown-unknown` exit 0, o target en el gate con allowlist declarada | `docs/dev/tasks/FIND-241.md` | 1d | 🟢 1-2h | 🟢 | 🟨 | ⬜ PENDING |
-| FIND-1053 | 2 | `src/storage/vfile_mmap.rs` | — | `zeroed(0)` retorna sin `alloc_zeroed` (early-return) + test del guard verde | `docs/dev/tasks/FIND-1053.md` | 1d | 🟢 2-4h | 🟡 | 🟨 | ⬜ PENDING |
-| FIND-1059 | 2 | `src/index/search/nearest.rs` | benchmark before/after (Regla 9) | `HashSet` tomado del pool (rg) + `canonical_p99` before/after registrado en el task file | `docs/dev/tasks/FIND-1059.md` | 1d | 🟢 2-4h | 🟢 | 🟨 | ⬜ PENDING |
-| FIND-1061 | 2 | `src/connection_pool.rs`, `src/bootstrap.rs` | — | contadores wait/timeout/rejects registrados en el registry existente (rg) + test verde | `docs/dev/tasks/FIND-1061.md` | 1d | 🟢 2-4h | 🟢 | 🟦 | ⬜ PENDING |
+| FIND-241 | 1 | `src/index/serialize/file.rs`, gate clippy en CI | — | `cargo clippy -p vantadb --target wasm32-unknown-unknown` exit 0, o target en el gate con allowlist declarada | `docs/dev/tasks/FIND-241.md` | 1d | 🟢 1-2h | 🟢 | 🟨 | ✅ COMPLETED |
+| FIND-1053 | 2 | `src/storage/vfile_mmap.rs` | — | `zeroed(0)` retorna sin `alloc_zeroed` (early-return) + test del guard verde | `docs/dev/tasks/FIND-1053.md` | 1d | 🟢 2-4h | 🟡 | 🟨 | ✅ COMPLETED |
+| FIND-1059 | 2 | `src/index/search/nearest.rs` | benchmark before/after (Regla 9) | `HashSet` tomado del pool (rg) + `canonical_p99` before/after registrado en el task file | `docs/dev/tasks/FIND-1059.md` | 1d | 🟢 2-4h | 🟢 | 🟨 | ✅ COMPLETED |
+| FIND-1061 | 2 | `src/connection_pool.rs`, `src/bootstrap.rs` | — | contadores wait/timeout/rejects registrados en el registry existente (rg) + test verde | `docs/dev/tasks/FIND-1061.md` | 1d | 🟢 2-4h | 🟢 | 🟦 | ✅ COMPLETED |
 
 ### Task 1: FIND-404 — `fuzz/Cargo.lock` versionado y reproducible
 
@@ -394,6 +394,97 @@ evidencia: review fresco confirmo 10 correcto contra src/cache_warmer.rs:293-309
 artefactos: Cargo.toml, tests/storage/cache_warming.rs, docs/dev/tasks/FIND-1050.md
 invariantes: API publica intacta; engine no relajado
 deuda: supuestos vacuous de otros 3 tests del fichero (hnsw_top_layer no testea warmup, cache_hit no mide cache, eviction vacuo) -> FIND aparte
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-913 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-913: mojibake CP437 eliminado de src/
+Estado: completed
+Última acción: Ronda 1 CHANGES-REQUIRED (R1 cierre, R2 linea fuera de gate); R2 corregida (你好, detector universal 0) y verificada por ronda 2; R1 = este ACCEPT (mueve task file, fila se retira, avance registrado). Reviewer pidio re-invocacion para APPROVE final post-cierre.
+Resultado: OK
+Próxima acción: Tras este cierre: ronda 3 de confirmacion del reviewer sobre el estado post-cierre; luego FIND-241 (review en curso) y wave 2
+Contrato: verificacion: check913.py exit 0 (0 lineas mojibake, roundtrip universal); cargo check -p vantadb --tests exit 0
+evidencia:
+  - claim: 116 lineas decodificadas, ninguna legitima tocada; evidencia: 115/115 del diff roundtrip validado por el reviewer + 1 linea R2; confianza: alta
+artefactos: 12 ficheros src/, docs/dev/tasks/FIND-913.md
+invariantes: solo texto (comentarios y 2 mensajes de assert)
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-241 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-241: wasm32 entra al gate de clippy
+Estado: completed
+Última acción: Gate agregado (e954b829c) y timeout 15->30 tras medir 180s frios del core (fa43f0cd3). Review: ronda 1 REQUEST CHANGES (timeout corto + bookkeeping), ronda 2 REQUEST CHANGES (20 seguia corto segun su medicion), fix exacto prescrito aplicado. verify_cmd clippy wasm32 passed (14s).
+Resultado: OK
+Próxima acción: FIND-1053 (implementada, falta commit+review) y FIND-1061/FIND-1059 en wave 2
+Contrato: verificacion: cargo clippy -p vantadb-wasm --target wasm32-unknown-unknown -D warnings exit 0 (server verify passed); actionlint 0
+evidencia:
+  - claim: wasm32 sin gate y lint verde; evidencia: reviewer re-ejecuto ambos comandos exit 0 (warm y cold) y confirmo feature set exacto; confianza: alta
+artefactos: .github/workflows/ci-rust.yml, docs/dev/tasks/FIND-241.md
+invariantes: pasos de clippy existentes intactos; step aditivo
+deuda: estimacion de duracion del job en CI (el step nunca corrio alli) - se ajustara con la primera corrida real
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1053 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-1053: guard len==0 en AlignedBytes::zeroed
+Estado: completed
+Última acción: Guard + Drop skip + test (47cd5338d); review fresco APPROVE con red-team (ses_d93c0b723ffeJ4OpQvlWna1uhR); nit del test aplicado (ec366884c).
+Resultado: OK
+Próxima acción: FIND-1059 (bench baseline en curso) y FIND-1061 (patch listo)
+Contrato: verificacion: nextest -E test(storage::vfile_mmap) 3 passed; clippy -D warnings 0; fmt 0; review fresh APPROVE
+evidencia:
+  - claim: from_raw_parts len 0 con dangling 4-alineado es sound y Drop skip no rompe B2b; evidencia: red-team del reviewer contra docs de std; confianza: alta
+artefactos: src/storage/vfile_mmap.rs, docs/dev/tasks/FIND-1053.md
+invariantes: len>0 sin cambios; grow_zeroed 0->8 cubierto
+deuda: Miri no disponible en el host (declarada en la fila)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1059 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-1059: HashSet de visitados reciclado del pool
+Estado: completed
+Última acción: Ronda 1 CHANGES-REQUIRED (test integracion, Regla 9, cierre) -> fixes 030bc6e57; ronda 2: codigo/tests aprobados, solo doc del delta p99 no reproducible -> corregido b8a1b5f97; con esa edicion el cierre procede.
+Resultado: OK
+Próxima acción: FIND-1061 (fixes de ronda 1 commiteados, confirmacion en curso) y cierre del plan
+Contrato: verificacion: nextest -E test(test_search_nearest_returns_visited_set_to_pool) exit 0; 42/42 index::search
+evidencia:
+  - claim: la devolucion al pool ocurre y se reutiliza la capacidad; evidencia: test de integracion no vacuo + test del pool + canonical recall identico 0.9046; confianza: alta
+  - claim: sin regresion de comportamiento; evidencia: recall@10 identico en la corrida canonica; confianza: alta
+artefactos: src/index/search/{nearest,pool,tests}.rs, docs/dev/tasks/FIND-1059.md
+invariantes: clear por capa intacto; pool acotado a MAX_POOL_CAPACITY
+deuda: delta p99 no reproducible (ruido >2x) - documentado, no vendido como mejora
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1061 ===
+Campaign ID: 9248d713-7ca8-422d-9ce1-cdad590f776a
+Objetivo activo: FIND-1061: metricas del pool y del rate limiter
+Estado: completed
+Última acción: Ronda 1 CHANGES-REQUIRED (governor sin cubrir, review pre-rellenada, contador muerto, histograma sin test) -> a580d779a; ronda 2 APPROVE -> optional del inc acotado + nits en 6c08638fb.
+Resultado: OK
+Próxima acción: Ultima tarea del plan: cierre completo y archivo del plan 10/10
+Contrato: verificacion: nextest --features server,prometheus -E test(connection_pool) 5 passed; check en default/server/server+prometheus 0; fmt 0; review ronda 2 APPROVE
+evidencia:
+  - claim: los contadores incrementan en ramas reales y el 429 cubre ambos productores; evidencia: tests no vacuos del contador y del histograma + revision fresca; confianza: alta
+artefactos: src/metrics/core/registry.rs, src/connection_pool.rs, src/server/{middleware,router}.rs, docs/dev/tasks/FIND-1061.md
+invariantes: sin labels (cardinalidad acotada); no-op sin feature; semantica de PoolError intacta
+deuda: ninguna
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
