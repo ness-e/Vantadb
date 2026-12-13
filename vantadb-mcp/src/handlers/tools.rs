@@ -1446,10 +1446,10 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             set
         }
         Full => {
-            // Full profile (86 listed tools, measured 2026-12-06 —
+            // Full profile (87 listed tools, measured 2026-12-13 —
             // `initialize` derives the count from `listed_tool_count`, never
-            // from this comment): all listed base + extended families. The 6 absorbed `code_*` projections stay dispatch-only
-            // (WIRE-02) — the listed code surface is `code_search` + `code_explore`.
+            // from this comment): all listed base + extended families. The 9 absorbed `code_*` projections stay dispatch-only
+            // (WIRE-02) — the listed code surface is `code_search`/`code_explore`/`code_index`/`code_watch`.
             // Add all base tools (already in memory_tools) plus extended modules
             let dev_tools = [
                 "get_node_neighbors",
