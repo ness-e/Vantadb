@@ -22,14 +22,24 @@
 // WHERE IT RUNS
 //   Locally:  node scripts/docs/check-cli-commands.mjs
 //             node scripts/docs/check-cli-commands.mjs path/to/draft.md
+//             node scripts/docs/check-cli-commands.mjs --against-tag [vX.Y.Z]
 //   CI:       .github/workflows/docs-gates.yml, job `packaging-and-cli-docs`
 //
+// FIND-946 (`--against-tag`): the gate above validates against the working
+// tree's cli.rs, so it approves a documented command that only exists on
+// `main` (e.g. `vanta-cli mcp init` before v0.9.0 shipped it). The optional
+// `--against-tag [tag]` pass re-evaluates the same docs against the cli.rs
+// AT that tag (default: latest `v*` tag) and WARNS — never fails — for every
+// command that resolves today but not in the published release.
+//
 // USAGE / EXIT CODES
-//   node scripts/docs/check-cli-commands.mjs [files…] [--self-test]
-//   0 = every command line resolves against src/cli.rs
+//   node scripts/docs/check-cli-commands.mjs [files…] [--self-test] [--against-tag [tag]]
+//   0 = every command line resolves against src/cli.rs (--against-tag
+//       warnings do not change the exit code)
 //   1 = GATE FAILED — an unknown subcommand or a flag outside its variant's scope
 //   2 = cannot evaluate (cli.rs unreadable, `enum Commands` not found) — NOT a pass
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { abs, ROOT } from "./lib.mjs";
 import { isAbsolute, relative } from "node:path";
@@ -513,6 +523,42 @@ export function evaluate({ docs, model }) {
   return { checked, rows, failures, skips, pass: failures.length === 0 };
 }
 
+// ---------------------------------------------------------- --against-tag pass
+
+/**
+ * Commands that resolve against HEAD but not against the tag model: the
+ * documented command exists today but not in the published release.
+ * Matched by (path, line, text) so the two evaluations stay comparable.
+ */
+export function tagWarnings(headResult, tagResult) {
+  const failedAtTag = new Set(tagResult.failures.map((f) => `${f.path}:${f.line}:${f.text}`));
+  return headResult.rows
+    .filter((r) => r.ok && failedAtTag.has(`${r.path}:${r.line}:${r.text}`))
+    .map((r) => {
+      const f = tagResult.failures.find(
+        (x) => x.path === r.path && x.line === r.line && x.text === r.text,
+      );
+      return { ...r, message: f ? f.message : "does not resolve at the tag" };
+    });
+}
+
+/** `src/cli.rs` as of `tag`, via `git show`. Throws when the tag/path is absent. */
+export function cliSourceAtTag(tag) {
+  return execFileSync("git", ["show", `${tag}:${CLI_SOURCE}`], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+}
+
+/** The requested tag, or the latest `v*` release tag when none was given. */
+export function resolveTag(explicit) {
+  if (explicit) return explicit;
+  return execFileSync("git", ["describe", "--tags", "--abbrev=0"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  }).trim();
+}
+
 // ---------------------------------------------------------------- self-test
 
 const FIXTURE_CLI = `
@@ -701,6 +747,26 @@ function selfTest() {
     assert(r.pass, "the fenced command is valid");
     assert(r.checked === 1, `expected 1 checked, got ${r.checked}`);
   });
+  check(
+    "tag: a command that resolves today but not at the tag is a warning, not the gate's verdict",
+    () => {
+      // A fixture "release" whose McpCommand has no `init` (the v0.9.0 shape).
+      const oldSrc = FIXTURE_CLI.replace(
+        /pub enum McpCommand \{[\s\S]*?\n\}/,
+        "pub enum McpCommand {\n    /// Old release: call only\n    Call,\n}",
+      );
+      const oldModel = buildModel(oldSrc);
+      const docs = [{ path: "fixture.md", text: "```sh\nvanta-cli mcp init --profile brain\n```" }];
+      const head = evaluate({ docs, model });
+      const atTag = evaluate({ docs, model: oldModel });
+      assert(head.pass, "the command resolves against HEAD");
+      assert(!atTag.pass, "the same command must NOT resolve against the old release");
+      const warns = tagWarnings(head, atTag);
+      assert(warns.length === 1, `expected 1 tag warning, got ${warns.length}`);
+      assert(warns[0].line === 2, `warning must carry the doc line, got ${warns[0].line}`);
+    },
+  );
+
   check("fences: a bad command inside a fence is reported with its line number", () => {
     const md = ["# t", "", "```sh", "vanta-cli mcp --profile brain", "```"].join("\n");
     const r = evaluate({ docs: [{ path: "fixture.md", text: md }], model });
@@ -728,6 +794,8 @@ const USAGE = [
   "  (no args)            gate: the 4 user docs",
   "  <file>…              gate: those files instead (drafts, new docs)",
   "  --self-test          built-in assertions, synthetic cli.rs, no repo files",
+  "  --against-tag [tag]  also warn (never fail) when a documented command does",
+  "                       not exist at <tag> (default: latest v* tag)",
   "",
   "exit: 0 ok · 1 gate failed · 2 cannot evaluate (not a pass)",
 ].join("\n");
@@ -740,7 +808,29 @@ function main() {
   }
   if (args.includes("--self-test")) return selfTest() ? 0 : 1;
 
-  const unknown = args.filter((a) => a.startsWith("--"));
+  // --against-tag [tag]: optional pass that WARNS (never fails) for commands
+  // absent from the published release. A following non-flag, non-.md token is
+  // the tag; anything else means "latest v* tag".
+  let againstTag = null;
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--against-tag") {
+      const next = args[i + 1];
+      if (next && !next.startsWith("-") && !next.endsWith(".md")) {
+        againstTag = next;
+        i++;
+      } else {
+        againstTag = "";
+      }
+    } else if (a.startsWith("--against-tag=")) {
+      againstTag = a.slice("--against-tag=".length);
+    } else {
+      rest.push(a);
+    }
+  }
+
+  const unknown = rest.filter((a) => a.startsWith("--"));
   if (unknown.length) {
     console.error(`unknown argument(s): ${unknown.join(", ")}\n`);
     console.error(USAGE);
@@ -760,7 +850,7 @@ function main() {
     return 2;
   }
 
-  const paths = args.length ? args : DOC_TARGETS;
+  const paths = rest.length ? rest : DOC_TARGETS;
   const docs = [];
   for (const p of paths) {
     const full = isAbsolute(p) ? p : abs(p);
@@ -792,6 +882,35 @@ function main() {
       `${result.failures.length} failure(s); ${result.skips.length} line(s) mentioned the binary ` +
       `but showed no command (JSON fragments, paths, shell fragments).`,
   );
+
+  // FIND-946: --against-tag warnings never change the exit code.
+  if (againstTag !== null) {
+    let tag;
+    let tagModel;
+    try {
+      tag = resolveTag(againstTag || undefined);
+      tagModel = buildModel(cliSourceAtTag(tag));
+      if (!tagModel.root) throw new Error(`no \`pub enum Commands\` in ${CLI_SOURCE} at ${tag}`);
+    } catch (e) {
+      console.error(
+        `DEGRADED (exit 2): cannot read ${CLI_SOURCE} at tag '${againstTag || "(latest)"}': ${
+          e.message
+        }`,
+      );
+      return 2;
+    }
+    const warns = tagWarnings(result, evaluate({ docs, model: tagModel }));
+    if (warns.length) {
+      console.log(
+        `\nWARN (--against-tag ${tag}): ${warns.length} documented command(s) do not exist in the published release:`,
+      );
+      for (const w of warns) console.log(`  ${w.path}:${w.line}: ${w.message}  $ ${w.text}`);
+    } else {
+      console.log(
+        `\nOK (--against-tag ${tag}): every checked command also resolves in the published release.`,
+      );
+    }
+  }
 
   if (!result.pass) {
     console.log(
