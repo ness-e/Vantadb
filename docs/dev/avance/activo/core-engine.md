@@ -2763,3 +2763,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** alloc_zeroed con layout 0 es UB: early-return con dangling 4-alineado, Drop salta dealloc, test del contrato.
 - **Resultado:** ✅
 - **Commit:** 47cd5338d + ec366884c (nit del review)
+
+### FIND-1059: HashSet de visitados reciclado del pool por hilo
+- **Fecha:** 2026-12-12
+- **Objetivo:** eliminar 1 alloc/query en search_nearest reutilizando el set desde un pool thread-local acotado.
+- **Resultado:** ✅ (recall canonico identico 0.9046; delta p99 no reproducible por ruido >2x)
+- **Commit:** c4f19d8c5 + 030bc6e57 + b8a1b5f97
