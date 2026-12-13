@@ -116,4 +116,27 @@ describe("TS-01: GraphBfsResult shape real (wire = bigint[] of u128 node IDs)", 
       db.deleteNode(big);
     }
   });
+
+  it("FIND-1024: getNode/query fields are plain Records, not Maps (WASM boundary)", () => {
+    db.insertNode(200, "probe-node", [0.1, 0.0], { kind: "probe", n: 7 });
+    db.query('INSERT NODE#201 TYPE Probe { kind: "probe", n: 7 }');
+    try {
+      const node = db.getNode(200);
+      expect(node).not.toBeNull();
+      expect(node!.fields).not.toBeInstanceOf(Map);
+      expect(Object.keys(node!.fields)).toEqual(expect.arrayContaining(["kind", "n"]));
+      expect(node!.fields.kind).toEqual({ String: "probe" });
+      expect(node!.fields.n).toEqual({ Int: 7 });
+
+      const result = db.query("SELECT * FROM Probe");
+      const read = result.Read ?? [];
+      const found = read.find((r) => r.id === "201");
+      expect(found).toBeDefined();
+      expect(found!.fields).not.toBeInstanceOf(Map);
+      expect(found!.fields.kind).toEqual({ String: "probe" });
+    } finally {
+      db.deleteNode(200);
+      db.deleteNode(201);
+    }
+  });
 });

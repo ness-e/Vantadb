@@ -8,7 +8,7 @@ import type {
 
 import { DbError, ERROR_CODES, wrapWasmError } from "./errors.js";
 import { _mapRecord, buildSearchRequestBase } from "./guards.js";
-import { normalizeMetadata, normalizeValue, toFilterItems } from "./metadata.js";
+import { fieldsToRecord, normalizeMetadata, normalizeValue, toFilterItems } from "./metadata.js";
 
 import type {
   AstJson,
@@ -1561,7 +1561,15 @@ export class Client {
    */
   query(query: string): QueryResult {
     this._assertOpen();
-    return this._wasm("query", () => this.inner.query(toWireString(query, "query: iql")));
+    return this._wasm("query", () => {
+      const result = this.inner.query(toWireString(query, "query: iql")) as QueryResult;
+      // FIND-1024: WASM `Read` nodes carry `fields` as a Map; the contract
+      // is a plain Record on both backends (see fieldsToRecord).
+      if (result.Read) {
+        result.Read = result.Read.map((n) => ({ ...n, fields: fieldsToRecord(n.fields) }));
+      }
+      return result;
+    });
   }
 
   /**
@@ -1667,6 +1675,9 @@ export class Client {
       // — tagged `Value` fields, `target` edges, `Hot|Cold` only, string `last_accessed`).
       // Normalize `last_accessed` to number and edge targets to bigint to match `NodeRecord`.
       const node = raw as unknown as NodeRecord;
+      // FIND-1024: WASM serializes `fields` as a Map; expose the plain
+      // Record the type promises (native already returns one).
+      node.fields = fieldsToRecord(node.fields);
       node.last_accessed =
         typeof (node as { last_accessed: unknown }).last_accessed === "string"
           ? Number(node.last_accessed)
@@ -1742,6 +1753,7 @@ export class Client {
       // (same SDK contract as getNode).
       return raw.map((node) => ({
         ...node,
+        fields: fieldsToRecord(node.fields),
         last_accessed:
           typeof (node as { last_accessed: unknown }).last_accessed === "string"
             ? Number(node.last_accessed)

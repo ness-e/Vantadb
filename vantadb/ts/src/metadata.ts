@@ -28,6 +28,19 @@ export function normalizeMetadata(m?: MetadataInput | null): Metadata | undefine
   return out;
 }
 
+/**
+ * FIND-1024: the WASM binding serializes node `fields` as a JS `Map`
+ * (serde-wasm-bindgen), while the SDK contract — and the native backend —
+ * is a plain `Record<string, Value>`. Convert at the boundary so both
+ * backends return the shape the types promise. Values are already in
+ * tagged wire form and pass through untouched.
+ */
+export function fieldsToRecord(fields: unknown): Record<string, Value> {
+  if (fields instanceof Map) return Object.fromEntries(fields) as Record<string, Value>;
+  if (fields !== null && typeof fields === "object") return fields as Record<string, Value>;
+  return {};
+}
+
 /** A filter item after normalization: `value` is always the tagged `Value` wire form. */
 export interface NormalizedFilterItem {
   field: string;
