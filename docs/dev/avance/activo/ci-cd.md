@@ -1762,3 +1762,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** pin vantadb-py >=workspace,<next-minor en los 9 adapters; el sync exige ambas cotas y test_pins deriva de la version workspace.
 - **Resultado:** ✅
 - **Commit:** 3e923b449 + b7e8fd3eb
+
+### FIND-940: el guard de tests ejecutados distingue el cancelled de infra del provocado
+- **Fecha:** 2026-12-13
+- **Objetivo:** un job cancelado sin steps por pool caido no enciende el required; una cancelacion provocada o del run entero sigue en rojo.
+- **Resultado:** ✅
+- **Commit:** 03178474f + 1b63fc5e3 + 186f0563f

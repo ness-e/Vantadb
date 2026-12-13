@@ -1,7 +1,7 @@
 ---
 title: "FIND-940: el guard distingue cancelled de infraestructura de cancelación provocada"
 kind: task
-status: active
+status: completed
 description: "Un job cancelado porque GitHub nunca le asignó runner encendía el required rojo igual que un skip. El guard ahora consulta los steps del job vía API: sin steps es infra (verde con aviso), con steps es provocada (rojo), y sin respuesta de la API sigue fail-closed."
 ---
 
@@ -13,7 +13,7 @@ description: "Un job cancelado porque GitHub nunca le asignó runner encendía e
 - **Fuente:** fila `FIND-940` del Backlog
 - **Esfuerzo:** 🟡 2-3h · **Prioridad:** 🟠 Alta · **Tipo:** CI
 - **Medición:** guard `Tests Executed` en `.github/workflows/ci-rust.yml:1112`, lógica `success|failure` como ejecutado en `:1186` pre-fix (2026-12-13); el `cancelled` por pool de macOS es la medición de la fila sobre el run `f7adc6166`
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE ronda 2, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md (sesión). Ejecución inline; review fresco al cierre si la cuota lo permite.
 
@@ -62,7 +62,7 @@ Sin deuda nueva; el guard gana un diagnóstico que ya existía en la anotación 
 - **Premisa (H-07):** confirmada por API real (run `f7adc6166`: job macOS cancelled con 0 steps; el rojo era del guard).
 - **Enfoque:** correcto y fail-closed en todas las ramas dudosas, pero (a) faltaba `actions: read` en los permisos del job para la consulta nueva y (b) `steps==0` no discrimina un run ENTERO cancelado (mismo shape) — el gate ahora exige además `run.conclusion != cancelled`.
 - **Cómo se probó:** 8 invocaciones del revisor (YAML parseado; actionlint colgado en su sesión también) + simulación propia 6/6 casos con el gate nuevo.
-- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (R1 permisos, R2 discriminación por conclusión). Fixes aplicados el 2026-12-13; confirmación ronda 2 cazó que `run.conclusion` es null mientras el guard corre (vive dentro de la cancelación): gate reemplazado por conteo en banda (`cancelled_count < 3`), verificado con simulación de 6 casos. Re-confirmación pendiente.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (R1 permisos, R2 discriminación por conclusión). Fixes aplicados el 2026-12-13; confirmación ronda 2 cazó que `run.conclusion` es null mientras el guard corre (vive dentro de la cancelación): gate reemplazado por conteo en banda (`cancelled_count < 3`), verificado con simulación de 6 casos. Confirmación ronda 2 ✅ APPROVE (sesión `ses_d8ea89028ffeEngekqatin7G3x`): YAML parsea, `run_conclusion` eliminado (0 ocurrencias), simulación de 9 casos del revisor correcta; observación no bloqueante: un run cancelado tras terminar ≥1 suite sigue leyendo GREEN (sin señal in-band; riesgo residual bajo porque las suites canceladas son required checks).
 
 ## Notas
 
