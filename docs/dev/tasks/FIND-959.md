@@ -25,13 +25,13 @@ description: "Los crates standalone (providers/*, vantadb/native) tienen lock pr
 
 ## Contrato
 
-`sync-workspace-version.mjs --check` falla nombrando el lock cuando la versión propia de un `Cargo.lock` standalone difiere del workspace, y `--write` la resincroniza (verificado: drift sembrado → DRIFT nombrado exit 1; restaurado → verde).
+`sync-workspace-version.mjs --check` falla nombrando el lock cuando CUALQUIER entrada interna (propia o path-dep al workspace) difiere del workspace, y `--write` resincroniza todas; tras un `--write`, `cargo check --locked` pasa en cada crate standalone. Los locks entran además en el `git add` de `release.yml`.
 
 ## Spec
 
 | # | Decisión | Resolución |
 |---|---|---|
-| 1 | ¿Qué locks entran? | Los 4 cuyo crate propio sigue la versión workspace: `providers/{openai,ollama,litellm}` + `vantadb/native`. Fuera: raíz (cargo lo mantiene), `fuzz/` (0.0.0 por diseño), threads-kernel (0.1.0 propio). Por evidencia (versiones en cada Cargo.toml). |
+| 1 | ¿Qué locks entran? | Todo lock standalone con entradas internas que bumpean con el workspace: `providers/*`, `vantadb/native` y `fuzz/` (su propio 0.0.0 no es interno, pero su entrada `vantadb` sí stalea). Fuera: raíz (cargo lo mantiene) y threads-kernel (sin entrada interna). Conjunto interno derivado de los members del root Cargo.toml en runtime. Por evidencia. |
 | 2 | ¿Transform textual o regenerar con cargo? | Textual acotado al bloque del crate propio: los crates propios son de ruta (sin checksum en el lock) y el resto del grafo no cambia con un bump de versión propia. Por evidencia (formato del lock). |
 
 ## Invariantes de dominio
@@ -47,7 +47,8 @@ Sin deuda nueva; se cierra el hueco medido en el PR #295 (7 rojos por esta causa
 
 1. ✅ `parseLockOwnVersion`/`transformLockVersion` + 4 specs de lock en `buildTargetSpecs`.
 2. ✅ Self-test: parse/transform del bloque propio sin tocar paquetes ajenos + cobertura de specs (2 checks nuevos, 20/20).
-3. ✅ `--check` verde (25 targets) · negativo: drift sembrado en `vantadb-ollama` → `DRIFT providers/ollama/Cargo.lock: found '0.9.0', expected '0.10.0'` exit 1; restaurado → verde.
+3. ✅ `--check` verde (26 targets) · negativo: drift sembrado → `DRIFT <lock>: ...@<versión vieja>` exit 1; restaurado → verde.
+4. ✅ Post-review (ronda 1): el transform ahora reescribe TODAS las entradas internas sin `source` (propia + path-deps `vantadb`/`vanta-memory`/`vantadb-ffi-core`…), `fuzz/` entra al mecanismo, y los 5 locks se agregan al `git add` explícito de `release.yml` (sin eso el fix no viajaba en el commit de release).
 
 ## Definition of Done
 
@@ -59,8 +60,11 @@ Sin deuda nueva; se cierra el hueco medido en el PR #295 (7 rojos por esta causa
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only, sesión `ses_d91049510ffecP2kpH8tG6j1ze`) — 2026-12-13.
+- **Premisa (H-07):** confirmada (0 menciones pre-fix; negativo propio del revisor con otro lock).
+- **Enfoque:** el loop fail-closed existente juzga bien los locks, pero el alcance del transform era insuficiente: (1) `release.yml` no stagea los locks (fix inerte en release), (2) solo cubría la entrada propia y `--locked` exige también las path-deps internas — evidencia mecánica del revisor (réplica offline: exit 101 sin bumpear la path-dep, 0 con ella).
+- **Cómo se probó:** self-test + `--check` 26 targets exit 0 + negativo sembrado por ejecutor y revisor.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (Critical: inert en release + transform incompleto; Required: contrato sub-especificado y falso verde del `--check`). Fixes aplicados el 2026-12-13 (entradas internas completas, fuzz incluido, locks al `git add` de release); confirmación pendiente.
 
 ## Notas
 

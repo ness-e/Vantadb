@@ -263,7 +263,7 @@ $gates = @(
     @{
         # FIND-958: a manifest bump that misses one of the 21 sync targets
         # otherwise travels to GitHub and reds ~10 checks (PR #295). 0.1 s.
-        Id = "version-sync"; Desc = "workspace version coherence (21 manifests)"
+        Id = "version-sync"; Desc = "workspace version coherence across manifests and standalone locks"
         File = "node"; Args = @("scripts/docs/sync-workspace-version.mjs", "--check")
         Subject = $null   # own census line: "OK: All N manifests synchronized"
     },

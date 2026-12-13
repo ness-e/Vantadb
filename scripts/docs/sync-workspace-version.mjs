@@ -184,26 +184,71 @@ export function transformCargoPkgToml(text, newVersion) {
 }
 
 // Standalone Cargo.lock (FIND-959): crates that are NOT workspace members
-// (providers/*, vantadb/native) carry their own lock. Their Cargo.toml is
-// synced above, but the lock keeps the OLD own-package version, and CI
-// compiles them with --locked, so the drift only surfaces 40 min into CI.
-// The check is the own-package entry's version vs the workspace version;
-// the transform rewrites only that entry's version line (path crates have
-// no checksum in the lock, so the textual bump is the whole sync).
-export function parseLockOwnVersion(text, crateName) {
-  for (const block of text.split("[[package]]")) {
-    if (!new RegExp(`^name = "${crateName}"$`, "m").test(block)) continue;
-    const m = /^version = "([^"]+)"/m.exec(block);
-    return m ? m[1] : null;
-  }
-  return null;
+// (providers/*, vantadb/native, fuzz) carry their own lock. Their Cargo.toml
+// is synced above, but the lock keeps OLD versions for every workspace-tracked
+// package it records (the own package AND the path-deps to vantadb,
+// vanta-memory, ...), and CI compiles them with --locked, so the drift only
+// surfaces 40 min into CI. A lock entry with NO `source` line is a path
+// crate; the syncable set is the workspace members plus the standalone
+// crates whose version is the workspace version (defaults below; main()
+// re-derives the member half from the root Cargo.toml). Path crates have
+// no checksum in the lock, so rewriting their version lines IS the sync.
+export const INTERNAL_CRATES_DEFAULT = [
+  "vantadb",
+  "vantadb_py",
+  "vantadb-server",
+  "vantadb-mcp",
+  "vantadb-wasm",
+  "vantadb-ffi-core",
+  "vanta-memory",
+  "vanta-proxy",
+  "vantadb-code",
+  "vantadb-node",
+  "vantadb-openai",
+  "vantadb-ollama",
+  "vantadb-litellm",
+];
+
+function lockBlocks(text) {
+  return text.split("[[package]]");
 }
 
-export function transformLockVersion(text, crateName, newVersion) {
-  return text.replace(
-    new RegExp(`(\\[\\[package\\]\\]\\nname = "${crateName}"\\nversion = )"[^"]+"`),
-    `$1"${newVersion}"`,
-  );
+function lockBlockNameVersion(block) {
+  const name = /^name = "([^"]+)"/m.exec(block)?.[1];
+  const version = /^version = "([^"]+)"/m.exec(block)?.[1];
+  return { name, version };
+}
+
+/**
+ * Drift report for a lock: `expected` when every internal entry matches,
+ * else "name@version,..." for the drifted ones, or null when the lock has
+ * no internal entry at all (cannot be judged).
+ */
+export function parseLockInternalDrift(text, internalCrates, expected) {
+  const set = new Set(internalCrates);
+  const drifted = [];
+  let seen = false;
+  for (const block of lockBlocks(text)) {
+    if (/^source = /m.test(block)) continue;
+    const { name, version } = lockBlockNameVersion(block);
+    if (!name || !set.has(name)) continue;
+    seen = true;
+    if (version !== expected) drifted.push(`${name}@${version ?? "(none)"}`);
+  }
+  if (!seen) return null;
+  return drifted.length ? drifted.join(",") : expected;
+}
+
+export function transformLockInternalVersions(text, internalCrates, newVersion) {
+  const set = new Set(internalCrates);
+  return lockBlocks(text)
+    .map((block) => {
+      if (/^source = /m.test(block)) return block;
+      const { name } = lockBlockNameVersion(block);
+      if (!name || !set.has(name)) return block;
+      return block.replace(/^version = "[^"]+"/m, `version = "${newVersion}"`);
+    })
+    .join("[[package]]");
 }
 
 export function transformSurfaceManifest(text, newVersion) {
@@ -368,7 +413,7 @@ export function runRegenerationSteps({
 
 // --------------------------------------------------------------- evaluation
 
-export function buildTargetSpecs(workspaceVersion) {
+export function buildTargetSpecs(workspaceVersion, internalCrates = INTERNAL_CRATES_DEFAULT) {
   const expectedBound = getPyprojectExpectedBound(workspaceVersion);
   const specs = [
     {
@@ -428,22 +473,27 @@ export function buildTargetSpecs(workspaceVersion) {
     });
   }
 
-  // FIND-959: standalone locks of the crates whose version IS the workspace
-  // version (providers/* + vantadb/native). Deliberately excluded: root
-  // Cargo.lock (workspace lock, maintained by cargo itself), fuzz/ (own
-  // version 0.0.0 by design) and vantadb/wasm/threads-kernel/ (own 0.1.0).
-  for (const [crateDir, crateName] of [
-    ["providers/openai", "vantadb-openai"],
-    ["providers/ollama", "vantadb-ollama"],
-    ["providers/litellm", "vantadb-litellm"],
-    ["vantadb/native", "vantadb-node"],
+  // FIND-959: standalone locks of every crate OUTSIDE the workspace that
+  // records workspace-tracked packages (providers/*, vantadb/native, fuzz/).
+  // Deliberately excluded: root Cargo.lock (workspace lock, maintained by
+  // cargo itself) and vantadb/wasm/threads-kernel/ (no internal entry to
+  // sync; own version 0.1.0 by design). fuzz/ IS included: its own package
+  // version (0.0.0) is not in the internal set, but its `vantadb` path-dep
+  // entry stale-drifts exactly like the providers' locks.
+  for (const crateDir of [
+    "providers/openai",
+    "providers/ollama",
+    "providers/litellm",
+    "vantadb/native",
+    "fuzz",
   ]) {
     specs.push({
       name: `${crateDir}/Cargo.lock`,
       relPath: `${crateDir}/Cargo.lock`,
       expected: workspaceVersion,
-      parse: (content) => parseLockOwnVersion(content, crateName),
-      transform: (content, newVersion) => transformLockVersion(content, crateName, newVersion),
+      parse: (content) => parseLockInternalDrift(content, internalCrates, workspaceVersion),
+      transform: (content, newVersion) =>
+        transformLockInternalVersions(content, internalCrates, newVersion),
     });
   }
 
@@ -835,8 +885,16 @@ export function selfTest() {
     },
   );
 
-  // FIND-959: standalone lock own-version parse/transform + spec coverage.
-  check("lock: parse reads the OWN package version out of a Cargo.lock", () => {
+  function parseLockOwnVersionSafe(text, crateName) {
+    for (const block of text.split("[[package]]")) {
+      if (!new RegExp(`^name = "${crateName}"$`, "m").test(block)) continue;
+      return /^version = "([^"]+)"/m.exec(block)?.[1] ?? null;
+    }
+    return null;
+  }
+
+  // FIND-959: internal-entry drift parse/transform + lock spec coverage.
+  check("lock: drift reports every stale INTERNAL entry, transform bumps only those", () => {
     const lock = [
       "# This file is automatically @generated by Cargo.",
       "version = 4",
@@ -847,36 +905,51 @@ export function selfTest() {
       'source = "registry+https://github.com/rust-lang/crates.io-index"',
       "",
       "[[package]]",
+      'name = "vantadb"',
+      'version = "0.9.0"',
+      "",
+      "[[package]]",
       'name = "vantadb-openai"',
       'version = "0.9.0"',
       "dependencies = [",
-      ' "ahash",',
+      ' "vantadb",',
       "]",
       "",
     ].join("\n");
+    const internal = ["vantadb", "vantadb-openai"];
     assert(
-      parseLockOwnVersion(lock, "vantadb-openai") === "0.9.0",
-      `got ${parseLockOwnVersion(lock, "vantadb-openai")}`,
+      parseLockInternalDrift(lock, internal, "0.10.0") === "vantadb@0.9.0,vantadb-openai@0.9.0",
+      `got ${parseLockInternalDrift(lock, internal, "0.10.0")}`,
     );
-    const out = transformLockVersion(lock, "vantadb-openai", "0.10.0");
-    assert(parseLockOwnVersion(out, "vantadb-openai") === "0.10.0", "transform did not bump");
-    assert(parseLockOwnVersion(out, "ahash") === "0.8.12", "a foreign package changed");
-    assert(parseLockOwnVersion(lock, "missing-crate") === null, "absent crate must be null");
+    const out = transformLockInternalVersions(lock, internal, "0.10.0");
+    assert(
+      parseLockInternalDrift(out, internal, "0.10.0") === "0.10.0",
+      "transform did not bump every internal entry",
+    );
+    assert(
+      parseLockOwnVersionSafe(out, "ahash") === "0.8.12",
+      "a foreign (registry) package changed",
+    );
+    assert(
+      parseLockInternalDrift(lock, ["not-present"], "0.10.0") === null,
+      "a lock without internal entries cannot be judged (null)",
+    );
   });
-  check("lock: buildTargetSpecs covers the 4 standalone locks (not fuzz/threads-kernel)", () => {
+  check("lock: buildTargetSpecs covers the 5 standalone locks (not root/threads-kernel)", () => {
     const names = buildTargetSpecs("0.10.0").map((s) => s.relPath);
     for (const p of [
       "providers/openai/Cargo.lock",
       "providers/ollama/Cargo.lock",
       "providers/litellm/Cargo.lock",
       "vantadb/native/Cargo.lock",
+      "fuzz/Cargo.lock",
     ]) {
       assert(names.includes(p), `missing lock spec ${p}`);
     }
-    assert(!names.includes("fuzz/Cargo.lock"), "fuzz lock must stay out (own 0.0.0 version)");
+    assert(!names.includes("Cargo.lock"), "the workspace root lock stays out (cargo maintains it)");
     assert(
       !names.includes("vantadb/wasm/threads-kernel/Cargo.lock"),
-      "threads-kernel lock must stay out (own 0.1.0 version)",
+      "threads-kernel lock must stay out (no internal entry; own 0.1.0 version)",
     );
   });
 
@@ -935,7 +1008,31 @@ if (!workspaceVersion) {
 console.log(`Workspace version: ${workspaceVersion} (from Cargo.toml)`);
 console.log(`Mode: ${writeMode ? "WRITE (sync to disk)" : "CHECK (read-only audit)"}\n`);
 
-const specs = buildTargetSpecs(workspaceVersion);
+// FIND-959: derive the internal-crate set from the workspace members so a
+// new member crate is covered without editing this script. Standalone
+// crates whose version IS the workspace version are appended explicitly.
+function deriveInternalCrates() {
+  const names = new Set(["vantadb-node", "vantadb-openai", "vantadb-ollama", "vantadb-litellm"]);
+  const m = /members\s*=\s*\[([\s\S]*?)\]/m.exec(cargoToml);
+  if (m) {
+    for (const dir of [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1])) {
+      try {
+        const manifest = readFileSync(
+          abs(dir === "." ? "Cargo.toml" : `${dir}/Cargo.toml`),
+          "utf8",
+        );
+        const name = /^name = "([^"]+)"/m.exec(manifest)?.[1];
+        if (name) names.add(name);
+      } catch {
+        // A member whose manifest cannot be read keeps the default set;
+        // the member's own Cargo.toml spec above already fails loud.
+      }
+    }
+  }
+  return names.size ? [...names] : INTERNAL_CRATES_DEFAULT;
+}
+
+const specs = buildTargetSpecs(workspaceVersion, deriveInternalCrates());
 let driftedCount = 0;
 let updatedCount = 0;
 let failedCount = 0;

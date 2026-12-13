@@ -147,11 +147,13 @@ jobs:
             # regenerations). If a target is added there, add it here too.
             git add -- \
               Cargo.toml \
+              fuzz/Cargo.lock \
               server.json \
               release-manifest.json \
               vantadb/ts/package.json \
               vantadb/ts/package-lock.json \
               vantadb/native/Cargo.toml \
+              vantadb/native/Cargo.lock \
               docs/api/openapi.yaml \
               docs/api/MCP.md \
               docs/api/SURFACE_MANIFEST.md \
@@ -171,8 +173,11 @@ jobs:
               integrations/ollama/pyproject.toml \
               integrations/openai/pyproject.toml \
               providers/openai/Cargo.toml \
+              providers/openai/Cargo.lock \
               providers/ollama/Cargo.toml \
-              providers/litellm/Cargo.toml
+              providers/ollama/Cargo.lock \
+              providers/litellm/Cargo.toml \
+              providers/litellm/Cargo.lock
             NEW_VER=$(node -e 'const fs=require("fs");const m=fs.readFileSync("Cargo.toml","utf8").match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);console.log(m[1]);')
             git commit -m "chore(release): sync monorepo surface manifests to v${NEW_VER}"
             # The checkout uses persist-credentials: false (RULES: least
