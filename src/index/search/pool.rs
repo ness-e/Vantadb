@@ -59,6 +59,18 @@ pub(super) fn give_visited(mut visited: HashSet<u128, RandomState>) {
     });
 }
 
+/// Test-only: sets `visited` cacheados ahora mismo (FIND-1059).
+#[cfg(test)]
+pub(super) fn tests_pooled_visited() -> usize {
+    VISITED_POOL.with(|p| p.borrow().len())
+}
+
+/// Test-only: vacía el pool de `visited` (FIND-1059).
+#[cfg(test)]
+pub(super) fn tests_drain_visited() {
+    VISITED_POOL.with(|p| p.borrow_mut().clear());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,11 +92,16 @@ mod tests {
             recycled.capacity() >= cap.min(64),
             "la capacidad se conserva"
         );
-        // Capacidad acotada como el pool de NeighborVec.
+        // Capacidad acotada como el pool de NeighborVec: sembrar 20 sets sin drenar.
+        VISITED_POOL.with(|p| p.borrow_mut().clear());
         for _ in 0..20 {
-            give_visited(take_visited());
+            give_visited(HashSet::default());
         }
-        assert!(VISITED_POOL.with(|p| p.borrow().len()) <= MAX_POOL_CAPACITY);
+        assert_eq!(
+            VISITED_POOL.with(|p| p.borrow().len()),
+            MAX_POOL_CAPACITY,
+            "VISITED_POOL no debe exceder MAX_POOL_CAPACITY"
+        );
         VISITED_POOL.with(|p| p.borrow_mut().clear());
     }
 

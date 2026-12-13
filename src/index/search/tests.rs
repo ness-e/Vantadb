@@ -39,6 +39,26 @@ fn test_search_nearest_empty_index() {
 }
 
 #[test]
+fn test_search_nearest_returns_visited_set_to_pool() {
+    // FIND-1059: el set `visited` debe volver al pool al terminar la búsqueda.
+    // Falla si se borra la devolución en `search_nearest` (el pool queda vacío).
+    // flat_threshold: None fuerza el path HNSW (el flat no crea el set).
+    let index = CPIndex::new_with_config(HnswConfig {
+        distance_metric: DistanceMetric::Cosine,
+        flat_threshold: None,
+        ..HnswConfig::default()
+    });
+    add_node(&index, 7, vec![1.0, 0.0, 0.0]);
+    super::pool::tests_drain_visited();
+    let _ = index.search_nearest(&[1.0, 0.0, 0.0], None, None, &ALL_BITSET, 5, None);
+    assert!(
+        super::pool::tests_pooled_visited() >= 1,
+        "el set visited debe devolverse al pool tras la búsqueda"
+    );
+    super::pool::tests_drain_visited();
+}
+
+#[test]
 fn test_search_nearest_single_node_cosine() {
     let index = make_index(DistanceMetric::Cosine);
     add_node(&index, 42, vec![1.0, 0.0, 0.0]);
