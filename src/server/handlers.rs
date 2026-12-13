@@ -122,15 +122,14 @@ pub async fn execute_query(
     let storage = state.storage.clone();
     let query = payload.query.clone();
 
-    let start = Instant::now();
     let join_res = tokio::task::spawn_blocking(move || {
         let executor = Executor::new(&storage);
         executor.execute_hybrid(&query)
     })
     .await;
-    // FND-07: feed the canonical query latency histogram (vanta_query_latency_ms)
-    // with real server-side execution time — no-op without the prometheus feature.
-    metrics::record_query_latency(start.elapsed().as_millis() as u64);
+    // FIND-1047: the QUERY_LATENCY sample is recorded once inside
+    // `Executor::execute_hybrid` (the funnel shared with MCP/embedded SDK);
+    // recording it here too would double-count every HTTP query.
 
     let execution_result = match join_res {
         Ok(r) => r,

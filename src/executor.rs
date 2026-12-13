@@ -393,18 +393,29 @@ impl<'a> Executor<'a> {
     }
 
     /// Parse and execute a hybrid (IQL) query string.
+    ///
+    /// FIND-1047: this is the single query funnel — HTTP handler, MCP tools,
+    /// Python/CLI bindings and the embedded SDK all route here — so the
+    /// canonical `QUERY_LATENCY` sample is recorded here, once per call
+    /// (success or error), instead of only in the HTTP handler. The handler
+    /// used to record it; embedded/MCP deployments were blind.
     #[tracing::instrument(skip(self), err)]
     pub fn execute_hybrid(&self, query_string: &str) -> Result<ExecutionResult> {
+        let started = std::time::Instant::now();
         let trimmed = query_string.trim_start();
-        if trimmed.starts_with('(') {
+        let result = if trimmed.starts_with('(') {
             Err(Error::Iql(ChainedError::msg(
                 "LISP query execution is not supported (archived 2024-06). Use IQL syntax instead - see docs/api/IQL.md.",
             )))
         } else {
             // FIND-722: one formatter for both paths — this used to build the
             // `IqlParse` inline, so a binding's `parse()` had no way to reuse it.
-            self.execute_statement(parse_iql(trimmed)?)
-        }
+            // (`and_then`, not `?`: a parse error must still publish its latency
+            // sample below, exactly as the HTTP handler did.)
+            parse_iql(trimmed).and_then(|statement| self.execute_statement(statement))
+        };
+        crate::metrics::record_query_latency(started.elapsed().as_millis() as u64);
+        result
     }
 
     /// Execute a pre-parsed statement against the storage engine.
@@ -1120,6 +1131,37 @@ mod tests {
         let ex = Executor::new(&storage);
         let err = ex.execute_hybrid("NOT_VALID_IQL").unwrap_err();
         assert!(matches!(err, Error::IqlParse { .. }));
+    }
+
+    /// FIND-1047: `execute_hybrid` is the single funnel (HTTP, MCP, embedded
+    /// SDK) — each call publishes exactly one `QUERY_LATENCY` sample, on
+    /// success and on parse error alike; the HTTP handler no longer
+    /// double-records.
+    #[cfg(feature = "prometheus")]
+    #[test]
+    #[serial_test::serial(metrics)]
+    fn test_execute_hybrid_records_query_latency_once_per_call() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        let hist = crate::metrics::QUERY_LATENCY
+            .as_ref()
+            .expect("histogram must be registered under the prometheus feature");
+        let before = hist.get_sample_count();
+
+        ex.execute_hybrid("FROM Doc")
+            .expect("empty select executes");
+        assert_eq!(
+            hist.get_sample_count(),
+            before + 1,
+            "exactly one sample per successful call"
+        );
+
+        let _ = ex.execute_hybrid("NOT_VALID_IQL").unwrap_err();
+        assert_eq!(
+            hist.get_sample_count(),
+            before + 2,
+            "parse errors publish a sample too (the handler recorded them)"
+        );
     }
 
     /// FIND-722: `parse_iql` is the single formatter — it returns exactly the
