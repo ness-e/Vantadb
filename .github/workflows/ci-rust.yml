@@ -1133,6 +1133,9 @@ jobs:
           WINDOWS: ${{ needs.test-windows.result }}
           MACOS: ${{ needs.test-macos.result }}
           ACTOR: ${{ github.actor }}
+          # FIND-940: the guard asks the API whether a cancelled suite ever got
+          # a runner (steps empty => infra, not a provoked cancellation).
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -1180,12 +1183,32 @@ jobs:
           fi
 
           failed=""
+          cancelled_infra=""
           for entry in "Tests (Linux)=${LINUX:-unknown}" "Tests (Windows)=${WINDOWS:-unknown}" "Tests (macOS)=${MACOS:-unknown}"; do
             job="${entry%=*}"
-            case "${entry##*=}" in
-              success|failure) echo "  ${job} -> ${entry##*=} (executed)" ;;
-              *) failed="${failed}${job} (${entry##*=}); "
-                 echo "::error::${job} reported '${entry##*=}' (actor ${ACTOR:-unknown}) - a required check satisfied by a skip measured nothing (FIND-787)" ;;
+            state="${entry##*=}"
+            case "${state}" in
+              success|failure) echo "  ${job} -> ${state} (executed)" ;;
+              cancelled)
+                # FIND-940: a suite cancelled BEFORE a runner acquired it
+                # (GitHub's hosted-pool outage, run f7adc6166) measured
+                # nothing for infra reasons — report it as infra, not as a
+                # code failure. A job cancelled after starting (steps
+                # present: concurrency or a human) stays RED. The API is
+                # the only source that can tell them apart; if it cannot
+                # answer, this stays fail-closed (treated as provoked).
+                steps=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+                  --jq "[.jobs[] | select(.name == \"${job}\") | (.steps | length)] | first // -1" 2>/dev/null || echo -1)
+                if [ "${steps}" = "0" ]; then
+                  cancelled_infra="${cancelled_infra}${job}; "
+                  echo "::warning::${job} was cancelled before a runner acquired it (infra, FIND-940) - reported as infra, not a code failure; re-run to execute it"
+                else
+                  failed="${failed}${job} (${state}, steps=${steps}); "
+                  echo "::error::${job} reported 'cancelled' after starting (steps=${steps}) - a provoked cancellation does not satisfy a required check (FIND-940)"
+                fi
+                ;;
+              *) failed="${failed}${job} (${state}); "
+                 echo "::error::${job} reported '${state}' (actor ${ACTOR:-unknown}) - a required check satisfied by a skip measured nothing (FIND-787)" ;;
             esac
           done
 
@@ -1193,7 +1216,11 @@ jobs:
             echo "::error::The required test suite did not execute: ${failed}fix the upstream cause and re-run - do not merge on a skip"
             exit 1
           fi
-          echo "All three required test suites executed"
+          if [ -n "$cancelled_infra" ]; then
+            echo "::warning::${cancelled_infra}cancelled by infrastructure before a runner was acquired (FIND-940) - guard green for the executed suites; re-run recommended so they execute for real"
+          else
+            echo "All three required test suites executed"
+          fi
 
   test-embedding-features:
     name: Tests (embeddings features)
