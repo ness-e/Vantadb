@@ -170,13 +170,22 @@ pub const SUPPORTED_CLIENTS: &[&str] = &["claude-code", "cursor", "windsurf", "o
 /// Resolves the default configuration file path for a supported IDE or coding client.
 ///
 /// Clients whose config lives in the home directory (`claude-code`, `cursor`,
-/// `windsurf`) return an error when neither `HOME` nor `USERPROFILE` carries a
-/// value, telling the caller to pass `--config` explicitly. A CWD-relative
+/// `windsurf`, `opencode`) return an error when neither `HOME` nor `USERPROFILE`
+/// carries a value, telling the caller to pass `--config` explicitly. A CWD-relative
 /// fallback used to be resolved here, and `mcp init` would write the client's
 /// config into whatever directory it was launched from and report success
-/// (FIND-751).
+/// (FIND-751). `opencode` had the same defect in project form: it resolved
+/// `.opencode/opencode.json` relative to the CWD, but OpenCode reads the user
+/// config at `$XDG_CONFIG_HOME/opencode/opencode.json` (or
+/// `~/.config/opencode/opencode.json`) — a project file must be an explicit
+/// `--config` choice, never the silent default (FIND-944).
 pub fn resolve_default_config_path(client: &str) -> Result<PathBuf> {
-    resolve_default_config_path_from(client, home_env(), Path::new(LOCAL_MCP_CONFIG).exists())
+    resolve_default_config_path_from(
+        client,
+        home_env(),
+        xdg_config_env(),
+        Path::new(LOCAL_MCP_CONFIG).exists(),
+    )
 }
 
 /// Project-scoped Claude Code config; when present it wins over the home one.
@@ -188,6 +197,11 @@ fn home_env() -> Option<OsString> {
     crate::utils::env_chain(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
 
+/// `XDG_CONFIG_HOME` (OpenCode's config root on Linux/macOS/Windows alike).
+fn xdg_config_env() -> Option<OsString> {
+    crate::utils::env_chain(std::env::var_os("XDG_CONFIG_HOME"), None)
+}
+
 /// Takes the home value and the local-config probe instead of reading the
 /// environment/filesystem so both branches are testable without `set_var` (racy
 /// under nextest) or a CWD-dependent test. Filters again on purpose: the test
@@ -195,9 +209,11 @@ fn home_env() -> Option<OsString> {
 fn resolve_default_config_path_from(
     client: &str,
     home: Option<OsString>,
+    xdg_config_home: Option<OsString>,
     local_mcp_exists: bool,
 ) -> Result<PathBuf> {
     let home = crate::utils::env_value(home).map(PathBuf::from);
+    let xdg_config_home = crate::utils::env_value(xdg_config_home).map(PathBuf::from);
 
     match client {
         "claude-code" => {
@@ -212,7 +228,14 @@ fn resolve_default_config_path_from(
             .join(".codeium")
             .join("windsurf")
             .join("mcp_config.json")),
-        "opencode" => Ok(PathBuf::from(".opencode").join("opencode.json")),
+        // FIND-944: the real user config dir, never a CWD-relative project file.
+        "opencode" => {
+            let config_root = match xdg_config_home {
+                Some(xdg) => xdg,
+                None => require_home(client, home)?.join(".config"),
+            };
+            Ok(config_root.join("opencode").join("opencode.json"))
+        }
         other => Err(Error::InvalidInput(format!(
             "Unsupported client '{other}'. Supported clients: {}",
             SUPPORTED_CLIENTS.join(", ")
@@ -542,14 +565,15 @@ mod tests {
     // success is reported.
     #[test]
     fn test_empty_home_never_resolves_a_cwd_relative_config() {
-        for client in ["cursor", "windsurf"] {
-            let absent = resolve_default_config_path_from(client, None, false);
+        for client in ["cursor", "windsurf", "opencode"] {
+            let absent = resolve_default_config_path_from(client, None, None, false);
             assert!(
                 absent.is_err(),
                 "{client}: an unset HOME must not resolve a config path"
             );
 
-            let empty = resolve_default_config_path_from(client, Some(OsString::new()), false);
+            let empty =
+                resolve_default_config_path_from(client, Some(OsString::new()), None, false);
             let msg = empty
                 .expect_err("an empty HOME must not resolve a CWD-relative config")
                 .to_string();
@@ -562,15 +586,16 @@ mod tests {
         // `claude-code` keeps its project-scoped `.mcp.json` branch, so it only
         // needs a home when no local config exists.
         assert!(
-            resolve_default_config_path_from("claude-code", None, false).is_err(),
+            resolve_default_config_path_from("claude-code", None, None, false).is_err(),
             "claude-code: an unset HOME must not resolve a CWD-relative config"
         );
         assert!(
-            resolve_default_config_path_from("claude-code", Some(OsString::new()), false).is_err(),
+            resolve_default_config_path_from("claude-code", Some(OsString::new()), None, false)
+                .is_err(),
             "claude-code: an empty HOME must not resolve a CWD-relative config"
         );
         assert_eq!(
-            resolve_default_config_path_from("claude-code", None, true).unwrap(),
+            resolve_default_config_path_from("claude-code", None, None, true).unwrap(),
             PathBuf::from(".mcp.json"),
             "the project-scoped config still wins without a home"
         );
@@ -585,14 +610,20 @@ mod tests {
         };
 
         assert_eq!(
-            resolve_default_config_path_from("cursor", Some(home.clone().into_os_string()), false)
-                .unwrap(),
+            resolve_default_config_path_from(
+                "cursor",
+                Some(home.clone().into_os_string()),
+                None,
+                false
+            )
+            .unwrap(),
             home.join(".cursor").join("mcp.json")
         );
         assert_eq!(
             resolve_default_config_path_from(
                 "windsurf",
                 Some(home.clone().into_os_string()),
+                None,
                 false
             )
             .unwrap(),
@@ -604,23 +635,76 @@ mod tests {
             resolve_default_config_path_from(
                 "claude-code",
                 Some(home.clone().into_os_string()),
+                None,
                 false
             )
             .unwrap(),
             home.join(".claude.json")
         );
+        assert_eq!(
+            resolve_default_config_path_from(
+                "opencode",
+                Some(home.clone().into_os_string()),
+                None,
+                false
+            )
+            .unwrap(),
+            home.join(".config").join("opencode").join("opencode.json")
+        );
     }
 
     #[test]
-    fn test_opencode_config_is_project_scoped_regardless_of_home() {
-        let expected = PathBuf::from(".opencode").join("opencode.json");
+    fn test_opencode_config_resolves_the_real_user_config_dir() {
+        // FIND-944: the default is the USER config OpenCode actually reads
+        // ($XDG_CONFIG_HOME/opencode/opencode.json, else ~/.config/opencode/),
+        // never a CWD-relative project file. A project config stays available
+        // only as an explicit --config choice.
+        let home = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\tester")
+        } else {
+            PathBuf::from("/home/tester")
+        };
         assert_eq!(
-            resolve_default_config_path_from("opencode", None, false).unwrap(),
-            expected
+            resolve_default_config_path_from(
+                "opencode",
+                Some(home.clone().into_os_string()),
+                None,
+                false
+            )
+            .unwrap(),
+            home.join(".config").join("opencode").join("opencode.json")
         );
+
+        let xdg = if cfg!(windows) {
+            PathBuf::from(r"C:\xdg")
+        } else {
+            PathBuf::from("/xdg")
+        };
         assert_eq!(
-            resolve_default_config_path_from("opencode", Some(OsString::new()), false).unwrap(),
-            expected
+            resolve_default_config_path_from(
+                "opencode",
+                None,
+                Some(xdg.clone().into_os_string()),
+                false
+            )
+            .unwrap(),
+            xdg.join("opencode").join("opencode.json"),
+            "XDG_CONFIG_HOME wins over HOME and needs no home at all"
+        );
+
+        assert!(
+            resolve_default_config_path_from("opencode", None, None, false).is_err(),
+            "no HOME and no XDG_CONFIG_HOME must not resolve a CWD-relative path"
+        );
+        assert!(
+            resolve_default_config_path_from(
+                "opencode",
+                Some(OsString::new()),
+                Some(OsString::new()),
+                false
+            )
+            .is_err(),
+            "empty HOME/XDG_CONFIG_HOME must not resolve a CWD-relative path"
         );
     }
 
