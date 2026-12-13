@@ -6,10 +6,12 @@ Supports glove-100-angular, sift-128-euclidean, and synthetic datasets.
 
 === Measurement-methodology notes (read before comparing numbers) ===
 
-1. INGEST TIMER = PUT CALLS + FLUSH ONLY (setup is not measured).
-   The measured region contains exactly the `put_batch_raw` calls and
-   `db.flush()`; client construction and Python-side payload preparation run
-   BEFORE the timer starts. Every insert chunk is kept below the engine's
+1. INGEST TIMER = PUT/ADD/UPLOAD CALLS + FLUSH ONLY; setup is timed
+   separately for every engine. The measured region contains exactly the
+   insert calls (+ `db.flush()` for VantaDB); client construction, collection
+   creation and Python-side payload preparation run BEFORE the timer and are
+   reported as `setup_time_ms` — no engine pays another's setup inside its
+   ingest number, and no engine's setup is invisible either (FIND-253). Every insert chunk is kept below the engine's
    incremental threshold (1000 nodes — InsertMode::Auto,
    src/storage/engine/ops.rs:50-59): a chunk >= 1000 nodes makes the SDK
    rebuild the vector index INSIDE `put_batch_raw`
@@ -270,10 +272,12 @@ def bench_vantadb(db_path, train_vectors, test_vectors, ground_truth, metric, to
 
     rss_start = get_current_rss()
     
-    # 0. Setup — NOT measured: opening the store and building the Python-side
-    #    payloads is harness bookkeeping, not engine ingest work. The Ingest
-    #    timer below isolates the put_batch_raw calls + flush (header item 1).
+    # 0. Setup — timed separately (setup_time_ms), as for every engine
+    #    (FIND-253): opening the store here; the Python-side payloads below
+    #    are harness bookkeeping built before any timer starts.
+    _setup_start = time.perf_counter()
     db = vantadb.Client(db_path)
+    setup_time = time.perf_counter() - _setup_start
     
     # VantaDB configuration check: map metric
     # The default distance metric on instantiation maps to cosine. Let's pass the parameter if supported
@@ -376,6 +380,7 @@ def bench_vantadb(db_path, train_vectors, test_vectors, ground_truth, metric, to
     return {
         "engine": "VantaDB",
         "ingest_throughput": len(train_vectors) / ingest_time,
+        "setup_time_ms": setup_time * 1000.0,
         "index_time_ms": index_time * 1000.0,
         "query_p50_ms": p50,
         "query_p99_ms": p99,
@@ -393,12 +398,16 @@ def bench_lancedb(db_path, train_vectors, test_vectors, ground_truth, metric, to
 
     rss_start = get_current_rss()
     
+    # 0. Setup — timed separately as for every engine (FIND-253): connect +
+    #    Python-side payload preparation (the tolist dicts) run BEFORE the
+    #    ingest timer; create_table below is the ingest call itself.
+    setup_start = time.perf_counter()
+    db = lancedb.connect(db_path)
+    data = [{"vector": vec.tolist(), "id": int(i)} for i, vec in enumerate(train_vectors)]
+    setup_time = time.perf_counter() - setup_start
+
     # 1. Ingestion
     start_time = time.perf_counter()
-    db = lancedb.connect(db_path)
-    
-    # Prepare data for insertion (list of dicts)
-    data = [{"vector": vec.tolist(), "id": int(i)} for i, vec in enumerate(train_vectors)]
     tbl = db.create_table("vectors", data=data, mode="overwrite")
     ingest_time = time.perf_counter() - start_time
     rss_after_ingest = get_current_rss()
@@ -471,6 +480,7 @@ def bench_lancedb(db_path, train_vectors, test_vectors, ground_truth, metric, to
     return {
         "engine": "LanceDB",
         "ingest_throughput": len(train_vectors) / ingest_time,
+        "setup_time_ms": setup_time * 1000.0,
         "index_time_ms": index_time * 1000.0,
         "query_p50_ms": p50,
         "query_p99_ms": p99,
@@ -488,8 +498,9 @@ def bench_chromadb(db_path, train_vectors, test_vectors, ground_truth, metric, t
 
     rss_start = get_current_rss()
     
-    # 1. Ingestion (Index built automatically as metadata gets added to HNSW)
-    start_time = time.perf_counter()
+    # 0. Setup — timed separately as for every engine (FIND-253): persistent
+    #    client + collection creation run BEFORE the ingest timer.
+    setup_start = time.perf_counter()
     client = chromadb.PersistentClient(path=db_path)
     
     # Map space metric
@@ -498,6 +509,10 @@ def bench_chromadb(db_path, train_vectors, test_vectors, ground_truth, metric, t
         name="vectors",
         metadata={"hnsw:space": space}
     )
+    setup_time = time.perf_counter() - setup_start
+
+    # 1. Ingestion (Index built automatically as metadata gets added to HNSW)
+    start_time = time.perf_counter()
     
     # Ingest in batches to prevent gRPC/memory limits in Chroma's wrapper
     batch_size = 1000
@@ -569,6 +584,7 @@ def bench_chromadb(db_path, train_vectors, test_vectors, ground_truth, metric, t
     return {
         "engine": "ChromaDB",
         "ingest_throughput": len(train_vectors) / ingest_time,
+        "setup_time_ms": setup_time * 1000.0,
         "index_time_ms": index_time * 1000.0,
         "query_p50_ms": p50,
         "query_p99_ms": p99,
@@ -597,18 +613,23 @@ def bench_qdrant(db_path, train_vectors, test_vectors, ground_truth, metric, top
     dim = train_vectors.shape[1]
     distance = Distance.COSINE if metric == "cosine" else Distance.EUCLID
 
+    # 0. Setup — timed separately as for every engine (FIND-253): client +
+    #    collection creation + Python-side point preparation (tolist/PointStruct)
+    #    run BEFORE the ingest timer; upload_points below is the ingest call.
+    setup_start = time.perf_counter()
     client = QdrantClient(path=db_path)
     client.recreate_collection(
         collection_name="vectors",
         vectors_config=VectorParams(size=dim, distance=distance),
     )
-
-    # 1. Ingestion (HNSW is built incrementally during upload — no separate rebuild timer)
-    start_time = time.perf_counter()
     points = [
         PointStruct(id=int(i), vector=train_vectors[i].tolist(), payload={"index": i})
         for i in range(len(train_vectors))
     ]
+    setup_time = time.perf_counter() - setup_start
+
+    # 1. Ingestion (HNSW is built incrementally during upload — no separate rebuild timer)
+    start_time = time.perf_counter()
     client.upload_points(collection_name="vectors", points=points, wait=True)
     ingest_time = time.perf_counter() - start_time
     rss_after_ingest = get_current_rss()
@@ -653,6 +674,7 @@ def bench_qdrant(db_path, train_vectors, test_vectors, ground_truth, metric, top
     return {
         "engine": "Qdrant",
         "ingest_throughput": len(train_vectors) / ingest_time,
+        "setup_time_ms": setup_time * 1000.0,
         "index_time_ms": index_time * 1000.0,
         "query_p50_ms": p50,
         "query_p99_ms": p99,
@@ -682,6 +704,9 @@ def bench_milvus(db_path, train_vectors, test_vectors, ground_truth, metric, top
     dim = train_vectors.shape[1]
     metric_type = "COSINE" if metric == "cosine" else "L2"
 
+    # 0. Setup — timed separately as for every engine (FIND-253): client +
+    #    collection creation + Python-side payload preparation.
+    setup_start = time.perf_counter()
     client = MilvusClient(uri=db_uri)
     if client.has_collection("vectors"):
         client.drop_collection("vectors")
@@ -690,13 +715,14 @@ def bench_milvus(db_path, train_vectors, test_vectors, ground_truth, metric, top
         dimension=dim,
         metric_type=metric_type,
     )
-
-    # 1. Ingestion
-    start_time = time.perf_counter()
     data = [
         {"id": int(i), "vector": train_vectors[i].tolist(), "index_meta": i}
         for i in range(len(train_vectors))
     ]
+    setup_time = time.perf_counter() - setup_start
+
+    # 1. Ingestion
+    start_time = time.perf_counter()
     client.insert(collection_name="vectors", data=data)
     client.flush(collection_name="vectors")
     ingest_time = time.perf_counter() - start_time
@@ -757,6 +783,7 @@ def bench_milvus(db_path, train_vectors, test_vectors, ground_truth, metric, top
     return {
         "engine": "Milvus",
         "ingest_throughput": len(train_vectors) / ingest_time,
+        "setup_time_ms": setup_time * 1000.0,
         "index_time_ms": index_time * 1000.0,
         "query_p50_ms": p50,
         "query_p99_ms": p99,
@@ -890,6 +917,7 @@ def write_json_report(json_path, args, results, n_dim, metric, hardware, version
         doc["results"].append({
             "engine": r["engine"],
             "ingest_qps": round(r["ingest_throughput"], 1),
+            "setup_time_ms": round(r.get("setup_time_ms", 0.0), 1),
             # index_time_ms <= 0 => incremental index (no separate rebuild measured)
             "index_time_ms": round(r["index_time_ms"], 1) if r["index_time_ms"] > 0 else None,
             "query_qps": round(r["qps"], 1),
@@ -1112,12 +1140,13 @@ def main():
     )
 
     # 7. Format and Print Results
-    headers = ["Engine", "Ingest QPS", "Index Time (ms)", "Query QPS", "Latency p50 (ms)", "Latency p99 (ms)", "Recall@10", "Peak RSS (MB)", "Delta RSS (MB)"]
+    headers = ["Engine", "Ingest QPS", "Setup (ms)", "Index Time (ms)", "Query QPS", "Latency p50 (ms)", "Latency p99 (ms)", "Recall@10", "Peak RSS (MB)", "Delta RSS (MB)"]
     rows = []
     for r in results:
         rows.append([
             r["engine"],
             f"{r['ingest_throughput']:.1f}",
+            f"{r.get('setup_time_ms', 0.0):.1f}",
             f"{r['index_time_ms']:.1f}" if r['index_time_ms'] > 0 else "N/A (Inc)",
             f"{r['qps']:.1f}",
             f"{r['query_p50_ms']:.3f}",
