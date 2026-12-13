@@ -1726,3 +1726,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** sync-workspace-version --check tambien local (0.1 s), no solo en CI.
 - **Resultado:** ✅
 - **Commit:** d76e988f8
+
+### FIND-946: check-cli-commands --against-tag avisa contra el release publicado
+- **Fecha:** 2026-12-13
+- **Objetivo:** modo opt-in que re-evalua los comandos documentados contra el cli.rs del tag y avisa sin fallar.
+- **Resultado:** ✅
+- **Commit:** 3776da0e7 + opcionales del review

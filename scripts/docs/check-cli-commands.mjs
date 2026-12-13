@@ -40,7 +40,7 @@
 //   2 = cannot evaluate (cli.rs unreadable, `enum Commands` not found) — NOT a pass
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { abs, ROOT } from "./lib.mjs";
 import { isAbsolute, relative } from "node:path";
 
@@ -547,6 +547,7 @@ export function cliSourceAtTag(tag) {
   return execFileSync("git", ["show", `${tag}:${CLI_SOURCE}`], {
     cwd: ROOT,
     encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
@@ -817,7 +818,7 @@ function main() {
     const a = args[i];
     if (a === "--against-tag") {
       const next = args[i + 1];
-      if (next && !next.startsWith("-") && !next.endsWith(".md")) {
+      if (next && !next.startsWith("-") && !existsSync(abs(next))) {
         againstTag = next;
         i++;
       } else {

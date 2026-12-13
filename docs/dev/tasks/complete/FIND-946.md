@@ -1,7 +1,7 @@
 ---
 title: "FIND-946: el Gate 1 de comandos CLI avisa contra el tag publicado"
 kind: task
-status: active
+status: completed
 description:
   "check-cli-commands valida contra el árbol y aprueba comandos que aún no existen en el release
   instalable. Nuevo modo --against-tag que re-evalúa contra el cli.rs del tag y avisa sin fallar; 4
@@ -17,7 +17,7 @@ description:
 - **Esfuerzo:** 🟡 30-60 min · **Prioridad:** 🟡 Media · **Tipo:** Gate/docs
 - **Medición:** `rg -n 'against-tag' scripts/docs/check-cli-commands.mjs` → exit 1 (ausente) ·
   post-fix: `--against-tag v0.9.0` → 4 WARN (`mcp init` en README/README_ES), exit 0 (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown,
   progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de
@@ -48,8 +48,7 @@ comando que resuelve en HEAD pero no en el tag; tag ilegible → exit 2 (no es u
 
 - **A preservar:** sin flag, comportamiento byte a byte idéntico (mismo exit, mismos mensajes);
   `--self-test` sigue sin tocar el repo.
-- **Deuda pendiente:** ninguna. Que los docs declaren versión mínima por comando queda como nota del
-  contrato, no implementado (el aviso ya muestra dónde).
+- **Deuda pendiente:** cablear una corrida `--against-tag` no-bloqueante en CI o en el pre-flight de release (PUBLISH.md) para que el aviso se vea sin que un humano lo recuerde; el mecanismo ya existe y nunca cambia el exit code. Que los docs declaren versión mínima por comando queda como nota del contrato, no implementado.
 
 ## Deuda técnica (Regla 6)
 
@@ -74,8 +73,11 @@ Sin deuda nueva; el modo reusa el modelo existente en vez de duplicar extracció
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only, sesión `ses_d91156fefffeFhMtI414hTWRcJ`) — 2026-12-13.
+- **Premisa (H-07):** confirmada y más fuerte: en v0.9.0 no falta solo `init`, falta el subcomando `mcp` entero (`git show v0.9.0:src/cli.rs`).
+- **Enfoque:** correcto — reuso de `buildModel`/`evaluate` sobre el cli.rs del tag; warnings sin tocar el exit code; tag ilegible → exit 2.
+- **Cómo se probó:** 8 invocaciones re-ejecutadas por el revisor (self-test 20/20, gate exit 0, against-tag exit 0 con 4 WARN, bogus exit 2, args con fichero en ambos órdenes).
+- **Veredicto:** ✅ APPROVE. Opcionales aplicados al cerrar: heurística fichero/tag por existencia real (`existsSync`) y stderr del `git show` capturado. Deuda declarada: corrida CI no-bloqueante del modo.
 
 ## Notas
 
