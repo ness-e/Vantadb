@@ -1188,11 +1188,17 @@ jobs:
             exit 0
           fi
 
-          # FIND-940: a whole-RUN cancellation (conclusion=cancelled) also
-          # leaves 0 steps on every job — indistinguishable from a pool
-          # outage by steps alone. Only a cancelled JOB inside a run that
-          # itself completed counts as infra; a cancelled run stays red.
-          run_conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .conclusion 2>/dev/null || echo "")
+          # FIND-940: a whole-RUN cancellation also leaves 0 steps on every
+          # job, indistinguishable from a pool outage by steps alone — and
+          # the run's own conclusion is still null while this guard runs
+          # (it lives inside the cancellation). The in-band discriminator
+          # is the count: a pool outage cancels the jobs it cannot place
+          # (fewer than the three suites here); all three cancelled is the
+          # run being cancelled, which stays RED.
+          cancelled_count=0
+          for _suite_state in "${LINUX:-}" "${WINDOWS:-}" "${MACOS:-}"; do
+            if [ "${_suite_state}" = "cancelled" ]; then cancelled_count=$((cancelled_count + 1)); fi
+          done
 
           failed=""
           cancelled_infra=""
@@ -1211,12 +1217,12 @@ jobs:
                 # answer, this stays fail-closed (treated as provoked).
                 steps=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
                   --jq "[.jobs[] | select(.name == \"${job}\") | (.steps | length)] | first // -1" 2>/dev/null || echo -1)
-                if [ "${steps}" = "0" ] && [ "${run_conclusion}" != "cancelled" ]; then
+                if [ "${steps}" = "0" ] && [ "${cancelled_count}" -lt 3 ]; then
                   cancelled_infra="${cancelled_infra}${job}; "
                   echo "::warning::${job} was cancelled before a runner acquired it (infra, FIND-940) - reported as infra, not a code failure; re-run to execute it"
                 else
                   failed="${failed}${job} (${state}, steps=${steps}); "
-                  echo "::error::${job} reported 'cancelled' after starting or with the run cancelled (steps=${steps}, run=${run_conclusion:-unknown}) - a provoked cancellation does not satisfy a required check (FIND-940)"
+                  echo "::error::${job} reported 'cancelled' after starting or with the whole run cancelled (steps=${steps}, cancelled_suites=${cancelled_count}) - a provoked cancellation does not satisfy a required check (FIND-940)"
                 fi
                 ;;
               *) failed="${failed}${job} (${state}); "
