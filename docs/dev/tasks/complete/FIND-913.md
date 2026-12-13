@@ -1,5 +1,5 @@
 ---
-title: "FIND-913: mojibake CP437 eliminado de src/ (115 líneas decodificadas)"
+title: "FIND-913: mojibake CP437 eliminado de src/ (116 líneas decodificadas)"
 kind: task
 status: completed
 description: "Secuencias CP437 mal decodificadas en comentarios y mensajes de test de 12 ficheros de src/. Decodificadas por roundtrip exacto cp437→utf-8; medición de líneas mojibake = 0 y 1233 tests de los módulos afectados verdes."
@@ -63,7 +63,7 @@ Sin deuda nueva; se paga drift de encoding acumulado.
 - **Premisa (H-07):** confirmada por re-medición propia: 115/115 líneas borradas del diff son mojibake genuino; ninguna línea legítima tocada.
 - **Enfoque:** decodificación exacta (cp437→utf-8), sin adivinar palabras; el gate por roundtrip distingue mojibake de `├` legítimo de diagramas.
 - **Cómo se probó:** detector con gate → 0 · universal (sin gate) → 0 tras corregir `src/sdk/serialization/mod.rs:1241` (`你好`) · `cargo check -p vantadb --tests` → 0 · nextest de módulos afectados 1233 passed.
-- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (R1 cierre no ejecutado, R2 una línea fuera del gate) → ronda 2 🔴 CHANGES-REQUIRED (R2 ✅ cerrado; R1 = el cierre MCP que ejecuta este ACCEPT; el revisor pidió re-invocarlo para el APPROVE final). El código quedó verificado sin defectos en ambas rondas.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (R1 cierre no ejecutado, R2 una línea fuera del gate) → ronda 2 🔴 CHANGES-REQUIRED (R2 ✅ cerrado; R1 = el cierre MCP que ejecuta este ACCEPT; el revisor pidió re-invocarlo para el APPROVE final). El código quedó verificado sin defectos en ambas rondas. Ronda 3 (post-cierre): ✅ APPROVE.
 
 ## Notas
 
