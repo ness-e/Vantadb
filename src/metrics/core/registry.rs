@@ -92,6 +92,97 @@ pub static CACHE_HITS: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
     }
 });
 
+/// Connection pool wait histogram (FIND-1061): time spent waiting for a permit.
+#[cfg(feature = "prometheus")]
+pub static POOL_ACQUIRE_WAIT_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_pool_acquire_wait_ms",
+            "Connection pool permit wait times in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::warn!("Failed to create POOL_ACQUIRE_WAIT_MS histogram: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(hist.clone())) {
+        Ok(_) => Some(hist),
+        Err(e) => {
+            tracing::warn!("Failed to register POOL_ACQUIRE_WAIT_MS: {e}");
+            None
+        }
+    }
+});
+
+/// Pool acquisitions that timed out (FIND-1061): the contention was real.
+#[cfg(feature = "prometheus")]
+pub static POOL_TIMEOUTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
+    let counter = match IntCounter::new(
+        "vanta_pool_timeouts_total",
+        "Connection pool acquisitions that hit the timeout",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("Failed to create POOL_TIMEOUTS_TOTAL counter: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(counter.clone())) {
+        Ok(_) => Some(counter),
+        Err(e) => {
+            tracing::warn!("Failed to register POOL_TIMEOUTS_TOTAL: {e}");
+            None
+        }
+    }
+});
+
+/// Pool acquisitions rejected because the semaphore was closed (FIND-1061).
+#[cfg(feature = "prometheus")]
+pub static POOL_REJECTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
+    let counter = match IntCounter::new(
+        "vanta_pool_rejects_total",
+        "Connection pool acquisitions rejected (closed)",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("Failed to create POOL_REJECTS_TOTAL counter: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(counter.clone())) {
+        Ok(_) => Some(counter),
+        Err(e) => {
+            tracing::warn!("Failed to register POOL_REJECTS_TOTAL: {e}");
+            None
+        }
+    }
+});
+
+/// Requests rejected by the HTTP rate limiter, 429 (FIND-1061).
+#[cfg(feature = "prometheus")]
+pub static RATE_LIMITED_REQUESTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
+    let counter = match IntCounter::new(
+        "vanta_rate_limited_requests_total",
+        "HTTP requests rejected by the rate limiter",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("Failed to create RATE_LIMITED_REQUESTS_TOTAL counter: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(counter.clone())) {
+        Ok(_) => Some(counter),
+        Err(e) => {
+            tracing::warn!("Failed to register RATE_LIMITED_REQUESTS_TOTAL: {e}");
+            None
+        }
+    }
+});
+
 /// Engine startup latency histogram.
 #[cfg(feature = "prometheus")]
 pub static STARTUP_LATENCY_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {

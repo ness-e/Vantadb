@@ -59,12 +59,20 @@ impl ConnectionPool {
     pub async fn acquire(&self) -> Result<PoolGuard, PoolError> {
         let semaphore = self.semaphore.clone();
         let active = self.active.clone();
+        let wait_start = std::time::Instant::now();
         let permit =
             match tokio::time::timeout(self.acquire_timeout, semaphore.acquire_owned()).await {
                 Ok(Ok(permit)) => permit,
-                Ok(Err(_)) => return Err(PoolError::Closed),
-                Err(_) => return Err(PoolError::Timeout),
+                Ok(Err(_)) => {
+                    reject_metric(wait_start);
+                    return Err(PoolError::Closed);
+                }
+                Err(_) => {
+                    timeout_metric(wait_start);
+                    return Err(PoolError::Timeout);
+                }
             };
+        wait_metric(wait_start);
         active.fetch_add(1, Ordering::Acquire);
         Ok(PoolGuard {
             _permit: permit,
@@ -86,6 +94,42 @@ impl ConnectionPool {
     pub fn is_saturated(&self) -> bool {
         self.active() >= self.max_connections
     }
+}
+
+/// FIND-1061: record a successful wait (no-op without the `prometheus` feature).
+fn wait_metric(start: std::time::Instant) {
+    #[cfg(feature = "prometheus")]
+    if let Some(h) = crate::metrics::POOL_ACQUIRE_WAIT_MS.as_ref() {
+        h.observe(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    #[cfg(not(feature = "prometheus"))]
+    let _ = start;
+}
+
+/// FIND-1061: record a timeout (no-op without the `prometheus` feature).
+fn timeout_metric(start: std::time::Instant) {
+    #[cfg(feature = "prometheus")]
+    {
+        wait_metric(start);
+        if let Some(c) = crate::metrics::POOL_TIMEOUTS_TOTAL.as_ref() {
+            c.inc();
+        }
+    }
+    #[cfg(not(feature = "prometheus"))]
+    let _ = start;
+}
+
+/// FIND-1061: record a closed-pool rejection (no-op without `prometheus`).
+fn reject_metric(start: std::time::Instant) {
+    #[cfg(feature = "prometheus")]
+    {
+        wait_metric(start);
+        if let Some(c) = crate::metrics::POOL_REJECTS_TOTAL.as_ref() {
+            c.inc();
+        }
+    }
+    #[cfg(not(feature = "prometheus"))]
+    let _ = start;
 }
 
 #[cfg(test)]
@@ -133,6 +177,24 @@ mod tests {
         drop(g2);
         drop(g3);
         assert!(!pool.is_saturated());
+    }
+
+    #[cfg(feature = "prometheus")]
+    #[tokio::test]
+    async fn test_timeout_increments_metric() {
+        // nextest corre cada test en su propio proceso: el contador arranca de cero.
+        let before = crate::metrics::POOL_TIMEOUTS_TOTAL
+            .as_ref()
+            .map(|c| c.get())
+            .unwrap_or(0);
+        let pool = ConnectionPool::new(1, Duration::from_millis(10));
+        let _g1 = pool.acquire().await.unwrap();
+        assert!(matches!(pool.acquire().await, Err(PoolError::Timeout)));
+        let after = crate::metrics::POOL_TIMEOUTS_TOTAL
+            .as_ref()
+            .map(|c| c.get())
+            .unwrap_or(0);
+        assert_eq!(after, before + 1, "un timeout debe incrementar el contador");
     }
 
     #[tokio::test]

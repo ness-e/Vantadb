@@ -89,6 +89,10 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
             AuditEvent::auth("l1", "auth", "N/A", "err", Some("rate_limited".into()))
                 .with_request_id_opt(request_id.clone()),
         );
+        #[cfg(feature = "prometheus")]
+        if let Some(c) = crate::metrics::RATE_LIMITED_REQUESTS_TOTAL.as_ref() {
+            c.inc();
+        }
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({
