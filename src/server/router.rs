@@ -54,16 +54,18 @@ fn rate_limit_burst(rpm: u32, auth_active: bool) -> u32 {
 /// / `x-ratelimit-after` on [`GovernorError::TooManyRequests`]; those headers
 /// are forwarded verbatim so clients know when to retry.
 fn rate_limit_error_response(err: GovernorError) -> Response {
-    #[cfg(feature = "prometheus")]
-    if let Some(c) = crate::metrics::RATE_LIMITED_REQUESTS_TOTAL.as_ref() {
-        c.inc();
-    }
     let (status, headers, message) = match err {
-        GovernorError::TooManyRequests { wait_time, headers } => (
-            axum::http::StatusCode::TOO_MANY_REQUESTS,
-            headers.unwrap_or_default(),
-            format!("Rate limit exceeded; retry after {wait_time}s"),
-        ),
+        GovernorError::TooManyRequests { wait_time, headers } => {
+            #[cfg(feature = "prometheus")]
+            if let Some(c) = crate::metrics::RATE_LIMITED_REQUESTS_TOTAL.as_ref() {
+                c.inc();
+            }
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                headers.unwrap_or_default(),
+                format!("Rate limit exceeded; retry after {wait_time}s"),
+            )
+        }
         GovernorError::UnableToExtractKey => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             HeaderMap::new(),
