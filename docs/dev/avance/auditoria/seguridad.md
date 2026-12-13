@@ -384,3 +384,9 @@ tags: [vantadb, avance, security, audit, fuzz, miri, ffi]
 - **Objetivo:** fuzzing reproducible: lock regenerado (181 paquetes) y commiteado; regla de .gitignore retirada.
 - **Resultado:** ✅
 - **Commit:** (este commit)
+
+### FIND-1038: serde_json 1.0.157 en los 6 locks (RUSTSEC-2026-0650/0649)
+- **Fecha:** 2026-12-13
+- **Objetivo:** bump acotado de serde_json en raiz, providers x3, native y fuzz ya estaba; deny advisories verde.
+- **Resultado:** ✅
+- **Commit:** 38855ff52 + 1b81a2239 + fc518b3d4

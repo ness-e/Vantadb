@@ -3775,3 +3775,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
   backend-especificos con `NOT_SUPPORTED` · review degradado con waiver
 
 - `FIND-1101` - layout unificado `vantadb/{ts,wasm,native}` (222 ficheros, gates completos verdes salvo docs-coverage preexistente) · review degradado con waiver
+
+### FIND-949: aritmética del catálogo MCP derivada de la fuente
+- **Fecha:** 2026-12-13
+- **Objetivo:** totales derivados de MCP.md corregidos desde profile_allowed_tools/absorbed_canonical (full 87, brain-exclusive 6, 93/102/104).
+- **Resultado:** ✅
+- **Commit:** b96133d6a + 0df4f922a + 44625debc

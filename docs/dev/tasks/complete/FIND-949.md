@@ -1,7 +1,7 @@
 ---
 title: "FIND-949: aritmética del catálogo MCP derivada de la fuente"
 kind: task
-status: active
+status: completed
 description:
   "Los totales derivados del catálogo MCP no cuadraban con profile_allowed_tools: reconteo desde la
   fuente (full 87, brain-exclusive 6, listables 93) y literales corregidos en MCP.md y tools.rs."
@@ -16,7 +16,7 @@ description:
 - **Esfuerzo:** 🟡 30 min · **Prioridad:** 🟡 Baja · **Tipo:** Docs/código (conteos)
 - **Medición:** `rg -n 'brain.*exclusive' docs/api/MCP.md` → 3 hits con `6 brain-exclusive` ·
   `rg -n 'Full profile' tools.rs` → comentario 86 vs test que asserta 87 (`:5602-5609`) (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE en confirmación, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown,
   progreso, spec-driven-development, idea-refine, documentation-skill (SDP PLAN) +
@@ -88,9 +88,12 @@ Sin deuda nueva; se paga drift de literales contra la fuente derivada.
   `full`).
 - **Cómo se probó:** reconteo independiente del revisor sobre los arrays + `absorbed_canonical`;
   invariante verde.
-- **Veredicto:** ronda 1 🔴 REQUEST CHANGES (6 puntos de literales derivados). Fixes aplicados el
-  2026-12-13; confirmación pendiente. El mensaje del primer commit repite la cifra errónea
-  (`brain 5`); queda supersedido por este commit.
+- **Veredicto:** ronda 1 🔴 REQUEST CHANGES (6 puntos de literales derivados) → ronda 2 🔴 (filas
+  `code_*` insertadas en la tabla Legacy por error del ejecutor, heading Search & Query y terna);
+  fixes aplicados (`0df4f922a`, `44625debc`) → confirmación ✅ APPROVE (sesión
+  `ses_d910b9856ffeBG7Nldbxl6dZT8`): los 4 puntos verificados por comando. Nit de la confirmación
+  cerrado al cerrar: las 3 filas absorbed restantes agregadas a la tabla Legacy (11 filas). El
+  mensaje del primer commit repite la cifra errónea (`brain 5`); queda supersedido.
 
 ## Notas
 

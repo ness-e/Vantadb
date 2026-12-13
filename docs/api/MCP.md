@@ -313,6 +313,9 @@ _dispatchable_ (`tools/call` resolves them) but are **not** returned by `tools/l
 | `code_impact`          | `code_explore`                                                                                            | Reachability projection (multi-hop via `graph_traverse`).                                                      |
 | `code_node`            | `code_explore`                                                                                            | `code_explore` returns the node record plus its neighborhood.                                                  |
 | `code_status`          | `capabilities`                                                                                            | Same `operational_metrics()` snapshot.                                                                         |
+| `code_cycles`            | `code_search`                                                                                             | Cycle detection is a reachability projection over the indexed graph.                                     |
+| `code_implementations`   | `code_search`                                                                                             | Implementation listing is a symbol search over `implements` edges.                                       |
+| `code_repo_map_scene`    | `scene_write`                                                                                             | The repo-map projection writes a scene; absorbed under its canonical writer.                             |
 | `code_files`           | `code_search`                                                                                             | Lists the indexed files of a namespace (`kind=file` records); absorbed for dispatch compatibility.             |
 
 The legacy prompt `search_memory` (see §Prompts) follows the same rule via `prompts/get`.
