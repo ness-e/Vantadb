@@ -1110,6 +1110,12 @@ jobs:
     # `clippy`, que si esta gateado por `rust-scope` (`:270-273`): se acepta
     # `skipped` SOLO cuando `rust-scope` midio `false` y termino `success`.
     name: Tests Executed (guard)
+    # FIND-940: the step queries the run's jobs via the API (steps per job),
+    # which needs Actions read; without it the classification silently
+    # degrades to always-red on every cancelled suite.
+    permissions:
+      contents: read
+      actions: read
     needs: [rust-scope, secret-scan, fmt, clippy, test, test-windows, test-macos]
     if: always()
     runs-on: ubuntu-latest
@@ -1182,6 +1188,12 @@ jobs:
             exit 0
           fi
 
+          # FIND-940: a whole-RUN cancellation (conclusion=cancelled) also
+          # leaves 0 steps on every job — indistinguishable from a pool
+          # outage by steps alone. Only a cancelled JOB inside a run that
+          # itself completed counts as infra; a cancelled run stays red.
+          run_conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .conclusion 2>/dev/null || echo "")
+
           failed=""
           cancelled_infra=""
           for entry in "Tests (Linux)=${LINUX:-unknown}" "Tests (Windows)=${WINDOWS:-unknown}" "Tests (macOS)=${MACOS:-unknown}"; do
@@ -1199,12 +1211,12 @@ jobs:
                 # answer, this stays fail-closed (treated as provoked).
                 steps=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
                   --jq "[.jobs[] | select(.name == \"${job}\") | (.steps | length)] | first // -1" 2>/dev/null || echo -1)
-                if [ "${steps}" = "0" ]; then
+                if [ "${steps}" = "0" ] && [ "${run_conclusion}" != "cancelled" ]; then
                   cancelled_infra="${cancelled_infra}${job}; "
                   echo "::warning::${job} was cancelled before a runner acquired it (infra, FIND-940) - reported as infra, not a code failure; re-run to execute it"
                 else
                   failed="${failed}${job} (${state}, steps=${steps}); "
-                  echo "::error::${job} reported 'cancelled' after starting (steps=${steps}) - a provoked cancellation does not satisfy a required check (FIND-940)"
+                  echo "::error::${job} reported 'cancelled' after starting or with the run cancelled (steps=${steps}, run=${run_conclusion:-unknown}) - a provoked cancellation does not satisfy a required check (FIND-940)"
                 fi
                 ;;
               *) failed="${failed}${job} (${state}); "

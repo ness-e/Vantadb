@@ -58,8 +58,11 @@ Sin deuda nueva; el guard gana un diagnóstico que ya existía en la anotación 
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-13.
+- **Premisa (H-07):** confirmada por API real (run `f7adc6166`: job macOS cancelled con 0 steps; el rojo era del guard).
+- **Enfoque:** correcto y fail-closed en todas las ramas dudosas, pero (a) faltaba `actions: read` en los permisos del job para la consulta nueva y (b) `steps==0` no discrimina un run ENTERO cancelado (mismo shape) — el gate ahora exige además `run.conclusion != cancelled`.
+- **Cómo se probó:** 8 invocaciones del revisor (YAML parseado; actionlint colgado en su sesión también) + simulación propia 6/6 casos con el gate nuevo.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (R1 permisos, R2 discriminación por conclusión). Fixes aplicados el 2026-12-13; confirmación pendiente.
 
 ## Notas
 
