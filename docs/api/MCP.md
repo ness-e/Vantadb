@@ -258,8 +258,10 @@ through `validation()`; and the hand-rolled `-32603` envelopes in `vantadb-mcp/s
 ## Tool Families
 
 **Listed tools are profile-scoped (`handlers::tools::profile_allowed_tools`): `full` = every listed
-family (87 listed in `full`, test-pinned); the 5 `brain`-exclusive tools (`memory_dream`, `vanta_scene`, `vanta_dream`, `vanta_graph`, `vanta_dispatch`) list only in `brain`. The authoritative count is derived, never a literal in this
-doc — `initialize` interpolates `handlers::tools::listed_tool_count()` and
+family (87 listed in `full`, test-pinned); the 6 `brain`-exclusive tools (`memory_dream`,
+`memory_forget`, `vanta_scene`, `vanta_dream`, `vanta_graph`, `vanta_dispatch`) list only in
+`brain`. The authoritative count is derived, never a literal in this doc — `initialize` interpolates
+`handlers::tools::listed_tool_count()` and
 `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list` fails if it diverges from
 `tools/list`. Every tool carries `annotations` with `title`, `readOnlyHint`, `destructiveHint`,
 `idempotentHint`, `openWorldHint` per
@@ -272,15 +274,15 @@ doc — `initialize` interpolates `handlers::tools::listed_tool_count()` and
 > reads `initialize`, and then counts `tools/list` always sees the same figure — measured on
 > 2026-12-13 as `87` in `full`, `16` in `brain` — and
 > `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list` fails if they ever diverge.
-> The `vanta://tools/catalog` resource counts its own families into `total_tools` (computed from its own family lists
-> after `code_watch`, FIND-1081). The `92` / `101` / `103` below describe the _universe_, not a
-> profile: `92` listable across profiles (`87` in `full` + `5` brain-exclusive), `101` defined (`92` + `9` absorbed `code_*` projections),
-> `103` reachable through `vanta_dispatch` (`101` + the 2 API-04
-> aliases).
+> The `vanta://tools/catalog` resource counts its own families into `total_tools` (computed from its
+> own family lists after `code_watch`, FIND-1081). The `92` / `101` / `103` below describe the
+> _universe_, not a profile: `93` listable across profiles (`87` in `full` + `6` brain-exclusive),
+> `102` defined (`93` + `9` absorbed `code_*` projections), `104` reachable through `vanta_dispatch`
+> (`102` + the 2 API-04 aliases).
 
 | Family                 | Count                                                           | Source module                                                                |
 | ---------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Core                   | 56 defined (51 in `full` + 5 `brain`-exclusive in `tools/list`) | `handlers/tools.rs` — defined in `handle_tools_list()`                       |
+| Core                   | 57 defined (51 in `full` + 6 `brain`-exclusive in `tools/list`) | `handlers/tools.rs` — defined in `handle_tools_list()`                       |
 | `code_*`               | 4 listed (13 defined)                                           | `code.rs` + `code_index.rs` — 9 projections absorbed dispatch-only (WIRE-02) |
 | `skill_*` / `bugfix_*` | 9                                                               | `skills.rs`                                                                  |
 | `wiki_*`               | 6                                                               | `wiki.rs`                                                                    |
@@ -302,16 +304,20 @@ Gate P (API-STD-15) canonicalized the tool surface to **one listed name per tool
 (2026-09-27) absorbed the redundant `code_*` projections into their canonical tool. These names stay
 _dispatchable_ (`tools/call` resolves them) but are **not** returned by `tools/list` in any profile:
 
-| Legacy (unlisted) | Canonical (listed)       | Behavior                                                                                                       |
-| ----------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `search_memory`   | `memory_search`          | Same shared dispatch (identical wire shape).                                                                   |
-| `collection_list` | `memory_list_namespaces` | Keeps its richer per-namespace metadata (`record_count`, `has_vector_index`, `created_at`) for legacy callers. |
-| `code_callers`    | `code_explore`           | `code_explore` already splits outgoing (callees) / incoming (callers) neighbors.                               |
-| `code_callees`    | `code_explore`           | Same depth-1 BFS, reverse edge direction.                                                                      |
-| `code_impact`     | `code_explore`           | Reachability projection (multi-hop via `graph_traverse`).                                                      |
-| `code_node`       | `code_explore`           | `code_explore` returns the node record plus its neighborhood.                                                  |
-| `code_status`     | `capabilities`           | Same `operational_metrics()` snapshot.                                                                         |
-| `code_files`      | `code_search`            | Lists the indexed files of a namespace (`kind=file` records); absorbed for dispatch compatibility.             |
+| Legacy (unlisted)      | Canonical (listed)                                                                                        | Behavior                                                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `search_memory`        | `memory_search`                                                                                           | Same shared dispatch (identical wire shape).                                                                   |
+| `collection_list`      | `memory_list_namespaces`                                                                                  | Keeps its richer per-namespace metadata (`record_count`, `has_vector_index`, `created_at`) for legacy callers. |
+| `code_callers`         | `code_explore`                                                                                            | `code_explore` already splits outgoing (callees) / incoming (callers) neighbors.                               |
+| `code_callees`         | `code_explore`                                                                                            | Same depth-1 BFS, reverse edge direction.                                                                      |
+| `code_impact`          | `code_explore`                                                                                            | Reachability projection (multi-hop via `graph_traverse`).                                                      |
+| `code_node`            | `code_explore`                                                                                            | `code_explore` returns the node record plus its neighborhood.                                                  |
+| `code_status`          | `capabilities`                                                                                            | Same `operational_metrics()` snapshot.                                                                         |
+| `code_watch`           | Freshness report for an indexed namespace; runs the same incremental index pass on demand (full profile). |
+| `code_cycles`          | _(dispatch-only, WIRE-02)_ Detects dependency cycles in the indexed code graph (via `code_search`).       |
+| `code_implementations` | _(dispatch-only, WIRE-02)_ Lists implementations of a trait or interface (via `code_search`).             |
+| `code_repo_map_scene`  | _(dispatch-only, WIRE-02)_ Writes a repo-map scene (via `scene_write`).                                   |
+| `code_files`           | `code_search`                                                                                             | Lists the indexed files of a namespace (`kind=file` records); absorbed for dispatch compatibility.             |
 
 The legacy prompt `search_memory` (see §Prompts) follows the same rule via `prompts/get`.
 
@@ -321,18 +327,18 @@ The VantaDB MCP server exposes a **tool surface profile** via the `VANTADB_MCP_P
 variable. This allows clients with tool caps (e.g., Cursor ~40 tools) to select a subset that fits
 their limits while preserving full functionality for unrestricted clients.
 
-| Profile               | Tool Count | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Recommended For                                                                                   |
-| --------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `brain` (**default**) | 16         | Compact cognitive surface (L0-L3 + `query_iql` + meta-tools + bugfix): `memory_recall`, `memory_search`, `memory_put`, `memory_get`, `memory_forget`, `memory_supersede`, `memory_dream`, `query_iql`, `context_assemble`, `thread_send`, `vanta_scene`, `vanta_dream`, `vanta_graph`, `vanta_dispatch`, `bugfix_record`, `bugfix_query` (meta-tool `vanta_dispatch` keeps every known tool callable on demand — every name `tool_is_known` accepts — `full` (87) ∪ `brain` (16, 5 exclusive) ∪ 11 absorbed dispatch-only names (`absorbed_canonical`)). Requires `vanta-cli >= 0.10.0`. | Autonomous agents, Cursor/Windsurf/Claude Code with strict context budgets (default since PRD-01) |
-| `agent`               | 40         | Memory CRUD + search + recall + reinforce + IQL + collections + threads + scenes + context engine + wiki read.                                                                                                                                                                                                                                                                                                                                                                                                                                        | Agent clients wanting full un-multiplexed memory/scenes surface (the pre-PRD-01 default)          |
-| `full`                | 87         | All listed tools: memory, graph, collections, maintenance, snapshots, backup, introspection, code intelligence (3 listed: search/explore/index), wiki, skills & bugfix patterns, threads, scenes, dreams, context engine.                                                                                                                                                                                                                                                                                                                             | Claude Desktop, Claude Code, OpenCode, unrestricted clients (pre-0.8 default; opt-in)             |
-| `dev`                 | 39         | Memory CRUD + search + IQL + graph traversal + collections + key maintenance (snapshots, export/import, flush, compact) + axioms. Excludes: code intelligence, wiki, skills, threads, scenes, context engine, bulk import, index audit/repair, vacuum, rebuild_index.                                                                                                                                                                                                                                                                                 | **Cursor** (cap ~40), VS Code extensions, clients with moderate tool caps                         |
-| `memory`              | 23         | Core memory CRUD (put/get/delete/list/versions/supersede/reinforce/quarantine) + certificate verify + search (semantic/memory/with_method/multi) + IQL + collections + capabilities + generate_snippet.                                                                                                                                                                                                                                                                                                                                               | Memory-only agents, minimal clients, testing                                                      |
+| Profile               | Tool Count | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Recommended For                                                                                   |
+| --------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `brain` (**default**) | 16         | Compact cognitive surface (L0-L3 + `query_iql` + meta-tools + bugfix): `memory_recall`, `memory_search`, `memory_put`, `memory_get`, `memory_forget`, `memory_supersede`, `memory_dream`, `query_iql`, `context_assemble`, `thread_send`, `vanta_scene`, `vanta_dream`, `vanta_graph`, `vanta_dispatch`, `bugfix_record`, `bugfix_query` (meta-tool `vanta_dispatch` keeps every known tool callable on demand — every name `tool_is_known` accepts — `full` (87) ∪ `brain` (16, 6 exclusive) ∪ 11 absorbed dispatch-only names not listed elsewhere (`absorbed_canonical`; 104 known in total)). Requires `vanta-cli >= 0.10.0`. | Autonomous agents, Cursor/Windsurf/Claude Code with strict context budgets (default since PRD-01) |
+| `agent`               | 40         | Memory CRUD + search + recall + reinforce + IQL + collections + threads + scenes + context engine + wiki read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Agent clients wanting full un-multiplexed memory/scenes surface (the pre-PRD-01 default)          |
+| `full`                | 87         | All listed tools: memory, graph, collections, maintenance, snapshots, backup, introspection, code intelligence (4 listed: search/explore/index/watch), wiki, skills & bugfix patterns, threads, scenes, dreams, context engine.                                                                                                                                                                                                                                                                                                                                                                                                   | Claude Desktop, Claude Code, OpenCode, unrestricted clients (pre-0.8 default; opt-in)             |
+| `dev`                 | 39         | Memory CRUD + search + IQL + graph traversal + collections + key maintenance (snapshots, export/import, flush, compact) + axioms. Excludes: code intelligence, wiki, skills, threads, scenes, context engine, bulk import, index audit/repair, vacuum, rebuild_index.                                                                                                                                                                                                                                                                                                                                                             | **Cursor** (cap ~40), VS Code extensions, clients with moderate tool caps                         |
+| `memory`              | 23         | Core memory CRUD (put/get/delete/list/versions/supersede/reinforce/quarantine) + certificate verify + search (semantic/memory/with_method/multi) + IQL + collections + capabilities + generate_snippet.                                                                                                                                                                                                                                                                                                                                                                                                                           | Memory-only agents, minimal clients, testing                                                      |
 
 > **On these numbers** (`FIND-159`): `39` is the **`dev` profile's** listed count — it is not the
 > size of the extended tool catalog, which is where the figure used to get misread. The universe is
-> **101 defined** = `56` core (`handle_tools_list()`) + `45` extended (**36 listed** + `9` `code_*`
-> absorbed by WIRE-02), of which **92** are listable across profiles; the extended families and
+> **102 defined** = `57` core (`handle_tools_list()`) + `45` extended (**36 listed** + `9` `code_*`
+> absorbed by WIRE-02), of which **93** are listable across profiles; the extended families and
 > their per-family arithmetic live in
 > [§Extended Tool Families](#extended-tool-families-45-defined-36-listed).
 
@@ -396,7 +402,7 @@ VANTADB_MCP_PROFILE=memory vanta-cli server --mcp --db ~/.vantadb
   probe cannot run there; on `0.9.0` write the client config by hand using the JSON in
   §Configuration above.
 
-## Core Tools (56 defined: 51 in `full` + 5 `brain`-exclusive in `tools/list`)
+## Core Tools (57 defined: 51 in `full` + 6 `brain`-exclusive in `tools/list`)
 
 ### Memory CRUD (14 — 12 in `full`/`memory` + 2 `brain`-listed: `memory_dream`, `memory_forget`)
 
@@ -528,14 +534,14 @@ operation completes.
 
 ### Introspection & Utility (6 — 2 in `full`/`memory`/`dev` + 4 `brain`-listed: `vanta_*`)
 
-| Tool               | Description                                                                                                                                                                                                                                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `capabilities`     | Introspects supported engine features: runtime profile, persistence, vector search, IQL queries, read-only mode. Also reports **embeddings** (`embedding`) and the **memory ingest pipeline** (`ingest`: runner in use, last pass, live queue and derived `health`/`drain_path` — see the note below). |
-| `generate_snippet` | Generates a text snippet from a payload, optionally highlighting matched query terms.                                                                                                                                                                                                                  |
-| `vanta_scene`      | _(`brain` profile exclusive in `tools/list`)_ Multiplexed scene navigation and mutation gateway (`action`: `read` \| `list` \| `query` \| `write` \| `edit`).                                                                                                                                          |
-| `vanta_dream`      | _(`brain` profile exclusive in `tools/list`)_ Multiplexed idle memory consolidation and promotion gateway (`action`: `list` \| `load` \| `discard` \| `consolidate` \| `promote`).                                                                                                                     |
-| `vanta_graph`      | _(`brain` profile exclusive in `tools/list`)_ Multiplexed property-graph analysis and traversal gateway (`action`: `neighbors` \| `traverse` \| `page_rank` \| `degree_centrality` \| `topological_sort` \| `is_dag` \| `remove_edge`).                                                                |
-| `vanta_dispatch`   | _(`brain` profile exclusive in `tools/list`)_ Universal MCP meta-tool for the `brain` profile: invokes any known VantaDB tool (`full` 86 ∪ `brain` 16 ∪ 9 absorbed dispatch-only aliases — `tool_is_known`) by `{tool, arguments}` without inflating the `tools/list` schema token budget.             |
+| Tool               | Description                                                                                                                                                                                                                                                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`     | Introspects supported engine features: runtime profile, persistence, vector search, IQL queries, read-only mode. Also reports **embeddings** (`embedding`) and the **memory ingest pipeline** (`ingest`: runner in use, last pass, live queue and derived `health`/`drain_path` — see the note below).                                 |
+| `generate_snippet` | Generates a text snippet from a payload, optionally highlighting matched query terms.                                                                                                                                                                                                                                                  |
+| `vanta_scene`      | _(`brain` profile exclusive in `tools/list`)_ Multiplexed scene navigation and mutation gateway (`action`: `read` \| `list` \| `query` \| `write` \| `edit`).                                                                                                                                                                          |
+| `vanta_dream`      | _(`brain` profile exclusive in `tools/list`)_ Multiplexed idle memory consolidation and promotion gateway (`action`: `list` \| `load` \| `discard` \| `consolidate` \| `promote`).                                                                                                                                                     |
+| `vanta_graph`      | _(`brain` profile exclusive in `tools/list`)_ Multiplexed property-graph analysis and traversal gateway (`action`: `neighbors` \| `traverse` \| `page_rank` \| `degree_centrality` \| `topological_sort` \| `is_dag` \| `remove_edge`).                                                                                                |
+| `vanta_dispatch`   | _(`brain` profile exclusive in `tools/list`)_ Universal MCP meta-tool for the `brain` profile: invokes any known VantaDB tool (`full` 87 ∪ `brain` 16 ∪ the 11 absorbed dispatch-only names not listed elsewhere — `tool_is_known`, 104 known in total) by `{tool, arguments}` without inflating the `tools/list` schema token budget. |
 
 **The `ingest` block (MEM-72, ADR-0065).** A memory pipeline without an LLM provider is a legitimate
 state — the default ingest provider builds no engine and every extraction is `NotConfigured` — which
@@ -629,11 +635,11 @@ Read `ingest` from the process that holds the backlog when the answer matters (A
 
 ## Extended Tool Families (45 defined; 36 listed)
 
-Dispatched via `tools/call`, defined outside `handlers/tools.rs` (9+9+6+5+6+1+5 = 41 defined;
-WIRE-02 absorbs 6 `code_*` → 35 listed; combined with the 55 Core tools in `handle_tools_list()` =
-96 defined total):
+Dispatched via `tools/call`, defined outside `handlers/tools.rs` (13+9+6+5+6+1+5 = 45 defined;
+WIRE-02 absorbs 9 `code_*` → 36 listed; combined with the 57 Core tools in `handle_tools_list()` =
+102 defined total):
 
-### Code Intelligence — `code.rs` + `code_index.rs` (9 defined; 3 listed)
+### Code Intelligence — `code.rs` + `code_index.rs` (13 defined; 4 listed)
 
 | Tool           | Description                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1033,8 +1039,8 @@ distinct from `superseded` and TTL expiry:
 
 Tool coverage on this page is **partially** enforced mechanically by
 `scripts/validate-docs-coverage.ps1`. That gate scans only the `handle_tools_list()` block in
-`vantadb-mcp/src/handlers/tools.rs` (all **55** core tools: 49 in `full` + 6 `brain`-exclusive in
-`tools/list`) and checks that each name appears on this page — it does **not** cover the 41 extended
+`vantadb-mcp/src/handlers/tools.rs` (all **57** core tools: 51 in `full` + 6 `brain`-exclusive in
+`tools/list`) and checks that each name appears on this page — it does **not** cover the 45 extended
 tools (36 listed + 9 absorbed `code_*`) in §Extended Tool Families, so those are maintained by hand.
 
 Last sync: **2026-12-06** (`FIND-188`: `memory_quarantine` — T1d `apply` / T2 `promote` / T4
