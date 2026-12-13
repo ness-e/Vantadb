@@ -1,7 +1,7 @@
 ---
 title: "FIND-790: los jobs de certificación dejan rastro ante fallo (if: always + pipefail)"
 kind: task
-status: active
+status: completed
 description: "Light benchmarks y High density fallaban sin dejar log aprovechable: el upload de resultados solo corría en éxito y el `cargo bench | tee` no fijaba pipefail. Ahora los uploads corren siempre y un bench roto ya no queda enmascarado por tee."
 ---
 
@@ -13,7 +13,7 @@ description: "Light benchmarks y High density fallaban sin dejar log aprovechabl
 - **Fuente:** fila `FIND-790` del Backlog
 - **Esfuerzo:** 🟢 1-2h · **Prioridad:** 🟡 Media · **Tipo:** CI
 - **Medición:** jobs en `.github/workflows/certification.yml:839` (Light) y `:950` (High density); uploads sin `if:` (default `success()`) y 14 pipelines `cargo bench | tee` sin `pipefail` (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; cierre degradado con waiver)
+- **Estado:** ✅ COMPLETED (cierre degradado con waiver del owner, 2026-12-13)
 - **Incógnitas (uphill):** 1 (causa última del `log not found` histórico: cancelación sin runner o expiración — fuera del control del repo) · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md. Ejecución inline; cierre degradado por cuota del proveedor (waiver único del owner).
 

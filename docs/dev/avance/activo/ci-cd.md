@@ -1750,3 +1750,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** --check/--write sincronizan todas las entradas internas de los 5 locks standalone; release.yml los stagea.
 - **Resultado:** ✅ (review degradado con waiver)
 - **Commit:** 3f4175797 + e493b1410
+
+### FIND-790: los jobs de certificacion dejan rastro ante fallo (if: always + pipefail)
+- **Fecha:** 2026-12-13
+- **Objetivo:** uploads de resultados siempre y pipefail en los 14 benches con tee; ningun fallo posterior al arranque pierde la evidencia.
+- **Resultado:** ✅ (cierre degradado con waiver)
+- **Commit:** 967a27579

@@ -3787,3 +3787,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** la rama opencode ya no escribe .opencode/opencode.json relativo al CWD; usa XDG_CONFIG_HOME o ~/.config con require_home.
 - **Resultado:** ✅ (review degradado con waiver)
 - **Commit:** 8ccf10781
+
+### FIND-1024: fields de NodeRecord normalizado a Record en la frontera WASM
+- **Fecha:** 2026-12-13
+- **Objetivo:** getNode/query/recoverArchivedNodes del WASM devuelven fields como objeto plano igual que la ruta nativa; tipo Record veraz en ambos.
+- **Resultado:** ✅ (cierre degradado con waiver)
+- **Commit:** 8ea9665ba
