@@ -283,7 +283,7 @@ family (87 listed in `full`, test-pinned); the 6 `brain`-exclusive tools (`memor
 | Family                 | Count                                                           | Source module                                                                |
 | ---------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Core                   | 57 defined (51 in `full` + 6 `brain`-exclusive in `tools/list`) | `handlers/tools.rs` — defined in `handle_tools_list()`                       |
-| `code_*`               | 4 listed (13 defined)                                           | `code.rs` + `code_index.rs` — 9 projections absorbed dispatch-only (WIRE-02) |
+| `code_*`               | 4 listed (13 defined)                                           | `code.rs` + `code_index.rs` + `scenes.rs` (repo-map) — 9 projections absorbed dispatch-only (WIRE-02) |
 | `skill_*` / `bugfix_*` | 9                                                               | `skills.rs`                                                                  |
 | `wiki_*`               | 6                                                               | `wiki.rs`                                                                    |
 | `context_assemble`     | 1                                                               | `context.rs`                                                                 |
@@ -638,7 +638,7 @@ Dispatched via `tools/call`, defined outside `handlers/tools.rs` (13+9+6+5+6+1+5
 WIRE-02 absorbs 9 `code_*` → 36 listed; combined with the 57 Core tools in `handle_tools_list()` =
 102 defined total):
 
-### Code Intelligence — `code.rs` + `code_index.rs` (13 defined; 4 listed)
+### Code Intelligence — `code.rs` + `code_index.rs` + `scenes.rs` (13 defined; 4 listed)
 
 | Tool           | Description                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
