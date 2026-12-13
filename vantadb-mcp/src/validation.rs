@@ -47,7 +47,7 @@ pub(crate) fn validate_identifier(
 /// `mmd/s1/history` → IQL table `mmd_s1_history`), so they should keep
 /// using the permissive `validate_identifier`. File paths (e.g.
 /// `bulk_import_file.path`) use [`validate_safe_path`], which allows `/`
-/// but blocks `..` and null bytes.
+/// in relative paths but blocks `..`, absolute paths, and null bytes.
 pub(crate) fn validate_path_segment(
     value: &str,
     label: &str,
@@ -71,20 +71,30 @@ pub(crate) fn validate_path_segment(
     Ok(())
 }
 
-/// MCP-34: validator for filesystem paths the MCP layer passes through to
-/// the host filesystem (e.g. `bulk_import_file.path`). Allows `/` (legitimate
-/// path separator) but blocks `..` (parent-directory traversal), null bytes,
-/// and Windows-style `\` separators (so cross-platform clients can't sneak
-/// in a Windows-only escape on a Unix host). The file-IO layer enforces
-/// existence — this guard only shapes the surface.
+/// MCP-34 + FIND-1043: validator for filesystem paths the MCP layer passes
+/// through to the host filesystem (e.g. `bulk_import_file.path`). Allows `/`
+/// as a separator in RELATIVE paths, but blocks `..` (parent-directory
+/// traversal), null bytes, Windows-style `\` separators (so cross-platform
+/// clients can't sneak in a Windows-only escape on a Unix host), and
+/// ABSOLUTE paths (POSIX `/...`, Windows drive `C:...`/`C:/...`, UNC
+/// `//server/...`) — the MCP `path` parameter is model/tool-generated
+/// input, i.e. untrusted, so it may only name files relative to the server
+/// working directory. The file-IO layer enforces existence and the size
+/// cap — this guard only shapes the surface.
 pub(crate) fn validate_safe_path(value: &str, label: &str, max_len: usize) -> Result<(), McpError> {
     validate_identifier(value, label, max_len)?;
-    if value.contains('\0')
+    // FIND-1043: absolute forms — POSIX root, Windows drive (absolute or
+    // drive-relative), and UNC shares (also caught by the leading-`/` rule).
+    let bytes = value.as_bytes();
+    let is_absolute = value.starts_with('/')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    if is_absolute
+        || value.contains('\0')
         || value.contains('\\')
         || value.split(['/', '\\']).any(|seg| seg == "..")
     {
         return Err(McpError::validation(format!(
-            "'{label}' must be a safe filesystem path (no '..', '\\', or null bytes)"
+            "'{label}' must be a safe filesystem path (no '..', '\\', null bytes, or absolute paths)"
         )));
     }
     Ok(())
@@ -1022,18 +1032,18 @@ mod tests {
     #[test]
     fn validate_safe_path_allows_slash_blocks_traversal() {
         let max_len = 4096;
-        // Legitimate paths pass.
+        // Legitimate relative paths pass.
         for ok in [
             "./local/file.vdbdump",
             "abs/path/to/file.vdbdump",
-            "C:/Users/x/file.bin", // windows-style with / also fine
             "simple.bin",
             "a/b/c/d/e.vdbdump",
         ] {
             validate_safe_path(ok, "path", max_len)
                 .unwrap_or_else(|e| panic!("{ok:?} should pass, got error: {}", e.message));
         }
-        // '..' segments, '\', and null bytes are rejected.
+        // '..' segments, '\', null bytes, and ABSOLUTE paths (FIND-1043:
+        // POSIX root, Windows drive absolute/drive-relative, UNC) rejected.
         for bad in [
             "../escape",
             "a/../../escape",
@@ -1041,6 +1051,11 @@ mod tests {
             "has\\backslash",
             "with\0null",
             "/abs/../../etc",
+            "/etc/passwd",
+            "//server/share/file.bin",
+            "C:/Users/x/file.bin",
+            "C:evil.bin",
+            "c:/windows/win.ini",
         ] {
             let err =
                 validate_safe_path(bad, "path", max_len).expect_err("unsafe path must be rejected");

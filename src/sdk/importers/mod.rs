@@ -107,8 +107,30 @@ impl ConversionStats {
 
 // ── shared helpers (used by the three importers) ─────────────────────────
 
-/// Read a source export file as UTF-8 text.
+/// Maximum source-export size the importers accept (FIND-1043): the size is
+/// checked from metadata BEFORE reading, so an oversized export is rejected
+/// without being loaded into memory (arbitrary-host-file + OOM guard for
+/// callers that pass untrusted paths, above all the MCP tool layer).
+pub(crate) const MAX_IMPORT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a source export file as UTF-8 text, enforcing
+/// [`MAX_IMPORT_FILE_BYTES`] from metadata before any read.
+///
+/// Trust boundary (FIND-1043): this SDK layer is local, trusted code, so
+/// absolute paths stay allowed here — the MCP layer (whose `path` parameter
+/// is model/tool-generated input) rejects absolute paths in
+/// `validate_safe_path` before calling in. The size cap, by contrast, lives
+/// here because every importer funnels through this one read.
 pub(crate) fn read_source_file(path: &Path) -> Result<String> {
+    let metadata = std::fs::metadata(path).map_err(Error::Io)?;
+    if metadata.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(Error::InvalidInput(format!(
+            "Import file '{}' is {} bytes, exceeding the {}-byte limit — split the export file and import it in parts",
+            path.display(),
+            metadata.len(),
+            MAX_IMPORT_FILE_BYTES
+        )));
+    }
     std::fs::read_to_string(path).map_err(Error::Io)
 }
 
@@ -319,6 +341,32 @@ pub(crate) fn preserve_unknown(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// FIND-1043: an oversized export is rejected from metadata BEFORE any
+    /// read — the sparse file (cap+1 bytes) proves it without writing 64 MiB.
+    #[test]
+    fn read_source_file_rejects_oversized_export_before_reading() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("huge.json");
+        let file = std::fs::File::create(&path).expect("create");
+        file.set_len(MAX_IMPORT_FILE_BYTES + 1)
+            .expect("sparse oversized file");
+        drop(file);
+
+        let err = read_source_file(&path).expect_err("over-cap export must be rejected");
+        assert!(
+            matches!(err, Error::InvalidInput(_)),
+            "cap rejection is InvalidInput, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("exceeding"),
+            "error names the cap, got: {err}"
+        );
+
+        let small = dir.path().join("small.json");
+        std::fs::write(&small, "{}").expect("write small");
+        assert_eq!(read_source_file(&small).expect("small reads"), "{}");
+    }
 
     #[test]
     fn timestamp_ms_accepts_rfc3339_date_only_and_epoch_shapes() {
