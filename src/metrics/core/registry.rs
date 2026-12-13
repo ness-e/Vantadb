@@ -139,28 +139,6 @@ pub static POOL_TIMEOUTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| 
     }
 });
 
-/// Pool acquisitions rejected because the semaphore was closed (FIND-1061).
-#[cfg(feature = "prometheus")]
-pub static POOL_REJECTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
-    let counter = match IntCounter::new(
-        "vanta_pool_rejects_total",
-        "Connection pool acquisitions rejected (closed)",
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("Failed to create POOL_REJECTS_TOTAL counter: {e}");
-            return None;
-        }
-    };
-    match METRICS_REGISTRY.register(Box::new(counter.clone())) {
-        Ok(_) => Some(counter),
-        Err(e) => {
-            tracing::warn!("Failed to register POOL_REJECTS_TOTAL: {e}");
-            None
-        }
-    }
-});
-
 /// Requests rejected by the HTTP rate limiter, 429 (FIND-1061).
 #[cfg(feature = "prometheus")]
 pub static RATE_LIMITED_REQUESTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {

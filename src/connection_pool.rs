@@ -64,7 +64,9 @@ impl ConnectionPool {
             match tokio::time::timeout(self.acquire_timeout, semaphore.acquire_owned()).await {
                 Ok(Ok(permit)) => permit,
                 Ok(Err(_)) => {
-                    reject_metric(wait_start);
+                    // Closed semaphore: unreachable today (nothing closes the
+                    // pool) - still observe the wait, no counter for a dead branch.
+                    wait_metric(wait_start);
                     return Err(PoolError::Closed);
                 }
                 Err(_) => {
@@ -112,19 +114,6 @@ fn timeout_metric(start: std::time::Instant) {
     {
         wait_metric(start);
         if let Some(c) = crate::metrics::POOL_TIMEOUTS_TOTAL.as_ref() {
-            c.inc();
-        }
-    }
-    #[cfg(not(feature = "prometheus"))]
-    let _ = start;
-}
-
-/// FIND-1061: record a closed-pool rejection (no-op without `prometheus`).
-fn reject_metric(start: std::time::Instant) {
-    #[cfg(feature = "prometheus")]
-    {
-        wait_metric(start);
-        if let Some(c) = crate::metrics::POOL_REJECTS_TOTAL.as_ref() {
             c.inc();
         }
     }
@@ -187,9 +176,21 @@ mod tests {
             .as_ref()
             .map(|c| c.get())
             .unwrap_or(0);
+        let samples_before = crate::metrics::POOL_ACQUIRE_WAIT_MS
+            .as_ref()
+            .map(|h| h.get_sample_count())
+            .unwrap_or(0);
         let pool = ConnectionPool::new(1, Duration::from_millis(10));
         let _g1 = pool.acquire().await.unwrap();
         assert!(matches!(pool.acquire().await, Err(PoolError::Timeout)));
+        let samples_after = crate::metrics::POOL_ACQUIRE_WAIT_MS
+            .as_ref()
+            .map(|h| h.get_sample_count())
+            .unwrap_or(0);
+        assert!(
+            samples_after >= samples_before + 2,
+            "espera y timeout deben observarse en el histograma"
+        );
         let after = crate::metrics::POOL_TIMEOUTS_TOTAL
             .as_ref()
             .map(|c| c.get())
