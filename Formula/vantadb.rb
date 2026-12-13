@@ -9,9 +9,10 @@
 # PROVENANCE (2026-12-02): `version` says 0.9.0 and the four `sha256` are the
 # v0.9.0 sidecars (`*.tar.gz.sha256` published by
 # .github/workflows/release-binaries.yml), verified against the release assets.
-# This file used to say "0.10.0" with the 0.9.0 hashes: only the version line had
-# been hand-edited, so all four URLs 404'd. `scripts/docs/check-packaging-versions.mjs`
-# now fails when this version disagrees with the workspace or the other manifests.
+# Its deleted duplicate (packaging/homebrew/vantadb.rb) used to say "0.10.0"
+# with the 0.9.0 hashes: only the version line had been hand-edited, so all
+# four URLs 404'd. `scripts/docs/check-packaging-versions.mjs` now fails when
+# this version disagrees with the workspace or the other manifests.
 #
 # REFRESHING THE HASHES (no script: `scripts/update-homebrew-formula.sh` was
 # deleted, it rewrote all four digests with the last one it computed):
