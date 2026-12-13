@@ -435,6 +435,15 @@ fn run(args: Cli) -> anyhow::Result<()> {
                 dry_run,
                 args.json,
             )?,
+            vantadb::cli::McpCommand::Remove {
+                client,
+                config_path,
+                dry_run,
+            } => cli_handlers::cmd_mcp_remove(&client, config_path.as_deref(), dry_run, args.json)?,
+            vantadb::cli::McpCommand::List {
+                client,
+                config_path,
+            } => cli_handlers::cmd_mcp_list(client.as_deref(), config_path.as_deref(), args.json)?,
         },
     }
 

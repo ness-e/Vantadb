@@ -439,6 +439,27 @@ pub enum McpCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Remove the VantaDB MCP configuration injected by `mcp init` (FIND-629)
+    Remove {
+        /// Target client: claude-code, cursor, windsurf, or opencode
+        #[arg(long, default_value = "claude-code")]
+        client: String,
+        /// Custom config file path (overrides default OS path for the client)
+        #[arg(long)]
+        config_path: Option<PathBuf>,
+        /// Print the resulting JSON configuration without writing to disk
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List the VantaDB MCP configuration injected for the supported clients (FIND-629)
+    List {
+        /// Target client: claude-code, cursor, windsurf, or opencode (omit to list all)
+        #[arg(long)]
+        client: Option<String>,
+        /// Custom config file path (requires --client)
+        #[arg(long)]
+        config_path: Option<PathBuf>,
+    },
 }
 
 /// Subcommands for unified configuration management (FIND-385)

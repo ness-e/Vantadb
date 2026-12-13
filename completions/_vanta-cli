@@ -1124,6 +1124,35 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--client=[Target client\: claude-code, cursor, windsurf, or opencode]:CLIENT:_default' \
+'--config-path=[Custom config file path (overrides default OS path for the client)]:CONFIG_PATH:_files' \
+'-d+[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
+'--db=[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
+'--memory-limit=[Optional memory limit for the database engine, in bytes. Accepts suffixes\: KB, MB, GB (also KiB, MiB, GiB), e.g. \`500MB\` or \`2GB\`. Defaults to the value of the VANTADB_MEMORY_LIMIT environment variable]:MEMORY_LIMIT:_default' \
+'--dry-run[Print the resulting JSON configuration without writing to disk]' \
+'-v[Enable verbose output]' \
+'--verbose[Enable verbose output]' \
+'--json[Output complete, machine-readable JSON on stdout (never truncated). Errors still go to stderr and exit codes are unchanged. Applies to every subcommand that produces data output]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--client=[Target client\: claude-code, cursor, windsurf, or opencode (omit to list all)]:CLIENT:_default' \
+'--config-path=[Custom config file path (requires --client)]:CONFIG_PATH:_files' \
+'-d+[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
+'--db=[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
+'--memory-limit=[Optional memory limit for the database engine, in bytes. Accepts suffixes\: KB, MB, GB (also KiB, MiB, GiB), e.g. \`500MB\` or \`2GB\`. Defaults to the value of the VANTADB_MEMORY_LIMIT environment variable]:MEMORY_LIMIT:_default' \
+'-v[Enable verbose output]' \
+'--verbose[Enable verbose output]' \
+'--json[Output complete, machine-readable JSON on stdout (never truncated). Errors still go to stderr and exit codes are unchanged. Applies to every subcommand that produces data output]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_vanta-cli__subcmd__mcp__subcmd__help_commands" \
@@ -1137,6 +1166,14 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:vanta-cli-mcp-help-command-$line[1]:"
         case $line[1] in
             (init)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1485,6 +1522,14 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:vanta-cli-help-mcp-command-$line[1]:"
         case $line[1] in
             (init)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1949,6 +1994,8 @@ _vanta-cli__subcmd__help__subcmd__list_commands() {
 _vanta-cli__subcmd__help__subcmd__mcp_commands() {
     local commands; commands=(
 'init:Inject VantaDB MCP configuration into an IDE client config file' \
+'remove:Remove the VantaDB MCP configuration injected by \`mcp init\` (FIND-629)' \
+'list:List the VantaDB MCP configuration injected for the supported clients (FIND-629)' \
     )
     _describe -t commands 'vanta-cli help mcp commands' commands "$@"
 }
@@ -1956,6 +2003,16 @@ _vanta-cli__subcmd__help__subcmd__mcp_commands() {
 _vanta-cli__subcmd__help__subcmd__mcp__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'vanta-cli help mcp init commands' commands "$@"
+}
+(( $+functions[_vanta-cli__subcmd__help__subcmd__mcp__subcmd__list_commands] )) ||
+_vanta-cli__subcmd__help__subcmd__mcp__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli help mcp list commands' commands "$@"
+}
+(( $+functions[_vanta-cli__subcmd__help__subcmd__mcp__subcmd__remove_commands] )) ||
+_vanta-cli__subcmd__help__subcmd__mcp__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli help mcp remove commands' commands "$@"
 }
 (( $+functions[_vanta-cli__subcmd__help__subcmd__mcp-call_commands] )) ||
 _vanta-cli__subcmd__help__subcmd__mcp-call_commands() {
@@ -2135,6 +2192,8 @@ _vanta-cli__subcmd__list_commands() {
 _vanta-cli__subcmd__mcp_commands() {
     local commands; commands=(
 'init:Inject VantaDB MCP configuration into an IDE client config file' \
+'remove:Remove the VantaDB MCP configuration injected by \`mcp init\` (FIND-629)' \
+'list:List the VantaDB MCP configuration injected for the supported clients (FIND-629)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vanta-cli mcp commands' commands "$@"
@@ -2143,6 +2202,8 @@ _vanta-cli__subcmd__mcp_commands() {
 _vanta-cli__subcmd__mcp__subcmd__help_commands() {
     local commands; commands=(
 'init:Inject VantaDB MCP configuration into an IDE client config file' \
+'remove:Remove the VantaDB MCP configuration injected by \`mcp init\` (FIND-629)' \
+'list:List the VantaDB MCP configuration injected for the supported clients (FIND-629)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vanta-cli mcp help commands' commands "$@"
@@ -2157,10 +2218,30 @@ _vanta-cli__subcmd__mcp__subcmd__help__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'vanta-cli mcp help init commands' commands "$@"
 }
+(( $+functions[_vanta-cli__subcmd__mcp__subcmd__help__subcmd__list_commands] )) ||
+_vanta-cli__subcmd__mcp__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli mcp help list commands' commands "$@"
+}
+(( $+functions[_vanta-cli__subcmd__mcp__subcmd__help__subcmd__remove_commands] )) ||
+_vanta-cli__subcmd__mcp__subcmd__help__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli mcp help remove commands' commands "$@"
+}
 (( $+functions[_vanta-cli__subcmd__mcp__subcmd__init_commands] )) ||
 _vanta-cli__subcmd__mcp__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'vanta-cli mcp init commands' commands "$@"
+}
+(( $+functions[_vanta-cli__subcmd__mcp__subcmd__list_commands] )) ||
+_vanta-cli__subcmd__mcp__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli mcp list commands' commands "$@"
+}
+(( $+functions[_vanta-cli__subcmd__mcp__subcmd__remove_commands] )) ||
+_vanta-cli__subcmd__mcp__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'vanta-cli mcp remove commands' commands "$@"
 }
 (( $+functions[_vanta-cli__subcmd__mcp-call_commands] )) ||
 _vanta-cli__subcmd__mcp-call_commands() {

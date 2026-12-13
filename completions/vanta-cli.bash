@@ -337,6 +337,12 @@ _vanta__cli() {
             vanta__cli__subcmd__help__subcmd__mcp,init)
                 cmd="vanta__cli__subcmd__help__subcmd__mcp__subcmd__init"
                 ;;
+            vanta__cli__subcmd__help__subcmd__mcp,list)
+                cmd="vanta__cli__subcmd__help__subcmd__mcp__subcmd__list"
+                ;;
+            vanta__cli__subcmd__help__subcmd__mcp,remove)
+                cmd="vanta__cli__subcmd__help__subcmd__mcp__subcmd__remove"
+                ;;
             vanta__cli__subcmd__help__subcmd__migrate,check)
                 cmd="vanta__cli__subcmd__help__subcmd__migrate__subcmd__check"
                 ;;
@@ -373,11 +379,23 @@ _vanta__cli() {
             vanta__cli__subcmd__mcp,init)
                 cmd="vanta__cli__subcmd__mcp__subcmd__init"
                 ;;
+            vanta__cli__subcmd__mcp,list)
+                cmd="vanta__cli__subcmd__mcp__subcmd__list"
+                ;;
+            vanta__cli__subcmd__mcp,remove)
+                cmd="vanta__cli__subcmd__mcp__subcmd__remove"
+                ;;
             vanta__cli__subcmd__mcp__subcmd__help,help)
                 cmd="vanta__cli__subcmd__mcp__subcmd__help__subcmd__help"
                 ;;
             vanta__cli__subcmd__mcp__subcmd__help,init)
                 cmd="vanta__cli__subcmd__mcp__subcmd__help__subcmd__init"
+                ;;
+            vanta__cli__subcmd__mcp__subcmd__help,list)
+                cmd="vanta__cli__subcmd__mcp__subcmd__help__subcmd__list"
+                ;;
+            vanta__cli__subcmd__mcp__subcmd__help,remove)
+                cmd="vanta__cli__subcmd__mcp__subcmd__help__subcmd__remove"
                 ;;
             vanta__cli__subcmd__migrate,check)
                 cmd="vanta__cli__subcmd__migrate__subcmd__check"
@@ -1702,7 +1720,7 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__help__subcmd__mcp)
-            opts="init"
+            opts="init remove list"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1730,6 +1748,34 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__help__subcmd__mcp__subcmd__init)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__help__subcmd__mcp__subcmd__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__help__subcmd__mcp__subcmd__remove)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -2234,7 +2280,7 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__mcp)
-            opts="-d -v -h --db --verbose --memory-limit --json --help init help"
+            opts="-d -v -h --db --verbose --memory-limit --json --help init remove list help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2298,7 +2344,7 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__mcp__subcmd__help)
-            opts="init help"
+            opts="init remove list help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2339,6 +2385,34 @@ _vanta__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vanta__subcmd__cli__subcmd__mcp__subcmd__help__subcmd__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__mcp__subcmd__help__subcmd__remove)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vanta__subcmd__cli__subcmd__mcp__subcmd__init)
             opts="-d -v -h --client --profile --config-path --dry-run --db --verbose --memory-limit --json --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -2351,6 +2425,74 @@ _vanta__cli() {
                     return 0
                     ;;
                 --profile)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-path)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -d)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --memory-limit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__mcp__subcmd__list)
+            opts="-d -v -h --client --config-path --db --verbose --memory-limit --json --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --client)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-path)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -d)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --memory-limit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vanta__subcmd__cli__subcmd__mcp__subcmd__remove)
+            opts="-d -v -h --client --config-path --dry-run --db --verbose --memory-limit --json --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --client)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
