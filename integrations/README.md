@@ -24,14 +24,17 @@ trabajar contra el arbol actual, `cd integrations/<adapter> && pip install .`
 ## Pins (FIND-84)
 
 Toda dependencia de framework declara upper-bound next-major. Gate:
-`python -m pytest integrations/test_pins.py` (1 test de matriz + 9
-parametrizados ×9 dirs; `vantadb-py>=0.10.0,<0.11.0` exenta por traer techo propio; ambas cotas se
-derivan de la versión workspace y las exige `sync-workspace-version.mjs` (FIND-1041).
+`python -m pytest integrations/test_pins.py` (19 tests: 1 de matriz + 9 de
+upper-bound + 9 de piso/techo de `vantadb-py` por adapter; ambas cotas del pin
+`vantadb-py` se derivan de la versión workspace y las exige
+`sync-workspace-version.mjs` a la vez que este test — FIND-1041).
 
 > Nota (2026-10-06): pin `vantadb-py` bumpeado a `>=0.6.1,<0.11.0` (decisión
 > owner) — piso real: 0.5.0 no tiene la API `Client`; el techo permite el
 > core live 0.9.0. Los 2 twins source-only (`ollama`/`openai`) declaran
 > `>=0.5.0,<0.11.0`. Evidencia en [MKT-20 §F6-3](../docs/dev/tasks/MKT-20.md).
+> Actualización (FIND-1041, 2026-12-13): pisos unificados a la versión
+> workspace en los 9 adapters; la nota de arriba describe su fecha.
 
 | Adapter | Paquete | Framework pin |
 |---------|---------|---------------|

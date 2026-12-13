@@ -5,12 +5,13 @@ Lee los 9 `integrations/*/pyproject.toml` y exige dos cosas:
 1. Cada dependencia de framework (toda dep que no sea `vantadb-py`) declara un
    techo `<X` (PEP 440). `vantadb-py` queda exenta de este gate porque se
    verifica aparte (ver 2).
-2. M-15: el pin de `vantadb-py` sí está gateado — cada adapter debe declarar
-   piso `>=` y techo `<` explícitos. El techo canónico es `<0.11.0` (no
-   `<0.10.0`, que era el techo mientras la línea publicada era la 0.9.x) y los pisos
-   permitidos son `0.6.1` (7 adapters) y `0.5.0` (los providers
-   `ollama`/`openai`, compatibles con una minor anterior). Cambiar un piso es
-   una decisión deliberada: actualiza `EXPECTED_VANTADB_FLOORS`.
+2. M-15/FIND-1041: el pin de `vantadb-py` sí está gateado — cada adapter debe
+   declarar piso `>=` y techo `<` explícitos, DERIVADOS de la versión workspace
+   (piso = versión workspace; techo = minor siguiente en 0.x). No hay pisos
+   permitidos por adapter ni lista que actualizar a mano: el piso y el techo
+   esperados se calculan desde el `Cargo.toml` raíz (ver
+   `EXPECTED_VANTADB_FLOOR` / `VANTADB_CEILING` abajo), igual que en
+   `sync-workspace-version.mjs`.
 
 Corre offline: solo parsea TOML, sin resolver ni descargar nada.
 """
