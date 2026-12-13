@@ -4,9 +4,10 @@
   discover after ~40 minutes of Rust measurement that was already green.
 
 .DESCRIPTION
-  Measured 2026-11-28 (this machine; TOTAL 22-27 s with the six gates green):
+  Measured 2026-11-28 (this machine; TOTAL 22-27 s with the seven gates green):
 
     gen-index --check ............ 1.5 s   947 docs indexed, 6 generated files
+    version-sync --check ......... 0.1 s   21 manifests synchronized (FIND-958)
     check-docs ................... 5.0 s   999 documents
     check-harness-contract ....... 7.0 s   11 checks
     check-links .................. 2.2 s   999 files, ~3745 internal links
@@ -39,7 +40,7 @@
   from the same checkout, so 14 s here buys the CI round-trip.
 
 .PARAMETER Skip
-  Gate ids to skip: gen-index, check-docs, harness-contract, check-links,
+  Gate ids to skip: gen-index, version-sync, check-docs, harness-contract, check-links,
   check-closure, actionlint, disk-guard. Same idiom as verify.ps1 -Skip /
   SKIP=<id>. A skipped gate NAMES itself; it is never silently absent.
 
@@ -258,6 +259,13 @@ $gates = @(
         Id = "gen-index"; Desc = "docs index vs frontmatter"
         File = "node"; Args = @("scripts/docs/gen-index.mjs", "--check")
         Subject = $null   # parsed from the gate's own "documents indexed"
+    },
+    @{
+        # FIND-958: a manifest bump that misses one of the 21 sync targets
+        # otherwise travels to GitHub and reds ~10 checks (PR #295). 0.1 s.
+        Id = "version-sync"; Desc = "workspace version coherence (21 manifests)"
+        File = "node"; Args = @("scripts/docs/sync-workspace-version.mjs", "--check")
+        Subject = $null   # own census line: "OK: All N manifests synchronized"
     },
     @{
         Id = "check-docs"; Desc = "frontmatter + link syntax contract"
