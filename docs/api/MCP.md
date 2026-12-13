@@ -275,7 +275,7 @@ family (87 listed in `full`, test-pinned); the 6 `brain`-exclusive tools (`memor
 > 2026-12-13 as `87` in `full`, `16` in `brain` — and
 > `tests/mcp_tests.rs::test_initialize_tool_count_matches_tools_list` fails if they ever diverge.
 > The `vanta://tools/catalog` resource counts its own families into `total_tools` (computed from its
-> own family lists after `code_watch`, FIND-1081). The `92` / `101` / `103` below describe the
+> own family lists after `code_watch`, FIND-1081). The `93` / `102` / `104` below describe the
 > _universe_, not a profile: `93` listable across profiles (`87` in `full` + `6` brain-exclusive),
 > `102` defined (`93` + `9` absorbed `code_*` projections), `104` reachable through `vanta_dispatch`
 > (`102` + the 2 API-04 aliases).
@@ -313,10 +313,6 @@ _dispatchable_ (`tools/call` resolves them) but are **not** returned by `tools/l
 | `code_impact`          | `code_explore`                                                                                            | Reachability projection (multi-hop via `graph_traverse`).                                                      |
 | `code_node`            | `code_explore`                                                                                            | `code_explore` returns the node record plus its neighborhood.                                                  |
 | `code_status`          | `capabilities`                                                                                            | Same `operational_metrics()` snapshot.                                                                         |
-| `code_watch`           | Freshness report for an indexed namespace; runs the same incremental index pass on demand (full profile). |
-| `code_cycles`          | _(dispatch-only, WIRE-02)_ Detects dependency cycles in the indexed code graph (via `code_search`).       |
-| `code_implementations` | _(dispatch-only, WIRE-02)_ Lists implementations of a trait or interface (via `code_search`).             |
-| `code_repo_map_scene`  | _(dispatch-only, WIRE-02)_ Writes a repo-map scene (via `scene_write`).                                   |
 | `code_files`           | `code_search`                                                                                             | Lists the indexed files of a namespace (`kind=file` records); absorbed for dispatch compatibility.             |
 
 The legacy prompt `search_memory` (see §Prompts) follows the same rule via `prompts/get`.
@@ -423,7 +419,7 @@ VANTADB_MCP_PROFILE=memory vanta-cli server --mcp --db ~/.vantadb
 | `memory_dream`              | _(`brain` profile listed; callable in `tools/call` via `vanta_dispatch`)_ TEC-07/PRD-06: consolidates unconsolidated L1 memories for a namespace/session via dreaming pass (dedupe, contradiction resolution, relative date normalization, and safe auto-promotion of high-confidence patterns).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `memory_forget`             | _(`brain` profile listed; callable in other profiles via `tools/call`)_ Unified semantic/physical forgetting tool (`mode`: `soft` \| `hard` \| `certified`, default `'hard'`; optional `namespace`, default `'default'`) targeting a `key`, metadata `filters`, or semantic `query` (`{text, top_k, min_score}`). In `hard`/`certified` mode, purges matching records across KV, vector, lexical, and graph surfaces (with cryptographic purge certificates in `'certified'` mode).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
-### Search & Query (7)
+### Search & Query (8)
 
 | Tool                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -652,6 +648,10 @@ WIRE-02 absorbs 9 `code_*` → 36 listed; combined with the 57 Core tools in `ha
 | `code_node`    | _(dispatch-only, WIRE-02)_ Fetches a single code-graph node.                                                                                      |
 | `code_files`   | _(dispatch-only, WIRE-02)_ Lists the indexed files of a namespace.                                                                                |
 | `code_status`  | _(dispatch-only, WIRE-02)_ Index health/status of the code graph.                                                                                 |
+| `code_watch`           | Freshness report for an indexed namespace; runs the same incremental index pass on demand (full profile). |
+| `code_cycles`          | _(dispatch-only, WIRE-02)_ Detects dependency cycles in the indexed code graph (via `code_search`).       |
+| `code_implementations` | _(dispatch-only, WIRE-02)_ Lists implementations of a trait or interface (via `code_search`).             |
+| `code_repo_map_scene`  | _(dispatch-only, WIRE-02)_ Writes a repo-map scene (via `scene_write`).                                   |
 
 > Absorbed names are never listed in any profile; call them through their canonical tool (see
 > §Legacy & absorbed).
