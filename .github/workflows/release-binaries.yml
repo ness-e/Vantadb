@@ -153,12 +153,18 @@ jobs:
         with:
           tool: cargo-cyclonedx
 
-      - name: Generate SBOM (Rust + Python, ex release-sbom.yml fusionado aqui)
+      - name: Generate SBOM (Rust + Python + npm/TS, ex release-sbom.yml fusionado aqui)
         if: github.event_name == 'release' || inputs.release_tag != ''
         run: |
           cargo cyclonedx --format json --override-filename sbom
           python3 -m pip install --user --quiet cyclonedx-bom
           python3 -m cyclonedx_py requirements --pyproject vantadb-python/pyproject.toml --output-file sbom-python.json
+          # FIND-212: npm/TS inventory for the published `vantadb` package
+          # (vantadb/ts/package.json), pinned generator, lockfile-only so it
+          # needs no node_modules and is identical on every matrix job.
+          cd vantadb/ts
+          npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --package-lock-only --ignore-npm-errors --output-file ../../sbom-npm.json
+          cd ../..
 
       - name: Upload release asset
         if: github.event_name == 'release' || inputs.release_tag != ''
@@ -173,5 +179,6 @@ jobs:
             "vantadb-${TARGET}${ext}.sha256" \
             sbom.json \
             sbom-python.json \
+            sbom-npm.json \
             --repo "${{ github.repository }}" \
             --clobber
