@@ -277,7 +277,6 @@ def bench_vantadb(db_path, train_vectors, test_vectors, ground_truth, metric, to
     #    are harness bookkeeping built before any timer starts.
     _setup_start = time.perf_counter()
     db = vantadb.Client(db_path)
-    setup_time = time.perf_counter() - _setup_start
     
     # VantaDB configuration check: map metric
     # The default distance metric on instantiation maps to cosine. Let's pass the parameter if supported
@@ -288,6 +287,10 @@ def bench_vantadb(db_path, train_vectors, test_vectors, ground_truth, metric, to
     keys = [f"doc-{i}" for i in range(n)]
     payloads = [f"Payload metadata entry for vector number {i}" for i in range(n)]
     metadatas = [{"index": i} for i in range(n)]
+    # FIND-253 round 1: the payload preparation above is setup work (same
+    # category as the other engines' tolist dicts) — count it in setup_time
+    # instead of leaving it in neither timer.
+    setup_time = time.perf_counter() - _setup_start
 
     def _put(vectors_chunk, keys_chunk, payloads_chunk, metadatas_chunk):
         db.put_batch_raw(
@@ -509,6 +512,11 @@ def bench_chromadb(db_path, train_vectors, test_vectors, ground_truth, metric, t
         name="vectors",
         metadata={"hnsw:space": space}
     )
+    # FIND-253 round 1: ids/documents are Python-side prep — build them once
+    # here (setup), like the other engines' payload prep; only the per-batch
+    # tolist() conversion stays inside the ingest timer (unavoidable at add).
+    _ids_all = [str(i) for i in range(len(train_vectors))]
+    _docs_all = [f"Doc_{i}" for i in range(len(train_vectors))]
     setup_time = time.perf_counter() - setup_start
 
     # 1. Ingestion (Index built automatically as metadata gets added to HNSW)
@@ -518,9 +526,9 @@ def bench_chromadb(db_path, train_vectors, test_vectors, ground_truth, metric, t
     batch_size = 1000
     for idx in range(0, len(train_vectors), batch_size):
         end_idx = min(idx + batch_size, len(train_vectors))
-        ids = [str(i) for i in range(idx, end_idx)]
+        ids = _ids_all[idx:end_idx]
         vectors_list = train_vectors[idx:end_idx].tolist()
-        documents = [f"Doc_{i}" for i in range(idx, end_idx)]
+        documents = _docs_all[idx:end_idx]
         collection.add(
             ids=ids,
             embeddings=vectors_list,
@@ -1005,6 +1013,9 @@ def run_self_test():
     floor = n / (init_sleep / 2.0)  # 0.15 s budget: ~2x below init, ~25x above pure put
     check("Ingest timer excludes client init", res["ingest_throughput"] > floor,
           f"throughput={res['ingest_throughput']:.0f} rec/s, floor={floor:.0f} rec/s")
+    check("setup timer captures client init (FIND-253)",
+          res.get("setup_time_ms", 0.0) >= 250.0,
+          f"setup_time_ms={res.get('setup_time_ms')}")
 
     print(f"\nSelf-test: {total - len(failures)}/{total} PASS")
     return 0 if not failures else 1

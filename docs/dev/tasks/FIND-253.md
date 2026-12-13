@@ -58,8 +58,11 @@ Sin deuda nueva; se paga comparabilidad del bench competitivo.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (rounds 1, contexto fresco, read-only, sesión `ses_d8ec53ba3ffelGrQRr1LPDOLc1`) — 2026-12-13.
+- **Premisa (H-07):** confirmada contra el padre (mismos números de línea).
+- **Enfoque:** correcto en Lance/Qdrant/Milvus; asimétrico en dos puntos: Chroma prep dentro del timer y la prep de Vanta fuera de ambos timers.
+- **Cómo se probó:** lectura del diff por engine + py_compile (bench no ejecutable sin deps en este host, pre-existente).
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED: (1) prep de Chroma (ids/documents) dentro del ingest — precomputada ahora en setup; (2) prep de Vanta (keys/payloads/metadatas) invisible en ambas columnas — movida dentro del timer de setup; (3) nada fijaba el boundary nuevo — self-check `setup timer captures client init` agregado. Confirmación pendiente.
 
 ## Notas
 
