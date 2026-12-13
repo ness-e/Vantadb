@@ -1,12 +1,13 @@
 ---
 title: "Plan de ejecución: backlog de código rápido II (10 tareas ≤2h)"
 kind: plan
-status: active
+status: completed
 description: "Diez tareas de código de hasta 2 h del Backlog: harness y hooks, versionado, CLI, tipos TS y CI. Lote del usuario: todas se ejecutan."
 ---
 
 # Plan de Ejecución: backlog de código rápido II (10 tareas ≤2h)
 
+> **Campaign ID:** ad1f68df-7352-4597-b754-de66a9f82e02
 > **Inicio:** 2026-12-13
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-13) — filas `FIND-949`, `FIND-958`, `FIND-946`, `FIND-1038`, `FIND-947`, `FIND-959`, `FIND-942`, `FIND-944`, `FIND-790`, `FIND-1024` de [Backlog.md](../Backlog.md)
@@ -39,16 +40,16 @@ Status: ⬆️ uphill = 3 incógnitas abiertas · ⬇️ downhill = 10 tareas (s
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-949 | 0 | `docs/api/MCP.md`, `vantadb-mcp/src/handlers/tools.rs` | — | los totales derivados de MCP.md coinciden con el conteo de profile_allowed_tools y absorbed_canonical | `docs/dev/tasks/FIND-949.md` | max 1h | 🟡 30min | 🟡 | 🟦 | ⬜ PENDING |
-| FIND-958 | 0 | `.githooks/pre-push` | — | rg de sync-workspace-version --check en .githooks/pre-push con match | `docs/dev/tasks/FIND-958.md` | max 1h | 🟡 30min | 🟠 | 🟦 | ⬜ PENDING |
-| FIND-946 | 0 | `scripts/docs/check-cli-commands.mjs` | — | el modo --against-tag avisa sin fallar cuando un comando documentado no existe en el último tag | `docs/dev/tasks/FIND-946.md` | max 1h | 🟡 30-60min | 🟡 | 🟨 | ⬜ PENDING |
-| FIND-1038 | 0 | `Cargo.lock` | — | serde_json en Cargo.lock al menos 1.0.157 y cargo deny check verde | `docs/dev/tasks/FIND-1038.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ⬜ PENDING |
-| FIND-947 | 0 | `Formula/vantadb.rb`, `packaging/homebrew/vantadb.rb` | — | una sola fórmula Homebrew tracked para el producto | `docs/dev/tasks/FIND-947.md` | max 1h | 🟡 1h | 🟡 | 🟦 | ⬜ PENDING |
-| FIND-959 | 0 | `scripts/docs/sync-workspace-version.mjs`, locks standalone | — | sync-workspace-version --check cubre los Cargo.lock standalone tras un bump | `docs/dev/tasks/FIND-959.md` | max 1h | 🟡 1h | 🟠 | 🟨 | ⬜ PENDING |
-| FIND-942 | 0 | `.githooks/pre-commit` | — | pre-commit sin fmt de árbol completo, fmt acotado a lo stageado | `docs/dev/tasks/FIND-942.md` | 1d | 🟡 1-2h | 🟠 | 🟦 | ⬜ PENDING |
-| FIND-944 | 1 | `src/cli_handlers/mcp_init.rs` | — | la resolución de opencode devuelve la ruta real del cliente con tests verdes | `docs/dev/tasks/FIND-944.md` | 1d | 🟡 1-2h | 🟠 | 🟦 | ⬜ PENDING |
-| FIND-790 | 1 | `.github/workflows/certification.yml` | — | los jobs afectados dejan log o artefacto ante fallo | `docs/dev/tasks/FIND-790.md` | 1d | 🟢 1-2h | 🟡 | 🟧 | ⬜ PENDING |
-| FIND-1024 | 1 | `vantadb/ts/src/types.ts`, mapeo nativo TS | — | fields tipado acorde al cable real y tsc --noEmit verde | `docs/dev/tasks/FIND-1024.md` | 1d | 🟡 2h | 🟡 | 🟨 | ⬜ PENDING |
+| FIND-949 | 0 | `docs/api/MCP.md`, `vantadb-mcp/src/handlers/tools.rs` | — | los totales derivados de MCP.md coinciden con el conteo de profile_allowed_tools y absorbed_canonical | `docs/dev/tasks/FIND-949.md` | max 1h | 🟡 30min | 🟡 | 🟦 | ✅ COMPLETED |
+| FIND-958 | 0 | `.githooks/pre-push` | — | rg de sync-workspace-version --check en .githooks/pre-push con match | `docs/dev/tasks/FIND-958.md` | max 1h | 🟡 30min | 🟠 | 🟦 | ✅ COMPLETED |
+| FIND-946 | 0 | `scripts/docs/check-cli-commands.mjs` | — | el modo --against-tag avisa sin fallar cuando un comando documentado no existe en el último tag | `docs/dev/tasks/FIND-946.md` | max 1h | 🟡 30-60min | 🟡 | 🟨 | ✅ COMPLETED |
+| FIND-1038 | 0 | `Cargo.lock` | — | serde_json en Cargo.lock al menos 1.0.157 y cargo deny check verde | `docs/dev/tasks/FIND-1038.md` | max 1h | 🟢 1h | 🟠 | 🟦 | ✅ COMPLETED |
+| FIND-947 | 0 | `Formula/vantadb.rb`, `packaging/homebrew/vantadb.rb` | — | una sola fórmula Homebrew tracked para el producto | `docs/dev/tasks/FIND-947.md` | max 1h | 🟡 1h | 🟡 | 🟦 | ✅ COMPLETED |
+| FIND-959 | 0 | `scripts/docs/sync-workspace-version.mjs`, locks standalone | — | sync-workspace-version --check cubre los Cargo.lock standalone tras un bump | `docs/dev/tasks/FIND-959.md` | max 1h | 🟡 1h | 🟠 | 🟨 | ✅ COMPLETED |
+| FIND-942 | 0 | `.githooks/pre-commit` | — | pre-commit sin fmt de árbol completo, fmt acotado a lo stageado | `docs/dev/tasks/FIND-942.md` | 1d | 🟡 1-2h | 🟠 | 🟦 | ✅ COMPLETED |
+| FIND-944 | 1 | `src/cli_handlers/mcp_init.rs` | — | la resolución de opencode devuelve la ruta real del cliente con tests verdes | `docs/dev/tasks/FIND-944.md` | 1d | 🟡 1-2h | 🟠 | 🟦 | ✅ COMPLETED |
+| FIND-790 | 1 | `.github/workflows/certification.yml` | — | los jobs afectados dejan log o artefacto ante fallo | `docs/dev/tasks/FIND-790.md` | 1d | 🟢 1-2h | 🟡 | 🟧 | ✅ COMPLETED |
+| FIND-1024 | 1 | `vantadb/ts/src/types.ts`, mapeo nativo TS | — | fields tipado acorde al cable real y tsc --noEmit verde | `docs/dev/tasks/FIND-1024.md` | 1d | 🟡 2h | 🟡 | 🟨 | ✅ COMPLETED |
 
 ### Task 1: FIND-949 — la aritmética del catálogo MCP no cuadra
 
@@ -308,3 +309,173 @@ Al completar la última tarea, el server escribe `status: completed` — no se c
 ```
 /pipeline run docs/dev/plans/2026-12-13-backlog-codigo-rapido-2.md
 ```
+
+~~~text
+=== RECITATION FIND-958 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-958: version-sync --check en la bateria readiness del pre-push
+Estado: completed
+Última acción: Review fresco APPROVE (0 Critical/0 Required, ses_d91169e1dffemwsL4GnQoCDGAP); gate aislado re-ejecutado por el revisor exit 0; implementacion d76e988f8.
+Resultado: OK
+Próxima acción: Confirmacion FIND-949 (fixes de ronda 1 commiteados) y cierre; luego FIND-946 (review en curso), 1038, 947, 959, 942, 944, 790, 1024
+Contrato: verificacion: readiness aislado [2/7] version-sync ok 0.1s exit 0 (re-ejecutado por el revisor); premisa re-medida en el padre
+evidencia: subject censado por el propio gate (21 manifiestos); fail-closed ante node ausente
+artefactos: dev-tools/readiness.ps1, .githooks/pre-push, docs/dev/tasks/FIND-958.md
+invariantes: gates y skips existentes intactos; hook solo reenvia
+deuda: ninguna (nits de orden/fecha no bloqueantes)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-946 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-946: Gate 1 de comandos CLI contra el tag publicado
+Estado: completed
+Última acción: Review fresco APPROVE (ses_d91156fefffeFhMtI414hTWRcJ, 8 invocaciones re-ejecutadas); opcionales aplicados (existsSync para fichero/tag, stderr capturado); implementacion 3776da0e7.
+Resultado: OK
+Próxima acción: Confirmacion FIND-949 en curso; luego FIND-1038, 947, 959, 942, 944, 790, 1024
+Contrato: verificacion: --self-test 20/20; --against-tag v0.9.0 exit 0 con 4 WARN; tag invalido exit 2; gate sin flag exit 0
+evidencia: premisa confirmada contra git show v0.9.0:src/cli.rs (sin subcomando mcp)
+artefactos: scripts/docs/check-cli-commands.mjs, docs/dev/tasks/FIND-946.md
+invariantes: sin flag el comportamiento es identico; warnings nunca cambian el exit
+deuda: corrida CI no-bloqueante del modo (declarada en el task file)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-949 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-949: aritmetica del catalogo MCP derivada de la fuente
+Estado: completed
+Última acción: Ronda 1 REQUEST CHANGES (brain-exclusive 6 con memory_forget) -> 0df4f922a; ronda 2 REQUEST CHANGES (filas code_* en tabla equivocada) -> 44625debc; confirmacion APPROVE (ses_d910b9856ffeBG7Nldbxl6dZT8); nit Legacy cerrado en este cierre.
+Resultado: OK
+Próxima acción: Confirmaciones FIND-947 y FIND-959 en curso; luego 942, 944, 790, 1024
+Contrato: verificacion: invariante test_profile_brain_invariants verde; reconteo independiente del reviewer (87/16/23/39/40, exclusive 6, 93/102/104)
+evidencia: dos rondas de review fresco + confirmacion por comando de los 4 puntos
+artefactos: docs/api/MCP.md, vantadb-mcp/src/handlers/tools.rs, docs/dev/tasks/FIND-949.md
+invariantes: superficie MCP real intacta (solo conteos citados); ancla Extended actualizada
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1038 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-1038: serde_json fuera de RUSTSEC-2026-0650/0649 en los 6 locks
+Estado: completed
+Última acción: Ronda 1 REQUEST CHANGES narrow (claim de cobertura falso en task file) -> standalone bumpeados 1b81a2239 + task file corregido fc518b3d4; confirmacion APPROVE (ses_d9109d3acffeLEAtnDWAno2YCh).
+Resultado: OK
+Próxima acción: Confirmaciones FIND-947 y FIND-959 en curso; luego 942, 944, 790, 1024
+Contrato: verificacion: 6/6 locks en serde_json 1.0.157 medidos por el revisor; cargo deny check advisories exit 0
+evidencia: diffs de 1 paquete por lock (version+checksum; foldhash nuevo en native por 1.0.157)
+artefactos: Cargo.lock, providers/*/Cargo.lock, vantadb/native/Cargo.lock, docs/dev/tasks/FIND-1038.md
+invariantes: resto del grafo intacto (218 deps sin cambios en raiz)
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-947 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-947: una sola formula Homebrew tracked
+Estado: completed
+Última acción: Ronda 1 REQUEST CHANGES (procedencia auto-atribuida falsa + puntero vivo a path borrado) -> c5ae89b86; confirmacion APPROVE (ses_d91055cb5ffe3jf6RaQRZ7ykfO); nit de rango :17-22 en este cierre.
+Resultado: OK
+Próxima acción: Review FIND-959 en curso; luego FIND-942 (implementada, falta task file/commit/review), 944, 790, 1024
+Contrato: verificacion: gate check-packaging exit 0 (release 0.9.0/dev 0.10.0); self-test 13/13; cuerpo ejecutable identico 39/39
+evidencia: canonicidad probada contra PUBLISH.md y layout de tap; drift sintetico del gate re-ejecutado por el revisor
+artefactos: Formula/vantadb.rb, scripts/docs/check-packaging-versions.mjs, docs/dev/tasks/FIND-947.md
+invariantes: version/sha256/install/test intactos
+deuda: ninguna (menciones historicas fechadas quedan como historia)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-942 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-942: fmt del pre-commit solo sobre ficheros stageados
+Estado: completed
+Última acción: Ronda 1 fresh REQUEST CHANGES (R1 skip_children, R2 set-e, R3 exclude anidados) -> fixes cadf3685e verificados por comando; confirmacion caida por cuota del proveedor; cierre degradado con waiver.
+Resultado: OK
+Próxima acción: Implementar FIND-790 y FIND-1024 inline; cerrar el plan 10/10
+Contrato: verificacion: bash -n 0; pre-commit cargo-fmt --files src/lib.rs Passed; sonda mal formateada FAIL exit 1
+evidencia: ronda 1 fresh confirmo premisa y contrato parcial; fixes de los 3 Required re-verificados por comando
+artefactos: .githooks/pre-commit-config.yaml, .githooks/pre-commit, docs/dev/tasks/FIND-942.md
+invariantes: un stageado mal formateado sigue bloqueando; sin rustfmt el fallback lo dice
+deuda: ninguna (parcial staging heredado de FIND-726, anunciado por el shim)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-959 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-959: sync-workspace-version cubre los Cargo.lock standalone
+Estado: completed
+Última acción: Ronda 1 fresh REQUEST CHANGES (locks no stageados en release + transform incompleto) -> fixes e493b1410 (entradas internas completas, fuzz incluido, git add en release.yml); confirmacion caida por cuota; cierre degradado con waiver.
+Resultado: OK
+Próxima acción: Implementar FIND-790 y FIND-1024 inline; cerrar el plan 10/10
+Contrato: verificacion: sync --check 26 targets exit 0; drift sembrado nombrado exit 1; self-test 20/20
+evidencia: ronda 1 fresh con replica mecanica offline del fallo --locked; fixes re-verificados por comando
+artefactos: scripts/docs/sync-workspace-version.mjs, .github/workflows/release.yml, dev-tools/readiness.ps1, docs/dev/tasks/FIND-959.md
+invariantes: targets previos intactos; transform re-parse fail-closed
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-944 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-944: mcp init opencode resuelve la ruta real de usuario
+Estado: completed
+Última acción: Implementacion 8ccf10781 (XDG/~/.config con require_home, 17 tests del modulo verdes); review fresco imposible por cuota del proveedor; auto-revision inline + waiver del owner.
+Resultado: OK
+Próxima acción: Implementar FIND-790 y FIND-1024 inline; cerrar el plan 10/10
+Contrato: verificacion: cargo nextest -p vantadb --lib -E test(cli_handlers::mcp_init) 17 passed
+evidencia: tests nuevos fijan XDG>HOME, ambos vacios erroran sin escribir, --config intacto
+artefactos: src/cli_handlers/mcp_init.rs, docs/dev/tasks/FIND-944.md
+invariantes: otros clientes intactos; proyecto solo via --config explicito
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-790 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-790: jobs de certificacion dejan rastro ante fallo
+Estado: completed
+Última acción: Uploads if:always + pipefail en 14 benches (967a27579); actionlint verde tras corregir indentacion de insercion detectada por el propio lint; cierre degradado con waiver por cuota.
+Resultado: OK
+Próxima acción: Cierre del plan 10/10 tras FIND-1024
+Contrato: verificacion: actionlint certification.yml exit 0; diff acotado a 16 lineas (14 pipefail + 2 always)
+evidencia: uploads gated por exito perdian parciales; tee enmascaraba fallos de bench sin pipefail
+artefactos: .github/workflows/certification.yml, docs/dev/tasks/FIND-790.md
+invariantes: analyze tolerante intacto; nombres de artefacto sin cambios
+deuda: causa ultima del log not found historico (cancelacion sin runner) fuera del control del repo, documentada
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1024 ===
+Campaign ID: ad1f68df-7352-4597-b754-de66a9f82e02
+Objetivo activo: FIND-1024: fields de NodeRecord normalizado a Record en la frontera WASM
+Estado: completed
+Última acción: fieldsToRecord aplicado en getNode/query/recoverArchivedNodes (8ea9665ba); suite TS completa 507 passed + tsc 0; cierre degradado con waiver por cuota.
+Resultado: OK
+Próxima acción: Cierre del plan 10/10 y archivo
+Contrato: verificacion: vitest tests/graph.test.ts 8 passed (nuevo test FIND-1024 verde); suite ts 507 passed; tsc --noEmit 0
+evidencia: fields wasm Map->Record probado end-to-end contra el binding real (getNode + SELECT)
+artefactos: vantadb/ts/src/metadata.ts, vantadb/ts/src/vantadb.ts, vantadb/ts/tests/graph.test.ts, docs/dev/tasks/FIND-1024.md
+invariantes: valores tagged intactos; ruta nativa sin cambios
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
