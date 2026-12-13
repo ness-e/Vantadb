@@ -4,19 +4,19 @@
 // PURPOSE
 //   Every version declaration that a *distribution channel* publishes must agree
 //   with the others and with the workspace. Today they are four files bumped by
-//   hand (`Formula/`, `packaging/homebrew/`, `packaging/winget/`, `Cargo.toml`,
+//   hand (`Formula/`, `packaging/winget/`, `Cargo.toml`,
 //   `vantadb/native/package.json`) and nothing compared them.
 //
 // WHY THIS EXISTS (onboarding review, 2026-12-02)
-//   `packaging/homebrew/vantadb.rb` said `version "0.10.0"` while its four
+//   `packaging/homebrew/vantadb.rb` (since deleted, FIND-947) said `version "0.10.0"` while its four
 //   `sha256` were, byte for byte, the v0.9.0 assets and the last release was
 //   v0.9.0 — so the formula installed nothing: 4 of 4 URLs 404. The content was
 //   0.9.0 with one hand-edited line. `packaging/winget/` carried a fabricated
 //   `InstallerSha256` that matched no published asset. Neither file had a gate.
 //
 // WHAT IT COMPARES
-//   - Homebrew formula `version` (`Formula/vantadb.rb` and
-//     `packaging/homebrew/vantadb.rb`, both read when present)
+//   - Homebrew formula `version` (`Formula/vantadb.rb`, the single
+//     tracked formula since FIND-947)
 //   - winget `PackageVersion` (only if the manifest exists — the channel may be
 //     retired, and a retired channel is not drift)
 //   - `[workspace.package] version` in `Cargo.toml`
@@ -61,13 +61,6 @@ export const SOURCES = [
   {
     id: "homebrew-formula",
     path: "Formula/vantadb.rb",
-    kind: "ruby",
-    required: false,
-    group: "release",
-  },
-  {
-    id: "homebrew-packaging",
-    path: "packaging/homebrew/vantadb.rb",
     kind: "ruby",
     required: false,
     group: "release",
