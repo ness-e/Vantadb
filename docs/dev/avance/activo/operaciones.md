@@ -3087,3 +3087,9 @@ podian curar con codigo y el resto no:
 
 - `FIND-1097` - `self_index` corre en CI: override de 1200 s en el perfil audit y `vantadb-code`
   sumado a la lane Linux (705 s passed) · review degradado con waiver
+
+### FIND-1061: metricas de espera/timeout del pool y de 429 del rate limiter
+- **Fecha:** 2026-12-12
+- **Objetivo:** observabilidad del pool de conexiones (histograma de espera, timeout) y de los dos productores de 429.
+- **Resultado:** ✅
+- **Commit:** acd6f392c + a580d779a + 6c08638fb
