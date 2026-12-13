@@ -891,51 +891,52 @@ jobs:
         run: python scripts/download_ground_truth.py --datasets glove-100 beir-scifact --check
 
       - name: Run HNSW benchmarks
-        run: cargo bench --bench hnsw_pure -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_hnsw_results.txt
+        run: set -o pipefail; cargo bench --bench hnsw_pure -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_hnsw_results.txt
 
       - name: Run hybrid queries benchmarks
-        run: cargo bench --bench hybrid_queries -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_hybrid_results.txt
+        run: set -o pipefail; cargo bench --bench hybrid_queries -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_hybrid_results.txt
 
       - name: Run stress test benchmarks
-        run: cargo bench --bench stress_test -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_stress_results.txt
+        run: set -o pipefail; cargo bench --bench stress_test -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_stress_results.txt
 
       - name: Run concurrent benchmarks
-        run: cargo bench --bench bench_concurrent -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_concurrent_results.txt
+        run: set -o pipefail; cargo bench --bench bench_concurrent -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_concurrent_results.txt
 
       # FIND-70: `ingestion_concurrent` requires `--features async-ingestion`
       # (Cargo.toml `required-features`) — without the flag cargo silently
       # SKIPS it, so the nightly gate cited in docs/user/operations/BENCHMARKS.md
       # §13 never ran. Run it explicitly with the feature.
       - name: Run ingestion_concurrent benchmarks
-        run: cargo bench --bench ingestion_concurrent --features async-ingestion -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_ingestion_results.txt
+        run: set -o pipefail; cargo bench --bench ingestion_concurrent --features async-ingestion -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_ingestion_results.txt
 
       - name: Run canonical_p99 benchmarks
-        run: cargo bench --bench canonical_p99 -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_canonical_p99_results.txt
+        run: set -o pipefail; cargo bench --bench canonical_p99 -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_canonical_p99_results.txt
 
       - name: Run memory_budget benchmarks
         env:
           MEMORY_BUDGET_SCALE: lite
-        run: cargo bench --bench memory_budget -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_memory_budget_results.txt
+        run: set -o pipefail; cargo bench --bench memory_budget -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_memory_budget_results.txt
 
       - name: Run incremental_bench benchmarks
-        run: cargo bench --bench incremental_bench -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_incremental_bench_results.txt
+        run: set -o pipefail; cargo bench --bench incremental_bench -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_incremental_bench_results.txt
 
       - name: Run ivf_bench benchmarks
-        run: cargo bench --bench ivf_bench -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_ivf_bench_results.txt
+        run: set -o pipefail; cargo bench --bench ivf_bench -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_ivf_bench_results.txt
 
       - name: Run tokenizer benchmarks (advanced-tokenizer feature)
-        run: cargo bench --bench tokenizer_bench --features advanced-tokenizer -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_tokenizer_results.txt
+        run: set -o pipefail; cargo bench --bench tokenizer_bench --features advanced-tokenizer -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_tokenizer_results.txt
 
       - name: Run wal_throughput benchmarks
-        run: cargo bench --bench wal_throughput -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_wal_results.txt
+        run: set -o pipefail; cargo bench --bench wal_throughput -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_wal_results.txt
 
       - name: Run batch_existing_check benchmarks
-        run: cargo bench --bench batch_existing_check -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_batch_check_results.txt
+        run: set -o pipefail; cargo bench --bench batch_existing_check -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_batch_check_results.txt
 
       - name: Run acorn filtered-search benchmarks
-        run: cargo bench --bench acorn_filtered_search -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_acorn_results.txt
+        run: set -o pipefail; cargo bench --bench acorn_filtered_search -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_acorn_results.txt
 
       - name: Upload light results
+        if: always()  # FIND-790: partial results must survive a failed bench step
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: light-bench-results
@@ -964,13 +965,14 @@ jobs:
         run: mkdir -p metricas/benchmarks
 
       - name: Run high density benchmarks
-        run: cargo bench --bench high_density -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_density_results.txt
+        run: set -o pipefail; cargo bench --bench high_density -- --nocapture 2>&1 | tee metricas/benchmarks/nightly_density_results.txt
 
       # FIND-664(d): the `tee` above writes metricas/benchmarks/... but this
       # upload declared `nightly_density_results.txt` at the repo root, so
       # upload-artifact found nothing and the `analyze` job merged an empty
       # density artifact without a word. Path now matches what is written.
       - name: Upload density results
+        if: always()  # FIND-790: partial results must survive a failed bench step
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: density-bench-results
