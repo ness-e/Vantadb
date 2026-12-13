@@ -26,7 +26,9 @@
 //! the lease expires (MEM-66) — no data loss.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+#[cfg(feature = "http-server")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "http-server")]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,8 +37,12 @@ use vanta_memory::core::abstractions::{LlmError, LlmRunParams, LlmRunner, Memory
 use vanta_memory::core::conversation::{L0Capture, L0Message, L0Recorder, L0Role};
 use vanta_memory::core::record::read_session_records;
 use vanta_memory::core::state::{TaskKind, TaskPayload};
-use vanta_memory::services::scheduler::{run_pass, spawn_memory_scheduler};
-use vanta_memory::utils::{FakeClock, LocalStateBackend, SystemClock};
+use vanta_memory::services::scheduler::run_pass;
+#[cfg(feature = "http-server")]
+use vanta_memory::services::scheduler::spawn_memory_scheduler;
+#[cfg(feature = "http-server")]
+use vanta_memory::utils::SystemClock;
+use vanta_memory::utils::{FakeClock, LocalStateBackend};
 use vantadb::config::Config;
 use vantadb::sdk::Embedded;
 use vantadb::storage::BackendKind;
@@ -389,7 +395,10 @@ async fn scheduler_loop_survives_panicked_pass_and_processes_next_tick() {
         move || Some(runner.clone()),
     );
 
-    // The first tick's pass must panic inside the runner (JoinError arm).
+    // Mid-pass evidence (before the next tick can reclaim): the panicked
+    // pass left exactly its claim in `pending`, like the run_pass tests.
+    // (The reclaim lease is far longer than this test's polls, so the claim
+    // is still there to observe.)
     let deadline = Instant::now() + Duration::from_secs(10);
     while !panicked.load(Ordering::SeqCst) {
         assert!(
@@ -398,6 +407,11 @@ async fn scheduler_loop_survives_panicked_pass_and_processes_next_tick() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert_eq!(
+        queue.pending_count(),
+        1,
+        "the panicked pass must leave its claim in pending"
+    );
 
     // The loop is alive after the JoinError: fresh work enqueued now is
     // claimed and processed on a later tick by the recovered runner.

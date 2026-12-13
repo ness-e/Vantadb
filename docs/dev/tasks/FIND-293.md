@@ -59,8 +59,11 @@ Sin deuda nueva; se paga cobertura del loop completo.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-13.
+- **Premisa (H-07):** confirmada — el loop con `spawn_blocking` (`scheduler.rs:391`) y la rama `Err(join_error)` (`:422-427`) existen; la suite previa solo probaba `run_pass` directo.
+- **Enfoque:** correcto (el panic ocurre dentro de la extracción en el pass; polls por condición con deadlines, sin sleeps fijos), pero los imports del test rompían la compilación SIN feature `http-server` (E0432 en la corrida default del crate).
+- **Cómo se probó:** revisor re-ejecutó `cargo nextest run -p vanta-memory --features http-server --test scheduler_crash` → 3 passed; y `--no-default-features` → E0432 (el hallazgo).
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (gatear imports por `#[cfg(feature = "http-server")]` + corregir la frase falsa del invariante). Fixes aplicados el 2026-12-13 (imports gateados, assert de `pending_count()==1` mid-pass); verificación propia: con feature 3/3, sin feature 2/2. Confirmación pendiente.
 
 ## Notas
 
