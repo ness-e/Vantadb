@@ -1,7 +1,7 @@
 ---
 title: "FIND-942: el fmt del pre-commit solo juzga los ficheros stageados"
 kind: task
-status: active
+status: completed
 description: "El gate cargo-fmt del pre-commit (yaml y fallback) corría sobre el árbol entero: el WIP sin formatear de otro carril bloqueaba cualquier commit. Ahora es rustfmt por fichero stageado (pass_filenames), mismo idioma que fmt-range.ps1."
 ---
 
@@ -13,7 +13,7 @@ description: "El gate cargo-fmt del pre-commit (yaml y fallback) corría sobre e
 - **Fuente:** fila `FIND-942` del Backlog
 - **Esfuerzo:** 🟡 1-2h · **Prioridad:** 🟠 Alta · **Tipo:** Hooks/CI local
 - **Medición:** `.githooks/pre-commit` fallback `:123 cargo fmt --all -- --check` (árbol completo) y yaml `cargo-fmt` con `pass_filenames: false` (2026-12-13); la fila midió 6 intentos bloqueados el 2026-12-01
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review degradado con waiver del owner, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md. Ejecución inline (fallback de proveedor); review fresco al cierre.
 
@@ -64,7 +64,7 @@ Sin deuda nueva; se paga la cuarta puerta del defecto de árbol completo.
 - **Premisa (H-07):** confirmada por reproducción controlada en crate temporal (hermano sucio bloquea `cargo fmt`, no bloquea el per-fichero).
 - **Enfoque:** correcto en el idioma (per-fichero), incompleto en 3 bordes: (R1) `mod` arrastra subárboles sin `skip_children`; (R2) `set -e` mata la rama de error del fallback (bloqueo silencioso + 3 gates salteados); (R3) 2 ficheros fuera del scope CI quedarían en rojo solo-local.
 - **Cómo se probó:** crate controlado + sonda por `--files` (pasa/falla) + barrido de los 777 `.rs` por fichero.
-- **Veredicto:** ronda 1 🔴 CHANGES REQUIRED (R1/R2/R3). Fixes aplicados el 2026-12-13; confirmación pendiente.
+- **Veredicto:** ronda 1 🔴 CHANGES REQUIRED (R1/R2/R3). Fixes aplicados el 2026-12-13; confirmación no ejecutada: el proveedor cortó los subagentes («Free usage limit reached», sesión `ses_d90f7fde9ffeMqecu7FN0eCv05`); cierre degradado con waiver único del owner (question 2026-12-13) + auto-revisión inline de los 3 Required (skip_children en ambos sitios, `if !` bajo `set -e`, exclude de anidados) verificados por comando (`bash -n`, pre-commit sobre `src/lib.rs` Passed, sonda negativa FAIL).
 
 ## Notas
 

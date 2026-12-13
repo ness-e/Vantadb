@@ -3781,3 +3781,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** totales derivados de MCP.md corregidos desde profile_allowed_tools/absorbed_canonical (full 87, brain-exclusive 6, 93/102/104).
 - **Resultado:** ✅
 - **Commit:** b96133d6a + 0df4f922a + 44625debc
+
+### FIND-944: mcp init opencode resuelve la ruta real de usuario (XDG/~/.config)
+- **Fecha:** 2026-12-13
+- **Objetivo:** la rama opencode ya no escribe .opencode/opencode.json relativo al CWD; usa XDG_CONFIG_HOME o ~/.config con require_home.
+- **Resultado:** ✅ (review degradado con waiver)
+- **Commit:** 8ccf10781

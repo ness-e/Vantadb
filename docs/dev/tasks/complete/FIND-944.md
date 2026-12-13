@@ -1,7 +1,7 @@
 ---
 title: "FIND-944: mcp init resuelve la ruta real de OpenCode (XDG/~/.config)"
 kind: task
-status: active
+status: completed
 description: "mcp init --client opencode resolvía .opencode/opencode.json relativo al CWD, pero OpenCode lee ~/.config/opencode/opencode.json (o XDG_CONFIG_HOME). Ahora resuelve la ruta real del cliente con require_home como los demás clientes; la de proyecto queda como --config explícito."
 ---
 
@@ -13,7 +13,7 @@ description: "mcp init --client opencode resolvía .opencode/opencode.json relat
 - **Fuente:** fila `FIND-944` del Backlog
 - **Esfuerzo:** 🟡 1-2h · **Prioridad:** 🟠 Alta · **Tipo:** CLI bugfix
 - **Medición:** `rg -n 'opencode\.json' src/cli_handlers/mcp_init.rs` → `:215 PathBuf::from(".opencode").join("opencode.json")` pre-fix (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente por límite de cuota del proveedor)
+- **Estado:** ✅ COMPLETED (review degradado con waiver del owner, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md. Ejecución inline; review fresco pendiente por cuota del proveedor.
 
@@ -59,8 +59,8 @@ Sin deuda nueva; se paga la cuarta rama del mismo defecto de ruta relativa.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` no pudo correr: «Free usage limit reached» del proveedor (sesiones de confirmación de FIND-942/FIND-959 también caídas con el mismo límite). Se registró waiver o se reintenta al recuperar cuota, según decisión del owner.
-- **Veredicto:** ⏳ pendiente de review fresco o waiver.
+- **Revisor:** `vanta-review` no pudo correr («Free usage limit reached» del proveedor). Auto-revisión inline del ejecutor (degradada): la rama nueva espeja `require_home` de los demás clientes; XDG vacío cae a HOME y ambos vacíos erroran sin escribir (cubierto por tests nuevos); `--config` explícito intacto (test existente en verde). 
+- **Veredicto:** ⚠️ DEGRADADO aprobado por auto-revisión con waiver único del owner (question 2026-12-13).
 
 ## Notas
 

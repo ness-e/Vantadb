@@ -1738,3 +1738,15 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** eliminar el duplicado packaging/homebrew/vantadb.rb; procedencia fusionada en Formula/vantadb.rb.
 - **Resultado:** ✅
 - **Commit:** c15d9fda8 + c5ae89b86
+
+### FIND-942: fmt del pre-commit solo sobre ficheros stageados
+- **Fecha:** 2026-12-13
+- **Objetivo:** rustfmt por fichero stageado (skip_children) en yaml y fallback; el WIP ajeno ya no bloquea commits.
+- **Resultado:** ✅ (review degradado con waiver)
+- **Commit:** 18a593d46 + cadf3685e
+
+### FIND-959: sync-workspace-version cubre los Cargo.lock standalone
+- **Fecha:** 2026-12-13
+- **Objetivo:** --check/--write sincronizan todas las entradas internas de los 5 locks standalone; release.yml los stagea.
+- **Resultado:** ✅ (review degradado con waiver)
+- **Commit:** 3f4175797 + e493b1410
