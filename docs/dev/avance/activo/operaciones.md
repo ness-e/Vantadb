@@ -3111,3 +3111,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** la tool MCP solo acepta paths relativos; todo importador SDK rechaza exports >64MiB (o no-fichero) antes de leer.
 - **Resultado:** ✅
 - **Commit:** 1aac5a42e + a07f6a66f
+
+### FIND-1047: QUERY_LATENCY se registra en el funnel execute_hybrid
+- **Fecha:** 2026-12-13
+- **Objetivo:** el p99 de query deja de ser ciego en embebido/MCP/Python: una muestra por llamada en el unico funnel.
+- **Resultado:** ✅
+- **Commit:** d155615d7 + fix anti-flake
