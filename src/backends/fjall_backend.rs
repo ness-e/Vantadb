@@ -31,17 +31,20 @@
 //! ## Thread safety
 //!
 //! All mutable state (the `Database` handle and all `Keyspace` handles) lives
-//! inside a `parking_lot::RwLock<FjallInner>`. Normal read-path operations
-//! take a read lock; `compact()` takes an exclusive write lock, performs the
-//! full rewrite, and replaces `inner` with the fresh handles before releasing.
+//! inside a `parking_lot::RwLock<Option<FjallInner>>`. Normal read-path
+//! operations take a read lock; `compact()` takes an exclusive write lock,
+//! performs the full rewrite, and replaces `inner` with the fresh handles
+//! before releasing. The slot is `None` only inside that write-locked swap, and
+//! [`SwapGuard`] restores it on every exit path (panic included) so a reader
+//! can never observe it empty.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::backend::{BackendPartition, BackendWriteOp, Compactable, Scannable, StorageBackend};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
-use parking_lot::RwLock;
+use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 use tracing::info;
 
 // ─── Inner state ──────────────────────────────────────────────────────────────
@@ -98,6 +101,15 @@ impl FjallInner {
             internal_metadata,
             versions,
         })
+    }
+
+    /// Reopen the database at `path` and all its keyspaces.
+    ///
+    /// Used by `compact()` to install the post-rewrite handles and by
+    /// [`SwapGuard`] to repair the lock slot if the swap unwinds.
+    fn reopen(path: &Path) -> std::result::Result<Self, fjall::Error> {
+        let db = Database::builder(path).open()?;
+        Self::open_keyspaces(db).map_err(|e| fjall::Error::Io(std::io::Error::other(e.to_string())))
     }
 
     /// Resolve a `BackendPartition` to the corresponding `Keyspace` handle.
@@ -170,7 +182,12 @@ pub(crate) struct FjallBackend {
     read_only: bool,
     /// Guarded handles. Every read-path operation takes `RwLock::read()`.
     /// `compact()` takes `RwLock::write()` for the full atomic rewrite.
-    inner: RwLock<FjallInner>,
+    ///
+    /// The slot is `None` only while `compact()` holds the write lock with the
+    /// swap in flight (the old handles must be dropped before the directory
+    /// rename). Readers cannot observe it (the write lock excludes them) and
+    /// [`SwapGuard`] restores it on every exit path, panic included.
+    inner: RwLock<Option<FjallInner>>,
 }
 
 impl FjallBackend {
@@ -196,7 +213,7 @@ impl FjallBackend {
         Ok(Self {
             path: PathBuf::from(path),
             read_only: config.read_only,
-            inner: RwLock::new(inner),
+            inner: RwLock::new(Some(inner)),
         })
     }
 
@@ -244,6 +261,22 @@ impl FjallBackend {
         }
     }
 
+    /// Read guard over the live handles.
+    ///
+    /// `inner` is `None` only while `compact()` holds the write lock with the
+    /// swap in flight; the write lock excludes readers, so the `unreachable!`
+    /// can only fire if a future change lets the slot escape un-restored. That
+    /// is exactly the invariant [`SwapGuard`] exists to keep, and it is
+    /// checked here instead of silently reading uninitialized memory.
+    fn read_inner(&self) -> MappedRwLockReadGuard<'_, FjallInner> {
+        RwLockReadGuard::map(self.inner.read(), |slot| match slot {
+            Some(inner) => inner,
+            None => unreachable!(
+                "FjallInner must be restored before the write lock is released (SwapGuard)"
+            ),
+        })
+    }
+
     /// FIND-632 / ADR-0001: reject every mutating call on a `read_only` open
     /// with a typed error — never silently write, never panic.
     ///
@@ -265,6 +298,88 @@ impl FjallBackend {
         }
         Ok(())
     }
+
+    /// Steps 6–8 of `compact()`: move the live handles out, drop them, swap
+    /// the Fjall-owned files on disk, reopen and write the handles back.
+    ///
+    /// Runs under the exclusive write lock (`slot` is borrowed from it). On
+    /// `Err` the [`SwapGuard`] has already restored the slot; on unwind
+    /// `compact()` repairs it after catching the panic.
+    fn swap_and_reopen(&self, slot: &mut Option<FjallInner>, tmp_path: &Path) -> Result<()> {
+        let Some(old_inner) = slot.take() else {
+            unreachable!("live Fjall handles under the write lock");
+        };
+
+        // Armed before the old handles are dropped: an error return below is
+        // repaired by its `Drop`; a panic is repaired by `compact()` after the
+        // unwind (reopening while panicking yields a fjall-poisoned database).
+        let swap = SwapGuard::new(slot, &self.path);
+
+        // Releases every file lock on self.path before the rename below.
+        drop(old_inner);
+
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("fjall_compact_after_read");
+
+        // Surgical filesystem swap — only touch Fjall-owned entries.
+        //
+        // Rather than hard-coding Fjall's internal filenames (which differ
+        // across minor versions: v3.1.x puts *.jnl directly in root while
+        // older versions used a journals/ subdirectory), we discover the
+        // Fjall-owned entries by reading the compacted tmp database's root.
+        // Every entry that exists in tmp_path was created by Fjall and must
+        // replace the corresponding stale entry in self.path.
+        // Entries owned by StorageEngine (data/, .vanta.lock, etc.) live
+        // only in self.path and are NEVER touched by this loop.
+        let tmp_entries: Vec<std::ffi::OsString> = std::fs::read_dir(tmp_path)
+            .map_err(|e| Error::Io(std::io::Error::other(format!("compact: read tmp dir: {e}"))))?
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+
+        // Remove stale Fjall entries from self.path (those that the fresh
+        // compact database also has, so we know they're Fjall-owned).
+        for entry_name in &tmp_entries {
+            let old_entry = self.path.join(entry_name);
+            if !old_entry.exists() {
+                continue;
+            }
+            let r = if old_entry.is_dir() {
+                std::fs::remove_dir_all(&old_entry)
+            } else {
+                std::fs::remove_file(&old_entry)
+            };
+            if let Err(e) = r {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "compact: remove old entry {:?}: {e}",
+                    entry_name
+                ))));
+            }
+        }
+
+        // Move compacted entries from tmp_path into self.path.
+        for entry_name in &tmp_entries {
+            let src = tmp_path.join(entry_name);
+            let dst = self.path.join(entry_name);
+            if let Err(e) = std::fs::rename(&src, &dst) {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "compact: move entry {:?}: {e}",
+                    entry_name
+                ))));
+            }
+        }
+
+        // Clean up the (now-empty) temp directory.
+        let _ = std::fs::remove_dir_all(tmp_path);
+
+        // Open final handles at the canonical path and write them back.
+        let final_inner = FjallInner::reopen(&self.path).map_err(|e| {
+            Error::Io(std::io::Error::other(format!(
+                "compact: reopen final db: {e}"
+            )))
+        })?;
+        swap.commit(final_inner);
+        Ok(())
+    }
 }
 
 // ─── StorageBackend ───────────────────────────────────────────────────────────
@@ -272,16 +387,14 @@ impl FjallBackend {
 impl StorageBackend for FjallBackend {
     fn put(&self, partition: BackendPartition, key: &[u8], value: &[u8]) -> Result<()> {
         self.ensure_writable("put")?;
-        self.inner
-            .read()
+        self.read_inner()
             .keyspace(partition)
             .insert(key, value)
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
     }
 
     fn get(&self, partition: BackendPartition, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.inner
-            .read()
+        self.read_inner()
             .keyspace(partition)
             .get(key)
             .map(|opt| opt.map(|slice| slice.to_vec()))
@@ -293,7 +406,7 @@ impl StorageBackend for FjallBackend {
         partition: BackendPartition,
         keys: &[&[u8]],
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let guard = self.inner.read();
+        let guard = self.read_inner();
         let ks = guard.keyspace(partition);
         keys.iter()
             .filter_map(|k| match ks.get(k) {
@@ -306,8 +419,7 @@ impl StorageBackend for FjallBackend {
 
     fn delete(&self, partition: BackendPartition, key: &[u8]) -> Result<()> {
         self.ensure_writable("delete")?;
-        self.inner
-            .read()
+        self.read_inner()
             .keyspace(partition)
             .remove(key)
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
@@ -318,7 +430,7 @@ impl StorageBackend for FjallBackend {
         // OwnedWriteBatch (type-aliased as WriteBatch) provides native atomic
         // writes across multiple Keyspaces within the same Database.
         // All operations are committed atomically via the shared journal.
-        let guard = self.inner.read();
+        let guard = self.read_inner();
         let mut batch = guard.db.batch();
         for op in ops {
             match op {
@@ -350,8 +462,7 @@ impl StorageBackend for FjallBackend {
     /// power loss.
     fn flush(&self) -> Result<()> {
         self.ensure_writable("flush")?;
-        self.inner
-            .read()
+        self.read_inner()
             .db
             .persist(PersistMode::SyncAll)
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
@@ -373,7 +484,7 @@ impl StorageBackend for FjallBackend {
     /// brand-new database from an existing plaintext one.
     #[cfg(feature = "encryption")]
     fn is_empty(&self) -> Result<bool> {
-        let guard = self.inner.read();
+        let guard = self.read_inner();
         for keyspace in [
             &guard.default,
             &guard.tombstone_storage,
@@ -413,7 +524,7 @@ impl StorageBackend for FjallBackend {
 /// `as_snapshotable() == None` + `capabilities().supports_checkpoint == false`.
 impl Scannable for FjallBackend {
     fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let guard = self.inner.read();
+        let guard = self.read_inner();
         let ks = guard.keyspace(partition);
         let mut result = Vec::new();
         for item in ks.iter() {
@@ -438,7 +549,7 @@ impl Scannable for FjallBackend {
         //   1. `scan_prefix` callers iterate fully in the same logical step.
         //   2. `compact()` holds a *write* lock, so no scan is in progress
         //      concurrently — the data is not mutated mid-scan.
-        let guard = self.inner.read();
+        let guard = self.read_inner();
         let ks = guard.keyspace(partition);
         let mut results: Vec<Result<(Vec<u8>, Vec<u8>)>> = Vec::new();
         for item in ks.range(prefix..) {
@@ -455,6 +566,64 @@ impl Scannable for FjallBackend {
             results.push(Ok((key.to_vec(), value.to_vec())));
         }
         Ok(Box::new(results.into_iter()))
+    }
+}
+
+// ─── Swap guard (FIND-1054) ───────────────────────────────────────────────────
+
+/// RAII repair for the `compact()` slot swap.
+///
+/// `compact()` takes the live [`FjallInner`] out of the lock slot (dropping it
+/// releases every file handle, which Windows requires before the directory
+/// rename) and writes the reopened handles back afterwards. `parking_lot`
+/// locks do not poison, so an unwinding panic in that window would otherwise
+/// leave the slot empty forever: the next reader would panic and the handles
+/// would never come back. This guard owns the window: while armed, its `Drop`
+/// reopens the database at `path` and writes it back; if the reopen fails the
+/// process aborts (an empty slot is not recoverable, and aborting is the
+/// documented ceiling inherited from the previous `restore_or_panic!`).
+///
+/// On a panic the guard deliberately does *not* reopen: fjall poisons any
+/// database opened in a panicking thread (`PoisonDart::drop` checks
+/// `thread::panicking()` in fjall-3.1.10 `src/poison.rs`), which would restore
+/// a handle that refuses every write. `compact()` catches the unwind, repairs
+/// the slot once the thread is no longer panicking, and resumes the panic.
+struct SwapGuard<'a> {
+    slot: &'a mut Option<FjallInner>,
+    path: &'a Path,
+    armed: bool,
+}
+
+impl<'a> SwapGuard<'a> {
+    /// Arm the guard for `slot` (which must already be empty) at `path`.
+    fn new(slot: &'a mut Option<FjallInner>, path: &'a Path) -> Self {
+        Self {
+            slot,
+            path,
+            armed: true,
+        }
+    }
+
+    /// Write the final handles back and disarm.
+    fn commit(mut self, inner: FjallInner) {
+        *self.slot = Some(inner);
+        self.armed = false;
+    }
+}
+
+impl Drop for SwapGuard<'_> {
+    fn drop(&mut self) {
+        // A panic is repaired by `compact()` after `catch_unwind` returns:
+        // reopening here would hand back a database poisoned by fjall itself.
+        if !self.armed || std::thread::panicking() {
+            return;
+        }
+        match FjallInner::reopen(self.path) {
+            Ok(recovered) => *self.slot = Some(recovered),
+            // DoS accepted: the slot cannot be repaired, and aborting is
+            // preferable to leaving the backend permanently unusable.
+            Err(_) => std::process::abort(),
+        }
     }
 }
 
@@ -496,14 +665,20 @@ impl Compactable for FjallBackend {
         // ── 1. Acquire exclusive write lock ──────────────────────────────────
         let mut guard = self.inner.write();
 
-        // ── 2. Flush current state to SST segments ───────────────────────────
-        guard
-            .db
-            .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
-
-        // ── 3. Collect all live KV pairs ─────────────────────────────────────
-        let live_pairs = guard.collect_live_pairs()?;
+        // ── 2–3. Flush current state to SST segments, collect live KV pairs ──
+        // The slot is only taken at step 6, so these steps borrow the live
+        // handles through the write guard.
+        let live_pairs = {
+            let inner = match guard.as_ref() {
+                Some(inner) => inner,
+                None => unreachable!("live Fjall handles under the write lock"),
+            };
+            inner
+                .db
+                .persist(PersistMode::SyncAll)
+                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+            inner.collect_live_pairs()?
+        };
         tracing::info!(
             live_kv_pairs = live_pairs.len(),
             "compact(Fjall): collected live pairs; starting atomic keyspace rewrite"
@@ -594,129 +769,30 @@ impl Compactable for FjallBackend {
         //   (c) rename tmp_path → self.path
         //   (d) open new handles at self.path   (final FjallInner)
         //
-        // To achieve (a)+(c)+(d) while holding the exclusive write lock
-        // (so no reader ever observes an invalid state), we use
-        // `ptr::read` / `ptr::write` to move the old FjallInner out,
-        // drop it, perform the rename, and then write the new FjallInner
-        // back — all with the lock held and with no intermediate "empty"
-        // state visible to any other thread.
-        //
-        // SAFETY invariants:
-        //   1. We hold `guard` (exclusive write lock) throughout this block.
-        //      No other thread can access `*guard`.
-        //   2. `ptr::read` bitwise-copies the value out, leaving the storage
-        //      logically uninitialized. We MUST call `ptr::write` before
-        //      `guard` is dropped, otherwise the lock storage is freed with
-        //      an invalid value (double-free or similar UB on drop).
-        //   3. Every error arm calls `ptr::write` to restore a valid value
-        //      before returning, ensuring invariant 2 is upheld.
-        let result: Result<()> = unsafe {
-            // (a) Move the old FjallInner out — releases all handles on self.path.
-            let old_inner = std::ptr::read(&*guard as *const FjallInner);
-            drop(old_inner);
+        // (a) is done by taking the slot and dropping the handles; (d) writes
+        // the reopened handles back. The write lock is held throughout, so no
+        // reader observes the empty slot, and the slot is `Option` (never
+        // uninitialized memory): an unwinding panic cannot leave a value to be
+        // dropped twice.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.swap_and_reopen(&mut guard, &tmp_path)
+        }));
 
-            // Helper: write a recovery FjallInner to restore lock validity
-            // after an error. Tries tmp_path (may still exist after failure).
-            macro_rules! restore_or_panic {
-                ($path:expr) => {
-                    match Database::builder($path).open().and_then(|db| {
-                        // Re-use open_keyspaces by converting its Result.
-                        FjallInner::open_keyspaces(db)
-                            .map_err(|e| fjall::Error::Io(std::io::Error::other(e.to_string())))
-                    }) {
-                        Ok(recovery) => {
-                            std::ptr::write(&mut *guard as *mut FjallInner, recovery);
-                        }
-                        Err(_) => {
-                            // Cannot restore — process is in an unrecoverable state.
-                            // Abort to avoid UB from the uninitialized storage being
-                            // dropped by the guard.
-                            std::process::abort();
-                        }
+        match outcome {
+            Ok(result) => result?,
+            Err(payload) => {
+                // The thread is no longer panicking here, so this reopen is
+                // healthy (unlike one from inside the unwind). The slot is
+                // empty only if the panic hit after the handles were moved out.
+                if guard.is_none() {
+                    match FjallInner::reopen(&self.path) {
+                        Ok(recovered) => *guard = Some(recovered),
+                        Err(_) => std::process::abort(),
                     }
-                };
+                }
+                std::panic::resume_unwind(payload);
             }
-
-            // (c) Surgical filesystem swap — only touch Fjall-owned entries.
-            //
-            // Rather than hard-coding Fjall's internal filenames (which differ
-            // across minor versions: v3.1.x puts *.jnl directly in root while
-            // older versions used a journals/ subdirectory), we discover the
-            // Fjall-owned entries by reading the compacted tmp database's root.
-            // Every entry that exists in tmp_path was created by Fjall and must
-            // replace the corresponding stale entry in self.path.
-            // Entries owned by StorageEngine (data/, .vanta.lock, etc.) live
-            // only in self.path and are NEVER touched by this loop.
-            let tmp_entries: Vec<std::ffi::OsString> = match std::fs::read_dir(&tmp_path) {
-                Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect(),
-                Err(e) => {
-                    restore_or_panic!(&self.path);
-                    return Err(Error::Io(std::io::Error::other(format!(
-                        "compact: read tmp dir: {e}"
-                    ))));
-                }
-            };
-
-            // Remove stale Fjall entries from self.path (those that the fresh
-            // compact database also has, so we know they're Fjall-owned).
-            for entry_name in &tmp_entries {
-                let old_entry = self.path.join(entry_name);
-                if !old_entry.exists() {
-                    continue;
-                }
-                let r = if old_entry.is_dir() {
-                    std::fs::remove_dir_all(&old_entry)
-                } else {
-                    std::fs::remove_file(&old_entry)
-                };
-                if let Err(e) = r {
-                    restore_or_panic!(&self.path);
-                    return Err(Error::Io(std::io::Error::other(format!(
-                        "compact: remove old entry {:?}: {e}",
-                        entry_name
-                    ))));
-                }
-            }
-
-            // Move compacted entries from tmp_path into self.path.
-            for entry_name in &tmp_entries {
-                let src = tmp_path.join(entry_name);
-                let dst = self.path.join(entry_name);
-                if let Err(e) = std::fs::rename(&src, &dst) {
-                    restore_or_panic!(&self.path);
-                    return Err(Error::Io(std::io::Error::other(format!(
-                        "compact: move entry {:?}: {e}",
-                        entry_name
-                    ))));
-                }
-            }
-
-            // Clean up the (now-empty) temp directory.
-            let _ = std::fs::remove_dir_all(&tmp_path);
-
-            // (d) Open final handles at the canonical path and restore lock.
-            match Database::builder(&self.path)
-                .open()
-                .map_err(|e| {
-                    Error::Io(std::io::Error::other(format!(
-                        "compact: reopen final db: {e}"
-                    )))
-                })
-                .and_then(FjallInner::open_keyspaces)
-            {
-                Ok(final_inner) => {
-                    std::ptr::write(&mut *guard as *mut FjallInner, final_inner);
-                    Ok(())
-                }
-                Err(e) => {
-                    // self.path exists (rename succeeded) — try to restore from it.
-                    restore_or_panic!(&self.path);
-                    Err(e)
-                }
-            }
-        };
-
-        result?;
+        }
 
         tracing::info!(
             live_kv_pairs = live_pairs.len(),
@@ -983,5 +1059,61 @@ mod tests {
         compactable.compact().expect("second compact must succeed");
         let val = backend.get(BackendPartition::Default, b"survivor").unwrap();
         assert_eq!(val.as_deref(), Some(b"live_value" as &[u8]));
+    }
+
+    /// FIND-1054: a panic in the middle of the `compact()` swap must leave the
+    /// backend usable. Before the fix the slot was left uninitialized behind a
+    /// `parking_lot` lock that does not poison: the next read or the backend's
+    /// drop was a double free (UB). The failpoint fires exactly between "old
+    /// handles moved out and dropped" and "new handles written back".
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn test_fjall_compact_panic_restores_slot() {
+        let dir = tempdir().unwrap();
+        let config = Config::default();
+        let backend = FjallBackend::open(dir.path().to_str().unwrap(), &config).unwrap();
+        backend
+            .put(BackendPartition::Default, b"before", b"1")
+            .unwrap();
+
+        fail::cfg("fjall_compact_after_read", "1*panic").expect("arm fjall_compact_after_read");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            backend.as_compactable().unwrap().compact()
+        }));
+        fail::cfg("fjall_compact_after_read", "off").expect("disarm fjall_compact_after_read");
+        assert!(
+            panicked.is_err(),
+            "the failpoint panic must unwind out of compact()"
+        );
+
+        // The slot must be valid again: read, write, flush and a full second
+        // compact go through the same lock, and the final drop must not
+        // double-free.
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"before")
+                .unwrap()
+                .as_deref(),
+            Some(b"1" as &[u8])
+        );
+        backend
+            .put(BackendPartition::Default, b"after", b"2")
+            .unwrap();
+        backend.flush().unwrap();
+        assert!(
+            backend
+                .as_compactable()
+                .unwrap()
+                .compact()
+                .expect("second compact must succeed"),
+            "compact() must return true"
+        );
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"after")
+                .unwrap()
+                .as_deref(),
+            Some(b"2" as &[u8])
+        );
     }
 }
