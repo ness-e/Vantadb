@@ -441,9 +441,9 @@ pub enum McpCommand {
     },
     /// Remove the VantaDB MCP configuration injected by `mcp init` (FIND-629)
     Remove {
-        /// Target client: claude-code, cursor, windsurf, or opencode
-        #[arg(long, default_value = "claude-code")]
-        client: String,
+        /// Target client (required): claude-code, cursor, windsurf, or opencode
+        #[arg(long)]
+        client: Option<String>,
         /// Custom config file path (overrides default OS path for the client)
         #[arg(long)]
         config_path: Option<PathBuf>,

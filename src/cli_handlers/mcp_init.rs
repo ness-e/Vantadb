@@ -521,7 +521,11 @@ fn parse_config_document(existing_json: Option<&str>) -> Result<Value> {
 /// Removes the injected `vantadb` entry from a client config document
 /// (FIND-629), preserving every other top-level key and MCP server.
 /// Returns the updated document and whether an entry was actually removed.
-pub fn remove_mcp_config(client: &str, existing_json: Option<&str>) -> Result<(Value, bool)> {
+///
+/// ponytail: serde_json without `preserve_order` — the rewritten document
+/// gets sorted keys and normalized indentation. Same ceiling as `mcp init`;
+/// enable the `preserve_order` feature if key-order fidelity ever matters.
+fn remove_mcp_config(client: &str, existing_json: Option<&str>) -> Result<(Value, bool)> {
     let mut root = parse_config_document(existing_json)?;
     let root_obj = root
         .as_object_mut()
@@ -536,7 +540,7 @@ pub fn remove_mcp_config(client: &str, existing_json: Option<&str>) -> Result<(V
 
 /// Returns the injected `vantadb` entry of a client config document, if
 /// present (FIND-629) — the read side `mcp list` audits.
-pub fn inspect_mcp_config(client: &str, existing_json: Option<&str>) -> Result<Option<Value>> {
+fn inspect_mcp_config(client: &str, existing_json: Option<&str>) -> Result<Option<Value>> {
     let root = parse_config_document(existing_json)?;
     let root_obj = root
         .as_object()
@@ -557,13 +561,20 @@ fn serialize_config(updated_json: &Value) -> Result<String> {
 
 /// CLI handler for `vanta-cli mcp remove` (FIND-629): detaches the VantaDB
 /// MCP entry previously injected by `mcp init`. Idempotent — a missing file
-/// or absent entry is reported, never created or reformatted.
+/// or absent entry is reported, never created or reformatted. `--client` is
+/// REQUIRED (review FIND-629, Optional 1): a destructive op must not guess
+/// a default target the way the additive `init` safely does.
 pub fn cmd_mcp_remove(
-    client: &str,
+    client: Option<&str>,
     config_path: Option<&Path>,
     dry_run: bool,
     json_output: bool,
 ) -> Result<()> {
+    let Some(client) = client else {
+        return Err(Error::InvalidInput(
+            "--client is required for `mcp remove`".to_string(),
+        ));
+    };
     let target_path = resolve_mcp_target(client, config_path)?;
     let existing_content = read_existing_config(&target_path)?;
     let (updated_json, removed) = remove_mcp_config(client, existing_content.as_deref())?;
@@ -619,8 +630,10 @@ pub fn cmd_mcp_remove(
 
 /// CLI handler for `vanta-cli mcp list` (FIND-629): audits every supported
 /// client's config (or one `--client`) for an injected `vantadb` entry.
-/// A client whose default path cannot be resolved (no HOME) is reported in
-/// place instead of failing the whole listing.
+/// A client whose default path cannot be resolved (no HOME) — or whose
+/// config cannot be read/parsed — is reported in place instead of failing
+/// the whole listing: corrupted configs are exactly what an audit exists
+/// to surface (review FIND-629, R2).
 pub fn cmd_mcp_list(
     client: Option<&str>,
     config_path: Option<&Path>,
@@ -655,8 +668,22 @@ pub fn cmd_mcp_list(
                 continue;
             }
         };
-        let existing = read_existing_config(&target_path)?;
-        let entry = inspect_mcp_config(client, existing.as_deref())?;
+        // Read/parse failures degrade to a per-client error row (same
+        // pattern as resolution failures above), never abort the audit.
+        let entry = match read_existing_config(&target_path)
+            .and_then(|existing| inspect_mcp_config(client, existing.as_deref()))
+        {
+            Ok(entry) => entry,
+            Err(e) => {
+                configs.push(json!({
+                    "client": client,
+                    "path": target_path.to_string_lossy(),
+                    "present": false,
+                    "error": e.to_string(),
+                }));
+                continue;
+            }
+        };
         let mut item = json!({
             "client": client,
             "path": target_path.to_string_lossy(),
@@ -1260,7 +1287,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
         assert_eq!(after_init["mcpServers"]["vantadb"]["command"], "vanta-cli");
 
-        cmd_mcp_remove("cursor", Some(&target), false, false).unwrap();
+        cmd_mcp_remove(Some("cursor"), Some(&target), false, false).unwrap();
         let after_remove: Value =
             serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
         assert!(
@@ -1274,9 +1301,9 @@ mod tests {
 
         // Idempotent: a second remove reports nothing but still succeeds,
         // and a remove against a missing file must not create one.
-        cmd_mcp_remove("cursor", Some(&target), false, false).unwrap();
+        cmd_mcp_remove(Some("cursor"), Some(&target), false, false).unwrap();
         let missing = tmp.path().join("never_existed.json");
-        cmd_mcp_remove("cursor", Some(&missing), false, false).unwrap();
+        cmd_mcp_remove(Some("cursor"), Some(&missing), false, false).unwrap();
         assert!(
             !missing.exists(),
             "remove against a missing file creates nothing"
@@ -1299,15 +1326,46 @@ mod tests {
         let err = cmd_mcp_list(Some("unknown-client"), None, false)
             .expect_err("an unknown client must be rejected, not silently skipped");
         assert!(err.to_string().contains("Unsupported client"));
+
+        // Review FIND-629 R2: a corrupt config must degrade to a per-client
+        // error row, never abort the audit (listing exits Ok).
+        let corrupt = tmp.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{ truncated").unwrap();
+        cmd_mcp_list(Some("cursor"), Some(&corrupt), false)
+            .expect("corrupt config must be reported in place, not abort the listing");
+        cmd_mcp_list(Some("cursor"), Some(&corrupt), true).expect("same in json mode");
+
+        // Review FIND-629 Optional 1: `remove` never guesses a client.
+        let err = cmd_mcp_remove(None, Some(&target), false, false)
+            .expect_err("remove without --client must be rejected");
+        assert!(err.to_string().contains("--client is required"));
     }
 
     #[test]
     fn test_remove_and_list_parse_with_the_real_cli() {
-        let parsed = Cli::try_parse_from(["vanta-cli", "mcp", "remove", "--client", "cursor"])
-            .expect("`mcp remove` must parse");
+        let parsed = Cli::try_parse_from([
+            "vanta-cli",
+            "mcp",
+            "remove",
+            "--client",
+            "cursor",
+            "--config-path",
+            "/tmp/m.json",
+            "--dry-run",
+        ])
+        .expect("`mcp remove` must parse with all its flags");
         match parsed.command {
-            Commands::Mcp(McpCommand::Remove { client, .. }) => {
-                assert_eq!(client, "cursor");
+            Commands::Mcp(McpCommand::Remove {
+                client,
+                config_path,
+                dry_run,
+            }) => {
+                assert_eq!(client.as_deref(), Some("cursor"));
+                assert_eq!(
+                    config_path.as_deref(),
+                    Some(std::path::Path::new("/tmp/m.json"))
+                );
+                assert!(dry_run);
             }
             other => panic!("expected `mcp remove`, got {other:?}"),
         }
@@ -1316,6 +1374,27 @@ mod tests {
         match parsed.command {
             Commands::Mcp(McpCommand::List { client, .. }) => {
                 assert_eq!(client, None, "bare `mcp list` audits every client");
+            }
+            other => panic!("expected `mcp list`, got {other:?}"),
+        }
+
+        let parsed = Cli::try_parse_from([
+            "vanta-cli",
+            "mcp",
+            "list",
+            "--client",
+            "opencode",
+            "--config-path",
+            "/tmp/o.json",
+        ])
+        .expect("`mcp list` with flags must parse");
+        match parsed.command {
+            Commands::Mcp(McpCommand::List {
+                client,
+                config_path,
+            }) => {
+                assert_eq!(client.as_deref(), Some("opencode"));
+                assert!(config_path.is_some());
             }
             other => panic!("expected `mcp list`, got {other:?}"),
         }

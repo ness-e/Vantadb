@@ -912,7 +912,7 @@ Register-ArgumentCompleter -Native -CommandName 'vanta-cli' -ScriptBlock {
             break
         }
         'vanta-cli;mcp;remove' {
-            [CompletionResult]::new('--client', '--client', [CompletionResultType]::ParameterName, 'Target client: claude-code, cursor, windsurf, or opencode')
+            [CompletionResult]::new('--client', '--client', [CompletionResultType]::ParameterName, 'Target client (required): claude-code, cursor, windsurf, or opencode')
             [CompletionResult]::new('--config-path', '--config-path', [CompletionResultType]::ParameterName, 'Custom config file path (overrides default OS path for the client)')
             [CompletionResult]::new('-d', '-d', [CompletionResultType]::ParameterName, 'Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or ''./db'' if neither is set')
             [CompletionResult]::new('--db', '--db', [CompletionResultType]::ParameterName, 'Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or ''./db'' if neither is set')

@@ -1126,7 +1126,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
-'--client=[Target client\: claude-code, cursor, windsurf, or opencode]:CLIENT:_default' \
+'--client=[Target client (required)\: claude-code, cursor, windsurf, or opencode]:CLIENT:_default' \
 '--config-path=[Custom config file path (overrides default OS path for the client)]:CONFIG_PATH:_files' \
 '-d+[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
 '--db=[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \

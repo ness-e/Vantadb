@@ -1040,6 +1040,13 @@ pub vantadb::cli::McpCommand::Init::client: alloc::string::String
 pub vantadb::cli::McpCommand::Init::config_path: core::option::Option<std::path::PathBuf>
 pub vantadb::cli::McpCommand::Init::dry_run: bool
 pub vantadb::cli::McpCommand::Init::profile: alloc::string::String
+pub vantadb::cli::McpCommand::List
+pub vantadb::cli::McpCommand::List::client: core::option::Option<alloc::string::String>
+pub vantadb::cli::McpCommand::List::config_path: core::option::Option<std::path::PathBuf>
+pub vantadb::cli::McpCommand::Remove
+pub vantadb::cli::McpCommand::Remove::client: core::option::Option<alloc::string::String>
+pub vantadb::cli::McpCommand::Remove::config_path: core::option::Option<std::path::PathBuf>
+pub vantadb::cli::McpCommand::Remove::dry_run: bool
 impl clap_builder::derive::FromArgMatches for vantadb::cli::McpCommand
 pub fn vantadb::cli::McpCommand::from_arg_matches(&clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
 pub fn vantadb::cli::McpCommand::from_arg_matches_mut(&mut clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
@@ -1477,6 +1484,8 @@ pub fn vantadb::cli_handlers::mcp_call::resolve_args_template(&str, core::option
 pub mod vantadb::cli_handlers::mcp_init
 pub const vantadb::cli_handlers::mcp_init::SUPPORTED_CLIENTS: &[&str]
 pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_init(&str, &str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_list(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_remove(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::mcp_init::inject_mcp_config(&str, &str, &std::path::Path, core::option::Option<&str>) -> vantadb::error::Result<serde_json::value::Value>
 pub fn vantadb::cli_handlers::mcp_init::resolve_default_config_path(&str) -> vantadb::error::Result<std::path::PathBuf>
 pub mod vantadb::cli_handlers::migrate
@@ -1741,6 +1750,8 @@ pub fn vantadb::cli_handlers::cmd_inspect(&str, &str, &str, bool, bool) -> vanta
 pub fn vantadb::cli_handlers::cmd_list(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_mcp_call(&str, &str, &str, u64) -> vantadb::error::Result<i32>
 pub fn vantadb::cli_handlers::cmd_mcp_init(&str, &str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_mcp_list(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_mcp_remove(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate(&str, &str, bool, bool, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate_check(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate_plan(&str, bool, bool) -> vantadb::error::Result<()>

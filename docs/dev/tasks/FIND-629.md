@@ -61,8 +61,10 @@ Sin deuda nueva; el ciclo init/remove/list queda cerrado con la misma resolució
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-13.
+- **Premisa (H-07):** confirmada (enum de una sola variante en el padre; `init` byte-intacto tras el cambio).
+- **Enfoque:** correcto en el binario real (round-trip, idempotencia, guards — probado con el ejecutable, no solo tests), pero (R1) el golden de public-API no se regeneró (gate de PR a `main` en rojo por este commit) y (R2) `mcp list` abortaba entera la auditoría ante una config corrupta, justo lo que una auditoría debe reportar en sitio.
+- **Veredicto:** ronda 1 🔴 REQUEST CHANGES (R1 golden + R2 fila-error en `list`; Optional 1 acatado: `remove` exige `--client` explícito). Fixes aplicados el 2026-12-13; confirmación pendiente.
 
 ## Notas
 
