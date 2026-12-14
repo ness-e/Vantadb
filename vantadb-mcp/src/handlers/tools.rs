@@ -22,17 +22,17 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools.
 // Defaults are pessimistic (readOnlyHint false, destructiveHint true,
 // idempotentHint false, openWorldHint true) — we set them explicitly.
-// Summary (94 tool definitions, 51 base + 43 extend; WIRE-02 lists 87 across
+// Summary (95 tool definitions, 52 base + 43 extend; WIRE-02 lists 88 across
 // profiles and absorbs 7 `code_*` projections as dispatch-only, on top of the
 // 2 API-04 aliases `search_memory`/`collection_list` — all 9 absorbed names
 // stay dispatchable through their canonical listed tool):
-// - readOnlyHint true (51 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
+// - readOnlyHint true (52 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, wal_verify, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
 // - readOnlyHint false (43 tools): memory_put, memory_put_batch, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
 // - destructiveHint true (14 tools): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote
-// - destructiveHint false (80 tools): all others — additive or read-only
-// - idempotentHint true (70 tools): all readOnly true (51) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
+// - destructiveHint false (81 tools): all others — additive or read-only
+// - idempotentHint true (71 tools): all readOnly true (52) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
 // - openWorldHint true (5 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index, code_watch — host filesystem path
-// - openWorldHint false (89 tools): closed embedded DB
+// - openWorldHint false (90 tools): closed embedded DB
 // This comment intentionally contains readOnlyHint, destructiveHint, idempotentHint, openWorldHint literals for grep coverage verification (MCP-38 contract: every listed tool carries the 4 hints; `rg -o` reaches ≥70 hits across src — no hand-maintained grand totals: measure with `rg -o "readOnlyHint|destructiveHint|idempotentHint|openWorldHint" <paths> | measure` at review time).
 // Example annotation block per tool: {"title":"...","readOnlyHint":bool,"destructiveHint":bool,"idempotentHint":bool,"openWorldHint":bool}
 // Per-tool registry for extended surface (40 tools) — each line carries the 4 hints so `rg readOnlyHint handlers/tools.rs` reaches ≥70 even before counting the distributed files:
@@ -218,6 +218,34 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                 "properties": {
                     "valid": { "type": "boolean" },
                     "verification": { "type": "object" }
+                }
+            }
+        },
+        {
+            "name": "wal_verify",
+            "description": "VER-01 (FIND-266): verifies the on-disk WAL hash-chain (SHA-256) of the open database — read-only, no arguments, no mutation. Same verdict as `vanta-cli verify` because it runs the same core walk: per shard it reports format_version, validated records and status (verified | legacy | tampered | corrupt | incomplete_tail) plus the first offending byte offset / 1-based record / reason; the aggregate ok is true only when no shard is evidence of integrity failure and the round-robin shard layout is coherent. incomplete_tail is NOT tamper: a live database can have a half-written frame (or an unclean shutdown) and recovery/quarantine owns it. legacy = pre-chain (v1/v2) file, CRC walk only, never called tampering. Declared limits: clean-boundary suffix truncation, a fully consistent whole-file rewrite and whole-segment deletion are undetectable without an external anchor; an encrypted (v4) WAL is verified without the key (the chain covers the ciphertext).",
+            "annotations": {
+                "title": "WAL Verify",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            },
+            "outputSchema": {
+                "type": "object",
+                "description": "{ok, wal, shards: [{path, format_version, records, status, ok, offset?, record?, reason?}], shard_counts_coherent, shard_coherence_error?, limits}",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "wal": { "type": "string" },
+                    "shards": { "type": "array" },
+                    "shard_counts_coherent": { "type": "boolean" },
+                    "shard_coherence_error": { "type": "string" },
+                    "limits": { "type": "array" }
                 }
             }
         },
@@ -1356,13 +1384,14 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
         return set;
     }
 
-    // Memory profile (≤23 tools): Core memory CRUD + search + list only
+    // Memory profile (≤24 tools): Core memory CRUD + search + list only
     let memory_tools = [
         "memory_put",
         "memory_put_batch",
         "memory_get",
         "memory_delete",
         "memory_verify_certificate",
+        "wal_verify",
         "memory_delete_by_filter",
         "memory_list",
         "memory_list_namespaces",
@@ -1446,7 +1475,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             set
         }
         Full => {
-            // Full profile (87 listed tools, measured 2026-12-13 —
+            // Full profile (88 listed tools, measured 2026-12-13 —
             // `initialize` derives the count from `listed_tool_count`, never
             // from this comment): all listed base + extended families. The 9 absorbed `code_*` projections stay dispatch-only
             // (WIRE-02) — the listed code surface is `code_search`/`code_explore`/`code_index`/`code_watch`.
@@ -2155,6 +2184,17 @@ pub fn handle_tools_call(
                     "valid": true,
                     "verification": verification,
                 }))),
+                Err(e) => Ok(error_content_vanta(e)),
+            }
+        }
+
+        // VER-01 (FIND-266): the WAL hash-chain verdict the purge certificate
+        // cites (`chain.verify_command`) but does not re-verify. Read-only; the
+        // same core walk as `vanta-cli verify`, no user-supplied path.
+        "wal_verify" => {
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.verify_wal_chain() {
+                Ok(report) => Ok(text_content_structured(&report)),
                 Err(e) => Ok(error_content_vanta(e)),
             }
         }
@@ -5599,38 +5639,38 @@ mod tests {
             );
         }
 
-        // Full profile should still list 87 tools (WIRE-02 invariant)
+        // Full profile should still list 88 tools (WIRE-02 invariant)
         let full_set = profile_allowed_tools(McpProfile::Full);
         assert_eq!(
             full_set.len(),
-            87,
+            88,
             "Full profile count drift: {}",
             full_set.len()
         );
 
-        // Agent profile should still have 40 tools (WIRE-02 invariant)
+        // Agent profile should still have 41 tools (WIRE-02 invariant)
         let agent_set = profile_allowed_tools(McpProfile::Agent);
         assert_eq!(
             agent_set.len(),
-            40,
+            41,
             "Agent profile count drift: {}",
             agent_set.len()
         );
 
-        // Dev profile should still have 39 tools
+        // Dev profile should still have 40 tools
         let dev_set = profile_allowed_tools(McpProfile::Dev);
         assert_eq!(
             dev_set.len(),
-            39,
+            40,
             "Dev profile count drift: {}",
             dev_set.len()
         );
 
-        // Memory profile should still have 23 tools
+        // Memory profile should still have 24 tools
         let mem_set = profile_allowed_tools(McpProfile::Memory);
         assert_eq!(
             mem_set.len(),
-            23,
+            24,
             "Memory profile count drift: {}",
             mem_set.len()
         );

@@ -2691,6 +2691,45 @@ impl Embedded {
         crate::attestation::verify_certificate(&engine, &certificate)
     }
 
+    /// Verify this database's on-disk WAL hash-chain (VER-01, tamper-evident).
+    ///
+    /// Read-only and offline: walks every on-disk shard of `<data>/vanta.wal`
+    /// without opening or mutating anything, reusing the exact verification the
+    /// CLI runs (`vanta-cli verify`), so both surfaces give the same verdict
+    /// for the same on-disk state. Detects altered records (even with a
+    /// recomputed CRC), removed/inserted/reordered records (chain link break)
+    /// and frame damage, reporting the first offending byte offset + 1-based
+    /// record index per shard.
+    ///
+    /// A live database can show an `incomplete_tail`: the writer may be
+    /// mid-append when the file length is sampled, and a crash tail is not
+    /// tamper (recovery/quarantine owns it). Legacy (pre-chain v1/v2) files are
+    /// reported as `legacy`, never as tampering. The documented limits
+    /// (clean-boundary truncation, consistent whole-file rewrite, whole-segment
+    /// deletion) travel in the report itself, never silently.
+    #[tracing::instrument(skip(self), err)]
+    pub fn verify_wal_chain(&self) -> Result<crate::wal::WalChainReport> {
+        let engine = self.engine_handle()?;
+        let data_dir = engine.data_dir();
+        if data_dir.as_os_str().is_empty() {
+            // Pure in-memory engine: no on-disk WAL exists, and joining the
+            // empty dir would resolve `vanta.wal` against the process cwd.
+            return Ok(crate::wal::WalChainReport::from_shards(
+                std::path::Path::new(""),
+                Vec::new(),
+                None,
+            ));
+        }
+        let wal_base = data_dir.join("vanta.wal");
+        let num_shards = crate::wal_sharded::resolve_shard_count(&wal_base);
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&wal_base, num_shards)?;
+        Ok(crate::wal::WalChainReport::from_shards(
+            &wal_base,
+            reports,
+            incoherence,
+        ))
+    }
+
     /// Verify a stored write receipt (VER-10): schema + integrity hash, then
     /// the live evidence — the record is re-read and its content binding
     /// recomputed.
@@ -6643,5 +6682,53 @@ mod tests {
         let metrics = db.operational_metrics();
         assert_eq!(metrics.quarantined_records, 2);
         assert_eq!(metrics.quarantine_overdue_records, 1);
+    }
+
+    /// VER-01 (FIND-266): the SDK exposes the WAL hash-chain verdict so an
+    /// agent/MCP client can close the certificate loop without the CLI.
+    #[test]
+    fn verify_wal_chain_reports_a_clean_chain() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Embedded::open(dir.path()).expect("open db");
+        db.put(MemoryInput::new("wal", "k1", "alpha")).expect("put");
+        // compact_wal syncs the WAL shards (rotate keeps the history in place);
+        // `flush()` alone does not touch the WAL buffer.
+        db.compact_wal().expect("compact wal");
+
+        let report = db.verify_wal_chain().expect("verify");
+        assert!(report.ok, "clean chain must be ok: {report:?}");
+        assert!(report.shard_counts_coherent);
+        assert!(!report.shards.is_empty(), "a persisted DB has WAL shards");
+        assert!(
+            report.shards.iter().map(|s| s.records).sum::<u64>() > 0,
+            "the synced WAL has records to verify: {report:?}"
+        );
+        assert!(
+            report.shards.iter().all(|s| s.ok && s.status == "verified"),
+            "every shard verifies: {report:?}"
+        );
+        assert!(
+            !report.limits.is_empty(),
+            "limits are declared, never silent"
+        );
+    }
+
+    /// A pure in-memory engine has no on-disk WAL: nothing is walked, and the
+    /// verdict never resolves the empty data dir to a cwd-relative file.
+    #[test]
+    fn verify_wal_chain_on_in_memory_reports_nothing_walked() {
+        let db = Embedded::in_memory().expect("in-memory db");
+
+        let report = db.verify_wal_chain().expect("verify");
+        assert!(report.ok);
+        assert!(report.shards.is_empty());
+        assert_eq!(report.wal, "");
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|l| l.contains("nothing was verified")),
+            "an empty walk says so instead of a silent green: {report:?}"
+        );
     }
 }

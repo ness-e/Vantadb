@@ -5306,7 +5306,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 87 listed tools (94 defined − 7 WIRE-02 absorbed code_*
+/// Verifies: 88 listed tools (95 in handle_tools_list() − 7 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -5323,8 +5323,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        87,
-        "expected 87 listed tools (94 defined − 7 WIRE-02 absorbed), got {}",
+        88,
+        "expected 88 listed tools (95 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5505,8 +5505,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 87 listed tools (51 base + 43 extend − 7 WIRE-02 absorbed
-    // code_* projections; 94 defined total).
+    // Full profile — 88 listed tools (52 base + 43 extend − 7 WIRE-02 absorbed
+    // code_* projections; 95 in handle_tools_list()).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5515,8 +5515,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        87,
-        "Full profile should list 87 tools (94 defined − 7 WIRE-02 absorbed), got {}",
+        88,
+        "Full profile should list 88 tools (95 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
@@ -5538,8 +5538,8 @@ fn test_mcp_tool_profiles() {
         "Brain profile must include query_iql"
     );
 
-    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 40 tools
-    // (23 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
+    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 41 tools
+    // (24 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
     let agent_config = McpConfig {
         profile: McpProfile::Agent,
         ..McpConfig::default()
@@ -5548,13 +5548,13 @@ fn test_mcp_tool_profiles() {
     let agent_tools = agent_res["tools"].as_array().unwrap();
     assert_eq!(
         agent_tools.len(),
-        40,
-        "Agent profile should have 40 tools (23 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
+        41,
+        "Agent profile should have 41 tools (24 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
         agent_tools.len()
     );
 
-    // Dev profile — exact count after API-04 canonicalization: memory set (23)
-    // + dev-only tools (16) = 39. The original 35 cap was a Cursor budget
+    // Dev profile — exact count after API-04 canonicalization: memory set (24)
+    // + dev-only tools (16) = 40. The original 35 cap was a Cursor budget
     // heuristic, not a contract.
     let dev_config = McpConfig {
         profile: McpProfile::Dev,
@@ -5564,14 +5564,14 @@ fn test_mcp_tool_profiles() {
     let dev_tools = dev_res["tools"].as_array().unwrap();
     assert_eq!(
         dev_tools.len(),
-        39,
-        "Dev profile should have 39 tools (23 memory + 16 dev-only), got {}",
+        40,
+        "Dev profile should have 40 tools (24 memory + 16 dev-only), got {}",
         dev_tools.len()
     );
 
-    // Memory profile — exact count: 23 tools (core memory CRUD + search +
-    // list + recall + reinforce + quarantine + embed_texts + verify_certificate; API-04
-    // removed 2 duplicate listings).
+    // Memory profile — exact count: 24 tools (core memory CRUD + search +
+    // list + recall + reinforce + quarantine + embed_texts + verify_certificate
+    // + wal_verify; API-04 removed 2 duplicate listings).
     let memory_config = McpConfig {
         profile: McpProfile::Memory,
         ..McpConfig::default()
@@ -5580,8 +5580,8 @@ fn test_mcp_tool_profiles() {
     let memory_tools = memory_res["tools"].as_array().unwrap();
     assert_eq!(
         memory_tools.len(),
-        23,
-        "Memory profile should have 23 tools, got {}",
+        24,
+        "Memory profile should have 24 tools, got {}",
         memory_tools.len()
     );
 
@@ -5849,7 +5849,7 @@ fn test_mcp_agent_default_surface() {
         "agent smoke: tools/list must stay ≤45, got {}",
         tools.len()
     );
-    assert_eq!(tools.len(), 40, "agent surface drift: {}", tools.len());
+    assert_eq!(tools.len(), 41, "agent surface drift: {}", tools.len());
 
     let names: std::collections::HashSet<&str> =
         tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -6415,8 +6415,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        87,
-        "expected 87 listed tools after WIRE-02 absorption, got {}",
+        88,
+        "expected 88 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }

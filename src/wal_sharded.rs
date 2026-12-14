@@ -140,7 +140,6 @@ fn write_shard_meta(base_path: &Path, count: usize) -> Result<()> {
 // 4th naming site emerges (init.rs has its own closure — left alone).
 
 /// Shard file path for index `idx` (same layout as `new_with_buffer`).
-#[cfg(any(feature = "cli", test))]
 pub(crate) fn salvage_shard_path(base_path: &Path, idx: usize, num_shards: usize) -> PathBuf {
     if num_shards <= 1 {
         return base_path.to_path_buf();
@@ -339,14 +338,25 @@ pub(crate) fn salvage(base_path: &Path, num_shards: usize) -> Result<SalvageDone
     })
 }
 
+/// Resolve how many shard files belong to `base_path`, matching the CLI
+/// (`vanta-cli verify`): the on-disk layout wins over the sidecar, the
+/// configured default (4) is the last resort, and the result is never 0.
+pub(crate) fn resolve_shard_count(base_path: &Path) -> usize {
+    detect_shard_count(base_path)
+        .or_else(|| read_shard_meta(base_path))
+        .unwrap_or(4)
+        .max(1)
+}
+
 /// Verify every on-disk shard of a (potentially sharded) WAL (VER-01).
 ///
 /// Returns one report per existing shard file plus the round-robin coherence
 /// verdict (`verify_shard_counts` — reused, not duplicated). `num_shards` must
 /// come from `detect_shard_count`/`read_shard_meta` (same resolution as
 /// recovery and salvage). Read-only: never truncates, quarantines or mutates.
-#[cfg(any(feature = "cli", test))]
-#[allow(dead_code)]
+///
+/// Used by `vanta-cli verify` and by the SDK's `Embedded::verify_wal_chain`
+/// (MCP `wal_verify`) — one verdict, two surfaces.
 pub(crate) fn verify_shards(
     base_path: &Path,
     num_shards: usize,

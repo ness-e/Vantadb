@@ -691,6 +691,7 @@ per `(owner_agent, name)` while a head exists. Content is stored as-is
 | `rebuild_index()` | Rebuild ANN (HNSW), derived, and text indexes. Returns `IndexRebuildReport` |
 | `reindex_hnsw_from_text(namespace, page_size)` | Rebuild the vector index from text records using cursor-based pagination (`page_size` default 1000, max 1000). Safe alternative to unbounded enumeration |
 | `compact_layout()` | BFS-order physical compaction of vector store. Returns nodes compacted |
+| `verify_wal_chain()` | Verify this database's on-disk WAL hash-chain (VER-01): read-only walk of every shard, reusing the same core verification as `vanta-cli verify`. Returns `WalChainReport` (`vantadb::wal`) with the aggregate `ok`, per-shard status/records/first-offending-position and the declared limits. `incomplete_tail` is not tamper (live append or crash tail); `legacy` is a pre-chain file. The MCP `wal_verify` tool is its thin wrapper |
 
 ## Export / Import
 

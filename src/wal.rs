@@ -1900,7 +1900,6 @@ fn quarantine_backup_path(path: &Path) -> PathBuf {
 // tail (`IncompleteTail`), and reports legacy (pre-chain) files explicitly.
 
 /// Outcome of verifying one WAL file's integrity.
-#[cfg(any(feature = "cli", test))]
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) enum WalVerifyStatus {
@@ -1935,7 +1934,6 @@ pub(crate) enum WalVerifyStatus {
     },
 }
 
-#[cfg(any(feature = "cli", test))]
 #[allow(dead_code)]
 impl WalVerifyStatus {
     /// True when the file is not evidence of integrity failure (verified,
@@ -1960,7 +1958,6 @@ impl WalVerifyStatus {
 }
 
 /// Per-file WAL verification report.
-#[cfg(any(feature = "cli", test))]
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct WalVerifyReport {
@@ -1972,6 +1969,131 @@ pub(crate) struct WalVerifyReport {
     pub records: u64,
     /// Verification outcome.
     pub status: WalVerifyStatus,
+}
+
+/// Aggregate, wire-stable verdict of a WAL hash-chain verification (VER-01).
+///
+/// Unlike `WalVerifyStatus`/`WalVerifyReport` (crate-internal), this type
+/// is `Serialize` and flat: it is the SDK/MCP boundary of the same verdict the
+/// CLI prints as JSON (`vanta-cli verify --json`), so an agent can close the
+/// certificate loop without re-implementing the walk.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize)]
+pub struct WalChainReport {
+    /// True when every shard is not evidence of integrity failure (verified,
+    /// legacy or crash-tail) and the round-robin layout is coherent.
+    pub ok: bool,
+    /// WAL base path the verification walked (empty when there is no on-disk WAL).
+    pub wal: String,
+    /// Per-shard reports, in shard order (shards absent on disk are omitted).
+    pub shards: Vec<WalShardReport>,
+    /// Round-robin layout guard: true when no shard-count incoherence was found.
+    pub shard_counts_coherent: bool,
+    /// Layout incoherence message when `shard_counts_coherent` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shard_coherence_error: Option<String>,
+    /// What this verification cannot detect (never silent).
+    pub limits: Vec<String>,
+}
+
+/// One shard's verdict: flat JSON mirror of the CLI's per-file projection.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize)]
+pub struct WalShardReport {
+    /// Path of the verified shard file.
+    pub path: String,
+    /// On-disk format version from the header (0 when the header is invalid).
+    pub format_version: u16,
+    /// Number of records that validated completely.
+    pub records: u64,
+    /// `verified` | `legacy` | `tampered` | `corrupt` | `incomplete_tail`.
+    pub status: String,
+    /// True when the status is not evidence of integrity failure.
+    pub ok: bool,
+    /// Byte offset of the first offending frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// 1-based index of the offending record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<u64>,
+    /// Human-readable cause.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl WalChainReport {
+    /// Project the crate-internal shard reports into the public verdict.
+    ///
+    /// `ok` uses the same rule as the CLI exit code: every shard is not
+    /// evidence of integrity failure **and** the round-robin layout is
+    /// coherent. An empty `reports` list (no WAL on disk) is `ok` with no
+    /// shards, exactly like `vanta-cli verify`'s "nothing to verify".
+    pub(crate) fn from_shards(
+        wal_base: &Path,
+        reports: Vec<WalVerifyReport>,
+        incoherence: Option<String>,
+    ) -> Self {
+        let ok = reports.iter().all(|r| r.status.is_ok()) && incoherence.is_none();
+        let mut limits = declared_verify_limits();
+        if reports.is_empty() {
+            limits.push(
+                "no shard files were found: nothing was verified (the expected shard count is not attestable without a manifest)"
+                    .to_string(),
+            );
+        }
+        Self {
+            ok,
+            wal: wal_base.display().to_string(),
+            shards: reports.iter().map(WalShardReport::from).collect(),
+            shard_counts_coherent: incoherence.is_none(),
+            shard_coherence_error: incoherence,
+            limits,
+        }
+    }
+}
+
+impl From<&WalVerifyReport> for WalShardReport {
+    fn from(report: &WalVerifyReport) -> Self {
+        let (offset, record, reason) = match &report.status {
+            WalVerifyStatus::Verified | WalVerifyStatus::Legacy => (None, None, None),
+            WalVerifyStatus::Tampered {
+                offset,
+                record,
+                reason,
+            }
+            | WalVerifyStatus::Corrupt {
+                offset,
+                record,
+                reason,
+            } => (Some(*offset), Some(*record), Some(reason.clone())),
+            WalVerifyStatus::IncompleteTail { offset } => (Some(*offset), None, None),
+        };
+        Self {
+            path: report.path.display().to_string(),
+            format_version: report.format_version,
+            records: report.records,
+            status: report.status.as_str().to_string(),
+            ok: report.status.is_ok(),
+            offset,
+            record,
+            reason,
+        }
+    }
+}
+
+/// Declared limits of the chain verification (never silent) — the same
+/// caveats `verify_wal_file` documents, carried into the wire report.
+fn declared_verify_limits() -> Vec<String> {
+    [
+        "a clean-boundary suffix truncation is indistinguishable from a clean WAL without an external anchor",
+        "a fully consistent whole-file rewrite is undetectable without an external anchor",
+        "whole-segment deletion is undetectable without an external anchor",
+        "an incomplete tail is not tamper: it is a crash or live-append tail owned by recovery/quarantine",
+        "an encrypted (v4) WAL is verified without the key: the chain covers the ciphertext, not the plaintext",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// Verify a WAL file's integrity offline (read-only, no engine, no mutation).
@@ -1986,7 +2108,6 @@ pub(crate) struct WalVerifyReport {
 /// Documented limits: a clean-boundary suffix truncation, a fully consistent
 /// whole-file rewrite, and whole-segment deletion are indistinguishable without
 /// an external anchor (signature/manifest) — a v1.0 follow-up.
-#[cfg(any(feature = "cli", test))]
 pub(crate) fn verify_wal_file(path: &Path) -> Result<WalVerifyReport> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
@@ -2145,7 +2266,7 @@ pub(crate) fn verify_wal_file(path: &Path) -> Result<WalVerifyReport> {
 /// layer that proves the *plaintext* — is checked by the replay path, which
 /// does have the key. `format_version` is the one read from the header, so the
 /// report never invents a version (P2-01 M1).
-#[cfg(all(any(feature = "cli", test), feature = "encryption"))]
+#[cfg(feature = "encryption")]
 fn verify_wal_file_v4(
     path: &Path,
     file: &mut File,
@@ -3394,6 +3515,62 @@ mod tests {
         }
     }
 
+    /// VER-01 public report: a clean shard aggregates to `ok` and keeps the
+    /// per-shard verdict + declared limits (the shape the MCP tool serves).
+    #[test]
+    fn wal_chain_report_clean_shard_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clean.wal");
+        write_chain_wal(&path, 3);
+
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&path, 1).unwrap();
+        let report = WalChainReport::from_shards(&path, reports, incoherence);
+
+        assert!(report.ok, "clean chain must be ok: {report:?}");
+        assert!(report.shard_counts_coherent);
+        assert_eq!(report.shards.len(), 1);
+        assert_eq!(report.shards[0].status, "verified");
+        assert_eq!(report.shards[0].records, 3);
+        assert_eq!(report.shards[0].offset, None);
+        assert_eq!(report.shards[0].record, None);
+        assert!(
+            !report.limits.is_empty(),
+            "limits are declared, never silent"
+        );
+    }
+
+    /// VER-01 public report: a broken chain is never `ok`, and the offending
+    /// position crosses the boundary instead of being flattened away.
+    #[test]
+    fn wal_chain_report_tampered_shard_is_not_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("removed.wal");
+        write_chain_wal(&path, 4);
+        let bytes = std::fs::read(&path).unwrap();
+        let frames = chained_frame_bounds(&bytes);
+        let mut tampered = Vec::with_capacity(bytes.len());
+        tampered.extend_from_slice(&bytes[..frames[1].0]);
+        tampered.extend_from_slice(&bytes[frames[2].0..]);
+        std::fs::write(&path, &tampered).unwrap();
+
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&path, 1).unwrap();
+        let report = WalChainReport::from_shards(&path, reports, incoherence);
+
+        assert!(!report.ok, "a broken chain is never ok: {report:?}");
+        assert_eq!(report.shards[0].status, "tampered");
+        assert_eq!(report.shards[0].offset, Some(frames[1].0 as u64));
+        assert_eq!(report.shards[0].record, Some(2));
+        assert!(
+            report.shards[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("link broken"),
+            "reason must survive: {:?}",
+            report.shards[0].reason
+        );
+    }
+
     #[test]
     fn wal_chain_continues_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -3492,6 +3669,18 @@ mod tests {
             report.status
         );
         assert!(report.status.is_ok());
+
+        // The public projection keeps the same semantics: ok, offset only.
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&path, 1).unwrap();
+        let chain = WalChainReport::from_shards(&path, reports, incoherence);
+        assert!(
+            chain.ok,
+            "a crash tail is not an integrity failure: {chain:?}"
+        );
+        assert_eq!(chain.shards[0].status, "incomplete_tail");
+        assert!(chain.shards[0].offset.is_some(), "the tail offset survives");
+        assert_eq!(chain.shards[0].record, None);
+        assert_eq!(chain.shards[0].reason, None);
     }
 
     #[test]

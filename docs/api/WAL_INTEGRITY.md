@@ -1,16 +1,16 @@
 ---
 title: WAL Integrity — tamper-evident hash-chain
 kind: reference
-description: "Hash-chain per WAL record (VER-01): detects altered, removed or reordered frames with exact position; documented limits (suffix truncation, consistent rewrite, archived segments) and on-demand detection via vanta-cli verify"
+description: "Hash-chain per WAL record (VER-01): detects altered, removed or reordered frames with exact position; documented limits (suffix truncation, consistent rewrite, archived segments) and on-demand detection via vanta-cli verify, the Rust SDK (Embedded::verify_wal_chain) and the MCP wal_verify tool"
 ---
 
 # WAL Integrity — tamper-evident hash-chain
 
-> **Status:** ✅ VER-01 (2026-09-29) — implemented in `src/wal.rs` (framing v3), `src/wal_sharded.rs` and the `vanta-cli verify` command. Design reviewed by `vanta-audit` (P2-01).
+> **Status:** ✅ VER-01 (2026-09-29) — implemented in `src/wal.rs` (framing v3), `src/wal_sharded.rs` and the `vanta-cli verify` command; exposed since FIND-266 (2026-12-14) as `Embedded::verify_wal_chain()` and the MCP `wal_verify` tool. Design reviewed by `vanta-audit` (P2-01).
 
 Each WAL record stores `record_hash = SHA-256(prev_hash ‖ len ‖ payload ‖ crc)`; `prev_hash` is the previous frame's `record_hash` (genesis per file/shard). No re-hash of the whole file on append: the chain is incremental, +64 B per record.
 
-Consumers: the [purge certificates](./CERTIFIED_DELETE.md) (VER-02) and the [write receipts](./WRITE_RECEIPTS.md) (VER-10) **reference** the chain (`status: "referenced"`) — per-operation chain re-verification stays with `vanta-cli verify`.
+Consumers: the [purge certificates](./CERTIFIED_DELETE.md) (VER-02) and the [write receipts](./WRITE_RECEIPTS.md) (VER-10) **reference** the chain (`status: "referenced"`). Per-operation chain re-verification is available from the CLI (`vanta-cli verify`), the Rust SDK (`Embedded::verify_wal_chain`) and the MCP `wal_verify` tool — all three run the same core walk, so their verdict cannot disagree.
 
 ## What the chain covers
 
@@ -29,7 +29,7 @@ Consumers: the [purge certificates](./CERTIFIED_DELETE.md) (VER-02) and the [wri
 
 ## Recovery invariance
 
-Recovery does **not** validate the chain (keeps its CRC + scan-forward + quarantine semantics), and replaying a tampered record on open is by design. **Detection is on-demand, not automatic at open**: `vanta-cli verify` is the authoritative detector — offline, read-only, and it never opens the engine.
+Recovery does **not** validate the chain (keeps its CRC + scan-forward + quarantine semantics), and replaying a tampered record on open is by design. **Detection is on-demand, not automatic at open**: `vanta-cli verify` (and its SDK/MCP equivalents) is the authoritative detector — offline, read-only, and it never opens the engine.
 
 ## `vanta-cli verify`
 
@@ -45,6 +45,22 @@ vanta-cli verify [--json]
 ```
 
 - Statuses: `verified` · `tampered` · `corrupt` · `legacy` (pre-chain prefix) · `incomplete_tail` (torn tail — not treated as tampering).
+
+## `Embedded::verify_wal_chain()` / MCP `wal_verify` (FIND-266)
+
+The SDK method and the MCP tool are thin wrappers over the same walk as the CLI, so an agent can close the certificate loop without a shell:
+
+```rust
+let report = db.verify_wal_chain()?;   // vantadb::wal::WalChainReport
+assert!(report.shard_counts_coherent);
+for shard in &report.shards { /* path, format_version, records, status, ok, offset?, record?, reason? */ }
+```
+
+- The report is bounded (one entry per on-disk shard) and `Serialize`: aggregate `{ok, wal, shards, shard_counts_coherent, shard_coherence_error?, limits}`, per shard `{path, format_version, records, status, ok, offset?, record?, reason?}`.
+- `ok` uses the CLI's exit-code rule: every shard is not evidence of integrity failure **and** the shard layout is coherent. A directory with no WAL files is `ok: true` with `shards: []` (same limit as above).
+- The MCP tool takes **no arguments** (`openWorldHint: false`) and is read-only: it never truncates, quarantines or mutates.
+- On a **live** database a shard can report `incomplete_tail`: the verifier samples the file length once when it opens the shard, so a concurrent append (or a crash) can leave a half-written frame. It is not tamper evidence; recovery/quarantine owns that tail.
+- The undetectable classes above travel in `limits` on every report, never silently.
 
 ## Upgrade path
 
