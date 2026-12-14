@@ -699,18 +699,28 @@ pub fn cmd_mcp_list(
         print_json(&json!({ "configs": configs }))?;
     } else {
         for item in &configs {
-            let client = item["client"].as_str().unwrap_or("?");
-            match (item["path"].as_str(), item["present"].as_bool()) {
-                (Some(path), Some(true)) => println!("{client}: injected ({path})"),
-                (Some(path), _) => println!("{client}: not injected ({path})"),
-                _ => println!(
-                    "{client}: unavailable ({})",
-                    item["error"].as_str().unwrap_or("unknown error")
-                ),
-            }
+            println!("{}", list_row(item));
         }
     }
     Ok(())
+}
+
+/// Renders one `mcp list` row. Review FIND-629 round 2: an error row must
+/// never read as a clean "not injected" in text mode — the error branch is
+/// checked first, ahead of the path/present match.
+fn list_row(item: &Value) -> String {
+    let client = item["client"].as_str().unwrap_or("?");
+    if let Some(err) = item["error"].as_str() {
+        return match item["path"].as_str() {
+            Some(path) => format!("{client}: error ({path}): {err}"),
+            None => format!("{client}: unavailable ({err})"),
+        };
+    }
+    match (item["path"].as_str(), item["present"].as_bool()) {
+        (Some(path), Some(true)) => format!("{client}: injected ({path})"),
+        (Some(path), _) => format!("{client}: not injected ({path})"),
+        _ => format!("{client}: unavailable (unknown error)"),
+    }
 }
 
 #[cfg(test)]
@@ -1334,6 +1344,23 @@ mod tests {
         cmd_mcp_list(Some("cursor"), Some(&corrupt), false)
             .expect("corrupt config must be reported in place, not abort the listing");
         cmd_mcp_list(Some("cursor"), Some(&corrupt), true).expect("same in json mode");
+
+        // Review FIND-629 round 2: the TEXT row for a corrupt config must
+        // surface the error, never read as a clean "not injected".
+        let corrupt_row = json!({
+            "client": "cursor",
+            "path": "/tmp/corrupt.json",
+            "present": false,
+            "error": "Failed to parse existing JSON config",
+        });
+        assert_eq!(
+            list_row(&corrupt_row),
+            "cursor: error (/tmp/corrupt.json): Failed to parse existing JSON config"
+        );
+        let injected_row = json!({"client": "cursor", "path": "/tmp/m.json", "present": true});
+        assert_eq!(list_row(&injected_row), "cursor: injected (/tmp/m.json)");
+        let absent_row = json!({"client": "cursor", "path": "/tmp/m.json", "present": false});
+        assert_eq!(list_row(&absent_row), "cursor: not injected (/tmp/m.json)");
 
         // Review FIND-629 Optional 1: `remove` never guesses a client.
         let err = cmd_mcp_remove(None, Some(&target), false, false)
