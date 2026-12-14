@@ -161,7 +161,8 @@ jobs:
           python3 -m cyclonedx_py requirements --pyproject vantadb-python/pyproject.toml --output-file sbom-python.json
           # FIND-212: npm/TS inventory for the published `vantadb` package
           # (vantadb/ts/package.json), pinned generator, lockfile-only so it
-          # needs no node_modules and is identical on every matrix job.
+          # needs no node_modules. The component set is identical on every
+          # matrix job (the BOM serial/timestamp are not).
           cd vantadb/ts
           npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --package-lock-only --ignore-npm-errors --output-file ../../sbom-npm.json
           cd ../..
