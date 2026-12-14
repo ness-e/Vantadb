@@ -495,9 +495,14 @@ pwsh scripts/verify-release.ps1 -Tag vX.Y.Z -Smoke
 Checks, for the tag: every `github.binaries` entry (each archive plus its `.sha256`) and every
 `github.wheels.platforms` entry on the GitHub Release; and every `registries` entry — `vantadb` on
 crates.io, `vantadb-py`, the adapters and the providers on PyPI, `vantadb` + `vantadb-wasm` +
-`vantadb-node` on npm. The lists live in `release-manifest.json` (this page does not enumerate
-them). With (`-Smoke`) the script also downloads the current platform's archive, verifies its sha256
-and runs `vanta-cli --version`.
+`vantadb-node` on npm. Each `.sha256` is validated by **content**, not just presence: 64 hex chars
+and, when the sidecar names an archive, that it is the one it belongs to (all declared binaries).
+The `crates.io` labels of `documented_only`/`registries` are also cross-checked against the tree:
+an exclusion must be backed by `publish = false` in that crate's `Cargo.toml` or a `release = false`
+hold in `release-plz.toml`, and a registry entry must not name a crate that can never publish.
+The lists live in `release-manifest.json` (this page does not enumerate them). With (`-Smoke`) the
+script also downloads the current platform's archive, verifies its sha256 and runs
+`vanta-cli --version`.
 
 Remote alternative (same script on a GitHub runner; also runs weekly against `releases/latest`):
 
@@ -507,7 +512,10 @@ gh workflow run release-verify.yml -f tag=vX.Y.Z
 
 Exit 0 = ALL GREEN. If a check fails, remediate and re-run: binaries → backfill
 (`gh workflow run release-binaries.yml -f release_tag=vX.Y.Z`, dispatched from a ref whose version
-matches the tag); wheels/npm → re-run their workflow ([RUNBOOK.md](./RUNBOOK.md)).
+matches the tag); wheels/npm → re-run their workflow ([RUNBOOK.md](./RUNBOOK.md)); a `.sha256` whose
+content is invalid → re-run `release-binaries.yml` for that target; a `documented_only`/`registries`
+claim failure → fix `release-manifest.json` (or the crate's `publish` flag / release-plz hold: they
+disagree).
 
 ### 2. Clean-machine smoke (manual, ~5 minutes)
 

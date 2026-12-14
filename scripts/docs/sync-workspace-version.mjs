@@ -18,7 +18,8 @@
 //      truth for post-release verification - its own comment says to bump
 //      version/tag with each core release)
 //   8. vantadb/ts/package-lock.json: root "version" (2 places: root and
-//      packages[""]). The lockfile ships inside the published npm tarball.
+//      packages[""]) and every linked local package entry (packages["../..."],
+//      FIND-980). The lockfile ships inside the published npm tarball.
 //   9. Cargo.toml [workspace.dependencies]: literal "version" requirements of
 //      the internal path deps `vantadb` and `vanta-memory` (FIND-468). Members
 //      inherit them via `dep = { workspace = true }` (Cargo Book, workspaces:
@@ -282,12 +283,19 @@ export function transformReleaseManifest(text, newVersion) {
 // tolera el desajuste y ningun gate lo comprueba, pero publicar un
 // lockfile que dice 0.8.0 en un release 0.9.0 es drift.
 //
-// FIND-479: las dos versiones propias se leen por CLAVE, no contando
+// FIND-479: las versiones propias se leen por CLAVE, no contando
 // apariciones de `"version":`. En `package-lock.json` la raiz del proyecto es
 // `packages[""]` (npm docs: `packages` "maps package locations to an object
 // containing the information about that package. The root project is
 // typically listed with a key of `""`"); su vecino en el texto puede ser
 // cualquier dependencia.
+//
+// FIND-980: un paquete local enlazado aparece dos veces en `packages`: el
+// entry de `node_modules/<name>` lleva {resolved, link:true} SIN version, y la
+// version vive en la clave de ruta destino ("../native", "../wasm/pkg"). Esas
+// entradas tambien son propias: si quedan viejas, el tarball publicado
+// describe un paquete local que ya no existe con esa version. Se etiquetan
+// para que el drift diga QUE entrada quedo vieja, no solo un numero.
 function nodeLockOwnVersions(text) {
   let lock;
   try {
@@ -296,16 +304,26 @@ function nodeLockOwnVersions(text) {
     return null;
   }
   if (!lock || typeof lock !== "object") return null;
-  const own = [lock.version, lock.packages?.[""]?.version].filter(
-    (v) => typeof v === "string" && v.length > 0,
-  );
+  const isVersion = (v) => typeof v === "string" && v.length > 0;
+  const own = [];
+  if (isVersion(lock.version)) own.push({ label: "root", version: lock.version });
+  const rootEntry = lock.packages?.[""];
+  if (isVersion(rootEntry?.version)) {
+    own.push({ label: 'packages[""]', version: rootEntry.version });
+  }
+  for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+    if (key.startsWith("..") && isVersion(entry?.version)) {
+      own.push({ label: key, version: entry.version });
+    }
+  }
   return own.length === 0 ? null : own;
 }
 
 export function parseNodeLockVersion(text) {
   const own = nodeLockOwnVersions(text);
   if (own === null) return null;
-  return own.every((v) => v === own[0]) ? own[0] : own.join(", ");
+  if (own.every((e) => e.version === own[0].version)) return own[0].version;
+  return own.map((e) => `${e.label}=${e.version}`).join(", ");
 }
 
 export function transformNodeLockJson(text, newVersion) {
@@ -321,6 +339,13 @@ export function transformNodeLockJson(text, newVersion) {
   if (typeof lock.version === "string") lock.version = newVersion;
   const ownEntry = lock.packages?.[""];
   if (ownEntry && typeof ownEntry === "object") ownEntry.version = newVersion;
+  // FIND-980: mismas entradas que lee nodeLockOwnVersions (claves de ruta
+  // "..*"); solo se reescribe la version que YA existe, nunca se inventa.
+  for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+    if (key.startsWith("..") && entry && typeof entry === "object") {
+      if (typeof entry.version === "string") entry.version = newVersion;
+    }
+  }
   // Re-serializar es seguro para lockfileVersion 3: npm escribe 2 espacios +
   // newline final, y el round-trip es byte-identico (medido sobre los dos
   // locks del repo, 111 KB y 237 KB).
@@ -657,7 +682,7 @@ export function selfTest() {
   // la dependencia que ocupe el segundo lugar y deja el propio paquete atras.
   check('package-lock.json: bumps by key when a dependency precedes packages[""]', () => {
     const reordered =
-      '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "../vantadb-node": {\n      "version": "0.8.0"\n    },\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.7.0"\n    }\n  }\n}\n';
+      '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "node_modules/dep": {\n      "version": "0.7.0"\n    },\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    }\n  }\n}\n';
     assert(parseNodeLockVersion(reordered) === "0.8.0", `got ${parseNodeLockVersion(reordered)}`);
     const out = transformNodeLockJson(reordered, "0.9.0");
     assert(parseNodeLockVersion(out) === "0.9.0", `got ${parseNodeLockVersion(out)}`);
@@ -666,9 +691,28 @@ export function selfTest() {
       'packages[""] not bumped',
     );
     assert(
-      !out.includes('"../vantadb-node": {\n      "version": "0.9.0"'),
+      !out.includes('"node_modules/dep": {\n      "version": "0.9.0"'),
       "dependency version was overwritten (positional counter, not key)",
     );
+  });
+
+  // 9c. FIND-980: las entradas de paquetes locales ENLAZADOS ("../...") tambien
+  // son versiones propias: viven en la clave de ruta (el entry de
+  // node_modules/<name> solo lleva resolved+link) y una entrada vieja es drift.
+  check("package-lock.json: detects and bumps stale linked package entries", () => {
+    const fixture =
+      '{\n  "name": "vantadb",\n  "version": "0.9.0",\n  "packages": {\n    "": {\n      "name": "vantadb",\n      "version": "0.9.0"\n    },\n    "../native": {\n      "name": "vantadb-node",\n      "version": "0.8.0"\n    },\n    "node_modules/vantadb-node": {\n      "resolved": "../native",\n      "link": true\n    }\n  }\n}\n';
+    assert(
+      parseNodeLockVersion(fixture) !== "0.9.0",
+      `stale linked entry missed: got ${parseNodeLockVersion(fixture)}`,
+    );
+    const out = transformNodeLockJson(fixture, "0.9.0");
+    assert(parseNodeLockVersion(out) === "0.9.0", `got ${parseNodeLockVersion(out)}`);
+    assert(
+      out.includes('"../native": {\n      "name": "vantadb-node",\n      "version": "0.9.0"'),
+      "linked package version not bumped",
+    );
+    assert(out.includes('"link": true'), "link marker lost");
   });
 
   check('package-lock.json: leaves dependency versions alone when root "version" is absent', () => {

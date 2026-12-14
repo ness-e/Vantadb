@@ -11,6 +11,10 @@
 #   pwsh scripts/verify-release.ps1 -Tag v0.9.0 -FixtureAssets "a.zip,a.zip.sha256" -ManifestPath m.json
 #                                                      # offline fail-closed probe (FIND-261):
 #                                                      # no API, no registries; asserts what must FAIL
+#   pwsh scripts/verify-release.ps1 -Tag v0.9.0 -FixtureAssets "a.zip,a.zip.sha256=<64 hex>  a.zip" -ManifestPath m.json
+#                                                      # FIND-980: a `name=content` token seeds the
+#                                                      # sidecar CONTENT so its validation is testable
+#                                                      # offline; a bare name only checks presence.
 #
 # Exit codes: 0 = ALL GREEN, 1 = at least one artifact missing, 2 = bad input.
 #
@@ -55,8 +59,22 @@ $ErrorActionPreference = "Stop"
 $script:fail = 0
 $script:offline = $PSBoundParameters.ContainsKey('FixtureAssets')
 $fixtureNames = @()
+# FIND-980: a fixture token may carry a sidecar's content as `name=content`
+# (single token, comma-separated list) so the offline probe can seed both a
+# valid and a garbage .sha256. A bare token is still just a name (FIND-261):
+# its content check is SKIPped, never failed.
+$fixtureContents = @{}
 if ($FixtureAssets) {
-  $fixtureNames = @($FixtureAssets -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  foreach ($token in ($FixtureAssets -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    $eq = $token.IndexOf('=')
+    if ($eq -ge 0) {
+      $fixtureNames += $token.Substring(0, $eq)
+      $fixtureContents[$token.Substring(0, $eq)] = $token.Substring($eq + 1)
+    }
+    else {
+      $fixtureNames += $token
+    }
+  }
 }
 
 function Write-Ok([string]$m)   { Write-Host "  OK   $m" -ForegroundColor Green }
@@ -69,6 +87,81 @@ function Invoke-Api([string]$url) {
     $headers["Authorization"] = "Bearer $env:GH_TOKEN"
   }
   return Invoke-RestMethod -Uri $url -Headers $headers -UseBasicParsing
+}
+
+# --- Manifest claims vs the tree (FIND-980) -----------------------------------
+# release-manifest.json declares `documented_only` (artifacts EXCLUDED from the
+# check) and `registries` (artifacts EXPECTED live). Both are claims about this
+# tree, and nothing crossed them: an exclusion could hide a real artifact
+# forever and a registry entry could name a crate that never publishes. These
+# helpers read the tree offline (no API, no network).
+function Get-CargoCrateIndex([string]$root) {
+  $crates = @{}
+  # Build/output trees: walking them would take minutes and no crate lives there.
+  $skip = @("target", "node_modules", ".git", ".opencode", ".codegraph", "dist", ".venv")
+  $stack = [System.Collections.Generic.Stack[string]]::new()
+  $stack.Push($root)
+  while ($stack.Count -gt 0) {
+    $dir = $stack.Pop()
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -Filter Cargo.toml -File -ErrorAction SilentlyContinue)) {
+      $text = Get-Content -Raw -LiteralPath $file.FullName
+      $pkg = [regex]::Match($text, '(?ms)^\[package\]\s*\r?\n(.*?)(?=^\[|\z)').Groups[1].Value
+      $name = [regex]::Match($pkg, '(?m)^name\s*=\s*"([^"]+)"').Groups[1].Value
+      if (-not $name) { continue }
+      $rel = $file.FullName.Substring($root.Length).TrimStart([char[]]@('\', '/'))
+      $crates[$name] = @{
+        Path        = $rel
+        # publish = false (or an empty registry list) is cargo's "never publish".
+        Publishable = -not [regex]::IsMatch($pkg, '(?m)^publish\s*=\s*(false|\[\s*\])')
+      }
+    }
+    foreach ($sub in @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue)) {
+      if ($skip -notcontains $sub.Name) { $stack.Push($sub.FullName) }
+    }
+  }
+  return $crates
+}
+
+function Get-ReleasePlzHolds([string]$releasePlzToml) {
+  $holds = @{}
+  if (-not (Test-Path -LiteralPath $releasePlzToml)) { return $holds }
+  $text = Get-Content -Raw -LiteralPath $releasePlzToml
+  foreach ($m in [regex]::Matches($text, '(?ms)^\[\[package\]\]\s*\r?\n(.*?)(?=^\[|\z)')) {
+    $block = $m.Groups[1].Value
+    $name = [regex]::Match($block, '(?m)^name\s*=\s*"([^"]+)"').Groups[1].Value
+    if ($name -and [regex]::IsMatch($block, '(?m)^release\s*=\s*false')) { $holds[$name] = $true }
+  }
+  return $holds
+}
+
+# Content of a .sha256 sidecar: 64 hex chars, optionally followed by the
+# archive name (sha256sum and `$hash | Out-File` both write "<hash>  <name>").
+# Returns the lowercase hash, or $null after recording a FAIL.
+function Test-Sha256Sidecar([string]$sidecar, [string]$archive, [string]$content) {
+  $text = "$content".Trim()
+  if ($text -notmatch '^([0-9a-fA-F]{64})(?:\s+\*?(\S.*))?$') {
+    # Echo at most 80 chars: the content is remote input and may carry control chars.
+    $shown = if ($text.Length -gt 80) { $text.Substring(0, 77) + "..." } else { $text }
+    Write-Bad "$sidecar content is not a sha256 (64 hex chars[, archive name]): '$shown'"
+    return $null
+  }
+  $hash = $Matches[1].ToLower()
+  $named = $Matches[2]
+  if ($named -and $named.Trim() -ne $archive) {
+    Write-Bad "$sidecar names '$($named.Trim())' but must describe $archive"
+    return $null
+  }
+  if ($named) { Write-Ok "$sidecar is a well-formed sha256 for $archive" }
+  else { Write-Ok "$sidecar is a well-formed sha256 (no archive name to check)" }
+  return $hash
+}
+
+function Get-RemoteText([string]$url) {
+  # -TimeoutSec: 5 sidecar downloads per run; a hung connection must not eat
+  # the 15-minute job budget (release-verify.yml:30) without saying why.
+  $content = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30).Content
+  if ($content -is [byte[]]) { return [System.Text.Encoding]::UTF8.GetString($content) }
+  return "$content"
 }
 
 # --- Resolve tag -------------------------------------------------------------
@@ -96,6 +189,62 @@ catch {
   Write-Host "FAIL cannot read release-manifest.json ($ManifestPath): $($_.Exception.Message)" -ForegroundColor Red
   exit 2
 }
+
+# --- 0b. Manifest claims vs Cargo.toml reality (FIND-980) ---------------------
+# documented_only says "not published by the core release" and is then SKIPped;
+# registries says "must be live". Cross both against the tree: an exclusion is
+# only honest if the crate cannot publish (publish = false or a release-plz
+# hold), and a registry entry is only honest if it can. The tree is the
+# CHECKOUT's, not the tag's: a historical dispatch against a manifest that
+# moved on the branch can FAIL for a reason unrelated to the verified release.
+Write-Host "Manifest claims vs Cargo.toml"
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$cargoCrates = Get-CargoCrateIndex $repoRoot
+$releasePlzHolds = Get-ReleasePlzHolds (Join-Path $repoRoot "release-plz.toml")
+
+function Assert-ManifestCrateClaim([string]$label, [bool]$expectPublishable) {
+  # Only crates.io labels map to a Cargo.toml; PyPI/npm entries are checked by
+  # their own registry probe in section 2 (no silent line here). A crates.io
+  # label that does not parse IS named: silently ignoring it would look checked.
+  if ($label -notmatch '^crates\.io\s+(\S+)$') {
+    if ($label -match '^crates\.io') { Write-Skip "$label : crates.io label not parseable - nothing checked" }
+    return
+  }
+  $name = $Matches[1]
+  $crate = $cargoCrates[$name]
+  $held = [bool]$releasePlzHolds[$name]
+  if (-not $crate) {
+    Write-Bad "$label : no Cargo.toml declares package '$name' - the manifest names nothing"
+  }
+  elseif ($expectPublishable) {
+    if (-not $crate.Publishable) {
+      Write-Bad "$label : expected live, but $($crate.Path) sets publish = false - the registry check can never pass"
+    }
+    elseif ($held) {
+      Write-Bad "$label : expected live, but release-plz.toml holds it (release = false) - it will never be published"
+    }
+    else {
+      Write-Ok "$label : publishable and not held"
+    }
+  }
+  elseif ($crate.Publishable -and -not $held) {
+    Write-Bad "$label : documented_only, but $($crate.Path) is publishable and release-plz.toml does not hold it - the exclusion hides a real artifact"
+  }
+  else {
+    $reasons = @()
+    if (-not $crate.Publishable) { $reasons += "publish = false" }
+    if ($held) { $reasons += "release-plz hold" }
+    Write-Ok "$label : exclusion backed by $($reasons -join ' + ')"
+  }
+}
+
+foreach ($d in @($manifest.documented_only)) {
+  if ($d) { Assert-ManifestCrateClaim $d.label $false }
+}
+foreach ($r in @($manifest.registries)) {
+  if ($r) { Assert-ManifestCrateClaim $r.label $true }
+}
+Write-Host ""
 
 # --- 1. GitHub release: binary assets + wheels --------------------------------
 Write-Host "GitHub release assets"
@@ -125,9 +274,32 @@ if ($script:offline) {
 
 foreach ($b in $manifest.github.binaries) {
   $archive = "vantadb-$($b.target).$($b.ext)"
+  $sidecar = "$archive.sha256"
   if ($assetNames -contains $archive) { Write-Ok $archive } else { Write-Bad "$archive missing" }
-  if ($assetNames -contains "$archive.sha256") { Write-Ok "$archive.sha256" }
-  else { Write-Bad "$archive.sha256 missing for $Tag - no checksum sidecar, the archive cannot be verified" }
+  if ($assetNames -contains $sidecar) {
+    Write-Ok $sidecar
+    # FIND-980: presence is not verification. The sidecar CONTENT must be a
+    # sha256 that names this archive, for EVERY declared binary - before this,
+    # content was only compared in -Smoke, for the runner's platform.
+    if ($script:offline) {
+      if ($fixtureContents.ContainsKey($sidecar)) {
+        Test-Sha256Sidecar $sidecar $archive $fixtureContents[$sidecar] | Out-Null
+      }
+      else {
+        Write-Skip "$sidecar content not provided by the fixture (presence only)"
+      }
+    }
+    else {
+      try {
+        $raw = Get-RemoteText "https://github.com/$Repo/releases/download/$Tag/$sidecar"
+        Test-Sha256Sidecar $sidecar $archive $raw | Out-Null
+      }
+      catch {
+        Write-Bad "$sidecar could not be downloaded for content verification: $($_.Exception.Message)"
+      }
+    }
+  }
+  else { Write-Bad "$sidecar missing for $Tag - no checksum sidecar, the archive cannot be verified" }
 }
 foreach ($b in $manifest.github.binaries_documented_only) {
   Write-Skip "binary $($b.target): listed in the manifest but not built by the pipeline (matrix reduced pre-pub)"
