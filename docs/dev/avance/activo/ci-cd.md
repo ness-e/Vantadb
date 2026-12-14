@@ -1768,3 +1768,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** un job cancelado sin steps por pool caido no enciende el required; una cancelacion provocada o del run entero sigue en rojo.
 - **Resultado:** ✅
 - **Commit:** 03178474f + 1b63fc5e3 + 186f0563f
+
+### FIND-212: SBOM npm/TS en el step de release (sbom-npm.json)
+- **Fecha:** 2026-12-13
+- **Objetivo:** el inventario CycloneDX de la release cubre tambien el paquete npm publicado `vantadb`.
+- **Resultado:** ✅
+- **Commit:** 024e36bb4 + fff0e04bd

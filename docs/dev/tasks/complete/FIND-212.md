@@ -1,7 +1,7 @@
 ---
 title: "FIND-212: el step de SBOM genera también el inventario npm/TS y lo sube como asset"
 kind: task
-status: active
+status: completed
 description: "El SBOM de release cubría Rust (cargo-cyclonedx) y Python (cyclonedx-bom) pero no el paquete npm `vantadb` publicado desde vantadb/ts. El step fusionado en release-binaries.yml ahora genera también sbom-npm.json con @cyclonedx/cyclonedx-npm pinneado en modo lockfile-only y lo sube como asset de la release."
 ---
 
@@ -13,7 +13,7 @@ description: "El SBOM de release cubría Rust (cargo-cyclonedx) y Python (cyclon
 - **Fuente:** fila `FIND-212` del Backlog
 - **Esfuerzo:** 🟢 2-4h · **Prioridad:** 🟡 Media (baja) · **Tipo:** Release/CI
 - **Medición:** step «Generate SBOM (Rust + Python, ex release-sbom.yml fusionado aqui)» en `.github/workflows/release-binaries.yml:156` pre-fix, sin generación npm; el paquete publicado es `vantadb/ts/package.json` (name `vantadb`) con `package-lock.json` (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente — cuota del proveedor agotada en los lanzamientos)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md (sesión). Ejecución inline; review fresco al cierre si la cuota lo permite.
 
@@ -58,8 +58,10 @@ Sin deuda nueva; el inventario npm deja de ser el hueco del SBOM de release.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-13.
+- **Premisa (H-07):** CONFIRMADA re-ejecutada (step pre-fix sin línea npm; `vantadb` es el único `npm publish` de los workflows — el hueco cubre el 100% de la superficie npm).
+- **Enfoque:** correcto y mínimo; el comando exacto de CI reproducido 3× por el revisor (dirty/clean-room) → CycloneDX 1.7, 211 componentes, exit 0.
+- **Veredicto:** ✅ APPROVE (0 Required). Optionals registrados: drift del lockfile de `vantadb/ts` (4 devDeps de `vantadb-node` ausentes del SBOM — sin exposición: el paquete publicado tiene cero runtime deps; candidato a finding de higiene para poder retirar `--ignore-npm-errors`), pin por versión sin hash + node de la imagen del runner sin `setup-node` (coupling a anotar), y el nit del comentario «identical» corregido a «component set» (`fff0e04bd`).
 
 ## Notas
 

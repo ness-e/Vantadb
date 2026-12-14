@@ -3105,3 +3105,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** que el numero publicado mida el grafo HNSW y no el escaneo exacto, con procedencia honesta en el reporte.
 - **Resultado:** ✅
 - **Commit:** ce65acd93 + 538fe602e
+
+### FIND-1043: bulk_import_file rechaza rutas absolutas y el importador acota el tamano antes de leer
+- **Fecha:** 2026-12-13
+- **Objetivo:** la tool MCP solo acepta paths relativos; todo importador SDK rechaza exports >64MiB (o no-fichero) antes de leer.
+- **Resultado:** ✅
+- **Commit:** 1aac5a42e + a07f6a66f
