@@ -203,20 +203,17 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
         if inner.code == nom::error::ErrorKind::Fail {
             let head = inner.input.trim_start();
             if head.starts_with("GROUP BY") {
-                return "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM) and a group field that does not collide with an aggregate output name".to_string();
+                return "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM/AVG/MIN/MAX), distinct fields, and no field colliding with an aggregate output name".to_string();
+            }
+            if head.starts_with("HAVING") {
+                return "invalid HAVING clause: requires at least one aggregate function and a field that is an aggregate output name or a group field".to_string();
             }
             if head.starts_with("AS OF") {
                 return "AS OF is not supported with aggregation queries".to_string();
             }
-            if head.starts_with("LIMIT") || head.starts_with("OFFSET") {
-                return "LIMIT/OFFSET are not supported with aggregation queries".to_string();
-            }
             if head.starts_with("FROM") || head.starts_with("MATCH") {
-                return "aggregation (COUNT/SUM/GROUP BY) is only supported in SELECT queries"
+                return "aggregation (COUNT/SUM/AVG/MIN/MAX/GROUP BY/HAVING) is only supported in SELECT queries"
                     .to_string();
-            }
-            if head.starts_with(',') {
-                return "only a single GROUP BY field is supported".to_string();
             }
             if head.starts_with("SELECT") {
                 return "cannot mix plain fields and aggregate functions in SELECT; group keys come from GROUP BY".to_string();
@@ -2694,6 +2691,8 @@ mod tests {
             offset: None,
             aggregates: vec![],
             group_by: None,
+            group_by_fields: vec![],
+            having: vec![],
         });
         let result = ex.execute_statement(select).unwrap();
         match result {
@@ -2969,6 +2968,151 @@ mod tests {
     }
 
     #[test]
+    fn execute_hybrid_select_avg_min_max_grouped() {
+        // FIND-316: AVG/MIN/MAX compute per group; AVG is Float, MIN/MAX
+        // keep the extreme comparable value.
+        let (storage, _dir) = setup_storage();
+        insert_invoice(&storage, 1, "a", 10);
+        insert_invoice(&storage, 2, "a", 20);
+        insert_invoice(&storage, 3, "b", 7);
+        let ex = Executor::new(&storage);
+
+        let rows = read_rows(
+            &ex,
+            "SELECT AVG(amount), MIN(amount), MAX(amount) FROM Invoice GROUP BY category",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].relational.get("avg_amount"),
+            Some(&FieldValue::Float(15.0))
+        );
+        assert_eq!(
+            rows[0].relational.get("min_amount"),
+            Some(&FieldValue::Int(10))
+        );
+        assert_eq!(
+            rows[0].relational.get("max_amount"),
+            Some(&FieldValue::Int(20))
+        );
+        assert_eq!(
+            rows[1].relational.get("avg_amount"),
+            Some(&FieldValue::Float(7.0))
+        );
+    }
+
+    #[test]
+    fn execute_hybrid_having_filters_groups_and_excludes_null() {
+        // FIND-316: HAVING filters post-aggregation; a Null aggregate output
+        // (group "c" has no numeric amount) never matches, not even `!=`.
+        let (storage, _dir) = setup_storage();
+        insert_invoice(&storage, 1, "a", 10);
+        insert_invoice(&storage, 2, "a", 20);
+        insert_invoice(&storage, 3, "b", 5);
+        let mut bare = UnifiedNode::new(4);
+        bare.set_field("type", FieldValue::String("Invoice".to_string()));
+        bare.set_field("category", FieldValue::String("c".to_string()));
+        storage.insert(&bare).expect("insert bare");
+        let ex = Executor::new(&storage);
+
+        let rows = read_rows(
+            &ex,
+            "SELECT SUM(amount) FROM Invoice GROUP BY category HAVING sum_amount > 10",
+        );
+        assert_eq!(rows.len(), 1, "only group a (sum 30) passes");
+        assert_eq!(
+            rows[0].relational.get("category"),
+            Some(&FieldValue::String("a".into()))
+        );
+
+        let rows = read_rows(
+            &ex,
+            "SELECT SUM(amount) FROM Invoice GROUP BY category HAVING sum_amount != 30",
+        );
+        assert_eq!(
+            rows.len(),
+            1,
+            "only group b (sum 5); Null group c excluded (UNKNOWN)"
+        );
+        assert_eq!(
+            rows[0].relational.get("category"),
+            Some(&FieldValue::String("b".into()))
+        );
+    }
+
+    #[test]
+    fn execute_hybrid_multi_group_by_and_pagination_over_groups() {
+        // FIND-316: composite GROUP BY key + LIMIT/OFFSET over the output
+        // groups in first-seen order, applied after HAVING.
+        let (storage, _dir) = setup_storage();
+        for (id, cat, region) in [
+            (1u128, "a", "x"),
+            (2, "a", "y"),
+            (3, "a", "x"),
+            (4, "b", "x"),
+        ] {
+            let mut n = UnifiedNode::new(id);
+            n.set_field("type", FieldValue::String("Invoice".to_string()));
+            n.set_field("category", FieldValue::String(cat.to_string()));
+            n.set_field("region", FieldValue::String(region.to_string()));
+            n.set_field("amount", FieldValue::Int(10));
+            storage.insert(&n).expect("insert invoice");
+        }
+        let ex = Executor::new(&storage);
+
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*), SUM(amount) FROM Invoice GROUP BY category, region",
+        );
+        assert_eq!(rows.len(), 3, "a/x, a/y, b/x in first-seen order");
+        assert_eq!(
+            rows[0].relational.get("region"),
+            Some(&FieldValue::String("x".into()))
+        );
+        assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(2)));
+        assert_eq!(
+            rows[1].relational.get("region"),
+            Some(&FieldValue::String("y".into()))
+        );
+
+        // Pagination slices the group stream (post-HAVING): skip a/x, take a/y.
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*) FROM Invoice GROUP BY category, region HAVING count >= 1 LIMIT 1 OFFSET 1",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].relational.get("region"),
+            Some(&FieldValue::String("y".into())),
+            "first-seen pagination: offset skips the a/x group"
+        );
+
+        // Discriminating HAVING-on-group-field + post-HAVING pagination:
+        // HAVING keeps only a/y. If LIMIT ran BEFORE HAVING, LIMIT 1 would
+        // take a/x first and HAVING would then drop it -> 0 rows. Getting
+        // a/y proves pagination applies after the HAVING filter.
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*) FROM Invoice GROUP BY category, region HAVING region == \"y\"",
+        );
+        assert_eq!(rows.len(), 1, "HAVING over a group field filters groups");
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*) FROM Invoice GROUP BY category, region HAVING region == \"y\" LIMIT 1 OFFSET 0",
+        );
+        assert_eq!(rows.len(), 1, "HAVING over a group field filters groups");
+        assert_eq!(
+            rows[0].relational.get("region"),
+            Some(&FieldValue::String("y".into()))
+        );
+
+        // Global HAVING without GROUP BY: 0 or 1 rows (Spec FIND-316 #4).
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM Invoice HAVING count > 100");
+        assert!(rows.is_empty(), "global row filtered out by HAVING");
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM Invoice HAVING count >= 1");
+        assert_eq!(rows.len(), 1, "global row passes HAVING");
+    }
+
+    #[test]
     fn execute_hybrid_where_then_aggregate_filters_before_grouping() {
         let (storage, _dir) = setup_storage();
         insert_invoice(&storage, 1, "a", 10);
@@ -3067,18 +3211,20 @@ mod tests {
         let (storage, _dir) = setup_storage();
         let ex = Executor::new(&storage);
 
-        // LIMIT with aggregation: position points at the LIMIT clause.
+        // FIND-316: LIMIT/OFFSET with aggregation now paginate the output
+        // groups (covered by `execute_hybrid_aggregation_paginates_groups`);
+        // an unknown HAVING field still fails loud at the HAVING clause.
         let err = ex
-            .execute_hybrid("SELECT COUNT(*) FROM Invoice LIMIT 5")
+            .execute_hybrid("SELECT COUNT(*) FROM Invoice HAVING nope > 1")
             .unwrap_err();
         match err {
             Error::IqlParse { msg, line, col } => {
                 assert_eq!(
                     msg,
-                    "LIMIT/OFFSET are not supported with aggregation queries"
+                    "invalid HAVING clause: requires at least one aggregate function and a field that is an aggregate output name or a group field"
                 );
                 assert_eq!(line, 1);
-                assert_eq!(col, 30, "1-based: points at the LIMIT clause");
+                assert_eq!(col, 30, "1-based: points at the HAVING clause");
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -3119,7 +3265,7 @@ mod tests {
             Error::IqlParse { msg, line, col } => {
                 assert_eq!(
                     msg,
-                    "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM) and a group field that does not collide with an aggregate output name"
+                    "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM/AVG/MIN/MAX), distinct fields, and no field colliding with an aggregate output name"
                 );
                 assert_eq!((line, col), (1, 23));
             }
@@ -3134,7 +3280,7 @@ mod tests {
             Error::IqlParse { msg, .. } => {
                 assert_eq!(
                     msg,
-                    "aggregation (COUNT/SUM/GROUP BY) is only supported in SELECT queries"
+                    "aggregation (COUNT/SUM/AVG/MIN/MAX/GROUP BY/HAVING) is only supported in SELECT queries"
                 );
             }
             other => panic!("expected IqlParse, got {other:?}"),

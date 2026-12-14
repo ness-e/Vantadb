@@ -203,7 +203,8 @@ pub struct RankBy {
 ///
 /// Serializes with serde's default representation like the rest of the AST:
 /// `Count` as `"Count"`, `CountField("email")` as `{"CountField": "email"}`,
-/// `Sum("amount")` as `{"Sum": "amount"}`.
+/// `Sum("amount")` as `{"Sum": "amount"}`, `Avg("amount")` as
+/// `{"Avg": "amount"}` (FIND-316 adds `Avg`/`Min`/`Max` additively).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum AggregateFunc {
     /// `COUNT(*)`: number of rows in the group.
@@ -212,16 +213,28 @@ pub enum AggregateFunc {
     CountField(String),
     /// `SUM(field)`: sum of numeric `field` values (non-numeric ignored).
     Sum(String),
+    /// `AVG(field)`: mean of numeric `field` values as `Float`; `Null` when
+    /// the group has no numeric contribution (never divides by zero).
+    Avg(String),
+    /// `MIN(field)`: smallest comparable scalar (String/Int/Float/Bool);
+    /// `Null` when the group has no comparable contribution.
+    Min(String),
+    /// `MAX(field)`: largest comparable scalar; `Null` when none.
+    Max(String),
 }
 
 impl AggregateFunc {
     /// Output field name of this aggregate in each result row (WIRE-13):
-    /// `count`, `count_<field>`, `sum_<field>`.
+    /// `count`, `count_<field>`, `sum_<field>`, `avg_<field>`, `min_<field>`,
+    /// `max_<field>` (last three FIND-316).
     pub fn output_name(&self) -> String {
         match self {
             AggregateFunc::Count => "count".to_string(),
             AggregateFunc::CountField(field) => format!("count_{field}"),
             AggregateFunc::Sum(field) => format!("sum_{field}"),
+            AggregateFunc::Avg(field) => format!("avg_{field}"),
+            AggregateFunc::Min(field) => format!("min_{field}"),
+            AggregateFunc::Max(field) => format!("max_{field}"),
         }
     }
 }
@@ -275,17 +288,44 @@ pub struct SelectStatement {
     pub offset: Option<usize>,
     /// Aggregate functions in the SELECT list (WIRE-13). When non-empty the
     /// query is an aggregation: the plan emits [`LogicalOperator::Aggregate`]
-    /// instead of `Project`, and each output row carries the group key plus
+    /// instead of `Project`, and each output row carries the group keys plus
     /// one field per aggregate ([`AggregateFunc::output_name`]). Parser
-    /// invariant: when non-empty, `projections` is empty and `limit`/`offset`/
-    /// `as_of_ms` are `None` (the combinations are rejected at parse time,
-    /// FIND-316) — programmatic AST construction must respect it.
+    /// invariant: when non-empty, `projections` is empty and `as_of_ms` is
+    /// `None` (rejected at parse time — valid-time pre-aggregation is the
+    /// deferred FIND-316d). `limit`/`offset` paginate the output groups in
+    /// first-seen order (FIND-316) — programmatic AST construction must
+    /// respect the projections/as_of invariant.
     pub aggregates: Vec<AggregateFunc>,
-    /// Optional `GROUP BY <field>` key (WIRE-13): one output row per distinct
-    /// value, in first-seen order. `None` = single global group. Requires at
-    /// least one aggregate and must not collide with an aggregate output name
-    /// (both rejected at parse time).
+    /// Optional single `GROUP BY <field>` key (WIRE-13): one output row per
+    /// distinct value, in first-seen order. `None` = single global group.
+    /// Requires at least one aggregate and must not collide with an aggregate
+    /// output name (both rejected at parse time). Preserved additively by
+    /// FIND-316: multi-field grouping lives in [`Self::group_by_fields`];
+    /// when both are set, `group_by_fields` wins (see [`Self::group_fields`]).
     pub group_by: Option<String>,
+    /// Multi-field `GROUP BY a, b, ...` keys (FIND-316): composite key, one
+    /// output row per distinct combination, first-seen order. Empty = fall
+    /// back to the legacy single [`Self::group_by`]. Parser keeps `group_by`
+    /// set to the first field for backward compatibility when this is filled.
+    pub group_by_fields: Vec<String>,
+    /// Post-aggregation `HAVING` conditions (FIND-316): relational filters
+    /// over aggregate output names and group fields, applied after grouping
+    /// and before pagination (`AND` semantics, three-valued NULL logic like
+    /// `WHERE`). Empty = no filter. Parser requires a non-empty
+    /// `aggregates` list and a known output/group field per condition.
+    pub having: Vec<Condition>,
+}
+
+impl SelectStatement {
+    /// Effective `GROUP BY` keys (FIND-316): `group_by_fields` when
+    /// non-empty, else the legacy single `group_by` as a one-element list,
+    /// else empty (global aggregate). Single authority for the precedence.
+    pub fn group_fields(&self) -> Vec<String> {
+        if !self.group_by_fields.is_empty() {
+            return self.group_by_fields.clone();
+        }
+        self.group_by.iter().cloned().collect()
+    }
 }
 
 /// The FROM clause of a SELECT — either a single entity or a JOIN of two sub-clauses.
@@ -314,6 +354,8 @@ impl SelectStatement {
     /// Convert a SELECT statement into a LogicalPlan.
     pub fn into_logical_plan(self) -> LogicalPlan {
         let mut ops = Vec::new();
+        // FIND-316: resolve the effective keys before any field moves below.
+        let group_by = self.group_fields();
 
         match self.from {
             FromClause::Single { entity, alias: _ } => {
@@ -371,22 +413,22 @@ impl SelectStatement {
 
         if !self.aggregates.is_empty() {
             // WIRE-13: aggregation replaces projection — the operator builds
-            // the output fields (group key + aggregates). LIMIT/OFFSET and
-            // AS OF are rejected at parse time for aggregation queries
-            // (FIND-316), so no pagination operators are emitted here.
-            // Programmatic AST construction must respect the same invariant —
-            // those fields would otherwise be silently ignored.
+            // the output fields (group keys + aggregates, HAVING applied
+            // inside). FIND-316: LIMIT/OFFSET now paginate the output groups
+            // (first-seen order) via the same post-chain pagination as plain
+            // SELECT. AS OF stays rejected at parse time (FIND-316d) and
+            // projections must be empty — programmatic AST construction must
+            // respect that invariant.
             debug_assert!(
-                self.limit.is_none()
-                    && self.offset.is_none()
-                    && self.as_of_ms.is_none()
-                    && self.projections.is_empty(),
-                "aggregation queries must not set limit/offset/as_of_ms/projections"
+                self.as_of_ms.is_none() && self.projections.is_empty(),
+                "aggregation queries must not set as_of_ms/projections"
             );
             ops.push(LogicalOperator::Aggregate {
                 funcs: self.aggregates,
-                group_by: self.group_by,
+                group_by,
+                having: self.having,
             });
+            push_pagination(&mut ops, self.limit, self.offset);
         } else {
             if !self.projections.is_empty() {
                 ops.push(LogicalOperator::Project {
@@ -514,15 +556,19 @@ pub enum LogicalOperator {
     /// variant + physical file + one register line): compiled post-chain by
     /// `OperatorRegistry`. Emits one synthetic `UnifiedNode` per group
     /// (`id = u128::MAX`, the reserved synthetic-row id — never `0`, the
-    /// auto-assignment sentinel; FIND-570), carrying the group key plus one
+    /// auto-assignment sentinel; FIND-570), carrying the group keys plus one
     /// field per aggregate
-    /// ([`AggregateFunc::output_name`]). Without `group_by` it emits exactly
-    /// one row over the whole input (SQL global-aggregate semantics).
+    /// ([`AggregateFunc::output_name`]). Empty `group_by` emits exactly one
+    /// row over the whole input (SQL global-aggregate semantics).
+    /// FIND-316: `group_by` is the composite key list and `having` filters
+    /// the materialized group rows post-aggregation, pre-pagination.
     Aggregate {
         /// Aggregate functions to compute, in output order.
         funcs: Vec<AggregateFunc>,
-        /// Optional group key field; `None` = single global group.
-        group_by: Option<String>,
+        /// Group key fields in order; empty = single global group.
+        group_by: Vec<String>,
+        /// Post-aggregation relational filters over output/group fields.
+        having: Vec<Condition>,
     },
     /// Deduplicate consecutive rows by a relational field (C2S6 extension
     /// exemplar: compiles/costs through `OperatorRegistry` without touching
@@ -1071,6 +1117,18 @@ mod tests {
             AggregateFunc::Sum("amount".into()).output_name(),
             "sum_amount"
         );
+        assert_eq!(
+            AggregateFunc::Avg("amount".into()).output_name(),
+            "avg_amount"
+        );
+        assert_eq!(
+            AggregateFunc::Min("amount".into()).output_name(),
+            "min_amount"
+        );
+        assert_eq!(
+            AggregateFunc::Max("amount".into()).output_name(),
+            "max_amount"
+        );
     }
 
     fn aggregate_select(aggregates: Vec<AggregateFunc>, group_by: Option<&str>) -> SelectStatement {
@@ -1088,6 +1146,8 @@ mod tests {
             offset: None,
             aggregates,
             group_by: group_by.map(String::from),
+            group_by_fields: vec![],
+            having: vec![],
         }
     }
 
@@ -1097,9 +1157,9 @@ mod tests {
             aggregate_select(vec![AggregateFunc::Count], Some("category")).into_logical_plan();
         assert!(plan.operators.iter().any(|op| matches!(
             op,
-            LogicalOperator::Aggregate { funcs, group_by }
+            LogicalOperator::Aggregate { funcs, group_by, .. }
                 if funcs == &vec![AggregateFunc::Count]
-                    && group_by.as_deref() == Some("category")
+                    && group_by == &vec!["category".to_string()]
         )));
         assert!(
             !plan

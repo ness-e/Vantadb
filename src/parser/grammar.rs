@@ -635,7 +635,50 @@ fn parse_aggregate_func(i: &str) -> IResult<&str, AggregateFunc> {
             tuple((ws(tag("SUM")), ws(char('(')), ws(ident), ws(char(')')))),
             |(_, _, field, _)| AggregateFunc::Sum(field),
         ),
+        map(
+            tuple((ws(tag("AVG")), ws(char('(')), ws(ident), ws(char(')')))),
+            |(_, _, field, _)| AggregateFunc::Avg(field),
+        ),
+        map(
+            tuple((ws(tag("MIN")), ws(char('(')), ws(ident), ws(char(')')))),
+            |(_, _, field, _)| AggregateFunc::Min(field),
+        ),
+        map(
+            tuple((ws(tag("MAX")), ws(char('(')), ws(ident), ws(char(')')))),
+            |(_, _, field, _)| AggregateFunc::Max(field),
+        ),
     ))(i)
+}
+
+/// Parse the optional `HAVING` clause (FIND-316): relational conditions over
+/// aggregate output names / group fields, `AND`-chained, in SQL position
+/// (after `GROUP BY`). Only `Condition::Relational` is admitted — vector/text
+/// conditions have no meaning over synthetic aggregate rows. Absent clause
+/// yields an empty vec; a consumed `HAVING` keyword requires ≥1 condition.
+fn parse_having_clause(i: &str) -> IResult<&str, Vec<Condition>> {
+    let (i, keyword) = opt(ws(tuple((
+        tag("HAVING"),
+        not(peek(nom::character::complete::satisfy(satisfy_ident_cont))),
+    ))))(i)?;
+    if keyword.is_none() {
+        return Ok((i, Vec::new()));
+    }
+    let relational = map(
+        tuple((ws(ident), ws(parse_rel_op), ws(parse_literal_field_value))),
+        |(field, op, val)| Condition::Relational(field, op, val),
+    );
+    // Same keyword-boundary guard as `HAVING` itself (review FIND-316 #5):
+    // a bare `tag("AND")` would accept `ANDcount` as AND + field `count`.
+    let and_sep = ws(tuple((
+        tag("AND"),
+        not(peek(nom::character::complete::satisfy(satisfy_ident_cont))),
+    )));
+    let (i, conds) = separated_list1(and_sep, relational)(i)?;
+    Ok((i, conds))
+}
+
+fn satisfy_ident_cont(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Parse one `SELECT`-list item: an aggregate function call (from
@@ -746,23 +789,29 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
     // counter is threaded by value into the subquery arm (FIND-523).
     let (i, where_items) = parse_where_clause(i, |i| parse_where_item_at_depth(i, depth))?;
 
-    // `GROUP BY <field>` (WIRE-13): single group key, SQL position (after
-    // WHERE, before the tail clauses). Multi-field (`GROUP BY a, b`) is
-    // rejected below — it would otherwise degrade silently to the first field
-    // (trailing-drop class, FIND-312).
+    // `GROUP BY <field>[, <field>...]` (WIRE-13 single; FIND-316 composite
+    // key): SQL position (after WHERE, before the tail clauses).
     let group_by_start = i;
-    let (i, group_by) = if iql_supports(IQL_VERSION_MIN_AGGREGATION) {
-        let (i, clause) = opt(tuple((ws(tag("GROUP")), ws(tag("BY")), ws(ident))))(i)?;
-        (i, clause.map(|(_, _, field)| field))
+    let (i, group_fields): (_, Vec<String>) = if iql_supports(IQL_VERSION_MIN_AGGREGATION) {
+        let (i, clause) = opt(tuple((
+            ws(tag("GROUP")),
+            ws(tag("BY")),
+            ws(separated_list1(ws(char(',')), ws(ident))),
+        )))(i)?;
+        (i, clause.map(|(_, _, fields)| fields).unwrap_or_default())
     } else {
-        (i, None)
+        (i, Vec::new())
     };
-    if group_by.is_some() && ws(tag::<&str, &str, nom::error::Error<&str>>(","))(i).is_ok() {
-        return Err(nom::Err::Failure(nom::error::Error::new(
-            i,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
+    let group_by = group_fields.first().cloned();
+
+    // `HAVING <cond> [AND <cond>...]` (FIND-316): post-aggregation filter,
+    // right after GROUP BY and before the tail clauses.
+    let having_start = i;
+    let (i, having) = if iql_supports(IQL_VERSION_MIN_AGGREGATION) {
+        parse_having_clause(i)?
+    } else {
+        (i, Vec::new())
+    };
 
     let (i, temperature) = opt(tuple((
         ws(tag("WITH")),
@@ -772,7 +821,6 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
 
     let as_of_late_start = i;
     let (i, as_of_late) = parse_as_of_clause(i)?;
-    let pagination_start = i;
     let (i, (limit, offset)) = parse_pagination(i)?;
     let as_of_tail_start = i;
     let (i, as_of_tail) = parse_as_of_clause(i)?;
@@ -789,34 +837,50 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
         as_of_tail_start,
     )?;
 
-    // WIRE-13 aggregation restrictions (fail loud, never silent misapply):
-    // - `AS OF` filters valid-time post-plan; over synthetic aggregate rows it
-    //   would be a silent no-op → reject (same pattern as subquery + AS OF).
-    // - `LIMIT`/`OFFSET` compile post-chain (after the aggregate) or would cap
-    //   the input — neither is "limit the groups" → reject (FIND-316).
-    if !aggregates.is_empty() {
-        if as_of_ms.is_some() {
+    // WIRE-13 aggregation restriction (fail loud, never silent misapply):
+    // `AS OF` filters valid-time post-plan; over synthetic aggregate rows it
+    // would be a silent no-op → reject (same pattern as subquery + AS OF;
+    // valid-time-aware pre-aggregation is FIND-316d, deferred). FIND-316
+    // lifts the LIMIT/OFFSET and multi-field GROUP BY rejections: they now
+    // compile post-aggregate over groups in first-seen order.
+    if !aggregates.is_empty() && as_of_ms.is_some() {
+        return Err(nom::Err::Failure(nom::error::Error::new(
+            as_of_pos,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    // `GROUP BY` requires at least one aggregate and no field may collide
+    // with an aggregate output name or repeat within the key list — the
+    // output row carries the keys plus one field per aggregate, so a
+    // collision/repeat would silently overwrite a key.
+    if !group_fields.is_empty() {
+        let collides = group_fields
+            .iter()
+            .any(|field| aggregates.iter().any(|func| func.output_name() == *field));
+        let mut seen = std::collections::HashSet::new();
+        let duplicated = group_fields.iter().any(|field| !seen.insert(field));
+        if aggregates.is_empty() || collides || duplicated {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                as_of_pos,
-                nom::error::ErrorKind::Fail,
-            )));
-        }
-        if limit.is_some() || offset.is_some() {
-            return Err(nom::Err::Failure(nom::error::Error::new(
-                pagination_start,
+                group_by_start,
                 nom::error::ErrorKind::Fail,
             )));
         }
     }
-    // `GROUP BY` requires at least one aggregate (FIND-316 for DISTINCT-like
-    // semantics) and its field must not collide with an aggregate output name
-    // — the output row carries the key plus one field per aggregate, so a
-    // collision would silently overwrite the key.
-    if let Some(field) = &group_by {
-        let collides = aggregates.iter().any(|func| func.output_name() == *field);
-        if aggregates.is_empty() || collides {
+    // `HAVING` requires aggregates and every referenced field must be an
+    // aggregate output name or a group field (FIND-316) — filtering on an
+    // unknown output would silently drop every group.
+    if !having.is_empty() {
+        let known = |field: &str| {
+            group_fields.iter().any(|f| f == field)
+                || aggregates.iter().any(|func| func.output_name() == field)
+        };
+        let unknown = having.iter().any(|cond| match cond {
+            Condition::Relational(field, _, _) => !known(field),
+            _ => true,
+        });
+        if aggregates.is_empty() || unknown {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                group_by_start,
+                having_start,
                 nom::error::ErrorKind::Fail,
             )));
         }
@@ -851,6 +915,15 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
             offset,
             aggregates,
             group_by,
+            // FIND-316: single-field keeps the legacy `group_by` only;
+            // multi-field fills `group_by_fields` (with `group_by` = first
+            // key for backward compatibility).
+            group_by_fields: if group_fields.len() > 1 {
+                group_fields
+            } else {
+                Vec::new()
+            },
+            having,
         },
     ))
 }

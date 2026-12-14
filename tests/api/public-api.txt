@@ -5065,7 +5065,7 @@ pub fn vantadb::parser::ws<'a, F, O, E: nom::error::ParseError<&'a str>>(F) -> i
 pub mod vantadb::physical_plan
 pub struct vantadb::physical_plan::PhysicalAggregate<'a>
 impl<'a> vantadb::physical_plan::PhysicalAggregate<'a>
-pub fn vantadb::physical_plan::PhysicalAggregate<'a>::new(alloc::boxed::Box<(dyn vantadb::query::PhysicalOperator + 'a)>, alloc::vec::Vec<vantadb::query::AggregateFunc>, core::option::Option<alloc::string::String>) -> Self
+pub fn vantadb::physical_plan::PhysicalAggregate<'a>::new(alloc::boxed::Box<(dyn vantadb::query::PhysicalOperator + 'a)>, alloc::vec::Vec<vantadb::query::AggregateFunc>, alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<vantadb::query::Condition>) -> Self
 impl vantadb::query::PhysicalOperator for vantadb::physical_plan::PhysicalAggregate<'_>
 pub fn vantadb::physical_plan::PhysicalAggregate<'_>::close(&mut self) -> vantadb::error::Result<()>
 pub fn vantadb::physical_plan::PhysicalAggregate<'_>::next(&mut self) -> vantadb::error::Result<core::option::Option<vantadb::UnifiedNode>>
@@ -5278,8 +5278,11 @@ pub fn vantadb::planner::reset_rrf_arm_failure_stats()
 pub fn vantadb::planner::rrf_arm_failure_stats() -> u64
 pub mod vantadb::query
 pub enum vantadb::query::AggregateFunc
+pub vantadb::query::AggregateFunc::Avg(alloc::string::String)
 pub vantadb::query::AggregateFunc::Count
 pub vantadb::query::AggregateFunc::CountField(alloc::string::String)
+pub vantadb::query::AggregateFunc::Max(alloc::string::String)
+pub vantadb::query::AggregateFunc::Min(alloc::string::String)
 pub vantadb::query::AggregateFunc::Sum(alloc::string::String)
 impl vantadb::query::AggregateFunc
 pub fn vantadb::query::AggregateFunc::output_name(&self) -> alloc::string::String
@@ -5347,7 +5350,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::query::FromClause
 pub enum vantadb::query::LogicalOperator
 pub vantadb::query::LogicalOperator::Aggregate
 pub vantadb::query::LogicalOperator::Aggregate::funcs: alloc::vec::Vec<vantadb::query::AggregateFunc>
-pub vantadb::query::LogicalOperator::Aggregate::group_by: core::option::Option<alloc::string::String>
+pub vantadb::query::LogicalOperator::Aggregate::group_by: alloc::vec::Vec<alloc::string::String>
+pub vantadb::query::LogicalOperator::Aggregate::having: alloc::vec::Vec<vantadb::query::Condition>
 pub vantadb::query::LogicalOperator::Dedup
 pub vantadb::query::LogicalOperator::Dedup::field: alloc::string::String
 pub vantadb::query::LogicalOperator::FilterRelational
@@ -5621,12 +5625,16 @@ pub vantadb::query::SelectStatement::aggregates: alloc::vec::Vec<vantadb::query:
 pub vantadb::query::SelectStatement::as_of_ms: core::option::Option<u64>
 pub vantadb::query::SelectStatement::from: vantadb::query::FromClause
 pub vantadb::query::SelectStatement::group_by: core::option::Option<alloc::string::String>
+pub vantadb::query::SelectStatement::group_by_fields: alloc::vec::Vec<alloc::string::String>
+pub vantadb::query::SelectStatement::having: alloc::vec::Vec<vantadb::query::Condition>
 pub vantadb::query::SelectStatement::limit: core::option::Option<usize>
 pub vantadb::query::SelectStatement::offset: core::option::Option<usize>
 pub vantadb::query::SelectStatement::projections: alloc::vec::Vec<alloc::string::String>
 pub vantadb::query::SelectStatement::subquery_conditions: alloc::vec::Vec<vantadb::query::SubqueryCondition>
 pub vantadb::query::SelectStatement::temperature: core::option::Option<f32>
 pub vantadb::query::SelectStatement::where_clause: core::option::Option<alloc::vec::Vec<vantadb::query::Condition>>
+impl vantadb::query::SelectStatement
+pub fn vantadb::query::SelectStatement::group_fields(&self) -> alloc::vec::Vec<alloc::string::String>
 impl vantadb::query::SelectStatement
 pub fn vantadb::query::SelectStatement::into_logical_plan(self) -> vantadb::query::LogicalPlan
 impl core::clone::Clone for vantadb::query::SelectStatement

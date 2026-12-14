@@ -2781,3 +2781,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** evaluar el angostamiento del purge_lock en put_batch_inner con medicion; cerrar con decision por evidencia
 - **Resultado:** ✅ (docs-only: task file con analisis por segmento + purge_lock en Regla 8 de concurrency-async, commit .opencode 17e67f7; 0 lineas Rust)
 - **Commit:** (local, ver RESULTADO de la tarea)
+
+### FIND-316: agregaciones avanzadas IQL (AVG/MIN/MAX/HAVING, GROUP BY multi-campo, paginacion de grupos)
+- **Fecha:** 2026-12-14
+- **Objetivo:** cerrar la superficie diferida de WIRE-13 con tests y rechazos loud coherentes
+- **Resultado:** ✅ AVG/MIN/MAX + HAVING post-agregacion + GROUP BY compuesto + LIMIT/OFFSET sobre grupos first-seen (fix de posicion del Limit en planner); AS OF pre-agregacion sigue rechazado loud (deuda FIND-316d); review adversarial 3 rondas approve degradado mismo-modelo (segunda revision independiente exigida antes de merge a main)
+- **Commit:** (local, ver RESULTADO de la tarea)

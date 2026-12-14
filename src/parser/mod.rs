@@ -1860,10 +1860,51 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_select_rejects_multi_field_group_by() {
-        // Multi-field GROUP BY is deferred (FIND-316) - reject loud instead of
-        // silently grouping by the first field only (trailing-drop class).
-        assert!(parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, b").is_err());
+    fn test_parse_select_accepts_multi_field_group_by() {
+        // FIND-316: composite key; legacy `group_by` keeps the first field.
+        let (rest, stmt) = parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, b").unwrap();
+        assert_eq!(rest.trim(), "");
+        match stmt {
+            Statement::Select(sel) => {
+                assert_eq!(sel.group_by.as_deref(), Some("a"));
+                assert_eq!(sel.group_fields(), vec!["a".to_string(), "b".to_string()]);
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
+        // Duplicate keys and output-name collisions stay loud rejections.
+        assert!(parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, a").is_err());
+        assert!(parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, count").is_err());
+    }
+
+    #[test]
+    fn test_parse_select_avg_min_max_and_having() {
+        let (rest, stmt) = parse_statement(
+            "SELECT AVG(amount), MIN(amount), MAX(amount) FROM Invoice GROUP BY category HAVING avg_amount > 5 AND max_amount >= 1",
+        )
+        .unwrap();
+        assert_eq!(rest.trim(), "");
+        match stmt {
+            Statement::Select(sel) => {
+                assert_eq!(
+                    sel.aggregates,
+                    vec![
+                        AggregateFunc::Avg("amount".into()),
+                        AggregateFunc::Min("amount".into()),
+                        AggregateFunc::Max("amount".into()),
+                    ]
+                );
+                assert_eq!(sel.having.len(), 2);
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
+        // Unknown HAVING field and HAVING without aggregates fail loud.
+        assert!(parse_statement("SELECT COUNT(*) FROM Invoice HAVING nope > 1").is_err());
+        assert!(parse_statement("SELECT * FROM Invoice HAVING count > 1").is_err());
+        assert!(parse_statement("SELECT AVG(*) FROM Invoice").is_err());
+        // `AND` separator requires a keyword boundary (`ANDcount` is not AND).
+        assert!(
+            parse_statement("SELECT COUNT(*) FROM Invoice HAVING count > 1 ANDcount > 2").is_err()
+        );
     }
 
     #[test]
@@ -1875,11 +1916,23 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_select_rejects_pagination_with_aggregation() {
-        // LIMIT/OFFSET compile post-chain (after the aggregate); applied to the
-        // input they would silently change the count -> reject loud (FIND-316).
-        assert!(parse_statement("SELECT COUNT(*) FROM Invoice LIMIT 5").is_err());
-        assert!(parse_statement("SELECT COUNT(*) FROM Invoice OFFSET 2").is_err());
+    fn test_parse_select_pagination_with_aggregation() {
+        // FIND-316: LIMIT/OFFSET paginate the output groups (first-seen
+        // order), compiled post-aggregate — never applied to the input.
+        let (_, stmt) = parse_statement("SELECT COUNT(*) FROM Invoice LIMIT 5").unwrap();
+        match stmt {
+            Statement::Select(sel) => assert_eq!(sel.limit, Some(5)),
+            other => panic!("expected Select, got {other:?}"),
+        }
+        let (_, stmt) =
+            parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY c LIMIT 5 OFFSET 2").unwrap();
+        match stmt {
+            Statement::Select(sel) => {
+                assert_eq!(sel.limit, Some(5));
+                assert_eq!(sel.offset, Some(2));
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
     }
 
     #[test]

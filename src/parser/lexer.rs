@@ -54,6 +54,7 @@ pub(crate) const RESERVED_KEYWORDS: &[&str] = &[
     "FETCH",
     "FROM",
     "GROUP",
+    "HAVING",
     "INSERT",
     "JOIN",
     "LIMIT",

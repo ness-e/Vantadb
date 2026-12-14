@@ -140,7 +140,7 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
 SELECT <field>, ... | <aggregate>, ... | * FROM <entity> [<alias>] [AS OF <unix-ms>]
   [JOIN <entity> <alias> ON <left_field> = <right_field>] ...
   [WHERE <item> AND <item> ...]
-  [GROUP BY <field>]
+  [GROUP BY <field>[, <field>...]] [HAVING <field> <op> <literal> [AND ...]]
   [WITH TEMPERATURE <float>]
   [LIMIT <n> [OFFSET <m>]]
   [AS OF <unix-ms>]
@@ -149,7 +149,8 @@ SELECT <field>, ... | <aggregate>, ... | * FROM <entity> [<alias>] [AS OF <unix-
 | Clause | Description |
 |--------|-------------|
 | `SELECT <field>, ...` / `SELECT *` | Projection: named fields, or `*` for all fields (empty projection = no narrowing). Aggregate function calls (`COUNT`/`SUM`) switch the query to aggregation — see [Aggregations](#aggregations-count--sum--group-by). |
-| `GROUP BY <field>` | Single group key for aggregation (minimum `IQL_VERSION_MIN_AGGREGATION` = 4): one output row per distinct value, first-seen order. Requires at least one aggregate in the projection. |
+| `GROUP BY <field>[, <field>...]` | Group key(s) for aggregation (minimum `IQL_VERSION_MIN_AGGREGATION` = 4; composite keys since FIND-316): one output row per distinct value combination, first-seen order. Requires at least one aggregate in the projection. |
+| `HAVING <field> <op> <literal> [AND ...]` | Post-aggregation filter (FIND-316) over aggregate output names or group fields, applied after grouping and before `LIMIT`/`OFFSET`. `AND` only; three-valued NULL logic like `WHERE` (a `null` aggregate output never matches, not even `!=`). Unknown fields are a parse error. |
 | `FROM <entity> [<alias>]` | Same scan surface as `FROM`/`MATCH`; alias defaults to `target`. |
 | `AS OF <unix-ms>` | Valid-time point (SCH-03): same semantics as in `FROM`/`MATCH`. A subquery containing `AS OF` is a parse error — the clause is top-level only (no silent scoping). |
 | `JOIN <entity> <alias> ON <left> = <right>` | Chained joins; `ON` fields are alias-qualified (`p.addr_id = a.id`). Field merge on a name collision: the **left** field wins under the bare name, and the losing right-side field stays reachable under the qualified key `<alias>.<field>` (`a.name` — the qualifier is the prefix of the `ON` right field; FIND-657). A genuinely stored dotted key still wins over the synthesized alias. |
@@ -168,7 +169,7 @@ SELECT name, age FROM Person p
 
 ---
 
-## Aggregations (`COUNT` / `SUM` / `GROUP BY`)
+## Aggregations (`COUNT` / `SUM` / `AVG` / `MIN` / `MAX` / `GROUP BY` / `HAVING`)
 
 > Added in IQL version 4 (WIRE-13). Aggregation is a `SELECT` surface: the
 > projection list may contain aggregate function calls, and the optional
@@ -189,6 +190,9 @@ Functions (case-sensitive UPPERCASE):
 | `COUNT(*)` | `count` | Number of rows in the group. |
 | `COUNT(field)` | `count_<field>` | Rows where `field` is present and not `null`. |
 | `SUM(field)` | `sum_<field>` | Sum of numeric `field` values. |
+| `AVG(field)` | `avg_<field>` | Mean of numeric `field` values, always `Float`; `null` with no numeric contribution. |
+| `MIN(field)` | `min_<field>` | Smallest comparable scalar (`string`/`int`/`float`/`bool`); `null` when none. |
+| `MAX(field)` | `max_<field>` | Largest comparable scalar; `null` when none. |
 
 Semantics:
 
@@ -198,34 +202,51 @@ Semantics:
   result names above. A consumer must not re-insert such a row as a real node.
 - **Group order** is first-seen order (the order rows arrive from the scan),
   the same contract as the `dedup` operator.
-- **`GROUP BY <field>`** accepts a single field. Rows missing the field and rows
-  with an explicit `null` group together (SQL NULL grouping). Field names are
-  matched exactly as stored — no alias-qualified resolution (`GROUP BY a.city`
-  groups by the literal field name, matching plain-field projections and
-  `WHERE`). The group field must not collide with an aggregate output name
-  (`GROUP BY count` + `COUNT(*)` is a parse error — the output row would
-  otherwise overwrite the key).
+- **`GROUP BY <field>[, <field>...]`** accepts one or more fields (composite
+  key, FIND-316). Rows missing a field and rows with an explicit `null` group
+  together per position (SQL NULL grouping). Field names are matched exactly
+  as stored — no alias-qualified resolution (`GROUP BY a.city` groups by the
+  literal field name, matching plain-field projections and `WHERE`). No group
+  field may collide with an aggregate output name or repeat within the key
+  list (`GROUP BY count` + `COUNT(*)` is a parse error — the output row would
+  otherwise overwrite the key). Float keys canonicalize `-0.0` to `0.0`, and a
+  `NaN` key component groups with `null`.
+- **`HAVING`** filters output groups after aggregation (before pagination):
+  each condition compares an aggregate output name (`count`, `sum_amount`, …)
+  or a group field against a literal; conditions combine with `AND`. A `null`
+  aggregate output makes every comparison UNKNOWN, so the group is excluded
+  for every operator, `!=` included. Without `GROUP BY`, `HAVING` filters the
+  single global row (result: 0 or 1 rows).
+- **`LIMIT`/`OFFSET` with aggregation paginate the output groups** in
+  first-seen order (FIND-316) — they never cap the aggregated input.
 - **Without `GROUP BY`** the result is exactly one row — even over an empty
-  input: `COUNT` is `0` and `SUM` is `null` (SQL semantics). With `GROUP BY`
-  over an empty input there are zero rows.
+  input: `COUNT` is `0` and `SUM`/`AVG`/`MIN`/`MAX` are `null` (SQL semantics).
+  With `GROUP BY` over an empty input there are zero rows.
 - **`SUM` types:** all-`Int` contributions sum to `Int` (saturating); a mixed
   `Int`/`Float` group promotes to `Float`; a group with no numeric contribution
   is `null`. Non-numeric values (`string`/`bool`/`null`/missing) are ignored —
   no coercion, consistent with the type-strict comparison rules above.
+- **`AVG` types:** mean of numeric contributions only, always `Float`, `null`
+  when there are none (never a division by zero).
+- **`MIN`/`MAX` types:** comparable scalars only (`string`/`int`/`float`/`bool`;
+  `int`↔`float` compare in the real domain). The first comparable kind seen in
+  a group wins; values of other kinds (and `null`/missing/lists and non-finite
+  floats `NaN`/`±inf`) are ignored in any arrival order. A group with no
+  comparable contribution is `null`.
 - **`WHERE` applies before aggregation** (`... WHERE total > 0 GROUP BY c`).
 - **`ROLE`** does not exist on the `SELECT` surface, so RBAC pruning cannot
   interact with aggregate rows.
 
-Restrictions (loud parse errors, never silent drops — deferred to a later
-version, tracked as FIND-316):
+Restrictions (loud parse errors, never silent drops):
 
 - Mixing plain fields and aggregates in the same `SELECT` list (group keys come
   from `GROUP BY` and are always included in each output row).
-- `GROUP BY` without at least one aggregate function.
-- Multi-field `GROUP BY a, b` (single field only in this version).
-- `LIMIT`/`OFFSET` with aggregation (pagination of groups is deferred).
+- `GROUP BY` or `HAVING` without at least one aggregate function; `HAVING` on
+  a field that is neither an aggregate output name nor a group field;
+  `GROUP BY` with a repeated field or one colliding with an output name.
 - `AS OF` with aggregation (the valid-time filter runs after plan execution and
-  would be a silent no-op over synthetic rows).
+  would be a silent no-op over synthetic rows; valid-time-aware
+  pre-aggregation remains deferred, FIND-316d).
 - `GROUP BY` on the `FROM`/`MATCH` surface — aggregation is a `SELECT` surface.
 - Any clause placed after the aggregation surface (`... GROUP BY c WHERE ...`,
   `... GROUP BY c ORDER BY ...`) — a non-empty remainder is a parse error, the
@@ -629,7 +650,10 @@ Example — ids travel as decimal strings (ADR-0062), for
 Aggregation fields serialize additively on `SELECT`
 (`SELECT COUNT(*), SUM(amount) FROM Invoice GROUP BY category` →
 `"aggregates": ["Count", {"Sum": "amount"}], "group_by": "category"`;
-`"aggregates": []` and `"group_by": null` when absent).
+`"aggregates": []` and `"group_by": null` when absent). FIND-316 adds
+`"Avg"`/`"Min"`/`"Max"` aggregate variants, `"group_by_fields"` (composite
+keys; empty for single-field/legacy queries) and `"having"` (relational
+conditions, empty when absent).
 
 ## Error Handling
 
@@ -691,12 +715,13 @@ zero planner/executor match edits), and it has a real IQL producer: `OFFSET`
 composes with the built-in `Limit` as skip-then-take (the emitted `Limit`
 window is widened by the offset so the post-chain `Offset` trims the front).
 
-`LogicalOperator::Aggregate { funcs, group_by }` (WIRE-13) is the third shipped
+`LogicalOperator::Aggregate { funcs, group_by, having }` (WIRE-13; composite
+keys + `having` since FIND-316) is the third shipped
 extension — same pattern (variant + `src/physical_plan/aggregate.rs` + one
 `register` line, zero planner/executor match edits), with a real IQL producer:
-`COUNT`/`SUM`/`GROUP BY` in `SELECT`. It drains its child and emits one
-synthetic row per group (`id = u128::MAX`, the reserved synthetic id — FIND-570);
-without `GROUP BY`, exactly one row.
+`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`GROUP BY`/`HAVING` in `SELECT`. It drains its
+child and emits one synthetic row per group (`id = u128::MAX`, the reserved
+synthetic id — FIND-570); without `GROUP BY`, exactly one row.
 
 ## Related
 

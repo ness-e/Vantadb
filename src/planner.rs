@@ -378,9 +378,13 @@ fn optimize_and_compile_with<'a>(
     let mut subquery_filters: Vec<(String, RelOp, crate::query::LogicalPlan)> = Vec::new();
     // C2S6: extension operators (e.g. `Dedup`) never get a named arm here —
     // they collect below and compile through `OperatorRegistry` by name.
-    let mut pending_extensions: Vec<crate::query::LogicalOperator> = Vec::new();
+    // FIND-316: each extension keeps its plan position so a `Limit` that
+    // follows an `Aggregate` in the plan wraps AFTER it (pagination over
+    // groups) instead of capping the aggregate's input rows.
+    let mut pending_extensions: Vec<(usize, crate::query::LogicalOperator)> = Vec::new();
+    let mut limit_pos: Option<usize> = None;
 
-    for op in &plan.operators {
+    for (op_idx, op) in plan.operators.iter().enumerate() {
         match op {
             crate::query::LogicalOperator::Scan { entity: ent } => {
                 entity = ent.clone();
@@ -425,6 +429,7 @@ fn optimize_and_compile_with<'a>(
             }
             crate::query::LogicalOperator::Limit { top_k } => {
                 limit = Some(*top_k);
+                limit_pos = Some(op_idx);
             }
             crate::query::LogicalOperator::Project { fields } => {
                 project = Some(fields.clone());
@@ -440,7 +445,7 @@ fn optimize_and_compile_with<'a>(
             // C2S6: anything else (today: `Dedup`; tomorrow: new operators)
             // compiles via the registry — this match never names extensions.
             _ => {
-                pending_extensions.push(op.clone());
+                pending_extensions.push((op_idx, op.clone()));
             }
         }
     }
@@ -673,21 +678,51 @@ fn optimize_and_compile_with<'a>(
         ));
     }
 
-    if let Some(lim) = limit {
-        current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
-            current_operator,
-            lim,
-        ));
-    }
-
-    // C2S6: wrap extension operators last (dispatch by name — adding an
-    // operator means a new variant + `register`, never an arm above).
-    // Extensions apply post-chain in plan order; like `sort/project/limit`
-    // they wrap whatever the base chain produced.
-    if !pending_extensions.is_empty() {
+    // FIND-316: when the plan carries an `Aggregate` extension, `Limit`
+    // must wrap at its plan position relative to the extensions (after
+    // `Aggregate`, before `Offset`) — applying it in the fixed slot below
+    // would cap the aggregate's INPUT rows and silently change every
+    // aggregate value. Without an aggregate the historical fixed order
+    // (sort → project → limit → extensions) is preserved untouched.
+    let has_aggregate = pending_extensions
+        .iter()
+        .any(|(_, op)| matches!(op, crate::query::LogicalOperator::Aggregate { .. }));
+    if has_aggregate {
         let registry = crate::operator_registry::OperatorRegistry::new();
-        for ext in &pending_extensions {
+        let mut limit_applied = limit.is_none();
+        for (ext_pos, ext) in &pending_extensions {
+            if !limit_applied && limit_pos.is_some_and(|lp| *ext_pos > lp) {
+                current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
+                    current_operator,
+                    limit.unwrap_or(0),
+                ));
+                limit_applied = true;
+            }
             current_operator = registry.compile(ext, current_operator)?;
+        }
+        if !limit_applied {
+            current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
+                current_operator,
+                limit.unwrap_or(0),
+            ));
+        }
+    } else {
+        if let Some(lim) = limit {
+            current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
+                current_operator,
+                lim,
+            ));
+        }
+
+        // C2S6: wrap extension operators last (dispatch by name — adding an
+        // operator means a new variant + `register`, never an arm above).
+        // Extensions apply post-chain in plan order; like `sort/project/limit`
+        // they wrap whatever the base chain produced.
+        if !pending_extensions.is_empty() {
+            let registry = crate::operator_registry::OperatorRegistry::new();
+            for (_, ext) in &pending_extensions {
+                current_operator = registry.compile(ext, current_operator)?;
+            }
         }
     }
 
