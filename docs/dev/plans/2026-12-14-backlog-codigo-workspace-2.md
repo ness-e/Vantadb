@@ -1,0 +1,588 @@
+---
+title: "Plan de ejecución: backlog de código workspace 2 (20 tareas con Paso 0 verificado)"
+kind: plan
+status: active
+description: "Segundo lote de 20 tareas de código del workspace, cada una verificada por un subagente de Paso 0 (premisa medida, approach a reusar, riesgos y comando de verify). Waves ordenadas de más simple a más compleja; todas se ejecutan."
+---
+
+# Plan de Ejecución: backlog de código workspace 2 (20 tareas con Paso 0 verificado)
+
+> **Inicio:** 2026-12-14
+> **Estado:** ⏳ EN PROGRESO
+> **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-14) — filas `FIND-284`, `FIND-316`, `FIND-1051`, `FIND-1054`, `FIND-1044`, `FIND-529`, `FIND-403`, `FIND-980`, `FIND-266`, `FIND-189`, `FIND-215`, `FIND-704`, `FIND-1035`, `FIND-1052`, `FIND-1060`, `FIND-1056`, `FIND-1037`, `FIND-1046`, `FIND-494`, `FIND-1040` de [Backlog.md](../Backlog.md)
+> **Regla del lote:** `todas se ejecutan` · **Fuente del lote:** `usuario`
+> **Autonomous:** false
+> **SDP:** campaign_discover_skills_v2 (PLAN) → base ci-cd-and-automation, doubt-driven-development, campaign-executor, progreso; skills de la sesión: spec-driven-development, writing-plans
+> **Paso 0:** 20/20 tareas verificadas por subagente read-only (digests resumidos en cada bloque `Task N`; las premisas refutadas re-definen el alcance, nunca lo descartan).
+
+> **Regla del lote (H-05):** el lote lo listó el usuario con el criterio «nada fuera del
+> workspace»: cada fila es ✅ DO, ninguna requiere publicar, cuentas, servicios externos ni
+> decisiones de terceros. Ningún DEFER/SKIP sin `Pregunta:` + `Respuesta:` literales del owner
+> en la fila. Sin `SPEC.md` en el repo y con los contratos definidos en cada fila (más el
+> digest de Paso 0): no se genera spec nueva.
+
+## Resumen
+
+| Resultado | Count |
+|-----------|-------|
+| ✅ DO | 20 |
+| 🟡 DEFER | 0 |
+| ❌ SKIP | 0 |
+| 🔴 BLOQUEADO | 0 |
+
+Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · ⬇️ downhill = 20 tareas
+
+**Waves:** 0 = quick wins sin solape · 1 = siguiente tanda (incluye fjall y MCP) · 2 = WAL/allocator/contrato de modelos · 3 = WAL profundo y CI · 4 = concurrencia de índices · 5 = cierre de formato del índice. Orden por recursos compartidos: un solo escritor por fichero dentro de una wave (`FIND-1054`/`FIND-1056` en fjall_backend.rs, `FIND-189`/`FIND-1035` en wal.rs, `FIND-1046`/`FIND-494` en index/graph/core.rs → waves distintas).
+
+**Checkpoints:** tras wave 1 → gates mecánicos de las filas cerradas (rg, tests acotados); tras wave 3 → `dev-tools/verify_changed.ps1` + suite WAL; cierre del plan → `dev-tools/verify.ps1` antes de archivar.
+
+## Tasks
+
+| ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
+|----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
+| FIND-284 | 0 | `src/sdk/api/memory.rs` | — | `put_batch` conserva el invariante anti-deadlock DUR-03 con medición `canonical_p99` sin regresión | `docs/dev/tasks/FIND-284.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-316 | 0 | `src/parser/grammar.rs` · `src/physical_plan/aggregate.rs` · `src/query.rs` | — | `AVG/MIN/MAX/HAVING`, `GROUP BY` multi-campo y paginación de grupos con tests y rechazos loud coherentes | `docs/dev/tasks/FIND-316.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-1051 | 0 | `tests/security.rs` · `tests/security/security_audit.rs` | — | cada aserción tautológica pina un contrato falsable (`Err` exacto u `Ok` con invariante) | `docs/dev/tasks/FIND-1051.md` | 1d | 🟡 2-4h | 🟡 Media | 🟦 | ⬜ PENDING |
+| FIND-1044 | 0 | `src/server/middleware.rs` · `src/server/state.rs` | — | sin credenciales el server no sirve requests (salvo flag dev explícito) y un `service-id` no registrado no autentica | `docs/dev/tasks/FIND-1044.md` | 1d | 🟡 4-8h | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-1054 | 1 | `src/backends/fjall_backend.rs` | — | un panic dentro del bloque `unsafe` restaura el slot (RAII) y un test con failpoint lo demuestra | `docs/dev/tasks/FIND-1054.md` | 1d | 🟢 4-6h | 🟡 Media | 🟧 | ⬜ PENDING |
+| FIND-529 | 1 | `src/parser/mod.rs` (tests) · `tests/fuzz_proptest.rs` | — | el contrato loud de `WHERE` mal formado queda pineado a nivel `parse_statement` y (opcional) property test de no-panic | `docs/dev/tasks/FIND-529.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ⬜ PENDING |
+| FIND-403 | 1 | `src/tui` · `src/utils` · `src/shred` · `src/skills` (tests) | feature `tui` para el REPL | hay tests externos de la lógica pura de `utils` y del REPL de `tui`; humo donde ya hay inline | `docs/dev/tasks/FIND-403.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-980 | 1 | `release-manifest.json` · `scripts/verify-release.ps1` · `scripts/docs/sync-workspace-version.mjs` | — | los 3 gates miran lo que anuncian, con negativo sembrado por instancia | `docs/dev/tasks/FIND-980.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-266 | 1 | `vantadb-mcp/src/handlers/tools.rs` · `src/sdk/api/memory.rs` · `src/wal_sharded.rs` | — | la tool MCP `wal_verify` da el mismo veredicto que `vanta-cli verify`, con smoke de cadena limpia y corrompida | `docs/dev/tasks/FIND-266.md` | 1d | 🟡 1d | 🟡 P2 | 🟨 | ⬜ PENDING |
+| FIND-1056 | 2 | `src/backends/fjall_backend.rs` | — | `scan` no retiene el `RwLock` mientras materializa (snapshot clonado del keyspace) | `docs/dev/tasks/FIND-1056.md` | 1d | 🟢 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-189 | 2 | `src/wal.rs` · `benches/wal_throughput.rs` | — | el coste del hash-chain queda aislado con A/B medido y sin opt-out silencioso | `docs/dev/tasks/FIND-189.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-215 | 2 | `Cargo.toml` · `benches/canonical_p99.rs` | — | la decisión del allocator default queda documentada con medición `canonical_p99` (o se mantiene opt-in con números) | `docs/dev/tasks/FIND-215.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
+| FIND-704 | 2 | `src/config.rs` · `src/llm.rs` · `src/embedding_health.rs` · `vantadb-mcp/src/handlers/tools.rs` | — | una sola `resolve_model_location` con precedencia documentada, consumida por todas las copias | `docs/dev/tasks/FIND-704.md` | 1d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-1035 | 3 | `src/wal.rs` · `src/storage/engine/maintenance.rs` · `src/sdk/builder.rs` | — | `engine.flush()` fsyncea el WAL antes del checkpoint y `WalWriter` sincroniza en `Drop` | `docs/dev/tasks/FIND-1035.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
+| FIND-1052 | 3 | `src/wal_sharded.rs` | — | la política de recovery cross-shard es explícita y testeada (abort documentado o salvage opt-in), nunca replay tras hueco | `docs/dev/tasks/FIND-1052.md` | 1d | 🟢 1-2d | 🟢 Baja | 🟧 | ⬜ PENDING |
+| FIND-1060 | 3 | `src/storage/engine/insert.rs` | — | los clones completos evitables por insert eliminados, con `canonical_p99` before/after | `docs/dev/tasks/FIND-1060.md` | 2d | 🟢 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
+| FIND-1037 | 3 | `.github/workflows/ci-rust.yml` (guard Tests Executed) | — | el guard exige un conteo mínimo por suite desde junit y falla si el artifact falta o está vacío | `docs/dev/tasks/FIND-1037.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
+| FIND-1046 | 4 | `src/index/graph/core.rs` · `src/index/search/alternate.rs` · `src/index/serialize` | — | `search` no espera al rebuild (`ArcSwap` con snapshot atómico) y el test AUDREP-09 sigue verde | `docs/dev/tasks/FIND-1046.md` | 3d | 🟠 2-3d | 🟡 Media | 🟧 | ⬜ PENDING |
+| FIND-1040 | 4 | `src/index/neighbor_index.rs` · `src/storage/engine/delete.rs` · `src/storage/engine/txn.rs` | — | el índice inverso borra en O(grado) y su consistencia queda cubierta por property test | `docs/dev/tasks/FIND-1040.md` | 3d | 🟠 2-4d | 🟠 Alta | 🟧 | ⬜ PENDING |
+| FIND-494 | 5 | `src/index/graph/core.rs` · `src/index/serialize` | — | la dimensión se persiste en el formato con compat v8 y se lee sin barrido al reabrir | `docs/dev/tasks/FIND-494.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ⬜ PENDING |
+
+### Task 1: FIND-284 - angostar la sección crítica de put_batch (DUR-03)
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `put_batch_inner` en `src/sdk/api/memory.rs:1972`, `_batch_guard = self.purge_lock.write()` en `:2041`, guard vivo hasta el fin de la fn; comentario DUR-03 en `:2032-2040`. Las líneas de la fila (`:1486/:1542/:1533-1541`) están desfasadas.
+- **Medición:** `rg -n "fn put_batch_inner|_batch_guard" src/sdk/api/memory.rs` → `:1972` / `:2041`
+- **Gate Justificación:** la sección crítica sigue ancha y por decisión (DUR-03 evita el deadlock de la variante con read-guard); cualquier angostamiento debe preservar el invariante y medirse (Regla 9).
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (throughput de group-commit) · appetite 1d alcanza · es ahora (wave 0).
+- **Top 3 riesgos:** 1. `purge_lock` no figura en el orden global de locks documentado (`concurrency-async.md:52-61`) · 2. invertir el orden `purge_lock → insert_lock` = deadlock · 3. el split ya deadlockeó una vez (MEMG-11 r2).
+- **Pre-mortem:** se angosta y reaparece el deadlock de purga inline bajo read-guard; el bench no captura la regresión de p99 por el SLOW conocido de `put_batch`.
+- **Stop conditions:** appetite excedido | rabbit hole (2 verify mismo-error) | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ (test de deadlock existente verde + p99 medido) · Commit ✅ · Release N/A (sin publish)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | deadlock al mover el lock | test `put_batch_mixed_live_and_expired_upserts_do_not_deadlock` (timeout 30 s) antes/después | verify de la tarea |
+  | 🟡×🟡 | regresión de throughput | `cargo bench -p vantadb --bench canonical_p99` before/after | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Digest: el `*_locked` split del fichero es el approach a reusar (`resolve_existing_for_write_locked:2072`); `insert_one_internal:1603` repite el write-guard → el invariante debe preservarse en ambos paths. Sibling: FIND-1039.
+
+### Task 2: FIND-316 - agregaciones avanzadas IQL (AVG/MIN/MAX/HAVING, multi-GROUP BY, paginación)
+
+- **Verificación real:** ✅ CÓDIGO-REAL — hoy existen `COUNT(*)`, `COUNT(field)`, `SUM(field)` + `GROUP BY` single-field; `AggregateFunc` en `src/query.rs:208-215`; multi-field rechazado `grammar.rs:760-765`; LIMIT/OFFSET sobre grupos `:804-809`; AS OF + agregación `:798-803`.
+- **Medición:** `rg -n 'AVG|MIN|MAX|HAVING' src/query.rs src/parser/grammar.rs` → solo rechazos loud, ninguna variante implementada
+- **Gate Justificación:** feature-add aditiva sobre base entregada (WIRE-13), sin breaking; contrato definido en la fila + IQL.md §Aggregations.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (queries analíticas) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. orden de grupos para paginar (`FieldValue` sin `Ord`) · 2. semántica de NULLs en AVG/MIN/MAX · 3. LIMIT aplicado al input en vez de al output.
+- **Pre-mortem:** AVG divide por cero con grupos nulos; HAVING se evalúa antes del aggregate; AS OF queda no-op silencioso sobre filas sintéticas.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | NULL semantics inconsistente | tabla de casos SQL (null ignorado, AVG vacío → null) en tests | verify |
+  | 🟢×🟠 | paginación desordenada | orden first-seen existente documentado | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Reusar `Accumulator` (`physical_plan/aggregate.rs:54-123`), `output_name()` (`query.rs:217-227`) y el operador blocking con caps (1M grupos / bytes). Tests existentes: `aggregate.rs:247-562`, `parser/mod.rs:1772-1935`, `executor.rs:2925-3142`.
+
+### Task 3: FIND-1051 - aserciones tautológicas en tests de seguridad
+
+- **Verificación real:** ✅ CÓDIGO-REAL — 12 tautologías `A || !A` sobre `Result` (0 falsos positivos): 9 en `tests/security.rs` (`:104,118,142,161,178,339,546,575,678`) y 3 en `tests/security/security_audit.rs` (`:59,238,294`).
+- **Medición:** `rg -n 'is_ok\(\) *\|\|.*is_err\(\)|is_err\(\) *\|\|.*is_ok\(\)' tests/security.rs tests/security/security_audit.rs` → 12
+- **Gate Justificación:** tests que no pueden fallar no prueban nada; pinar el contrato real es cambio acotado y verificable.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (falsa cobertura de seguridad) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. al endurecer quedan rojos si la realidad no es la esperada (`:575` NaN sin validación) · 2. pinar el valor observado por accidente en vez del contrato · 3. límites de payload confundidos con límites de key.
+- **Pre-mortem:** se pina `Ok` donde el contrato correcto era `Err`; un test rojo se "arregla" relajando la aserción de nuevo.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | pin accidental del comportamiento actual | cada test se corre una vez y se decide contrato (no valor observado) | verify |
+  | 🟢×🟠 | caso NaN sin validación | decidir contrato (validar y Err, u Ok con scores finitos) en el task file | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Verify: `cargo nextest run -p vantadb -E 'binary(security) or binary(security_audit)'` → 11 funciones / 12 aserciones. Extras fuera de scope: `vantadb/wasm/tests/wasm_tests.rs:1765`, `src/storage/engine/tests/ops.rs:55`.
+
+### Task 4: FIND-1044 - auth fail-open y service-id sin registro
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `middleware.rs:73-80`: sin `api_key` ni `jwt_secret` hace `next.run(req)` tras un warn por request; `x-vanta-service-id` se acepta sin validar (`state.rs:612-623`; la fila citaba `597-608`, desfasado). Ya existen `require_auth` y `allow_insecure` (`bootstrap.rs:48-87`).
+- **Medición:** `rg -n 'return next.run' src/server/middleware.rs` → `:73-80`
+- **Gate Justificación:** fail-open silencioso en loopback es un agujero real de seguridad; fix acotado con flags existentes.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (seguridad) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. romper dev local y tests que corren sin key · 2. el burst del rate limiter depende de `auth_active` (`router.rs:330`) · 3. el proxy HTTP local de MCP 401ea si el server pasa a fail-closed.
+- **Pre-mortem:** fail-closed naive rompe la suite y se "arregla" desactivándolo; validar service-id rompe los tests L2 existentes.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | rompe tests/dev sin credenciales | reusar `allow_insecure` como flag dev explícito; correr `auth_tests` (22/22 baseline) | verify |
+  | 🟢×🟡 | service-id rompe L2 tests | default compatible documentado | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Verify: `cargo nextest run --profile audit -p vantadb --features server -E 'test(auth_tests) + test(rbac_namespace) + test(request_id) + test(server_auth_rotation)'`. Sin task files hermanos de auth en `complete/`.
+
+### Task 5: FIND-1054 - restauración del slot fjall solo en el camino feliz
+
+- **Verificación real:** ✅ CÓDIGO-REAL con premisa re-definida — los 4 brazos `Err` SÍ restauran (`restore_or_panic!`, `fjall_backend.rs:620-638`); el hueco real es **unwinding**: un panic entre `ptr::read` (`:615`) y `ptr::write` (`:628`) deja el storage no inicializado y, sin poison en parking_lot, el próximo read o el Drop es doble free (**UB**). El SAFETY `:604-612` solo cubre error arms.
+- **Medición:** `rg -n 'restore_or_panic|ptr::read|ptr::write' src/backends/fjall_backend.rs` → `:615`, `:628`, `:708`, macro `:620-638`
+- **Gate Justificación:** UB real demostrable con failpoint; fix acotado con patrón RAII ya usado en el repo.
+- **Gate Result:** ✅ DO (alcance re-definido: unwinding, no error arms)
+- **Shape Up:** problema correcto (UB) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. el guard RAII debe reabrir el path en Drop si está armado · 2. `abort()` del restore final es DoS, no UB, y no es testeable in-process · 3. Miri no puede correr fjall (I/O real).
+- **Pre-mortem:** el guard se desarma antes de tiempo; el test con failpoint no se puede forzar hoy (bloqueante de tmp falla antes).
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | guard mal armado deja UB | test `fail::cfg("fjall_compact_after_read","1*panic")` + catch_unwind + put/get/flush/drop | verify |
+  | 🟢×🟡 | abort en brazo final | documentar como DoS aceptado | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Approach: guard RAII `slot/armed/commit` (patrón `PrefetchGuard`, `get.rs:52-62`) o `RwLock<Option<FjallInner>>` sin unsafe (más diff). Verify: `cargo nextest run --profile audit -p vantadb --features failpoints --lib -E 'test(backends::fjall)'`; gate normal sin failpoints (18 tests hoy).
+
+### Task 6: FIND-529 - tests del parser que fijan silent-drops
+
+- **Verificación real:** ✅ CÓDIGO-REAL con premisa re-definida — el contrato loud de `WHERE` mal formado YA existe y está testeado (`src/parser/mod.rs:1952-1977`, trailing `:2000-2016`); el parser ya no descarta (`parse_where_clause` → `Err::Failure` posicionado, `grammar.rs:243-278`; `reject_trailing_input` `:877-886`). Restos reales: asserts a nivel `parse_query` que fijan el descarte (`:779`, `:827`) y ausencia de property/fuzz test de IQL (`proptest` ya es dev-dep).
+- **Medición:** `rg -n 'remaining.trim|extra_stuff' src/parser/mod.rs` → `:779`, `:827`
+- **Gate Justificación:** cobertura contractual parcial; lo que falta es acotado y barato.
+- **Gate Result:** ✅ DO (alcance re-definido)
+- **Shape Up:** problema correcto (fijar el contrato correcto) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. cambiar `:779/:827` a `is_err()` choca con el diseño nom de `parse_query` (devuelve `rest`) · 2. el gate debe ir a nivel `parse_statement` · 3. alias documentado `FROM Doc garbage` es válido a propósito.
+- **Pre-mortem:** se endurece `parse_query` y se rompen subqueries; un proptest nuevo flakea por profundidad.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | rompe tests de parse_query | gate a nivel statement, no cambiar la semántica de parse_query | verify |
+  | 🟢×🟡 | proptest flaky | caso acotado (no-panic + profundidad) | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Verify: `cargo nextest run --profile audit -p vantadb --lib parser` + `--test parser`. Tests existentes que podrían cambiar: `test_parse_query_extra_tokens_remain`, `test_parse_query_profile_invalid_mode_unconsumed`, `test_parse_statement_keeps_the_documented_alias`.
+
+### Task 7: FIND-403 - módulos sin referencia desde la suite de tests
+
+- **Verificación real:** ✅ CÓDIGO-REAL con premisa parcialmente re-definida — re-medido: `tui` 0 refs en `tests/` (único realmente sin cobertura externa; inline 17), `utils` 4, `shred` 0 externas pero 31 inline, `skills` 0 externas pero 15 inline (+ usos en `vantadb-mcp/tests/skills_tests.rs` y `vantadb-server/tests/e2e.rs`). `docs/dev/avance/activo/core-engine.md:1272-1273` ya lo declara parcialmente invalidado.
+- **Medición:** `rg -c 'tui::' tests` → 0; `rg -c 'utils::' tests` → 4
+- **Gate Justificación:** cobertura de producción testeable barato para `utils` y REPL; el resto ya tiene inline.
+- **Gate Result:** ✅ DO (alcance re-definido)
+- **Shape Up:** problema correcto · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. `tui` está feature-gated (`Cargo.toml:198`): el test debe correr con `--features tui` · 2. nada de `ratatui::init`/raw mode en tests · 3. `shred` requiere fixture de backend/partición.
+- **Pre-mortem:** el test de tui no compila en default y se silencia con cfg, perdiendo valor; el humo de shred necesita demasiado fixture.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | test tui no compila en default | `--features tui` explícito en el comando de verify | verify |
+  | 🟢×🟡 | fixture shred pesado | motor in-memory |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Prioridad de lógica pura: `utils` (`env_chain`, `token_jaccard_similarity`, `normalize_content`, `confidence_metrics`), REPL de `tui` (`repl.rs`, harness `inmemory_engine(read_only)` ya existe), humo `shred` (`filter_verdict`), humo `skills` (patrón `vantadb-mcp/tests/skills_tests.rs`).
+
+### Task 8: FIND-980 - gates que miran menos de lo que anuncian
+
+- **Verificación real:** ✅ CÓDIGO-REAL (3/3 instancias) — (1) `release-manifest.json:76-85` declara 2 `documented_only` vs **13** crates `publish = false` hoy, y ningún gate cruza manifest contra realidad; (2) `verify-release.ps1:126-131` solo chequea presencia de los `.sha256`, el contenido solo en `-Smoke` para la plataforma del runner; (3) `sync-workspace-version.mjs:291-303` lee solo `lock.version` y `packages[""]`, ignora las 4 entradas linkadas.
+- **Medición:** `rg -n 'documented_only' release-manifest.json` → 2 filas; `rg -n 'nodeLockOwnVersions' scripts/docs/sync-workspace-version.mjs` → `:291-303`
+- **Gate Justificación:** gates que no gatean dan falsa confianza en release; los 3 fixes son offline y verificables con negativos sembrados.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 1d · es ahora (release).
+- **Top 3 riesgos:** 1. falsos positivos si un crate `publish=false` se publica por otra vía → arrancar warn-only · 2. descargas extra en release-verify (rate limit) · 3. `npm install/prune` reescribe entradas extraneous del lock.
+- **Pre-mortem:** el assert del manifest bloquea un release legítimo; el check del lock se rompe cuando npm regenera.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A (gate nuevo; el SBOM/asset nace en la próxima release)
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | gate nuevo bloquea release | warn-only primero, negativo sembrado decide | verify |
+  | 🟢×🟡 | lock reescrito por npm | documentar y tolerar entradas extraneous | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Consumidores del sync: `release-verify.yml:46`, `release.yml:140-152`, `docs-gates.yml:352-359`, `.githooks/pre-push`. Hermano que lo demostró: FIND-979. Verify: `--self-test`, `--check`, `verify-release -FixtureAssets` offline.
+
+### Task 9: FIND-266 - MCP sin verify del WAL hash-chain
+
+- **Verificación real:** ✅ CÓDIGO-REAL — no existe tool MCP que verifique la cadena WAL (`rg 'wal_verify|verify_wal' vantadb-mcp/src` → 0); el certificado cita `verify_command: "vanta-cli verify"` (`attestation.rs:172`) y la descripción de `memory_verify_certificate` lo declara (`tools.rs:202`). El CLI sí lo ejecuta (`cli_handlers/wal.rs:286`).
+- **Medición:** `rg -n 'wal_verify' vantadb-mcp/src` → 0 hits
+- **Gate Justificación:** un agente no puede cerrar el loop del certificado; fix aditivo (tool read-only + función SDK pública).
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. `verify_wal_file`/`verify_shards` son `pub(crate)` gated por `cli` y MCP no compila esa feature → hace falta función pública del SDK con report `Serialize` · 2. DB viva: tail a medias se reporta `IncompleteTail` (no tamper) → documentar · 3. conteos de tools pinneados en tests/docs → actualizar todos.
+- **Pre-mortem:** se duplica la lógica de verificación en MCP en vez de reusar el core; el output crece sin cota.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | duplicar el verify | exponer `Embedded::verify_wal_chain()` y wrapper fino | verify |
+  | 🟡×🟡 | conteos de tools desactualizados | rg de conteos en tests/MCP.md y actualizarlos | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Reusar `wal_sharded::verify_shards` (`:350`) desde una función pública del SDK junto a `verify_purge_certificate` (`sdk/api/memory.rs:2684`). Harness: `write_chain_wal` (`wal.rs:3276-3282`) para cadena limpia/tampered; MCP nuevo `tests/test_wal_verify.rs` espejo de `test_verify_export_integrity.rs`.
+
+### Task 10: FIND-1056 - scan materializa la partición bajo el RwLock
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `fjall_backend.rs:415-426`: `scan()` toma `self.inner.read()` (`:416`) y copia la partición entera a un `Vec` (`:418-425`); `scan_prefix_iter` igual (`:428-458`). El read lock no excluye put/get (también read), pero cuando `compact()` encola su write guard, todo el backend queda detrás del scan largo.
+- **Medición:** `rg -n 'fn scan|self.inner.read' src/backends/fjall_backend.rs` → `:415-426`, `:173`
+- **Gate Justificación:** un scan de ~0,9 GB por `SELECT *` sobre 100k nodos retiene el lock; el fix es local y semánticamente conservador.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. si se suelta el lock, el scan puede leer pre-`compact` (stale) durante el swap · 2. Windows: `compact` borra/renombra el dir viejo y un iterador vivo mantiene handles SST → «Acceso denegado» · 3. callers que necesitan narrativa completa.
+- **Pre-mortem:** soltar el lock cambia la semántica de snapshot sin documentarlo; el iterador clonado no es Send y rompe un caller async.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟡 | stale pre-compact | documentar semántica; reintento en compact | verify |
+  | 🟢×🟠 | handle Windows | chunks que sueltan el iterador entre lotes | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** `fjall::Keyspace` es `Clone` y sus iteradores retienen `SnapshotNonce`: clonar bajo guard, soltar, iterar. Tests existentes: `test_fjall_scan` (:845-851), `test_fjall_scan_prefix` (:863-884).
+
+### Task 11: FIND-189 - coste del hash-chain en rutas buffered
+
+- **Verificación real:** ✅ CÓDIGO-REAL con matices — `chain_hash` (`wal.rs:201-214`) se llama en `append` (`:1015`) y `batch_append` (`:1072`); v4 cifrado `:693-708`. `sha2 0.10` ya detecta SHA-NI en runtime (`cpufeatures`): no hay optimización disponible ahí; 0 hits de `blake3`/`compress256`. El bench actual mide append completo, no aísla el hash.
+- **Medición:** `rg -n 'chain_hash' src/wal.rs` → `:201-214`, `:1015`, `:1072`
+- **Gate Justificación:** el número de la fila no es reproducible sin A/B; la política anti-bypass exige no desactivar el chain.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (perf medible) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. cambiar digest (BLAKE3) rompe `vanta-cli verify` y recibos existentes → rechazado salvo migración · 2. la ganancia real es marginal (SHA-NI ya activo) · 3. medir mal (celda `always` dominada por fsync).
+- **Pre-mortem:** se "optimiza" sin A/B y se rompe la verificación legacy; el cambio no mueve el número.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | incompat del chain | verificar WAL pre-cambio con `vanta-cli verify` (byte-identidad) | verify |
+  | 🟡×🟡 | ganancia nula | A/B con criterion antes de tocar | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Alternativas: (1) hashear el frame contiguo en un `update` (4 → 1), (2) BLAKE3 (rechazada por formato salvo migración), (3) coalescing por lote (el chain es secuencial: solo amortiza updates). Medición: `cargo bench -p vantadb --bench wal_throughput -- --save-baseline before` y después `--baseline before` sobre `periodic|never/batch_1` y `batch_100`. Golden de `record_hash` en `wal.rs:3557,3605`.
+
+### Task 12: FIND-215 - allocator default y medición
+
+- **Verificación real:** ✅ CÓDIGO-REAL con matiz crítico — features opt-in (`Cargo.toml:168-169`, deps `:200-210`), default sin allocator (`:156`), exclusividad solo por `cfg` (no `compile_error!`), binarios publicados ya eligen por OS (`release-binaries.yml:117-126`), y `rg -i 'jemalloc|mimalloc' BENCHMARKS.md` → **0 números**. Matiz: `#[global_allocator]` vive solo en binarios → `cargo bench --features jemalloc` NO cambia el allocator del bench.
+- **Medición:** `rg -i 'jemalloc|mimalloc' docs/user/operations/BENCHMARKS.md` → 0
+- **Gate Justificación:** decisión pendiente con evidencia faltante; la medición es posible en este host (dataset glove-100 presente).
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 3d (bench ~30 min por variante) · es ahora.
+- **Top 3 riesgos:** 1. el bench enlaza la lib, no el bin → hay que medir en el binario o añadir el allocator al harness (parte explícita de la tarea) · 2. ~1 h de bench + compilación · 3. un default global obliga a todos los consumidores a compilar el allocator.
+- **Pre-mortem:** se mide el allocator equivocado y se decide con números inválidos; un default global rompe consumidores.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | medir allocator equivocado | allocator en el harness del bench o medir el binario | verify |
+  | 🟡×🟡 | decisión sin números | criterio escrito: adoptar en default solo con p99 ≥10% mejor en ≥3 corridas y recall igual | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Baseline canónico sin allocator: `BENCHMARKS.md:515` (insert 176.3 s · search p99 1.4446 ms · recall@10 0.9046, Windows dev, `-j 1`). Recomendación de cierre esperada: mantener opt-in y documentar.
+
+### Task 13: FIND-704 - contrato único de ubicación del modelo local
+
+- **Verificación real:** ✅ CÓDIGO-REAL en esencia, con una parte refutada — 5 raíces reales: R1 resuelta cwd→exe→`~/.vantadb` (`config.rs:637`), R2 cwd crudo (`config.rs:586`, `llm.rs:890/920`), R3 `~/.vantadb`, R4 `CARGO_MANIFEST_DIR` (MCP `tools.rs:5155`), R5 cadena del dylib ORT (`llm.rs:727`, copia literal `embedding_health.rs:463`). **HF cache refutado** (0 matches).
+- **Medición:** `rg -n 'fn resolve_local_model_path|fn model_path_candidates|fn resolve_ort_dylib_path' src/config.rs src/llm.rs src/embedding_health.rs` → 5 funciones, 3+ raíces
+- **Gate Justificación:** múltiples respuestas a la misma pregunta = modelos cargados distintos según el path de entrada; contrato único acotado.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. cambiar la precedencia cambia qué modelo carga en instalaciones existentes · 2. tests que asumen raíz cwd · 3. Windows `HOME` vs `USERPROFILE` (FIND-751).
+- **Pre-mortem:** el contrato nuevo rompe descargas existentes y se revierte; la copia de MCP sigue divergiendo.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | cambia modelo cargado | tabla de precedencia por caso en tests + strict/lenient | verify |
+  | 🟢×🟡 | casos Windows | tests con env aislado (patrón config.rs:3466) | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Contrato propuesto: `ModelLocation { Resolved | ConfiguredMissing | Unset }`, precedencia absoluta→tal cual; relativa→cwd, exe dir, `~/.vantadb` (primer existente); discovery solo en Unset. MCP importa la función y borra su copia. Verify: `cargo nextest run --features embed-local -p vantadb --lib model_location` + `-p vantadb-mcp --features embed-local`.
+
+### Task 14: FIND-1035 - flush/close no fsyncan el WAL
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `flush_locked` (`maintenance.rs:57-101`) nunca toca el WAL; `ShardedWal::flush_all` existe pero `#[allow(dead_code)]` (`wal_sharded.rs:689-694`); `WalWriter` sin `Drop` (0 impls en `src/wal.rs`); `Embedded::close` llama `flush()` y suelta el handle → `BufWriter` vuelca a page cache sin fsync. El `checkpoint_seq` puede avanzar sobre registros no fsyncados → pérdida tras corte. FIND-1045 agrandó la ventana.
+- **Medición:** `rg -n 'fn flush_locked|impl Drop' src/storage/engine/maintenance.rs src/wal.rs` → flush en `:57-101`, 0 Drop
+- **Gate Justificación:** pérdida de datos confirmada en el camino normal de cierre; fix pequeño reusando métodos existentes.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (durabilidad) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. fsync de más en cada flush (coste) · 2. Drop no puede fallar → solo warn · 3. los crash tests actuales usan SIGKILL (no descartan page cache) y no detectan el bug.
+- **Pre-mortem:** doble fsync por flush_all + Drop; el checkpoint sigue avanzando antes del fsync.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | orden checkpoint/fsync incorrecto | fsync antes de leer `current_wal_seq` (`maintenance.rs:84`) + failpoint `wal_sync_fail` | verify |
+  | 🟢×🟡 | fsync doble | flag `records_since_sync` | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Fix: `wal.flush_all()?` bajo `insert_lock` antes del checkpoint + `impl Drop for WalWriter` con sync condicional. Docs: `DURABILITY_GUARANTEES.md` §3/§5 prometen más de lo que hace hoy el diagrama (omite el WAL).
+
+### Task 15: FIND-1052 - recovery cross-shard todo-o-nada
+
+- **Verificación real:** ✅ CÓDIGO-REAL con matiz — `verify_shard_counts` (`wal_sharded.rs:82-107`) hace fallar todo el open (`init.rs:786-790`); el abort es no destructivo (replay después) y la recuperación por shard ya existe (`wal.rs:2340-2434` scan-forward). Pero el guard no detecta todo truncado: `[5,4]` se acepta → replay corto silencioso.
+- **Medición:** `rg -n 'fn verify_shard_counts' src/wal_sharded.rs` → `:82-107`
+- **Gate Justificación:** la política (abort documentado vs salvage opt-in) es una decisión de producto durable, no un bug trivial; salvage ya existe y está testeado.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. replay tras hueco reordena/salta registros (`global_seq = shard + N*local_pos`) → **nunca** · 2. el salvage puede perder datos (quarantine + warn) · 3. `checkpoint_seq` vs prefijo coherente: bytes ya aplicados descartados.
+- **Pre-mortem:** el auto-salvage se activa por default y oculta pérdida; se "arregla" aceptando la unión de shards.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | replay tras hueco | regla explícita: abort default; salvage opt-in con quarantine | verify |
+  | 🟢×🟡 | salvage descarta bytes aplicados | documentar interacción con checkpoint | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Entregable: política documentada en `DURABILITY_GUARANTEES.md` (hoy no menciona el abort cross-shard) + test que pinee el replay corto actual (para que un cambio sea deliberado) + salvage opt-in si se decide. Harness: truncar medio registro (patrón `wal_sharded.rs:1805-1825`), `tests/chaos_migration.rs:266-304`.
+
+### Task 16: FIND-1060 - clones de UnifiedNode por insert
+
+- **Verificación real:** ✅ CÓDIGO-REAL con premisa re-definida — las líneas de la fila están desfasadas; hoy en la ruta no-txn: 1 clone completo para el WAL (`insert.rs:216`), 4 parciales (`:637-638` relational+edges, `:659-660` bitset+vector), y otros solo condicionales (`:176` txn, `:373` batch, `:695` tier Hot). No son «3 clones completos».
+- **Medición:** `rg -n 'clone\(\)' src/storage/engine/insert.rs` → `:176, :216, :373, :499, :637-638, :659-660, :695`
+- **Gate Justificación:** los parciales evitables son un win medible sin cambiar el formato WAL; los completos no valen su riesgo.
+- **Gate Result:** ✅ DO (alcance re-definido)
+- **Shape Up:** problema correcto · appetite 2d · es ahora.
+- **Top 3 riesgos:** 1. cambiar `WalRecord` rompe replay de WAL viejo → no tocar el completo · 2. alterar el orden WAL→vstore→KV · 3. Regla 9: sin medición no hay claim.
+- **Pre-mortem:** se persigue el clone del WAL y se rompe compat; la medición no muestra ganancia.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | rompe formato WAL | dejar el clone del WAL, solo serialización prestada en los parciales | verify |
+  | 🟡×🟡 | sin ganancia | `canonical_p99 insert_100k_glove100d` before/after | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Fix priorizado: serializar un struct prestado en `:637-638`/`:473-474`; `Arc<UnifiedNode>` en el volatile `:695` (ya documentado como diferido en `:696-700`); documentar que el clone del WAL es del contrato. Baseline: insert 176.3 s/100k GloVe-100d.
+
+### Task 17: FIND-1037 - el guard de tests no mira conteos
+
+- **Verificación real:** ✅ CÓDIGO-REAL con matiz — el guard solo lee `needs.*.result` (`ci-rust.yml:1133-1140`, bucle `:1205-1231`); `failure` cuenta como ejecutado y `rust-scope=false` sale antes. Una suite vaciada del todo suele quedar roja por nextest (`--no-tests=auto` → exit 4, `:925-928`), pero siguen verdes: el vaciado parcial (default-filter excluye 51 binarios), un filtro que mata un módulo, y `NEXTEST_NO_TESTS=pass` (las 3 suites required no llevan `--no-tests=fail` explícito). `junit.xml` ya se produce (`nextest.toml:118-122`) pero el artifact se sube solo `if: failure()` (`:952-958`, `:995-1001`, `:1045-1051`).
+- **Medición:** `rg -n 'needs\.\*\.result|junit' .github/workflows/ci-rust.yml` → guard sin junit; uploads con `if: failure()`
+- **Gate Justificación:** el conteo ya se produce: el fix es subirlo con `always()` y exigir mínimos por suite; reglas estáticas FIND-794 también aplicables.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto (un required que puede pasar con 0 tests) · appetite 1d · es ahora.
+- **Top 3 riesgos:** 1. cambio de formato de nextest → parsear junit y fail-closed si falta artifact (un upload roto bloquea merge: coste = re-run) · 2. mínimos distintos por plataforma (Windows hereda audit; macOS no corre encryption) · 3. un conteo alto no prueba que sean los tests correctos (es piso, no cobertura).
+- **Pre-mortem:** el guard nuevo bloquea merges por un artifact ausente y se desactiva; los mínimos se fijan por accidente del primer run.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | artifact ausente bloquea merge | fail-closed deliberado + mensaje claro de re-run | verify |
+  | 🟡×🟡 | mínimos mal calibrados | mínimos medidos por suite y documentados junto al guard | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Sin run real: mismo harness de simulación que FIND-787/940 (extraer el `run:` del YAML, `needs.*` como env, `gh`/artifacts stubbeados; casos: N≥mínimo→0, N<mínimo→1, artifact ausente→1, XML malformado→1, skipped→1, rust-scope=false→0). Verify: actionlint + `node dev-tools/check-harness-contract.mjs --root .` + parseo YAML.
+
+### Task 18: FIND-1046 - rebuild perezoso de IVF/SCANN bloquea el search
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `search_ivf` toma `ivf_index.lock()` (`search/alternate.rs:22`) y lo retiene durante rebuild (`:37-41`) y search (`:46`); `search_scann` igual (`:59-95`). El rebuild es el k-means completo (`ivf.rs:203+`) en el hilo que consulta; el trigger es divergencia de node count → en carga write-heavy casi cada search rebuilda. `ArcSwap` ya es dependencia (`Cargo.toml:78`) y el patrón existe en HNSW (`engine/mod.rs:355`).
+- **Medición:** `rg -n 'ivf_index.lock|scann' src/index/search/alternate.rs` → `:22, :37-41, :46, :59-95`
+- **Gate Justificación:** contiene el bloqueo dentro de su propia semántica (readers frescos sin lock) sin cambiar el contrato AUDREP-09.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 3d · es ahora (wave pesada al final).
+- **Top 3 riesgos:** 1. memoria 2× durante el swap (IVF copia los f32 completos) · 2. coherencia si quedan atómicos separados · 3. `ArcSwap` exige `T: Send+Sync` (`ScannIndex = Mutex<...>` a verificar).
+- **Pre-mortem:** el snapshot atómico se parte en dos campos y se desincroniza; el test de concurrencia flakea.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | 2× memoria en swap | snapshot único `{index, built_at}` y drop temprano | verify |
+  | 🟡×🟡 | AUDREP-09 rompe | readers stale esperan el gate de rebuild | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Test AUDREP-09: `src/index/search/tests.rs:367-407`. Migrar sites: `serialize/bytes.rs:226`, `:584-595`, `:624-626`, `serialize/mod.rs:65-68`. Test de concurrencia siguiendo `tests/concurrency_parity.rs:208-287`.
+
+### Task 19: FIND-1040 - remove_node O(N·M) por delete
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `remove_node` (`neighbor_index.rs:218-241`) itera TODO el DashMap (`:232`) con `contains` O(M) por entrada: O(N·L·M) por delete. Llamado por `delete.rs:170`, `:255` (batch → O(K·N·M)), `txn.rs:433` (rollback), `init.rs:871,927,1072` (replay → O(N²·M)). El comentario `:229-230` admite los shard locks retenidos.
+- **Medición:** `rg -n 'fn remove_node' src/index/neighbor_index.rs` → `:218-241`
+- **Gate Justificación:** complejidad cuadrática en el arranque y en deletes masivos con fix local bien definido.
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 3d · es ahora (wave pesada).
+- **Top 3 riesgos:** 1. consistencia del índice inverso en los 5 mutadores (`add_neighbor:135`, `try_add_and_get_if_full:167`, `set_neighbors:189-202`, `remove_neighbor:251`, `retain_neighbors:277`) · 2. deadlock: no sostener el shard lock del target mientras se lockea otro shard (clonar owners antes) · 3. property test existente cubre solo el contador.
+- **Pre-mortem:** el inverso se desincroniza y el grafo queda corrupto en recovery; el fix introduce un lock-order nuevo.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🔴 | inverso inconsistente | extender `property_inbound_consistent_after_mixed_ops:546` al set de owners | verify |
+  | 🟢×🟠 | deadlock | clonar lista de owners antes de mutar; orden de locks fijo | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Approach: `DashMap<u128, SmallVec<[(u128, usize); 4]>>` (target → listas que lo contienen); `inbound_count` = len del set. Alternativa lazier: tombstone + compactación en rebuild (más contaminación). No existe bench de delete HNSW → crear `benches/hnsw_delete.rs` (criterion, N=10k/50k, K=500-1000 deletes) para before/after.
+
+### Task 20: FIND-494 - dimensión del índice no persistida
+
+- **Verificación real:** ✅ CÓDIGO-REAL — `vector_dimension()` (`core.rs:138-151`) barre `nodes.iter().find_map` si `vector_dim` es 0 y lo cachea; al deserializar se construye con 0 y el comentario lo declara (`bytes.rs:627-630`). Nadie la llama al abrir (`init.rs:540`); la primera llamada viene del primer put/search. Coste: peor caso O(N), una vez por apertura. Formato plaintext v8 / marcador cifrado v9.
+- **Medición:** `rg -n 'vector_dimension' src/index/graph/core.rs` → `:138-151`
+- **Gate Justificación:** cambio de formato con gate de versión: la fila ya exige su propia fila y gate (es esta).
+- **Gate Result:** ✅ DO
+- **Shape Up:** problema correcto · appetite 3d · es ahora (última wave: comparte core.rs con 1046).
+- **Top 3 riesgos:** 1. `compat_v090.rs:371-375` fija `format_version == VECTOR_INDEX_VERSION` → el bump rompe la suite a propósito · 2. dimensión persistida vs derivada: quién gana; `forget_vector_dimension_if_empty` puede resetear el atómico · 3. índice vaciado debe seguir adoptando nueva dimensión (FIND-411).
+- **Pre-mortem:** se rompe compat v8 sin test de apertura vieja; un índice vaciado queda clavado en la dimensión vieja.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ steps en el task file
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A
+
+  **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |--------------|--------|------------------------|---------------|
+  | 🟡×🟠 | compat v8 rota | campo opcional con guard `pos < data.len()` (patrón v7/v8) + fixture viejo en test | verify |
+  | 🟢×🟡 | dimensión stale tras vaciar | ignorar el campo si `node_count == 0` | cierre |
+
+  **Iteraciones:**
+  | # | Acción | Resultado | Herramienta |
+  |---|--------|-----------|-------------|
+  | — | — | — | — |
+
+  **Notas:** Fix: `vector_dim: u64` al final del payload (tras IVF, `bytes.rs:577-595`), escrito desde el atómico cacheado **sin** llamar a `vector_dimension()`; al leer, `if version >= N && pos < len`. Gate: subir plaintext a 10 conservando 9 como marcador cifrado. Verify: `cargo nextest run --profile audit -p vantadb --test compat_v090` + `-p vantadb index::serialize`.
+
+## Notas del run
+
+- **Paso 0 (2026-12-14):** 20/20 digests por subagente read-only. Premisas **refutadas o re-definidas**: FIND-529 (contrato loud ya existe → queda fijar 2 asserts + property test), FIND-403 (solo `tui` sin cobertura externa), FIND-1054 (error arms sí restauran → el hueco es unwinding), FIND-1060 (no son 3 clones completos), FIND-215 (el bench no enlaza el binario), FIND-704 (HF cache refutado), FIND-1052 (abort no destructivo y salvage ya existe → decisión de política). El resto: VERIFICADAS.
+- **plan-adjust [2026-12-14]:** las 20 filas pasan a ✅ DO con alcance ajustado por evidencia; ninguna se descarta (regla del lote).
+- **Waves por solape de fichero:** FIND-1054→FIND-1056 (fjall_backend.rs), FIND-189→FIND-1035 (wal.rs), FIND-1046→FIND-494 (index/graph/core.rs), FIND-284→FIND-266 (sdk/api/memory.rs).
