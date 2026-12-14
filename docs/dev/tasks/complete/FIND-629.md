@@ -1,7 +1,7 @@
 ---
 title: "FIND-629: mcp remove y mcp list, simétricos a mcp init"
 kind: task
-status: active
+status: completed
 description: "McpCommand solo exponía Init: desinstalar o mover el binario dejaba IDEs apuntando a un ejecutable inexistente, sin limpieza ni inventario. Ahora existen mcp remove (--client/--config-path/--dry-run/--json) y mcp list (audita los 4 clientes o uno), espejando la resolución de paths y el JSON de init."
 ---
 
@@ -13,7 +13,7 @@ description: "McpCommand solo exponía Init: desinstalar o mover el binario deja
 - **Fuente:** fila `FIND-629` del Backlog
 - **Esfuerzo:** 🟡 4h · **Prioridad:** 🟡 P2 · **Tipo:** CLI
 - **Medición:** `enum McpCommand` (`src/cli.rs:426` pre-fix) con una sola variante `Init`; dispatch único en `src/bin/vanta-cli.rs:424` (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente — cuota del proveedor agotada en los lanzamientos)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE ronda 3, 2026-12-13/14)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md (sesión). Ejecución inline; review fresco al cierre si la cuota lo permite.
 
@@ -64,7 +64,8 @@ Sin deuda nueva; el ciclo init/remove/list queda cerrado con la misma resolució
 - **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-13.
 - **Premisa (H-07):** confirmada (enum de una sola variante en el padre; `init` byte-intacto tras el cambio).
 - **Enfoque:** correcto en el binario real (round-trip, idempotencia, guards — probado con el ejecutable, no solo tests), pero (R1) el golden de public-API no se regeneró (gate de PR a `main` en rojo por este commit) y (R2) `mcp list` abortaba entera la auditoría ante una config corrupta, justo lo que una auditoría debe reportar en sitio.
-- **Veredicto:** ronda 1 🔴 REQUEST CHANGES (R1 golden + R2 fila-error en `list`; Optional 1 acatado: `remove` exige `--client` explícito). Fixes aplicados el 2026-12-13; confirmación pendiente.
+- **Veredicto:** ronda 1 🔴 REQUEST CHANGES (R1 golden + R2 fila-error en `list`; Optional 1 acatado: `remove` exige `--client` explícito). Fixes aplicados el 2026-12-13 (`f753397e5`). Ronda 2 🔴 por un ítem: el render en texto ocultaba la fila de error. Fix `88fbecbf2`: render extraído a `list_row` pura con la rama de `error` primero + test de los 3 casos. Ronda 3 ✅ APPROVE (sesión `ses_d8da7d9c4ffeQ06rYYxzyvCMZv`): repro en el binario real sobre 4 escenarios (corrupta → `error (path): …`, inyectada/ausente/unavailable idénticas a antes), 23/23 + fmt 0, golden public-API PASS sin UPDATE.
+- **Pendiente fuera de alcance (para `vanta-docs`):** `README.md` / `docs/api/MCP.md` no mencionan `mcp remove`/`mcp list`; `README.md:139` describe opencode como project-scoped contra FIND-944.
 
 ## Notas
 

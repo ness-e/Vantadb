@@ -3117,3 +3117,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** el p99 de query deja de ser ciego en embebido/MCP/Python: una muestra por llamada en el unico funnel.
 - **Resultado:** ✅
 - **Commit:** d155615d7 + fix anti-flake
+
+### FIND-629: mcp remove y mcp list simetricos a init
+- **Fecha:** 2026-12-14
+- **Objetivo:** ciclo completo de la config MCP inyectada en IDEs: desvincular, auditar (con errores por cliente visibles) y no adivinar cliente en un borrado.
+- **Resultado:** ✅
+- **Commit:** 197aa1890 + f753397e5 + 88fbecbf2
