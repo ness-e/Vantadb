@@ -109,8 +109,9 @@ impl ConversionStats {
 
 /// Maximum source-export size the importers accept (FIND-1043): the size is
 /// checked from metadata BEFORE reading, so an oversized export is rejected
-/// without being loaded into memory (arbitrary-host-file + OOM guard for
-/// callers that pass untrusted paths, above all the MCP tool layer).
+/// without being loaded into memory (OOM guard for SDK/CLI callers that
+/// pass filesystem paths — the MCP tool layer does not use this read; its
+/// `bulk_import_file` streams with its own cap).
 pub(crate) const MAX_IMPORT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Read a source export file as UTF-8 text, enforcing
@@ -119,10 +120,16 @@ pub(crate) const MAX_IMPORT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Trust boundary (FIND-1043): this SDK layer is local, trusted code, so
 /// absolute paths stay allowed here — the MCP layer (whose `path` parameter
 /// is model/tool-generated input) rejects absolute paths in
-/// `validate_safe_path` before calling in. The size cap, by contrast, lives
-/// here because every importer funnels through this one read.
+/// `validate_safe_path` at its own surface. The size cap, by contrast, lives
+/// here because every SDK importer funnels through this one read.
 pub(crate) fn read_source_file(path: &Path) -> Result<String> {
     let metadata = std::fs::metadata(path).map_err(Error::Io)?;
+    if !metadata.is_file() {
+        return Err(Error::InvalidInput(format!(
+            "Import path '{}' is not a regular file",
+            path.display()
+        )));
+    }
     if metadata.len() > MAX_IMPORT_FILE_BYTES {
         return Err(Error::InvalidInput(format!(
             "Import file '{}' is {} bytes, exceeding the {}-byte limit — split the export file and import it in parts",
