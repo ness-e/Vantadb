@@ -771,9 +771,12 @@ mod tests {
 
     #[test]
     fn test_parse_query_profile_invalid_mode_unconsumed() {
-        // Un mode inválido no consume la cláusula: queda unconsumed (diseño
-        // tolerante del parser, igual que extra_tokens_remain) y search_profile
-        // queda None. El caller (executor) puede rechazar tokens sobrantes.
+        // Diseño nom de la capa baja: un mode inválido no consume la cláusula;
+        // queda en el resto y search_profile queda None. ESTO NO ES EL CONTRATO
+        // DE USUARIO: el gate es statement-level (`parse_statement` →
+        // `reject_trailing_input`, grammar.rs:950), pinado en
+        // `test_audit_iql_cases_are_loud_at_statement_level` y
+        // `test_parse_statement_rejects_trailing_input_on_every_statement`.
         let (remaining, q) = parse_query("FROM Node PROFILE bogus").unwrap();
         assert!(q.search_profile.is_none());
         assert_eq!(remaining.trim(), "PROFILE bogus");
@@ -822,7 +825,10 @@ mod tests {
 
     #[test]
     fn test_parse_query_extra_tokens_remain() {
-        // With an explicit alias, remaining tokens are left unconsumed
+        // Diseño nom de la capa baja: con alias explícito, el resto queda sin
+        // consumir. El contrato de usuario lo aplica `parse_statement`
+        // (`reject_trailing_input`, grammar.rs:950), pinado en
+        // `test_audit_iql_cases_are_loud_at_statement_level`.
         let (remaining, _) = parse_query("FROM Node p extra_stuff").unwrap();
         assert_eq!(remaining.trim(), "extra_stuff");
     }
@@ -2067,6 +2073,110 @@ mod tests {
         assert!(parse_statement("INSERT NODE#1 TYPE N { a: 1 } LINK NODE#2").is_err());
         assert!(parse_statement("DELETE NODE#1 garbage").is_err());
         assert!(parse_statement("UPDATE NODE#1 SET a = 1 garbage").is_err());
+    }
+
+    /// FIND-529 (re-definida): el contrato de usuario es **statement-level**.
+    ///
+    /// `parse_query` es nom puro y devuelve `(Query, rest)` a propósito: el
+    /// resto lo valida el caller. `parse_statement` es el entry point de
+    /// producción (`src/executor.rs`, `src/cli_handlers/data.rs`) y aplica
+    /// `reject_trailing_input` (`grammar.rs:950`).
+    ///
+    /// La tabla pina un subconjunto representativo del audit de la gramática
+    /// IQL (2026-10-21); el resto de los casos ya vive en los tests existentes
+    /// de este módulo (`min = inf` en `test_min_score_rejects_non_finite_literals`,
+    /// `SIGUE 5..2` en `test_sigue_clause_fails_loud_when_malformed_or_out_of_range`,
+    /// `PROFILE KEYWORD` / `INSERT ... LINK` en
+    /// `test_parse_statement_rejects_trailing_input_on_every_statement`).
+    ///
+    /// El pin es doble: la capa baja sigue siendo tolerante (parte a) y el
+    /// error statement-level conserva la MISMA clase que consume el executor
+    /// (`ErrorKind`: `Eof` = trailing input, `Verify`/`Float` = cláusula mal
+    /// formada), así una regresión que rechace en otra capa no queda verde.
+    #[test]
+    fn test_audit_iql_cases_are_loud_at_statement_level() {
+        // (a) Casos de trailing input: `parse_query` deja el resto a propósito
+        // (diseño nom) y `parse_statement` lo rechaza con `Eof`.
+        for input in ["FROM Node PROFILE bogus", "FROM Node p extra_stuff"] {
+            let (remaining, _) =
+                parse_query(input).expect("parse_query stays tolerant (nom design)");
+            assert!(
+                !remaining.trim().is_empty(),
+                "rest must stay unconsumed: {input}"
+            );
+            assert_error_kind(parse_statement(input), nom::error::ErrorKind::Eof, input);
+        }
+
+        // (b) Casos que ya fallan en la capa de cláusula o de statement.
+        for (case, input, kind) in [
+            (
+                "FIND-518 WHERE incompleto",
+                "FROM Doc WHERE n =",
+                nom::error::ErrorKind::Verify,
+            ),
+            (
+                "FIND-518 AND incompleto",
+                "FROM Doc WHERE a = 1 AND b =",
+                nom::error::ErrorKind::Verify,
+            ),
+            (
+                "FIND-519 coma como separador",
+                "FROM Doc WHERE a = 1, b = 2",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "FIND-519 min mal formado",
+                r#"FROM Doc WHERE bio ~ "x", min >= 0.88"#,
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "FIND-522 min no finito",
+                r#"FROM Doc WHERE bio ~ "x", min = nan"#,
+                nom::error::ErrorKind::Float,
+            ),
+            (
+                "FIND-526 keyword minúscula",
+                "FROM Doc where x = 1",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "FIND-525 SIGUE overflow",
+                r#"FROM Usuario SIGUE 1..5000000000 "e""#,
+                nom::error::ErrorKind::Verify,
+            ),
+            (
+                "trailing tras DELETE",
+                "DELETE NODE#1 garbage",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "trailing tras UPDATE",
+                "UPDATE NODE#1 SET a = 1 garbage",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "SELECT con coma",
+                "SELECT * FROM Doc WHERE a = 1, b = 2",
+                nom::error::ErrorKind::Eof,
+            ),
+        ] {
+            assert_error_kind(parse_statement(input), kind, case);
+        }
+    }
+
+    /// FIND-529: el parseo loud es un `nom::Err::Failure` con la clase que el
+    /// executor mapea a mensaje (`src/executor.rs`), nunca un `Err::Error`.
+    fn assert_error_kind(
+        result: IResult<&str, Statement>,
+        expected: nom::error::ErrorKind,
+        context: &str,
+    ) {
+        match result {
+            Err(nom::Err::Failure(nom::error::Error { code, input })) => {
+                assert_eq!(code, expected, "wrong ErrorKind for {context} at {input:?}")
+            }
+            other => panic!("expected loud Failure for {context}, got {other:?}"),
+        }
     }
 
     /// Control: el `<alias>` de la superficie `FROM`/`MATCH` es una feature
