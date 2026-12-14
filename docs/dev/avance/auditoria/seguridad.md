@@ -390,3 +390,9 @@ tags: [vantadb, avance, security, audit, fuzz, miri, ffi]
 - **Objetivo:** bump acotado de serde_json en raiz, providers x3, native y fuzz ya estaba; deny advisories verde.
 - **Resultado:** ✅
 - **Commit:** 38855ff52 + 1b81a2239 + fc518b3d4
+
+### FIND-1044: auth fail-closed y service-id sin registro no autentica
+- **Fecha:** 2026-12-14
+- **Objetivo:** sin credenciales el server responde 401 salvo `--allow-insecure` explicito; `x-vanta-service-id` solo autentica si el servicio esta registrado.
+- **Resultado:** ✅
+- **Commit:** 9fcc07a93

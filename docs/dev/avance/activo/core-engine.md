@@ -2787,3 +2787,15 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** cerrar la superficie diferida de WIRE-13 con tests y rechazos loud coherentes
 - **Resultado:** ✅ AVG/MIN/MAX + HAVING post-agregacion + GROUP BY compuesto + LIMIT/OFFSET sobre grupos first-seen (fix de posicion del Limit en planner); AS OF pre-agregacion sigue rechazado loud (deuda FIND-316d); review adversarial 3 rondas approve degradado mismo-modelo (segunda revision independiente exigida antes de merge a main)
 - **Commit:** (local, ver RESULTADO de la tarea)
+
+### FIND-529: contrato loud del parser pineado a nivel statement
+- **Fecha:** 2026-12-14
+- **Objetivo:** tabla de casos del audit con `parse_statement(...).is_err()` + proptest acotado; los 2 pins de parse_query se conservan re-etiquetados.
+- **Resultado:** ✅
+- **Commit:** 69135a6ed
+
+### FIND-1054: unwinding del slot fjall sin UB (guard RAII, sin unsafe)
+- **Fecha:** 2026-12-14
+- **Objetivo:** un panic durante el compact no deja el slot `FjallInner` sin restaurar (antes: doble free posible); ahora `RwLock<Option<FjallInner>>` + `SwapGuard`.
+- **Resultado:** ✅
+- **Commit:** 961e9c239

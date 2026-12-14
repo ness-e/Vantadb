@@ -68,9 +68,9 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-284 | 0 | `src/sdk/api/memory.rs` | — | `put_batch` conserva el invariante anti-deadlock DUR-03 con medición `canonical_p99` sin regresión | `docs/dev/tasks/FIND-284.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-316 | 0 | `src/parser/grammar.rs` · `src/physical_plan/aggregate.rs` · `src/query.rs` | — | `AVG/MIN/MAX/HAVING`, `GROUP BY` multi-campo y paginación de grupos con tests y rechazos loud coherentes | `docs/dev/tasks/FIND-316.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-1051 | 0 | `tests/security.rs` · `tests/security/security_audit.rs` | — | cada aserción tautológica pina un contrato falsable (`Err` exacto u `Ok` con invariante) | `docs/dev/tasks/FIND-1051.md` | 1d | 🟡 2-4h | 🟡 Media | 🟦 | ✅ COMPLETED |
-| FIND-1044 | 0 | `src/server/middleware.rs` · `src/server/state.rs` | — | sin credenciales el server no sirve requests (salvo flag dev explícito) y un `service-id` no registrado no autentica | `docs/dev/tasks/FIND-1044.md` | 1d | 🟡 4-8h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-1054 | 1 | `src/backends/fjall_backend.rs` | — | un panic dentro del bloque `unsafe` restaura el slot (RAII) y un test con failpoint lo demuestra | `docs/dev/tasks/FIND-1054.md` | 1d | 🟢 4-6h | 🟡 Media | 🟧 | ⬜ PENDING |
-| FIND-529 | 1 | `src/parser/mod.rs` (tests) · `tests/fuzz_proptest.rs` | — | el contrato loud de `WHERE` mal formado queda pineado a nivel `parse_statement` y (opcional) property test de no-panic | `docs/dev/tasks/FIND-529.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ⬜ PENDING |
+| FIND-1044 | 0 | `src/server/middleware.rs` · `src/server/state.rs` | — | sin credenciales el server no sirve requests (salvo flag dev explícito) y un `service-id` no registrado no autentica | `docs/dev/tasks/FIND-1044.md` | 1d | 🟡 4-8h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-1054 | 1 | `src/backends/fjall_backend.rs` | — | un panic dentro del bloque `unsafe` restaura el slot (RAII) y un test con failpoint lo demuestra | `docs/dev/tasks/FIND-1054.md` | 1d | 🟢 4-6h | 🟡 Media | 🟧 | ✅ COMPLETED |
+| FIND-529 | 1 | `src/parser/mod.rs` (tests) · `tests/fuzz_proptest.rs` | — | el contrato loud de `WHERE` mal formado queda pineado a nivel `parse_statement` y (opcional) property test de no-panic | `docs/dev/tasks/FIND-529.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ✅ COMPLETED |
 | FIND-403 | 1 | `src/tui` · `src/utils` · `src/shred` · `src/skills` (tests) | feature `tui` para el REPL | hay tests externos de la lógica pura de `utils` y del REPL de `tui`; humo donde ya hay inline | `docs/dev/tasks/FIND-403.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-980 | 1 | `release-manifest.json` · `scripts/verify-release.ps1` · `scripts/docs/sync-workspace-version.mjs` | — | los 3 gates miran lo que anuncian, con negativo sembrado por instancia | `docs/dev/tasks/FIND-980.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-266 | 1 | `vantadb-mcp/src/handlers/tools.rs` · `src/sdk/api/memory.rs` · `src/wal_sharded.rs` | — | la tool MCP `wal_verify` da el mismo veredicto que `vanta-cli verify`, con smoke de cadena limpia y corrompida | `docs/dev/tasks/FIND-266.md` | 1d | 🟡 1d | 🟡 P2 | 🟨 | ⬜ PENDING |
@@ -647,6 +647,57 @@ Estado: completed
 Resultado: OK
 Próxima acción: Orquestador: segunda revisión independiente (modelo distinto) antes de PR a main por review degradada mismo-modelo; FIND-316d (AS OF pre-agregación) queda como deuda loud documentada
 Contrato: verificacion: cargo nextest --profile audit -p vantadb --lib -E 'test(parser) or test(aggregate) or test(aggregation) or test(avg) or test(having) or test(multi_group) or test(planner)' 253 passed; --test parser 5 + joins 21 + public_api 8 passed; clippy -p vantadb --lib --tests -D warnings OK; fmt --check OK; workspace check OK. evidencia: claim=premisa confirmada en HEAD (0 AVG/HAVING) evidencia=rg en HEAD + review H-07 confianza=alta; claim=contrato AVG/MIN/MAX/HAVING/multi/paginación evidencia=tests executor+aggregate nuevos confianza=alta. artefactos: docs/dev/tasks/FIND-316.md, commit 980643e69. invariantes: queries WIRE-13 idénticas; AS OF+agg error estable; caps FIND-561 intactos. deuda: FIND-316d AS OF pre-agregación rechazado loud (documentado en IQL.md y task file). queda_pendiente: revisión independiente pre-merge (review degradada).
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-529 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-529: contrato loud del parser pineado a nivel statement
+Estado: completed
+Última acción: Premisa re-definida por Paso 0 (el contrato loud ya existia); pin a nivel parse_statement + proptest acotado, review r1 changes-required -> r2 approve (commit 69135a6ed).
+Resultado: OK
+Próxima acción: En curso: FIND-403, FIND-980; cola de cierres de 529/1044/1054 + fila FIND-1103
+Contrato: verificacion: nextest lib parser 184 passed + fuzz_proptest 11 passed
+evidencia: 2 pins de parse_query conservados re-etiquetados; 0 silent-drops nuevos
+artefactos: src/parser/mod.rs, tests/fuzz_proptest.rs, docs/dev/tasks/FIND-529.md
+invariantes: parse_query mantiene su diseno nom; el gate loud es statement-level
+deuda: ninguna
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1044 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1044: auth fail-closed sin credenciales y service-id sin registro no autentica
+Estado: completed
+Última acción: Review P2-01 fresh approve (5 notas no bloqueantes); fail-closed con --allow-insecure explicito y 401 unregistered_service_id; commit 9fcc07a93.
+Resultado: OK
+Próxima acción: En curso: FIND-403, FIND-980; cola de cierres + fila FIND-1103 (hallazgo colateral de 1044)
+Contrato: verificacion: auth_tests 27/27, contrato 32/32, lib server 114/114, mcp 366, server 16/16, clippy/fmt verdes
+evidencia: rg 'return next.run' -> solo /health y la rama allow_insecure; 5 tests nuevos de la matriz api_key x jwt
+artefactos: src/server/{middleware,state,bootstrap,router}.rs, docs/api/HTTP_API.md, docs/user/operations/*, docs/dev/tasks/FIND-1044.md
+invariantes: /health publico; fixtures preservadas con allow_insecure:true; identidad L2/L3 simetrica
+deuda: test ajeno rojo delete.rs:437 registrado como FIND-1103
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1054 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1054: unwinding del slot fjall sin UB (guard RAII)
+Estado: completed
+Última acción: Review degradada (doubt-driven, mismo contexto/modelo) approve declarando no independencia; waiver del owner registrado (question 2026-12-14). Commit 961e9c239.
+Resultado: OK
+Próxima acción: En curso: FIND-403, FIND-980 (fallback); cola de cierres + FIND-1103; segunda revision independiente de 1054 recomendada antes de merge a main
+Contrato: verificacion: nextest backends::fjall 17/17 con failpoints, 16/16 sin; clippy -D warnings y fmt verdes
+evidencia: test failpoint RED con slot sin guard -> GREEN con SwapGuard; bloque unsafe y macro eliminados
+artefactos: src/backends/fjall_backend.rs, docs/dev/tasks/FIND-1054.md
+invariantes: mismo contrato de traits; brazos Err y camino feliz iguales; RwLock<Option<FjallInner>> con read_inner() mapeado
+deuda: review no independiente (waiver owner); segunda revision recomendada
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
