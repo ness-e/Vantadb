@@ -1619,6 +1619,207 @@ function checkJsTestHasAssertions() {
   return bad;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Anti-drift de references (2026-12-14): copied numbers/lists freeze and diverge
+// (default features 9 vs 5, campaign tools 39 vs 36, permission matrix vs
+// frontmatter). Each check compares the doc against its live source. Pure
+// helpers below are fixture-tested by --self-test.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Default features from Cargo.toml text, or null. */
+function featuresFromCargo(text) {
+  const m = text.match(/^\s*default\s*=\s*\[([^\]]*)\]/m);
+  if (!m) return null;
+  return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]).sort();
+}
+
+/** Backticked tokens of the list under "## Default Features" (first paragraph). */
+function featuresFromDoc(text) {
+  const lines = text.split(/\r?\n/);
+  const h = lines.findIndex((l) => /^##\s+Default Features/.test(l));
+  if (h < 0) return null;
+  const para = [];
+  for (let i = h + 1; i < lines.length; i++) {
+    if (!lines[i].trim()) {
+      if (para.length) break;
+      continue;
+    }
+    para.push(lines[i]);
+  }
+  return [...para.join("\n").matchAll(/`([a-z0-9-]+)`/g)].map((x) => x[1]).sort();
+}
+
+/** Distinct quoted campaign_* tool names registered in campaign-server.mjs. */
+function campaignToolsFromServer(text) {
+  return [...new Set([...text.matchAll(/"(campaign_[a-z_0-9]+)"/g)].map((x) => x[1]))].sort();
+}
+
+/** The `**campaign (N):**` inventory line from mcp-tools.md. */
+function parseCampaignDoc(text) {
+  const m = text.match(/^\*\*campaign \((\d+)\):\*\*(.*)$/m);
+  if (!m) return null;
+  const names = [...m[2].matchAll(/`(campaign_[a-z_0-9]+)`/g)].map((x) => x[1]);
+  return { declared: Number(m[1]), names };
+}
+
+/** `"cargo-mcp_*": allow|deny` from an agent frontmatter, or null. */
+function permissionOf(fmText, key) {
+  const m = fmText.match(new RegExp(`["']?${key}_\\*["']?\\s*:\\s*(allow|deny)`));
+  return m ? m[1] : null;
+}
+
+/** subagent: deny | allow (flat allow or nested allow-map both count as allow). */
+function subagentOf(fmText) {
+  if (/^\s*subagent:\s*deny\b/m.test(fmText)) return "deny";
+  if (/^\s*subagent:\s*allow\b/m.test(fmText)) return "allow";
+  if (/^\s*subagent:\s*\n/m.test(fmText)) return "allow";
+  return null;
+}
+
+/**
+ * Compare the exceptions matrix in task-system.md against agent frontmatter.
+ * agents: Map of agent name -> file text. Column order is the doc's own:
+ * cargo-mcp, rust-analyzer-mcp, metasearch, argus, pencil, codegraph, subagent.
+ * Ceiling (ponytail): only the ✅/❌ cells are compared; prose cells are skipped.
+ */
+function matrixViolations(taskSystemText, agents) {
+  const bad = [];
+  const cols = [
+    "cargo-mcp",
+    "rust-analyzer-mcp",
+    "metasearch",
+    "argus",
+    "pencil",
+    "codegraph",
+    "subagent",
+  ];
+  for (const line of taskSystemText.split(/\r?\n/)) {
+    const m = line.match(/^\|\s*(vanta-[a-z-]+)\s*\|(.*)\|\s*$/);
+    if (!m) continue;
+    const cells = m[2].split("|").map((c) => c.trim());
+    if (cells.length !== cols.length) continue;
+    const fm = agents.get(m[1]);
+    if (fm === undefined) {
+      bad.push(`matrix: no agent file for ${m[1]}`);
+      continue;
+    }
+    cols.forEach((col, i) => {
+      const expected = cells[i].startsWith("✅")
+        ? "allow"
+        : cells[i].startsWith("❌")
+          ? "deny"
+          : null;
+      if (!expected) return;
+      const actual = col === "subagent" ? subagentOf(fm) : permissionOf(fm, col);
+      if (actual && actual !== expected)
+        bad.push(`matrix: ${m[1]} ${col} doc=${expected} frontmatter=${actual}`);
+    });
+  }
+  return bad;
+}
+
+/** Internal consistency: declared counts vs listed items on inventory lines. */
+function inventoryCountViolations(text) {
+  const bad = [];
+  const lines = text.split(/\r?\n/);
+  lines.forEach((line, i) => {
+    const m = line.match(/^\*\*([a-z0-9-]+) \((\d+)\):?\*\*(.*)$/);
+    if (!m) return;
+    const declared = Number(m[2]);
+    let body = m[3].trim();
+    if (!body.startsWith("`")) {
+      const next = (lines[i + 1] || "").trim().replace(/^- /, "");
+      if (next.startsWith("`")) body = next;
+      else return; // header without an inline/next-line list: out of scope
+    }
+    const count = body
+      .split("·")
+      .map((s) => s.trim())
+      .filter(Boolean).length;
+    if (count !== declared)
+      bad.push(`mcp-tools: ${m[1]} declares ${declared} but lists ${count} items`);
+  });
+  return bad;
+}
+
+/** skills-engineering.md must point at the live keyword map, not embed a copy. */
+function keywordPointerViolations(text) {
+  const bad = [];
+  if (!text.includes("sdp-v3.mjs") || !text.includes("KEYWORD_TO_SKILLS"))
+    bad.push("skills-engineering: missing pointer to KEYWORD_TO_SKILLS in sdp-v3.mjs");
+  if (/^keyword_to_skills:/m.test(text))
+    bad.push(
+      "skills-engineering: embedded YAML keyword map reappeared — live source is sdp-v3.mjs",
+    );
+  return bad;
+}
+
+function checkReferencesAntiDrift() {
+  const bad = [];
+  const readOr = (p, label) => {
+    try {
+      return read(p);
+    } catch {
+      bad.push(`anti-drift: cannot read ${label} (${relative(ROOT, p)})`);
+      return "";
+    }
+  };
+
+  const cargoFeatures = featuresFromCargo(readOr(join(ROOT, "Cargo.toml"), "Cargo.toml"));
+  const docFeatures = featuresFromDoc(
+    readOr(join(OPENCODE, "references/build-system.md"), "build-system.md"),
+  );
+  if (!cargoFeatures || !docFeatures)
+    bad.push("anti-drift: could not parse default features (Cargo.toml or build-system.md)");
+  else if (cargoFeatures.join(",") !== docFeatures.join(","))
+    bad.push(
+      `anti-drift: build-system.md default features [${docFeatures}] != Cargo.toml [${cargoFeatures}]`,
+    );
+
+  const serverTools = campaignToolsFromServer(
+    readOr(join(OPENCODE, "task-system/mcp/campaign-server.mjs"), "campaign-server.mjs"),
+  );
+  const mcpDoc = readOr(join(OPENCODE, "references/mcp-tools.md"), "mcp-tools.md");
+  const docCamp = parseCampaignDoc(mcpDoc);
+  if (!docCamp) bad.push("anti-drift: mcp-tools.md campaign inventory line not found");
+  else {
+    if (docCamp.declared !== docCamp.names.length)
+      bad.push(
+        `anti-drift: mcp-tools campaign declares ${docCamp.declared} but lists ${docCamp.names.length}`,
+      );
+    const onlyDoc = docCamp.names.filter((t) => !serverTools.includes(t));
+    const onlyServer = serverTools.filter((t) => !docCamp.names.includes(t));
+    if (onlyDoc.length)
+      bad.push(`anti-drift: mcp-tools lists campaign tools not in server: ${onlyDoc.join(", ")}`);
+    if (onlyServer.length)
+      bad.push(`anti-drift: server has campaign tools not in mcp-tools: ${onlyServer.join(", ")}`);
+  }
+  bad.push(...inventoryCountViolations(mcpDoc));
+
+  const agents = new Map();
+  try {
+    for (const f of readdirSync(join(OPENCODE, "agents"))) {
+      if (!f.endsWith(".md")) continue;
+      agents.set(f.replace(/\.md$/, ""), read(join(OPENCODE, "agents", f)));
+    }
+  } catch {
+    bad.push("anti-drift: cannot list .opencode/agents");
+  }
+  bad.push(
+    ...matrixViolations(
+      readOr(join(OPENCODE, "references/task-system.md"), "task-system.md"),
+      agents,
+    ),
+  );
+
+  bad.push(
+    ...keywordPointerViolations(
+      readOr(join(OPENCODE, "references/skills-engineering.md"), "skills-engineering.md"),
+    ),
+  );
+  return bad;
+}
+
 const CHECKS = [
   ["commit-path (H-03)", checkCommitPath],
   ["commit-authority (FIND-776)", checkCommitAuthority],
@@ -1633,6 +1834,7 @@ const CHECKS = [
   ["nextest-select (FIND-794)", checkNextestSelect],
   ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
   ["js-test-hasAssertions (2026-11-28)", checkJsTestHasAssertions],
+  ["references anti-drift (2026-12-14)", checkReferencesAntiDrift],
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2448,6 +2650,40 @@ function runSelfTest() {
     "plan-shape: the legacy bullet Appetite/Esfuerzo fallback still parses",
     appetiteHours("- **Appetite:** max 1h").value === 1 &&
       effortHours("- **Esfuerzo:** 🟡 1d").value === 8,
+  );
+
+  // Anti-drift (2026-12-14): every new rule must be able to fail
+  ok(
+    "anti-drift: features doc-vs-Cargo mismatch is detectable",
+    featuresFromDoc("## Default Features\n\n`cli` + `arrow`\n")?.join(",") === "arrow,cli" &&
+      featuresFromCargo('[features]\ndefault = [\n "cli",\n "fjall",\n]\n')?.join(",") ===
+        "cli,fjall",
+  );
+  ok(
+    "anti-drift: campaign doc/server set mismatch is detectable",
+    campaignToolsFromServer('x("campaign_a"); y("campaign_c")').join(",") ===
+      "campaign_a,campaign_c" &&
+      parseCampaignDoc("**campaign (2):** `campaign_a` · `campaign_b`")?.declared === 2,
+  );
+  ok(
+    "anti-drift: permission matrix mismatch is detectable",
+    matrixViolations(
+      "| vanta-lead | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |\n",
+      new Map([
+        [
+          "vanta-lead",
+          '"cargo-mcp_*": allow\n"rust-analyzer-mcp_*": allow\n"metasearch_*": allow\n"argus_*": allow\n"pencil_*": deny\n"codegraph_*": allow\nsubagent: allow\n',
+        ],
+      ]),
+    ).some((v) => v.includes("cargo-mcp")),
+  );
+  ok(
+    "anti-drift: embedded keyword YAML reappearance is detectable",
+    keywordPointerViolations("keyword_to_skills:\n  rust: []\n").length >= 1,
+  );
+  ok(
+    "anti-drift: inventory count mismatch is detectable",
+    inventoryCountViolations("**vantadb (3):** `a` · `b`\n").length === 1,
   );
 
   let failed = 0;
