@@ -1,7 +1,7 @@
 ---
 title: "FIND-293: el loop del scheduler sobrevive a un pass que paniquea (test de punta a punta)"
 kind: task
-status: active
+status: completed
 description: "La suite existente probaba el crash sobre run_pass directo, no el loop real. Nuevo test con el scheduler spawneado: la primera extracción paniquea dentro de spawn_blocking (JoinError) y el loop sigue procesando trabajo nuevo en el tick siguiente."
 ---
 
@@ -13,7 +13,7 @@ description: "La suite existente probaba el crash sobre run_pass directo, no el 
 - **Fuente:** fila `FIND-293` del Backlog
 - **Esfuerzo:** 🟢 2-4h · **Prioridad:** 🟢 Nice-to-have · **Tipo:** Test
 - **Medición:** loop en `vanta-memory/src/services/scheduler.rs:391` (`spawn_blocking` + rama `Err(join_error)` en `:422-427`); el test existente (`tests/scheduler_crash.rs`) solo ejercita `run_pass` directo (2026-12-13)
-- **Estado:** ⏳ IN PROGRESS (implementación + verify hechos; review P2-01 pendiente)
+- **Estado:** ✅ COMPLETED (review fresco `vanta-review` APPROVE en confirmación, 2026-12-13)
 - **Incógnitas (uphill):** 0 · **Pendientes (downhill):** 0
 - **SKILLS_CARGADAS:** campaign-executor, brainstorming, writing-plans, planning-and-task-breakdown, progreso, spec-driven-development, idea-refine, documentation-skill + Apéndice V de clean-code-clean-architecture.md (sesión). Ejecución inline; review fresco al cierre.
 
@@ -63,7 +63,7 @@ Sin deuda nueva; se paga cobertura del loop completo.
 - **Premisa (H-07):** confirmada — el loop con `spawn_blocking` (`scheduler.rs:391`) y la rama `Err(join_error)` (`:422-427`) existen; la suite previa solo probaba `run_pass` directo.
 - **Enfoque:** correcto (el panic ocurre dentro de la extracción en el pass; polls por condición con deadlines, sin sleeps fijos), pero los imports del test rompían la compilación SIN feature `http-server` (E0432 en la corrida default del crate).
 - **Cómo se probó:** revisor re-ejecutó `cargo nextest run -p vanta-memory --features http-server --test scheduler_crash` → 3 passed; y `--no-default-features` → E0432 (el hallazgo).
-- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (gatear imports por `#[cfg(feature = "http-server")]` + corregir la frase falsa del invariante). Fixes aplicados el 2026-12-13 (imports gateados, assert de `pending_count()==1` mid-pass); verificación propia: con feature 3/3, sin feature 2/2. Confirmación pendiente.
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (gatear imports por `#[cfg(feature = "http-server")]` + corregir la frase falsa del invariante). Fixes aplicados el 2026-12-13 (imports gateados, assert de `pending_count()==1` mid-pass); verificación propia: con feature 3/3, sin feature 2/2. Confirmación ✅ APPROVE (sesión `ses_d8dccac47ffe87hk8yjJ39Wsle`): sin feature 2/2 (sin E0432), con `http-server` 3/3, invariante del task file ahora cierto; premisa re-confirmada (spawn_blocking + rama Err presente).
 
 ## Notas
 

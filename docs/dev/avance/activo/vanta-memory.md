@@ -671,3 +671,9 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - `FIND-288`
 - `FIND-294`
 - `FIND-295`
+
+### FIND-293: el loop del scheduler sobrevive a un pass que paniquea (test E2E)
+- **Fecha:** 2026-12-13
+- **Objetivo:** probar el loop completo (spawn real) ante el JoinError de spawn_blocking, no solo run_pass directo.
+- **Resultado:** ✅
+- **Commit:** 98460f217 + b4ce9fc77
