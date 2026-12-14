@@ -2775,3 +2775,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** Periodic sin umbral sincroniza cada 128 records por shard (medido ~100x el throughput de Always) con ventana de perdida escrita en las guias.
 - **Resultado:** ✅
 - **Commit:** 0c786f9b7 + 5c93c95b3 + df6cdfb5c
+
+### FIND-284: seccion critica de put_batch (DUR-03) - decision no-tocar documentada
+- **Fecha:** 2026-12-14
+- **Objetivo:** evaluar el angostamiento del purge_lock en put_batch_inner con medicion; cerrar con decision por evidencia
+- **Resultado:** ✅ (docs-only: task file con analisis por segmento + purge_lock en Regla 8 de concurrency-async, commit .opencode 17e67f7; 0 lineas Rust)
+- **Commit:** (local, ver RESULTADO de la tarea)

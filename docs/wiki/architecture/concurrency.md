@@ -17,7 +17,9 @@ Audiencia: usuarios que ejecutan el engine multi-hilo y contribuidores que tocan
 
 `[HECHO]` Un único proceso puede escribir por base de datos: el lock de fichero `.vanta.lock` impone single-writer y hay test dedicado `tests/storage/multi_process_lock.rs` y `tests/file_locking_stress.rs` (registrados en `Cargo.toml:604-607`, `:619-623`); el caso MCP multi-instancia se resuelve con fallback HTTP (ADR-0036).
 
-`[HECHO]` La decisión sobre granularidad del lock de inserción está registrada: ADR-0037 mantiene un lock global de escritura (`insert_lock`) tras medir la alternativa. `[INFERENCIA]` Por tanto la escritura concurrente intra-proceso serializa en ese punto; lectores y estructuras lock-free (`dashmap`, `arc-swap`) absorben el paralelismo de lectura — la afirmación exacta del orden de locks debe verificarse en `src/storage/engine/` antes de citarse como contrato.
+`[HECHO]` La decisión sobre granularidad del lock de inserción está registrada: ADR-0037 mantiene un lock global de escritura (`insert_lock`) tras medir la alternativa. `[INFERENCIA]` Por tanto la escritura concurrente intra-proceso serializa en ese punto; lectores y estructuras lock-free (`dashmap`, `arc-swap`) absorben el paralelismo de lectura — el orden exacto de locks quedó verificado en `src/sdk/api/memory.rs` y `src/storage/engine/{mod,txn}.rs` (ver [HECHO] FIND-284 abajo).
+
+`[HECHO]` (FIND-284, 2026-12-14) El orden de adquisición verificado en código es `purge_lock → cardinality_stats → insert_lock → {wal, pending_hnsw_batch, hnsw, vstore, volatile_cache, backend}`: `purge_lock` es el `Arc<RwLock<()>>` del engine (`src/storage/engine/mod.rs`, compartido por todos los wrappers `Embedded`, FIND-651) y los paths SDK `put`/`put_batch`/`delete` lo retienen en write durante todo su read-modify-write (resolve + insert + reemplazo de índices derivados, DUR-03 — `src/sdk/api/memory.rs:2041`, `:1603`), tomando `insert_lock` dentro de esa sección. Consecuencia práctica: ningún decremento de stats de texto se aplica dos veces para una misma generación de registro, y las keys expiradas se purgan inline bajo el mismo write-guard vía las variantes `*_locked` (un read-guard seguido de purga deadlockea el `RwLock` no reentrante de parking_lot — pin: `tests/edge_cases.rs:589`). La vida de guards a través de `await` y el comportamiento ante poison siguen sin auditar (ver abajo).
 
 ## Concurrencia asíncrona
 
@@ -29,7 +31,7 @@ Audiencia: usuarios que ejecutan el engine multi-hilo y contribuidores que tocan
 
 ## Qué NO está verificado aquí
 
-`[INFERENCIA]` El orden exacto de adquisición de locks, la vida de guards a través de `await` y el comportamiento ante poison dentro del engine no se auditaron para esta página — verificar en `src/storage/engine/{mod,txn,insert}.rs` antes de afirmar invariantes.
+`[INFERENCIA]` La vida de guards a través de `await` y el comportamiento ante poison dentro del engine no se auditaron para esta página — verificar en `src/storage/engine/{txn,insert}.rs` antes de afirmar invariantes.
 
 ## Fuentes
 
