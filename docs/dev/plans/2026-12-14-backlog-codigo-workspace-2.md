@@ -21,6 +21,30 @@ description: "Segundo lote de 20 tareas de código del workspace, cada una verif
 > en la fila. Sin `SPEC.md` en el repo y con los contratos definidos en cada fila (más el
 > digest de Paso 0): no se genera spec nueva.
 
+## Norma transversal de referencias (aplica a TODAS las tareas)
+
+Toda tarea de código de este plan lee, **antes de actuar**, `.opencode/references/clean-code-clean-architecture.md` (mínimo el **Apéndice V**: mapa de capas, severidades, stuttering) y **cierra exigiendo `/cleanCA`** sobre el scope tocado. Es la norma Clean del repo, no una referencia opcional.
+
+Además, cada tarea carga las references de su tipo. Inventario de `.opencode/references/` (24 ficheros) y a quién sirve cada una:
+
+| Reference | Quién la usa |
+|---|---|
+| `definition-of-done.md` · `task-system.md` · `skills-engineering.md` | **Siempre** (todo agente, toda tarea) |
+| `clean-code-clean-architecture.md` | **Siempre en tareas de código** (Apéndice V mínimo; completo al auditar/implementar) |
+| `mcp-tools.md` · `backlog-format.md` | **Siempre al usar tools MCP / al cerrar** (consultar, no leer enteras) |
+| `security-checklist.md` · `floor-guard.md` | `vanta-audit` (y `vanta-worker` si toca auth/FFI/server) |
+| `testing-patterns.md` · `test-suite.md` | `vanta-worker`, `vanta-engine`, `vanta-chaos`, `vanta-review` |
+| `performance-checklist.md` · `observability-checklist.md` | `vanta-tuner`, `vanta-engine` |
+| `orchestration-patterns.md` | `vanta-arch`, `vanta-lead`, `vanta-review`, `vanta-harness` |
+| `architecture.md` · `build-system.md` · `dev-tools.md` | `vanta-arch`, `vanta-engine`, `vanta-worker`, `vanta-lead` (según área tocada) |
+| `python-sdk.md` | `vanta-worker` (bindings), `vanta-docs` |
+| `ship-runbook.md` | `vanta-lead` (`/ship`, `/rollback`) |
+| `research-modules.md` | `vanta-research` |
+| `understand-anything.md` | `vanta-research`, `vanta-docs`, `vanta-arch` |
+| `ocr-review.md` | cierres del pipeline y `vanta-review` |
+| `accessibility-checklist.md` · `frontend-web.md` | carril frontend (worktree `develop-desktop`) |
+| `REFERENCE-SYNTHESIS.md` | `vanta-harness` (índice/síntesis del corpus) |
+
 ## Resumen
 
 | Resultado | Count |
