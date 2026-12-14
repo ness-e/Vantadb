@@ -30,15 +30,15 @@ The canonical UKP host (public.ukp.informatik.tu-darmstadt.de) was unreachable
 from the dev network at implementation time (2026-10-06); the HF mirror carries
 the identical files (ids verified: 300/300 query-ids, 283/283 corpus-ids match).
 
-Methodology note: sqlite-vec (vec0) is an exact brute-force scan. VantaDB also
-routes to its FLAT exact scan at this corpus size: `flat_threshold` defaults to
-10,000 nodes (src/config.rs:347) and `use_flat_search()` selects the flat path
-when `nodes.len() <= threshold` (src/index/search/neighbors.rs). So at 5,183
-nodes both engines are exact and the comparison measures retrieval quality of
-the declared embedding + ranking stack, not ANN fidelity. Measuring the HNSW
-graph itself requires a corpus above `flat_threshold` or
-`VANTADB_FLAT_THRESHOLD=0` (set to 0 to disable the flat path — see
-src/config.rs:903). The JSON report records the effective search mode.
+Methodology note: sqlite-vec (vec0) is an exact brute-force scan. By the
+engine default (`flat_threshold` 10,000) VantaDB would also route to its
+FLAT exact scan at this corpus size — so this harness forces the HNSW path
+by default (FIND-315: `VANTADB_FLAT_THRESHOLD=0` via setdefault in main();
+an explicit operator value is respected and declared in the JSON report).
+Without that forcing, both engines are exact at 5,183 nodes and the
+comparison measures retrieval quality of the declared embedding + ranking
+stack, not ANN fidelity. The JSON report records the effective search mode
+and the threshold's provenance (engine default / env / bench-forced).
 """
 
 from __future__ import annotations
@@ -509,6 +509,7 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
     # the graph. 0 disables the flat path (src/config.rs); an explicit
     # operator-provided value is respected (setdefault), and the JSON report
     # below declares threshold + mode from this same env var.
+    bench_forced_flat_threshold = "VANTADB_FLAT_THRESHOLD" not in os.environ
     os.environ.setdefault("VANTADB_FLAT_THRESHOLD", "0")
 
     if args.self_test:
@@ -604,7 +605,14 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         flat_threshold, flat_env_source = 10000, "default(src/config.rs:347)"
     else:
         try:
-            flat_threshold, flat_env_source = int(flat_env), "env:VANTADB_FLAT_THRESHOLD"
+            flat_threshold = int(flat_env)
+            # FIND-315 round 1: provenance must not credit the operator with
+            # the value this harness forced when the env was unset.
+            flat_env_source = (
+                "bench-default:FIND-315"
+                if bench_forced_flat_threshold
+                else "env:VANTADB_FLAT_THRESHOLD"
+            )
         except ValueError:
             flat_threshold, flat_env_source = 10000, "default(invalid env ignored)"
     search_mode = "flat-exact" if len(corpus) <= flat_threshold else "hnsw"

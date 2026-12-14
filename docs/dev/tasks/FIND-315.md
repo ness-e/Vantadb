@@ -45,7 +45,7 @@ Sin deuda nueva; el número publicado vuelve a medir el grafo.
 ## Steps
 
 1. ✅ `os.environ.setdefault("VANTADB_FLAT_THRESHOLD", "0")` al inicio de `main()`, con el porqué en comentario.
-2. ✅ Verificar: `python -m py_compile` → 0 (el bench completo no corre en este host: sin deps de benchmark/ONNX; el reporte declara modo+umbral desde el mismo env).
+2. ✅ Verificar CON corrida real (ronda 1 la exigió: el bench sí corre en este host — ONNX local presente): sin env → `vanta_flat_threshold: 0`, `source: bench-default:FIND-315`, `mode: hnsw`; con `VANTADB_FLAT_THRESHOLD=10000` explícito → `source: env:VANTADB_FLAT_THRESHOLD`, `mode: flat-exact`. Comando: `python benchmarks/beir_recall_bench.py --engines vanta --limit-queries 5 --json-output <temp>` (exit 0 en ambas ramas).
 
 ## Definition of Done
 
@@ -57,8 +57,10 @@ Sin deuda nueva; el número publicado vuelve a medir el grafo.
 
 ## Review (GATE P2-01)
 
-- **Revisor:** pendiente — `vanta-review` (contexto fresco) al cierre; no pre-rellenar veredicto.
-- **Veredicto:** ⏳ pendiente.
+- **Revisor:** `vanta-review` (P2-01, contexto fresco, read-only) — 2026-12-13.
+- **Premisa (H-07):** confirmada con medición propia (corpus 5.183 líneas, default 10.000, artefacto publicado 2026-10-30 en modo flat-exact; re-corrió el bench y reprodujo `hnsw`).
+- **Enfoque:** mecanismo correcto (setdefault antes de la construcción del cliente; orden verificado), pero la metadata del reporte mentía: atribuía `env:` al valor forzado por el harness (rama `None` muerta), el docstring del módulo describía el default viejo, y este task file afirmaba que el bench no corría en el host (falso).
+- **Veredicto:** ronda 1 🔴 CHANGES-REQUIRED (3 Required de metadata/evidencia, ninguno Critical). Fixes aplicados el 2026-12-13 (procedencia `bench-default:FIND-315` capturada antes del setdefault; docstring reescrito; evidencia E2E de ambas ramas en Steps). Confirmación pendiente.
 
 ## Notas
 
