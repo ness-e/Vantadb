@@ -112,6 +112,11 @@ verification. Folded into FIND-61's scope rather than asserted as a finding.
 - **Modules affected:** none (docs only: this ADR, Backlog, BENCHMARKS §13, avance). Follow-up spike FIND-61 touches bench/config only, 0 prod code.
 - **Concurrency model:** unchanged — `FairMutex` global + RCU reads + per-shard WAL mutexes + Regla 8 order intact.
 - **Durability guarantee:** unchanged — `SyncMode::Periodic` + threshold 1 (fsync per write) default; policy decisions stay in FUT-12.
+  > **Nota (2026-12-13, FIND-1045):** el default cambió — `Periodic` sin
+  > `flush_threshold` explícito usa threshold=128 records por shard
+  > (`DEFAULT_PERIODIC_THRESHOLD`, `src/wal.rs`), no 1. Esta decisión (locks)
+  > no se ve afectada; la ventana de pérdida resultante (≤127/shard) está
+  > documentada en `docs/user/operations/DURABILITY_GUARANTEES.md`.
 - **Backward compatibility:** transparent — no bump, no deprecation cycle.
 - **Module boundaries:** no trait touched; `cargo modules --acyclic` N/A (0 code); no feature gates touched (analysis notes `async-ingestion` never enters the wasm build).
 

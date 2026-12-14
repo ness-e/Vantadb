@@ -96,16 +96,29 @@ const MODE: &str = "plaintext";
 const BENCH_KEY: [u8; 32] = [0x0f; 32];
 
 /// Open the WAL under test: encrypted when the feature is compiled in and a
-/// context is supplied, plaintext otherwise.
-fn open_writer(path: &Path, sync_mode: SyncMode, crypto: Option<&WalCryptoCtx>) -> WalWriter {
+/// context is supplied, plaintext otherwise. `flush_threshold` mirrors the
+/// `WalWriter::open` buffer (64 KiB) and only varies the sync cadence.
+fn open_writer(
+    path: &Path,
+    sync_mode: SyncMode,
+    crypto: Option<&WalCryptoCtx>,
+    flush_threshold: Option<usize>,
+) -> WalWriter {
     #[cfg(feature = "encryption")]
     if let Some(c) = crypto {
-        return WalWriter::open_encrypted(path, sync_mode, c.clone())
-            .expect("open encrypted WalWriter");
+        return WalWriter::open_encrypted_with_buffer(
+            path,
+            sync_mode,
+            64 * 1024,
+            flush_threshold,
+            c.clone(),
+        )
+        .expect("open encrypted WalWriter");
     }
     #[cfg(not(feature = "encryption"))]
     let _ = crypto;
-    WalWriter::open(path, sync_mode).expect("open WalWriter")
+    WalWriter::open_with_buffer(path, sync_mode, 64 * 1024, flush_threshold)
+        .expect("open WalWriter")
 }
 
 /// Nearest-rank percentile over sorted latencies (mirrors `canonical_p99.rs`).
@@ -125,10 +138,11 @@ fn run_iter(
     batch_size: usize,
     crypto: Option<&WalCryptoCtx>,
     realistic: bool,
+    flush_threshold: Option<usize>,
 ) -> Vec<Duration> {
     let dir = tempdir().expect("tempdir for wal bench");
     let path = dir.path().join("wal_throughput.wal");
-    let mut writer = open_writer(&path, sync_mode, crypto);
+    let mut writer = open_writer(&path, sync_mode, crypto, flush_threshold);
 
     let mut latencies: Vec<Duration> = Vec::with_capacity(RECORDS_PER_ITER as usize);
     let mut id_counter: u128 = 0;
@@ -176,16 +190,20 @@ fn bench_one(
     batch_size: usize,
     crypto: Option<&WalCryptoCtx>,
     realistic: bool,
+    flush_threshold: Option<usize>,
 ) {
-    let label = format!(
-        "{}/batch_{}",
-        match sync_mode {
-            SyncMode::Always => "always",
-            SyncMode::Periodic => "periodic",
-            SyncMode::Never => "never",
-        },
-        batch_size
-    );
+    let mode_label = match sync_mode {
+        SyncMode::Always => "always".to_string(),
+        SyncMode::Periodic => "periodic".to_string(),
+        SyncMode::Never => "never".to_string(),
+    };
+    // FIND-1045: threshold cells get their own label so the sweep that
+    // justifies DEFAULT_PERIODIC_THRESHOLD=128 stays reproducible.
+    let mode_label = match flush_threshold {
+        Some(threshold) => format!("{mode_label}-thr{threshold}"),
+        None => mode_label,
+    };
+    let label = format!("{mode_label}/batch_{batch_size}");
 
     // The mode is part of the group name: the plaintext and the encrypted
     // series are independent (and both survive a criterion re-run).
@@ -206,7 +224,7 @@ fn bench_one(
             let mut total = Duration::ZERO;
             let mut last_latencies: Vec<Duration> = Vec::new();
             for _ in 0..iters {
-                let lats = run_iter(sync_mode, batch_size, crypto, realistic);
+                let lats = run_iter(sync_mode, batch_size, crypto, realistic, flush_threshold);
                 total += lats.iter().sum::<Duration>();
                 last_latencies = lats;
             }
@@ -245,11 +263,26 @@ fn bench_wal_throughput(c: &mut Criterion) {
 
     for &sync_mode in &[SyncMode::Always, SyncMode::Periodic, SyncMode::Never] {
         for &batch_size in BATCH_SIZES {
-            bench_one(c, sync_mode, batch_size, crypto.as_ref(), false);
+            bench_one(c, sync_mode, batch_size, crypto.as_ref(), false, None);
         }
     }
+    // FIND-1045 evidence sweep: `Periodic` at batch_1 across flush
+    // thresholds. Expected order on the dev host (release probe): thr1 ~=
+    // always (240-740 elem/s) << thr16 (~3.7k) << thr128 (~31k) << thr1024
+    // (~222k). `periodic/batch_1` (threshold None) must track thr128 — that
+    // equality is what makes 128 the shipped default.
+    for &threshold in &[1usize, 16, 128, 1024] {
+        bench_one(
+            c,
+            SyncMode::Periodic,
+            1,
+            crypto.as_ref(),
+            false,
+            Some(threshold),
+        );
+    }
     // Additive realistic-payload sample (one cell, negligible sweep cost).
-    bench_one(c, SyncMode::Periodic, 100, crypto.as_ref(), true);
+    bench_one(c, SyncMode::Periodic, 100, crypto.as_ref(), true, None);
 }
 
 criterion_group!(benches, bench_wal_throughput);

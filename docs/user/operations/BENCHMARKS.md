@@ -800,13 +800,13 @@ serial `insert_lock` + WAL fsync ceiling.
 #### Tabla 1 — Sync A/B: Always vs Never* (desglose lock vs fsync), BATCH=400 DIM=16 p1/w1
 
 `Never*` = `SyncMode::Never + flush_threshold=Some(1_000_000)` bench-only (WAL bytes
-sin fsync = solo lock+HNSW+memcpy). El `*` es load-bearing: **`SyncMode::Never`
-NO tiene rama propia en `WalWriter::maybe_sync` (`src/wal.rs:376-389` — solo
-`Always` vs `else threshold=1`); `rg "Never" src/` = definición (`config.rs:102`)
-+ parsing (`config.rs:1308`), 0 branches de comportamiento. Con
-`flush_threshold=None`, `Never` fsyncea igual que Periodic-default. Sin el
-threshold bench-only el A/B no aísla nada (evidencia, no fix — `src/` prohibido
-en este spike; candidato a fila FIND futura).
+sin fsync = solo lock+HNSW+memcpy). El `*` era load-bearing en la corrida
+original: `Never` no tenía rama propia en `WalWriter::maybe_sync` y el default
+de `Periodic` era threshold=1 (fsync por escritura). **Actualizado (FIND-1045,
+2026-12-13):** `maybe_sync` tiene hoy rama `Never` (nunca auto-sincroniza) y el
+default de `Periodic` es threshold=128 por shard — con `flush_threshold=None`,
+`Never` ya NO fsyncea como Periodic. La tabla siguiente queda como registro
+histórico de la corrida, no como descripción del comportamiento actual.
 
 | modo | run B (ops/s) | run C (ops/s) | mediana | vs Always |
 |---|---|---|---|---|

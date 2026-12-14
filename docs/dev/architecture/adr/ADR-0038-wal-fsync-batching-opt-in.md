@@ -32,6 +32,11 @@ Current write path (verified against code, 2026-09-05):
   `Periodic` → `sync()` after threshold (default 1, i.e. every write unless
   `flush_threshold` configured); `Never` → no auto-sync, explicit `sync()` only
   (`FIND-63`).
+  > **Nota (2026-12-13, FIND-1045):** el default de `Periodic` pasó de
+  > threshold 1 a 128 records por shard (`DEFAULT_PERIODIC_THRESHOLD`,
+  > `src/wal.rs`); un `flush_threshold` explícito sigue mandando. La medición
+  > que justificó el cambio es reproducible con el grupo `periodic-thr*` de
+  > `benches/wal_throughput.rs`.
 - `sync()` (`src/wal.rs:397-402`) = `flush()` + `sync_data()` — a **blocking
   `fdatasync` inside the shard lock**.
 - Measurement rig exists: `benches/wal_throughput.rs` (3 SyncMode × 4 batch

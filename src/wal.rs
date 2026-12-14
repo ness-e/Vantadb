@@ -1126,10 +1126,12 @@ impl WalWriter {
     /// Default threshold for `Periodic` when none is configured: 128 records
     /// (FIND-1045). Measured on this host (release probe, 20k single appends):
     /// threshold 1 ~= Always (239-738 rec/s — the "intermediate" mode was the
-    /// slowest), 16 -> 3.7k rec/s (5x), 128 -> 30.6k rec/s (41x vs Always),
+    /// slowest), 16 -> 3.7k rec/s (5x), 128 -> 30.6k rec/s (41x vs Always in
+    /// the probe; ~100x on the criterion re-measure: 31,515 vs 310 elem/s),
     /// 1024 -> 221k rec/s. 128 keeps the crash-loss window bounded and
-    /// explicit: at most 127 records appended since the last sync can be
-    /// lost on crash (vs 0 extra at threshold 1). Callers that need the
+    /// explicit: at most 127 unsynced records PER SHARD can be lost on crash
+    /// — ≤127 × `wal_shards` (≈508 with the default 4 shards) across the
+    /// sharded WAL (vs 0 extra at threshold 1). Callers that need the
     /// old zero-extra-loss guarantee pass `flush_threshold = 1` explicitly
     /// or use `SyncMode::Always`.
     const DEFAULT_PERIODIC_THRESHOLD: u64 = 128;
@@ -2637,6 +2639,21 @@ mod tests {
         }
     }
 
+    /// FIND-1045 review (Optional 2): the `Always` twin of the Never test —
+    /// every append syncs, so the counter never survives an append.
+    #[test]
+    fn test_sync_mode_always_syncs_every_append() {
+        use crate::config::SyncMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("always.wal");
+        let mut w = WalWriter::open(&dir, SyncMode::Always).unwrap();
+        for i in 0..3u128 {
+            w.append(&WalRecord::Insert(UnifiedNode::new(i))).unwrap();
+            assert_eq!(w.records_since_sync, 0, "Always must sync on every append");
+        }
+    }
+
     /// WAL v2 (RES-01 / ACID Phase 4a): `Prepare { txn_id, op_count }` round-trips
     /// through `WalWriter` → reopen → `WalReader::replay_all`.
     #[test]
@@ -3758,6 +3775,9 @@ mod tests {
     #[test]
     fn test_periodic_default_threshold_syncs_at_128() {
         use crate::config::SyncMode;
+        // FIND-1045 review R3: pin the value itself — a relative test would
+        // stay green if the constant moved while the docs (128) rotted.
+        assert_eq!(WalWriter::DEFAULT_PERIODIC_THRESHOLD, 128);
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("vanta.wal");
         let mut w = WalWriter::open(&dir, SyncMode::Periodic).unwrap();

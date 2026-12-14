@@ -235,14 +235,18 @@ This is validated by `test_wal_replay_idempotence` in
 | Mode | Behavior | Write throughput | Max data loss on power loss |
 |---|---|---|---|
 | `Always` | `fdatasync` per WAL append | ~50-200 writes/s | 0 — every write is on disk |
-| `Periodic` (default) | Buffered writes, sync on `flush()` | ~10,000+ writes/s | Up to `flush_interval_ms` of writes |
+| `Periodic` (default) | Syncs every N appended records (`flush_threshold`; default 128 per shard) | ~30,000 writes/s (measured on dev host; hardware-dependent) | Up to 127 unsynced records per shard (≤127 × `wal_shards` ≈ 508 by default) |
 | `Never` | No explicit sync | ~50,000+ writes/s | Entire WAL since last OS sync |
 
-### flush_interval_ms
+### flush_threshold
 
-Default: `1000` (1 second). Controls how often the background flush timer
-fires in `Periodic` mode. Lower values reduce data loss window, higher
-values increase throughput.
+Default: `None`, which means **128 records per shard** in `Periodic` mode
+(no timer exists — the cadence is a record count, FIND-1045). Setting it to
+`1` restores the zero-extra-loss window (fsync per append, like `Always`);
+raising it widens the crash-loss window (up to `threshold - 1` unsynced
+records per shard, ≤(threshold-1) × `wal_shards` across the sharded WAL)
+in exchange for throughput. Note the same field also drives the index
+auto-flush cadence — choose it for the WAL window you actually want.
 
 ### Compact WAL
 
