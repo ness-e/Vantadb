@@ -277,6 +277,39 @@ impl FjallBackend {
         })
     }
 
+    /// Owned fjall iterator over `partition` (all keys, or keys `>= prefix`),
+    /// created under the backend read guard and usable after it is released.
+    ///
+    /// The `Iter` owns its snapshot nonce and every internal handle it reads
+    /// from (fjall-3.1.12 `src/iter.rs:15-25`), so materializing outside the
+    /// guard reads the same point-in-time snapshot the old under-lock loop
+    /// read (`src/keyspace/mod.rs:426-430` opens the nonce at iterator
+    /// creation). Holding `RwLock::read` for the whole copy stalls every
+    /// writer, and once `compact()` queues its write guard `parking_lot` parks
+    /// every new reader behind it too: a `SELECT *` would freeze the backend
+    /// for its duration.
+    fn snapshot_iter(&self, partition: BackendPartition, prefix: Option<&[u8]>) -> fjall::Iter {
+        let iter = {
+            let guard = self.read_inner();
+            let ks = guard.keyspace(partition);
+            match prefix {
+                Some(prefix) => ks.range(prefix..),
+                None => ks.iter(),
+            }
+        };
+        #[cfg(feature = "failpoints")]
+        let _ = fail::eval("fjall_scan_after_iter", |_| {
+            // Test-only probe (FIND-1056): runs at the exact point between
+            // snapshot creation and materialization. If the read guard were
+            // still held, `try_write` would fail and the probe would panic.
+            assert!(
+                self.inner.try_write().is_some(),
+                "FIND-1056: scan must release the backend RwLock before materializing"
+            );
+        });
+        iter
+    }
+
     /// FIND-632 / ADR-0001: reject every mutating call on a `read_only` open
     /// with a typed error — never silently write, never panic.
     ///
@@ -524,10 +557,8 @@ impl StorageBackend for FjallBackend {
 /// `as_snapshotable() == None` + `capabilities().supports_checkpoint == false`.
 impl Scannable for FjallBackend {
     fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let guard = self.read_inner();
-        let ks = guard.keyspace(partition);
         let mut result = Vec::new();
-        for item in ks.iter() {
+        for item in self.snapshot_iter(partition, None) {
             let kv = item
                 .into_inner()
                 .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
@@ -541,18 +572,20 @@ impl Scannable for FjallBackend {
         partition: BackendPartition,
         prefix: &'a [u8],
     ) -> Result<Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a>> {
-        // Eagerly collect all matching KV pairs under the read lock, then
-        // return an infallible iterator over the owned Vec. This sidesteps
-        // the lifetime challenge of holding a `parking_lot::RwLockReadGuard`
-        // across the returned iterator boundary, and is equivalent in
-        // correctness to the original lazy implementation because:
-        //   1. `scan_prefix` callers iterate fully in the same logical step.
-        //   2. `compact()` holds a *write* lock, so no scan is in progress
-        //      concurrently — the data is not mutated mid-scan.
-        let guard = self.read_inner();
-        let ks = guard.keyspace(partition);
+        // Eagerly collect all matching KV pairs, then return an infallible
+        // iterator over the owned Vec. The fjall iterator is created under
+        // the backend read guard and materialized after it is released
+        // (`snapshot_iter`) — semantics are unchanged: the fjall iterator
+        // pins the snapshot at creation, exactly as before.
+        //
+        // Why eager and not the lazy fjall iterator: `Iter` is not part of
+        // the `Scannable` contract (no `Send` guarantee) and returning it
+        // would change what callers observe (work done at call time, errors
+        // surfaced later). `scan_prefix` callers iterate fully in the same
+        // logical step, so materializing here is equivalent and keeps the
+        // deployed concrete type (an owned `Vec` iterator).
         let mut results: Vec<Result<(Vec<u8>, Vec<u8>)>> = Vec::new();
-        for item in ks.range(prefix..) {
+        for item in self.snapshot_iter(partition, Some(prefix)) {
             let (key, value) = match item.into_inner() {
                 Ok(kv) => kv,
                 Err(e) => {
@@ -915,6 +948,81 @@ mod tests {
             b"2"
         );
         assert!(b.get(BackendPartition::Default, b"del").unwrap().is_none());
+    }
+
+    /// FIND-1056: materializing outside the lock means `compact()` can run
+    /// while a scan snapshot is alive. Pin that this is safe on this platform:
+    /// the swap's remove/rename succeeds while the iterator still holds
+    /// segment handles (std files are opened with FILE_SHARE_DELETE on
+    /// Windows), the surviving iterator keeps serving its snapshot, and the
+    /// backend stays usable on the reopened handles.
+    #[test]
+    fn test_fjall_compact_runs_while_scan_snapshot_alive() {
+        let (b, _dir) = open_fjall();
+        let expected: Vec<String> = (0..100).map(|i| format!("k{i:03}")).collect();
+        for key in &expected {
+            b.put(BackendPartition::Default, key.as_bytes(), b"v")
+                .unwrap();
+        }
+
+        let mut iter = b.snapshot_iter(BackendPartition::Default, None);
+        let first = iter
+            .next()
+            .expect("one item")
+            .into_inner()
+            .expect("readable");
+        assert_eq!(first.0.as_ref(), expected[0].as_bytes());
+
+        // The backend write lock is free while the snapshot iterator is alive.
+        assert!(
+            b.inner.try_write().is_some(),
+            "the backend RwLock must be released while a snapshot is alive"
+        );
+        // And compact completes despite the live iterator holding handles.
+        assert!(
+            b.as_compactable()
+                .unwrap()
+                .compact()
+                .expect("compact must succeed"),
+            "compact() must report a completed rewrite"
+        );
+
+        // The pre-swap iterator keeps serving its snapshot, every key included.
+        let rest: Vec<Vec<u8>> = iter
+            .map(|item| item.into_inner().expect("readable").0.to_vec())
+            .collect();
+        assert_eq!(rest.len(), expected.len() - 1);
+
+        // And the backend is usable on the reopened handles.
+        assert_eq!(
+            b.get(BackendPartition::Default, expected[0].as_bytes())
+                .unwrap()
+                .as_deref(),
+            Some(b"v" as &[u8])
+        );
+    }
+
+    /// FIND-1056: a scan must not hold the backend `RwLock` while it copies
+    /// rows out of fjall. The failpoint probe runs at the exact point between
+    /// snapshot creation and materialization and tries to take the write lock:
+    /// it succeeds only if the read guard is already gone. Deterministic — no
+    /// timing, no large dataset.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn test_fjall_scan_releases_lock_before_materializing() {
+        let (b, _dir) = open_fjall();
+        b.put(BackendPartition::Default, b"k1", b"v1").unwrap();
+        b.put(BackendPartition::Default, b"k2", b"v2").unwrap();
+
+        fail::cfg("fjall_scan_after_iter", "return").expect("arm fjall_scan_after_iter");
+        let scanned = b.scan(BackendPartition::Default);
+        let prefixed: Result<Vec<(Vec<u8>, Vec<u8>)>> = b
+            .scan_prefix_iter(BackendPartition::Default, b"k")
+            .and_then(|iter| iter.collect());
+        fail::cfg("fjall_scan_after_iter", "off").expect("disarm fjall_scan_after_iter");
+
+        assert_eq!(scanned.expect("scan must succeed").len(), 2);
+        assert_eq!(prefixed.expect("prefix scan must succeed").len(), 2);
     }
 
     #[test]
