@@ -167,6 +167,7 @@ fn build_rbac_context(api_key: &str, role: &str) -> TestContext {
             ..Default::default()
         },
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::server::ActivityTracker::new()),
     });
@@ -387,6 +388,7 @@ async fn test_circuit_breaker_open_returns_503_with_retry_after() {
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::server::ActivityTracker::new()),
     });
@@ -435,6 +437,7 @@ async fn test_circuit_breaker_half_open_probe_success_closes() {
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::server::ActivityTracker::new()),
     });

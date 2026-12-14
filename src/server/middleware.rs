@@ -66,16 +66,41 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
         .get::<RequestId>()
         .and_then(|r| r.0.clone());
 
-    // No API key and no JWT secret configured — allow all (dev mode), but surface it so the
-    // silent auth bypass is visible (not rate-limited: tracing::rate_limited is
-    // unstable and unavailable in the pinned tracing 0.1.44).
+    // FIND-1044: with neither an API key nor a JWT secret the server cannot
+    // authenticate anyone, so it fails closed (401) by default. The explicit
+    // dev override (`--allow-insecure`) keeps the old open behavior and
+    // surfaces it ONCE, not per request.
     // FIND-346: If jwt_secret IS configured, enforce Bearer auth even when api_key is None.
     if auth.api_key.is_none() && auth.jwt_secret.is_none() {
-        tracing::warn!(
-            method = %req.method(),
-            path = %req.uri().path(),
-            "no API key or JWT secret configured; allowing unauthenticated request (dev mode)"
-        );
+        if !auth.allow_insecure {
+            audit_auth(
+                &auth,
+                AuditEvent::auth(
+                    "l1",
+                    "auth",
+                    "N/A",
+                    "err",
+                    Some("auth_not_configured".into()),
+                )
+                .with_request_id_opt(request_id.clone()),
+            );
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "success": false,
+                    "error": "Unauthorized: no API key or JWT secret configured",
+                    "hint": "Set VANTADB_API_KEY (or VANTADB_JWT_SECRET), or pass --allow-insecure for local development."
+                })),
+            )
+                .into_response();
+        }
+        static INSECURE_WARNED: std::sync::Once = std::sync::Once::new();
+        INSECURE_WARNED.call_once(|| {
+            tracing::warn!(
+                "no API key or JWT secret configured and --allow-insecure is set; \
+                 serving unauthenticated requests (dev mode)"
+            );
+        });
         return next.run(req).await;
     }
 
@@ -163,17 +188,30 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
     let identity = match resolve_identity(&req, &auth) {
         Ok(identity) => identity,
         Err((status, reason)) => {
+            // L2 failures (service id) audit under `l2`; L3 (user key) under `l3`.
+            let level = if reason == "unregistered_service_id" {
+                "l2"
+            } else {
+                "l3"
+            };
             audit_auth(
                 &auth,
-                AuditEvent::auth("l3", "auth", "N/A", "err", Some(reason.into()))
+                AuditEvent::auth(level, "auth", "N/A", "err", Some(reason.into()))
                     .with_request_id_opt(request_id.clone()),
             );
+            let hint = match reason {
+                "invalid_user_key" => "Provide a valid x-vanta-user-key header.",
+                "unregistered_service_id" => {
+                    "x-vanta-service-id is not accepted: no service registry is configured."
+                }
+                _ => "Provide valid credentials.",
+            };
             return (
                 status,
                 Json(serde_json::json!({
                     "success": false,
                     "error": "Unauthorized",
-                    "hint": "Provide a valid x-vanta-user-key header."
+                    "hint": hint
                 })),
             )
                 .into_response();

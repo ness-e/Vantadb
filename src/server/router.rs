@@ -189,6 +189,7 @@ pub fn app_with_extra(
         state.api_key.as_ref().map(|k| k.to_string()),
         state.alt_api_key.as_ref().map(|k| k.to_string()),
         state.jwt_secret.as_ref().map(|k| k.to_string()),
+        state.allow_insecure,
         state.rbac_config.clone(),
         rbac,
         &state.trusted_proxies,

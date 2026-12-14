@@ -86,6 +86,7 @@ fn server_state(
             ..Default::default()
         },
         trusted_proxies: Vec::new(),
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::cli_server::ActivityTracker::new()),
     })
@@ -434,6 +435,7 @@ fn two_tenant_state_with_audit(audit: Option<&std::path::Path>) -> Arc<ServerSta
             roles,
         },
         trusted_proxies: Vec::new(),
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::cli_server::ActivityTracker::new()),
     })
@@ -822,6 +824,7 @@ async fn read_only_scoped_role_can_search_own_namespace() {
             roles,
         },
         trusted_proxies: Vec::new(),
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::cli_server::ActivityTracker::new()),
     });

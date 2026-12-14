@@ -1934,6 +1934,7 @@ mod tests {
             jwt_secret: None,
             rbac_config: crate::config::RbacConfig::default(),
             trusted_proxies: Vec::new(),
+            allow_insecure: true,
             conversation_trigger: None,
             activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
         });
@@ -1969,6 +1970,7 @@ mod tests {
             jwt_secret: None,
             rbac_config: crate::config::RbacConfig::default(),
             trusted_proxies: Vec::new(),
+            allow_insecure: true,
             conversation_trigger: None,
             activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
         });

@@ -1998,9 +1998,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Bearer token authentication. If `api_key` is configured in Config,
-        all requests to `/api/*` endpoints must include this header.
-        Use the environment variable `VANTADB_API_KEY` to set the key.
+        Bearer token authentication. If `api_key` (or `jwt_secret`) is
+        configured in Config, all requests to `/api/*` endpoints must include
+        this header. Use the environment variable `VANTADB_API_KEY` to set the
+        key. Without either credential the server fails closed (`401`) unless
+        the explicit dev override `--allow-insecure` is set.
     userKey:
       type: apiKey
       in: header
@@ -2011,7 +2013,8 @@ components:
         `USER_KEY_HEADER`). Resolution is deny-by-default: a missing or
         unknown key fails closed with `401` and the hint
         "Provide a valid x-vanta-user-key header."
-        Not needed for plain Bearer (L1) or service (L2) identities.
+        Not needed for plain Bearer (L1) identities. `x-vanta-service-id`
+        does not grant an identity without a configured service registry.
 
   schemas:
     # ── Core requests ──

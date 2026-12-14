@@ -198,6 +198,12 @@ pub struct ServerState {
     /// Reverse-proxy IPs whose `X-Forwarded-For` header is honored for client
     /// IP resolution. Empty = ignore the header (ConnectInfo is authoritative).
     pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// Dev-only override (`--allow-insecure`, FIND-1044): when no API key or
+    /// JWT secret is configured, [`crate::server::middleware::auth_middleware`]
+    /// rejects every protected request with 401 unless this is set. With it
+    /// set, the server keeps serving unauthenticated (dev mode) and logs a
+    /// warning once. Mirrors [`crate::config::Config::allow_insecure`].
+    pub allow_insecure: bool,
     /// Optional post-save hook for `POST /api/v2/conversations` (MEM-55). `None`
     /// keeps the route purely a thread store (pre-MEM-55 behavior).
     pub conversation_trigger: Option<Arc<dyn ConversationTrigger>>,
@@ -271,6 +277,11 @@ pub struct AuthState {
     /// HS256 secret for JWT Bearer authentication (SRV-06, ADR-039).
     /// `None` disables the JWT fallback in [`crate::server::middleware::auth_middleware`].
     pub jwt_secret: Option<Arc<str>>,
+    /// Dev-only override (FIND-1044): when both [`api_key`](Self::api_key) and
+    /// [`jwt_secret`](Self::jwt_secret) are `None`, the middleware serves
+    /// unauthenticated requests only if this is set; otherwise it fails closed
+    /// with 401. Comes from [`crate::config::Config::allow_insecure`].
+    pub allow_insecure: bool,
     pub(crate) token_role_map: HashMap<String, String>,
     pub(crate) rbac: Arc<Rbac>,
     pub(crate) rate_limiter: Arc<AuthRateLimiter>,
@@ -288,6 +299,7 @@ impl AuthState {
         api_key: Option<String>,
         alt_api_key: Option<String>,
         jwt_secret: Option<String>,
+        allow_insecure: bool,
         rbac_config: RbacConfig,
         rbac: Arc<Rbac>,
         trusted_proxies: &[std::net::IpAddr],
@@ -298,6 +310,7 @@ impl AuthState {
             api_key: api_key.map(|k| Arc::from(k.as_str())),
             alt_api_key: alt_api_key.map(|k| Arc::from(k.as_str())),
             jwt_secret: jwt_secret.map(|k| Arc::from(k.as_str())),
+            allow_insecure,
             token_role_map: rbac_config.token_role_map,
             rbac,
             rate_limiter: Arc::new(AuthRateLimiter::new(5, 60)),
@@ -316,8 +329,13 @@ impl AuthState {
 pub enum AuthIdentity {
     /// Bare valid Bearer token — transport-level identity (L1 only).
     Transport,
-    /// L2: valid Bearer + `x-vanta-service-id` — service credential
-    /// (admin-level, Vanta memory engine `Bearer + n` semantics).
+    /// L2: valid Bearer + a *registered* `x-vanta-service-id` — service
+    /// credential (admin-level, Vanta memory engine `Bearer + n` semantics).
+    ///
+    /// Reserved (FIND-1044): no service registry exists today, so
+    /// `resolve_identity` never yields this variant; a declared service id
+    /// is rejected with 401 instead of being trusted. Restore it when a
+    /// registry is configured.
     Service { service_id: String },
     /// L3: valid Bearer + `x-vanta-user-key` resolved against the `user`
     /// entity collection — the caller is a known user.
@@ -582,6 +600,10 @@ pub fn client_ip(req: &axum::extract::Request, trusted_proxies: &[std::net::IpAd
 /// Resolve the auth identity from headers: L3 (user-key) wins over L2
 /// (service-id); neither present → bare transport identity.
 ///
+/// L2 is registry-gated (FIND-1044): with no service registry configured, a
+/// declared `x-vanta-service-id` is rejected (`unregistered_service_id`) and
+/// never yields [`AuthIdentity::Service`].
+///
 /// Any resolution failure yields 401 (fail closed — internal state is never
 /// leaked to the caller).
 pub(crate) fn resolve_identity(
@@ -616,10 +638,16 @@ pub(crate) fn resolve_identity(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(service_id) = service_id {
-        return Ok(AuthIdentity::Service {
-            service_id: service_id.to_string(),
-        });
+    if service_id.is_some() {
+        // FIND-1044: a service id is only meaningful against a registry, and
+        // none is configured today. Never mint an identity from the header
+        // alone (anyone holding the shared Bearer could impersonate any
+        // service): fail closed exactly like an unknown user key. A future
+        // registry restores L2 here.
+        return Err((
+            axum::http::StatusCode::UNAUTHORIZED,
+            "unregistered_service_id",
+        ));
     }
 
     Ok(AuthIdentity::Transport)

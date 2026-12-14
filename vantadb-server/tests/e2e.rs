@@ -241,6 +241,7 @@ async fn test_e2e_persistence_across_restart() {
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::server::ActivityTracker::new()),
     });
@@ -1063,6 +1064,7 @@ async fn test_e2e_search_abstention_signal_and_v2_fields() {
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::server::ActivityTracker::new()),
     });

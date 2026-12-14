@@ -66,8 +66,9 @@ fn auth_state(
 ) -> AuthState {
     AuthState::new(
         api_key,
-        None, // alt_api_key
-        None, // jwt_secret
+        None,  // alt_api_key
+        None,  // jwt_secret
+        false, // allow_insecure (irrelevant to resolve_identity)
         RbacConfig::default(),
         Arc::new(Rbac::new()),
         &[],
@@ -160,19 +161,18 @@ fn resolve_identity_l3_user_key_wins() {
 }
 
 #[test]
-fn resolve_identity_l2_service_id() {
+fn resolve_identity_unregistered_service_id_fails_closed() {
+    // FIND-1044: no service registry exists, so a declared service id must
+    // never mint an identity (anyone with the shared Bearer could impersonate
+    // any service). It fails closed exactly like an unknown user key.
     let auth = auth_state(Some("sk-test".into()), None, None);
-    let identity = resolve_identity(
+    let err = resolve_identity(
         &get_request("/api/v2/health", &[(SERVICE_ID_HEADER, "svc-1")]),
         &auth,
     )
-    .expect("resolve");
-    assert_eq!(
-        identity,
-        AuthIdentity::Service {
-            service_id: "svc-1".into()
-        }
-    );
+    .unwrap_err();
+    assert_eq!(err.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(err.1, "unregistered_service_id");
 }
 
 #[test]
@@ -249,6 +249,18 @@ async fn http_get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u1
 }
 
 fn server_state(storage: Arc<StorageEngine>, api_key: Option<&str>) -> Arc<ServerState> {
+    // Dev default for the pre-FIND-1044 tests: no credentials means the
+    // middleware's explicit dev override is on. Fail-closed cases go through
+    // `server_state_with_auth(..., allow_insecure: false)`.
+    server_state_with_auth(storage, api_key, None, true)
+}
+
+fn server_state_with_auth(
+    storage: Arc<StorageEngine>,
+    api_key: Option<&str>,
+    jwt_secret: Option<&str>,
+    allow_insecure: bool,
+) -> Arc<ServerState> {
     let db = Embedded::from_engine(storage.clone());
     Arc::new(ServerState {
         storage,
@@ -257,9 +269,10 @@ fn server_state(storage: Arc<StorageEngine>, api_key: Option<&str>) -> Arc<Serve
         pool: Arc::new(ConnectionPool::new(4, Duration::from_millis(100))),
         api_key: api_key.map(Arc::from),
         alt_api_key: None,
-        jwt_secret: None,
+        jwt_secret: jwt_secret.map(Arc::from),
         rbac_config: RbacConfig::default(),
         trusted_proxies: Vec::new(),
+        allow_insecure,
         conversation_trigger: None,
         activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
     })
@@ -282,6 +295,7 @@ fn server_state_with_alt_rbac(
         jwt_secret: None,
         rbac_config,
         trusted_proxies: Vec::new(),
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
     })
@@ -321,8 +335,112 @@ async fn auth_l1_rejects_wrong_token() {
     assert_eq!(status, 401, "wrong Bearer must be rejected: {body}");
 }
 
+// ── FIND-1044: credential matrix and fail-closed default ──
+
+/// No `api_key` and no `jwt_secret`: nothing can authenticate, so the
+/// middleware must fail closed (401) instead of serving the request.
 #[tokio::test]
-async fn auth_l2_service_id_grants_admin() {
+async fn auth_no_credentials_fails_closed_with_401() {
+    let state = server_state_with_auth(in_memory_storage(None), None, None, false);
+    let addr = spawn(state).await;
+
+    let (status, body) = http_get(addr, "/api/v2/health", &[]).await;
+    assert_eq!(status, 401, "no credentials must be rejected: {body}");
+
+    // A Bearer the server cannot validate must not pass either.
+    let (status, body) = http_get(
+        addr,
+        "/api/v2/health",
+        &[(header::AUTHORIZATION.as_str(), "Bearer anything")],
+    )
+    .await;
+    assert_eq!(status, 401, "unverifiable Bearer must be rejected: {body}");
+}
+
+/// The explicit dev override keeps the server usable locally.
+#[tokio::test]
+async fn auth_no_credentials_with_insecure_flag_serves() {
+    let state = server_state_with_auth(in_memory_storage(None), None, None, true);
+    let addr = spawn(state).await;
+    let (status, body) = http_get(addr, "/api/v2/health", &[]).await;
+    assert_eq!(status, 200, "dev-insecure must serve: {body}");
+}
+
+/// `/health` is liveness: it stays public even when auth is fail-closed.
+#[tokio::test]
+async fn auth_health_stays_public_when_fail_closed() {
+    let state = server_state_with_auth(in_memory_storage(None), None, None, false);
+    let addr = spawn(state).await;
+    let (status, _) = http_get(addr, "/health", &[]).await;
+    assert_eq!(status, 200, "/health must never require credentials");
+}
+
+/// JWT configured alone (no API key) still enforces Bearer auth (FIND-346).
+#[tokio::test]
+async fn auth_jwt_only_enforces_bearer() {
+    let state = server_state_with_auth(in_memory_storage(None), None, Some(SRV06_SECRET), false);
+    let addr = spawn(state).await;
+
+    let token = mint_srv06_jwt("svc-jwt", 3600, SRV06_SECRET);
+    let (status, body) = http_get(
+        addr,
+        "/api/v2/health",
+        &[(header::AUTHORIZATION.as_str(), &format!("Bearer {token}"))],
+    )
+    .await;
+    assert_eq!(status, 200, "valid JWT alone must pass: {body}");
+
+    let (status, body) = http_get(addr, "/api/v2/health", &[]).await;
+    assert_eq!(status, 401, "missing Bearer must be rejected: {body}");
+
+    let (status, body) = http_get(
+        addr,
+        "/api/v2/health",
+        &[(header::AUTHORIZATION.as_str(), "Bearer sk-not-configured")],
+    )
+    .await;
+    assert_eq!(
+        status, 401,
+        "an API-key-shaped Bearer is not accepted when no api_key is configured: {body}"
+    );
+}
+
+/// Both credentials configured: either one authorizes.
+#[tokio::test]
+async fn auth_api_key_and_jwt_accept_either_credential() {
+    let state = server_state_with_auth(
+        in_memory_storage(None),
+        Some("sk-test"),
+        Some(SRV06_SECRET),
+        false,
+    );
+    let addr = spawn(state).await;
+    let token = mint_srv06_jwt("svc-jwt", 3600, SRV06_SECRET);
+
+    for bearer in ["sk-test".to_string(), token] {
+        let (status, body) = http_get(
+            addr,
+            "/api/v2/health",
+            &[(header::AUTHORIZATION.as_str(), &format!("Bearer {bearer}"))],
+        )
+        .await;
+        assert_eq!(status, 200, "either credential must pass: {body}");
+    }
+
+    let (status, body) = http_get(
+        addr,
+        "/api/v2/health",
+        &[(header::AUTHORIZATION.as_str(), "Bearer wrong")],
+    )
+    .await;
+    assert_eq!(status, 401, "an unknown Bearer must be rejected: {body}");
+}
+
+#[tokio::test]
+async fn auth_l2_service_id_is_rejected_without_registry() {
+    // FIND-1044: `Service` identity requires a configured registry; with none,
+    // the header is rejected (401) instead of being trusted. Updated from
+    // `auth_l2_service_id_grants_admin`, which pinned the vulnerable behavior.
     let state = server_state(in_memory_storage(None), Some("sk-test"));
     let addr = spawn(state).await;
     let (status, body) = http_get(
@@ -334,7 +452,10 @@ async fn auth_l2_service_id_grants_admin() {
         ],
     )
     .await;
-    assert_eq!(status, 200, "Bearer + service-id must pass: {body}");
+    assert_eq!(
+        status, 401,
+        "Bearer + unregistered service-id must be rejected: {body}"
+    );
 }
 
 #[tokio::test]
@@ -633,20 +754,9 @@ fn server_state_with_jwt(
     api_key: Option<&str>,
     jwt_secret: Option<&str>,
 ) -> Arc<ServerState> {
-    let db = Embedded::from_engine(storage.clone());
-    Arc::new(ServerState {
-        storage,
-        db,
-        circuit_breaker: Arc::new(CircuitBreaker::new(5, Duration::from_secs(30))),
-        pool: Arc::new(ConnectionPool::new(4, Duration::from_millis(100))),
-        api_key: api_key.map(Arc::from),
-        alt_api_key: None,
-        jwt_secret: jwt_secret.map(Arc::from),
-        rbac_config: RbacConfig::default(),
-        trusted_proxies: Vec::new(),
-        conversation_trigger: None,
-        activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
-    })
+    // Credentials are always configured in these tests; strict mode keeps the
+    // fixture honest about the production default.
+    server_state_with_auth(storage, api_key, jwt_secret, false)
 }
 
 #[tokio::test]

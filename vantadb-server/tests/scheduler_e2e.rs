@@ -144,6 +144,7 @@ fn build_state(
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: trigger,
         activity_tracker: Arc::new(vantadb::server::ActivityTracker::new()),
     })
@@ -232,6 +233,11 @@ async fn e2e_capture_flows_to_l1_via_run_with_hooks() {
         storage_path: dir.path().join("db").to_string_lossy().into_owned(),
         host: "127.0.0.1".to_string(),
         port,
+        // No credentials are configured in this test: it exercises the memory
+        // capture path through the real bootstrap, so it opts into the
+        // explicit dev-insecure mode (FIND-1044) instead of tripping the
+        // middleware's fail-closed default.
+        allow_insecure: true,
         ..Default::default()
     };
 

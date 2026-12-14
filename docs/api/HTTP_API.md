@@ -27,20 +27,23 @@ Default: `http://127.0.0.1:8080`
 
 ## Authentication
 
-Endpoints under `/api/` require a Bearer token if `api_key` is configured:
+Endpoints under `/api/` require a Bearer token when `api_key` (or `jwt_secret`) is configured:
 
 ```
 Authorization: Bearer <VANTADB_API_KEY>
 ```
 
-Without an API key (dev mode), requests pass through unauthenticated.
+Without an API key **and** without a JWT secret the server fails closed: protected
+requests are rejected with `401`. The explicit dev override `--allow-insecure`
+(`allow_insecure: true`) restores unauthenticated local serving and logs a warning
+once. `/health` is always public (liveness).
 
 ### Three identity levels
 
 | Level | Credential | Notes |
 |-------|-----------|-------|
 | **L1 — transport** | `Authorization: Bearer <token>` | The token is matched against `api_key` / `alt_api_key` (or a JWT via `jwt_secret`). |
-| **L2 — service** | Bearer token mapped to a service principal | Resolved by the auth middleware; authorizes downstream via its principal. |
+| **L2 — service** | Bearer token **plus** `x-vanta-service-id: <id>` | Registry-gated: a service id is only honored against a configured service registry. None exists today, so the header is rejected with `401` and never grants an identity. |
 | **L3 — user** | Bearer token **plus** `x-vanta-user-key: <user key>` | The key is resolved against the `user` principal (`src/server/state.rs`, `USER_KEY_HEADER`). Resolution is **deny-by-default**: a missing or unknown key fails closed with `401` and the hint `"Provide a valid x-vanta-user-key header."` |
 
 `x-vanta-user-key` is declared as the `userKey` security scheme in

@@ -268,6 +268,14 @@ pub async fn spawn_writer_http(storage: Arc<StorageEngine>) -> std::io::Result<(
         jwt_secret: config.jwt_secret.as_deref().map(std::sync::Arc::from),
         rbac_config: config.rbac_config.clone(),
         trusted_proxies: config.trusted_proxies.clone(),
+        // FIND-1044: this writer listener is loopback-only (ephemeral port,
+        // reachable solely through the discovery file) and the MCP server
+        // itself already serves unauthenticated when no key is configured
+        // (`server.rs` parity check). Keep that posture explicitly instead of
+        // inheriting the core server's fail-closed default, which would break
+        // default MCP usage; a configured key still enforces Bearer auth.
+        allow_insecure: config.allow_insecure
+            || (config.api_key.is_none() && config.jwt_secret.is_none()),
         conversation_trigger: None,
         activity_tracker: std::sync::Arc::new(vantadb::server::ActivityTracker::new()),
     });

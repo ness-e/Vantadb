@@ -66,6 +66,7 @@ pub fn build_server_state_with(
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb_server::server::ActivityTracker::new()),
     });

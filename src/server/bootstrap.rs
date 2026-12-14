@@ -95,7 +95,10 @@ fn log_security_mode(config: &Config) {
         (true, true) => "Bearer token auth ✓ (forced)",
         (true, false) => "Bearer token auth ✓",
         (false, true) => "ERROR: require_auth but no key configured",
-        (false, false) => "No auth (dev mode)",
+        // FIND-1044: without credentials the middleware fails closed unless
+        // the dev override is explicit — say which one is in effect.
+        (false, false) if config.allow_insecure => "No auth (dev mode, --allow-insecure)",
+        (false, false) => "No auth configured: requests will be rejected (401)",
     };
 
     let rate_status = if config.rate_limit_rpm == 0 {
@@ -440,6 +443,7 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
         jwt_secret,
         rbac_config,
         trusted_proxies: config.trusted_proxies.clone(),
+        allow_insecure: config.allow_insecure,
         conversation_trigger,
         activity_tracker: activity_tracker.clone(),
     });

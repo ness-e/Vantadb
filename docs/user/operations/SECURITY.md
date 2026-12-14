@@ -305,7 +305,7 @@ Authorization: Bearer <token>
 ```
 
 - Uses constant-time comparison (`subtle::ConstantTimeEq`) to prevent timing attacks
-- When no key is configured, the server runs without authentication (development mode)
+- When no key and no JWT secret are configured, the server **fails closed**: protected requests are rejected with `401` unless the explicit dev override `--allow-insecure` is set (then it serves unauthenticated and warns once)
 - When `VANTADB_REQUIRE_AUTH=true` is set and no key is configured, the server fails to start, preventing accidental unauthenticated exposure.
 - Token authentication is required for all endpoints except `/health`
 
@@ -448,6 +448,16 @@ configure an API key", with the user responsible for closing the bind host
 themselves. VantaDB flips this: the unsafe default is not a valid
 configuration. See the [competitive positioning table in
 `docs/api/HTTP_API.md`](../../api/HTTP_API.md#positioning-vs-other-vector-databases).
+
+### Fail-closed auth middleware
+
+Even when the server starts (e.g. on a loopback bind), the auth middleware
+never serves a protected request silently when no credentials exist: with
+neither `api_key` nor `jwt_secret` configured, every `/api/*` request gets
+`401` unless `--allow-insecure` is passed (FIND-1044). `/health` stays public.
+The `x-vanta-service-id` header never mints an identity on its own: it is only
+honored against a configured service registry (none exists today) and is
+rejected with `401` otherwise.
 
 ### Rate-limit fail-closed
 

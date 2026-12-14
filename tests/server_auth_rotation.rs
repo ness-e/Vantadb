@@ -50,6 +50,7 @@ fn server_state(
         jwt_secret: None,
         rbac_config: RbacConfig::default(),
         trusted_proxies: Vec::new(),
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(vantadb::cli_server::ActivityTracker::new()),
     })
