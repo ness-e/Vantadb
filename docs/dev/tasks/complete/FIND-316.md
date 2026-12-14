@@ -129,6 +129,8 @@ Task: contrato + fmt/clippy/nextest acotados. Commit: atómico vía `git-commit-
 - **Ronda 3:** ✅ **approve** — sin issues tras examen exhaustivo; fixes verificados en código por el revisor con checks propios (227 tests, clippy, fmt). Veredicto degradado por mismo-modelo (ver nota de independencia): válido para commit local; merge a main exige segunda revisión independiente u humana.
 - **Veredicto:** ✅ approve (degradado declarado)
 
+- **Waiver del owner (2026-12-14):** review P2-01 degradada (mismo modelo, contexto fresco) aceptada por el owner con el mismo waiver de FIND-1051. Approve en ronda 3 tras 2 rondas changes-required con fixes verificados (253 tests + clippy). Merge a main exige segunda revision independiente o humana.
+
 ## Notas
 - Gate D: disparado por símbolos públicos nuevos; resuelto por Spec (encargo del plan con hipótesis y decisiones por evidencia) sin STOP — contexto subagente no interactivo; declarado aquí y en RESULTADO.
 

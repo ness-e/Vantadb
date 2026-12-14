@@ -7,6 +7,7 @@ description: "Segundo lote de 20 tareas de código del workspace, cada una verif
 
 # Plan de Ejecución: backlog de código workspace 2 (20 tareas con Paso 0 verificado)
 
+> **Campaign ID:** 10365a92-7ffd-420a-9a72-e0eb69b92c88
 > **Inicio:** 2026-12-14
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-14) — filas `FIND-284`, `FIND-316`, `FIND-1051`, `FIND-1054`, `FIND-1044`, `FIND-529`, `FIND-403`, `FIND-980`, `FIND-266`, `FIND-189`, `FIND-215`, `FIND-704`, `FIND-1035`, `FIND-1052`, `FIND-1060`, `FIND-1056`, `FIND-1037`, `FIND-1046`, `FIND-494`, `FIND-1040` de [Backlog.md](../Backlog.md)
@@ -64,9 +65,9 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-284 | 0 | `src/sdk/api/memory.rs` | — | `put_batch` conserva el invariante anti-deadlock DUR-03 con medición `canonical_p99` sin regresión | `docs/dev/tasks/FIND-284.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-316 | 0 | `src/parser/grammar.rs` · `src/physical_plan/aggregate.rs` · `src/query.rs` | — | `AVG/MIN/MAX/HAVING`, `GROUP BY` multi-campo y paginación de grupos con tests y rechazos loud coherentes | `docs/dev/tasks/FIND-316.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-1051 | 0 | `tests/security.rs` · `tests/security/security_audit.rs` | — | cada aserción tautológica pina un contrato falsable (`Err` exacto u `Ok` con invariante) | `docs/dev/tasks/FIND-1051.md` | 1d | 🟡 2-4h | 🟡 Media | 🟦 | ⬜ PENDING |
+| FIND-284 | 0 | `src/sdk/api/memory.rs` | — | `put_batch` conserva el invariante anti-deadlock DUR-03 con medición `canonical_p99` sin regresión | `docs/dev/tasks/FIND-284.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-316 | 0 | `src/parser/grammar.rs` · `src/physical_plan/aggregate.rs` · `src/query.rs` | — | `AVG/MIN/MAX/HAVING`, `GROUP BY` multi-campo y paginación de grupos con tests y rechazos loud coherentes | `docs/dev/tasks/FIND-316.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-1051 | 0 | `tests/security.rs` · `tests/security/security_audit.rs` | — | cada aserción tautológica pina un contrato falsable (`Err` exacto u `Ok` con invariante) | `docs/dev/tasks/FIND-1051.md` | 1d | 🟡 2-4h | 🟡 Media | 🟦 | ✅ COMPLETED |
 | FIND-1044 | 0 | `src/server/middleware.rs` · `src/server/state.rs` | — | sin credenciales el server no sirve requests (salvo flag dev explícito) y un `service-id` no registrado no autentica | `docs/dev/tasks/FIND-1044.md` | 1d | 🟡 4-8h | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-1054 | 1 | `src/backends/fjall_backend.rs` | — | un panic dentro del bloque `unsafe` restaura el slot (RAII) y un test con failpoint lo demuestra | `docs/dev/tasks/FIND-1054.md` | 1d | 🟢 4-6h | 🟡 Media | 🟧 | ⬜ PENDING |
 | FIND-529 | 1 | `src/parser/mod.rs` (tests) · `tests/fuzz_proptest.rs` | — | el contrato loud de `WHERE` mal formado queda pineado a nivel `parse_statement` y (opcional) property test de no-panic | `docs/dev/tasks/FIND-529.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ⬜ PENDING |
@@ -610,3 +611,42 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 - **Paso 0 (2026-12-14):** 20/20 digests por subagente read-only. Premisas **refutadas o re-definidas**: FIND-529 (contrato loud ya existe → queda fijar 2 asserts + property test), FIND-403 (solo `tui` sin cobertura externa), FIND-1054 (error arms sí restauran → el hueco es unwinding), FIND-1060 (no son 3 clones completos), FIND-215 (el bench no enlaza el binario), FIND-704 (HF cache refutado), FIND-1052 (abort no destructivo y salvage ya existe → decisión de política). El resto: VERIFICADAS.
 - **plan-adjust [2026-12-14]:** las 20 filas pasan a ✅ DO con alcance ajustado por evidencia; ninguna se descarta (regla del lote).
 - **Waves por solape de fichero:** FIND-1054→FIND-1056 (fjall_backend.rs), FIND-189→FIND-1035 (wal.rs), FIND-1046→FIND-494 (index/graph/core.rs), FIND-284→FIND-266 (sdk/api/memory.rs).
+
+~~~text
+=== RECITATION FIND-284 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-284: angostar la sección crítica de put_batch (DUR-03) con medición
+Estado: completed
+Última acción: Decisión documentada (no tocar el lock) + orden purge_lock en Regla 8 (.opencode 17e67f7) y wiki tracked; review R3 approve; commit local c0631772a
+Resultado: OK
+Próxima acción: Orquestador: registrar FIND-284-A/B/C en Backlog y texto propuesto en fila plan:100 (server-owned); siguiente tarea FIND-316
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test edge_cases --ignore-default-filter -E 'test(put_batch)' -> 2 passed; --lib -E 'test(put_batch)' -> 15 passed; cargo fmt --check OK; clippy -p vantadb --lib --tests -- -D warnings OK (worktree limpio HEAD 493fc7385). evidencia: claim 'guard no angostable sin romper DUR-03' evidencia src/sdk/api/memory.rs:2032-2041 + impl_text_index.rs:252 confianza alta; claim 'canonical_p99 no ejerce purge_lock' evidencia benches/canonical_p99.rs:8,44 confianza alta. artefactos: docs/dev/tasks/FIND-284.md, docs/wiki/architecture/concurrency.md. invariantes: DUR-03 guard único :2041->fin; orden purge_lock->insert_lock. deuda: FIND-284-A bench SDK, FIND-284-B pin r3 batch, FIND-284-C liberar audit loop :2263 (registrar en Backlog = server). queda_pendiente: registro server de A/B/C y fila plan:100.
+Próxima tarea si completa: FIND-316
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1051 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1051: aserciones tautologicas is_ok()||is_err() en tests de seguridad pinan contratos falsables
+Estado: completed
+Última acción: Commit local 481dad01 (tests/security.rs, tests/security/security_audit.rs, task file, docs/index.md regenerado); review P2-01 approve; rg tautologias -> 0.
+Resultado: OK
+Próxima acción: Orquestador: barrer rename docs/dev/tasks/FIND-1051.md -> complete/ si el server lo movio; candidatos FIND: nextest audit excluye security_audit (.config/nextest.toml:81), finitud solo-batch en vectores, tautologias wasm_tests.rs:1765 y ops.rs:55.
+Contrato: verificacion: campaign_verify_cmd cargo clippy -p vantadb --tests -D warnings PASS (38.9s); campaign_verify_cmd cargo nextest run --profile audit -p vantadb --ignore-default-filter -E 'binary(security) or binary(security_audit)' PASS 37 tests; rg tautologias -> 0 matches (exit 1). evidencia: claim=12 tautologias pineadas con Err exacto u Ok invariante; evidencia=tests/security.rs+tests/security/security_audit.rs en HEAD 481dad01 + sondeo previo descartado; confianza=alta. artefactos: docs/dev/tasks/FIND-1051.md. invariantes: ningun test condicional que omita asserts; WIP ajeno (src/parser, planner) intacto. deuda: mensaje zero-norm para NaN/Inf caracterizado con DEBT en codigo (FIND candidato, sin cambio de produccion). queda_pendiente: barrido rename task file por orquestador (precedente FIND-284).
+Próxima tarea si completa: FIND-1044
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-316 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-316 — agregaciones avanzadas IQL (AVG/MIN/MAX/HAVING, multi-field GROUP BY, paginación de grupos)
+Estado: completed
+Última acción: Implementadas AVG/MIN/MAX/HAVING/GROUP BY compuesto/paginación de grupos + fix planner Limit tras Aggregate; review adversarial 3 rondas approve degradado; commit local 980643e69
+Resultado: OK
+Próxima acción: Orquestador: segunda revisión independiente (modelo distinto) antes de PR a main por review degradada mismo-modelo; FIND-316d (AS OF pre-agregación) queda como deuda loud documentada
+Contrato: verificacion: cargo nextest --profile audit -p vantadb --lib -E 'test(parser) or test(aggregate) or test(aggregation) or test(avg) or test(having) or test(multi_group) or test(planner)' 253 passed; --test parser 5 + joins 21 + public_api 8 passed; clippy -p vantadb --lib --tests -D warnings OK; fmt --check OK; workspace check OK. evidencia: claim=premisa confirmada en HEAD (0 AVG/HAVING) evidencia=rg en HEAD + review H-07 confianza=alta; claim=contrato AVG/MIN/MAX/HAVING/multi/paginación evidencia=tests executor+aggregate nuevos confianza=alta. artefactos: docs/dev/tasks/FIND-316.md, commit 980643e69. invariantes: queries WIRE-13 idénticas; AS OF+agg error estable; caps FIND-561 intactos. deuda: FIND-316d AS OF pre-agregación rechazado loud (documentado en IQL.md y task file). queda_pendiente: revisión independiente pre-merge (review degradada).
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~

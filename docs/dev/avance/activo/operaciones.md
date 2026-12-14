@@ -3123,3 +3123,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** ciclo completo de la config MCP inyectada en IDEs: desvincular, auditar (con errores por cliente visibles) y no adivinar cliente en un borrado.
 - **Resultado:** ✅
 - **Commit:** 197aa1890 + f753397e5 + 88fbecbf2
+
+### FIND-1051: aserciones tautologicas en tests de seguridad pineadas a contratos falsables
+- **Fecha:** 2026-12-14
+- **Objetivo:** que los 12 tests de security/security_audit que aceptaban cualquier Result puedan fallar de verdad (Err exacto u Ok con invariante).
+- **Resultado:** ✅
+- **Commit:** 481dad01d
