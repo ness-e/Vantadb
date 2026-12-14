@@ -3099,3 +3099,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** setup_time_ms simetrico en los 5 engines; el ingest solo contiene las llamadas de insercion.
 - **Resultado:** ✅
 - **Commit:** 777a4b9c9 + 04397c2e0
+
+### FIND-315: el bench BEIR fuerza HNSW en SciFact (flat_threshold=0 por defecto)
+- **Fecha:** 2026-12-13
+- **Objetivo:** que el numero publicado mida el grafo HNSW y no el escaneo exacto, con procedencia honesta en el reporte.
+- **Resultado:** ✅
+- **Commit:** ce65acd93 + 538fe602e
