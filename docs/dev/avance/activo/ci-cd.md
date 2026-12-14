@@ -1774,3 +1774,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** el inventario CycloneDX de la release cubre tambien el paquete npm publicado `vantadb`.
 - **Resultado:** ✅
 - **Commit:** 024e36bb4 + fff0e04bd
+
+### FIND-980: los 3 gates de release miran lo que anuncian
+- **Fecha:** 2026-12-14
+- **Objetivo:** manifest vs crates publish=false, contenido de los .sha256 y entradas link del lock, cada uno con negativo sembrado.
+- **Resultado:** ✅
+- **Commit:** 29516d242

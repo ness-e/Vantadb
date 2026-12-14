@@ -72,8 +72,8 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-1054 | 1 | `src/backends/fjall_backend.rs` | — | un panic dentro del bloque `unsafe` restaura el slot (RAII) y un test con failpoint lo demuestra | `docs/dev/tasks/FIND-1054.md` | 1d | 🟢 4-6h | 🟡 Media | 🟧 | ✅ COMPLETED |
 | FIND-529 | 1 | `src/parser/mod.rs` (tests) · `tests/fuzz_proptest.rs` | — | el contrato loud de `WHERE` mal formado queda pineado a nivel `parse_statement` y (opcional) property test de no-panic | `docs/dev/tasks/FIND-529.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ✅ COMPLETED |
 | FIND-403 | 1 | `src/tui` · `src/utils` · `src/shred` · `src/skills` (tests) | feature `tui` para el REPL | hay tests externos de la lógica pura de `utils` y del REPL de `tui`; humo donde ya hay inline | `docs/dev/tasks/FIND-403.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-980 | 1 | `release-manifest.json` · `scripts/verify-release.ps1` · `scripts/docs/sync-workspace-version.mjs` | — | los 3 gates miran lo que anuncian, con negativo sembrado por instancia | `docs/dev/tasks/FIND-980.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-266 | 1 | `vantadb-mcp/src/handlers/tools.rs` · `src/sdk/api/memory.rs` · `src/wal_sharded.rs` | — | la tool MCP `wal_verify` da el mismo veredicto que `vanta-cli verify`, con smoke de cadena limpia y corrompida | `docs/dev/tasks/FIND-266.md` | 1d | 🟡 1d | 🟡 P2 | 🟨 | ⬜ PENDING |
+| FIND-980 | 1 | `release-manifest.json` · `scripts/verify-release.ps1` · `scripts/docs/sync-workspace-version.mjs` | — | los 3 gates miran lo que anuncian, con negativo sembrado por instancia | `docs/dev/tasks/FIND-980.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-266 | 1 | `vantadb-mcp/src/handlers/tools.rs` · `src/sdk/api/memory.rs` · `src/wal_sharded.rs` | — | la tool MCP `wal_verify` da el mismo veredicto que `vanta-cli verify`, con smoke de cadena limpia y corrompida | `docs/dev/tasks/FIND-266.md` | 1d | 🟡 1d | 🟡 P2 | 🟨 | ✅ COMPLETED |
 | FIND-1056 | 2 | `src/backends/fjall_backend.rs` | — | `scan` no retiene el `RwLock` mientras materializa (snapshot clonado del keyspace) | `docs/dev/tasks/FIND-1056.md` | 1d | 🟢 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-189 | 2 | `src/wal.rs` · `benches/wal_throughput.rs` | — | el coste del hash-chain queda aislado con A/B medido y sin opt-out silencioso | `docs/dev/tasks/FIND-189.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-215 | 2 | `Cargo.toml` · `benches/canonical_p99.rs` | — | la decisión del allocator default queda documentada con medición `canonical_p99` (o se mantiene opt-in con números) | `docs/dev/tasks/FIND-215.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
@@ -699,5 +699,35 @@ artefactos: src/backends/fjall_backend.rs, docs/dev/tasks/FIND-1054.md
 invariantes: mismo contrato de traits; brazos Err y camino feliz iguales; RwLock<Option<FjallInner>> con read_inner() mapeado
 deuda: review no independiente (waiver owner); segunda revision recomendada
 Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-980 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-980: los 3 gates miran lo que anuncian (manifest, sha256, lock links)
+Estado: completed
+Última acción: Review vanta-review ronda 2 approve (mismo modelo, no independiente por modelo, declarado; waiver del owner del run). Commit 29516d242; self-test 21/21, --check 26/26, harness 14/14.
+Resultado: OK
+Próxima acción: En curso: FIND-403, FIND-266; cola de cierres (980) y del plan
+Contrato: verificacion: self-test 21/21, --check 26/26, matriz de 7 fixtures, verify-release real v0.9.0 en vivo (revisor)
+evidencia: 13 crates publish=false vs documented_only 2; sidecars solo presencia; lock leia 2 de 6 entradas propias
+artefactos: scripts/verify-release.ps1, scripts/docs/sync-workspace-version.mjs, docs/dev/workflow/PUBLISH.md, docs/dev/tasks/FIND-980.md
+invariantes: positivos verdes (manifiesto real, harness 14/14, PowerShell 5.1); workflow de release sin cambios
+deuda: follow-ups opcionales en Notas del task file (declarar todo crate publicable; fixtures en docs-gates.yml)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-266 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-266: MCP sin verify del WAL hash-chain (tool read-only `wal_verify`)
+Estado: completed
+Última acción: Cerrada: commits locales 71f7adbb4 (tool+SDK+tests+docs) y 0a30752cf (avance). Review P2-01 APPROVE tras aplicar 2 changes required (catálogo 96→97 medido; contrato a `wal_chain`).
+Resultado: OK
+Próxima acción: ninguna — tarea cerrada; handoff a FIND-189
+Contrato: verificacion: cargo nextest run -p vantadb wal_chain -> 12 passed; -p vantadb-mcp --test test_wal_verify -> 2 passed; -p vantadb-mcp --test mcp_tests -> 127 passed; -p vantadb-mcp --no-fail-fast -> 368 passed; cargo clippy -p vantadb -p vantadb-mcp --tests -- -D warnings -> 0; cargo fmt --check -> 0; cargo check -p vantadb --no-default-features --features fjall -> 0 (verificado por el reviewer). evidencia: claim 'tool MCP wal_verify con paridad de veredicto al CLI' evidencia vantadb-mcp/src/handlers/tools.rs:225,2194 + src/wal.rs:1982 confianza alta; claim 'premisa real (0 hits en HEAD)' evidencia git grep wal_verify HEAD -- vantadb-mcp/src (exit 1) confianza alta. artefactos: docs/dev/tasks/FIND-266.md, docs/api/MCP.md, docs/api/WAL_INTEGRITY.md, docs/api/EMBEDDED_SDK.md. invariantes: verify read-only; veredicto del core (verify_shards); sin unwrap/expect en prod; formato on-disk y replay intactos. deuda: follow-up cli_handlers/wal.rs:188-192,307-311 -> resolve_shard_count (fuera de zona, reportado al orquestador).
+Próxima tarea si completa: FIND-189
 === END RECITATION ===
 ~~~
