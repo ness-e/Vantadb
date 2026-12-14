@@ -18,7 +18,10 @@ use tempfile::tempdir;
 use vantadb::config::Config;
 use vantadb::node::{DistanceMetric, FilterBitset};
 use vantadb::storage::StorageEngine;
-use vantadb::{Embedded, MemoryInput, MemoryListOptions, MemorySearchRequest, UnifiedNode, Value};
+use vantadb::{
+    Embedded, Error, MemoryInput, MemoryListOptions, MemorySearchRequest, QueryResult, UnifiedNode,
+    Value,
+};
 
 fn field_string(value: &str) -> Value {
     Value::String(value.to_string())
@@ -52,13 +55,18 @@ fn security_audit_iql_injection() {
         let dir = tempdir().expect("tempdir");
         let db = Embedded::open(dir.path()).expect("open");
 
+        // Contract (FIND-1051): a 100k string literal is accepted — the
+        // query length has no cap; the insert writes exactly one node.
         let long_payload = "A".repeat(100_000);
-        let iql = format!("INSERT id:1 fields {{ text: \"{long_payload}\" }}");
-        let result = db.query(&iql);
-        assert!(
-            result.is_err() || result.is_ok(),
-            "Extremely long IQL should not panic"
-        );
+        let iql = format!("INSERT NODE#1 TYPE Note {{ text: \"{long_payload}\" }}");
+        match db.query(&iql) {
+            Ok(QueryResult::Write {
+                affected_nodes: 1,
+                node_id: Some(1),
+                ..
+            }) => {}
+            other => panic!("100k-char IQL literal must insert node 1, got {other:?}"),
+        }
     });
 
     harness.execute("IQL: Malformed Syntax No Panic", || {
@@ -233,11 +241,16 @@ fn security_audit_input_validation() {
             cursor: None,
             ..Default::default()
         };
-        let result = db.search(req);
-        assert!(
-            result.is_ok() || result.is_err(),
-            "Dimension-mismatched search should not panic"
-        );
+        // Contract (FIND-1051, precedent FIND-487): a dimension-mismatched
+        // query is a caller mistake — loud DimensionMismatch, never an
+        // empty success.
+        match db.search(req) {
+            Err(Error::DimensionMismatch {
+                expected: 10_000,
+                got: 128,
+            }) => {}
+            other => panic!("expected DimensionMismatch{{10000, 128}}, got {other:?}"),
+        }
     });
 
     harness.execute("Input: NaN and Infinity Values", || {
@@ -289,10 +302,15 @@ fn security_audit_input_validation() {
         input
             .metadata
             .insert("big".into(), Value::String("Y".repeat(50_000)));
-        let result = db.put(input);
-        assert!(
-            result.is_ok() || result.is_err(),
-            "Large payload should not panic"
+        // Contract (FIND-1051): the 512-byte limit applies to keys, not
+        // payloads — a 1M payload and a 50k metadata value round-trip.
+        let record = db
+            .put(input)
+            .expect("1M payload must be accepted (length limits apply to keys)");
+        assert_eq!(record.payload, long_payload);
+        assert_eq!(
+            record.metadata.get("big"),
+            Some(&Value::String("Y".repeat(50_000)))
         );
     });
 

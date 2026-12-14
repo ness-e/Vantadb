@@ -12,7 +12,7 @@ use tempfile::tempdir;
 use vantadb::config::Config;
 use vantadb::node::{DistanceMetric, FilterBitset};
 use vantadb::storage::StorageEngine;
-use vantadb::{Embedded, Error, MemoryInput, MemorySearchRequest, UnifiedNode, Value};
+use vantadb::{Embedded, Error, MemoryInput, MemorySearchRequest, QueryResult, UnifiedNode, Value};
 
 // ── IQL Injection Tests ────────────────────────────────────
 
@@ -98,26 +98,35 @@ mod iql_injection_tests {
             "\u{202E}SELECT id:1", // right-to-left override
             "\u{0000}INSERT id:1", // null (already covered)
         ];
+        // Contract (FIND-1051): non-ASCII/fullwidth/control input is never
+        // normalized into a valid statement — loud IqlParse rejection.
         for iql in &unicode_payloads {
-            let result = db.query(iql);
-            assert!(
-                result.is_err() || result.is_ok(),
-                "Unicode payload should not panic: {:?}",
-                iql
-            );
+            match db.query(iql) {
+                Err(Error::IqlParse { .. }) => {}
+                other => {
+                    panic!("unicode payload must be rejected with IqlParse: {iql:?}, got {other:?}")
+                }
+            }
         }
     }
 
     #[test]
     fn test_iql_extremely_long_query_no_crash() {
         let (db, _dir) = setup_db();
-        let long = "INSERT id:1 fields { text: \"".to_string() + &"A".repeat(100_000) + "\" }";
-        let result = db.query(&long);
-        // Should either parse or fail gracefully — never panic
-        assert!(
-            result.is_err() || result.is_ok(),
-            "Extremely long IQL should not panic"
+        // Contract (FIND-1051): a 100k string literal is accepted — the
+        // query length has no cap; the insert writes exactly one node.
+        let long = format!(
+            "INSERT NODE#1 TYPE Note {{ text: \"{}\" }}",
+            "A".repeat(100_000)
         );
+        match db.query(&long) {
+            Ok(QueryResult::Write {
+                affected_nodes: 1,
+                node_id: Some(1),
+                ..
+            }) => {}
+            other => panic!("100k-char IQL literal must insert node 1, got {other:?}"),
+        }
     }
 
     #[test]
@@ -137,47 +146,56 @@ mod iql_injection_tests {
             input
                 .metadata
                 .insert("injected".to_string(), Value::String(val.to_string()));
-            let result = db.put(input);
-            assert!(
-                result.is_ok() || result.is_err(),
-                "Special value in metadata should not panic: {val}"
+            // Contract (FIND-1051): metadata VALUES are inert data — every
+            // special string is stored verbatim (only metadata keys are
+            // validated: length, NUL, reserved names).
+            let record = db
+                .put(input)
+                .expect("special value in metadata must be accepted as inert data");
+            assert_eq!(
+                record.metadata.get("injected"),
+                Some(&Value::String(val.to_string())),
+                "metadata value must round-trip verbatim: {val}"
             );
-            if let Ok(record) = result {
-                assert_eq!(
-                    record.metadata.get("injected"),
-                    Some(&Value::String(val.to_string()))
-                );
-            }
         }
     }
 
     #[test]
     fn test_iql_invalid_insert_node_id_overflow() {
         let (db, _dir) = setup_db();
-        let overflow = format!("INSERT id:{} fields {{ text: \"hello\" }}", u64::MAX);
-        let result = db.query(&overflow);
-        // Should parse successfully (u64::MAX is valid) but may succeed or fail
-        assert!(
-            result.is_ok() || result.is_err(),
-            "max u64 id should not panic"
-        );
+        // Contract (FIND-1051): u64::MAX fits the u128 node id — the insert
+        // succeeds and reports that exact id (no overflow, no truncation).
+        let overflow = format!("INSERT NODE#{} TYPE Note {{ text: \"hello\" }}", u64::MAX);
+        match db.query(&overflow) {
+            Ok(QueryResult::Write {
+                affected_nodes: 1,
+                node_id: Some(id),
+                ..
+            }) if id == u128::from(u64::MAX) => {}
+            other => panic!("u64::MAX node id must insert verbatim, got {other:?}"),
+        }
     }
 
     #[test]
     fn test_iql_keyword_as_entity_name() {
         let (db, _dir) = setup_db();
-        let keywords = [
-            "FROM id:1->(knows)->id:2",
-            "INSERT id:1 fields { FROM: \"x\" }",
-            "WHERE id:1",
-        ];
-        for iql in &keywords {
-            let result = db.query(iql);
-            // Should parse or fail, but never panic
-            assert!(
-                result.is_ok() || result.is_err(),
-                "Keyword injection should not panic: {iql}"
-            );
+        // Contract table (FIND-1051): a bare keyword cannot start/mangle a
+        // statement (loud IqlParse), but a keyword IS a legal field name.
+        match db.query("FROM id:1->(knows)->id:2") {
+            Err(Error::IqlParse { .. }) => {}
+            other => panic!("bare FROM statement must be rejected, got {other:?}"),
+        }
+        match db.query("INSERT NODE#1 TYPE Note { FROM: \"x\" }") {
+            Ok(QueryResult::Write {
+                affected_nodes: 1,
+                node_id: Some(1),
+                ..
+            }) => {}
+            other => panic!("FROM as field name must insert node 1, got {other:?}"),
+        }
+        match db.query("WHERE id:1") {
+            Err(Error::IqlParse { .. }) => {}
+            other => panic!("bare WHERE statement must be rejected, got {other:?}"),
         }
     }
 }
@@ -333,11 +351,15 @@ mod input_validation_tests {
         input
             .metadata
             .insert("large".to_string(), Value::String("Y".repeat(10_000)));
-        let result = db.put(input);
-        // Should either succeed with large payload or fail gracefully
-        assert!(
-            result.is_ok() || result.is_err(),
-            "Large payload should not panic"
+        // Contract (FIND-1051): the 512-byte limit applies to keys, not
+        // payloads — a 1M payload and a 10k metadata value round-trip.
+        let record = db
+            .put(input)
+            .expect("1M payload must be accepted (length limits apply to keys)");
+        assert_eq!(record.payload, huge_payload);
+        assert_eq!(
+            record.metadata.get("large"),
+            Some(&Value::String("Y".repeat(10_000)))
         );
     }
 
@@ -539,13 +561,18 @@ mod fuzzing_tests {
                 .collect();
             let payload = String::from_utf8_lossy(&bytes);
 
-            let input = MemoryInput::new("fuzz", format!("fuzz-key-{i}"), payload.into_owned());
-            let result = db.put(input);
-            // Random bytes may or may not be valid — but must never panic
-            assert!(
-                result.is_ok() || result.is_err(),
-                "Fuzz iteration {i} caused unexpected result"
-            );
+            // Contract (FIND-1051): a lossy-UTF8 payload is always a valid
+            // String and payloads carry no content validation — every
+            // iteration is accepted and round-trips byte-identical.
+            let payload = payload.into_owned();
+            let record = db
+                .put(MemoryInput::new(
+                    "fuzz",
+                    format!("fuzz-key-{i}"),
+                    payload.clone(),
+                ))
+                .expect("lossy-UTF8 fuzz payload must be accepted");
+            assert_eq!(record.payload, payload, "fuzz iteration {i}");
         }
     }
 
@@ -567,14 +594,37 @@ mod fuzzing_tests {
             (0..1000).map(|_| f32::NAN).collect(),
         ];
 
+        // Contract table (FIND-1051): every corrupt 1-dim vector and the
+        // all-NaN 1000-dim vector are rejected loud; only the finite
+        // 1000-dim vector (index 7) is indexed.
+        // DEBT (FIND candidate): single-insert does not validate finiteness
+        // (only batch_insert does, storage/engine/ops.rs) — NaN/Inf are
+        // rejected indirectly because their L2 norm is non-finite
+        // (index/graph/core.rs), and the message calls that "zero-norm".
+        let accepted = [false, false, false, false, false, false, false, true, false];
         for (i, v) in vectors.iter().enumerate() {
             let node = UnifiedNode::with_vector((i as u64 + 1000).into(), v.clone());
             let result = engine.insert(&node);
-            // Should not panic — may succeed or fail
-            assert!(
-                result.is_ok() || result.is_err(),
-                "Vector variant {i} should not panic"
-            );
+            if accepted[i] {
+                assert!(
+                    result.is_ok(),
+                    "finite vector {i} must be indexed: {result:?}"
+                );
+            } else {
+                match result {
+                    Err(Error::InvalidInput(msg)) => {
+                        assert!(
+                            msg.contains("zero-norm"),
+                            "corrupt vector {i} must fail on undefined norm, got: {msg}"
+                        );
+                    }
+                    other => {
+                        panic!(
+                            "corrupt vector {i} must be rejected with InvalidInput, got {other:?}"
+                        )
+                    }
+                }
+            }
         }
 
         // Search with various query vectors
@@ -662,7 +712,9 @@ mod fuzzing_tests {
             &"\n".repeat(1000),
             &"a".repeat(100_000),
         ];
-        for query in &bizarre_queries {
+        // Contract (FIND-1051): bizarre text queries are valid searches
+        // that match nothing — Ok with zero hits, never an error/panic.
+        for (qi, query) in bizarre_queries.iter().enumerate() {
             let req = MemorySearchRequest {
                 namespace: "ns".to_string(),
                 query_vector: vec![1.0, 0.0, 0.0],
@@ -673,11 +725,8 @@ mod fuzzing_tests {
                 cursor: None,
                 ..Default::default()
             };
-            let result = db.search(req);
-            assert!(
-                result.is_ok() || result.is_err(),
-                "Bizarre text query should not panic"
-            );
+            let hits = db.search(req).expect("bizarre text query must return Ok");
+            assert!(hits.is_empty(), "bizarre query {qi} must match nothing");
         }
     }
 
