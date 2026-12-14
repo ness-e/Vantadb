@@ -1116,7 +1116,11 @@ mod tests {
 
     // ── execute_hybrid ──
 
+    // FIND-1047 review: these two call `execute_hybrid` too — serialize them
+    // with the count test below so their samples cannot leak into its
+    // snapshot under libtest parallelism (nextest is process-per-test).
     #[test]
+    #[serial_test::serial(metrics)]
     fn test_execute_hybrid_rejects_lisp() {
         let (storage, _dir) = setup_storage();
         let ex = Executor::new(&storage);
@@ -1126,6 +1130,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(metrics)]
     fn test_execute_hybrid_parse_error() {
         let (storage, _dir) = setup_storage();
         let ex = Executor::new(&storage);
