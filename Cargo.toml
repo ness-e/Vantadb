@@ -306,6 +306,10 @@ name = "hnsw_recall_ef"
 harness = false
 
 [[bench]]
+name = "hnsw_delete"
+harness = false
+
+[[bench]]
 name = "vfile_search"
 harness = false
 

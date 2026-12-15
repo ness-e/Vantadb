@@ -1,5 +1,11 @@
 use crate::index::graph::NeighborVec;
 use dashmap::DashMap;
+use smallvec::SmallVec;
+
+/// Owners of one target node: `(owner_id, layer)` per neighbor list that
+/// contains the target. Inline capacity 4 covers the common degree; larger
+/// inbound degrees spill to the heap.
+type OwnersVec = SmallVec<[(u128, usize); 4]>;
 
 /// Lock-free neighbor list index using DashMap.
 ///
@@ -18,13 +24,25 @@ pub(crate) struct HnswNeighborIndex {
     lists: DashMap<(u128, usize), NeighborVec>,
     /// Maps `node_id` → `num_layers`.
     pub(crate) id_to_meta: DashMap<u128, usize>,
-    /// Inbound-degree: for each node_id, how many neighbor lists currently
-    /// contain it (counted across all layers).
+    /// Reverse index (FIND-1040): `target → [(owner, layer)]` for every
+    /// neighbor list that contains `target`. Replaces the old `inbound`
+    /// counter, which forced `remove_node` to scan every list (O(N·M) per
+    /// delete, O(N²·M) on WAL replay); now a delete scrubs only the lists
+    /// that actually point at the node — O(inbound degree · M).
     ///
-    /// This drives the reachability invariant: `shrink_neighbors` never
-    /// removes the last remaining incoming link of a node, so every node stays
-    /// reachable from the entry point and no "island" nodes can appear.
-    inbound: DashMap<u128, u32>,
+    /// Termination of `shrink_neighbors` reads the count via
+    /// `inbound_count` (= `owners[id].len()`), so the counter and the index
+    /// can never disagree: this map is the single source of truth.
+    ///
+    /// Lock order within this index (Regla 8): `lists` shard → `owners`
+    /// shard, never the reverse. `remove_node` drops the `owners` guard
+    /// (via `remove`) before mutating `lists`. `link`/`unlink` evictions
+    /// are atomic per shard (`remove_if`), so parallel rebuild workers
+    /// sharing a target cannot wipe each other's entries; the remaining
+    /// precondition is that `remove_node(id)` is not raced by a concurrent
+    /// `link(id, …)` — the engine serializes deletes under its insert
+    /// lock, and rebuild/drop paths remove whole nodes single-threaded.
+    owners: DashMap<u128, OwnersVec>,
 }
 
 impl HnswNeighborIndex {
@@ -32,7 +50,7 @@ impl HnswNeighborIndex {
         Self {
             lists: DashMap::new(),
             id_to_meta: DashMap::new(),
-            inbound: DashMap::new(),
+            owners: DashMap::new(),
         }
     }
 
@@ -40,32 +58,49 @@ impl HnswNeighborIndex {
     /// Used by `shrink_neighbors` to preserve the node's last incoming link.
     #[inline]
     pub(crate) fn inbound_count(&self, id: u128) -> u32 {
-        self.inbound.get(&id).map(|r| *r).unwrap_or(0)
+        match self.owners.get(&id) {
+            Some(v) => v.len() as u32,
+            None => 0,
+        }
     }
 
-    fn increment_inbound(&self, id: u128) {
-        *self.inbound.entry(id).or_insert(0) += 1;
+    /// Record that `(owner, layer)`'s list now contains `target`.
+    fn link(&self, target: u128, owner: u128, layer: usize) {
+        let mut v = self.owners.entry(target).or_default();
+        if !v.contains(&(owner, layer)) {
+            v.push((owner, layer));
+        }
     }
 
-    fn decrement_inbound(&self, id: u128) {
-        let mut now_zero = false;
-        if let Some(mut r) = self.inbound.get_mut(&id) {
-            *r = r.saturating_sub(1);
-            now_zero = *r == 0;
+    /// Drop the `(owner, layer)` entry from `target`'s owner list; evicts
+    /// the target's entry when its last owner leaves so deleted reference
+    /// sinks are fully released (ERR-012).
+    fn unlink(&self, target: u128, owner: u128, layer: usize) {
+        if let Some(mut v) = self.owners.get_mut(&target) {
+            if let Some(pos) = v.iter().position(|&(o, l)| o == owner && l == layer) {
+                v.swap_remove(pos);
+            }
         }
-        // Drop the shard guard (scoped) before mutating the map: evict a
-        // counter when it reaches zero so deleted reference sinks are fully
-        // released instead of accumulating unbounded 0-count entries
-        // (ERR-012).
-        if now_zero {
-            self.inbound.remove(&id);
-        }
+        // Atomic eviction: `remove_if` re-checks the predicate under the
+        // shard lock, so a concurrent `link` that landed between the
+        // `get_mut` above and this call is not wiped (rebuild workers run
+        // in parallel over shared targets; the old counter had the same
+        // check-drop-remove window).
+        self.owners.remove_if(&target, |_, v| v.is_empty());
     }
 
     /// Allocate space for a node with `num_layers` layers.
-    /// Each layer starts empty. Panics if `id` already exists.
+    /// Each layer starts empty. If a list already exists for `(id, layer)`
+    /// (re-insert after a trait-level delete, duplicated snapshot id), its
+    /// old contents are unlinked first so `owners` never keeps ghost
+    /// entries pointing at a list that no longer references the target.
     pub fn allocate(&self, id: u128, num_layers: usize) {
         for layer in 0..num_layers {
+            if let Some((_, old)) = self.lists.remove(&(id, layer)) {
+                for &n in old.iter() {
+                    self.unlink(n, id, layer);
+                }
+            }
             self.lists.insert((id, layer), NeighborVec::new());
         }
         self.id_to_meta.insert(id, num_layers);
@@ -132,7 +167,7 @@ impl HnswNeighborIndex {
                     false
                 } else {
                     v.push(neighbor);
-                    self.increment_inbound(neighbor);
+                    self.link(neighbor, id, layer);
                     true
                 }
             }
@@ -164,7 +199,7 @@ impl HnswNeighborIndex {
                     (false, None)
                 } else {
                     list.push(neighbor);
-                    self.increment_inbound(neighbor);
+                    self.link(neighbor, id, layer);
                     if list.len() > max_len {
                         (true, Some(list.clone()))
                     } else {
@@ -177,67 +212,94 @@ impl HnswNeighborIndex {
     }
 
     /// Replace a layer's neighbor list entirely (used after shrink/prune).
-    /// Maintains inbound counts: entries removed by the replace lose one
-    /// inbound reference; entries added gain one.
-    pub fn set_neighbors(&self, id: u128, layer: usize, neighbors: NeighborVec) {
+    /// Maintains the reverse index: removed entries unlink this list,
+    /// added entries link it.
+    pub fn set_neighbors(&self, id: u128, layer: usize, mut neighbors: NeighborVec) {
+        // Single duplicate semantics (R2): every mutator stores each target
+        // at most once per list, so `inbound_count` counts lists, matching
+        // `link`'s dedup. Callers (incl. deserialized snapshots) may pass
+        // duplicates; first occurrence wins. O(M²) on an already O(M²)
+        // `contains`-based diff below.
+        {
+            let mut deduped = NeighborVec::new();
+            for n in neighbors.drain(..) {
+                if !deduped.contains(&n) {
+                    deduped.push(n);
+                }
+            }
+            neighbors = deduped;
+        }
         let entry = self.lists.entry((id, layer));
         match entry {
             dashmap::mapref::entry::Entry::Occupied(mut oc) => {
                 let old = oc.get_mut();
                 for &n in old.iter() {
                     if !neighbors.contains(&n) {
-                        self.decrement_inbound(n);
+                        self.unlink(n, id, layer);
                     }
                 }
                 for &n in neighbors.iter() {
                     if !old.contains(&n) {
-                        self.increment_inbound(n);
+                        self.link(n, id, layer);
                     }
                 }
                 *old = neighbors;
             }
             dashmap::mapref::entry::Entry::Vacant(v) => {
                 for &n in neighbors.iter() {
-                    self.increment_inbound(n);
+                    self.link(n, id, layer);
                 }
                 v.insert(neighbors);
             }
         }
     }
 
-    /// Remove a node and ALL trace of it from the index (ERR-012):
+    /// Remove a node and ALL trace of it from the index (ERR-012, FIND-1040):
     ///
-    /// 1. Drop the node's own outbound lists, decrementing each neighbor's
-    ///    `inbound` counter (symmetrical with `add_neighbor` / `set_neighbors`).
-    /// 2. Strip every remaining reference *to* the node from other nodes'
-    ///    lists, so no live list points at a deleted id.
-    /// 3. Evict the node's own counter entry once nothing references it.
+    /// 1. Drop the node's own outbound lists, unlinking each target's
+    ///    reverse entry (symmetrical with `add_neighbor` / `set_neighbors`).
+    /// 2. Strip every remaining reference *to* the node via the reverse
+    ///    index — only lists that actually contain `id` are touched,
+    ///    O(inbound degree · M) instead of the old full scan O(N·L·M).
+    /// 3. The node's own reverse entry is evicted by the `remove` in (2).
     ///
     /// Without this, deletes leak: the node's lists stay in the index and its
-    /// neighbors' `inbound` counters keep counting a dead edge forever.
+    /// neighbors' reverse entries keep counting a dead edge forever.
     pub fn remove_node(&self, id: u128) {
-        if let Some((_, num_layers)) = self.id_to_meta.remove(&id) {
-            for layer in 0..num_layers {
-                if let Some((_, neighbors)) = self.lists.remove(&(id, layer)) {
-                    for &n in neighbors.iter() {
-                        self.decrement_inbound(n);
+        // Orphan lists (created via `set_neighbors`' vacant path without
+        // `allocate`, hence no meta) must also drop: derive their layers
+        // from the reverse index. This full `owners` scan runs only on the
+        // no-meta error path; the meta path stays O(own degree).
+        let layers: Vec<usize> = match self.id_to_meta.remove(&id) {
+            Some((_, num_layers)) => (0..num_layers).collect(),
+            None => {
+                let mut found: Vec<usize> = Vec::new();
+                for entry in self.owners.iter() {
+                    for &(owner, layer) in entry.value().iter() {
+                        if owner == id && !found.contains(&layer) {
+                            found.push(layer);
+                        }
                     }
+                }
+                found
+            }
+        };
+        for layer in layers {
+            if let Some((_, neighbors)) = self.lists.remove(&(id, layer)) {
+                for &n in neighbors.iter() {
+                    self.unlink(n, id, layer);
                 }
             }
         }
-        // Scrub references to `id` from every other node's lists.
-        // DashMap `iter()` holds the global lock: collect candidates first,
-        // then mutate one shard at a time via `remove_neighbor`.
-        let mut stale: Vec<(u128, usize)> = Vec::new();
-        for entry in self.lists.iter() {
-            if entry.value().contains(&id) {
-                stale.push(*entry.key());
+        // `owners.remove` releases the shard guard before we mutate `lists`
+        // (lock order is always lists -> owners, never the reverse). Each
+        // `remove_neighbor` re-unlinks `id`, which is now a no-op (entry
+        // already gone), so scrubbing stays exact without extra bookkeeping.
+        if let Some((_, owners)) = self.owners.remove(&id) {
+            for (owner, layer) in owners {
+                self.remove_neighbor(owner, layer, id);
             }
         }
-        for (owner, layer) in stale {
-            self.remove_neighbor(owner, layer, id);
-        }
-        self.inbound.remove(&id);
     }
 
     /// Remove a specific neighbor from a layer's list (used in repair_orphan_links).
@@ -248,7 +310,7 @@ impl HnswNeighborIndex {
                 let before = v.len();
                 v.retain(|n| *n != neighbor_id);
                 if before != v.len() {
-                    self.decrement_inbound(neighbor_id);
+                    self.unlink(neighbor_id, id, layer);
                     true
                 } else {
                     false
@@ -265,16 +327,29 @@ impl HnswNeighborIndex {
         F: FnMut(&mut u128) -> bool,
     {
         if let Some(mut v) = self.lists.get_mut(&(id, layer)) {
+            // The closure may rewrite the value; reconcile by ORIGINAL value
+            // so a mutated-then-dropped entry never leaves a ghost owner.
             let mut removed: Vec<u128> = Vec::new();
-            v.retain(|n| {
-                let keep = f(n);
-                if !keep {
-                    removed.push(*n);
+            let mut added: Vec<u128> = Vec::new();
+            let mut kept = NeighborVec::new();
+            for orig in v.iter().copied() {
+                let mut n = orig;
+                if f(&mut n) {
+                    if n != orig {
+                        removed.push(orig);
+                        added.push(n);
+                    }
+                    kept.push(n);
+                } else {
+                    removed.push(orig);
                 }
-                keep
-            });
+            }
+            *v = kept;
             for n in removed {
-                self.decrement_inbound(n);
+                self.unlink(n, id, layer);
+            }
+            for n in added {
+                self.link(n, id, layer);
             }
         }
     }
@@ -366,8 +441,40 @@ mod tests {
             );
         }
 
-        let counter_sum: u32 = idx.inbound.iter().map(|r| *r).sum();
-        assert_eq!(counter_sum, total_edges, "sum of inbound != total edges");
+        // FIND-1040: the reverse index (`owners`) must mirror the real edge
+        // set exactly — target → (owner, layer) for every list containing it.
+        let mut expected_owners: HashMap<u128, Vec<(u128, usize)>> = HashMap::new();
+        for entry in idx.lists.iter() {
+            let (owner, layer) = *entry.key();
+            for &n in entry.value().iter() {
+                let v = expected_owners.entry(n).or_default();
+                if !v.contains(&(owner, layer)) {
+                    v.push((owner, layer));
+                }
+            }
+        }
+        let mut owner_sum: usize = 0;
+        for entry in idx.owners.iter() {
+            owner_sum += entry.value().len();
+            let mut got: Vec<(u128, usize)> = entry.value().iter().copied().collect();
+            got.sort_unstable();
+            let mut exp: Vec<(u128, usize)> = Vec::new();
+            if let Some(v) = expected_owners.get(entry.key()) {
+                exp = v.clone();
+            }
+            exp.sort_unstable();
+            assert_eq!(got, exp, "owners mismatch for target {}", entry.key());
+        }
+        for target in expected_owners.keys() {
+            assert!(
+                idx.owners.contains_key(target),
+                "owners missing target {target} with real incoming edges"
+            );
+        }
+        assert_eq!(
+            owner_sum, total_edges as usize,
+            "sum of owners != total edges"
+        );
     }
 
     /// `get_neighbors_into` must fill the caller's buffer with exactly the same
@@ -536,8 +643,8 @@ mod tests {
         // Eviction: nothing references B anymore, so its counter entry is
         // removed entirely (zero-reference node released, no leak).
         assert!(
-            idx.inbound.get(&2).is_none(),
-            "deleted node's inbound entry must be evicted"
+            idx.owners.get(&2).is_none(),
+            "deleted node's reverse-index entry must be evicted"
         );
         check_inbound_invariant(&idx);
     }
@@ -565,7 +672,7 @@ mod tests {
         };
 
         for step in 0..300u32 {
-            let op = next() % 3;
+            let op = next() % 4;
             let src = (next() as u128) % NODES;
             let layer = (next() as usize) % LAYERS;
             match op {
@@ -574,18 +681,28 @@ mod tests {
                     idx.add_neighbor(src, layer, tgt);
                 }
                 1 => {
+                    // Duplicates on purpose: `set_neighbors` dedups at its
+                    // choke point, and the invariant must hold either way.
                     let mut v = NeighborVec::new();
                     for _ in 0..(next() % 4) {
-                        let tgt = (next() as u128) % NODES;
-                        if !v.contains(&tgt) {
-                            v.push(tgt);
-                        }
+                        v.push((next() as u128) % NODES);
                     }
                     idx.set_neighbors(src, layer, v);
                 }
-                _ => {
+                2 => {
                     let tgt = (next() as u128) % NODES;
                     idx.remove_neighbor(src, layer, tgt);
+                }
+                // FIND-1040: exercise the reverse-index delete path too —
+                // scrubbing inbound references must keep `owners` exact.
+                _ => {
+                    idx.remove_node(src);
+                    // Re-allocate when the node is fully gone (empty orphan
+                    // lists without meta may survive `remove_node`; they
+                    // carry no edges and `allocate` overwrites them).
+                    if idx.num_layers(src).is_none() && idx.get_neighbors(src, 0).is_none() {
+                        idx.allocate(src, LAYERS);
+                    }
                 }
             }
             if step % 25 == 24 {
