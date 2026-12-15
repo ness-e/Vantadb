@@ -25,6 +25,41 @@ use vantadb::index::{CPIndex, FilterBitset, HnswConfig, VectorRepresentations};
 
 mod common;
 
+// ---- Allocator under test (FIND-215) ----------------------------------------
+// `#[global_allocator]` is process-global and must live in the final binary
+// crate. `cargo bench` links the LIBRARY, so the statics in
+// `src/bin/vanta-cli.rs` / `vantadb-server/src/main.rs` never reach this
+// process: `cargo bench --features <allocator>` alone would still measure the
+// system allocator. Mirroring them here is what makes the A/B real.
+// Same cfg precedence as the binaries: jemalloc wins on unix, mimalloc on
+// Windows (tikv-jemallocator is target-gated to linux/macos).
+#[cfg(all(feature = "jemalloc", not(target_os = "windows")))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+#[cfg(all(
+    feature = "custom-allocator",
+    any(not(feature = "jemalloc"), target_os = "windows")
+))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(all(feature = "jemalloc", not(target_os = "windows")))]
+const ACTIVE_ALLOCATOR: &str = "jemalloc";
+#[cfg(all(
+    feature = "custom-allocator",
+    any(not(feature = "jemalloc"), target_os = "windows")
+))]
+const ACTIVE_ALLOCATOR: &str = "mimalloc";
+#[cfg(not(any(
+    all(feature = "jemalloc", not(target_os = "windows")),
+    all(
+        feature = "custom-allocator",
+        any(not(feature = "jemalloc"), target_os = "windows")
+    )
+)))]
+const ACTIVE_ALLOCATOR: &str = "system";
+
 const TOP_K: usize = 10;
 
 fn hnsw_config() -> HnswConfig {
@@ -80,6 +115,9 @@ fn bench_canonical_p99(c: &mut Criterion) {
         "canonical_p99 dataset: glove-100 ({} train × {}d, {} held-out queries, k={})",
         ds.n_train, ds.dims, ds.n_queries, ds.k
     );
+    // Attribution: a p99 number is only comparable when the allocator that
+    // produced it is named next to it.
+    println!("canonical_p99 allocator: {ACTIVE_ALLOCATOR}");
 
     // ---- Insert 100k × 100d ----
     let mut group = c.benchmark_group("canonical_p99");
@@ -143,7 +181,7 @@ fn bench_canonical_p99(c: &mut Criterion) {
     common::write_metric_json(
         "canonical_summary.json",
         &format!(
-            "{{\"dataset\":\"glove-100\",\"n\":{},\"dims\":{},\"queries\":{},\"p50_ms\":{},\"p95_ms\":{},\"p99_ms\":{},\"recall\":{recall:.4}}}",
+            "{{\"dataset\":\"glove-100\",\"allocator\":\"{ACTIVE_ALLOCATOR}\",\"n\":{},\"dims\":{},\"queries\":{},\"p50_ms\":{},\"p95_ms\":{},\"p99_ms\":{},\"recall\":{recall:.4}}}",
             ds.n_train,
             ds.dims,
             queries.len(),

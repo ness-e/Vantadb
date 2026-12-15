@@ -165,6 +165,10 @@ failpoints = ["dep:fail", "dep:tempfile"]
 remote-inference = ["dep:reqwest"]
 embed-local = ["dep:ort", "dep:tokenizers"]
 python_sdk = ["pyo3"]
+# FIND-215 (2026-12-14): allocators stay OPT-IN (not in `default`). canonical_p99
+# A/B on Windows dev: mimalloc p99 median 3.4796 vs system 3.7389 ms (-6.9%, under
+# the 10% bar; 2/3 runs >=10%) with identical recall -> no default. Numbers and
+# criterion: docs/user/operations/BENCHMARKS.md §11. Published binaries pick per OS.
 custom-allocator = ["mimalloc"]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl", "tikv-jemalloc-ctl/stats"]
 wasm = ["dep:getrandom_03"]

@@ -594,6 +594,58 @@ informational; this is the price of a band that means something.
 So `stable_count > 0` is not the number to watch; **empty `new_benchmarks`** is.
 Read any `has_regression: true` against that spread before filing a finding.
 
+### Allocator A/B — `canonical_p99` (FIND-215, 2026-12-14)
+
+`jemalloc` / `custom-allocator` stay **opt-in**: neither is in `[features] default`.
+No number meeting the bar for a default exists on this host — mimalloc did not
+clear the 10% p99 bar (`REGRESSION_THRESHOLD`, above). Only mimalloc was measured:
+`tikv-jemallocator` is target-gated to linux/macos, so jemalloc cannot run on this
+Windows host (it keeps its opt-in status unmeasured here).
+
+**The harness had to change first.** `#[global_allocator]` is process-global and
+only a binary crate can define it. The statics live in `src/bin/vanta-cli.rs` and
+`vantadb-server/src/main.rs`; `cargo bench` links the *library*, so
+`cargo bench --features custom-allocator` alone still measured the system
+allocator. `benches/canonical_p99.rs` now mirrors the same cfg-gated statics
+(jemalloc on unix, mimalloc on Windows) and prints
+`canonical_p99 allocator: <name>`, so every number states which allocator produced it.
+
+**Reproduce (Regla 11):**
+
+```powershell
+cargo bench -p vantadb --bench canonical_p99 -- search_1000_queries_glove100d
+cargo bench -p vantadb --bench canonical_p99 --features custom-allocator -- search_1000_queries_glove100d
+# full insert + search A/B (~30 min per variant):
+cargo bench -p vantadb --bench canonical_p99 [--features custom-allocator]
+```
+
+**Measured** (Windows 11 dev, i5-1235U, 31.8 GiB RAM, bench profile, 2026-12-14;
+three runs per variant, interleaved to cancel load drift; p99 from the 1000-query
+pass, recall@10 against the file ground truth; values normalised to 4 decimals):
+
+| run | allocator | p50 (ms) | p95 (ms) | p99 (ms) | recall@10 |
+|-----|-----------|----------|----------|----------|-----------|
+| 1 | system | 1.9067 | 3.0944 | 3.7389 | 0.9046 |
+| 1 | mimalloc | 1.6832 | 2.7217 | 3.6194 | 0.9046 |
+| 2 | system | 1.8867 | 3.0017 | 3.9218 | 0.9046 |
+| 2 | mimalloc | 1.6541 | 2.6560 | 3.4796 | 0.9046 |
+| 3 | system | 1.8800 | 2.9191 | 3.7148 | 0.9046 |
+| 3 | mimalloc | 1.7044 | 2.6524 | 3.3401 | 0.9046 |
+| **median** | system | 1.8867 | 3.0017 | **3.7389** | 0.9046 |
+| **median** | mimalloc | 1.6832 | 2.6560 | **3.4796** | 0.9046 |
+
+**Decision:** p99 median improves **6.9%** (3.7389 → 3.4796 ms); only 2 of 3
+pairwise runs clear 10%. Recall is identical (deterministic HNSW build). The bar
+for adopting a default (≥10% p99 in ≥3 runs, recall not worse) is **not met** →
+keep opt-in. p50 (−10.8%) and p95 (−11.5%) do improve: a fair argument to opt in
+per deployment, not to force the dependency on every library consumer.
+
+**Honesty notes.** (1) Absolute numbers are not comparable to the §11 baseline
+above: the same system-allocator search measured 1.4446 ms p99 on 2026-10-29 vs
+3.7389 ms p99 median today (≈2.6x), i.e. this host/load is slower now; the A/B is
+valid because both variants ran interleaved in the same session. (2) The insert
+A/B was not run (it emits no p99; ~30 min per variant) — the command above runs it.
+
 <!-- consumo guard: anchor for GOV-B3 verification — do not remove -->
 
 ---
