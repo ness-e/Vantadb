@@ -149,6 +149,7 @@ This is validated by `test_wal_replay_idempotence` in
 | **Graceful shutdown** | SIGTERM and Ctrl+C flush all pending data before exit. | `src/cli_server.rs` |
 | **Multi-process isolation** | Exclusive `.vanta.lock` prevents concurrent write access. | `src/storage/engine/init.rs:262-305` (`acquire_db_lock` / `.vanta.lock`) |
 | **Middle corruption recovery** | If WAL is partially corrupt, Scan-Forward skips corrupt bytes and recovers subsequent records. | `test_wal_middle_corruption_auto_healing` |
+| **Cross-shard hole = abort** | A truncated shard tail that breaks the round-robin shape fails `open()` before anything is applied (non-destructive); recovery never replays the union across a detectable hole. Salvage to the coherent prefix is opt-in (`vanta-cli wal salvage`, quarantined). Tail losses that stay inside the round-robin envelope replay short — pinned limitation (§6.8). | §6.8; `test_find1052_*` in `src/wal_sharded.rs` |
 | **CRC corruption detection** | Selective CRC corruption discards only the corrupt record; adjacent records survive. | `test_wal_selective_crc_corruption_recovery` |
 | **WAL compaction safety** | `compact_wal()` flushes all data before re-opening the WAL shard files; the re-open keeps the history (`test_rotate_all_reopens_files`). | `src/wal_sharded.rs` (`rotate_all`) |
 | **WAL segment rotation** | A shard file that reaches 256 MiB is archived as `<shard>.wal.<millis>` and replayed on recovery; a fresh segment starts at the same path. | `src/wal.rs` (`try_auto_rotate`, `max_segment_size`) |
@@ -194,10 +195,23 @@ This is validated by `test_wal_replay_idempotence` in
 
 ### 6.4 WAL file deleted externally
 
-- If any `vanta.shard{idx}.wal` is deleted while the database is closed, the engine
-  starts with the remaining shards. Any shard file that was deleted is treated as
-  empty. All data that was **flushed** (backend + HNSW) survives.
-  Data that was only in the WAL is lost.
+- If a `vanta.shard{idx}.wal` file is deleted while the database is closed,
+  all data that was **flushed** (backend + HNSW) survives; data that was
+  only in the WAL is lost — but _how_ depends on which shard: deleting a
+  _non-final_ shard **with no rotated siblings** aborts `open()` whenever
+  a later shard still holds a record (its count reads as 0 — at least two
+  below the maximum when the maximum is ≥2, otherwise a break in the
+  non-increasing order: `[1,1,1]` minus `shard0` → `[0,1,1]` aborts). It
+  is absorbed into the envelope, replaying short, only when its count
+  reads 0, every shard after the deleted one is empty, **and** no
+  surviving shard holds ≥2 records (`[1,1,0]` minus `shard1` → `[1,0,0]`).
+  A shard that has rotated keeps `.wal.<millis>` siblings, so deleting
+  only the live segment leaves a non-zero count and the shape can stay
+  coherent: `[2,2,1]` with `shard1` = rotation(1) + live(1) → delete the
+  live segment → `[2,1,1]`, absorbed, losing `shard1`'s newest record.
+  Deleting the _highest-index_ shard
+  shrinks the resolved shard count (down to replay being skipped
+  entirely at `N = 1`). See §6.8 for the full policy and limitations.
 - If a shard is deleted while the database is open, the engine continues writing
   to it (the file handle is still valid on most OSes). On close and reopen, the
   file is gone, and unflushed data is lost.
@@ -225,6 +239,76 @@ This is validated by `test_wal_replay_idempotence` in
   (`try_lock_exclusive`) prevents concurrent write access from multiple
   processes.
 - Multiple read-only processes can open simultaneously (shared lock).
+
+### 6.8 Cross-shard truncated tail (recovery is all-or-nothing)
+
+With `wal_shards > 1`, records are distributed round-robin and replay
+reconstructs the global order as `global_seq = shard + N * local_pos`. If one
+shard lost records from its tail (external truncation, torn rotation), the
+surviving shards' records no longer line up: replaying the union would
+silently displace every later `global_seq`. Within the shard set resolved
+from disk (`detect_shard_count`), recovery therefore **never replays after
+a detectable hole**. The decided policy (FIND-1052) is:
+
+- **Default: abort, fail-closed, non-destructive.** `open()` counts the
+  durable records per shard and validates the round-robin shape
+  (`verify_shard_counts`, `src/wal_sharded.rs`). An incoherent shape fails
+  the open with an error naming the shard counts that break the shape —
+  before anything is applied, and without modifying any WAL file. Fix the
+  cause (restore the file, or salvage below) and open again.
+- **Opt-in salvage, never automatic.** `vanta-cli wal salvage` (preview with
+  `--dry-run` first, on a copy) truncates every shard to the largest
+  coherent prefix and quarantines the discarded tail next to each shard
+  (`vanta.shard{idx}.wal.salvage`, numbered `.1`, `.2`… on collision)
+  instead of deleting it. The discarded records are named explicitly in
+  the preview. Salvage is the operator's deliberate decision to accept
+  that loss — `open()` never runs it on its own.
+- **Known limitation — losses inside the round-robin envelope.** The guard
+  only sees the envelope: counts must be non-increasing and each within
+  one of the maximum. Any tail loss that stays inside that envelope is
+  indistinguishable from a shorter coherent WAL and replays silently
+  short — not only the newest record (`[5, 4] → [4, 4]` when the newest
+  record lives in shard 0, `[5, 4] → [4, 3]`, or `[2, 2, 2] → [2, 1, 1]`
+  losing the two newest records). A hole is detected — and aborts — only when
+  it pushes a shard at least two below the maximum or breaks the
+  non-increasing order. Pinned by `test_find1052_*` and
+  `test_verify_shard_counts_shapes` in `src/wal_sharded.rs`; tightening
+  this needs an external anchor (e.g. a
+  per-shard record count in the sidecar), i.e. a format change made
+  deliberately, not a test tweak.
+- **Known limitation — the highest-index shard file deleted.** The shard
+  count is derived from the files present on disk (`detect_shard_count`,
+  ahead of the `.shards` sidecar), so deleting the last shard file shrinks
+  the resolved set itself. With `N ≥ 3 → N−1 ≥ 2` the guard validates a
+  smaller, self-consistent layout and replay runs with `global_seq`
+  computed over the reduced `N` — the union replayed after a hole, with
+  displaced sequences. Collapsing to `N = 1` (e.g. only `shard0` left) is
+  worse: the resolved path becomes `vanta.wal`, which does not exist in a
+  sharded database, so replay is skipped entirely — `shard0`'s
+  uncheckpointed tail is orphaned and lost without error, and the sidecar
+  is rewritten to `1`. Deleting a _non-final_ shard file **with records
+  and no rotated siblings** is caught whenever a later shard still holds
+  a record (its count reads as 0 and the shape breaks — even with ≤1
+  record per shard, `[1,1,1]` − `shard0` → `[0,1,1]`; only when its
+  count reads 0, every shard after it is empty, and no surviving shard
+  holds ≥2 records does the envelope absorb it: `[1,1,0]` − `shard1` →
+  `[1,0,0]`). A rotated shard keeps `.wal.<millis>` siblings, so deleting
+  only its live segment leaves a non-zero count: `[2,2,1]` with
+  `shard1` = rotation(1) + live(1) → delete the live segment → `[2,1,1]`,
+  absorbed, losing `shard1`'s newest record.
+  The resolution behaviour is pinned by
+  `test_find1052_detect_shard_count_shrinks_when_highest_shard_deleted`
+  (the downstream `N = 1` replay-skip itself is not covered by a test);
+  reconciling against the sidecar first is future work
+  (`src/storage/engine/init.rs`), deliberately not bundled here.
+- **`checkpoint_seq` interaction.** Salvage can discard records on both
+  sides of the checkpoint. Those below it are already in the backend
+  ("flushed"), so recovery stays consistent; those above it are net loss —
+  they were never applied anywhere. The coherent prefix is computed over
+  durable WAL counts, so after a salvage the checkpoint may overstate
+  what the WAL still holds. Never salvage a WAL whose backend you intend
+  to discard without understanding that the salvaged tail is gone from
+  the journal.
 
 ---
 

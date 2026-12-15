@@ -79,6 +79,26 @@ const SALVAGE_HINT: &str = " Inspect first with `vanta-cli wal salvage --dry-run
 /// this and would otherwise be silently replayed short — returning an error
 /// message here makes the replay surface the gap instead of a silent skip.
 /// Returns `None` when the counts are consistent.
+///
+/// # Recovery policy (FIND-1052, decided)
+///
+/// Cross-shard recovery is **all-or-nothing**: callers (`recover_state` in
+/// `init.rs`, [`ShardedWal::recover`]) must abort the whole open/replay when
+/// this returns `Some` — replaying the union across a hole would displace
+/// `global_seq = shard + N * local_pos` for every later record. The abort is
+/// non-destructive (nothing has been applied or truncated yet). Repair is
+/// opt-in only: the operator runs `vanta-cli wal salvage` manually (see
+/// [`SALVAGE_HINT`]); `open` never salvages on its own. (Read-only surfaces
+/// such as `verify_shards` consume the same verdict without aborting.)
+///
+/// Known blind spot, pinned by `test_find1052_*`: any tail loss that stays
+/// inside the envelope (non-increasing, within one of the max) — e.g. the
+/// newest record, `[5, 4] → [4, 4]`, or `[2, 2, 2] → [2, 1, 1]` — is
+/// accepted and replays short, indistinguishable from a shorter coherent
+/// WAL. Tightening this needs an external anchor (a format change); any
+/// such change must update those pins deliberately. A second blind spot
+/// lives in shard-count resolution (`detect_shard_count` derives `N` from
+/// files present): see `DURABILITY_GUARANTEES.md` §6.8.
 pub(crate) fn verify_shard_counts(shard_counts: &[u64]) -> Option<String> {
     let max_count = shard_counts.iter().copied().max().unwrap_or(0);
     if max_count > 1 {
@@ -1907,6 +1927,174 @@ mod tests {
         // Drop the last writer before the tree: Windows cannot delete a
         // directory that still holds an open handle.
         drop(sw);
+        tmp.close().expect("per-test temp dir must be removable");
+    }
+
+    // ─── FIND-1052: cross-shard recovery policy pins ───
+    // Policy (decided, see `verify_shard_counts` doc): default = abort
+    // fail-closed (non-destructive) on a detectable hole; salvage is opt-in
+    // CLI only. These tests pin the CURRENT behaviour so any future change
+    // is deliberate. The known blind spot: tail losses inside the envelope
+    // (`[5, 4] → [4, 4]`, `[2, 2, 2] → [2, 1, 1]`) pass the guard → short replay.
+
+    /// Byte offset where the last whole record of `shard_path` starts.
+    fn last_record_start(shard_path: &Path) -> usize {
+        let bytes = std::fs::read(shard_path).unwrap();
+        let extra = chain_extra(&bytes);
+        let mut off = 20usize;
+        let mut last = 20usize;
+        while off + 8 <= bytes.len() {
+            let len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+            let end = off + 4 + len + 4 + extra;
+            if end > bytes.len() {
+                break;
+            }
+            last = off;
+            off = end;
+        }
+        last
+    }
+
+    fn truncate_at(path: &Path, len: usize) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(len as u64)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_find1052_last_shard_short_by_one_is_accepted_and_pinned() {
+        // The blind spot, pinned: `[5, 4]` is a coherent round-robin shape.
+        // It is also what losing the newest record looks like when it lives
+        // in shard 0 (9 records over 2 shards → `[5, 4]`, lose the newest →
+        // `[4, 4]`, accepted), so the guard accepts newest-record loss in
+        // ANY shard and replay runs one record short.
+        assert!(verify_shard_counts(&[5, 4]).is_none());
+        assert!(verify_shard_counts(&[2, 2, 2, 1]).is_none());
+        // Losing a second record from that shard IS a hole: the gap is
+        // detectable and must abort.
+        let msg = verify_shard_counts(&[5, 3]).expect("hole must be rejected");
+        assert!(msg.contains("shard 1"), "shard not named: {msg}");
+        assert!(msg.contains("aborting recovery"), "abort not stated: {msg}");
+        // A hole in a non-final shard breaks the non-increasing order.
+        let msg = verify_shard_counts(&[2, 0]).expect("hole must be rejected");
+        assert!(msg.contains("shard 1"), "shard not named: {msg}");
+    }
+
+    #[test]
+    fn test_find1052_truncated_last_record_of_last_shard_replays_short() {
+        // File-level pin of the blind spot: delete the last WHOLE record of
+        // the last shard ([2,2] → [2,1]) and recovery succeeds with the
+        // surviving records only — record 4 is silently absent. If a future
+        // change makes this abort instead, this test must fail on purpose.
+        let (tmp, path) = test_wal_path();
+        {
+            let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+            for i in 1..=4 {
+                sw.append(&make_record(i)).unwrap();
+            }
+            sw.flush_all().unwrap();
+        }
+        let shard1 = salvage_shard_path(&path, 1, 2);
+        truncate_at(&shard1, last_record_start(&shard1));
+
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        let mut ids = Vec::new();
+        sw.recover(0, |r| {
+            if let WalRecord::Insert(node) = r {
+                ids.push(node.id);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ids, vec![1, 2, 3], "short replay: record 4 lost, no abort");
+        clean_shards(&path, 2);
+        drop(sw);
+        tmp.close().expect("per-test temp dir must be removable");
+    }
+
+    #[test]
+    fn test_find1052_hole_aborts_recovery_without_replaying_any_record() {
+        // Never replay after a hole: with shard 0 short ([1,2] after losing
+        // its last whole record) the guard must abort BEFORE any record
+        // reaches the replay callback — replaying the union would displace
+        // `global_seq = shard + N*local_pos` for every later record.
+        let (tmp, path) = test_wal_path();
+        {
+            let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+            for i in 1..=4 {
+                sw.append(&make_record(i)).unwrap();
+            }
+            sw.flush_all().unwrap();
+        }
+        let shard0 = salvage_shard_path(&path, 0, 2);
+        truncate_at(&shard0, last_record_start(&shard0));
+        let shard1 = salvage_shard_path(&path, 1, 2);
+        let lens_before: Vec<u64> = [&shard0, &shard1]
+            .iter()
+            .map(|p| std::fs::metadata(p).unwrap().len())
+            .collect();
+
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        let mut replayed = 0u64;
+        let res = sw.recover(0, |_| {
+            replayed += 1;
+            Ok(())
+        });
+        assert!(res.is_err(), "hole must abort recovery");
+        assert_eq!(replayed, 0, "no record may be replayed after a hole");
+        // Non-destructive: the abort must not truncate or modify any shard.
+        let lens_after: Vec<u64> = [&shard0, &shard1]
+            .iter()
+            .map(|p| std::fs::metadata(p).unwrap().len())
+            .collect();
+        assert_eq!(lens_before, lens_after, "abort modified a shard file");
+        drop(sw);
+        // The coherent prefix (salvage input) is always coherent itself.
+        // [5,3] → [4,3]: only global seq 8 (shard 0, local 4) is discarded.
+        assert_eq!(coherent_prefix_for(&[5, 3]), vec![4, 3]);
+        // [2,0] → [1,0]: the guard's `max <= 1` exemption makes [1,0] coherent.
+        assert_eq!(coherent_prefix_for(&[2, 0]), vec![1, 0]);
+        for counts in [
+            &[5, 3][..],
+            &[2, 0][..],
+            &[41, 39, 36, 38][..],
+            &[0, 1, 1, 1][..],
+        ] {
+            let prefix = coherent_prefix_for(counts);
+            assert!(
+                verify_shard_counts(&prefix).is_none(),
+                "prefix of {counts:?} must be coherent: {prefix:?}"
+            );
+        }
+        clean_shards(&path, 2);
+        tmp.close().expect("per-test temp dir must be removable");
+    }
+
+    #[test]
+    fn test_find1052_detect_shard_count_shrinks_when_highest_shard_deleted() {
+        // Resolution pin (§6.8, second limitation): `detect_shard_count`
+        // derives N from the files present (max index + 1), ahead of the
+        // sidecar — so deleting the highest-index shard file shrinks the
+        // resolved layout instead of surfacing a hole. Pinning the current
+        // (lossy) resolution so any fix in `init.rs` is deliberate.
+        let (tmp, path) = test_wal_path();
+        {
+            let sw = ShardedWal::new(&path, 4, SyncMode::Periodic).unwrap();
+            for i in 1..=4 {
+                sw.append(&make_record(i)).unwrap();
+            }
+            sw.flush_all().unwrap();
+        }
+        assert_eq!(detect_shard_count(&path), Some(4));
+        std::fs::remove_file(salvage_shard_path(&path, 3, 4)).unwrap();
+        assert_eq!(detect_shard_count(&path), Some(3));
+        std::fs::remove_file(salvage_shard_path(&path, 1, 4)).unwrap();
+        std::fs::remove_file(salvage_shard_path(&path, 2, 4)).unwrap();
+        assert_eq!(detect_shard_count(&path), Some(1));
+        clean_shards(&path, 4);
         tmp.close().expect("per-test temp dir must be removable");
     }
 
