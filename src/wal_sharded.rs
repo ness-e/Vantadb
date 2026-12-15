@@ -358,9 +358,10 @@ pub(crate) fn salvage(base_path: &Path, num_shards: usize) -> Result<SalvageDone
     })
 }
 
-/// Resolve how many shard files belong to `base_path`, matching the CLI
-/// (`vanta-cli verify`): the on-disk layout wins over the sidecar, the
-/// configured default (4) is the last resort, and the result is never 0.
+/// Resolve how many shard files belong to `base_path`. Shared by the CLI
+/// (`vanta-cli verify`, `wal salvage`) and the SDK: the on-disk layout wins
+/// over the sidecar, the configured default (4) is the last resort, and the
+/// result is never 0.
 pub(crate) fn resolve_shard_count(base_path: &Path) -> usize {
     detect_shard_count(base_path)
         .or_else(|| read_shard_meta(base_path))
@@ -372,8 +373,8 @@ pub(crate) fn resolve_shard_count(base_path: &Path) -> usize {
 ///
 /// Returns one report per existing shard file plus the round-robin coherence
 /// verdict (`verify_shard_counts` — reused, not duplicated). `num_shards` must
-/// come from `detect_shard_count`/`read_shard_meta` (same resolution as
-/// recovery and salvage). Read-only: never truncates, quarantines or mutates.
+/// come from [`resolve_shard_count`] (the single shared resolution for CLI,
+/// SDK, recovery and salvage). Read-only: never truncates, quarantines or mutates.
 ///
 /// Used by `vanta-cli verify` and by the SDK's `Embedded::verify_wal_chain`
 /// (MCP `wal_verify`) — one verdict, two surfaces.
@@ -2124,5 +2125,37 @@ mod tests {
         // In strict causal global_seq order, it must yield [1, 2, 3, 4, 5, 6, 7, 8].
         assert_eq!(recovered_ids, vec![1, 2, 3, 4, 5, 6, 7, 8]);
         clean_shards(&path, num_shards);
+    }
+
+    /// FIND-1104 — contract of the shared shard-count resolution used by the
+    /// CLI (`verify`, `wal salvage`) and the SDK: on-disk layout wins over the
+    /// sidecar, the sidecar is the fallback, and an absent/invalid layout
+    /// resolves to the default 4 — never 0.
+    #[test]
+    fn test_find1104_resolve_shard_count_contract() {
+        let (tmp, path) = test_wal_path();
+
+        // (1) Nothing on disk and no sidecar → configured default.
+        assert_eq!(resolve_shard_count(&path), 4);
+
+        // (2) Sidecar only → the persisted meta value.
+        write_shard_meta(&path, 3).unwrap();
+        assert_eq!(resolve_shard_count(&path), 3);
+
+        // (3) On-disk sharded layout wins over the sidecar (N = max idx + 1).
+        for idx in 0..2 {
+            std::fs::write(salvage_shard_path(&path, idx, 2), b"").unwrap();
+        }
+        assert_eq!(resolve_shard_count(&path), 2);
+
+        // (4) Single-file layout → 1.
+        let single = tmp.path().join("vanta_single");
+        std::fs::write(&single, b"").unwrap();
+        assert_eq!(resolve_shard_count(&single), 1);
+
+        // (5) Never 0: a zero/corrupt sidecar is ignored → default.
+        let zero = tmp.path().join("vanta_zero_sidecar");
+        write_shard_meta(&zero, 0).unwrap();
+        assert_eq!(resolve_shard_count(&zero), 4);
     }
 }

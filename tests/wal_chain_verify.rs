@@ -9,6 +9,8 @@
 //! 3. Altered record with recomputed CRC (what CRC32C alone cannot catch) →
 //!    exit ≠0 (record hash mismatch).
 //! 4. Legacy (pre-chain) WAL → exit 0, explicitly reported as legacy.
+//! 5. Sharded layout (2 shards, FIND-1104) → clean exit 0; tampered non-zero
+//!    shard exit 1 (the CLI resolves N with the shared helper).
 //!
 //! Run: `cargo nextest run --profile audit -p vantadb --test wal_chain_verify --build-jobs 2`
 //!
@@ -145,6 +147,64 @@ fn verify_legacy_v2_wal_exits_zero_with_legacy_report() {
         verify(dir.path()),
         0,
         "a legacy (pre-chain) WAL verifies as legacy, not as tampered"
+    );
+}
+
+// ── FIND-1104: multi-shard layout (CLI uses the shared resolution) ──────────
+
+/// Build `<dir>/data/vanta.shard{idx}.wal` with `count` records (v3, chained).
+fn seed_shard_into(dir: &Path, idx: usize, count: u128) -> PathBuf {
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).expect("mkdir data");
+    let wal = data.join(format!("vanta.shard{idx}.wal"));
+    {
+        let mut w = WalWriter::open(&wal, SyncMode::Periodic).expect("open shard WAL");
+        for i in 1..=count {
+            w.append(&WalRecord::Insert(UnifiedNode::new(i)))
+                .expect("append");
+        }
+        w.sync().expect("sync");
+    }
+    wal
+}
+
+/// Flip one payload byte of frame `frame_idx` and recompute its CRC32C so the
+/// frame stays internally consistent (only the hash-chain catches it).
+fn tamper_frame_with_valid_crc(wal: &Path, frame_idx: usize) {
+    let mut bytes = std::fs::read(wal).expect("read WAL");
+    let frames = frame_bounds(&bytes);
+    let (start, _) = frames[frame_idx];
+    let len = u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    let payload_start = start + 4;
+    bytes[payload_start] ^= 0xFF;
+    let crc = vantadb::wal::compute_crc32c(&bytes[payload_start..payload_start + len]);
+    let crc_start = payload_start + len;
+    bytes[crc_start..crc_start + 4].copy_from_slice(&crc.to_le_bytes());
+    std::fs::write(wal, &bytes).expect("write tampered WAL");
+}
+
+#[test]
+fn verify_sharded_clean_layout_exits_zero() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    seed_shard_into(dir.path(), 0, 3);
+    seed_shard_into(dir.path(), 1, 2);
+    assert_eq!(
+        verify(dir.path()),
+        0,
+        "coherent 2-shard WAL must verify green"
+    );
+}
+
+#[test]
+fn verify_sharded_tampered_shard_one_exits_nonzero() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    seed_shard_into(dir.path(), 0, 3);
+    let shard1 = seed_shard_into(dir.path(), 1, 2);
+    tamper_frame_with_valid_crc(&shard1, 0);
+    assert_eq!(
+        verify(dir.path()),
+        1,
+        "tampering a non-zero shard must fail verification (exit 1); a resolution collapsing to 1 shard walks zero files and would exit 0 falsely"
     );
 }
 

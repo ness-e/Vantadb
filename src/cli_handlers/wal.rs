@@ -186,10 +186,7 @@ pub fn cmd_wal_salvage(db_path: &str, dry_run: bool, json_output: bool) -> Resul
     }
 
     let wal_base = std::path::Path::new(db_path).join("data").join("vanta.wal");
-    let num_shards = crate::wal_sharded::detect_shard_count(&wal_base)
-        .or_else(|| crate::wal_sharded::read_shard_meta(&wal_base))
-        .unwrap_or(4)
-        .max(1);
+    let num_shards = crate::wal_sharded::resolve_shard_count(&wal_base);
 
     let spinner = create_spinner("Inspecting WAL shards (read-only)...");
     let preview = crate::wal_sharded::salvage_preview(&wal_base, num_shards)?;
@@ -305,10 +302,7 @@ pub fn cmd_verify(db_path: &str, json_output: bool) -> Result<i32> {
     }
 
     let wal_base = Path::new(db_path).join("data").join("vanta.wal");
-    let num_shards = crate::wal_sharded::detect_shard_count(&wal_base)
-        .or_else(|| crate::wal_sharded::read_shard_meta(&wal_base))
-        .unwrap_or(4)
-        .max(1);
+    let num_shards = crate::wal_sharded::resolve_shard_count(&wal_base);
 
     let spinner = create_spinner("Verifying WAL hash-chain (read-only)...");
     let (reports, incoherence) = crate::wal_sharded::verify_shards(&wal_base, num_shards)?;
