@@ -1600,7 +1600,7 @@ fn d1a_insert_hnsw_leveled_indexes() {
         VectorRepresentations::Full(vec![0.1, 0.2, 0.3]),
         0u64,
     )];
-    engine.insert_hnsw_leveled(&entries).expect("index");
+    engine.insert_hnsw_leveled(entries).expect("index");
     assert!(
         engine.lookup_index_offset(97).is_some(),
         "leveled insert must index the id"
@@ -1617,7 +1617,7 @@ fn d1a_insert_hnsw_leveled_indexes() {
             )
         })
         .collect();
-    engine.insert_hnsw_leveled(&bulk).expect("bulk index");
+    engine.insert_hnsw_leveled(bulk).expect("bulk index");
     let index = engine.vec_index();
     let mut distinct = std::collections::HashSet::new();
     for id in 1000..1200u128 {

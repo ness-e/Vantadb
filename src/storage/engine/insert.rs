@@ -23,6 +23,39 @@ pub(crate) struct ExistingMeta {
     edges: Vec<Edge>,
 }
 
+/// Borrowed view of `crate::storage::ops::NodeMetadata` for serialization.
+///
+/// FIND-1060: field order MUST mirror `NodeMetadata` exactly — postcard
+/// encodes structs positionally, so identical fields/order produce
+/// byte-identical KV blobs without cloning `relational`/`edges` just to
+/// serialize and drop them. Guarded by
+/// `serialize_node_metadata_borrowed_matches_owned_bytes`.
+#[derive(serde::Serialize)]
+struct BorrowedNodeMetadata<'a> {
+    relational: &'a RelFields,
+    edges: &'a [Edge],
+    created_by_txn: u64,
+    deleted_by_txn: Option<u64>,
+}
+
+/// Serialize the KV metadata payload for one node, borrowing instead of
+/// cloning (FIND-1060). Byte-identical to serializing an owned
+/// `NodeMetadata` with the same field values.
+pub(crate) fn serialize_node_metadata(
+    relational: &RelFields,
+    edges: &[Edge],
+    created_by_txn: u64,
+    deleted_by_txn: Option<u64>,
+) -> Result<Vec<u8>> {
+    postcard::to_allocvec(&BorrowedNodeMetadata {
+        relational,
+        edges,
+        created_by_txn,
+        deleted_by_txn,
+    })
+    .map_err(crate::error::Error::serialization)
+}
+
 // ─── D1a Slice 4: batch-phase free helpers (SLAP for `batch_insert_with_opts`) ───
 //
 // Mechanical split: same statements, same order, no optimization.
@@ -213,6 +246,12 @@ impl StorageEngine {
         let frame = {
             let _guard = self.acquire_insert_lock("acquire insert_lock in insert (WAL + queue)")?;
             let frame = if let Some(ref sharded) = self.wal {
+                // FIND-1060 (contract clone, kept): `WalRecord::Insert` is
+                // owned and must carry the sealed `last_accessed` that WAL
+                // replay restores (`init.rs`); `append` serializes in place
+                // and retains nothing, so this is the single unavoidable
+                // full clone on the non-txn path. Removing it would change
+                // the WAL record type (format-compat risk) for ~1 clone.
                 let mut wal_node = node.clone();
                 wal_node.last_accessed = now_ms;
                 // moved (not cloned again) — eliminates the 2nd clone
@@ -370,6 +409,10 @@ impl StorageEngine {
             let records: Vec<WalRecord> = nodes
                 .iter()
                 .map(|n| {
+                    // FIND-1060 (contract clone, kept): same owned-record
+                    // contract as `insert()` above — sealed `last_accessed`
+                    // travels inside `WalRecord::Insert`; `batch_append`
+                    // serializes immediately and retains nothing.
                     let mut wal_node = n.clone();
                     wal_node.last_accessed = now_ms;
                     WalRecord::Insert(wal_node)
@@ -469,14 +512,7 @@ impl StorageEngine {
         node: &UnifiedNode,
         stamp_txn: u64,
     ) -> Result<BackendWriteOp> {
-        let metadata = NodeMetadata {
-            relational: node.relational.clone(),
-            edges: node.edges.clone(),
-            created_by_txn: stamp_txn,
-            deleted_by_txn: None,
-        };
-        let metadata_val =
-            postcard::to_allocvec(&metadata).map_err(crate::error::Error::serialization)?;
+        let metadata_val = serialize_node_metadata(&node.relational, &node.edges, stamp_txn, None)?;
         Ok(BackendWriteOp::Put {
             partition: BackendPartition::Default,
             key: node.id.to_le_bytes().to_vec(),
@@ -496,6 +532,11 @@ impl StorageEngine {
         now_ms: u64,
         stamp_txn: u64,
     ) -> Result<(u64, BackendWriteOp)> {
+        // FIND-1060 (contract clone, kept): `write_node_to_vstore` takes a
+        // `&UnifiedNode` and stamps happen through the node's own
+        // `last_accessed` field; sealing `now_ms` requires an owned copy
+        // unless the vstore writer grows a stamp parameter (ops.rs, out of
+        // this task's exclusive zone).
         let mut active_node = node.clone();
         active_node.last_accessed = now_ms;
         let local_off = crate::storage::ops::write_node_to_vstore(vstore, &active_node)?;
@@ -530,9 +571,13 @@ impl StorageEngine {
     }
 
     /// Bulk HNSW insert, highest level first (deterministic seed 42).
+    ///
+    /// FIND-1060: consumes the staged entries by value — they are already
+    /// owned copies (`BatchStageBufs::push_entry`), so moving them into
+    /// `add_node_with_level` avoids two extra bitset+vector clones per node.
     pub(crate) fn insert_hnsw_leveled(
         &self,
-        entries: &[(u128, FilterBitset, VectorRepresentations, u64)],
+        entries: Vec<(u128, FilterBitset, VectorRepresentations, u64)>,
     ) -> Result<()> {
         let hnsw = self.hnsw.load();
         // Single RNG stream (seed 42) shared by all entries — same draws as the
@@ -540,13 +585,13 @@ impl StorageEngine {
         let levels = hnsw.bulk_levels_seeded(42, entries.len());
         let mut leveled: Vec<(usize, u128, FilterBitset, VectorRepresentations, u64)> =
             Vec::with_capacity(entries.len());
-        for ((id, bitset, vector, offset), level) in entries.iter().zip(levels) {
-            leveled.push((level, *id, bitset.clone(), vector.clone(), *offset));
+        for ((id, bitset, vector, offset), level) in entries.into_iter().zip(levels) {
+            leveled.push((level, id, bitset, vector, offset));
         }
         // Higher level first — better entry point placement
         leveled.sort_by_key(|k| std::cmp::Reverse(k.0));
-        for (level, id, bitset, vector, offset) in &leveled {
-            hnsw.add_node_with_level(*id, bitset.clone(), vector.clone(), *offset, *level)?;
+        for (level, id, bitset, vector, offset) in leveled {
+            hnsw.add_node_with_level(id, bitset, vector, offset, level)?;
         }
         Ok(())
     }
@@ -633,13 +678,8 @@ impl StorageEngine {
         let key = node.id.to_le_bytes();
         // non-txn insert; use next_txn_id as pseudo-txn
         let created_by = self.txn.snapshot_id();
-        let metadata_val = postcard::to_allocvec(&NodeMetadata {
-            relational: node.relational.clone(),
-            edges: node.edges.clone(),
-            created_by_txn: created_by,
-            deleted_by_txn: None,
-        })
-        .map_err(crate::error::Error::serialization)?;
+        let metadata_val =
+            serialize_node_metadata(&node.relational, &node.edges, created_by, None)?;
 
         let (local_off, storage_offset) = {
             let mut vstore = self.vstore0()?;
@@ -1081,7 +1121,7 @@ impl StorageEngine {
                 self.write_batch_kv_or_tombstone(kv_ops, &bufs.vstore_offsets)?;
 
                 if should_insert_hnsw {
-                    self.insert_hnsw_leveled(&bufs.hnsw_entries)?;
+                    self.insert_hnsw_leveled(std::mem::take(&mut bufs.hnsw_entries))?;
                 }
 
                 for (i, node) in chunk.iter().enumerate() {
@@ -1305,5 +1345,44 @@ mod t32_tests {
 
         // `insert` keeps its contract.
         engine.insert(&UnifiedNode::new(3)).expect("plain insert");
+    }
+
+    /// FIND-1060: the borrowed metadata serialization must be byte-identical
+    /// to the owned `NodeMetadata` (same fields, same order) so existing KV
+    /// blobs stay readable — the whole point of avoiding the clones.
+    #[test]
+    fn serialize_node_metadata_borrowed_matches_owned_bytes() {
+        let mut node = UnifiedNode::new(7);
+        node.set_field("country", FieldValue::String("US".into()));
+        node.set_field("active", FieldValue::Bool(true));
+        node.add_edge(8, 0);
+        node.add_edge(9, 0);
+
+        let borrowed = serialize_node_metadata(&node.relational, &node.edges, 42, None)
+            .expect("borrowed serialize");
+        let owned = postcard::to_allocvec(&crate::storage::ops::NodeMetadata {
+            relational: node.relational.clone(),
+            edges: node.edges.clone(),
+            created_by_txn: 42,
+            deleted_by_txn: None,
+        })
+        .expect("owned serialize");
+        assert_eq!(
+            borrowed, owned,
+            "postcard bytes must not change (KV compat)"
+        );
+
+        // Empty case: zero-length relational/edges must frame identically.
+        let empty = UnifiedNode::new(8);
+        let borrowed =
+            serialize_node_metadata(&empty.relational, &empty.edges, 0, Some(7)).expect("empty");
+        let owned = postcard::to_allocvec(&crate::storage::ops::NodeMetadata {
+            relational: empty.relational.clone(),
+            edges: empty.edges.clone(),
+            created_by_txn: 0,
+            deleted_by_txn: Some(7),
+        })
+        .expect("owned empty");
+        assert_eq!(borrowed, owned, "empty payload bytes must not change");
     }
 }
