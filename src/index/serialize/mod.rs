@@ -62,10 +62,12 @@ mod test_util {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(2),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(crate::index::graph::IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(
+                crate::index::graph::ScannSnapshot::empty(),
+            ),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         }

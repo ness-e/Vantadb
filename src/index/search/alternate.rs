@@ -2,7 +2,7 @@
 //! rebuild), SCANN (SQ8), and explicit `search_with_method` routing.
 
 use crate::index::flat::flat_search;
-use crate::index::graph::CPIndex;
+use crate::index::graph::{CPIndex, IvfSnapshot, ScannSnapshot};
 use crate::index::ivf::{IvfConfig, IvfIndex};
 use crate::index::scann::ScannIndex;
 use crate::index::IndexType;
@@ -19,33 +19,48 @@ impl CPIndex {
         query_mask: &FilterBitset,
         top_k: usize,
     ) -> Vec<(u128, f32)> {
-        let mut guard = self.ivf_index.lock();
-        let node_count = self.nodes.len();
-        if guard.as_ref().is_none_or(|_| {
-            self.ivf_built_at_node_count
-                .load(std::sync::atomic::Ordering::Relaxed)
-                != node_count
-        }) {
-            let ivf_config = IvfConfig {
-                nlist: (node_count as f64).sqrt() as usize + 1,
-                nprobe: 10,
-                distance_metric: self.config.distance_metric,
-            };
-            // FIND-411 (R3): the canonical index dimension decides which
-            // entries enter the IVF — a mixed-dimension index used to panic
-            // while accumulating the centroids.
-            *guard = Some(IvfIndex::build_with_dimension(
-                &self.nodes,
-                &ivf_config,
-                self.vector_dimension(),
-            ));
-            self.ivf_built_at_node_count
-                .store(node_count, std::sync::atomic::Ordering::Relaxed);
-        }
-        match guard.as_ref() {
+        match self.ivf_snapshot().index.as_ref() {
             Some(ivf) => ivf.search(query_vec, top_k, query_mask),
             None => Vec::new(),
         }
+    }
+
+    /// Fresh IVF snapshot (FIND-1046). Fast path: one lock-free `load_full`
+    /// when the snapshot covers the current node count. Slow path (stale or
+    /// absent): rebuild under `ivf_rebuild_lock` only, double-checking after
+    /// acquiring it — a concurrent rebuild may have just published. The
+    /// in-flight `built_at` is sampled BEFORE the build, so writes landing
+    /// during the rebuild leave the snapshot stale (next search rebuilds)
+    /// instead of falsely fresh (AUDREP-09).
+    fn ivf_snapshot(&self) -> std::sync::Arc<IvfSnapshot> {
+        let snap = self.ivf_index.load_full();
+        if snap.index.is_some() && snap.built_at_node_count == self.nodes.len() {
+            return snap;
+        }
+        let _gate = self.ivf_rebuild_lock.lock();
+        let node_count = self.nodes.len();
+        let snap = self.ivf_index.load_full();
+        if snap.index.is_some() && snap.built_at_node_count == node_count {
+            return snap;
+        }
+        let ivf_config = IvfConfig {
+            nlist: (node_count as f64).sqrt() as usize + 1,
+            nprobe: 10,
+            distance_metric: self.config.distance_metric,
+        };
+        // FIND-411 (R3): the canonical index dimension decides which
+        // entries enter the IVF — a mixed-dimension index used to panic
+        // while accumulating the centroids.
+        let snap = std::sync::Arc::new(IvfSnapshot {
+            index: Some(IvfIndex::build_with_dimension(
+                &self.nodes,
+                &ivf_config,
+                self.vector_dimension(),
+            )),
+            built_at_node_count: node_count,
+        });
+        self.ivf_index.store(std::sync::Arc::clone(&snap));
+        snap
     }
 
     /// Lazy-build and search the SCANN (SQ8) index. Mirrors the IVF lazy
@@ -56,33 +71,8 @@ impl CPIndex {
         query_mask: &FilterBitset,
         top_k: usize,
     ) -> Vec<(u128, f32)> {
-        let mut guard = self.scann_index.lock();
-        let node_count = self.nodes.len();
-        if guard.as_ref().is_none_or(|_| {
-            self.scann_built_at_node_count
-                .load(std::sync::atomic::Ordering::Relaxed)
-                != node_count
-        }) {
-            let scann = ScannIndex::new(self.config.distance_metric);
-            for entry in self.nodes.iter() {
-                let node = entry.value();
-                if let VectorRepresentations::Full(v) = &node.vec_data {
-                    if let Err(e) = VecIndex::add(
-                        &scann,
-                        node.id,
-                        node.bitset.clone(),
-                        VectorRepresentations::Full(v.clone()),
-                        node.storage_offset,
-                    ) {
-                        tracing::warn!(node_id = node.id, error = %e, "scann rebuild: add rejected");
-                    }
-                }
-            }
-            *guard = Some(scann);
-            self.scann_built_at_node_count
-                .store(node_count, std::sync::atomic::Ordering::Relaxed);
-        }
-        match guard.as_ref() {
+        let snap = self.scann_snapshot();
+        match snap.index.as_ref() {
             Some(scann) => VecIndex::search(
                 scann,
                 query_vec,
@@ -93,6 +83,44 @@ impl CPIndex {
             ),
             None => Vec::new(),
         }
+    }
+
+    /// Fresh SCANN snapshot (FIND-1046); same fast/slow path as
+    /// [`Self::ivf_snapshot`]: lock-free `load_full` when fresh, rebuild
+    /// under `scann_rebuild_lock` only when the node count diverged, with a
+    /// double-check after acquiring the gate.
+    fn scann_snapshot(&self) -> std::sync::Arc<ScannSnapshot> {
+        let snap = self.scann_index.load_full();
+        if snap.index.is_some() && snap.built_at_node_count == self.nodes.len() {
+            return snap;
+        }
+        let _gate = self.scann_rebuild_lock.lock();
+        let node_count = self.nodes.len();
+        let snap = self.scann_index.load_full();
+        if snap.index.is_some() && snap.built_at_node_count == node_count {
+            return snap;
+        }
+        let scann = ScannIndex::new(self.config.distance_metric);
+        for entry in self.nodes.iter() {
+            let node = entry.value();
+            if let VectorRepresentations::Full(v) = &node.vec_data {
+                if let Err(e) = VecIndex::add(
+                    &scann,
+                    node.id,
+                    node.bitset.clone(),
+                    VectorRepresentations::Full(v.clone()),
+                    node.storage_offset,
+                ) {
+                    tracing::warn!(node_id = node.id, error = %e, "scann rebuild: add rejected");
+                }
+            }
+        }
+        let snap = std::sync::Arc::new(ScannSnapshot {
+            index: Some(scann),
+            built_at_node_count: node_count,
+        });
+        self.scann_index.store(std::sync::Arc::clone(&snap));
+        snap
     }
 
     /// Run a search through an explicit index backend, ignoring the engine's

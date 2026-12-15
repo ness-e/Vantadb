@@ -12,6 +12,40 @@ use rand::{Rng, SeedableRng};
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+/// Atomically published lazy IVF snapshot (FIND-1046): index and the node
+/// count it was built over travel in a single `Arc`, so they can never
+/// desynchronize the way a separate `built_at` atomic could. `index: None`
+/// = never built.
+pub(crate) struct IvfSnapshot {
+    pub(crate) index: Option<crate::index::ivf::IvfIndex>,
+    pub(crate) built_at_node_count: usize,
+}
+
+impl IvfSnapshot {
+    pub(crate) fn empty() -> Self {
+        Self {
+            index: None,
+            built_at_node_count: 0,
+        }
+    }
+}
+
+/// Atomically published lazy SCANN snapshot (FIND-1046); same single-`Arc`
+/// publication rule as [`IvfSnapshot`].
+pub(crate) struct ScannSnapshot {
+    pub(crate) index: Option<crate::index::scann::ScannIndex>,
+    pub(crate) built_at_node_count: usize,
+}
+
+impl ScannSnapshot {
+    pub(crate) fn empty() -> Self {
+        Self {
+            index: None,
+            built_at_node_count: 0,
+        }
+    }
+}
+
 pub struct CPIndex {
     pub nodes: DashMap<u128, HnswNode>,
     pub max_layer: AtomicUsize,
@@ -36,19 +70,19 @@ pub struct CPIndex {
     /// entirely (~20 line change, no correctness impact on HNSW topology
     /// since layer assignment is idempotent across runs).
     pub(crate) rng: parking_lot::Mutex<rand::rngs::StdRng>,
-    /// Lazy-built IVF index. Will be `None` until first search with
-    /// `config.index_type == IndexType::Ivf`.
-    pub ivf_index: parking_lot::Mutex<Option<crate::index::ivf::IvfIndex>>,
-    /// Node count the cached `ivf_index` was built over. When `nodes.len()`
-    /// diverges (vectors added/removed after the lazy build), the cached IVF
-    /// is stale and must be rebuilt on the next search (AUDREP-09).
-    pub ivf_built_at_node_count: AtomicUsize,
-    /// Lazy-built SCANN (SQ8) index. `None` until first search with
-    /// `config.index_type == IndexType::Scann` or a per-search method override.
-    pub scann_index: parking_lot::Mutex<Option<crate::index::scann::ScannIndex>>,
-    /// Node count the cached `scann_index` was built over. Rebuilt whenever
-    /// `nodes.len()` diverges (same staleness rule as `ivf_built_at_node_count`).
-    pub scann_built_at_node_count: AtomicUsize,
+    /// Lazy-built IVF index, published as an atomic snapshot (FIND-1046).
+    /// `None` until first search with `config.index_type == IndexType::Ivf`.
+    /// Fresh readers load the `Arc` lock-free; only a stale snapshot
+    /// (node count diverged since the build, AUDREP-09) takes
+    /// `ivf_rebuild_lock`.
+    pub(crate) ivf_index: arc_swap::ArcSwap<IvfSnapshot>,
+    /// Serializes IVF rebuilds only — never held by a fresh reader.
+    pub(crate) ivf_rebuild_lock: parking_lot::Mutex<()>,
+    /// Lazy-built SCANN (SQ8) index as an atomic snapshot (FIND-1046);
+    /// same freshness rule as `ivf_index`.
+    pub(crate) scann_index: arc_swap::ArcSwap<ScannSnapshot>,
+    /// Serializes SCANN rebuilds only — never held by a fresh reader.
+    pub(crate) scann_rebuild_lock: parking_lot::Mutex<()>,
     /// Flat, lock-friendly neighbor list index.
     /// `pub(crate)` because `HnswNeighborIndex` is only `pub(crate)`.
     pub(crate) neighbor_index: crate::index::neighbor_index::HnswNeighborIndex,
@@ -100,10 +134,10 @@ impl CPIndex {
             config,
             total_nodes: AtomicU64::new(0),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             neighbor_index: crate::index::neighbor_index::HnswNeighborIndex::new(),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),

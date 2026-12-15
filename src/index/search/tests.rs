@@ -372,13 +372,11 @@ fn test_ivf_rebuilds_when_nodes_added_after_build() {
     // Force the lazy IVF build on the first search.
     index.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
     assert!(
-        index.ivf_index.lock().is_some(),
+        index.ivf_index.load_full().index.is_some(),
         "IVF should be built after first search"
     );
     assert_eq!(
-        index
-            .ivf_built_at_node_count
-            .load(std::sync::atomic::Ordering::Relaxed),
+        index.ivf_index.load_full().built_at_node_count,
         20,
         "IVF built over the initial 20 nodes"
     );
@@ -394,15 +392,80 @@ fn test_ivf_rebuilds_when_nodes_added_after_build() {
         .expect("test vector is non-zero-norm");
     let results = index.search_nearest(&[999.0, 999.0], None, None, &ALL_BITSET, 5, None);
     assert_eq!(
-        index
-            .ivf_built_at_node_count
-            .load(std::sync::atomic::Ordering::Relaxed),
+        index.ivf_index.load_full().built_at_node_count,
         21,
         "cached IVF must be rebuilt after node count changed"
     );
     assert!(
         results.iter().any(|(id, _)| *id == 999_u128),
         "newly added vector must be a candidate after rebuild, got {results:?}"
+    );
+}
+
+// ── FIND-1046: lazy IVF/SCANN rebuild must not block fresh readers ──
+
+#[test]
+fn test_ivf_fresh_reader_does_not_wait_for_rebuild_gate() {
+    let index = std::sync::Arc::new(make_ivf_index(DistanceMetric::Euclidean));
+    for id in 0..20_u128 {
+        add_node(&index, id, vec![id as f32 * 0.5, id as f32 * 0.5]);
+    }
+    // First search builds a fresh snapshot (built_at == node count).
+    index.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+
+    // Simulate a rebuild gate held by another thread: a fresh reader must
+    // still answer from the published snapshot without taking the gate.
+    let _gate = index.ivf_rebuild_lock.lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::sync::Arc::clone(&index);
+    let handle = std::thread::spawn(move || {
+        let results = reader.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+        let _ = tx.send(results);
+    });
+    let results = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("fresh IVF search must not wait for the rebuild gate");
+    assert!(!results.is_empty(), "fresh search must return candidates");
+    drop(_gate);
+    handle.join().expect("reader thread completes");
+}
+
+#[test]
+fn test_ivf_concurrent_searches_while_writing() {
+    let index = std::sync::Arc::new(make_ivf_index(DistanceMetric::Euclidean));
+    for id in 0..20_u128 {
+        add_node(&index, id, vec![id as f32 * 0.5, id as f32 * 0.5]);
+    }
+    index.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let reader = std::sync::Arc::clone(&index);
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..50 {
+                let results = reader.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+                assert!(
+                    !results.is_empty(),
+                    "concurrent IVF search must return candidates"
+                );
+            }
+        }));
+    }
+    let writer = std::sync::Arc::clone(&index);
+    handles.push(std::thread::spawn(move || {
+        for id in 100..120_u128 {
+            add_node(&writer, id, vec![id as f32, id as f32]);
+        }
+    }));
+    for handle in handles {
+        handle.join().expect("concurrent thread completes");
+    }
+
+    // AUDREP-09 under concurrency: the last written vector is found.
+    let results = index.search_nearest(&[119.0, 119.0], None, None, &ALL_BITSET, 5, None);
+    assert!(
+        results.iter().any(|(id, _)| *id == 119_u128),
+        "last written vector must be found after concurrent rebuilds, got {results:?}"
     );
 }
 

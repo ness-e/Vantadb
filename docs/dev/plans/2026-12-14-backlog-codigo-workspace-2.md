@@ -82,7 +82,7 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-1052 | 3 | `src/wal_sharded.rs` | — | la política de recovery cross-shard es explícita y testeada (abort documentado o salvage opt-in), nunca replay tras hueco | `docs/dev/tasks/FIND-1052.md` | 1d | 🟢 1-2d | 🟢 Baja | 🟧 | ✅ COMPLETED |
 | FIND-1060 | 3 | `src/storage/engine/insert.rs` | — | los clones completos evitables por insert eliminados, con `canonical_p99` before/after | `docs/dev/tasks/FIND-1060.md` | 2d | 🟢 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
 | FIND-1037 | 3 | `.github/workflows/ci-rust.yml` (guard Tests Executed) | — | el guard exige un conteo mínimo por suite desde junit y falla si el artifact falta o está vacío | `docs/dev/tasks/FIND-1037.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ✅ COMPLETED |
-| FIND-1046 | 4 | `src/index/graph/core.rs` · `src/index/search/alternate.rs` · `src/index/serialize` | — | `search` no espera al rebuild (`ArcSwap` con snapshot atómico) y el test AUDREP-09 sigue verde | `docs/dev/tasks/FIND-1046.md` | 3d | 🟠 2-3d | 🟡 Media | 🟧 | ⬜ PENDING |
+| FIND-1046 | 4 | `src/index/graph/core.rs` · `src/index/search/alternate.rs` · `src/index/serialize` | — | `search` no espera al rebuild (`ArcSwap` con snapshot atómico) y el test AUDREP-09 sigue verde | `docs/dev/tasks/FIND-1046.md` | 3d | 🟠 2-3d | 🟡 Media | 🟧 | ⏳ EN PROGRESO |
 | FIND-1040 | 4 | `src/index/neighbor_index.rs` · `src/storage/engine/delete.rs` · `src/storage/engine/txn.rs` | — | el índice inverso borra en O(grado) y su consistencia queda cubierta por property test | `docs/dev/tasks/FIND-1040.md` | 3d | 🟠 2-4d | 🟠 Alta | 🟧 | ⬜ PENDING |
 | FIND-494 | 5 | `src/index/graph/core.rs` · `src/index/serialize` | — | la dimensión se persiste en el formato con compat v8 y se lee sin barrido al reabrir | `docs/dev/tasks/FIND-494.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ⬜ PENDING |
 
@@ -849,5 +849,18 @@ Resultado: OK
 Próxima acción: Recalibrar minimos tras primer run verde en GitHub; segunda review con modelo distinto (no independiente: fallback mismo modelo)
 Contrato: verificacion: simulacion bash 8/8 PASS + review vanta-review 18/18 APPROVE + YAML OK + harness-contract 14/14 + pre-commit hook passed (actionlint SKIP por hang del host) | evidencia: .github/workflows/ci-rust.yml:1267 conteo FIND-1037; commit 18a12ed0a verificado por contenido | artefactos: docs/dev/tasks/FIND-1037.md, .github/workflows/ci-rust.yml | invariantes: FIND-787/815/940 intactos | deuda: recalibracion de minimos tras primer run verde; review NO independiente (fallback mismo modelo, pin cayo por cuota) - segunda revision pendiente | queda_pendiente: push/PR solo por vanta-lead con instruccion del owner
 Próxima tarea si completa: siguiente tarea wave 3 del plan
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1046 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1046: rebuild perezoso IVF/SCANN bajo Mutex bloquea el search
+Estado: in-progress
+Última acción: DISCOVERY completo: task file creado, blast radius mapeado, diseño ArcSwap snapshot decidido por evidencia
+Resultado: PARTIAL
+Próxima acción: Step 1: baseline bench ivf_bench + test RED reader fresco
+Contrato: verificacion: pendiente | evidencia: claim=locks en alternate.rs:22,59 miedo claim=search bloquea evidencia=src/index/search/alternate.rs:22-48,59-95 confianza=alta | artefactos: docs/dev/tasks/FIND-1046.md | invariantes: AUDREP-09 stale rebuilda; par (indice,built_at) en un solo store atomico | deuda: ninguna | queda_pendiente: steps 1-5
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

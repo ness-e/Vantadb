@@ -3700,12 +3700,8 @@ pub struct vantadb::index::CPIndex
 pub vantadb::index::CPIndex::backend: vantadb::index::IndexBackend
 pub vantadb::index::CPIndex::config: vantadb::index::HnswConfig
 pub vantadb::index::CPIndex::entry_point: portable_atomic::AtomicU128
-pub vantadb::index::CPIndex::ivf_built_at_node_count: core::sync::atomic::AtomicUsize
-pub vantadb::index::CPIndex::ivf_index: parking_lot::mutex::Mutex<core::option::Option<vantadb::index::ivf::IvfIndex>>
 pub vantadb::index::CPIndex::max_layer: core::sync::atomic::AtomicUsize
 pub vantadb::index::CPIndex::nodes: dashmap::DashMap<u128, vantadb::index::HnswNode>
-pub vantadb::index::CPIndex::scann_built_at_node_count: core::sync::atomic::AtomicUsize
-pub vantadb::index::CPIndex::scann_index: parking_lot::mutex::Mutex<core::option::Option<vantadb::index::scann::ScannIndex>>
 pub vantadb::index::CPIndex::total_nodes: core::sync::atomic::AtomicU64
 pub vantadb::index::CPIndex::vector_dim: core::sync::atomic::AtomicUsize
 impl vantadb::index::CPIndex

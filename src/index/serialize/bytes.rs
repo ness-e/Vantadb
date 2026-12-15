@@ -8,7 +8,8 @@ use tracing::warn;
 use rand::SeedableRng;
 
 use crate::index::graph::{
-    self, CPIndex, HnswNode, IndexBackend, NeighborVec, VECTOR_INDEX_VERSION,
+    self, CPIndex, HnswNode, IndexBackend, IvfSnapshot, NeighborVec, ScannSnapshot,
+    VECTOR_INDEX_VERSION,
 };
 use crate::index::ivf::IvfIndex;
 use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
@@ -223,8 +224,9 @@ impl CPIndex {
 
         // v8: optional IVF index data (version >= 8)
         {
-            let guard = self.ivf_index.lock();
-            match guard.as_ref() {
+            // FIND-1046: read the published snapshot lock-free.
+            let snapshot = self.ivf_index.load_full();
+            match snapshot.index.as_ref() {
                 Some(ivf) => {
                     w.write_all(&[1])?;
                     let ivf_bytes = ivf.serialize_to_bytes();
@@ -575,23 +577,28 @@ impl CPIndex {
         }
 
         // v8: deserialize optional IVF index data (version >= 8)
-        let ivf_index = if version >= 8 && pos < data.len() {
+        // FIND-1046: publish as one snapshot whose built_at matches the
+        // restored node set (the AUDREP-09 rule), in a single Arc.
+        let ivf_snapshot = if version >= 8 && pos < data.len() {
             let ivf_present = take_bytes(data, &mut pos, 1, "ivf_present")?[0];
             if ivf_present == 1 {
                 let ivf_len = read_le_u64(data, &mut pos, "ivf_len")? as usize;
                 let ivf_bytes = take_bytes(data, &mut pos, ivf_len, "ivf_data")?;
                 match IvfIndex::deserialize_from_bytes(ivf_bytes) {
-                    Some(ivf) => parking_lot::Mutex::new(Some(ivf)),
+                    Some(ivf) => IvfSnapshot {
+                        index: Some(ivf),
+                        built_at_node_count: nodes.len(),
+                    },
                     None => {
                         warn!("Failed to deserialize IVF index data, will rebuild on first search");
-                        parking_lot::Mutex::new(None)
+                        IvfSnapshot::empty()
                     }
                 }
             } else {
-                parking_lot::Mutex::new(None)
+                IvfSnapshot::empty()
             }
         } else {
-            parking_lot::Mutex::new(None)
+            IvfSnapshot::empty()
         };
 
         // Build neighbor_index from the deserialized neighbors data,
@@ -618,12 +625,10 @@ impl CPIndex {
             config,
             total_nodes: AtomicU64::new(node_count),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index,
-            // Match the deserialized node set so a restored IVF isn't
-            // papered over as fresh without covering all nodes (AUDREP-09).
-            ivf_built_at_node_count: AtomicUsize::new(node_count as usize),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(node_count as usize),
+            ivf_index: arc_swap::ArcSwap::from_pointee(ivf_snapshot),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             // FIND-411 (R4): the dimension of a restored index is derived
             // from the deserialized node set on the first
             // `vector_dimension()` call (0 = not established yet).
@@ -702,10 +707,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -746,10 +751,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -793,10 +798,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -840,10 +845,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -934,10 +939,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -1040,10 +1045,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -1191,10 +1196,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -1237,10 +1242,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -1286,10 +1291,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
@@ -1335,10 +1340,10 @@ mod tests {
             config: HnswConfig::default(),
             total_nodes: AtomicU64::new(1),
             rng: parking_lot::Mutex::new(rand::rngs::StdRng::seed_from_u64(42)),
-            ivf_index: parking_lot::Mutex::new(None),
-            ivf_built_at_node_count: AtomicUsize::new(0),
-            scann_index: parking_lot::Mutex::new(None),
-            scann_built_at_node_count: AtomicUsize::new(0),
+            ivf_index: arc_swap::ArcSwap::from_pointee(IvfSnapshot::empty()),
+            ivf_rebuild_lock: parking_lot::Mutex::new(()),
+            scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
+            scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
         };
