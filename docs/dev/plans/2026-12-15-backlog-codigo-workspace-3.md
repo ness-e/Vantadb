@@ -7,6 +7,7 @@ description: "Tercer lote de 20 tareas de código del workspace, cada una verifi
 
 # Plan de Ejecución: backlog de código workspace 3 (20 tareas con Paso 0 verificado)
 
+> **Campaign ID:** 60fe2dda-5129-4868-9470-7f7eda21d84b
 > **Inicio:** 2026-12-15
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-15) — filas `FIND-1104`, `FIND-173`, `FIND-195`, `FIND-167`, `FIND-283`, `FIND-1042`, `FIND-1049`, `FIND-926`, `FIND-1055`, `FIND-1103`, `FIND-979`, `FIND-759`, `FIND-941`, `FIND-470`, `FIND-211`, `FIND-1062`, `FIND-943`, `FIND-1036`, `FIND-952`, `FIND-1039` de [Backlog.md](../Backlog.md)
@@ -46,8 +47,8 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1104 | 0 | `src/cli_handlers/wal.rs` · `src/wal_sharded.rs` · `tests/wal_chain_verify.rs` | — | el CLI de verify usa `resolve_shard_count` y el contrato (nunca 0 shards) queda testeado | `docs/dev/tasks/FIND-1104.md` | 1d | 🟢 1-2h | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-173 | 0 | `.opencode/task-system/mcp/campaign-server.mjs` | — | un spawn fallido se reporta como error con signal/mensaje, nunca como exit `-1` mudo | `docs/dev/tasks/FIND-173.md` | 1d | 🟡 1-2h | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-1104 | 0 | `src/cli_handlers/wal.rs` · `src/wal_sharded.rs` · `tests/wal_chain_verify.rs` | — | el CLI de verify usa `resolve_shard_count` y el contrato (nunca 0 shards) queda testeado | `docs/dev/tasks/FIND-1104.md` | 1d | 🟢 1-2h | 🟢 Baja | 🟦 | ⏳ EN PROGRESO |
+| FIND-173 | 0 | `.opencode/task-system/mcp/campaign-server.mjs` | — | un spawn fallido se reporta como error con signal/mensaje, nunca como exit `-1` mudo | `docs/dev/tasks/FIND-173.md` | 1d | 🟡 1-2h | 🟡 Media | 🟨 | ⏳ EN PROGRESO |
 | FIND-195 | 0 | `vanta-proxy/src/mem_command.rs` · `src/crypto.rs` | — | `create-skill` redacta el prompt antes de persistirlo y las copias transitorias de clave se zeroizan | `docs/dev/tasks/FIND-195.md` | 1d | 🟢 1h | 🟢 Baja | 🟨 | ⬜ PENDING |
 | FIND-167 | 1 | `.opencode/task-system/mcp/campaign-server.mjs` · `parsers.mjs` | FIND-173 en wave 0 (mismo fichero) | el gate HARD-07 deja trace auditable (modo, contextos, veredicto) y no descarta el resultado del waiver | `docs/dev/tasks/FIND-167.md` | 1d | 🟢 1h | 🟢 Baja | 🟨 | ⬜ PENDING |
 | FIND-283 | 1 | `vanta-memory/src` · `src/text_index.rs` · `src/sdk/serialization/impl_text_index.rs` · `src/sdk/search/lexical.rs` | — | BM25 indexa texto de contenido, no el JSON entero (ruido estructural fuera), con bump de schema y rebuild declarado | `docs/dev/tasks/FIND-283.md` | 3d | 🟢 2-3h | 🟡 Media | 🟨 | ⬜ PENDING |
@@ -56,14 +57,12 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-926 | 2 | `dev-tools/git-commit-isolated.ps1` · `dev-tools/tests/git-commit-isolated.tests.ps1` | — | una expectativa fallida no deja HEAD movido y el mensaje solo dice «rolled back» si el rollback ocurrió | `docs/dev/tasks/FIND-926.md` | 1d | 🟠 2-3h | 🟠 Alta | 🟨 | ⬜ PENDING |
 | FIND-1055 | 2 | `src/index/diskann.rs` | — | un único dueño de las 4 estructuras (actualización atómica) y lecturas concurrentes documentadas | `docs/dev/tasks/FIND-1055.md` | 3d | 🟡 2-3d | 🟢 Baja | 🟧 | ⬜ PENDING |
 | FIND-1103 | 2 | `src/storage/engine/delete.rs` (+ `src/wal.rs` solo si la causa lo exige) | FIND-1035 cerrada (sync del WAL antes del checkpoint) | re-medir primero: el test de erasure queda verde con la causa raíz identificada, no silenciado | `docs/dev/tasks/FIND-1103.md` | 1d | 🟢 2-4h | 🟡 Media | 🟧 | ⬜ PENDING |
-| FIND-759 | 3 | `src/**` (barrido ancho de unsafe) · `Cargo.toml` (lints) | — | cada sitio unsafe tiene veredicto registrado y el lint `undocumented_unsafe_blocks` queda como gate warn |
-| `docs/dev/tasks/FIND-759.md` | 3d | 🟡 4-6h | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-759 | 3 | `src/**` (barrido ancho de unsafe) · `Cargo.toml` (lints) | — | cada sitio unsafe tiene veredicto registrado y el lint `undocumented_unsafe_blocks` queda como gate warn | `docs/dev/tasks/FIND-759.md` | 3d | 🟡 4-6h | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-979 | 3 | `scripts/docs/sync-workspace-version.mjs` · `examples/typescript/package-lock.json` | FIND-980 cerrada (check de links ya extendido) | el lock de examples entra al sync con claves filtradas (sin node_modules) y un negativo lo demuestra | `docs/dev/tasks/FIND-979.md` | 1d | 🟡 2-4h | 🟡 Alta | 🟦 | ⬜ PENDING |
 | FIND-941 | 4 | `dev-tools/verify.ps1` | — | el fallo de downstream se atribuye por fichero (drift → SKIP nombrado, veredicto si viaja) reusando los helpers existentes | `docs/dev/tasks/FIND-941.md` | 1d | 🟢 3-5h | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-470 | 4 | `.github/workflows/ci-rust.yml` · `dev-tools/check-harness-contract.mjs` | — | ningún job required queda vacuamente verde por un guard de actor; la exención es por scope medido | `docs/dev/tasks/FIND-470.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-211 | 4 | `vantadb-python/README.md` · `docs/api/PYTHON_SDK.md` | — | los helpers inexistentes quedan wontfix documentado con tabla de mapeo a la API actual | `docs/dev/tasks/FIND-211.md` | 1d | 🟢 1d | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-1062 | 5 | `.github/workflows/ci-rust.yml` (job coverage) | FIND-470 en wave 4 (mismo workflow) | el 80 % se gatea sobre el scope que dice (root crate) o se declara el agregado; ninguna cita stale |
-| `docs/dev/tasks/FIND-1062.md` | 1d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
+| FIND-1062 | 5 | `.github/workflows/ci-rust.yml` (job coverage) | FIND-470 en wave 4 (mismo workflow) | el 80 % se gatea sobre el scope que dice (root crate) o se declara el agregado; ninguna cita stale | `docs/dev/tasks/FIND-1062.md` | 1d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
 | FIND-943 | 5 | `scripts/verify_clean_installs.py` · `docs/dev/FASE-A.md` | — | la certificación instala el paquete real (wheelhouse offline) y la etiqueta no miente sobre registries | `docs/dev/tasks/FIND-943.md` | 3d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
 | FIND-1036 | 6 | `.config/nextest.toml` · `.github/workflows/ci-rust.yml` | FIND-1062 en wave 5 (mismo workflow) | los binarios de durabilidad tienen cobertura required declarada, no solo certificación | `docs/dev/tasks/FIND-1036.md` | 3d | 🟠 2-3d | 🟠 Alta | 🟨 | ⬜ PENDING |
 | FIND-952 | 6 | `Cargo.toml` (`[[test]]`) · `tests/**` | FIND-1036 en wave 6 (Cargo.toml se toca por 1036? no: 1036 es nextest.toml/ci-rust.yml) | los targets de test se consolidan por grupo de features sin unión de features (sin revivir el cuelgue :8080) | `docs/dev/tasks/FIND-952.md` | 3d | 🟡 1-2d | 🟡 Media | 🟧 | ⬜ PENDING |
