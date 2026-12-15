@@ -494,6 +494,10 @@ pub(crate) fn tokenize_with_spec(spec: &TextTokenizerSpec, text: &str) -> Vec<St
 }
 
 /// Tokenize text and return counts per unique token.
+///
+/// `FIND-283`: the text is first projected by [`indexable_text`] (a JSON
+/// object payload contributes only its declared content). This is the
+/// record-index side; query callers use [`query_plan`].
 pub(crate) fn token_counts(text: &str) -> BTreeMap<String, u32> {
     token_counts_with_config(text, None)
 }
@@ -1530,6 +1534,25 @@ mod tests {
             .collect();
         assert!(!put_keys.is_empty());
         assert_eq!(put_keys, delete_keys);
+    }
+
+    /// Guard (FIND-283): `content` is indexed **decoded** (its string value),
+    /// never as the escaped JSON sequence.
+    #[test]
+    fn f283_content_is_indexed_decoded() {
+        let payload = r#"{"content":"caf\u00e9 \"x\"","session_key":"s1"}"#;
+        let terms = record_terms(payload);
+        assert!(
+            terms.token_counts.contains_key("café"),
+            "got: {:?}",
+            terms.token_counts.keys().collect::<Vec<_>>()
+        );
+        assert!(terms.token_counts.contains_key("x"));
+        assert!(
+            !terms.token_counts.keys().any(|t| t.contains("u00e9")),
+            "escaped sequence indexed: {:?}",
+            terms.token_counts.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]

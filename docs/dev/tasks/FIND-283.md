@@ -16,10 +16,10 @@ description: "Completado = el text arm indexa el contenido del payload JSON (cam
 - **Medición:** `rg -n 'record_terms|posting_put_ops' src/sdk/serialization/impl_text_index.rs` → `272: record_terms(&previous.payload)`, `299: record_terms(&current.payload)`, `300: posting_put_ops(… &current.payload …)` (hoy el text index tokeniza el payload JSON entero)
 - **Creado:** 2026-12-15T00:00
 - **last-synced:** 2026-12-15T00:00
-- **Estado (task status):** ⏳ IN PROGRESS
-  - Steps de implementación ✅; falta el review P2-01 **independiente** (subagentes sin quota en este entorno) para poder marcar COMPLETED.
+- **Estado (task status):** ✅ COMPLETED
+  - Review P2-01 en contexto fresco: ✅ APPROVE (mismo modelo por fallback de cuota, declarado).
 - **Incógnitas (uphill):** 0 abiertas
-- **Pendientes (downhill):** 0 steps de ejecución restantes (review externo pendiente, no es step de código)
+- **Pendientes (downhill):** 0
 
 ## Blast Radius
 
@@ -147,16 +147,17 @@ description: "Completado = el text arm indexa el contenido del payload JSON (cam
 
 ## Review (GATE — agente distinto, P2-01)
 
-- **Revisor:** `vanta-review` → **NO DISPONIBLE** (2 intentos, ambos `subagent` failed: "Free usage limit reached"; el retry con el modelo de la sesión falló igual). Se aplicó el fallback declarado: `doubt-driven-development` **degradado** (mismo contexto, no es review independiente) + escalado al owner.
-- **Premisa (H-07):** confirmada al inicio (RED real: el text arm indexaba claves/valores/`null`/fechas y `doc_len` 63 vs 468 con el mismo content) y re-medida al cerrar: `rg -n 'record_terms|posting_put_ops' src/sdk/serialization/impl_text_index.rs` → `:272,:299,:300` (los call sites siguen pasando `payload`; la proyección es downstream en `src/text_index.rs`).
-- **Enfoque:** correcto bajo la restricción de zona: una función pura payload→texto es lo único que mantiene consistentes put/delete/accounting/rebuild sin editar los call sites fuera de la zona. Alternativa (campo en `MemoryInput`/`MemoryRecord`) medida y descartada: 108 literales + structs públicos.
-- **Cómo se probó:** RED/GREEN real de los 5 unit tests y del test de recall (RED probado revirtiendo la proyección: `unrelated topic` recordado sin el fix); `text_index` 76/76, `lexical` 15/15, `recall_core_hybrid` 8/8, `vanta-memory` 807/807, `vantadb --lib` 2952/2953 (falla ajena `index::core`), `derived_indexes` 3/3, clippy 0 en ambos crates, fmt OK, `cargo check --features advanced-tokenizer` OK.
-- **Hallazgos de la pasada adversarial (degradada):**
-  1. Faltaba el negativo "delete borra exactamente lo que escribió el put" → agregado `f283_delete_removes_exactly_the_put_postings` (compara las claves de `posting_put_ops` vs `posting_delete_ops`; pasa).
-  2. Se intentó un test de "text_contains_query sigue viendo el payload crudo" → **descartado**: el matching literal es whitespace-based y sobre JSON no produce tokens útiles; el invariante es estructural (la función no consulta el índice), no un comportamiento testeable honesto.
-  3. Verificado: `rebuild_text_index_with_report` borra TODAS las claves de `TextIndex` y re-deriva con la proyección (`impl_rebuild.rs:134-139`), así que no quedan postings estructurales viejos tras el rebuild; y `ensure_text_index_query_ready` es el gate de la query (`lexical.rs:130`).
-- **Checklist anti-hábitos tóxicos:** sin salidas inventadas (todo comando citado se corrió) · sin done sin verificar · fallo parcial reportado (no "todo OK") · supuestos propios presentados como decisión declarada, no como evidencia.
-- **Veredicto:** ⚠️ **degradado** — sin defecto bloqueante encontrado en la pasada adversarial; el review independiente queda PENDIENTE (HARD-07 no se puede satisfacer sin reviewer real o waiver del owner).
+- **Revisor:** `vanta-review` en **contexto fresco** (subagente, sesión `ses_d840b4119ffe0gSp56GW1C4MGJ`). **Fallback declarado:** el primer lanzamiento agotó cuota («Free usage limit reached»); se relanzó **una sola vez** con el modelo de la sesión (`opencode-go/subq-savant-1.4-free`) → mismo modelo que el ejecutor, contexto distinto: se declara **review no independiente por modelo** (el owner puede exigir una segunda revisión con modelo distinto antes de mergear a main).
+- **Premisa (H-07):** **CONFIRMADA** por el revisor re-ejecutando `rg -n 'record_terms|posting_put_ops' src/sdk/serialization/impl_text_index.rs` → `272`, `299`, `300` sobre `&record.payload`, y verificando que los tres derivan ahora de `indexable_text`.
+- **Contrato:** PASA — `cargo nextest run -p vanta-memory --test recall_core_hybrid` → 8/8.
+- **DoD:** Task ✅ (fmt · clippy lib · `vantadb --lib` 2953/2954 con la falla ajena `index::core` · `vanta-memory` 807/807 · `compat_v090` 9/9 · advanced-tokenizer 11/11). Commit/Release: N/A.
+- **Hallazgos:** 0 críticos · 0 requeridos · 3 opcionales · 1 nit.
+  - Opcional 1 (parse repetido en hot path, `impl_text_index.rs`: reusar `posting_ops_from_terms`/`doc_stats_op_from_terms`): **declarado para seguimiento** — la mitad del fix vive en `impl_index.rs` (fuera de zona) y no hay bench que mida la regresión; un fix parcial sería inconsistente.
+  - Opcional 2 (nota de usuario del trade-off en los tutoriales `docs/user/tutorials/**`): **fuera de zona** (docs de otro dueño) → lo materializa el orquestador/`vanta-docs`.
+  - Opcional 3 (test de escapes/Unicode en `content`): **aplicado** → `f283_content_is_indexed_decoded`.
+  - Nit (doc de `token_counts` no declara la proyección): **aplicado** (doc actualizado).
+- **Checklist anti-hábitos tóxicos:** sin salidas inventadas · sin done sin verificar · fallo parcial reportado · supuestos propios declarados como decisión, no como evidencia.
+- **Veredicto:** ✅ **APPROVE** (contexto fresco; mismo modelo por fallback de cuota, declarado).
 
 ## Notas
 
