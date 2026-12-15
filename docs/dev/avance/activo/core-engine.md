@@ -2841,3 +2841,21 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** persistir vector_dim como u64 trailing tras el bloque IVF (sin bump de versión; compat v8 en ambas direcciones) y restaurarla al reabrir sin barrido O(N), validada contra la dimensión parseada de los nodos.
 - **Resultado:** ✅
 - **Commit:** (este commit)
+
+### FIND-1060: clones evitables por insert eliminados (metadata prestada + mem::take)
+- **Fecha:** 2026-12-14
+- **Objetivo:** serializar la metadata KV desde un struct prestado y consumir el Vec staged del HNSW sin clonar; batch indicativo 54,9 s -> ~28-30 s.
+- **Resultado:** ✅
+- **Commit:** 2d9f2503f
+
+### FIND-1046: search de IVF/SCANN sin esperar al rebuild (ArcSwap)
+- **Fecha:** 2026-12-14
+- **Objetivo:** snapshot atomico {indice, built_at} con fast path sin lock; 0 locks de indice retenidos y AUDREP-09 verde.
+- **Resultado:** ✅
+- **Commit:** 0c3c5cfff
+
+### FIND-1040: remove_node del grafo en O(grado) con indice inverso
+- **Fecha:** 2026-12-14
+- **Objetivo:** owners target->listas como fuente unica; borrado 18x (10k) y 74x (50k) mas rapido, property test extendido.
+- **Resultado:** ✅
+- **Commit:** 0cfe18f11

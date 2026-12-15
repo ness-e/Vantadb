@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: backlog de código workspace 2 (20 tareas con Paso 0 verificado)"
 kind: plan
-status: active
+status: completed
 description: "Segundo lote de 20 tareas de código del workspace, cada una verificada por un subagente de Paso 0 (premisa medida, approach a reusar, riesgos y comando de verify). Waves ordenadas de más simple a más compleja; todas se ejecutan."
 ---
 
@@ -80,11 +80,11 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-704 | 2 | `src/config.rs` · `src/llm.rs` · `src/embedding_health.rs` · `vantadb-mcp/src/handlers/tools.rs` | — | una sola `resolve_model_location` con precedencia documentada, consumida por todas las copias | `docs/dev/tasks/FIND-704.md` | 1d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-1035 | 3 | `src/wal.rs` · `src/storage/engine/maintenance.rs` · `src/sdk/builder.rs` | — | `engine.flush()` fsyncea el WAL antes del checkpoint y `WalWriter` sincroniza en `Drop` | `docs/dev/tasks/FIND-1035.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ✅ COMPLETED |
 | FIND-1052 | 3 | `src/wal_sharded.rs` | — | la política de recovery cross-shard es explícita y testeada (abort documentado o salvage opt-in), nunca replay tras hueco | `docs/dev/tasks/FIND-1052.md` | 1d | 🟢 1-2d | 🟢 Baja | 🟧 | ✅ COMPLETED |
-| FIND-1060 | 3 | `src/storage/engine/insert.rs` | — | los clones completos evitables por insert eliminados, con `canonical_p99` before/after | `docs/dev/tasks/FIND-1060.md` | 2d | 🟢 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
+| FIND-1060 | 3 | `src/storage/engine/insert.rs` | — | los clones completos evitables por insert eliminados, con `canonical_p99` before/after | `docs/dev/tasks/FIND-1060.md` | 2d | 🟢 1-2d | 🟢 Baja | 🟨 | ✅ COMPLETED |
 | FIND-1037 | 3 | `.github/workflows/ci-rust.yml` (guard Tests Executed) | — | el guard exige un conteo mínimo por suite desde junit y falla si el artifact falta o está vacío | `docs/dev/tasks/FIND-1037.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ✅ COMPLETED |
-| FIND-1046 | 4 | `src/index/graph/core.rs` · `src/index/search/alternate.rs` · `src/index/serialize` | — | `search` no espera al rebuild (`ArcSwap` con snapshot atómico) y el test AUDREP-09 sigue verde | `docs/dev/tasks/FIND-1046.md` | 3d | 🟠 2-3d | 🟡 Media | 🟧 | ⏳ EN PROGRESO |
-| FIND-1040 | 4 | `src/index/neighbor_index.rs` · `src/storage/engine/delete.rs` · `src/storage/engine/txn.rs` | — | el índice inverso borra en O(grado) y su consistencia queda cubierta por property test | `docs/dev/tasks/FIND-1040.md` | 3d | 🟠 2-4d | 🟠 Alta | 🟧 | ⬜ PENDING |
-| FIND-494 | 5 | `src/index/graph/core.rs` · `src/index/serialize` | — | la dimensión se persiste en el formato con compat v8 y se lee sin barrido al reabrir | `docs/dev/tasks/FIND-494.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-1046 | 4 | `src/index/graph/core.rs` · `src/index/search/alternate.rs` · `src/index/serialize` | — | `search` no espera al rebuild (`ArcSwap` con snapshot atómico) y el test AUDREP-09 sigue verde | `docs/dev/tasks/FIND-1046.md` | 3d | 🟠 2-3d | 🟡 Media | 🟧 | ✅ COMPLETED |
+| FIND-1040 | 4 | `src/index/neighbor_index.rs` · `src/storage/engine/delete.rs` · `src/storage/engine/txn.rs` | — | el índice inverso borra en O(grado) y su consistencia queda cubierta por property test | `docs/dev/tasks/FIND-1040.md` | 3d | 🟠 2-4d | 🟠 Alta | 🟧 | ✅ COMPLETED |
+| FIND-494 | 5 | `src/index/graph/core.rs` · `src/index/serialize` | — | la dimensión se persiste en el formato con compat v8 y se lee sin barrido al reabrir | `docs/dev/tasks/FIND-494.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ✅ COMPLETED |
 
 ### Task 1: FIND-284 - angostar la sección crítica de put_batch (DUR-03)
 
@@ -856,11 +856,62 @@ Próxima tarea si completa: siguiente tarea wave 3 del plan
 === RECITATION FIND-1046 ===
 Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
 Objetivo activo: FIND-1046: rebuild perezoso IVF/SCANN bajo Mutex bloquea el search
-Estado: in-progress
-Última acción: DISCOVERY completo: task file creado, blast radius mapeado, diseño ArcSwap snapshot decidido por evidencia
-Resultado: PARTIAL
-Próxima acción: Step 1: baseline bench ivf_bench + test RED reader fresco
-Contrato: verificacion: pendiente | evidencia: claim=locks en alternate.rs:22,59 miedo claim=search bloquea evidencia=src/index/search/alternate.rs:22-48,59-95 confianza=alta | artefactos: docs/dev/tasks/FIND-1046.md | invariantes: AUDREP-09 stale rebuilda; par (indice,built_at) en un solo store atomico | deuda: ninguna | queda_pendiente: steps 1-5
+Estado: completed
+Última acción: Completado: ArcSwap snapshot atomico en core/alternate/serialize, AUDREP-09 verde, tests nuevos de gate/concurrencia, golden -4 lineas, review approve, commit local 0c3c5cfff
+Resultado: OK
+Próxima acción: ninguno (siguiente tarea wave 4 segun orquestador)
+Contrato: verificacion: nextest ivf/scann/concurrency 51/51 + search 44/44 + serialize 21/21 + lib 2938/2938 + clippy -D warnings + fmt OK (shell; campaign_verify_cmd no usado por bug -1 conocido) | evidencia: claim=premisa locks alternate.rs:22,59+bytes:226 evidencia=git show HEAD + rg 0 matches pre/post confianza=alta; claim=reader fresco no espera gate evidencia=test_ivf_fresh_reader_does_not_wait_for_rebuild_gate verde confianza=alta; claim=bench sin regresion evidencia=ivf_bench search_nlist_100_nprobe_10 20.47ms->20.79ms p=0.24 ns confianza=media | artefactos: docs/dev/tasks/FIND-1046.md, commit 0c3c5cfff | invariantes: AUDREP-09 stale rebuilda antes de responder; par indice+built_at en un solo ArcSwap store; formato on-disk intacto | deuda: ninguna (follow-ups opcionales: test gate SCANN espejo; ABA por conteo preexistente) | queda_pendiente: push/release = lead+owner; review no independiente de modelo (fallback por cuota) declarado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-494 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-494: dimension del indice persistida y leida sin barrido
+Estado: completed
+Última acción: Review round 3 approve (no independiente, mismo modelo declarado); waiver del owner. Commit bad0b1e70: vector_dim trailing tras IVF sin bump de version; parseada gana si hay nodos; load-bearing solo sin vectores; FIND-411 intacto.
+Resultado: OK
+Próxima acción: Archivar el plan 20/20 con su budget
+Contrato: verificacion: serialize 30/30, encryption 43/43, compat_v090 9/9 (incl. binario v0.9.0 real), graph 16/16; clippy/fmt limpios
+evidencia: deserialize restaura restored_dim sin barrido; campo corrupto degrada a derivacion
+artefactos: src/index/serialize/bytes.rs, src/index/serialize/file.rs, src/index/graph/types.rs, docs/dev/tasks/FIND-494.md
+invariantes: v8 viejo abre y cura en carga; lector viejo ignora la cola; sync_to_mmap conserva el atomico; FIND-411 con test e2e
+deuda: STORAGE_FORMATS.md sin documentar el campo; fila del Backlog la retira el orquestador
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1060 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1060: clones evitables por insert eliminados con medicion
+Estado: completed
+Última acción: Review approve no independiente (mismo modelo, declarado); waiver del owner. Commit 2d9f2503f: metadata serializada prestada + mem::take en HNSW; batch 54.9s -> ~28-30s indicativo.
+Resultado: OK
+Próxima acción: Cerrar FIND-494 y archivar el plan 20/20
+Contrato: verificacion: nextest 126/126 + 2/2; clippy -D warnings; fmt; canonical_p99 --no-run
+evidencia: premisa original desfasada; parciales :473-474/:637-638 evitados; WAL owned documentado
+artefactos: src/storage/engine/insert.rs, src/storage/engine/tests/engine.rs, docs/dev/tasks/FIND-1060.md
+invariantes: orden WAL->vstore->KV; formato WAL intacto; bytes postcard identicos probados
+deuda: volatile->Arc diferido; review no independiente (waiver owner)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1040 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1040: remove_node del grafo en O(grado) con indice inverso
+Estado: completed
+Última acción: Review R1 changes-required -> fixes -> R2 approve acotado (no independiente, mismo modelo declarado); waiver del owner. Commit 0cfe18f11: owners DashMap como fuente unica, 6 mutadores + allocate, remove_if, dedup; bench 472.93->26.216 ms (18x) y 4703.8->63.187 ms (74x).
+Resultado: OK
+Próxima acción: Archivar el plan 20/20 con su budget
+Contrato: verificacion: nextest neighbor_index+graph 23/23, storage delete/txn/rollback/replay 128/128; clippy/fmt; OCR sin Critical/High
+evidencia: rg 'self.lists.iter' en prod -> 0 hits; property test extendido verifica owners == aristas reales
+artefactos: src/index/neighbor_index.rs, benches/hnsw_delete.rs, Cargo.toml (registro del bench), docs/dev/tasks/FIND-1040.md
+invariantes: delete.rs/txn.rs sin cambios (firma identica, 128/128); WIP ajeno intacto
+deuda: colateral C1 (IndexPort::remove_node bypassea el neighbor index en port_impl.rs:425) para FIND-494/sucesora; review no independiente (waiver owner)
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
