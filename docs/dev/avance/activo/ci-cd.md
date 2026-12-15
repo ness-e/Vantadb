@@ -1780,3 +1780,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** manifest vs crates publish=false, contenido de los .sha256 y entradas link del lock, cada uno con negativo sembrado.
 - **Resultado:** ✅
 - **Commit:** 29516d242
+
+### FIND-1037: el guard de tests exige conteo por suite desde junit
+- **Fecha:** 2026-12-14
+- **Objetivo:** que una suite vaciada (0 tests) no pase el required: junit siempre subido + minimo por plataforma fail-closed.
+- **Resultado:** ✅
+- **Commit:** 18a12ed0a

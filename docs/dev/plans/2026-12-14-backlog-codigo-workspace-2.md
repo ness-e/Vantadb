@@ -71,17 +71,17 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-1044 | 0 | `src/server/middleware.rs` · `src/server/state.rs` | — | sin credenciales el server no sirve requests (salvo flag dev explícito) y un `service-id` no registrado no autentica | `docs/dev/tasks/FIND-1044.md` | 1d | 🟡 4-8h | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-1054 | 1 | `src/backends/fjall_backend.rs` | — | un panic dentro del bloque `unsafe` restaura el slot (RAII) y un test con failpoint lo demuestra | `docs/dev/tasks/FIND-1054.md` | 1d | 🟢 4-6h | 🟡 Media | 🟧 | ✅ COMPLETED |
 | FIND-529 | 1 | `src/parser/mod.rs` (tests) · `tests/fuzz_proptest.rs` | — | el contrato loud de `WHERE` mal formado queda pineado a nivel `parse_statement` y (opcional) property test de no-panic | `docs/dev/tasks/FIND-529.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ✅ COMPLETED |
-| FIND-403 | 1 | `src/tui` · `src/utils` · `src/shred` · `src/skills` (tests) | feature `tui` para el REPL | hay tests externos de la lógica pura de `utils` y del REPL de `tui`; humo donde ya hay inline | `docs/dev/tasks/FIND-403.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-403 | 1 | `src/tui` · `src/utils` · `src/shred` · `src/skills` (tests) | feature `tui` para el REPL | hay tests externos de la lógica pura de `utils` y del REPL de `tui`; humo donde ya hay inline | `docs/dev/tasks/FIND-403.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-980 | 1 | `release-manifest.json` · `scripts/verify-release.ps1` · `scripts/docs/sync-workspace-version.mjs` | — | los 3 gates miran lo que anuncian, con negativo sembrado por instancia | `docs/dev/tasks/FIND-980.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-266 | 1 | `vantadb-mcp/src/handlers/tools.rs` · `src/sdk/api/memory.rs` · `src/wal_sharded.rs` | — | la tool MCP `wal_verify` da el mismo veredicto que `vanta-cli verify`, con smoke de cadena limpia y corrompida | `docs/dev/tasks/FIND-266.md` | 1d | 🟡 1d | 🟡 P2 | 🟨 | ✅ COMPLETED |
 | FIND-1056 | 2 | `src/backends/fjall_backend.rs` | — | `scan` no retiene el `RwLock` mientras materializa (snapshot clonado del keyspace) | `docs/dev/tasks/FIND-1056.md` | 1d | 🟢 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-189 | 2 | `src/wal.rs` · `benches/wal_throughput.rs` | — | el coste del hash-chain queda aislado con A/B medido y sin opt-out silencioso | `docs/dev/tasks/FIND-189.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-215 | 2 | `Cargo.toml` · `benches/canonical_p99.rs` | — | la decisión del allocator default queda documentada con medición `canonical_p99` (o se mantiene opt-in con números) | `docs/dev/tasks/FIND-215.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ✅ COMPLETED |
-| FIND-704 | 2 | `src/config.rs` · `src/llm.rs` · `src/embedding_health.rs` · `vantadb-mcp/src/handlers/tools.rs` | — | una sola `resolve_model_location` con precedencia documentada, consumida por todas las copias | `docs/dev/tasks/FIND-704.md` | 1d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-1035 | 3 | `src/wal.rs` · `src/storage/engine/maintenance.rs` · `src/sdk/builder.rs` | — | `engine.flush()` fsyncea el WAL antes del checkpoint y `WalWriter` sincroniza en `Drop` | `docs/dev/tasks/FIND-1035.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
-| FIND-1052 | 3 | `src/wal_sharded.rs` | — | la política de recovery cross-shard es explícita y testeada (abort documentado o salvage opt-in), nunca replay tras hueco | `docs/dev/tasks/FIND-1052.md` | 1d | 🟢 1-2d | 🟢 Baja | 🟧 | ⬜ PENDING |
+| FIND-704 | 2 | `src/config.rs` · `src/llm.rs` · `src/embedding_health.rs` · `vantadb-mcp/src/handlers/tools.rs` | — | una sola `resolve_model_location` con precedencia documentada, consumida por todas las copias | `docs/dev/tasks/FIND-704.md` | 1d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-1035 | 3 | `src/wal.rs` · `src/storage/engine/maintenance.rs` · `src/sdk/builder.rs` | — | `engine.flush()` fsyncea el WAL antes del checkpoint y `WalWriter` sincroniza en `Drop` | `docs/dev/tasks/FIND-1035.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ✅ COMPLETED |
+| FIND-1052 | 3 | `src/wal_sharded.rs` | — | la política de recovery cross-shard es explícita y testeada (abort documentado o salvage opt-in), nunca replay tras hueco | `docs/dev/tasks/FIND-1052.md` | 1d | 🟢 1-2d | 🟢 Baja | 🟧 | ✅ COMPLETED |
 | FIND-1060 | 3 | `src/storage/engine/insert.rs` | — | los clones completos evitables por insert eliminados, con `canonical_p99` before/after | `docs/dev/tasks/FIND-1060.md` | 2d | 🟢 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
-| FIND-1037 | 3 | `.github/workflows/ci-rust.yml` (guard Tests Executed) | — | el guard exige un conteo mínimo por suite desde junit y falla si el artifact falta o está vacío | `docs/dev/tasks/FIND-1037.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
+| FIND-1037 | 3 | `.github/workflows/ci-rust.yml` (guard Tests Executed) | — | el guard exige un conteo mínimo por suite desde junit y falla si el artifact falta o está vacío | `docs/dev/tasks/FIND-1037.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ✅ COMPLETED |
 | FIND-1046 | 4 | `src/index/graph/core.rs` · `src/index/search/alternate.rs` · `src/index/serialize` | — | `search` no espera al rebuild (`ArcSwap` con snapshot atómico) y el test AUDREP-09 sigue verde | `docs/dev/tasks/FIND-1046.md` | 3d | 🟠 2-3d | 🟡 Media | 🟧 | ⬜ PENDING |
 | FIND-1040 | 4 | `src/index/neighbor_index.rs` · `src/storage/engine/delete.rs` · `src/storage/engine/txn.rs` | — | el índice inverso borra en O(grado) y su consistencia queda cubierta por property test | `docs/dev/tasks/FIND-1040.md` | 3d | 🟠 2-4d | 🟠 Alta | 🟧 | ⬜ PENDING |
 | FIND-494 | 5 | `src/index/graph/core.rs` · `src/index/serialize` | — | la dimensión se persiste en el formato con compat v8 y se lee sin barrido al reabrir | `docs/dev/tasks/FIND-494.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ⬜ PENDING |
@@ -780,5 +780,74 @@ artefactos: Cargo.toml, benches/canonical_p99.rs, docs/user/operations/BENCHMARK
 invariantes: default sin allocator; features opt-in intactas; binarios publicados siguen eligiendo por OS
 deuda: review no independiente (waiver owner); segunda revision recomendada
 Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-403 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-403: modulos de src con cobertura externa de tests
+Estado: completed
+Última acción: Review approve con findings corregidos (mismo modelo, no independiente, declarado); waiver del owner del run. Commit dd54b2d5c: 4 suites externas (utils 15, shred 7, skills 5, tui REPL 12) + inline fmt_bytes.
+Resultado: OK
+Próxima acción: En curso: FIND-704; siguiente: FIND-1035; cola de cierres (403)
+Contrato: verificacion: nextest utils_logic/shred_smoke/skills_smoke + tui_repl (--features tui) verdes; fmt/clippy limpios
+evidencia: rg -c 'tui::' tests 0 -> 1 fichero (unico modulo sin cobertura externa); utils real 109 lineas/3 ficheros
+artefactos: src/tui/mod.rs, src/tui/repl.rs, tests/{tui_repl,utils_logic,shred_smoke,skills_smoke}.rs, docs/dev/tasks/FIND-403.md
+invariantes: gate default compila; tests de tui solo con --features tui; sin ratatui::init en tests
+deuda: cablear --features tui en un job de CI (hoy bajo demanda); review no independiente (waiver owner); nits de review no bloqueantes
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-704 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-704: contrato único de ubicación del modelo local (ModelLocation/resolve_model_location) consumido por todas las copias
+Estado: completed
+Última acción: Implementado y commiteado abd40541b: ModelLocation + resolve_model_location en config.rs, listas de candidatos y resolve_ort_dylib_path unificadas, MCP consume el core; verify acotado verde.
+Resultado: OK
+Próxima acción: Archivar task file y continuar con la siguiente tarea de la wave
+Contrato: verificacion: model_location 3/3 · config 84/84 · MCP 368/371 (3 fallos pre-existentes reproducidos en HEAD prístino) · fmt/clippy -D warnings limpios. invariantes: resolve_local_model_path preserva su salida histórica; discovery hardcodeado solo en Unset (FIND-698); HOME vacío no produce base cwd (FIND-751); ORT_DYLIB_PATH primero. artefactos: commit abd40541b; docs/dev/tasks/FIND-704.md. deuda: CONFIGURATION.md (otro carril) sin tabla de precedencia; 3+2 tests pre-existentes sin triage (Backlog es WIP ajeno).
+Próxima tarea si completa: FIND-1035
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1035 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1035: flush/close no fsyncan el WAL y WalWriter no tiene Drop que sincronice
+Estado: completed
+Última acción: Commit local ceccfe0c3: fsync del WAL en flush_locked antes de leer checkpoint_seq, Drop condicional en WalWriter, failpoint wal_sync_fail + 2 tests. WAL suite 133/133, clippy 0, rustfmt propio 0. Review P2-01 approve (3 rondas).
+Resultado: OK
+Próxima acción: ninguno (tarea cerrada). Siguiente del plan: FIND-1052
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --features failpoints -E 'test(flush_syncs_wal_before_advancing_checkpoint) or test(wal_writer_drop_syncs_unsynced_records)' -> 2 passed; -E 'test(wal)' -> 133 passed; cargo clippy -p vantadb --lib --tests -- -D warnings -> exit 0; rustfmt --check (3 archivos) -> exit 0. evidencia: claim 'checkpoint_seq no avanza si el fsync del WAL reporta error' evidencia 'failpoint wal_sync_fail + assert after == before en src/storage/engine/tests/maintenance.rs' confianza alta; claim 'WalWriter sincroniza al dropearse con registros pendientes' evidencia 'failpoint wal_sync_fail panic capturado por catch_unwind en src/wal.rs' confianza alta; claim 'sin regresiones en la suite WAL' evidencia '133 tests run: 133 passed' confianza alta. artefactos: docs/dev/tasks/FIND-1035.md. invariantes: checkpoint_seq <= registros WAL fsynceados; Drop sin panic; insert_lock -> shard lock. deuda: docs DURABILITY_GUARANTEES 3/5 -> zona FIND-1052; #[allow(dead_code)] de flush_all -> zona FIND-1052. queda_pendiente: sin test para un EIO real de sync_data (NEW-3); tarea de robustez de try_auto_rotate (ventana post-rename, observación del reviewer); fila FIND para que total_record_count sume segmentos archivados; registro en Backlog/avance que hace el server.
+Próxima tarea si completa: FIND-1052
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1052 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1052: recovery todo-o-nada — política cross-shard explícita y testeada
+Estado: completed
+Última acción: Commit local a32e22473 (wal_sharded tests+doc, DURABILITY §6.8, task file); review adversarial v7 APPROVE tras 7 rondas de prosa
+Resultado: OK
+Próxima acción: Ninguna en esta tarea; triage FIND-* futuros: verify_shards cuenta sólo live (≠ recovery), borrado de segmento rotado desplaza global_seq
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib wal_sharded (44 passed) + cargo nextest run --profile chaos -p vantadb --features failpoints --test chaos_migration (1 passed) + clippy/fmt limpios en el lane | evidencia: claim política fijada con tests; evidencia src/wal_sharded.rs test_find1052_* (4) + DURABILITY_GUARANTEES §6.8; confianza alta | artefactos: docs/dev/tasks/FIND-1052.md, src/wal_sharded.rs, docs/user/operations/DURABILITY_GUARANTEES.md | invariantes: nunca replay tras hueco detectable (0 callbacks); salvage opt-in CLI con quarantine, nunca automático; abort no destructivo | deuda: NOTICED verify_shards live-only y borrado de rotado desplaza seqs (documentados, sin fila por zona Backlog prohibida) | queda_pendiente: segunda revisión con modelo distinto si el owner la exige (waiver de este run)
+Próxima tarea si completa: FIND-1060
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1037 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1037: guard Tests Executed exige conteo minimo desde junit
+Estado: completed
+Última acción: Guard cuenta tests por suite (2200/2000/2000) fail-closed; uploads always(); --no-tests=fail x3. Simulacion 8/8 + review 18/18 APPROVE. Commit local 18a12ed0a.
+Resultado: OK
+Próxima acción: Recalibrar minimos tras primer run verde en GitHub; segunda review con modelo distinto (no independiente: fallback mismo modelo)
+Contrato: verificacion: simulacion bash 8/8 PASS + review vanta-review 18/18 APPROVE + YAML OK + harness-contract 14/14 + pre-commit hook passed (actionlint SKIP por hang del host) | evidencia: .github/workflows/ci-rust.yml:1267 conteo FIND-1037; commit 18a12ed0a verificado por contenido | artefactos: docs/dev/tasks/FIND-1037.md, .github/workflows/ci-rust.yml | invariantes: FIND-787/815/940 intactos | deuda: recalibracion de minimos tras primer run verde; review NO independiente (fallback mismo modelo, pin cayo por cuota) - segunda revision pendiente | queda_pendiente: push/PR solo por vanta-lead con instruccion del owner
+Próxima tarea si completa: siguiente tarea wave 3 del plan
 === END RECITATION ===
 ~~~

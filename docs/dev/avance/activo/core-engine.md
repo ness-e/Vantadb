@@ -2817,3 +2817,21 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** mimalloc -6,9% en p99 (< umbral 10%) -> se mantiene opt-in, con numeros en BENCHMARKS §11 y el criterio escrito.
 - **Resultado:** ✅
 - **Commit:** 1ec5da1e0
+
+### FIND-1052: politica de recovery cross-shard fijada (abort fail-closed, salvage opt-in)
+- **Fecha:** 2026-12-14
+- **Objetivo:** documentar y pinear que un hueco de shard aborta sin replay cruzado, con la envoltura exacta y el salvage manual existente.
+- **Resultado:** ✅
+- **Commit:** a32e22473
+
+### FIND-1035: fsync del WAL antes del checkpoint y sync en Drop de WalWriter
+- **Fecha:** 2026-12-14
+- **Objetivo:** que un corte de energia no pierda escrituras confirmadas cuyo checkpoint ya avanzo.
+- **Resultado:** ✅
+- **Commit:** ceccfe0c3
+
+### FIND-403: tests externos de utils y del REPL de tui
+- **Fecha:** 2026-12-14
+- **Objetivo:** cubrir el unico modulo sin referencia externa (tui) y la logica pura de utils, con humo de shred/skills.
+- **Resultado:** ✅
+- **Commit:** dd54b2d5c
