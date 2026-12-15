@@ -53,16 +53,11 @@ fn real_model_available() -> bool {
                 .is_ok();
         }
     }
+    // FIND-704: "¿hay un modelo instalado?" lo decide el core una sola vez;
+    // este test no conserva una cuarta copia de la lista de candidatos.
     let dir = std::env::var("VANTADB_LOCAL_MODEL")
         .unwrap_or_else(|_| "embeddings/models/multilingual-e5-small/onnx".to_string());
-    let base = std::path::Path::new(&dir);
-    let has_onnx = base.join("model.onnx").exists()
-        || base.join("onnx/model.onnx").exists()
-        || std::path::Path::new("embeddings/models/multilingual-e5-small/onnx/model.onnx").exists();
-    let has_tok = base.join("tokenizer.json").exists()
-        || base.join("../tokenizer.json").exists()
-        || std::path::Path::new("embeddings/models/multilingual-e5-small/tokenizer.json").exists();
-    has_onnx && has_tok
+    vantadb::config::model_files_present(&dir)
 }
 
 #[cfg(not(any(feature = "embed-local", feature = "remote-inference")))]

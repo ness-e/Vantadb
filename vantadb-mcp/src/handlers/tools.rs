@@ -5090,25 +5090,11 @@ fn embed_texts_fallback(texts: &[String], _model: Option<&str>) -> Result<Vec<Ve
 // - sin features `llm` compiladas → dummy avisado directo.
 // EMB-17: `model=Some(id)` SÍ selecciona (manifest id → local ONNX con caché);
 // `None` = path EMB-13 de arriba intacto.
-#[cfg(any(feature = "embed-local", feature = "remote-inference"))]
+#[cfg(feature = "embed-local")]
 fn local_model_files_present(dir: &str) -> bool {
-    use std::path::{Path, PathBuf};
-    let base = Path::new(dir);
-    let onnx_candidates = [
-        base.join("model.onnx"),
-        base.join("onnx/model.onnx"),
-        base.join("model_int8.onnx"),
-        PathBuf::from("embeddings/models/multilingual-e5-small/onnx/model.onnx"),
-    ];
-    let tok_candidates = [
-        base.join("tokenizer.json"),
-        base.join("../tokenizer.json"),
-        base.join("../../tokenizer.json"),
-        PathBuf::from("embeddings/models/multilingual-e5-small/tokenizer.json"),
-    ];
-    let has_onnx = onnx_candidates.iter().any(|p| p.exists());
-    let has_tok = tok_candidates.iter().any(|p| p.exists());
-    has_onnx && has_tok
+    // FIND-704: una sola respuesta para "¿está el modelo?" (core), no una
+    // tercera copia de la lista de candidatos en el crate MCP.
+    vantadb::config::model_files_present(dir)
 }
 
 fn fallback_warning(provider: &str, detail: &str) -> String {
@@ -5127,11 +5113,9 @@ fn fallback_warning(provider: &str, detail: &str) -> String {
 
 /// Tabla (id, dim, size_onnx_mb) desde el manifest o fallback verificado 2026-09-16.
 fn manifest_model_table() -> Vec<(String, usize, Option<u64>)> {
-    for candidate in [
-        "embeddings/manifest.json",
-        "../embeddings/manifest.json",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../embeddings/manifest.json"),
-    ] {
+    // FIND-704: la ubicación del manifest la decide el core (cwd → cwd/.. →
+    // exe dir → data dir → crate root), no una lista local del crate MCP.
+    for candidate in vantadb::config::embeddings_asset_candidates("manifest.json") {
         if let Ok(txt) = std::fs::read_to_string(candidate) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                 if let Some(models) = v.get("models").and_then(|m| m.as_array()) {
@@ -5193,15 +5177,11 @@ fn resolve_manifest_model(id: &str) -> Option<(String, usize, Option<u64>)> {
 /// CWD=repo root; fallback compile-time absoluto). El primero con archivos gana.
 #[cfg(feature = "embed-local")]
 fn manifest_candidate_dirs(id: &str) -> Vec<String> {
-    vec![
-        format!("embeddings/models/{id}/onnx"),
-        format!("../embeddings/models/{id}/onnx"),
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../embeddings/models/{id}/onnx"
-        )
-        .to_string(),
-    ]
+    // FIND-704: mismas raíces de assets que el core, sin copia local.
+    vantadb::config::embeddings_asset_candidates(&format!("models/{id}/onnx"))
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[cfg(feature = "embed-local")]

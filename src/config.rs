@@ -577,6 +577,9 @@ impl LlmCfg {
     ///
     /// A non-empty `model_dir` overrides `VANTADB_LOCAL_MODEL` (an explicit
     /// argument wins over the environment); an empty one keeps the env value.
+    ///
+    /// The path it carries is raw: [`resolve_model_location`] decides where it
+    /// lives (cwd → exe dir → data dir) at the point of use.
     // Compiled only where it is used: the local provider (`embed-local` /
     // `remote-inference`) and the unit tests that pin the contract.
     // `LocalOnnxProvider` (el unico consumidor) es `embed-local`: en un build solo
@@ -629,33 +632,353 @@ fn home_data_dir(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     crate::utils::env_value(home).map(|h| PathBuf::from(h).join(".vantadb"))
 }
 
+/// Discovery defaults (model dirs) applied ONLY when no path is configured.
+///
+/// FIND-698: these are a fallback for `Unset`, never a repair for a wrong
+/// configured path.
+const DISCOVERY_MODEL_DIRS: [&str; 3] = [
+    "embeddings/models/multilingual-e5-small/onnx",
+    "embeddings/models/embeddinggemma-2/onnx",
+    "embeddings/models/embeddinggemma-300m/onnx",
+];
+
+/// Discovery defaults (tokenizer dirs), mirroring [`DISCOVERY_MODEL_DIRS`].
+const DISCOVERY_TOKENIZER_DIRS: [&str; 3] = [
+    "embeddings/models/multilingual-e5-small",
+    "embeddings/models/embeddinggemma-2",
+    "embeddings/models/embeddinggemma-300m",
+];
+
+fn discovery_model_dirs() -> Vec<PathBuf> {
+    DISCOVERY_MODEL_DIRS.iter().map(PathBuf::from).collect()
+}
+
+/// Where the local ONNX model lives, decided by ONE contract (FIND-704).
+///
+/// Precedence, in order:
+/// 1. an empty/whitespace path → [`Unset`](ModelLocation::Unset): the
+///    discovery defaults apply;
+/// 2. an absolute path → [`Resolved`](ModelLocation::Resolved) exactly as
+///    configured (the user owns absolute paths; whether it loads is the
+///    loader's business);
+/// 3. a relative path → the first existing candidate under
+///    [`local_model_bases`] (cwd → executable dir → `~/.vantadb`);
+/// 4. nothing exists → [`ConfiguredMissing`](ModelLocation::ConfiguredMissing),
+///    preserving the configured value and, for diagnosis only, the first
+///    discovery default present on disk.
+///
+/// The discovery defaults are NEVER applied to a configured path: doing so
+/// loaded an unrelated model in strict mode and returned real vectors
+/// (FIND-698).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelLocation {
+    /// The path exists (absolute paths are taken as configured).
+    Resolved(PathBuf),
+    /// A non-empty path was configured but no base contains it.
+    ConfiguredMissing {
+        /// What the user configured, untouched.
+        configured: PathBuf,
+        /// First hardcoded discovery default present on disk. Diagnostic
+        /// only: it is reported, never loaded.
+        discovered: Option<PathBuf>,
+    },
+    /// No path configured: the discovery defaults apply.
+    Unset,
+}
+
+impl ModelLocation {
+    /// The model dir the loader uses.
+    ///
+    /// Preserves the historical `resolve_local_model_path` output: a
+    /// configured-but-missing path is returned as configured so the error
+    /// message keeps naming what the user set.
+    pub fn model_dir(&self) -> &Path {
+        match self {
+            Self::Resolved(path) => path,
+            Self::ConfiguredMissing { configured, .. } => configured,
+            Self::Unset => Path::new(""),
+        }
+    }
+
+    /// One-line explanation naming every path involved (configured and, when
+    /// present, the discovery default that will NOT be used).
+    pub fn diagnostic(&self) -> String {
+        match self {
+            Self::Resolved(path) => format!("model dir '{}'", path.display()),
+            Self::ConfiguredMissing {
+                configured,
+                discovered: Some(discovered),
+            } => format!(
+                "configured model dir '{}' not found under cwd, exe dir or data dir; \
+                 a default model exists at '{}' but is never applied to a configured path",
+                configured.display(),
+                discovered.display()
+            ),
+            Self::ConfiguredMissing {
+                configured,
+                discovered: None,
+            } => format!(
+                "configured model dir '{}' not found under cwd, exe dir or data dir",
+                configured.display()
+            ),
+            Self::Unset => "no local model path configured: discovery defaults apply".to_string(),
+        }
+    }
+
+    /// Pure resolver: `bases` and `discovery` are injected so the precedence
+    /// table is testable without mutating the process cwd or environment.
+    fn resolve(raw: &str, bases: &[PathBuf], discovery: &[PathBuf]) -> Self {
+        // FIND-703: an unset path must stay unset. `Path::new("").join("..")`
+        // resolves to the cwd, which made every "is it empty?" discovery branch
+        // unreachable and silently pointed the loader at the launch directory.
+        if raw.trim().is_empty() {
+            return Self::Unset;
+        }
+        let configured = Path::new(raw);
+        if configured.is_absolute() {
+            return Self::Resolved(configured.to_path_buf());
+        }
+        if let Some(found) = bases
+            .iter()
+            .map(|b| b.join(configured))
+            .find(|c| c.exists())
+        {
+            return Self::Resolved(found);
+        }
+        Self::ConfiguredMissing {
+            configured: configured.to_path_buf(),
+            discovered: discovery.iter().find(|d| d.is_dir()).cloned(),
+        }
+    }
+}
+
+/// Resolve `local_model_path` with the documented precedence (FIND-704).
+pub fn resolve_model_location(raw: &str) -> ModelLocation {
+    let location = ModelLocation::resolve(raw, &local_model_bases(), &discovery_model_dirs());
+    if let ModelLocation::ConfiguredMissing { configured, .. } = &location {
+        debug!(
+            model_path = %configured.display(),
+            "local model path not found under cwd, exe dir or data dir; keeping the configured value"
+        );
+    }
+    location
+}
+
 /// Resolve `local_model_path` against `local_model_bases`.
 ///
 /// Absolute paths are returned untouched, and so is a relative path that no
 /// candidate contains: the error message must keep naming what the user
 /// configured instead of a path this function invented.
+///
+/// Thin wrapper over [`resolve_model_location`] for the callers that only
+/// need the dir (FIND-704 keeps the historical output byte for byte).
+///
+/// Kept for compatibility: new code should use [`resolve_model_location`],
+/// which distinguishes a resolved dir from a configured-but-missing one.
 pub fn resolve_local_model_path(raw: &str) -> PathBuf {
-    // FIND-703: an unset path must stay unset. `Path::new("").join("..")`
-    // resolves to the cwd, which made every "is it empty?" discovery branch
-    // unreachable and silently pointed the loader at the launch directory.
-    if raw.trim().is_empty() {
-        return PathBuf::new();
+    resolve_model_location(raw).model_dir().to_path_buf()
+}
+
+/// Candidate ONNX weights paths in commit order (FIND-704: the single list).
+///
+/// `llm` loads from it, `embedding_health` probes it and the MCP crate checks
+/// presence through [`model_files_present`] — no caller keeps its own copy.
+/// The hardcoded model dirs are a DISCOVERY fallback for an unset model dir,
+/// never a repair for a wrong one (FIND-698).
+pub(crate) fn model_path_candidates(model_dir: &str) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        Path::new(model_dir).join("model.onnx"),
+        Path::new(model_dir).join("onnx/model.onnx"),
+        Path::new(model_dir).join("model_int8.onnx"),
+    ];
+    if model_dir.trim().is_empty() {
+        candidates.extend(
+            DISCOVERY_MODEL_DIRS
+                .iter()
+                .map(|d| Path::new(d).join("model.onnx")),
+        );
     }
-    let configured = Path::new(raw);
-    if configured.is_absolute() {
-        return configured.to_path_buf();
+    candidates
+}
+
+/// Tokenizer candidates that mirror [`model_path_candidates`] (FIND-703):
+/// same discovery gate, so a partial install can never pair model A's weights
+/// with model B's tokenizer.
+pub(crate) fn tokenizer_candidates(model_dir: &str) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        Path::new(model_dir).join("tokenizer.json"),
+        Path::new(model_dir).join("../tokenizer.json"),
+        Path::new(model_dir).join("../../tokenizer.json"),
+    ];
+    if model_dir.trim().is_empty() {
+        candidates.extend(
+            DISCOVERY_TOKENIZER_DIRS
+                .iter()
+                .map(|d| Path::new(d).join("tokenizer.json")),
+        );
     }
-    for base in local_model_bases() {
-        let candidate = base.join(configured);
-        if candidate.exists() {
-            return candidate;
+    candidates
+}
+
+/// The ONNX weights file a session would commit, in candidate order plus the
+/// recursive fallback.
+///
+/// FIND-642: the budget estimate must price the file that actually loads.
+/// FIND-179: "is a model installed here?" must be the loader's answer, not a
+/// second copy of the candidate list.
+pub(crate) fn resolve_model_path(model_dir: &str) -> Option<PathBuf> {
+    for p in model_path_candidates(model_dir) {
+        if p.exists() {
+            return Some(p);
         }
     }
-    debug!(
-        model_path = raw,
-        "local model path not found under cwd, exe dir or data dir; keeping the configured value"
-    );
-    configured.to_path_buf()
+    // Recursive fallback (mirrors the loader): first *.onnx under model_dir,
+    // else model.onnx one level down.
+    if let Ok(dir) = std::fs::read_dir(model_dir) {
+        for e in dir.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("onnx") {
+                return Some(path);
+            }
+            let sub = path.join("model.onnx");
+            if sub.exists() {
+                return Some(sub);
+            }
+        }
+    }
+    None
+}
+
+/// True when both weights and a tokenizer would be found for `model_dir`.
+///
+/// One answer for the MCP presence check (FIND-704) instead of a third copy
+/// of the candidate list in `vantadb-mcp`.
+pub fn model_files_present(model_dir: &str) -> bool {
+    resolve_model_path(model_dir).is_some()
+        && tokenizer_candidates(model_dir).iter().any(|p| p.exists())
+}
+
+/// Resolve which ONNX Runtime dylib `ort` would load.
+///
+/// Mirrors `ort`'s own selection (`ORT_DYLIB_PATH` wins, else the platform
+/// default searched via PATH): pure, touches no `ort` globals, unit-tested.
+///
+/// FIND-704: the ONE implementation. `llm` (session loader) and
+/// `embedding_health` (probe) consume it instead of keeping literal copies
+/// that can drift.
+///
+/// Gated on `embed-local`: outside that feature nothing loads `ort`, and an
+/// ungated copy trips `-D dead-code` in the default build (measured by the
+/// pre-commit clippy gate).
+#[cfg(feature = "embed-local")]
+pub(crate) fn resolve_ort_dylib_path() -> PathBuf {
+    match env::var("ORT_DYLIB_PATH") {
+        Ok(s) if !s.is_empty() => PathBuf::from(s),
+        _ => {
+            #[cfg(target_os = "windows")]
+            {
+                let candidates = [
+                    Path::new(".venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"),
+                    Path::new(
+                        "vantadb-python/.venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll",
+                    ),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return c.to_path_buf();
+                    }
+                }
+                PathBuf::from("onnxruntime.dll")
+            }
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+            {
+                let candidates = [
+                    Path::new(".venv/lib/site-packages/onnxruntime/capi/libonnxruntime.so"),
+                    Path::new(
+                        "vantadb-python/.venv/lib/site-packages/onnxruntime/capi/libonnxruntime.so",
+                    ),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return c.to_path_buf();
+                    }
+                }
+                PathBuf::from("libonnxruntime.so")
+            }
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                let candidates = [
+                    Path::new(".venv/lib/site-packages/onnxruntime/capi/libonnxruntime.dylib"),
+                    Path::new(
+                        "vantadb-python/.venv/lib/site-packages/onnxruntime/capi/libonnxruntime.dylib",
+                    ),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return c.to_path_buf();
+                    }
+                }
+                PathBuf::from("libonnxruntime.dylib")
+            }
+            #[cfg(not(any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "android",
+                target_os = "freebsd",
+                target_os = "macos",
+                target_os = "ios"
+            )))]
+            {
+                PathBuf::from("onnxruntime")
+            }
+        }
+    }
+}
+
+/// Base directories tried for repository assets (`embeddings/...`), in order.
+///
+/// The assets live in the checkout, are junctioned into the data dir by
+/// `scripts/setup-embeddings.ps1`, and the MCP server runs with both the repo
+/// root and a package dir as cwd (`vantadb-mcp`), so the parent of the cwd and
+/// the compile-time crate root are real answers too. cwd first: a checkout in
+/// the launch directory wins.
+fn asset_bases() -> Vec<PathBuf> {
+    let mut bases = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        bases.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            bases.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bases.push(dir.to_path_buf());
+        }
+    }
+    if let Some(data_dir) = home_data_dir(crate::utils::env_chain(
+        env::var_os("HOME"),
+        env::var_os("USERPROFILE"),
+    )) {
+        bases.push(data_dir);
+    }
+    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    bases
+}
+
+/// Candidate paths for an asset relative to `embeddings/` (e.g. `manifest.json`
+/// or `models/<id>/onnx`), in precedence order.
+pub fn embeddings_asset_candidates(rel: &str) -> Vec<PathBuf> {
+    asset_bases()
+        .into_iter()
+        .map(|base| base.join("embeddings").join(rel))
+        .collect()
+}
+
+/// First existing candidate for `rel` under `embeddings/`.
+pub fn resolve_embeddings_asset(rel: &str) -> Option<PathBuf> {
+    embeddings_asset_candidates(rel)
+        .into_iter()
+        .find(|p| p.exists())
 }
 
 impl Default for EvictionCfg {
@@ -3507,5 +3830,200 @@ mod tests {
             home_data_dir(Some(home.clone().into_os_string())),
             Some(home.join(".vantadb"))
         );
+    }
+
+    // ── FIND-704: one contract for the local model location ────────────
+    // The table is tested on injected bases (temp dirs), so it is
+    // deterministic: no test mutates the process cwd or HOME.
+
+    fn f704_tmp_base(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vantadb-f704-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn model_location_precedence_table() {
+        let b1 = f704_tmp_base("b1");
+        let b2 = f704_tmp_base("b2");
+        let b3 = f704_tmp_base("b3");
+        std::fs::create_dir_all(b2.join("m/onnx")).unwrap();
+        std::fs::create_dir_all(b3.join("m/onnx")).unwrap();
+        let bases = [b1.clone(), b2.clone(), b3.clone()];
+        let no_discovery: [PathBuf; 0] = [];
+
+        // 1. empty/whitespace → Unset (an unset path must stay unset, FIND-703).
+        assert_eq!(
+            ModelLocation::resolve("", &bases, &no_discovery),
+            ModelLocation::Unset
+        );
+        assert_eq!(
+            ModelLocation::resolve("   ", &bases, &no_discovery),
+            ModelLocation::Unset
+        );
+
+        // 2. absolute → taken as configured, even when it does not exist.
+        let abs = std::env::temp_dir().join("f704-no-such-abs");
+        assert_eq!(
+            ModelLocation::resolve(&abs.to_string_lossy(), &bases, &no_discovery),
+            ModelLocation::Resolved(abs.clone())
+        );
+
+        // 3. relative present in 2 bases → the FIRST base in order wins.
+        assert_eq!(
+            ModelLocation::resolve("m/onnx", &bases, &no_discovery),
+            ModelLocation::Resolved(b2.join("m/onnx"))
+        );
+
+        // 4. relative present nowhere → ConfiguredMissing keeps what was configured.
+        assert_eq!(
+            ModelLocation::resolve("nope", &bases, &no_discovery),
+            ModelLocation::ConfiguredMissing {
+                configured: PathBuf::from("nope"),
+                discovered: None,
+            }
+        );
+
+        // 5. discovery is diagnostic only: it is reported, never resolved.
+        let discovered = b3.join("default-model");
+        std::fs::create_dir_all(&discovered).unwrap();
+        let discovery = [discovered.clone()];
+        assert_eq!(
+            ModelLocation::resolve("nope", &bases, &discovery),
+            ModelLocation::ConfiguredMissing {
+                configured: PathBuf::from("nope"),
+                discovered: Some(discovered),
+            }
+        );
+
+        // 6. model_dir() preserves the historical resolve_local_model_path output.
+        assert_eq!(
+            ModelLocation::resolve("", &bases, &no_discovery).model_dir(),
+            Path::new("")
+        );
+        assert_eq!(
+            ModelLocation::resolve("nope", &bases, &no_discovery).model_dir(),
+            Path::new("nope")
+        );
+        assert_eq!(
+            ModelLocation::resolve("m/onnx", &bases, &no_discovery).model_dir(),
+            b2.join("m/onnx").as_path()
+        );
+
+        for d in [b1, b2, b3] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn model_location_diagnostic_names_both_paths() {
+        let missing = ModelLocation::ConfiguredMissing {
+            configured: PathBuf::from("cfg/onnx"),
+            discovered: Some(PathBuf::from("default/onnx")),
+        };
+        let msg = missing.diagnostic();
+        assert!(msg.contains("cfg/onnx"), "{msg}");
+        assert!(msg.contains("default/onnx"), "{msg}");
+
+        let solo = ModelLocation::ConfiguredMissing {
+            configured: PathBuf::from("cfg/onnx"),
+            discovered: None,
+        };
+        assert!(solo.diagnostic().contains("cfg/onnx"), "{solo:?}");
+
+        assert!(ModelLocation::Unset.diagnostic().contains("discovery"));
+        assert!(ModelLocation::Resolved(PathBuf::from("ok/onnx"))
+            .diagnostic()
+            .contains("ok/onnx"));
+    }
+
+    // FIND-703: the hardcoded defaults are discovery for an UNSET model dir
+    // only; a non-empty (even invalid) dir must resolve to nothing so strict
+    // mode fails closed instead of loading an unrelated model.
+    #[test]
+    fn model_path_candidates_gate_the_hardcoded_defaults() {
+        let unset = model_path_candidates("");
+        assert_eq!(
+            unset.len(),
+            6,
+            "unset dir must keep the 3 discovery fallbacks: {unset:?}"
+        );
+        let configured = model_path_candidates("no/such/model-dir-xyz");
+        assert_eq!(
+            configured.len(),
+            3,
+            "a configured dir must not fall back: {configured:?}"
+        );
+        assert!(
+            configured
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("embeddings/models")),
+            "configured dir leaked a hardcoded default: {configured:?}"
+        );
+        let tokens = tokenizer_candidates("no/such/model-dir-xyz");
+        assert!(
+            tokens
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("embeddings/models")),
+            "tokenizer candidates leaked a hardcoded default: {tokens:?}"
+        );
+        assert_eq!(tokenizer_candidates("").len(), 6);
+        // The two discovery lists must stay mirrored: each tokenizer dir is
+        // the parent of its ONNX dir (drift here re-opens FIND-703).
+        assert_eq!(DISCOVERY_MODEL_DIRS.len(), DISCOVERY_TOKENIZER_DIRS.len());
+        for (model, tokenizer) in DISCOVERY_MODEL_DIRS.iter().zip(DISCOVERY_TOKENIZER_DIRS) {
+            assert_eq!(
+                Path::new(model).parent(),
+                Some(Path::new(tokenizer)),
+                "discovery lists drifted: {model} vs {tokenizer}"
+            );
+        }
+    }
+
+    // FIND-100: la resolución del dylib respeta `ORT_DYLIB_PATH` (pura, sin globals ORT).
+    #[cfg(feature = "embed-local")]
+    #[test]
+    #[serial_test::serial]
+    fn f100_resolve_ort_dylib_path_honors_env() {
+        let env = crate::test_env::EnvScope::new();
+        env.set("ORT_DYLIB_PATH", "C:/custom/onnxruntime.dll");
+        assert_eq!(
+            resolve_ort_dylib_path(),
+            PathBuf::from("C:/custom/onnxruntime.dll")
+        );
+    }
+
+    #[test]
+    fn model_files_present_requires_weights_and_tokenizer() {
+        let dir = f704_tmp_base("files");
+        let dir_s = dir.to_string_lossy().into_owned();
+        assert!(!model_files_present(&dir_s), "empty dir has nothing");
+        std::fs::write(dir.join("model.onnx"), b"x").unwrap();
+        assert!(
+            !model_files_present(&dir_s),
+            "weights without tokenizer is a partial install"
+        );
+        std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
+        assert!(model_files_present(&dir_s), "weights + tokenizer = present");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The precedence the real bases give: cwd first (a checkout wins), then the
+    // executable dir and the data dir. Only the cwd case is deterministic in a
+    // test, and it is the one that documents the order.
+    #[test]
+    fn model_location_uses_cwd_first_for_the_checkout() {
+        let location = resolve_model_location("src");
+        match location {
+            ModelLocation::Resolved(path) => {
+                assert!(path.is_absolute() && path.ends_with("src"), "{path:?}");
+                assert_eq!(path, std::env::current_dir().unwrap().join("src"));
+            }
+            other => panic!("the checkout's src must resolve from the cwd: {other:?}"),
+        }
+        // Nothing matches: the configured string survives in the diagnostic.
+        let missing = resolve_model_location("no/such/model-dir-xyz");
+        assert!(matches!(missing, ModelLocation::ConfiguredMissing { .. }));
+        assert!(missing.diagnostic().contains("no/such/model-dir-xyz"));
     }
 }

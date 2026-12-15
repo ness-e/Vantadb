@@ -110,12 +110,12 @@ pub fn embedding_health() -> EmbeddingHealth {
     let cfg = Config::default().llm_cfg();
     #[cfg(feature = "embed-local")]
     {
-        // FIND-697: same resolution the provider uses, so `capabilities`
+        // FIND-697/FIND-704: same contract the provider uses, so `capabilities`
         // reports the model the session would actually load.
-        let model_dir = crate::config::resolve_local_model_path(&cfg.local_model_path);
+        let location = crate::config::resolve_model_location(&cfg.local_model_path);
         health_for(
             &cfg.embedding_provider,
-            &model_dir.to_string_lossy(),
+            &location.model_dir().to_string_lossy(),
             cfg.strict_embeddings,
         )
     }
@@ -313,14 +313,14 @@ fn not_applicable(provider: &str, detail: &str) -> EmbeddingHealth {
 /// the candidate order.
 #[cfg(feature = "embed-local")]
 fn onnx_file(dir: &str) -> Option<std::path::PathBuf> {
-    crate::llm::LocalOnnxProvider::resolve_model_path(dir)
+    crate::config::resolve_model_path(dir)
 }
 
 /// First tokenizer file present under `dir` — same candidates + one-level scan
 /// as the loader.
 #[cfg(feature = "embed-local")]
 fn tokenizer_file(dir: &str) -> Option<std::path::PathBuf> {
-    crate::llm::LocalOnnxProvider::tokenizer_candidates(dir)
+    crate::config::tokenizer_candidates(dir)
         .into_iter()
         .find(|p| p.exists())
         .or_else(|| {
@@ -457,75 +457,6 @@ fn entries_one_level(dir: &str) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
-/// Resolve which dylib `ort` would load — mirror of
-/// `LocalOnnxProvider::resolve_ort_dylib_path` (`src/llm.rs:306-339`).
-#[cfg(feature = "embed-local")]
-fn resolve_ort_dylib_path() -> std::path::PathBuf {
-    match std::env::var("ORT_DYLIB_PATH") {
-        Ok(s) if !s.is_empty() => std::path::PathBuf::from(s),
-        _ => {
-            #[cfg(target_os = "windows")]
-            {
-                let candidates = [
-                    std::path::Path::new(
-                        ".venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll",
-                    ),
-                    std::path::Path::new(
-                        "vantadb-python/.venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll",
-                    ),
-                ];
-                for c in candidates {
-                    if c.exists() {
-                        return c.to_path_buf();
-                    }
-                }
-                std::path::PathBuf::from("onnxruntime.dll")
-            }
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-            {
-                let candidates = [
-                    std::path::Path::new(
-                        ".venv/lib/site-packages/onnxruntime/capi/libonnxruntime.so",
-                    ),
-                    std::path::Path::new(
-                        "vantadb-python/.venv/lib/site-packages/onnxruntime/capi/libonnxruntime.so",
-                    ),
-                ];
-                for c in candidates {
-                    if c.exists() {
-                        return c.to_path_buf();
-                    }
-                }
-                std::path::PathBuf::from("libonnxruntime.so")
-            }
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            {
-                let candidates = [
-                    std::path::Path::new(".venv/lib/site-packages/onnxruntime/capi/libonnxruntime.dylib"),
-                    std::path::Path::new("vantadb-python/.venv/lib/site-packages/onnxruntime/capi/libonnxruntime.dylib"),
-                ];
-                for c in candidates {
-                    if c.exists() {
-                        return c.to_path_buf();
-                    }
-                }
-                std::path::PathBuf::from("libonnxruntime.dylib")
-            }
-            #[cfg(not(any(
-                target_os = "windows",
-                target_os = "linux",
-                target_os = "android",
-                target_os = "freebsd",
-                target_os = "macos",
-                target_os = "ios"
-            )))]
-            {
-                std::path::PathBuf::from("onnxruntime")
-            }
-        }
-    }
-}
-
 /// `Some(error)` when `ort` cannot load a usable runtime from `path`.
 ///
 /// Uses `ort::init_from` (public API): it loads + version-checks the dylib and
@@ -548,7 +479,7 @@ fn ort_load_error_at(path: &std::path::Path) -> Option<String> {
 
 #[cfg(feature = "embed-local")]
 fn ort_load_error() -> Option<String> {
-    ort_load_error_at(&resolve_ort_dylib_path())
+    ort_load_error_at(&crate::config::resolve_ort_dylib_path())
 }
 
 #[cfg(all(test, feature = "embed-local"))]
