@@ -415,10 +415,15 @@ impl AppState {
                 // Commands run pre-session (work without context): scope to the
                 // header key when present, else to all turns (PRX-01).
                 let session_key = session_key_from_headers(headers).unwrap_or_default();
+                let guard = capture::WriteGuard {
+                    redactor: &self.redactor,
+                    envelope: &self.envelope,
+                };
                 return mem_command::respond(&mem_command::execute(
                     &self.memory,
                     &session_key,
                     &cmd,
+                    &guard,
                 ));
             }
         }

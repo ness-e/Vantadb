@@ -739,8 +739,10 @@ impl Cipher {
         if key.len() == 32 {
             let mut k = [0u8; 32];
             k.copy_from_slice(key);
+            let raw_key = Zeroizing::new(k);
+            k.zeroize();
             Self {
-                raw_key: Some(Zeroizing::new(k)),
+                raw_key: Some(raw_key),
                 password: None,
             }
         } else {
@@ -758,8 +760,10 @@ impl Cipher {
         let encoded = Config::default()
             .encryption_key
             .ok_or(CryptoError::KeyNotSet)?;
-        let key = decode_hex(&encoded)?;
-        Ok(Self::new(&key))
+        let mut key = decode_hex(&encoded)?;
+        let cipher = Self::new(&key);
+        key.zeroize();
+        Ok(cipher)
     }
 
     /// Derive a per-namespace cipher from this master cipher (VER-03).
@@ -791,7 +795,9 @@ impl Cipher {
         let mut key = [0u8; 32];
         okm.fill(&mut key)
             .map_err(|_| CryptoError::InvalidKey("HKDF fill failed".into()))?;
-        Ok(Self::new(&key))
+        let derived = Self::new(&key);
+        key.zeroize();
+        Ok(derived)
     }
 
     /// Derive the **key-encryption key** (KEK) of a database (ADR-0057 D2).
@@ -824,17 +830,21 @@ impl Cipher {
         let mut key = [0u8; 32];
         okm.fill(&mut key)
             .map_err(|_| CryptoError::InvalidKey("HKDF fill failed".into()))?;
-        Ok(Self::new(&key))
+        let derived = Self::new(&key);
+        key.zeroize();
+        Ok(derived)
     }
 
     /// The raw 32-byte master key (ADR-0057 C-4).
+    ///
+    /// The returned copy lives in a [`Zeroizing`] holder and is wiped on drop.
     ///
     /// # Errors
     ///
     /// [`CryptoError::InvalidKey`] for a passphrase cipher: a passphrase has no
     /// stable raw key, so the caller must stretch it first (the at-rest path
     /// stretches it **once** with the database salt).
-    pub fn raw_key_bytes(&self) -> Result<[u8; 32], CryptoError> {
+    pub fn raw_key_bytes(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         let raw = self.raw_key.as_ref().ok_or_else(|| {
             CryptoError::InvalidKey(
                 "raw key access requires a raw 32-byte key \
@@ -842,7 +852,7 @@ impl Cipher {
                     .into(),
             )
         })?;
-        Ok(**raw)
+        Ok(Zeroizing::new(**raw))
     }
 
     /// Encrypt `plaintext` with a **caller-chosen nonce** and associated data.
@@ -1024,8 +1034,10 @@ impl Cipher {
                 }
                 // Legacy formats: a raw 32-byte key honored directly, or the
                 // old single-pass SHA-256 fallback for short keys.
-                let legacy_raw: [u8; 32] = Sha256::digest(password).into();
-                decrypt_legacy(data, &legacy_raw)
+                let mut legacy_raw: [u8; 32] = Sha256::digest(password).into();
+                let out = decrypt_legacy(data, &legacy_raw);
+                legacy_raw.zeroize();
+                out
             }
         }
     }
@@ -1050,7 +1062,9 @@ fn derive_from_password(password: &[u8], salt: &[u8]) -> Aes256Gcm {
         password,
         &mut key,
     );
-    cipher_from_raw(&key)
+    let cipher = cipher_from_raw(&key);
+    key.zeroize();
+    cipher
 }
 
 /// Decrypt a legacy (or raw-key) message `[nonce(12)][ct + tag]`.
@@ -1663,15 +1677,15 @@ mod tests {
 
         // 1. The environment wins.
         let cipher = resolve_master_key(Some(&hex_of(&env_key)), Some(&path), Some(&cmd)).unwrap();
-        assert_eq!(cipher.raw_key_bytes().unwrap(), env_key);
+        assert_eq!(*cipher.raw_key_bytes().unwrap(), env_key);
 
         // 2. Without the environment, the file wins.
         let cipher = resolve_master_key(None, Some(&path), Some(&cmd)).unwrap();
-        assert_eq!(cipher.raw_key_bytes().unwrap(), file_key);
+        assert_eq!(*cipher.raw_key_bytes().unwrap(), file_key);
 
         // 3. Without environment and file, the command wins.
         let cipher = resolve_master_key(None, None, Some(&cmd)).unwrap();
-        assert_eq!(cipher.raw_key_bytes().unwrap(), cmd_key);
+        assert_eq!(*cipher.raw_key_bytes().unwrap(), cmd_key);
 
         // 4. With no source at all there is no key.
         let err = resolve_master_key(None, None, None).unwrap_err();
@@ -1771,7 +1785,7 @@ mod tests {
     #[test]
     fn raw_key_bytes_rejects_a_passphrase_cipher() {
         let raw = [0x77u8; 32];
-        assert_eq!(Cipher::new(&raw).raw_key_bytes().unwrap(), raw);
+        assert_eq!(*Cipher::new(&raw).raw_key_bytes().unwrap(), raw);
 
         let err = Cipher::new(b"a passphrase").raw_key_bytes().unwrap_err();
         assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
@@ -1781,6 +1795,31 @@ mod tests {
             .derive_kek(&[0u8; 32], 1)
             .unwrap_err();
         assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+    }
+
+    #[test]
+    fn zeroize_wipes_transient_key_material() {
+        // FIND-195 (mitad 2): transient key copies must be wiped, and the
+        // raw-key accessor returns a holder that wipes itself on drop.
+        let mut key = [0xA5u8; 32];
+        key.zeroize();
+        assert_eq!(key, [0u8; 32]);
+
+        let mut buf = b"transient-key-material".to_vec();
+        buf.zeroize();
+        assert!(buf.iter().all(|&b| b == 0), "Vec<u8> zeroize must wipe");
+
+        let holder = Zeroizing::new([0x11u8; 32]);
+        assert_eq!(format!("{holder:?}"), "Zeroizing(<redacted>)");
+
+        let cipher = Cipher::new(&[0x42u8; 32]);
+        let raw: Zeroizing<[u8; 32]> = cipher.raw_key_bytes().expect("raw key");
+        assert_eq!(*raw, [0x42u8; 32]);
+
+        // Derived ciphers still work after the transient copy is zeroized.
+        let derived = cipher.derive_namespace("ns", 0).expect("derive namespace");
+        let sealed = derived.encrypt(b"payload");
+        assert_eq!(derived.decrypt(&sealed).expect("decrypt"), b"payload");
     }
 
     #[test]
