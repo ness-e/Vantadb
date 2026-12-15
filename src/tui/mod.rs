@@ -7,6 +7,12 @@ mod dashboard;
 mod monitor;
 mod repl;
 
+/// REPL entry points, hidden from docs: re-exported so integration tests can
+/// drive the key handling headless (no terminal) under the non-default `tui`
+/// feature. Only the state and the key handler are exposed, not the renderer.
+#[doc(hidden)]
+pub use repl::{handle_repl_key, ReplState};
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +24,6 @@ use crate::storage::StorageEngine;
 
 use dashboard::DashboardData;
 use monitor::MonitorData;
-use repl::ReplState;
 
 /// TUI operational mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
