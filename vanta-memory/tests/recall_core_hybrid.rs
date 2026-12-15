@@ -315,6 +315,50 @@ fn core_hybrid_scope_agent_merges_other_sessions() {
     );
 }
 
+/// FIND-283: the text arm indexes the record content, not the whole JSON
+/// envelope. A record whose only overlap with the query lives in the
+/// structural noise (a long `metadata`) must not be recalled, while the
+/// record that carries the term in its `content` must be.
+#[test]
+fn core_hybrid_does_not_recall_structural_noise() {
+    let db = db();
+    let mut noisy = l1_record("noise-1", "unrelated topic");
+    noisy.metadata = serde_json::json!({ "note": "quasar ".repeat(200) });
+    put_l1(&db, &noisy, None);
+    put_l1(
+        &db,
+        &l1_record("content-1", "quasar nebula observation"),
+        None,
+    );
+
+    let out = recall_with(
+        &db,
+        "quasar",
+        RecallConfig {
+            core_search: true,
+            mode: RecallMode::Keyword,
+            scope: RecallScope::Session,
+            ..RecallConfig::default()
+        },
+        None,
+    )
+    .expect("recall returns content");
+
+    let contents: Vec<&str> = out
+        .recalled_memories
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert!(
+        contents.iter().any(|c| c.contains("nebula")),
+        "the content match must be recalled: {contents:?}"
+    );
+    assert!(
+        !contents.iter().any(|c| c.contains("unrelated")),
+        "a match that only exists in structural noise must not recall the record: {contents:?}"
+    );
+}
+
 /// Measurement instrument (explicit run only — no timing asserts; the printed
 /// numbers are recorded in the MEMG-11 task file A/B):
 /// `cargo nextest run -p vanta-memory --test recall_core_hybrid --run-ignored ignored-only --nocapture`
