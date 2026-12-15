@@ -880,7 +880,7 @@ jobs:
         run:
           cargo nextest run --profile audit --features encryption,cli,arrow,tls,opentelemetry -p
           vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp -p vantadb-code
-          --locked
+          --locked --no-tests=fail
 
       # ── Dos invocaciones, UNA huella de features ───────────────────────────
       # FIND-1006 review O1, PROBADO por el reviewer (2026-12-06): con un solo
@@ -949,8 +949,11 @@ jobs:
           cargo nextest run -p vantadb --profile chaos --ignore-default-filter --features
           "tui,failpoints" --locked --no-tests=fail -E 'test(tui)'
 
-      - name: Upload test report (failures only)
-        if: failure()
+      # FIND-1037: always(), not failure() — the tests-guard counts tests from
+      # this junit in EVERY run, green ones included; a failures-only upload
+      # would leave the guard blind exactly when the suite looks healthy.
+      - name: Upload test report
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux
@@ -990,10 +993,11 @@ jobs:
         # FIND-392: -p per default-member + --locked (same coverage as before).
         run:
           cargo nextest run --profile ci-windows --features "cli,arrow,tls,opentelemetry" -p vantadb
-          -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp --locked
+          -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp --locked --no-tests=fail
 
-      - name: Upload test report (failures only)
-        if: failure()
+      # FIND-1037: always() so the tests-guard can count tests (see junit-linux).
+      - name: Upload test report
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-windows
@@ -1040,10 +1044,11 @@ jobs:
         # FIND-392: -p per default-member + --locked (same coverage as before).
         run:
           cargo nextest run --profile audit --features "cli,arrow,tls,opentelemetry" -p vantadb -p
-          vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp --locked
+          vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp --locked --no-tests=fail
 
-      - name: Upload test report (failures only)
-        if: failure()
+      # FIND-1037: always() so the tests-guard can count tests (see junit-linux).
+      - name: Upload test report
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-macos
@@ -1128,7 +1133,35 @@ jobs:
       group: tests-guard-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
+      # FIND-1037: download each executed suite's junit so the verdict step can
+      # count tests. Conditional per suite: a skipped suite has no artifact to
+      # fetch, and a cancelled-infra suite (FIND-940) never uploaded one. No
+      # continue-on-error (Regla 2): if a suite reports success|failure but its
+      # artifact is not there, this step goes RED — that is the fail-closed
+      # contract, and the step name says why.
+      - name: Download Linux junit (FIND-1037)
+        if: ${{ always() && (needs.test.result == 'success' || needs.test.result == 'failure') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: junit-linux
+          path: junit-linux/
+      - name: Download Windows junit (FIND-1037)
+        if: ${{ always() && (needs.test-windows.result == 'success' || needs.test-windows.result == 'failure') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: junit-windows
+          path: junit-windows/
+      - name: Download macOS junit (FIND-1037)
+        if: ${{ always() && (needs.test-macos.result == 'success' || needs.test-macos.result == 'failure') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: junit-macos
+          path: junit-macos/
+      # FIND-1037 review (optional P3): always() so a failed junit download
+      # does not skip the verdict's ::error:: diagnostics (the job is red
+      # either way; the verdict only classifies, it opens no new green).
       - name: Fail when a required test check was skipped or an upstream check is red
+        if: always()
         env:
           SCOPE: ${{ needs.rust-scope.outputs.rust }}
           SCOPE_RESULT: ${{ needs.rust-scope.result }}
@@ -1232,6 +1265,70 @@ jobs:
 
           if [ -n "$failed" ]; then
             echo "::error::The required test suite did not execute: ${failed}fix the upstream cause and re-run - do not merge on a skip"
+            exit 1
+          fi
+
+          # FIND-1037: executed is not enough — count the tests. `failure`
+          # has counted as executed since FIND-787 (the suite itself is the
+          # red required check then), but nothing checked HOW MUCH ran: a
+          # partially gutted suite (a wider default-filter, a filter killing
+          # one module, NEXTEST_NO_TESTS=pass) stayed green. Each executed
+          # suite (success|failure) must now report at least a measured
+          # minimum in its junit; a missing artifact, an empty/malformed
+          # file or a count below the floor is RED (fail-closed — the cost
+          # of a spurious red is a re-run, the cost of a silent gutting is
+          # a merge that measured nothing).
+          #
+          # Minimums measured 2026-12-15 from a static census of #[test] in
+          # the lane packages: 4488 tests (vantadb src 3466 + non-excluded
+          # tests/ 487 + vanta-memory 465 + vantadb-mcp 62 + vantadb-server
+          # 8). The census includes feature/platform-cfg tests a given lane
+          # does not compile, so the floors sit at ~45-49% of it: Linux 2200 (it adds
+          # encryption, +149 gated tests per CI_POLICY, and vantadb-code),
+          # Windows/macOS 2000 (plaintext matrix, FIND-1015). The floor is a
+          # tripwire against a gutted suite, not a census — recalibrate from
+          # the counts this step prints after the first green run.
+          # Suites cancelled-infra (FIND-940) are exempt: they never ran, so
+          # they have no junit to count.
+          shortfall=""
+          for entry in "Tests (Linux)=${LINUX:-unknown}=junit-linux/junit.xml=2200" "Tests (Windows)=${WINDOWS:-unknown}=junit-windows/junit.xml=2000" "Tests (macOS)=${MACOS:-unknown}=junit-macos/junit.xml=2000"; do
+            _rest="${entry#*=}"
+            job="${entry%%=*}"
+            _state="${_rest%%=*}"
+            _rest="${_rest#*=}"
+            _file="${_rest%%=*}"
+            _minimum="${_rest##*=}"
+            case "${_state}" in
+              success|failure) ;;
+              *) continue ;;
+            esac
+            if [ ! -s "${_file}" ]; then
+              shortfall="${shortfall}${job} (junit missing or empty at ${_file}); "
+              echo "::error::${job} executed but its junit is missing or empty (${_file}) - the guard cannot count its tests (FIND-1037)"
+              continue
+            fi
+            _count=$(python3 -c 'import sys, xml.etree.ElementTree as ET
+          try:
+              root = ET.parse(sys.argv[1]).getroot()
+          except Exception:
+              sys.exit(1)
+          _suites = list(root.iter("testsuite"))
+          if not _suites:
+              sys.exit(1)
+          print(sum(int(s.get("tests") or 0) for s in _suites))' "${_file}" 2>/dev/null) || _count=""
+            if [ -z "${_count}" ]; then
+              shortfall="${shortfall}${job} (junit malformed at ${_file}); "
+              echo "::error::${job} junit is malformed - no testsuite count could be read from ${_file} (FIND-1037)"
+              continue
+            fi
+            echo "  ${job} junit tests=${_count} (minimum ${_minimum})"
+            if [ "${_count}" -lt "${_minimum}" ]; then
+              shortfall="${shortfall}${job} (${_count} < ${_minimum} tests); "
+              echo "::error::${job} ran only ${_count} tests, below the measured minimum of ${_minimum} - the suite was gutted, not executed (FIND-1037)"
+            fi
+          done
+          if [ -n "$shortfall" ]; then
+            echo "::error::A required suite ran too few tests (or reported none): ${shortfall}do not merge on an empty suite (FIND-1037)"
             exit 1
           fi
           if [ -n "$cancelled_infra" ]; then
