@@ -2490,6 +2490,77 @@ estable en esta maquina**: queda como pregunta abierta, no como cifra.
 la E/S, no el cifrado. El problema real es el **camino de lectura** de la
 busqueda (§22.3.4).
 
+**FIND-189 (2026-12-14): coste del hash-chain en el path buffered.**
+A/B con el mismo bench y el mismo host: `wal_chain_cost/chain_on` abre un
+segmento v3 (chained, layout de produccion) y `wal_chain_cost/chain_off` un v2
+legacy sembrado por el bench — el mismo cuerpo de `append`/`batch_append`, solo
+que sin SHA-256 ni los 64 B de cola del frame. `SyncMode::Never` (bufferizado
+puro; el default del producto es `Periodic`), total real de 10 000 registros de
+~24 B por iteracion, 3 corridas independientes (cada Δ es la diferencia de los
+dos brazos de la MISMA corrida; la dispersion entre corridas es ±25 %; el
+artefacto `target/criterion` solo conserva la ultima, las anteriores se
+transcriben de la salida impresa, estimador `mean`):
+
+| Celda | corrida | chain on | chain off | Δ por registro |
+| :--- | :--- | ---: | ---: | ---: |
+| `never/batch_1` | 1 | 9 336 µs | 7 109 µs | 223 ns |
+| `never/batch_1` | 2 | 8 689 µs | 6 869 µs | 182 ns |
+| `never/batch_1` | 3 | 8 878 µs | 7 114 µs | 176 ns |
+| `never/batch_100` | 1 | 5 209 µs | 3 942 µs | 127 ns |
+| `never/batch_100` | 2 | 5 267 µs | 3 810 µs | 146 ns |
+| `never/batch_100` | 3 | 5 997 µs | 3 937 µs | 206 ns |
+| `periodic/batch_1` | 1 | 340 836 µs | 120 960 µs | no informativo |
+| `periodic/batch_100` | 1 | 205 668 µs | 221 474 µs | no informativo |
+
+Las celdas `periodic` quedan dominadas por el fsync (78 syncs por iteracion en
+`batch_1`, 50 en `batch_100`: `maybe_sync` dispara cada 128 registros) y
+no aislan el delta: el par `batch_1` difiere 2,8× entre brazos (algo que el hash
+no explica) y el par `batch_100` tiene intervalos solapados (171,9–226,3 vs
+218,5–224,3 µs). En el modo default (`Periodic`, umbral 128) el coste del chain
+queda por debajo del ruido del fsync — consistente con el "gate ≤5 % se cumple
+en el path de durabilidad" que afirma la fila.
+
+**Que significan los numeros.** El SHA-256 solo, medido en el micro-grupo,
+cuesta **102,5 ns** por frame de 24 B: **4,4–4,9× menos** que los +450–500 ns
+que afirma la fila. El chain **completo** en el append bufferizado (hash + 64 B
+de framing + 2 `write_all`) cuesta **127–223 ns**: **2,0–3,9× menos** que la
+fila. Son dos cantidades distintas y se citan por separado a proposito. El Δ no
+baja de forma estable al aumentar el lote (127–206 ns en `batch_100` vs
+176–223 ns en `batch_1`): `batch_append` amortiza los `write_all` en un unico
+buffer, pero el hash NO se amortiza (el chain es secuencial: `record_hash` es
+el `prev` del siguiente); la tendencia a la baja en 2 de 3 corridas no es un
+mecanismo estable. El chain es **19–24 %** del append bufferizado de 24 B
+en `Never` (869 vs 687 ns/registro, corrida 2 de `batch_1`), pero `Never` no
+es el modo que se envía.
+
+Micro-A/B del hasher (`wal_chain_hash_updates`, SHA-256 de
+`prev‖len‖payload‖crc`): 4 `update` = 102,5 ns (tiny) / 298,9 ns (realistic);
+cabeza fusionada = 102,8 / 293,7 ns; un solo `update` con copia = 158,6 /
+354,0 ns; v4 (440 B ct) = 292,7 vs 332,4 ns. **Decision: `chain_hash` no se
+toca** — fusionar la cabeza no da ganancia reproducible (en v4 empeora) y
+concatenar cuesta mas que los `update` que ahorra; BLAKE3 se rechaza porque
+cambia el digest (rompe `vanta-cli verify` y los recibos `ChainEvidence`) y
+requiere migracion completa + dependencia nueva. SHA-NI ya esta activo: el
+host es un Alder Lake (i5-1235U, con SHA-NI) y `sha2 0.10.9` despacha en
+runtime por `cpufeatures` (`src/sha256/x86.rs:100`, `shani_cpuid`); el feature
+`asm` no esta activado, pero la implementacion intrinseca si existe.
+
+Comando: `cargo bench -p vantadb --bench wal_throughput -- wal_chain` (corre la
+A/B y el micro-grupo; el filtro `chain_cost` del contrato corre solo la A/B).
+Host: i5-1235U, 31,8 GiB, Windows 11 Pro (26200), rustc 1.95.0. Corrida
+secuencial de esta sesion, sin otro bench lanzado por este carril (el host si
+mostro la variabilidad habitual: criterion marco outliers y las corridas
+difieren ±20 %).
+
+> **Aviso de contabilidad (corregido por FIND-189):** en las celdas
+> `batch>1` de la tabla de W7 de §22.3.3 (la de mas arriba, `:2455-2464`) el
+> harness entregaba a criterion `total / batch_size` en vez del total, asi que
+> sus columnas de **Throughput estan infladas ×batch_size** (×100, ×1000,
+> ×10000: `13,592 Gelem/s` para `never/10 000` es fisicamente imposible). La
+> columna **p50/registro no estaba afectada** (siempre fue por registro) y los
+> **Δ thrpt** siguen siendo comparables entre si (mismo factor en ambos
+> lados). Desde FIND-189 el bench reporta el total real.
+
 #### 22.3.4 Lectura (el cuello de botella y el cambio de diseno)
 1. **El problema es el camino de lectura, y es estructural, no de CPU.** El
    envelope del VantaFile es **por nodo**
@@ -3756,7 +3827,7 @@ Every remaining benchmark and certification binary in the repository is cataloge
 | `bench_concurrent` (`benches/bench_concurrent.rs`) | Custom Criterion (`certification.yml` weekly) | Read-only and `1-writer / T-readers` (`T ∈ {1,4,8,16}`) throughput & per-thread p50/p99 over 10K × 128d `StorageEngine` |
 | `incremental_bench` (`benches/incremental_bench.rs`) | Criterion (`certification.yml` weekly) | Batch insert latency across `InsertMode::{Rebuild, Auto, Incremental}` (`10..2,000` × 768d) |
 | `tokenizer_bench` (`benches/tokenizer_bench.rs`) | Criterion (`certification.yml` weekly, `advanced-tokenizer`) | Tantivy stemming/folding/Unicode & `batch_analyzer` reuse throughput |
-| `wal_throughput` (`benches/wal_throughput.rs`) | Criterion (`certification.yml` weekly; partial series in **§22.3.3**) | `WalWriter` ops/s & p50/p95/p99 across 3 `SyncMode`s × 4 batch sizes + realistic 100d vector cell |
+| `wal_throughput` (`benches/wal_throughput.rs`) | Criterion (`certification.yml` weekly; partial series in **§22.3.3**) | `WalWriter` ops/s & p50/p95/p99 across 3 `SyncMode`s × 4 batch sizes + realistic 100d vector cell + FIND-189 chain on/off A/B and hasher-update micro-A/B (`-- wal_chain`) |
 | `batch_existing_check` (`benches/batch_existing_check.rs`) | Criterion (`certification.yml` weekly) | Per-node existence-probe cost in `batch_insert` (`fresh`, `overwrite`, `skip_existing_check`, `100..10K` × 768d in-memory) |
 | `acorn_filtered_search` (`benches/acorn_filtered_search.rs`) | Criterion (`certification.yml` weekly) | ACORN predicate-filtered HNSW latency & exact brute-force Recall@10 across `1%, 5%, 10%, 50%, 100%` selectivities |
 | `high_density` (`benches/high_density.rs`) | Criterion (`certification.yml` weekly) | 250K (CI) / 1M (local) × 768d k-NN search + 50K monotonic bulk-mutation stress |

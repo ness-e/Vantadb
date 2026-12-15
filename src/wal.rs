@@ -3651,6 +3651,40 @@ mod tests {
         assert_eq!(count, 2, "legacy framing append must replay");
     }
 
+    /// Anti-bypass (FIND-189): the chain is a property of the on-disk format,
+    /// never of a runtime setting. A fresh writer with no chain-related flags
+    /// (there is no chain setting to pass) produces a frame **with** the chain
+    /// tail (a 64-byte-shorter frame would mean an opt-out appeared), while a
+    /// pre-chain file keeps the legacy layout only because its format version
+    /// says so (`wal_writer_keeps_legacy_framing_on_v2_file`).
+    #[test]
+    fn wal_writer_always_chains_new_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        {
+            let mut w = WalWriter::open(&path, crate::config::SyncMode::Never).unwrap();
+            w.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
+            w.sync().unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let header = WalHeader::deserialize(&bytes[..WalHeader::SIZE]).unwrap();
+        assert!(
+            is_chained(header.base.format_version),
+            "a fresh segment is chained: format v{}",
+            header.base.format_version
+        );
+        let payload_len = u32::from_le_bytes(
+            bytes[WalHeader::SIZE..WalHeader::SIZE + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        assert_eq!(
+            bytes.len(),
+            WalHeader::SIZE + 4 + payload_len + 4 + CHAIN_FRAME_EXTRA,
+            "the on-disk frame carries prev_hash ‖ record_hash (no opt-out)"
+        );
+    }
+
     #[test]
     fn wal_chain_verify_reports_incomplete_tail_not_tamper() {
         let dir = tempfile::tempdir().unwrap();
