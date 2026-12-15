@@ -2,16 +2,18 @@
 title: VantaDB 5-Minute Quickstart
 kind: howto
 status: active
-description: This quickstart validates the current v0.9.0 boundary from pre-built artifacts
+description: This quickstart validates the published v0.9.0 artifacts and the 0.10.0 repository surface
 tags: [vantadb]
 ---
 
 # VantaDB 5-Minute Quickstart
 
-This quickstart validates the current v0.9.0 boundary from pre-built artifacts
+This quickstart validates the current boundary from pre-built artifacts
 (no clone, no Rust toolchain required): install `vantadb-py` from PyPI /
-`vantadb` from npm, or use the embedded CLI. The from-source path for
-contributors is kept in §1–§4.
+`vantadb` from npm, or use the embedded CLI. The repository source is at
+workspace 0.10.0 (`Cargo.toml`); the published artifacts are 0.9.0 until the
+`v0.10.0` tag is cut (see [`ADR-0067`](../dev/architecture/adr/ADR-0067-pre-1.0-minor-carries-breaking.md)).
+The from-source path for contributors is kept in §1–§4.
 
 No external database service, Docker container, Ollama runtime, or network LLM is
 required.
@@ -54,7 +56,8 @@ pwsh -NoProfile -File install.ps1 -DryRun
 ```
 
 > **Note**: the Python examples in §5 use `vantadb-py==0.9.0` from PyPI
-> (`pip install vantadb-py==0.9.0` — verified 2026-10-20: vector/text/hybrid
+> (`pip install vantadb-py==0.9.0` — the published artifact; the repository is
+> 0.10.0 and unpublished. Verified 2026-10-20: vector/text/hybrid
 > search green in a clean venv, no Rust toolchain).
 > TypeScript examples live in [`vantadb/ts/examples/`](../../vantadb/ts/examples/)
 > (LangChain, LlamaIndex, Vercel AI SDK — indexed in [examples/README.md](../../examples/README.md)).
@@ -122,9 +125,10 @@ Expected result: `get` prints `local durable memory`, and `list` shows
 > plus a **source distribution** (`*.tar.gz`) that pip builds for every platform
 > the wheels don't cover (needs a Rust toolchain: `rustup` + a C linker).
 >
-> **What PyPI has today** (`vantadb-py==0.9.0`, measured 2026-12-06): the 4 older
-> wheels (`macosx_11_0_arm64`, `manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`,
-> `win_amd64`), **no sdist and no macOS x86_64** — so the pinned install above
+> **What PyPI has today** (`vantadb-py==0.9.0`, the latest published release,
+> measured 2026-12-06): the 4 older wheels (`macosx_11_0_arm64`,
+> `manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`, `win_amd64`), **no sdist
+> and no macOS x86_64** — so the pinned install above
 > still ends in "No matching distribution found" on an Intel Mac. Use the
 > from-source path below (or wait for the next tag) there. See `FIND-945`.
 >
@@ -155,7 +159,7 @@ GitHub Release, install it directly without needing the Rust toolchain:
 python -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip pytest
-pip install ./dist/vantadb_py-0.9.0-*.whl
+pip install ./dist/vantadb_py-*.whl   # keep one wheel in dist/ (old builds removed)
 ```
 
 Wheels are attached to each GitHub Release (`release-wheels.yml`) and built
@@ -173,10 +177,11 @@ pip install --upgrade pip
 pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ vantadb-py
 ```
 
-> **Note**: production PyPI carries the current release (`0.9.0`, verified
-> 2026-10-20) — prefer it. TestPyPI is behind (latest `0.6.1`) and exists
-> only for pre-release testing. Both registries publish via OIDC trusted
-> publishing (no API tokens).
+> **Note**: production PyPI carries the latest published release (`0.9.0`,
+> verified 2026-10-20) while the repository is at 0.10.0 (`Cargo.toml`) until
+> the tag is cut — prefer the published one. TestPyPI is behind (latest
+> `0.6.1`) and exists only for pre-release testing. Both registries publish
+> via OIDC trusted publishing (no API tokens).
 
 ## 5. Search by Vector, Text, and Hybrid Retrieval
 

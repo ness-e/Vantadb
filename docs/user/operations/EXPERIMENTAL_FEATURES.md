@@ -2,13 +2,13 @@
 title: Experimental Features and Product Boundary
 kind: runbook
 status: active
-description: This document classifies the current v0.9.0 repository surface. It is the operational reference for
+description: This document classifies the current repository surface (workspace 0.10.0; last published artifacts 0.9.0). It is the operational reference for
 tags: [vantadb, operations]
 ---
 
 # Experimental Features and Product Boundary
 
-This document classifies the current v0.9.0 repository surface. It is the operational reference for
+This document classifies the current repository surface: workspace **0.10.0** (`Cargo.toml`), while the last published artifacts are **0.9.0** (see [`ADR-0067`](../../dev/architecture/adr/ADR-0067-pre-1.0-minor-carries-breaking.md)). It is the operational reference for
 what is production-facing, optional, experimental, or deferred. Every row carries verification
 evidence (Cargo feature, `file:line`, or command). JavaScript/WASM bindings (`vantadb-ts`,
 `vantadb-node`, `vantadb-wasm`) and the provider packages are separate distribution surfaces
@@ -22,6 +22,8 @@ the consolidated scope inventory (core-promise vs labs) is defined in §Scope Bu
 > **Revision 2026-10-05 (WIRE-17):** scheduler-host promotion applied per ADR-0054 §Scope Budget — `vantadb-server` keeps **labs** but its scheduler-host role is promoted (scoped; no general thaw), and `vanta-memory` moves from "scheduler host pending" to host resolved (WIRE-16 wiring).
 >
 > **Revision 2026-10-29:** version stamp v0.7.0 → v0.9.0; MCP count 86 → 88 (`tools.rs:25`); Vanta Studio row rewritten (desktop tree removed from repo, dead `feature-freez/` paths dropped).
+>
+> **Revision 2026-12-15 (FIND-1049):** version stamp v0.9.0 → v0.10.0 for the repository surface; the published artifacts remain 0.9.0 until the `v0.10.0` tag (ADR-0067). No classification row changed.
 
 ## Scope Budget — core-promise vs labs
 
@@ -104,7 +106,7 @@ HA/replication/clustering · plugins/marketplace · full RBAC/multi-tenancy/quot
 
 ## Production-Facing MVP
 
-The product boundary (v0.9.0) is an embedded local-first persistent memory engine:
+The product boundary at the repository head (workspace 0.10.0; last published artifacts 0.9.0) is an embedded local-first persistent memory engine:
 
 | Area | Status | Evidence |
 | --- | --- | --- |
@@ -136,7 +138,7 @@ The server and `embed-local` are optional wrappers around the same embedded core
 
 ## Experimental or Not MVP
 
-These surfaces represent exploratory or secondary components that are explicitly not part of the stable production-facing SLA for v0.9.0:
+These surfaces represent exploratory or secondary components that are explicitly not part of the stable production-facing SLA at the repository head (0.10.0; published 0.9.0):
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |
@@ -167,7 +169,7 @@ Visible in-tree examples and docs must carry the same boundary:
 
 ## Deferred
 
-The following are explicitly outside the v0.9.0 MVP:
+The following are explicitly outside the MVP (workspace 0.10.0; last published artifacts 0.9.0):
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |

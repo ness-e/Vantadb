@@ -2,7 +2,7 @@
 title: "Garbage Collection & TTL Guide"
 kind: runbook
 status: active
-description: "VantaDB uses a TTL-based garbage collector implemented in src/gc.rs. The GcWorker tracks node expiration timestamps via a BTreeMap<u64, Vec<u64>> that maps expiration timestamps (seconds since UNIX epoch) to lists of node IDs"
+description: "VantaDB uses a TTL-based garbage collector implemented in src/gc.rs. The GcWorker tracks node expiration timestamps via a BTreeMap<u64, Vec<u128>> that maps expiration timestamps (seconds since UNIX epoch) to lists of 128-bit node IDs"
 tags: [gc, ttl, operations]
 ---
 
@@ -10,14 +10,14 @@ tags: [gc, ttl, operations]
 
 ## How GC Works
 
-VantaDB uses a TTL-based garbage collector implemented in [`src/gc.rs`](../../../src/gc.rs). The `GcWorker` tracks node expiration timestamps via a `BTreeMap<u64, Vec<u64>>` that maps expiration timestamps (seconds since UNIX epoch) to lists of node IDs.
+VantaDB uses a TTL-based garbage collector implemented in [`src/gc.rs`](../../../src/gc.rs). The `GcWorker` tracks node expiration timestamps via a `BTreeMap<u64, Vec<u128>>` that maps expiration timestamps (seconds since UNIX epoch) to lists of node IDs. Node IDs are 128-bit (`u128`); only the expiry key is `u64`.
 
 ### Architecture
 
 ```
 GcWorker
   ├── storage: &StorageEngine       — reference to the storage engine
-  └── index_ttl: BTreeMap<u64, Vec<u64>>  — expiry → [node_id, ...]
+  └── index_ttl: BTreeMap<u64, Vec<u128>>  — expiry → [node_id, ...]
 ```
 
 ### TTL Registration
@@ -25,12 +25,12 @@ GcWorker
 When a record is created with `ttl_ms`, the engine computes `expires_at_ms = now_ms() + ttl_ms` and passes the expiry to `GcWorker::register_ttl(id, expiry_secs)`:
 
 ```rust
-pub fn register_ttl(&mut self, id: u64, expiry_secs: u64) {
+pub fn register_ttl(&mut self, id: u128, expiry_secs: u64) {
     self.index_ttl.entry(expiry_secs).or_default().push(id);
 }
 ```
 
-Multiple nodes can share the same expiry timestamp — they are grouped in a `Vec<u64>` under the same `BTreeMap` key.
+Multiple nodes can share the same expiry timestamp — they are grouped in a `Vec<u128>` under the same `BTreeMap` key.
 
 ### Sweep: TTL-Based Expiration
 
@@ -83,7 +83,7 @@ When a record is deleted manually (via `delete()` / `deleteNode()`), the GC's TT
 The fix is `purge_ttl_for_deleted()`:
 
 ```rust
-pub fn purge_ttl_for_deleted(&mut self, active_ids: &HashSet<u64>) {
+pub fn purge_ttl_for_deleted(&mut self, active_ids: &HashSet<u128>) {
     self.index_ttl.retain(|_, ids| {
         ids.retain(|id| active_ids.contains(id));
         !ids.is_empty()
