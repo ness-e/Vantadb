@@ -279,34 +279,41 @@ A **scene** is the L2 memory unit that groups an episode of conversation. The
 scene NODE is the LLM-free anchor the L2 strategy reads/writes when it updates
 the graph (CREATE/UPDATE/MERGE). Each node carries the META contract
 `{created, updated, summary, heat}` plus its identity: `namespace`
-(deployment/tenant), `session_id` (L0/L1 session), and `scene_name`.
+(deployment/tenant), `session_id` (L0/L1 session), and `name` (the scene name,
+e.g. `2026-08-21-10-00` from the L1 scene segment). Records persisted by older
+versions stored this field as `scene_name`; `SceneNode` still deserializes that
+legacy JSON through `#[serde(alias = "scene_name")]`, but always writes `name`.
 
 Storage reuses the `EntityStore` partition pattern: a JSON record in the
 `InternalMetadata` partition under key
-`scene:{namespace}:{session_id}::{scene_name}`.
+`scene:{namespace}:{session_id}::{name}`.
 
 ```rust
-use vantadb::entity::scene::{SceneNode, SceneNodePage, SceneNodeStore};
+use vantadb::entity::scene::{SceneNode, SceneNodePage, SceneNodeStore, SceneNodeWrite};
 
 let store = SceneNodeStore::new(&engine);
 
 // Insert or replace (wholesale — caller computes META; store never mutates it)
-let node = store.scene_node_set(
-    "default",                    // namespace
-    "session-42",                 // session_id
-    "2026-08-21-10-00",           // scene_name
-    "2026-08-21T10:00:00.000Z",   // created (RFC 3339 UTC)
-    "2026-08-21T10:05:00.000Z",   // updated (bumped by the L2 strategy)
-    "Debugging WAL replay",       // summary
-    3,                            // heat (CREATE = 1, UPDATE = old + 1)
-)?;
+let node: SceneNode = store.set(SceneNodeWrite {
+    namespace: "default",                // deployment/tenant
+    session_id: "session-42",            // L0/L1 session
+    name: "2026-08-21-10-00",            // scene name (L1 segment)
+    created: "2026-08-21T10:00:00.000Z", // RFC 3339 UTC
+    updated: "2026-08-21T10:05:00.000Z", // bumped by the L2 strategy
+    summary: "Debugging WAL replay",
+    heat: 3,                            // CREATE = 1, UPDATE = old + 1
+})?;
 
-store.scene_node_get("default", "session-42", "2026-08-21-10-00")?; // Option<SceneNode>
-let existed = store.scene_node_delete("default", "session-42", "2026-08-21-10-00")?;
+let got: Option<SceneNode> = store.get("default", "session-42", "2026-08-21-10-00")?;
+let existed: bool = store.delete("default", "session-42", "2026-08-21-10-00")?;
 
-// Paginated listing ordered by scene_name; total = full session size pre-pagination
-let page: SceneNodePage = store.scene_node_list("default", "session-42", 20, 0)?;
+// Paginated listing ordered by name; total = full session size pre-pagination
+let page: SceneNodePage = store.list("default", "session-42", 20, 0)?;
 ```
+
+`set` returns the stored node, `get` returns `Option<SceneNode>`, `delete`
+returns whether the record existed, and `list` orders by `name` and computes
+`total` before applying `offset`/`limit`.
 
 **Semantics:** the store is intentionally dumb CRUD. META semantics
 (preserve `created` on update, bump `updated`, heat increment) live in the L2
