@@ -74,9 +74,9 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-403 | 1 | `src/tui` · `src/utils` · `src/shred` · `src/skills` (tests) | feature `tui` para el REPL | hay tests externos de la lógica pura de `utils` y del REPL de `tui`; humo donde ya hay inline | `docs/dev/tasks/FIND-403.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-980 | 1 | `release-manifest.json` · `scripts/verify-release.ps1` · `scripts/docs/sync-workspace-version.mjs` | — | los 3 gates miran lo que anuncian, con negativo sembrado por instancia | `docs/dev/tasks/FIND-980.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-266 | 1 | `vantadb-mcp/src/handlers/tools.rs` · `src/sdk/api/memory.rs` · `src/wal_sharded.rs` | — | la tool MCP `wal_verify` da el mismo veredicto que `vanta-cli verify`, con smoke de cadena limpia y corrompida | `docs/dev/tasks/FIND-266.md` | 1d | 🟡 1d | 🟡 P2 | 🟨 | ✅ COMPLETED |
-| FIND-1056 | 2 | `src/backends/fjall_backend.rs` | — | `scan` no retiene el `RwLock` mientras materializa (snapshot clonado del keyspace) | `docs/dev/tasks/FIND-1056.md` | 1d | 🟢 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-189 | 2 | `src/wal.rs` · `benches/wal_throughput.rs` | — | el coste del hash-chain queda aislado con A/B medido y sin opt-out silencioso | `docs/dev/tasks/FIND-189.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-215 | 2 | `Cargo.toml` · `benches/canonical_p99.rs` | — | la decisión del allocator default queda documentada con medición `canonical_p99` (o se mantiene opt-in con números) | `docs/dev/tasks/FIND-215.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
+| FIND-1056 | 2 | `src/backends/fjall_backend.rs` | — | `scan` no retiene el `RwLock` mientras materializa (snapshot clonado del keyspace) | `docs/dev/tasks/FIND-1056.md` | 1d | 🟢 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-189 | 2 | `src/wal.rs` · `benches/wal_throughput.rs` | — | el coste del hash-chain queda aislado con A/B medido y sin opt-out silencioso | `docs/dev/tasks/FIND-189.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-215 | 2 | `Cargo.toml` · `benches/canonical_p99.rs` | — | la decisión del allocator default queda documentada con medición `canonical_p99` (o se mantiene opt-in con números) | `docs/dev/tasks/FIND-215.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ✅ COMPLETED |
 | FIND-704 | 2 | `src/config.rs` · `src/llm.rs` · `src/embedding_health.rs` · `vantadb-mcp/src/handlers/tools.rs` | — | una sola `resolve_model_location` con precedencia documentada, consumida por todas las copias | `docs/dev/tasks/FIND-704.md` | 1d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-1035 | 3 | `src/wal.rs` · `src/storage/engine/maintenance.rs` · `src/sdk/builder.rs` | — | `engine.flush()` fsyncea el WAL antes del checkpoint y `WalWriter` sincroniza en `Drop` | `docs/dev/tasks/FIND-1035.md` | 1d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
 | FIND-1052 | 3 | `src/wal_sharded.rs` | — | la política de recovery cross-shard es explícita y testeada (abort documentado o salvage opt-in), nunca replay tras hueco | `docs/dev/tasks/FIND-1052.md` | 1d | 🟢 1-2d | 🟢 Baja | 🟧 | ⬜ PENDING |
@@ -729,5 +729,56 @@ Resultado: OK
 Próxima acción: ninguna — tarea cerrada; handoff a FIND-189
 Contrato: verificacion: cargo nextest run -p vantadb wal_chain -> 12 passed; -p vantadb-mcp --test test_wal_verify -> 2 passed; -p vantadb-mcp --test mcp_tests -> 127 passed; -p vantadb-mcp --no-fail-fast -> 368 passed; cargo clippy -p vantadb -p vantadb-mcp --tests -- -D warnings -> 0; cargo fmt --check -> 0; cargo check -p vantadb --no-default-features --features fjall -> 0 (verificado por el reviewer). evidencia: claim 'tool MCP wal_verify con paridad de veredicto al CLI' evidencia vantadb-mcp/src/handlers/tools.rs:225,2194 + src/wal.rs:1982 confianza alta; claim 'premisa real (0 hits en HEAD)' evidencia git grep wal_verify HEAD -- vantadb-mcp/src (exit 1) confianza alta. artefactos: docs/dev/tasks/FIND-266.md, docs/api/MCP.md, docs/api/WAL_INTEGRITY.md, docs/api/EMBEDDED_SDK.md. invariantes: verify read-only; veredicto del core (verify_shards); sin unwrap/expect en prod; formato on-disk y replay intactos. deuda: follow-up cli_handlers/wal.rs:188-192,307-311 -> resolve_shard_count (fuera de zona, reportado al orquestador).
 Próxima tarea si completa: FIND-189
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1056 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-1056: scan de fjall sin retener el RwLock durante la materializacion
+Estado: completed
+Última acción: Review no independiente (mismo modelo, fallback declarado) approve; waiver del owner del run (question 2026-12-14). Commit c063993c5.
+Resultado: OK
+Próxima acción: En curso: FIND-403, FIND-189; cola de cierres (1056)
+Contrato: verificacion: nextest backends::fjall 19/19 con failpoints (RED->GREEN del test del guard); 16/16 sin
+evidencia: try_write()==None bajo el guard antes, Some despues; iterador creado bajo guard (SnapshotNonce) y consumido fuera
+artefactos: src/backends/fjall_backend.rs, docs/dev/tasks/FIND-1056.md
+invariantes: semantica snapshot igual (mismo punto de creacion del iter); compact convive con iterador vivo en Windows (pin)
+deuda: review no independiente (waiver owner)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-189 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-189: coste del hash-chain aislado con A/B medido y sin opt-out silencioso
+Estado: completed
+Última acción: Review 3 rondas, approve final (mismo modelo, no independiente, declarado); waiver del owner del run. Commit c40900a3b; magnitud de la fila refutada por medicion (102.5 ns SHA-256, chain 127-223 ns).
+Resultado: OK
+Próxima acción: En curso: FIND-403; siguiente: FIND-215, FIND-704; cola de cierres (189)
+Contrato: verificacion: nextest wal (golden record_hash) + bench A/B criterion con baseline guardada; verify de vanta-cli sobre WAL pre-cambio
+evidencia: A/B v2/v3 x3 corridas: SHA-256 102.5 ns, chain 127-223 ns vs claim +450-500 ns (refutado)
+artefactos: src/wal.rs, benches/wal_throughput.rs, docs/user/operations/BENCHMARKS.md, docs/dev/tasks/FIND-189.md
+invariantes: chain obligatorio (sin opt-out), digest/formato compatibles con verify y recibos existentes
+deuda: review no independiente (waiver owner)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-215 ===
+Campaign ID: 10365a92-7ffd-420a-9a72-e0eb69b92c88
+Objetivo activo: FIND-215: decision del allocator default con medicion canonical_p99
+Estado: completed
+Última acción: Review approve (mismo modelo, no independiente, declarado); waiver del owner del run. Commit 1ec5da1e0: mimalloc p99 -6.9% (<10%) -> keep opt-in, documentado en BENCHMARKS §11, Cargo.toml y task file.
+Resultado: OK
+Próxima acción: En curso: FIND-403; siguiente: FIND-704; cola de cierres (215)
+Contrato: verificacion: 6 corridas intercaladas canonical_p99 search GloVe-100; fmt/clippy/bench --no-run con y sin custom-allocator verdes
+evidencia: p99 mediano system 3.7389 ms vs mimalloc 3.4796 ms (-6.9%), recall igual 0.9046 -> criterio >=10% no cumplido
+artefactos: Cargo.toml, benches/canonical_p99.rs, docs/user/operations/BENCHMARKS.md, docs/dev/tasks/FIND-215.md
+invariantes: default sin allocator; features opt-in intactas; binarios publicados siguen eligiendo por OS
+deuda: review no independiente (waiver owner); segunda revision recomendada
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

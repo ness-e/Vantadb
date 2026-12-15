@@ -2799,3 +2799,21 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** un panic durante el compact no deja el slot `FjallInner` sin restaurar (antes: doble free posible); ahora `RwLock<Option<FjallInner>>` + `SwapGuard`.
 - **Resultado:** ✅
 - **Commit:** 961e9c239
+
+### FIND-1056: el scan de fjall suelta el RwLock antes de materializar
+- **Fecha:** 2026-12-14
+- **Objetivo:** clonar el Keyspace bajo guard (snapshot) y consumir el iterador fuera del lock; compact ya no espera a un scan largo.
+- **Resultado:** ✅
+- **Commit:** c063993c5
+
+### FIND-189: coste del hash-chain aislado con A/B medido
+- **Fecha:** 2026-12-14
+- **Objetivo:** medir el chain (SHA-256 102,5 ns, chain 127-223 ns) con A/B reproducible y decidir sin opt-out; la magnitud de la fila (+450-500 ns) quedó refutada.
+- **Resultado:** ✅
+- **Commit:** c40900a3b
+
+### FIND-215: allocator default decidido con medicion
+- **Fecha:** 2026-12-14
+- **Objetivo:** mimalloc -6,9% en p99 (< umbral 10%) -> se mantiene opt-in, con numeros en BENCHMARKS §11 y el criterio escrito.
+- **Resultado:** ✅
+- **Commit:** 1ec5da1e0
