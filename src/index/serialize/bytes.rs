@@ -240,6 +240,18 @@ impl CPIndex {
             }
         }
 
+        // FIND-494: persisted vector dimension (trailing `u64`, no header
+        // version bump — a trailing field is invisible to older readers,
+        // which parse the same prefix and stop, and absent-field v8 images
+        // are healed from the parsed node dimensions at load).
+        // Written from the cached atomic as-is: `vector_dimension()` is NOT
+        // called here, so the O(N) sweep is not moved into the flush. An
+        // atomic still at 0 (legacy-loaded index flushed before any
+        // put/search populated it) persists 0 — the loader's parse-time
+        // capture restores the real dimension on the next open regardless.
+        let cached_dim = self.vector_dim.load(Ordering::Relaxed) as u64;
+        w.write_all(&cached_dim.to_le_bytes())?;
+
         Ok(())
     }
 
@@ -448,6 +460,7 @@ impl CPIndex {
             ));
         }
 
+        let mut derived_dim: Option<usize> = None;
         let nodes: DashMap<u128, HnswNode> = DashMap::with_capacity(node_count);
         let mut neighbors_data: std::collections::HashMap<u128, Vec<NeighborVec>> =
             std::collections::HashMap::with_capacity(node_count);
@@ -556,6 +569,16 @@ impl CPIndex {
             }
             neighbors_data.insert(id, layers);
 
+            // FIND-494: capture the first parsed dimension for free (no
+            // extra pass) — ground truth to validate the persisted field
+            // against and to heal legacy images without the field.
+            if derived_dim.is_none() {
+                let d = vec_data.dimensions();
+                if d > 0 {
+                    derived_dim = Some(d);
+                }
+            }
+
             let (inv_cached_norm, norm_sq) =
                 graph::cached_norms_for_metric(config.distance_metric, &vec_data);
             // Pre-allocate inline neighbor_lists — populated after neighbor_index build.
@@ -601,6 +624,38 @@ impl CPIndex {
             IvfSnapshot::empty()
         };
 
+        // FIND-494: persisted vector dimension (trailing `u64` after the IVF
+        // block). Absent on pre-FIND-494 v8 images (`remaining < 8`).
+        //
+        // The persisted value is NOT trusted blindly when the nodes carry
+        // ground truth: the VNDX header has no checksum, so a torn trailing
+        // field disagreeing with `derived_dim` (the first dimension seen
+        // while parsing the nodes, captured at zero extra cost) is discarded
+        // in favour of the parsed value — corruption degrades to derivation,
+        // never to bricking an intact index.
+        //
+        // The field is load-bearing in exactly one case: nodes exist but
+        // none carries a vector (`derived_dim == None`, e.g. every vector
+        // later updated to `None` — the atomic survives that via
+        // `validate_node`). There the persisted dimension is the only
+        // record of the established dimension and is restored as-is.
+        // ponytail: a corrupt field in that narrow case sets a wrong
+        // dimension until the index is emptied (FIND-411 reset); accepted —
+        // no ground truth exists to contradict it.
+        //
+        // Empty restored index → always 0 (FIND-411: an emptied base adopts
+        // a new dimension, never pinned by a stale field).
+        let persisted_dim: usize = if data.len().saturating_sub(pos) >= 8 {
+            read_le_u64(data, &mut pos, "vector_dim")? as usize
+        } else {
+            0
+        };
+        let restored_dim = match derived_dim {
+            Some(d) => d,
+            None if !nodes.is_empty() => persisted_dim,
+            None => 0,
+        };
+
         // Build neighbor_index from the deserialized neighbors data,
         // and populate inline neighbor_lists in each node.
         let neighbor_index = crate::index::neighbor_index::HnswNeighborIndex::new();
@@ -629,10 +684,12 @@ impl CPIndex {
             ivf_rebuild_lock: parking_lot::Mutex::new(()),
             scann_index: arc_swap::ArcSwap::from_pointee(ScannSnapshot::empty()),
             scann_rebuild_lock: parking_lot::Mutex::new(()),
-            // FIND-411 (R4): the dimension of a restored index is derived
-            // from the deserialized node set on the first
-            // `vector_dimension()` call (0 = not established yet).
-            vector_dim: AtomicUsize::new(0),
+            // FIND-494: restored dimension — parsed from the nodes when any
+            // node carries a vector (also heals pre-FIND-494 v8 images
+            // without the field at load time, no sweep needed); the
+            // persisted trailing field only when no node carries a vector;
+            // 0 for an empty index (derived lazily / adoptable, FIND-411).
+            vector_dim: AtomicUsize::new(restored_dim),
             crypto: Default::default(),
         })
     }
@@ -955,6 +1012,170 @@ mod tests {
         assert!(node.bitset.has_bit(127));
     }
 
+    // ── FIND-494: persisted vector dimension ──
+
+    fn dimensioned_index(dim: usize) -> CPIndex {
+        let index = CPIndex::new();
+        let vec = vec![0.5f32; dim];
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec.clone()),
+                0,
+            )
+            .unwrap();
+        index
+            .add(2, FilterBitset::new(), VectorRepresentations::Full(vec), 0)
+            .unwrap();
+        index
+    }
+
+    #[test]
+    fn vector_dimension_persisted_roundtrip_without_sweep() {
+        let index = dimensioned_index(4);
+        assert_eq!(
+            index.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "add() must establish the cached dimension"
+        );
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
+        // Asserted BEFORE any vector_dimension() call: restoration must not
+        // need the O(N) sweep — the atomic itself carries the persisted dim.
+        assert_eq!(
+            deser.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "persisted dimension must be restored into the atomic on reopen"
+        );
+        assert_eq!(deser.vector_dimension(), Some(4));
+    }
+
+    #[test]
+    fn vector_dimension_legacy_payload_without_field_still_derives() {
+        // Simulate a v8 image written before FIND-494: same bytes minus the
+        // trailing persisted-dimension field.
+        let index = dimensioned_index(4);
+        let bytes = index.serialize_to_bytes();
+        let legacy = &bytes[..bytes.len() - 8];
+        let deser = CPIndex::deserialize_from_bytes(legacy, true).unwrap();
+        assert_eq!(
+            deser.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "no persisted field: dimension captured while parsing the nodes (healed at load, no sweep)"
+        );
+        assert_eq!(deser.vector_dimension(), Some(4));
+    }
+
+    #[test]
+    fn vector_dimension_corrupt_persisted_field_falls_back_to_parsed() {
+        // The VNDX header has no checksum: torn trailing bytes must not
+        // brick an intact index. A persisted value disagreeing with the
+        // parsed nodes is discarded in favour of the parsed dimension.
+        let index = dimensioned_index(4);
+        let mut bytes = index.serialize_to_bytes();
+        let sz = bytes.len();
+        bytes[sz - 8..].copy_from_slice(&999u64.to_le_bytes());
+        let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
+        assert_eq!(
+            deser.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "corrupt persisted dimension must not poison the restored index"
+        );
+        assert_eq!(deser.vector_dimension(), Some(4));
+    }
+
+    #[test]
+    fn vector_dimension_roundtrip_with_ivf_snapshot_present() {
+        // The persisted field sits AFTER the IVF block: exercise the seam
+        // with ivf_present == 1 so an off-by-one there cannot slip through.
+        use crate::index::ivf::{IvfConfig, IvfIndex};
+        let index = dimensioned_index(2);
+        let ivf = IvfIndex::build_with_dimension(&index.nodes, &IvfConfig::default(), Some(2));
+        index.ivf_index.store(std::sync::Arc::new(IvfSnapshot {
+            index: Some(ivf),
+            built_at_node_count: index.nodes.len(),
+        }));
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
+        assert_eq!(
+            deser.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "dimension must survive a roundtrip with an IVF snapshot present"
+        );
+        assert!(
+            deser.ivf_index.load_full().index.is_some(),
+            "the IVF snapshot itself must also survive the roundtrip"
+        );
+    }
+
+    #[test]
+    fn vector_dimension_emptied_index_adopts_new_dimension_after_reopen() {
+        // FIND-411 end-to-end: fill (dim 4) → empty via remove_node →
+        // persist → reopen → a dim-3 vector must be adoptable.
+        let index = dimensioned_index(4);
+        index.remove_node(1);
+        index.remove_node(2);
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
+        assert_eq!(deser.vector_dimension(), None);
+        deser
+            .add(
+                7,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.5; 3]),
+                0,
+            )
+            .unwrap();
+        assert_eq!(deser.vector_dimension(), Some(3));
+    }
+
+    #[test]
+    fn vector_dimension_persisted_is_only_source_when_nodes_carry_no_vector() {
+        // The one case where the persisted field is load-bearing: every
+        // node's vector was later updated to `None` (validate_node keeps
+        // the established atomic), so the parse finds no ground truth and
+        // only the trailing field remembers the dimension. Deleting the
+        // field read must turn this red (restored would be 0).
+        let index = dimensioned_index(4);
+        for id in [1u128, 2] {
+            index
+                .add(id, FilterBitset::new(), VectorRepresentations::None, 0)
+                .unwrap();
+        }
+        assert_eq!(
+            index.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "updating vectors to None must not clear the established dimension"
+        );
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
+        assert_eq!(
+            deser.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "persisted dimension must be the only source when no node carries a vector"
+        );
+        assert_eq!(deser.vector_dimension(), Some(4));
+    }
+
+    #[test]
+    fn vector_dimension_empty_index_ignores_persisted_field() {
+        // FIND-411: an emptied base must adopt a new dimension — a stale
+        // persisted value on an empty index must not pin it.
+        let index = CPIndex::new();
+        index
+            .vector_dim
+            .store(7, std::sync::atomic::Ordering::Relaxed);
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
+        assert_eq!(
+            deser.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "empty index must ignore the persisted dimension"
+        );
+        assert_eq!(deser.vector_dimension(), None);
+    }
+
     // ── Error handling ──
 
     fn unwrap_io_err<T>(result: std::io::Result<T>) -> std::io::Error {
@@ -998,10 +1219,12 @@ mod tests {
     fn deserialize_node_count_exceeds_remaining() {
         let index = CPIndex::new();
         let mut bytes = index.serialize_to_bytes();
-        // Patch the last 8 bytes (node_count) to an absurdly high value
+        // Patch node_count to an absurdly high value. Offset from the end:
+        // node_count (8) + ivf_present (1) + persisted vector_dim (8,
+        // FIND-494) — it is no longer the last field of the payload.
         let sz = bytes.len();
-        let nc_offset = sz - 8;
-        bytes[nc_offset..].copy_from_slice(&u64::MAX.to_le_bytes());
+        let nc_offset = sz - 17;
+        bytes[nc_offset..nc_offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
         let err = unwrap_io_err(CPIndex::deserialize_from_bytes(&bytes, true));
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }

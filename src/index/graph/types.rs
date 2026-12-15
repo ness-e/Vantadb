@@ -20,9 +20,12 @@ pub use crate::index_port::FreshHnswReport;
 pub use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
 /// Current HNSW vector index format version (**plaintext**).
 ///
-/// The plaintext version is **not** bumped by the at-rest encryption: an
-/// image written without a key keeps its exact byte layout, forever
-/// (ADR-0057 D1, rule 1). The encrypted format has its own version,
+/// The plaintext version is **not** bumped by the at-rest encryption
+/// (ADR-0057 D1, rule 1). Since FIND-494 the v8 payload may additionally
+/// end with a trailing `u64` persisted vector dimension — trailing appends
+/// are the only permitted growth of a frozen version: older readers parse
+/// the same prefix and ignore the tail, newer readers treat its absence
+/// as "derive at load". The encrypted format has its own version,
 /// [`VECTOR_INDEX_ENCRYPTED_VERSION`].
 pub const VECTOR_INDEX_VERSION: u16 = 8;
 

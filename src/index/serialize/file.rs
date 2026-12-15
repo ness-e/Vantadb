@@ -299,6 +299,10 @@ impl CPIndex {
         };
         self.nodes = new_index.nodes;
         self.entry_point = new_index.entry_point;
+        // FIND-494: keep the dimension restored from the persisted field —
+        // the live index must not lose it (or revert to a 0 that persists
+        // an unresolved dimension on the next flush).
+        self.vector_dim = new_index.vector_dim;
 
         let file = OpenOptions::new().read(true).write(true).open(&path)?;
         let new_mmap = unsafe { MmapMut::map_mut(&file)? };
@@ -479,6 +483,84 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
+    fn persist_and_load_restores_vector_dimension() {
+        // FIND-494: reopening a persisted base must restore the dimension
+        // from the format — no O(N) sweep on the first vector_dimension().
+        use crate::node::FilterBitset;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        let index = CPIndex::new();
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.5; 6]),
+                0,
+            )
+            .unwrap();
+        index
+            .add(
+                2,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.25; 6]),
+                0,
+            )
+            .unwrap();
+
+        index.persist_to_file(&path).unwrap();
+        let loaded = CPIndex::load_from_file(&path, false).expect("load should succeed");
+        assert_eq!(
+            loaded.vector_dim.load(Ordering::Relaxed),
+            6,
+            "dimension must be restored into the atomic before any call"
+        );
+        assert_eq!(loaded.vector_dimension(), Some(6));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sync_to_mmap_restores_live_vector_dimension() {
+        // FIND-494: the live atomic must carry the restored dimension after
+        // a sync — deleting the copy in sync_to_mmap must break this test.
+        // The stale-0 setup is the meaningful case: serializing persists 0
+        // and the rebuilt index heals it from the parsed nodes.
+        use crate::node::FilterBitset;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        let mut index = CPIndex::new();
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.5; 6]),
+                0,
+            )
+            .unwrap();
+        index
+            .add(
+                2,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.25; 6]),
+                0,
+            )
+            .unwrap();
+        index.vector_dim.store(0, Ordering::Relaxed);
+        index.backend = IndexBackend::new_mmap(path.clone());
+
+        index.sync_to_mmap().unwrap();
+        assert_eq!(
+            index.vector_dim.load(Ordering::Relaxed),
+            6,
+            "sync_to_mmap must restore the live dimension from the rebuilt index"
+        );
+    }
+
+    #[test]
     fn load_nonexistent_file_returns_none() {
         // FIND-735: the path must be guaranteed absent — a literal name under
         // %TEMP% could exist for reasons unrelated to this test.
@@ -599,6 +681,13 @@ mod encryption_tests {
             .expect("the image opens")
             .expect("the image exists");
         assert_eq!(loaded.nodes.len(), index.nodes.len());
+        // FIND-494: the dimension must be restored through the encrypted
+        // path too (the trailing field travels inside the AEAD envelope).
+        assert_eq!(
+            loaded.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            3,
+            "dimension must be restored after decrypting the image"
+        );
         for id in 1..=4u128 {
             let node = loaded.nodes.get(&id).expect("node");
             match &node.vec_data {
@@ -702,9 +791,15 @@ mod encryption_tests {
         assert_eq!(version_of(&image), VECTOR_INDEX_VERSION);
     }
 
-    /// ADR-0057 W5 / D1 rule 1: without a key the image is **byte-identical**
-    /// to the layout before this change — the same 16-byte cleartext header
-    /// (v8) followed by the same payload.
+    /// ADR-0057 W5 / D1 rule 1: without a key the image carries the same
+    /// 16-byte cleartext header (v8) followed by the payload — no envelope,
+    /// no marker change.
+    ///
+    /// FIND-494 scope note: this pins same-build consistency (file bytes ==
+    /// `serialize_to_bytes()`), NOT golden-stability against a pre-change
+    /// layout — the v8 payload gained a trailing 8-byte `vector_dim` field
+    /// (the `graph/types.rs` version doc now states the trailing-append
+    /// rule for frozen versions).
     #[serial_test::serial]
     #[test]
     fn hnsw_plaintext_path_is_byte_identical_without_key() {

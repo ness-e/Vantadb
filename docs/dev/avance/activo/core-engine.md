@@ -2835,3 +2835,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** cubrir el unico modulo sin referencia externa (tui) y la logica pura de utils, con humo de shred/skills.
 - **Resultado:** ✅
 - **Commit:** dd54b2d5c
+
+### FIND-494: dimensión del índice persistida en el formato VNDX
+- **Fecha:** 2026-12-15
+- **Objetivo:** persistir vector_dim como u64 trailing tras el bloque IVF (sin bump de versión; compat v8 en ambas direcciones) y restaurarla al reabrir sin barrido O(N), validada contra la dimensión parseada de los nodos.
+- **Resultado:** ✅
+- **Commit:** (este commit)
