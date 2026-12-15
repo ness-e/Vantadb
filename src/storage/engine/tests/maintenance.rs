@@ -1499,6 +1499,67 @@ fn test_flush_on_writable_engine() {
     engine.flush().expect("second flush (idempotent)");
 }
 
+/// FIND-1035: `flush()` must fsync the WAL **before** the checkpoint
+/// advances. With `SyncMode::Never` the appended record lives only in the OS
+/// page cache; the `wal_sync_fail` failpoint makes `sync()` report an error
+/// right after the fsync, so `flush` must surface it and `checkpoint_seq` must
+/// stay put. Without the WAL sync in `flush_locked` the flush succeeds and the
+/// checkpoint advances over a non-durable record — a power loss then makes the
+/// replay skip it and the acknowledged write is lost.
+#[cfg(all(feature = "failpoints", any(feature = "fjall", feature = "rocksdb")))]
+#[test]
+fn flush_syncs_wal_before_advancing_checkpoint() {
+    use crate::config::SyncMode;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = Config {
+        sync_mode: SyncMode::Never,
+        ..Config::default()
+    };
+    let engine = StorageEngine::open_with_config(dir.path().to_str().expect("utf8"), Some(config))
+        .expect("open disk engine");
+
+    engine.insert(&sample_node(1)).expect("insert");
+
+    let before = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("read checkpoint before");
+    assert_eq!(before, 0, "a fresh engine has no checkpoint");
+
+    fail::cfg("wal_sync_fail", "return").expect("arm wal_sync_fail");
+    let flushed = engine.flush();
+    fail::cfg("wal_sync_fail", "off").expect("disarm wal_sync_fail");
+
+    assert!(
+        flushed.is_err(),
+        "flush must surface the failed WAL fsync, not succeed"
+    );
+    let after = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("read checkpoint after");
+    assert_eq!(
+        after, before,
+        "checkpoint_seq must NOT advance when the WAL fsync failed"
+    );
+
+    // Positive control: the same engine, once the failpoint is off, must
+    // advance the checkpoint. Without it the two asserts above would also
+    // hold if the checkpoint were never written at all.
+    engine
+        .flush()
+        .expect("clean flush after the injected failure");
+    let after_clean = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("read checkpoint after clean flush");
+    assert!(
+        after_clean > 0,
+        "a successful flush must advance checkpoint_seq"
+    );
+}
+
 // ─── Flush pending HNSW ───────────────────────────────────────
 
 #[test]

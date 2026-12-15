@@ -72,6 +72,18 @@ impl StorageEngine {
         }
         self.save_vector_index()?;
 
+        // FIND-1035: fsync the WAL before the checkpoint advances. `insert_lock`
+        // is held, so no append can interleave (lock order matches the append
+        // path: insert_lock → shard lock) and the live-segment record count
+        // read below is durable once this returns. (It counts live segments
+        // only: an auto-rotated segment resets its writer's counter, so a
+        // post-rotation checkpoint under-counts and replay re-applies the
+        // archived prefix — duplicate vstore records and MVCC attribution
+        // reset, not free. Pre-existing, tracked separately.)
+        // Placed immediately before the count is read: if any earlier step
+        // fails there is no checkpoint to protect and the fsync is not paid.
+        self.wal_coordinator().flush_all()?;
+
         // ERR-010: checkpoint_seq MUST be recorded AFTER the snapshot is
         // serialized. WAL records are written before their HNSW mutation, so
         // any op captured in the snapshot has its WAL record durable by the

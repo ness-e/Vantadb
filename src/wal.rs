@@ -1155,10 +1155,24 @@ impl WalWriter {
         Ok(())
     }
 
-    /// Flush buffer and fsync to disk
+    /// Flush buffer and fsync to disk.
+    ///
+    /// The fsync is skipped when nothing was appended since the last sync
+    /// (`Always` mode, or a previous explicit sync): the buffer is empty then,
+    /// so there is nothing to make durable and `flush_all()` does not pay one
+    /// fsync per shard for nothing.
     pub fn sync(&mut self) -> Result<()> {
         self.writer.flush()?;
+        if self.records_since_sync == 0 {
+            return Ok(());
+        }
         self.writer.get_ref().sync_data()?;
+        // After the fsync on purpose: a failpoint before it would only prove
+        // that `sync()` is called, not that the data reached the disk.
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("wal_sync_fail", |_| {
+            Err(Error::wal_error("Simulated WAL sync failure"))
+        });
         self.records_since_sync = 0;
         Ok(())
     }
@@ -1256,6 +1270,10 @@ impl WalWriter {
 
         let header = WalHeader::new(self.segment_version() as u32);
         file.write_all(&header.serialize())?;
+        // The header bytes themselves must be durable before any append lands:
+        // a crash can leave a torn header that `WalReader::open` refuses. Once
+        // per 256 MiB rotation, so the fsync is free in context.
+        file.sync_data()?;
         // Fresh segment at the original path is a new directory entry — make it
         // durable before any of its appends are (see open_with_buffer).
         crate::utils::fs::sync_parent_dir(&old_path)?;
@@ -1271,6 +1289,31 @@ impl WalWriter {
         self.chain_head = CHAIN_GENESIS;
 
         Ok(true)
+    }
+}
+
+impl Drop for WalWriter {
+    /// Last-chance durability: a writer dropped with records that were never
+    /// fsynced (`SyncMode::Never`, `Periodic` below its threshold, or a
+    /// `BufWriter` tail) must not lose them to a power cut. `Drop` cannot
+    /// fail, so the error is logged instead of propagated; the explicit
+    /// `flush_all()` path is the one that reports.
+    ///
+    /// The `records_since_sync` guard keeps this from fsyncing twice: every
+    /// explicit `sync()` (including `rotate`, `redact_erased` and
+    /// `ShardedWal::flush_all`) already resets the counter.
+    fn drop(&mut self) {
+        if self.records_since_sync == 0 {
+            return;
+        }
+        if let Err(err) = self.sync() {
+            warn!(
+                error = %err,
+                path = %self.path.display(),
+                unsynced_records = self.records_since_sync,
+                "WAL writer dropped with unsynced records: final sync failed"
+            );
+        }
     }
 }
 
@@ -2773,6 +2816,31 @@ mod tests {
             w.append(&WalRecord::Insert(UnifiedNode::new(i))).unwrap();
             assert_eq!(w.records_since_sync, 0, "Always must sync on every append");
         }
+    }
+
+    /// FIND-1035: a writer dropped with unsynced records must fsync them.
+    /// The `wal_sync_fail` panicking failpoint (fired at the end of `sync()`)
+    /// is the proof: without the `Drop` impl nothing calls `sync`, so nothing
+    /// panics and `catch_unwind` returns `Ok`.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn wal_writer_drop_syncs_unsynced_records() {
+        use crate::config::SyncMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("drop_sync.wal");
+        let mut w = WalWriter::open(&path, SyncMode::Never).unwrap();
+        w.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
+        assert_eq!(w.records_since_sync, 1, "Never leaves the record unsynced");
+
+        fail::cfg("wal_sync_fail", "panic").expect("arm wal_sync_fail");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(w)));
+        fail::cfg("wal_sync_fail", "off").expect("disarm wal_sync_fail");
+
+        assert!(
+            outcome.is_err(),
+            "Drop must sync the pending WAL records (the failpoint never fired)"
+        );
     }
 
     /// WAL v2 (RES-01 / ACID Phase 4a): `Prepare { txn_id, op_count }` round-trips
