@@ -109,11 +109,60 @@ this page registers instances, it does not restate the policy:
   with the removal target, and `vantadb_py.Client is vantadb_py.vantadb_py.Client`)
   and documented in [`PYTHON_SDK.md` Import name](PYTHON_SDK.md#import-name)
 
+### `integrations` module (`vantadb::integrations`) → framework adapters / `vantadb::server`
+
+- **Surface:** 1 — Rust core SDK
+- **Deprecated in:** v0.11.0 line, marker added 2026-12-16 (`since = "0.11.0"`;
+  the release carrying it is still pending). If the release train ships it under
+  another MINOR, re-date the marker and this entry in that release PR (both
+  directions) instead of letting them drift.
+- **Removal target:** v0.12.0 — ≥ 1 MINOR after deprecation (earliest possible)
+- **Replacement / migration:** the framework adapters live in their own
+  packages (`integrations/langchain`, `integrations/llamaindex`, …) and the real
+  HTTP surface is `vantadb::server` (`src/server/`). The module is a sketch:
+  `search_handler` returns `results: vec![]` with a fixed `latency_ms: 5`, so no
+  in-tree behavior is lost. Its only code consumer is
+  `tests/logic/integration.rs` (certification), which keeps
+  `#[allow(deprecated)]` scoped to the import and the test fn on purpose so the
+  surface is proven functional during the window. The 57 golden lines (`tests/api/public-api.txt:4090-4146`) are a
+  surface snapshot, not a consumer, and stay untouched: deprecation is not a
+  surface change.
+- **Changelog:** [`CHANGELOG.md`](../../CHANGELOG.md) § [Unreleased] at marker
+  time; release-plz moves it under the version that ships the `feat(api):`
+  commit
+- **Code/doc marker:** `deprecated` attribute on the four public items of
+  `src/integrations.rs`; module note at the `pub mod integrations` declaration
+  (`src/lib.rs`)
+
+### `python` module (`vantadb::python`, feature `python_sdk`) → `vantadb-python` package
+
+- **Surface:** 1 — Rust core SDK (non-default feature `python_sdk`,
+  `Cargo.toml`; not in the default public-api snapshot)
+- **Deprecated in:** v0.11.0 line, marker added 2026-12-16 (`since = "0.11.0"`
+  on the `pub mod python` declaration, `src/lib.rs`; release pending). Re-date
+  marker + entry together if the release train differs.
+- **Removal target:** v0.12.0 — ≥ 1 MINOR after deprecation. Removal also
+  retires the `python_sdk` feature; while the module exists the feature must
+  stay declared (`scripts/validate-frontier.ps1` classifies every Cargo feature
+  against `Cargo.toml`).
+- **Replacement / migration:** the shipped Python bindings are
+  `vantadb-python` (PyPI `vantadb-py`, import module `vantadb_py`). This
+  in-crate bridge (`ClientEngine` plus its own `#[pymodule] fn vantadb`) is not
+  imported by that crate and has zero consumers:
+  `rg -n 'vantadb::python|crate::python' --glob '*.rs' .` returns nothing.
+- **Changelog:** [`CHANGELOG.md`](../../CHANGELOG.md) § [Unreleased] at marker
+  time; release-plz moves it under the shipping version
+- **Code/doc marker:** `deprecated` attribute on the `pub mod python`
+  declaration (`src/lib.rs`); feature comment in `Cargo.toml`; module note in
+  `src/python.rs`
+
 > **History.** The Python import alias above (v0.6.0) was the first entry
 > registered here (FIND-118), not the first deprecated public item: the v0.5.0
 > anti-stutter aliases below predate the registry. Every `#[deprecated]` marker
-> in `src/` is now accounted for: 12 markers = the 3 Rust entries above + the
-> 9 items below. The Python alias has no Rust marker.
+> in `src/` is now accounted for: 17 markers = the 8 in the 5 active Rust
+> entries above (VantaHeader, EncryptionStream, OriginCollisionTracker, the 4
+> of `integrations`, the 1 of `python`) + the 9 items below. The Python alias
+> has no Rust marker.
 
 ## Legacy aliases (deprecated before this registry)
 

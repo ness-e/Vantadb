@@ -1,7 +1,19 @@
 //! VantaDB Integrations (Ollama, LangChain)
+//!
+//! **Deprecated since v0.11.0 (FIND-687):** the handler below is simulated and
+//! the only consumers are the certification test and the public-api snapshot.
+//! Use the framework adapters under `integrations/` or `vantadb::server`.
+//! Removal target: v0.12.0. See `docs/api/DEPRECATIONS.md`.
+#![allow(deprecated)] // the module's own tests exercise the deprecated surface
 use serde::{Deserialize, Serialize};
 
 /// Request mapping for a simple LangChain vector store search
+///
+/// **Deprecated since v0.11.0 (FIND-687):** see the module docs.
+#[deprecated(
+    since = "0.11.0",
+    note = "no in-tree consumers besides its own tests and the public-api snapshot; use the framework adapters under `integrations/` or `vantadb::server`. Removal target: v0.12.0"
+)]
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct SearchRequest {
     /// The search query string
@@ -15,6 +27,12 @@ pub struct SearchRequest {
 }
 
 /// The search response payload with results and latency
+///
+/// **Deprecated since v0.11.0 (FIND-687):** see the module docs.
+#[deprecated(
+    since = "0.11.0",
+    note = "no in-tree consumers besides its own tests and the public-api snapshot; use the framework adapters under `integrations/` or `vantadb::server`. Removal target: v0.12.0"
+)]
 #[derive(Serialize, Clone, Debug)]
 pub struct SearchResponse {
     /// The list of search result entries
@@ -24,6 +42,13 @@ pub struct SearchResponse {
 }
 
 /// Simulated Axum handler for vector retrieval with structured filters
+///
+/// **Deprecated since v0.11.0 (FIND-687):** returns a hardcoded empty
+/// response; use the real HTTP surface in `vantadb::server`.
+#[deprecated(
+    since = "0.11.0",
+    note = "simulated handler (empty results, fixed latency); use the real HTTP surface in `vantadb::server`. Removal target: v0.12.0"
+)]
 pub async fn search_handler(_payload: SearchRequest) -> SearchResponse {
     // Converts hybrid text query to logical plan here
     SearchResponse {
@@ -33,6 +58,12 @@ pub async fn search_handler(_payload: SearchRequest) -> SearchResponse {
 }
 
 /// Request for proxied Ollama generation
+///
+/// **Deprecated since v0.11.0 (FIND-687):** see the module docs.
+#[deprecated(
+    since = "0.11.0",
+    note = "no in-tree consumers besides its own tests and the public-api snapshot; use the framework adapters under `integrations/` or `vantadb::server`. Removal target: v0.12.0"
+)]
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct OllamaGenerateRequest {
     /// The Ollama model name to use

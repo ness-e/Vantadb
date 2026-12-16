@@ -164,6 +164,11 @@ cli = ["dep:indicatif", "dep:console", "dep:clap", "dep:clap_complete", "dep:any
 failpoints = ["dep:fail", "dep:tempfile"]
 remote-inference = ["dep:reqwest"]
 embed-local = ["dep:ort", "dep:tokenizers"]
+# DEPRECATED (FIND-687): the in-crate PyO3 bridge `src/python.rs` has zero
+# consumers; the shipped bindings live in `vantadb-python` (`vantadb_py`).
+# The feature stays declared while the module exists (scripts/validate-frontier.ps1
+# classifies it as internal). Removal target: v0.12.0 (>= 1 MINOR window,
+# docs/api/DEPRECATIONS.md).
 python_sdk = ["pyo3"]
 # FIND-215 (2026-12-14): allocators stay OPT-IN (not in `default`). canonical_p99
 # A/B on Windows dev: mimalloc p99 median 3.4796 vs system 3.7389 ms (-6.9%, under

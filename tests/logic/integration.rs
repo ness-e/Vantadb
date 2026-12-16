@@ -8,8 +8,14 @@
 mod common;
 
 use common::{TerminalReporter, VantaHarness};
+// FIND-687: this certification test exercises the deprecated `integrations`
+// surface on purpose, to prove it stays functional during its removal window.
+// The allow goes on the import AND the test fn: a file-level allow would also
+// hide an accidental new deprecation elsewhere in this file.
+#[allow(deprecated)]
 use vantadb::integrations::*;
 
+#[allow(deprecated)]
 #[tokio::test]
 async fn integrations_certification() {
     let mut harness = VantaHarness::new("LOGIC LAYER (HANDLERS & MCP)");
