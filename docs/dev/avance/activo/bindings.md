@@ -3372,7 +3372,7 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
   cerrado, **≈77 % es el timeout de health de 500 ms pagado 3 veces** y **≈9 % `is_pid_alive`**— y
   una advertencia: bajar el timeout o `RESOLVE_ATTEMPTS` es «contrato de la sonda». Este ticket
   tenía que decidir **cuál** de las tres palancas y no romper `MCP-48`. Task file:
-  [FIND-782](../../tasks/FIND-782.md).
+  [FIND-782](../../tasks/complete/FIND-782.md).
 - **Causa, confirmada en esta máquina (5/5):** un puerto loopback **cerrado** no rechaza rápido —
   `connect` crudo tarda **2019-2191 ms** (mediana **2037**) y _después_ devuelve `WSAECONNREFUSED`.
   Con un presupuesto total de 500 ms, la petición HTTP nunca llega a existir: se agota el reloj en

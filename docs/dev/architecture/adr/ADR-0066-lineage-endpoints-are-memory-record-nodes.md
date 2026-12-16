@@ -11,7 +11,7 @@ tags: [vantadb, architecture, vanta-memory, graph]
 ## Status
 
 Accepted by `vanta-arch` (2026-11-26). Spec only — the implementation contract
-is [`FIND-756`](../../tasks/FIND-756.md); acceptance does not mean the edges
+is [`FIND-756`](../../tasks/complete/FIND-756.md); acceptance does not mean the edges
 exist yet. The change touches no `unsafe`, no FFI and no I/O primitive — it is
 five id computations — so the audit stage has nothing to review; the chaos stage
 is the deleted-episode path (the guard, D7); there is no throughput claim to
@@ -373,7 +373,7 @@ absence case is rarer than the FIND-747 comment implies.
   `tokio::spawn` in `services/scheduler.rs:314` suggests a single loop, and the
   `.vanta.lock` file lock keeps one writer per database, but ADR-0065's
   on-demand path can call a pass outside the loop). It is opened as the second
-  proposed row in [`FIND-756`](../../tasks/FIND-756.md), pending an ID from the
+  proposed row in [`FIND-756`](../../tasks/complete/FIND-756.md), pending an ID from the
   lead, because this task may not edit the Backlog (`docs/dev/Backlog.md` is
   machine-appended by the task system).
 - **`add_edge` is a read-modify-write** (`graph.rs:129-151`: `get`, mutate,
@@ -429,7 +429,7 @@ Measured by reading the tree at `HEAD` (2026-11-26), not by running:
 ## Verification
 
 The mechanical contract — exact assertions, the file to create, the command —
-lives in [`FIND-756`](../../tasks/FIND-756.md). At the ADR level:
+lives in [`FIND-756`](../../tasks/complete/FIND-756.md). At the ADR level:
 
 - After an L2 scene pass over two L1 records, the scene's node carries a forward
   `derived_from` edge whose target is the **L1 record's** node id, and that
@@ -466,8 +466,8 @@ Whoever closes the row must cite the graph assertions above, not the absence of
 
 ## References
 
-- [FIND-756](../../tasks/FIND-756.md) — the implementation contract.
-- [`FIND-740-747`](../../tasks/FIND-740-747.md) — where `FIND-747` (the guard, the
+- [FIND-756](../../tasks/complete/FIND-756.md) — the implementation contract.
+- [`FIND-740-747`](../../tasks/complete/FIND-740-747.md) — where `FIND-747` (the guard, the
   measured four facts, and the `FIND-296` note) lives; it has no task file of its
   own.
 - `docs/dev/Backlog.md:801` — the `FIND-756` row (its `cruza a src/` and

@@ -18,7 +18,7 @@ the implementation created: `pub fn vantadb::executor::parse_iql` is the only
 real addition to the crate's public API in that change. It supersedes nothing
 and re-opens nothing: the options below are recorded so the rejected ones are
 not re-proposed, not so the choice can be re-made. Implementation evidence lives
-in [docs/dev/tasks/FIND-722.md](../../tasks/FIND-722.md).
+in [docs/dev/tasks/FIND-722.md](../../tasks/complete/FIND-722.md).
 
 ## Context and problem statement
 
@@ -256,7 +256,7 @@ record does not claim an ID it does not have.
 
 ## References
 
-- [FIND-722 task record](../../tasks/FIND-722.md) - the implementation, its
+- [FIND-722 task record](../../tasks/complete/FIND-722.md) - the implementation, its
   measured defects and its P2-01 review (one High, four Medium, three Low, all
   closed).
 - [ADR-0062](./ADR-0062-ast-json-numeric-fidelity.md) - the sibling decision on

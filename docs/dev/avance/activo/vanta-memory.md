@@ -510,7 +510,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Techo declarado:** la arista de linaje **no se crea** todavía — es decisión de `vanta-arch` reescribir los ids a `memory_node_id(namespace, key)` (puente DX-04, `LABEL_DERIVED_FROM` en `src/sdk/api/graph.rs:20-27`), lo que sí cerraría `FIND-296` (L2/L3 sin linkage) pero cambia el contenido del grafo de todo pase y cruza a `src/`. El guard hace que ese cambio sea de una línea por sitio, sin volver a tocar el log.
 - **Deuda del alcance:** el `FIND-740` real era de **crate** (87 errores/16 ficheros), no de "un lint de 30 min". Los otros crates con lints de doc **no** se tocaron.
 
-### El turno capturado antes del pass vuelve tras el restart, sin duplicar lo ya extraído ([`FIND-745`](../../tasks/FIND-745.md))
+### El turno capturado antes del pass vuelve tras el restart, sin duplicar lo ya extraído ([`FIND-745`](../../tasks/complete/FIND-745.md))
 - **Fecha:** 2026-11-26
 - **Objetivo:** cerrar el techo que `MCP-43` declaró (decisión §Spec-6): la cola L1 es in-memory (`ADR-0054`), así que un turno capturado en `l0/<sesión>` que muere antes de un pass **no se re-extraía nunca**. Lo capturado no se perdía; lo que se perdía era la extracción automática. Un backfill correcto exigía el marcador durable que `MCP-43` no podía escribir.
 - **Dónde vive el marcador y por qué:** namespace propio `l0_consolidated/<sesión>` (key `__cursor`, payload `{"after_timestamp_ms", "at_ms"}`), **no** un campo en cada record L0 y **no** el thread store. Evidencia: el cursor de captura (`l0_cursor/<sesión>`, `l0_recorder.rs:471-484`) es el mismo idioma — mismo `sanitize_component`, mismo `CURSOR_KEY`, mismo JSON — y "capturado" y "consolidado" avanzan por actores distintos en momentos distintos, así que no pueden compartir record; reescribir el L0 entero tras cada pass rompería el append-only; la metadata del thread store vive en `vantadb::agentic` (`src/**`, prohibido por `FIND-152`).
@@ -558,7 +558,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Techo declarado:** el árbol sigue con **dos** read sites hasta que `WIRE-23` aterrice (prohibido desde acá). Y una consecuencia anotada para esa fila: `_opt` devuelve `Some(60 000)` con la variable **presente y no parseable** (el ADR acota `None` a "unset"), así que si el host `--mcp` pasa a `_opt().unwrap_or(5_000)` un valor basura resolverá 60 000 en vez de 5 000 — es la única aserción de su test `interval_env_is_one_knob…` que tendrá que mirar.
 
 
-### `FIND-826` D3: el cascade de olvido compacta una vez, no una por registro ([`FIND-826`](../../tasks/FIND-826.md))
+### `FIND-826` D3: el cascade de olvido compacta una vez, no una por registro ([`FIND-826`](../../tasks/complete/FIND-826.md))
 - **Fecha:** 2026-11-29
 - **Objetivo:** cerrar la última deuda de `FIND-826`. Los cinco bucles del brazo `Certified` de `cascade_forget` (`vanta-memory/src/core/record/cascade_forget.rs:375,409,462,500,528`) llamaban `delete_certified` por registro, y cada `delete_certified` es una `compact_purged` = `compact_wal` + `compact_layout`. La reescritura es **de toda la base** (ni el journal del backend ni el `vstore` son por namespace), así que un cascade N veces reescribía los mismos bytes N veces.
 - **Medición (antes → después), contador de spans `compact_wal`:** cascade de **5** registros (L1 + escena L2 + persona L3 + axioma L3 + triplete) → **5 → 1**. El *antes* está medido, no inferido: `the_pre_fix_path_is_measured_not_assumed` ejecuta la forma previa (5 `delete_certified` seguidos) y exige **5** spans, lo que además prueba que el contador se mueve con el número de compactaciones y no devuelve siempre 1. El *después* es `certified_cascade_compacts_once_not_once_per_record`, mismo escenario, exige **1**, con un testigo (`ep_b`) que debe sobrevivir. Fichero nuevo: `vanta-memory/tests/cascade_compaction_count.rs`.
@@ -588,7 +588,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Delta con dueño (D4):** promotion de lecciones (b) **primero**, portando el patrón de `promote_dream_run` (`core/dream/mod.rs:927`, que sí tiene consumidor probado en `vantadb-mcp/src/dreams.rs:275`) sobre `metadata.reflection.source_ids`, que ya se escribe (`reflection/mod.rs:254-260`). Recién después tiene sentido (c), y con una regla de retención para `reflection/` antes del primer loop. No se crea `spawn_*` nuevo ni variable de entorno de cadencia: sería superficie con cero consumidores, y `CONFIGURATION.md` (fuera del write-scope) tendría que documentar un knob que nadie gira.
 - **Verificación:** `cargo test -p vanta-memory -j 2` exit 0 (nada que romper: la fila no toca `.rs`) · `node scripts/docs/check-docs.mjs` exit 0 · `node scripts/docs/check-links.mjs` exit 0. La fila **sigue abierta**: cerrarla con (b) y (c) pendientes sería el "cerrada a medias" que D4 prohíbe.
 
-### `WIRE-22`: el server conserva la superficie, no las reglas ([`WIRE-22`](../../tasks/WIRE-22.md))
+### `WIRE-22`: el server conserva la superficie, no las reglas ([`WIRE-22`](../../tasks/complete/WIRE-22.md))
 - **Fecha:** 2026-12-01
 - **Objetivo:** cerrar la mitad del DoD de `WIRE-19` que quedaba en `vantadb-server` ("un único constructor de runner") y la doc de operación que aún apuntaba al server. `WIRE-21` (call site del MCP) queda fuera: zona de otro carril.
 - **Medición antes del veredicto:** `rg -n "fn runner_factory" --glob "!target" -g "*.rs"` → **1** (el dueño, `runner_config.rs:317`); `rg -c "fn ingest_runner_cfg\(" --glob "!target" -g "*.rs"` → **1**; `rg -n "Some\(ConcreteRunner::None\) => None"` → **2** (el dueño `:320` + la copia del MCP `:97`). La copia del server ya no existía: el carril de `WIRE-19` borró el `match` y dejó `cfg.runner_factory()` (`scheduler.rs:78-82`).
@@ -634,7 +634,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Medicion:** DB limpia → `wiki_ingest create:true` → `{"created":true,"run_id":"wikirun-...","state":"pending"}` exit 0 · `wiki_list` → `{"count":0,"pages":[]}` exit 0 · sin flag con slug typo → exit 2 sin crear. Tests `vantadb-mcp`: 333 → **334**.
 - **Colateral que aparecio midiendo (y se arreglo inline):** el `vantadb-server.exe` de `~/.cargo/bin` (0.9.0) respondia en lugar del recien compilado, porque `resolve_server_binary` miraba el PATH antes que el hermano del ejecutable. Su propio doc comment ya decia "mirrors `cmd_server_mcp`", que empieza por el hermano. +6 lineas.
 - **Deuda declarada:** `wiki_ingest_status` **no se puede pollear desde `mcp-call`** — el registro de runs es un estatico de proceso, asi que un proceso nuevo responde `Unknown run_id`. El wizard ya apunta a `wiki_list`; la fachada async sobre proceso efimero es fila propia.
-- **Task file:** [FIND-918](../../tasks/FIND-918.md)
+- **Task file:** [FIND-918](../../tasks/complete/FIND-918.md)
 
 ### La puerta del proveedor: 1900 ms a 0,1 ms en el cuerpo del recall, y el gate del handler queda abierto (`FIND-928`)
 

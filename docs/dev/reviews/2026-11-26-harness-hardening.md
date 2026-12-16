@@ -582,7 +582,7 @@ correcta; lo que falta es que la fila **nazca medida** (H-02).
 
 Los seis blindajes contratados (`H-02`..`H-07`) se aplicaron en el orden de
 dependencia `H-03 → H-05 → H-07 → H-02 → H-04 → H-06`. Detalle y evidencia
-`ruta:línea` por ítem: [H-02-H-07](../tasks/H-02-H-07.md).
+`ruta:línea` por ítem: [H-02-H-07](../tasks/complete/H-02-H-07.md).
 
 | ID | Estado | Detector que lo sostiene (falla si el contrato se rompe) |
 |---|---|---|

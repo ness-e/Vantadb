@@ -11,6 +11,7 @@
  *   node dev-tools/check-harness-contract.mjs              # all checks
  *   node dev-tools/check-harness-contract.mjs --self-test  # rule fixtures
  *   node dev-tools/check-harness-contract.mjs --plan <file> --verbose
+ *   node dev-tools/check-harness-contract.mjs --task-allow <a,b>  # root-completed allowlist
  *
  * Exit: 0 = contract holds, 1 = violation(s), 2 = usage/IO error.
  *
@@ -1500,10 +1501,10 @@ function checkTaskFile() {
 //
 // CEILING (ponytail), declared rather than hidden: `completed` is judged from
 // the frontmatter `status:` when the file has one -- a body-only COMPLETED under
-// a frontmatter `active` is NOT judged (FIND-937 is exactly that shape and an
-// active plan references it); non-`.md` files are ignored; and the allowlist
-// covers only the root-completed rule (a duplicate or a reused ID has no
-// legitimate exception).
+// a frontmatter `active` is NOT judged (measured 2026-12-16: 71 root files carry
+// such a marker; FIND-937 is the shape and an active plan references it);
+// non-`.md` files are ignored; and the allowlist covers only the root-completed
+// rule (a duplicate or a reused ID has no legitimate exception).
 
 /** `status:` of a task file: frontmatter wins; no frontmatter -> whole file. */
 export function taskStatus(text) {
@@ -1558,8 +1559,10 @@ export function taskFileViolations(dir, allow = new Set()) {
         const other = tree.get(b).get(name);
         if (other === undefined) continue;
         const pair = `${where(a)}/${name} ∩ ${where(b)}/${name}`;
-        if (other === text)
-          out.push(`${pair}: duplicate task file (byte-identical) -- delete one copy`);
+        // Line endings are not content: a CRLF copy and an LF copy of the same
+        // contract are a duplicate, not two different contracts.
+        const same = other === text || other.replace(/\r\n/g, "\n") === text.replace(/\r\n/g, "\n");
+        if (same) out.push(`${pair}: duplicate task file (same content) -- delete one copy`);
         else
           out.push(
             `${pair}: ID reused with DIFFERENT content -- rename one (e.g. ${name.replace(
@@ -3150,6 +3153,30 @@ function runSelfTest() {
     { "A-1.md": T_ACTIVE, "complete/A-1.txt": T_ACTIVE },
     { n: 0 },
   );
+  taskFixture(
+    "task-tree: a CRLF copy of an LF file is a duplicate, not a reused ID",
+    {
+      "A-1.md": "---\nstatus: active\n---\n# x\n",
+      "complete/A-1.md": "---\r\nstatus: active\r\n---\r\n# x\r\n",
+    },
+    { n: 1, match: /duplicate/ },
+  );
+  {
+    // The allowlist parser is the escape that actually reaches a hook (no args
+    // there), so it is exercised, not assumed.
+    const prev = process.env.HARNESS_TASK_ALLOW;
+    process.env.HARNESS_TASK_ALLOW = "B-2.md, C-3";
+    args.push("--task-allow", "A-1");
+    const got = [...taskAllowSet()].sort().join(",");
+    args.pop();
+    args.pop();
+    if (prev === undefined) delete process.env.HARNESS_TASK_ALLOW;
+    else process.env.HARNESS_TASK_ALLOW = prev;
+    ok(
+      "task-tree: --task-allow and HARNESS_TASK_ALLOW parse (normalised to .md)",
+      got === "A-1.md,B-2.md,C-3.md",
+    );
+  }
 
   let failed = 0;
   for (const [name, pass] of cases) {

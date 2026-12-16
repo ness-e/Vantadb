@@ -892,7 +892,7 @@ run" any more — that is the whole point of the ledger.
 | `chaos_migration`        |                                                             2 (`--features failpoints`) | `ci-rust.yml` → job `test` (Linux, **required**), step `Feature-gated suite — chaos witness`, `--profile chaos` — **since `FIND-1017`**; `certification.yml:1249` keeps the weekly copy | before `FIND-1017`: **0 executions in any `develop` gate**; the only lane was the weekly one                                                      | **runs** 2 of 2 on every Rust push, in its own `nextest run` with its own `--no-tests=fail` (review O1 de `FIND-1006`: una unión comparte el chequeo y deja verdes las mitades vacías). Cost, measured 2026-12-06: `+1` crate (`fail`, 132→133 normal deps by `cargo tree`), **4.1 s** of execution (3.7 + 0.4, measured by `FIND-186`), **+1.5-4 min once** for its feature fingerprint (the `FIND-1015` analog), shared with the TUI suite so only one rebuild is paid. `retries = 1` in the profile because `certification.yml:1233` records the suite as flaky-prone                                                                                                     |
 
 **How these numbers were obtained** (repeatable; the full evidence lives in
-[`docs/dev/tasks/FIND-752.md`](../tasks/FIND-752.md)):
+[`docs/dev/tasks/FIND-752.md`](../tasks/complete/FIND-752.md)):
 
 ```bash
 # inventory — the default filter is what hides them, hence --ignore-default-filter

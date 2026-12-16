@@ -2592,8 +2592,8 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   con el mismo ID no se detecta). La comprobación cruzada "toda fila ausente de `HEAD` tiene su
   arreglo en `HEAD`" no se implementó: es un gate de estado del backlog y su sitio es
   `dev-tools/check-closure.ps1` (fuera de alcance en esta tarea).
-- **Task files:** [FIND-792](../../tasks/FIND-792.md) · [FIND-793](../../tasks/FIND-793.md) ·
-  [FIND-795](../../tasks/FIND-795.md) · [FIND-796](../../tasks/FIND-796.md)
+- **Task files:** [FIND-792](../../tasks/complete/FIND-792.md) · [FIND-793](../../tasks/complete/FIND-793.md) ·
+  [FIND-795](../../tasks/complete/FIND-795.md) · [FIND-796](../../tasks/complete/FIND-796.md)
 - **Review P2-01 (una ronda, contexto fresco) — y encontró el bypass del guard:** veredicto
   `changes-required` con **1 blocker, 2 high, 1 medium, 1 low**, los cinco medidos por el reviewer y
   los cinco aplicados. El blocker es la lección del día: el guard de filas ajenas se disparaba con
@@ -2705,7 +2705,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   `check-harness-contract.mjs` y esta fila era de contrato.
 - **Commit:** `40749f4` (la regla, repo `.opencode`) + `1c0a76fab` (este task file); locales, sin
   push - Regla 7.
-- **Task file:** [FIND-813](../../tasks/FIND-813.md)
+- **Task file:** [FIND-813](../../tasks/complete/FIND-813.md)
 
 ### El conteo de `continue-on-error` no se cita, se mide (`FIND-825`)
 
@@ -2734,7 +2734,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   -> **89/89**.
 - **Commit:** `cbc221c` (la regla, repo `.opencode`) + `a350a4da6` (este task file); locales, sin
   push - Regla 7.
-- **Task file:** [FIND-825](../../tasks/FIND-825.md)
+- **Task file:** [FIND-825](../../tasks/complete/FIND-825.md)
 
 ### `download_sift.py` salia 0 cuando habia fallado (`FIND-824`)
 
@@ -2760,7 +2760,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   aprovisionador (ahora el lector cae en un desvio correcto, pero el metadato deberia decir
   `download_ground_truth.py --datasets sift-1m`). Fila propuesta, fuera de zona.
 - **Commit:** `9b9f45fee` (script + este task file); local, sin push - Regla 7.
-- **Task file:** [FIND-824](../../tasks/FIND-824.md)
+- **Task file:** [FIND-824](../../tasks/complete/FIND-824.md)
 
 ## FIND-674 — el benchmark de MCP Server / Code Mode, medido contra el servidor real (2026-11-28)
 
@@ -2783,7 +2783,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   pieza) no se midió y **no se deja caer**: `FIND-909`.
 - **Artefactos:** `evals/results/mcp_profile_bench.json`,
   `evals/results/mcp_captures/{full,brain,code}.json`.
-- **Task file:** [FIND-674](../../tasks/FIND-674.md)
+- **Task file:** [FIND-674](../../tasks/complete/FIND-674.md)
 
 ## FIND-675 — la aserción del borrado certificado PASA (re-medido 2026-11-28)
 
@@ -2802,7 +2802,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   de churn, QPS 807 / 852 / 603. Declarado: la corrida coincidió con 5 `cargo`/`rustc` de otro
   carril, así que el **nivel** está inflado; la aserción no depende de tiempos.
 - **Artefacto:** `evals/results/certified_unlearning_bench.json`.
-- **Task file:** [FIND-675](../../tasks/FIND-675.md)
+- **Task file:** [FIND-675](../../tasks/complete/FIND-675.md)
 
 ## FIND-670 — el bench de cifrado corre y mide: p50 +31.12 %, p95 +49.94 %, p99 +92.29 % (2026-11-28)
 
@@ -2850,7 +2850,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
 - **Medido al cerrar:** `full` **84** · `brain` **16** · `agent` **39** · `dev` **38** · `memory`
   **22** · catalogo **93** · alcanzable por `vanta_dispatch` **98** (90 listables + 8 absorbidos).
 - **Tests:** `cargo nextest run -p vantadb-mcp --build-jobs 2` **206/206**.
-- **Task file:** [FIND-908](../../tasks/FIND-908.md)
+- **Task file:** [FIND-908](../../tasks/complete/FIND-908.md)
 
 ## FIND-909 — el overhead de `WriteBack::track`, medido: el encolado es 1,34 µs, el job detached ~0,29 ms (2026-11-30)
 
@@ -2883,7 +2883,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   así que `cargo clippy -p vanta-proxy -- -D warnings` rompe en `HEAD` — sin relación con este
   cambio.
 - **Artefacto:** `evals/results/find909_writeback_overhead.json` (lo escribe el propio instrumento).
-- **Task file:** [FIND-909](../../tasks/FIND-909.md)
+- **Task file:** [FIND-909](../../tasks/complete/FIND-909.md)
 
 ### El probe de `mcp init` fallaba con el binario ocupado, y el reintento es acotado (`FIND-922`)
 

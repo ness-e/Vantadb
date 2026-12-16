@@ -1,7 +1,7 @@
 ---
 title: "FIND-274: task files completed en la raíz, duplicados e IDs reusados"
 kind: task
-status: in-progress
+status: completed
 description: "Guard del harness contra task files completed en la raíz, basenames duplicados entre raíz/complete/closed e ID reusado; normaliza 233 completed, 8 duplicados y 2 IDs reusados."
 tags: [harness, task-system, docs]
 ---
@@ -18,9 +18,9 @@ tags: [harness, task-system, docs]
 - **Medición:** `(Get-ChildItem docs/dev/tasks -File | ? { Select-String -LiteralPath $_.FullName -Pattern '^status:\s*completed' -Quiet }).Count` → `233` (el comando de la fila, `Select-String $_`, pasa el path como PATRÓN regex y revienta con `Invalid pattern ... \U` en paths con `\U`; con `-LiteralPath` mide lo que la fila afirma: 233 de 350 en raíz). Duplicados raíz∩complete → `8`; IDs reusados raíz∩closed con contenido distinto → `2` (`FIND-98`, `FIND-343`).
 - **Creado:** 2026-12-16T10:57
 - **last-synced:** 2026-12-16T10:57
-- **Estado (task status):** ⏳ IN PROGRESS (steps hechos y verificados; review P2-01 del subagente en vuelo; commit en curso)
+- **Estado (task status):** ✅ COMPLETED (guard verde, árbol normalizado, colateral reapuntado; review r1 registrado)
 - **Incógnitas (uphill):** 0 abiertas
-- **Pendientes (downhill):** 0 steps (cierre: review + commit)
+- **Pendientes (downhill):** 0 steps
 
 ## Blast Radius
 
@@ -39,7 +39,7 @@ tags: [harness, task-system, docs]
 
 ## Contrato
 
-"`node dev-tools/check-harness-contract.mjs --root .` sale 0 con el nuevo check `task-tree (FIND-274)` activo (raíz sin `status: completed`, 0 basenames duplicados entre raíz/complete/closed, 0 IDs reusados) y `node dev-tools/check-harness-contract.mjs --self-test` pasa todos los fixtures; `docs/index.md` queda regenerado y `node scripts/docs/check-links.mjs` no suma links rotos sobre el baseline."
+"`node dev-tools/check-harness-contract.mjs --root .` sale 0 con el nuevo check `task-tree (FIND-274)` activo (raíz sin `status: completed`, 0 basenames duplicados entre raíz/complete/closed, 0 IDs reusados) y `node dev-tools/check-harness-contract.mjs --self-test` pasa todos los fixtures; `docs/index.md` queda regenerado y `node scripts/docs/check-links.mjs` sale 0 (baseline en HEAD al abrir: 1 roto). `node scripts/docs/check-docs.mjs` conserva su baseline ajeno (1: `docs/dev/tasks/FIND-193.md` sin frontmatter, otro carril)."
 
 ## Spec (SDD)
 
@@ -55,7 +55,7 @@ tags: [harness, task-system, docs]
 ## Invariantes de dominio (handoff — MUST)
 
 - **Invariantes a preservar:** (1) ningún task file se pierde: cada basename vivía en ≥2 sitios y cada movimiento deja el contenido en el destino (verificado por blob de git antes y después); (2) los resolvers `tasks/<ID>.md` (raíz → complete → closed) siguen encontrando todo ID vivo; (3) el guard nunca bloquea un commit legítimo sin escape declarado (allowlist por flag/env, nombrada en el mensaje de fallo); (4) `check-harness-contract.mjs` sigue saliendo 0 en un árbol limpio.
-- **Comandos de verificación:** `node dev-tools/check-harness-contract.mjs --root .` (0) · `node dev-tools/check-harness-contract.mjs --self-test` (N/N fixtures) · `node scripts/docs/check-links.mjs` (≤ baseline 1 roto, sin sumar) · `node scripts/docs/check-docs.mjs` (0) · `pwsh scripts/validate-docs-coverage.ps1` (0).
+- **Comandos de verificación:** `node dev-tools/check-harness-contract.mjs --root .` (0) · `node dev-tools/check-harness-contract.mjs --self-test` (N/N fixtures) · `node scripts/docs/check-links.mjs` (0; baseline al abrir 1) · `node scripts/docs/check-docs.mjs` (≤ baseline 1: solo `FIND-193.md`, otro carril) · `pwsh scripts/validate-docs-coverage.ps1` (baseline pre-existente 1: métodos Rust + espejo de skills, ajenos).
 - **Deuda pendiente:** las referencias históricas a los basenames movidos dentro de otros task files (`docs/dev/tasks/FIND-754.md` cita `FIND-98.md`) quedan como prosa histórica, no se reescriben; los task files sin frontmatter no los juzga la regla de completed (declarado).
 
 ## Recitation (canónico — estructura única)
@@ -100,14 +100,16 @@ tags: [harness, task-system, docs]
 - **`check-docs.mjs`:** tras el movimiento queda exit 1 SOLO por `docs/dev/tasks/FIND-193.md` (missing frontmatter, task file de OTRO carril creado durante la ventana; fuera de mi zona, no se toca). Mi task file lleva frontmatter.
 - **`validate-docs-coverage.ps1`:** exit 1 pre-existente y ajeno: reporta métodos Rust sin documentar y drift del espejo de skills (`FIND-83`) — no toca `docs/dev/tasks/` ni `dev-tools/` y mi cambio no agrega API pública.
 - **`docs/index.md`/`llms.txt`:** otro carril los devolvió a HEAD (hash idéntico) durante la ventana; su regeneración ocurre dentro del commit aislado (`VANTA_INDEX_ONLY_TRACKED`) y se verifica post-commit con `check-links`.
+- **Chronología de `check-links` (medida):** al abrir 1 roto (índice stale) → tras regenerar el índice 0 → post-commit `f33d231e0`: 46 rotos. Los 46 son links markdown relativos (`../../tasks/<ID>.md`) en 12 docs a task files que ahora viven en `complete/`; solo se volvieron visibles cuando el movimiento entró al índice/HEAD. Se reapuntaron los 46 (0 skips) → 0 roto.
+- **Gate `check-staged-frontmatter`:** el primer intento de commit fue rechazado con 68 problemas porque juzgaba `**Estado:**` de task files ARCHIVADOS re-stageados por el movimiento. Fix de raíz: acotar la regla a los vivos (raíz) + fixture; re-medido 9/9 y el set staged exacto (234 docs) exit 0.
 
 ## Incógnitas (uphill) vs Pendientes (downhill) — P2-03
 
 | Eje | Contador |
 |-----|----------|
 | Incógnitas abiertas (uphill) | 0 |
-| Pendientes de ejecución (downhill) | 4 steps |
-| % completado | 0% (task file creado, código sin tocar) |
+| Pendientes de ejecución (downhill) | 0 |
+| % completado | 100% (guard, árbol normalizado, colateral reapuntado y commit de cierre) |
 
 ## Fases explícitas — SECURITY | PERFORMANCE (P2-07)
 
@@ -131,18 +133,25 @@ tags: [harness, task-system, docs]
 - **Estado step:** ✅ DONE
 
 ### Step 3: Normalizar el árbol de tasks (lote verificado)
-- **Archivos:** `docs/dev/tasks/**` (233 movidos, 8 borrados, 2 renombrados)
+- **Archivos:** `docs/dev/tasks/**` (232 movidos, 8 borrados, 2 renombrados)
 - **Acción:** (a) borrar los 8 duplicados de raíz (blob idéntico al de complete/ verificado con `git ls-tree`); (b) renombrar `FIND-98.md` → `FIND-98-workspace-4.md` y moverlo a `complete/`; renombrar `FIND-343.md` → `FIND-343-workspace-4.md` (queda en raíz, es in-progress); (c) mover a `complete/` los restantes 232 task files de raíz con `status: completed`.
 - **Verify:** `node dev-tools/check-harness-contract.mjs --root .` → 0 violaciones del check `task-tree`; conteos: raíz 350 → 110, complete 118 → 351, closed 163.
-- **Resultado:** GREEN medido: `ok task-tree (FIND-274)` · `harness contract holds (16 checks)` · exit 0 · raíz-completed 0. Conteos reales: raíz 350 → 113 (110 + 3 task files creados por otros carriles durante la ventana: FIND-193, FIND-476 y el propio FIND-274), complete 118 → 350, closed 163 sin cambio. 8 duplicados borrados (blob idéntico a complete/ verificado con `git ls-tree` antes), 231 movidos + FIND-98 renombrado a complete/, FIND-343 renombrado en raíz.
+- **Resultado:** GREEN medido: `ok task-tree (FIND-274)` · `harness contract holds (16 checks)` · exit 0 · raíz-completed 0. Conteos reales: raíz 350 → 113 (110 + 3 task files creados por otros carriles durante la ventana: FIND-193, FIND-476 y el propio FIND-274), complete 118 → 350 medido al mover (351 hoy: + `complete/FIND-476.md` de otro carril), closed 163 sin cambio. 8 duplicados borrados (blob idéntico a complete/ verificado con `git ls-tree` antes), 232 movidos a complete/ (231 por la regla de completed + `FIND-98` renombrado), `FIND-343` renombrado en raíz.
 - **Estado step:** ✅ DONE
 
 ### Step 4: Índice de docs + cierre
 - **Archivos:** `docs/index.md` (regenerado por el helper de commit), `docs/dev/tasks/FIND-274.md` → `complete/`
 - **Acción:** correr el verify completo, sincronizar el task file (steps ✅ + recitation) y commit LOCAL con `dev-tools/git-commit-isolated.ps1` (índice privado, `-ExpectPresent` de un fragmento por categoría); nunca push.
 - **Verify:** `node scripts/docs/check-links.mjs` ≤ baseline · `node scripts/docs/check-docs.mjs` · `pwsh scripts/validate-docs-coverage.ps1` · `node dev-tools/check-harness-contract.mjs --root .` → 0 · commit creado y releído del HEAD.
-- **Resultado parcial:** `check-links` → exit 0, `broken markdown links: 0 (budget 0)` (baseline en HEAD era 1 roto) · `check-docs` → exit 1 solo por `docs/dev/tasks/FIND-193.md` (missing frontmatter, task file de OTRO carril; el mío lo tiene) · `validate-docs-coverage` → exit 1 pre-existente y ajeno (métodos Rust sin documentar + drift del espejo de skills FIND-83) · `check-harness-contract` → exit 0, 16 checks · `--self-test` → 129/129 · `prettier --check` del .mjs → clean · commit ⏳.
-- **Estado:** ⏳ IN PROGRESS (solo falta commit)
+- **Resultado:** `check-links` → exit 0, `broken markdown links: 0 (budget 0)` (baseline en HEAD al abrir: 1 roto) · `check-docs` → exit 1 por baseline ajeno (`FIND-193.md`, otro carril, sin frontmatter; el mío lo tiene) · `validate-docs-coverage` → exit 1 pre-existente y ajeno (métodos Rust sin documentar + drift del espejo de skills FIND-83) · `check-harness-contract` → exit 0 (16 checks) · `--self-test` → 131/131 · commit `f33d231e0` creado y releído del HEAD (246 ficheros, sin ficheros ajenos; verificado por blobs con -ExpectPresent).
+- **Estado step:** ✅ DONE
+
+### Step 5: Colateral post-commit + cierre del task file
+- **Archivos:** 12 docs con links markdown a task files archivados (`docs/dev/avance/activo/*`, `docs/dev/architecture/adr/ADR-0064..0066`, `docs/dev/operations/CI_POLICY.md`, `docs/dev/reviews/2026-11-26-harness-hardening.md`), `dev-tools/check-staged-frontmatter.mjs`, `dev-tools/check-harness-contract.mjs`, `docs/dev/tasks/FIND-274.md` → `complete/`
+- **Acción:** (a) tras el commit, `check-links` reveló 46 links markdown relativos a task files ahora archivados: se reapuntaron a `complete/<ID>.md` solo cuando el target viejo no existe y el nuevo sí (script mecánico, 0 skips); (b) el gate `check-staged-frontmatter` rechazaba el lote porque juzgaba el `**Estado:**` de task files ARCHIVADOS: se acotó a los vivos (raíz), misma regla que `check-closure.ps1:125`, con fixture propio; (c) nits del review: comparación CRLF-insensible, `--task-allow` en el usage, fixture del parser de allowlist, magnitud del ceiling declarada; (d) archivar este task file como `complete/FIND-274.md`.
+- **Verify:** `node dev-tools/check-harness-contract.mjs --root .` → 0 · `--self-test` → 131/131 · `node scripts/docs/check-links.mjs` → 0 · `node dev-tools/check-staged-frontmatter.mjs --self-test` → 9/9 · commit local del cierre releído del HEAD.
+- **Resultado:** `check-links` 0 tras reapuntar 46 links en 12 ficheros (0 skips); `check-staged-frontmatter --self-test` 9/9; contrato exit 0 con 16 checks; `--self-test` 131/131. Commit de cierre: ver `## Notas`.
+- **Estado step:** ✅ DONE
 
 ## Dependencias
 - Ninguna: wave 0. Zona exclusiva `dev-tools/check-harness-contract.mjs` + `docs/dev/tasks/**`.
@@ -151,14 +160,17 @@ tags: [harness, task-system, docs]
 
 > Lo ejecuta un agente DISTINTO al implementador. Sin esto registrado, la tarea no está COMPLETED.
 
-- **Revisor:** `vanta-review` (agente distinto, contexto fresco; tier fast: paths `dev-tools/**` + `docs/dev/**`). Fallback declarado: el modelo pinneado del subagente no tenía cuota, se relanzó UNA vez con el modelo de la sesión (`opencode-go/subq-savant-1.4-free`) → **review no independiente por modelo**: requiere segunda revisión con modelo distinto o revisión humana antes de cerrar el PR.
-- **Premisa (H-07):** confirmada | refutada — la medición de la fila (233 completed en raíz) se re-ejecuta en §Cierre con el comando corregido; los 12 PROV-01..12 y el plan 2026-09-19-publicacion ya no existen (histórico, `85cbe5579`/`2cbe9fe9f`/`98a0c314b`).
-- **Enfoque:** el guard precede a la limpieza (barato y mecánico) y la limpieza se hace en lote verificado por git, no a ciegas.
-- **Cómo se probó:** self-test fixtures + corrida real RED antes / GREEN después + conteos de directorio antes/después + `check-links` sin regresión.
-- **Checklist anti-hábitos tóxicos:** (a) sin salidas inventadas; (b) sin saltar clarificación; (c) done solo al verificar el contrato; (d) fallos reportados; (e) búsqueda saturada antes de concluir; (f) supuestos citados como evidencia; (g) reintentos con diagnóstico; (h) pasos conectados al objetivo; (i) sin degradar chequeos; (j) paradas explícitas; (k) SKILLS_CARGADAS cubre el dominio (SDP v3, sin pinned).
-- **Veredicto:** ⏳ pendiente
+- **Revisor:** `vanta-review` (agente distinto, contexto fresco; tier fast: paths `dev-tools/**` + `docs/dev/**`). Fallback declarado (protocolo AGENTS.md §Fallback de modelo): el pin del subagente no tenía cuota → se relanzó UNA vez con el modelo de la sesión (`opencode-go/subq-savant-1.4-free`) → **review no independiente por modelo**: requiere segunda revisión con modelo distinto o revisión humana antes de mergear.
+- **Premisa (H-07):** confirmada — el revisor la re-midió sobre HEAD (no auto-reporte): 350 `.md` en raíz y, aplicando la lógica exacta del guard, 233 completed + 8 duplicados byte-idénticos + 2 IDs reusados = 243; en el worktree hoy 0/0/0. Los 12 PROV-01..12 y el plan 2026-09-19-publicacion ya no existen (histórico: `85cbe5579`/`2cbe9fe9f`/`98a0c314b`).
+- **Enfoque:** aprobado en lo sustantivo — "el guard nuevo es correcto en lo sustantivo", sin Critical Issues; el allowlist flag+env es la elección correcta porque el hook invoca sin args.
+- **Cómo se probó:** `--self-test` 129/129 en r1 (131/131 tras los nits), contrato exit 0, `check-links` exit 0, y no-loss verificado por blobs: de 350 `.md` de HEAD en raíz, 109 siguen con el mismo blob y 241 se encuentran con blob idéntico en su nueva ubicación (0 mismatch, 0 missing).
+- **Checklist anti-hábitos tóxicos:** (a)-(j) sin hallazgos; (k) SKILLS_CARGADAS cubre el dominio (SDP v3, sin `pinned`).
+- **Veredicto r1:** ❌ cambios requeridos (sin Critical) → RESUELTOS: R1 el estado del task file (este dictamen queda registrado y el task file se archiva en `complete/` al cerrar), R2 baseline real de `check-docs` documentado en Contrato/Invariantes. El revisor fija la condición de cierre: "registrar este dictamen en Review y completar el commit". Re-verdict no pedido; la independencia de modelo sigue pendiente (declarada arriba).
 
 ## Notas
 - La fila del Backlog cita paths inexistentes (`PROV-12.md`): la purga (`85cbe5579`, `2cbe9fe9f`) ya los borró; al cerrar se retira la fila (server/owner).
-- Nombres de desambiguación elegidos: `-workspace-4` (sufijo) por la convención medida en el repo; el ID queda como prefijo greppable.
-- Ceiling del guard (declarado en el docstring): una tarea con `status: completed` solo en el cuerpo y frontmatter `active` no se juzga (FIND-937 es el caso real y está referenciado por el plan activo); archivos fuera de `.md` no se juzgan; el allowlist cubre solo la regla de raíz-completed.
+- Nombres de desambiguación elegidos: `-workspace-4` (sufijo) por la convención medida en el repo; el ID queda como prefijo greppable. Tradeoff declarado: `tasks/FIND-343.md` ya no resuelve a la copia viva y cae en `closed/FIND-343.md` (archivada); la copia viva es `FIND-343-workspace-4.md`.
+- Ceiling del guard (declarado en el docstring): una tarea con `status: completed` solo en el cuerpo y frontmatter `active` no se juzga (medido 2026-12-16: 71 task files de raíz en esa forma; FIND-937 es el caso que lo motiva, referenciado por el plan activo); archivos fuera de `.md` no se juzgan; el allowlist cubre solo la regla de raíz-completed.
+- **Fix de raíz en `dev-tools/check-staged-frontmatter.mjs`** (fuera de la zona estricta, necesario): el gate juzgaba `**Estado:**` de task files ARCHIVADOS y rechazaba el lote (68 problemas). Se acotó a los vivos (raíz) con la misma regla que `check-closure.ps1:125` ("complete/ y closed/ son archivo: su estado es histórico, no vivo") + fixture. Sin esto, mover completados sería imposible sin falsificar el estado de 68 históricos.
+- **Reapuntado de 46 links markdown en 12 docs** (fuera de la zona estricta, colateral directo del archivo): ADRs/avance/CI_POLICY/review enlazaban a `../../tasks/<ID>.md`; se reescribieron a `complete/<ID>.md` solo cuando el target viejo no existía y el nuevo sí (script mecánico, 0 skips). Sin esto `check-links` quedaba en 46 rotos (budget 0).
+- Commits locales: `f33d231e0` (guard + árbol normalizado + índice generado) y el commit de cierre con este task file en `complete/` (hash en la recitation final). Nunca push.
