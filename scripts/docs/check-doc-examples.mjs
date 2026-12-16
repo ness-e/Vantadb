@@ -10,15 +10,18 @@
 //   this repo passed while that was true.
 //
 //   Two jobs:
-//     A. EXTRACT  walk docs/, find ```python and ```rust blocks, classify each as
-//                 `runnable` (self-contained), `fragment` (illustrative; cannot
-//                 stand alone) or `doc-test` (a Rust block that is really a
-//                 doctest).
+//     A. EXTRACT  walk docs/, find ```python, ```rust and ```ts blocks, classify
+//                 each as `runnable` (self-contained, or -- for TS -- at least
+//                 one chain was checked), `fragment` (illustrative; cannot stand
+//                 alone) or `doc-test` (a Rust block that is really a doctest).
 //     B. VERIFY   for every `runnable` Python block, resolve every attribute and
 //                 method the snippet TOUCHES against the real installed `vantadb`
 //                 package. Nothing is executed: the snippet is parsed with
 //                 Python's `ast` module and each access chain is resolved with
 //                 dir()/getattr. Offline, no sandbox needed, a few seconds.
+//                 TS blocks resolve their `db.x.y` / `Client.x` chains against
+//                 the committed JS surface snapshot (docs/api/bindings-parity.json)
+//                 -- no compiler, no typedoc, nothing executed.
 //
 //   A missing method is a hard failure. That is the entire point.
 //
@@ -164,8 +167,13 @@ export function extractBlocks(src) {
   return out;
 }
 
-/** Markers a block's own author used to say "this does not run". */
-const SKIP_MARKER = /#\s*vanta-skip\b|<!--\s*vanta-skip/;
+/**
+ * Markers a block's own author used to say "this does not run".
+ *
+ * The comment syntax is the block's language, not the marker's: `#` for
+ * Python, `//` or `/*` for Rust/TS, `<!--` for Markdown prose.
+ */
+const SKIP_MARKER = /(?:#|\/\/|\/\*|<!--)\s*vanta-skip/;
 
 // ------------------------------------------------- rust: workspace + doctests
 
@@ -225,6 +233,167 @@ function classifyRust(b, crates) {
 
 // Crate roots that are legal in a `use` without being workspace members.
 const STDLIB = new Set(["std", "core", "alloc", "crate", "self", "super"]);
+
+// ------------------------------------------------------- typescript surface
+//
+// TypeScript has no reflection here and the package is not installed: the
+// fences cannot be executed or type-checked, and installing typedoc/tsc just to
+// read docs would add a toolchain the repo does not have (dist/ is not
+// committed -- R-2 in js-ecosystem.md). What IS committed and kept current by
+// dev-tools/check-bindings-parity.mjs is the member snapshot of the three JS
+// surfaces (wasm binding, native binding, TS facade) in
+// docs/api/bindings-parity.json. So a snippet's chains (`db.memory.get`) are
+// resolved against that inventory instead of compiled -- the same question
+// Python answers with getattr, answered from a committed snapshot.
+const TS_LANGS = new Set(["ts", "tsx", "typescript"]);
+
+// Root identifier -> the surfaces it may be an instance of. `db` is whichever
+// client the surrounding prose introduced, so it is the union of all three; a
+// capitalised root names a class and gets the narrower set. A root that is not
+// here is simply not checked (`this`, `hits`, an arbitrary variable).
+const TS_ROOTS = new Map([
+  ["db", ["ts", "wasm", "native"]],
+  ["Client", ["ts", "wasm"]],
+  ["WasmClient", ["wasm"]],
+  ["NativeVantaDB", ["ts", "native"]],
+  ["VantaDb", ["native", "ts"]],
+  ["nativeDb", ["native", "ts"]],
+]);
+
+// The only properties whose value is another API object. Below anything else
+// the next segment may be a primitive member (`db.backend.toUpperCase`) that no
+// surface inventory carries, so the check stops at the property itself.
+const TS_DOMAINS = new Set(["memory", "graph", "wiki", "system", "wasm", "native"]);
+
+// No baseline: measured 0 documented-but-missing TS members when this landed
+// (2026-12-16). Unlike the Python budget, which holds a known existing debt,
+// this one is a hard failure for any new drift.
+const TS_MISSING_BUDGET = 0;
+
+/**
+ * Member names declared in the TS sources at one level of indentation.
+ *
+ * The parity snapshot only inventories classes (`methodsOf`), so it lacks the
+ * sub-client interface members (`MemoryClient.bfs`) and plain fields
+ * (`backend`) that documentation chains walk. Deliberately permissive: this set
+ * only widens what is accepted, so an extra name is a missed drift, never a
+ * false positive.
+ */
+function tsSourceMembers() {
+  const out = new Set();
+  for (const rel of [
+    "vantadb/ts/src/vantadb.ts",
+    "vantadb/ts/src/client.ts",
+    "vantadb/ts/src/native.ts",
+  ]) {
+    const text = readFileSync(join(ROOT, rel), "utf8");
+    for (const raw of text.split(/\r?\n/)) {
+      const m = raw.match(/^ {2}(?:[a-z]+ )*([A-Za-z_$][\w$]*)\s*[?(<:=]/);
+      if (m) out.add(m[1]);
+    }
+  }
+  return out;
+}
+
+/** surface name -> Set of member names (the parity script stores getters as `get x`). */
+function tsSurface() {
+  const path = join(ROOT, "docs/api/bindings-parity.json");
+  let snapshot;
+  try {
+    snapshot = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    throw new Error(
+      `cannot read the TS surface snapshot at ${path}: ${e.message}\n` +
+        "regenerate it with: node dev-tools/check-bindings-parity.mjs --update",
+    );
+  }
+  const out = {};
+  for (const [name, members] of Object.entries(snapshot)) {
+    out[name] = new Set(members.map((m) => m.replace(/^get /, "")));
+  }
+  if (out.ts) for (const m of tsSourceMembers()) out.ts.add(m);
+  return out;
+}
+
+/**
+ * Attribute chains (`root.a.b`) in a TS block, with comments and string
+ * literals removed first: a method named in prose inside a string is not a
+ * claim about the API. Only chains whose root is a known holder are returned.
+ */
+function tsChains(code) {
+  // Strings first: a `/*` or `//` inside a literal must not be read as a comment.
+  const cleaned = code
+    .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    // A chain broken across lines (`await Client\n  .open()`) is one chain.
+    .replace(/\r?\n\s*\./g, ".");
+  const out = [];
+  for (const raw of cleaned.split(/\r?\n/)) {
+    const line = raw.replace(/\/\/.*$/, "");
+    for (const m of line.matchAll(/\b([A-Za-z_$][\w$]*)((?:\.[A-Za-z_$][\w$]*)+)/g)) {
+      const parts = [m[1], ...m[2].slice(1).split(".")];
+      if (TS_ROOTS.has(parts[0])) out.push(parts);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve one chain against the surface inventory.
+ *
+ * -> {status: "ok"} | {status: "missing", attr, chain} | {status: "unresolved"}
+ *
+ * `missing` is only returned for a segment the inventory is supposed to carry;
+ * everything past a property of an unmodelled type is `unresolved`, never
+ * missing. A false positive here would be a broken gate.
+ */
+function resolveTsChain(parts, surface) {
+  const holders = (TS_ROOTS.get(parts[0]) ?? []).filter((s) => surface[s]);
+  if (!holders.length) return { status: "unresolved" };
+  const depth = TS_DOMAINS.has(parts[1]) ? 3 : 2;
+  for (let i = 1; i < Math.min(parts.length, depth); i++) {
+    if (!holders.some((s) => surface[s].has(parts[i]))) {
+      return { status: "missing", attr: parts[i], chain: parts.slice(0, i + 1).join(".") };
+    }
+  }
+  return { status: "ok" };
+}
+
+/**
+ * Classify a TS block and check the chains it touches.
+ *
+ * `runnable` here means "at least one chain was checked against the surface",
+ * not "the block executes": there is no type information, so argument shapes
+ * and types are out of scope (see docs/dev/workflow/gate-doc-examples.md).
+ * Signature-only fences (`put(input: {...}): MemoryRecord`) have no root and
+ * stay fragments -- exactly the shape most of this corpus is.
+ */
+function classifyTs(b, surface) {
+  const base = { ...b, lang: "ts" };
+  const empty = { ...base, missing: [], checked: 0, unresolved: 0 };
+  if (SKIP_MARKER.test(b.code)) return { ...empty, kind: "fragment", reason: "skip-marker" };
+  // Ellipsis (not `<...>`: TS generics are legitimate) and TODO mark a sketch
+  // whose identifiers may be aspirational; not checked, same rule as Rust.
+  if (/\.\.\.|\bTODO\b|\bplaceholder\b/.test(b.code)) {
+    return { ...empty, kind: "fragment", reason: "placeholder" };
+  }
+  const chains = tsChains(b.code);
+  if (!chains.length) return { ...empty, kind: "fragment", reason: "no-checkable-chain" };
+  const missing = [];
+  const seen = new Set();
+  let checked = 0;
+  let unresolved = 0;
+  for (const parts of chains) {
+    const key = parts.join(".");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const r = resolveTsChain(parts, surface);
+    if (r.status === "missing") missing.push(r);
+    else if (r.status === "ok") checked++;
+    else unresolved++;
+  }
+  return { ...base, kind: "runnable", reason: "", missing, checked, unresolved };
+}
 
 // ------------------------------------------------------------ python analysis
 //
@@ -602,6 +771,7 @@ function analyzePython(blocks) {
 
 function scan() {
   const crates = workspaceCrates();
+  let ts = null; // loaded lazily: a corpus with no TS fences does not need the snapshot
   const files = listDocs({ includeArchive: INCLUDE_ARCHIVE });
   const report = {
     filesScanned: 0,
@@ -610,12 +780,13 @@ function scan() {
     byLang: {},
     python: { runnable: 0, fragment: 0 },
     rust: { runnable: 0, fragment: 0, "doc-test": 0 },
+    ts: { runnable: 0, fragment: 0, chainsChecked: 0, chainsUnresolved: 0 },
     pkg: { available: false },
     chainsChecked: 0,
     chainsUnresolved: 0,
     analyzed: 0, // python blocks that reached the analyzer
     verified: {}, // attribute name -> number of snippets that resolved it
-    missing: [], // { file, line, chain, attr, via, kind }
+    missing: [], // { file, line, chain, attr, via, kind, lang? }
     fragmentReasons: {},
     docTestFiles: [],
   };
@@ -626,13 +797,16 @@ function scan() {
     report.filesScanned++;
     const src = readDoc(rel);
     const blocks = extractBlocks(src);
-    const relevant = blocks.filter((b) => b.lang === "python" || b.lang === "rust");
+    const relevant = blocks.filter(
+      (b) => b.lang === "python" || b.lang === "rust" || TS_LANGS.has(b.lang),
+    );
     if (!relevant.length) continue;
     report.filesWithCode++;
     for (const b of relevant) {
       report.blocks++;
-      report.byLang[b.lang] = (report.byLang[b.lang] ?? 0) + 1;
-      if (b.lang === "rust") {
+      const lang = TS_LANGS.has(b.lang) ? "ts" : b.lang;
+      report.byLang[lang] = (report.byLang[lang] ?? 0) + 1;
+      if (lang === "rust") {
         const r = classifyRust(b, crates);
         report.rust[r.kind]++;
         if (r.kind === "doc-test" && !report.docTestFiles.includes(rel))
@@ -643,6 +817,31 @@ function scan() {
         }
         continue;
       }
+      if (lang === "ts") {
+        ts ??= tsSurface();
+        const r = classifyTs(b, ts);
+        report.ts[r.kind]++;
+        report.ts.chainsChecked += r.checked;
+        report.ts.chainsUnresolved += r.unresolved;
+        if (r.kind === "fragment") {
+          const key = r.reason.split(":")[0];
+          report.fragmentReasons[`ts/${key}`] = (report.fragmentReasons[`ts/${key}`] ?? 0) + 1;
+        }
+        for (const m of r.missing) {
+          report.missing.push({
+            file: rel,
+            line: b.line,
+            blockLine: b.line,
+            chain: m.chain,
+            attr: m.attr,
+            via: "attribute",
+            kind: "ts",
+            lang: "ts",
+          });
+        }
+        continue;
+      }
+
       // Python: the skip marker is the author's own declaration that the block
       // is illustrative. Same rule as dev-tools/validate_doc_snippets.py.
       if (SKIP_MARKER.test(b.code)) {
@@ -765,7 +964,55 @@ function selfTest() {
     ok("rust: non-member crate is a fragment", bad.kind === "fragment", bad.kind);
   }
 
-  // 3. python classification, offline: fragment vs runnable.
+  // 3. typescript: classification + chain resolution against the committed surface.
+  const surface = tsSurface();
+  ok(
+    "ts: surface snapshot has members",
+    Object.keys(surface).length >= 3,
+    Object.keys(surface).join(","),
+  );
+  const tsSig = classifyTs({ info: "", code: "static create(config?: Config): Client" }, surface);
+  ok("ts: signature fence is a fragment", tsSig.kind === "fragment", tsSig.kind);
+  const tsSkip = classifyTs({ info: "", code: "db.invented(); // vanta-skip" }, surface);
+  ok(
+    "ts: skip marker wins",
+    tsSkip.kind === "fragment" && tsSkip.reason === "skip-marker",
+    tsSkip.reason,
+  );
+  const tsEllipsis = classifyTs({ info: "", code: "db.put({ namespace: ... })" }, surface);
+  ok("ts: ellipsis is a fragment", tsEllipsis.kind === "fragment", tsEllipsis.kind);
+  const tsReal = classifyTs(
+    {
+      info: "",
+      code:
+        'const db = Client.open();\ndb.put({ namespace: "n", key: "k", payload: "p" });\n' +
+        'db.memory.search({ namespace: "n" });',
+    },
+    surface,
+  );
+  ok(
+    "ts: real methods resolve",
+    tsReal.kind === "runnable" && tsReal.missing.length === 0,
+    JSON.stringify(tsReal.missing),
+  );
+  ok("ts: real chains were checked", tsReal.checked >= 3, `checked=${tsReal.checked}`);
+  const tsInvented = classifyTs({ info: "", code: "db.search_memory({});" }, surface);
+  ok(
+    "ts: invented method is a hard failure",
+    tsInvented.missing.length === 1 && tsInvented.missing[0].attr === "search_memory",
+    JSON.stringify(tsInvented.missing),
+  );
+  const tsPrimitive = classifyTs(
+    { info: "", code: "console.log(db.backend.toUpperCase());" },
+    surface,
+  );
+  ok(
+    "ts: primitive tail is not a missing member",
+    tsPrimitive.missing.length === 0,
+    JSON.stringify(tsPrimitive.missing),
+  );
+
+  // 4. python classification, offline: fragment vs runnable.
   const pyCases = [
     {
       name: "fragment: object defined in surrounding prose",
@@ -797,7 +1044,7 @@ function selfTest() {
   }
 
   if (py.pkg.available) {
-    // 4. the two assertions that matter: a real method passes, an invented one fails.
+    // 5. the two assertions that matter: a real method passes, an invented one fails.
     const real = analyzePython([
       {
         id: "real",
@@ -858,17 +1105,22 @@ if (SELF_TEST) {
 }
 
 const report = scan();
+// Two budgets, one per family: sharing one would let TS drift hide behind the
+// known Python debt (and vice versa).
+const missingPy = report.missing.filter((m) => m.lang !== "ts").length;
+const missingTs = report.missing.filter((m) => m.lang === "ts").length;
+const OVER_BUDGET = missingPy > MISSING_BUDGET || missingTs > TS_MISSING_BUDGET;
 
 if (JSON_OUT) {
   console.log(JSON.stringify(report, null, 2));
 } else {
   console.log(
-    `files scanned          : ${report.filesScanned} (${report.filesWithCode} with python/rust code)`,
+    `files scanned          : ${report.filesScanned} (${report.filesWithCode} with python/rust/ts code)`,
   );
   console.log(
     `code blocks           : ${report.blocks}  (python ${report.byLang.python ?? 0}, rust ${
       report.byLang.rust ?? 0
-    })`,
+    }, ts ${report.byLang.ts ?? 0})`,
   );
   console.log(
     `python                 : ${report.python.runnable} runnable, ${report.python.fragment} fragment ` +
@@ -880,6 +1132,11 @@ if (JSON_OUT) {
   console.log(
     `rust                   : ${report.rust["doc-test"]} doc-test, ${report.rust.runnable} runnable, ` +
       `${report.rust.fragment} fragment (of ${report.byLang.rust ?? 0})`,
+  );
+  console.log(
+    `typescript             : ${report.ts.runnable} checked, ${report.ts.fragment} fragment ` +
+      `(of ${report.byLang.ts ?? 0})  ${report.ts.chainsChecked} chains checked` +
+      (report.ts.chainsUnresolved ? `  (unresolved ${report.ts.chainsUnresolved})` : ""),
   );
   console.log(`rust doc-test coverage : ${report.docTestFiles.length} files`);
   if (report.pkg.available) {
@@ -914,14 +1171,21 @@ if (JSON_OUT) {
   if (report.missing.length) {
     const viaImport = report.missing.filter((m) => m.via === "import").length;
     console.log(
-      `\nDOCUMENTED BUT NOT EXISTENT (${report.missing.length}, budget ${MISSING_BUDGET}; ` +
-        `${viaImport} via import, ${report.missing.length - viaImport} via attribute):`,
+      `\nDOCUMENTED BUT NOT EXISTENT (${report.missing.length}; python budget ${MISSING_BUDGET}, ` +
+        `typescript budget ${TS_MISSING_BUDGET}; ${viaImport} via import, ` +
+        `${report.missing.length - viaImport} via attribute):`,
     );
     for (const m of report.missing) {
-      const via = m.via === "import" ? "name" : "attribute";
-      console.log(
-        `  ${m.file}:${m.line}  ${m.chain}   ->  no ${via} '${m.attr}' on vantadb [${m.kind} block]`,
-      );
+      if (m.lang === "ts") {
+        console.log(
+          `  ${m.file}:${m.line}  ${m.chain}   ->  no member '${m.attr}' on the TS surface [ts block]`,
+        );
+      } else {
+        const via = m.via === "import" ? "name" : "attribute";
+        console.log(
+          `  ${m.file}:${m.line}  ${m.chain}   ->  no ${via} '${m.attr}' on vantadb [${m.kind} block]`,
+        );
+      }
     }
     console.log(
       "\nEach one is a snippet an agent can copy and that will raise ImportError or\n" +
@@ -937,9 +1201,10 @@ if (JSON_OUT) {
 
   if (report.missing.length) {
     console.log(
-      report.missing.length > MISSING_BUDGET
-        ? `\nOVER BUDGET: ${report.missing.length} > ${MISSING_BUDGET}.`
-        : `\nwithin budget: ${report.missing.length} of ${MISSING_BUDGET} tolerated. Lower the budget as entries are fixed.`,
+      `\n${
+        OVER_BUDGET ? "OVER BUDGET" : "within budget"
+      }: python ${missingPy}/${MISSING_BUDGET}, ` +
+        `typescript ${missingTs}/${TS_MISSING_BUDGET}. Lower a budget as entries are fixed.`,
     );
   }
 }
@@ -947,4 +1212,4 @@ if (JSON_OUT) {
 if (!report.pkg.available && !ALLOW_MISSING_PKG) {
   process.exit(2);
 }
-process.exit(report.missing.length > MISSING_BUDGET ? 1 : 0);
+process.exit(OVER_BUDGET ? 1 : 0);
