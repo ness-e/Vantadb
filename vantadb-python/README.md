@@ -29,6 +29,12 @@ pip install vantadb-py
 > `db.memory` (`get` / `list` / `search` / `delete`); the flat `Client`
 > keeps shared names (`put` / `search` / `count` / ...) that delegate to
 > the same operations — `db.search(...)` ≡ `db.memory.search(...)`.
+>
+> Legacy helper names (`ask`, `chat`, `query_ollama`, `knowledge`,
+> `from_documents`, `from_url`, `split_text`) were never part of this SDK and
+> will not be re-exposed: see
+> [PYTHON_SDK.md § Legacy helper names (wontfix)](../docs/api/PYTHON_SDK.md#legacy-helper-names-wontfix)
+> for what to use today.
 
 ### From TestPyPI (Pre-release testing)
 

@@ -1662,6 +1662,24 @@ The following methods are planned but **not yet available in the Python SDK** �
 
 *(none currently — `delete_by_filter()`, `similar_to_key()`, and `count()` shipped in 0.5.0.)*
 
+## Legacy helper names (wontfix)
+
+Names such as `ask`, `chat`, `query_ollama`, `knowledge`, `from_documents`, `from_url` and `split_text` circulated in snippets around VantaDB's Python examples. **None of them is, or will be, a helper of this SDK** (wontfix, FIND-211): the package never exported them, the oldest published tag (v0.5.0) does not contain them either, and re-exposing them is explicitly out of scope. They will not come back as helpers, aliases or deprecated shims.
+
+The real surface is `vantadb.__all__` (the 11 typed errors, `Client`/`AsyncClient`, `connect`, `Record`, `SearchHit`, `SearchRequest`, `ListResult`, `Vector`, `memory_node_id`, `error_to_dict`, `__version__`), and the authoritative method map is [BINDINGS_NAMESPACES.md](BINDINGS_NAMESPACES.md) (Python section).
+
+| Legacy name | Status | Use today |
+|---|---|---|
+| `ask(...)` | wontfix — never existed | `db.query(iql)` / `db.query_structured(iql)` for graph questions; `db.graphrag_search(namespace, query=...)` for retrieval-plus-context |
+| `chat(...)` | wontfix — never existed | `db.memory_capture(session_id, messages)` to store turns + `db.memory_recall(user_text, session_key)` to build the next prompt |
+| `query_ollama(...)` | wontfix — never existed | `db.embed_texts(texts)` with `VANTADB_EMBEDDING_PROVIDER`, then `db.search(...)`; the LLM call is yours |
+| `knowledge(...)` | wontfix — never existed | `db.put(namespace, key, payload, vector=...)` / `db.memory.put(...)` — namespaces are the knowledge store |
+| `from_documents(...)` | wontfix — never existed | `db.put_batch([{...}])` (array of objects); `db.bulk_import(path)` for `.vdbdump`, `db.import_file(path)` for JSONL |
+| `from_url(...)` | wontfix — never existed | no URL loader in the binding: fetch the content yourself, then `db.put` / `db.put_batch` (JSONL via `db.import_file`) |
+| `split_text(...)` | wontfix — never existed | no chunker in the binding (the wiki/TDAM chunker is core-only, D43): split in your app and `db.put_batch` the chunks |
+
+> Two of these names do appear elsewhere in the repo as *local* functions of examples, not as SDK helpers: `ask()` in [the local RAG tutorial](../user/tutorials/02-local-rag-pipeline.md) and `chat()` in `examples/rag_pdf_chat/rag_pdf_demo.py` are a few lines written on top of `db.search(...)`. Copy the pattern, not an import.
+
 ## Development
 
 ```bash
