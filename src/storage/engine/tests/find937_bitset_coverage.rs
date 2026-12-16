@@ -27,9 +27,11 @@
 
 use super::*;
 use crate::sdk::serialization::{
-    memory_node_id, memory_record_to_node_owned, metadata_hash_bit, value_canonical_repr,
+    memory_node_id, memory_record_to_node_owned, metadata_hash_bit, relational_passes_memory_gate,
+    value_canonical_repr, FIELD_NAMESPACE,
 };
 use crate::sdk::types::MemoryRecord;
+use crate::storage::engine::get::bitset_admits;
 use crate::MemoryMetadata;
 use crate::Value;
 
@@ -171,5 +173,128 @@ fn find937_a_node_without_the_projection_is_indistinguishable_from_a_legacy_one(
     assert!(
         projected.bitset.matches_mask(&mask),
         "a projected node in the namespace matches its own mask"
+    );
+}
+
+// ─── The gate itself: mask pre-filter on `get_many_where` ─────────────────────
+
+/// The mask `lexical_search` builds for `(NS, session_id = session)`:
+/// `bitset_from_filters(ns, filters).to_u128()`. Mirrored here because the
+/// builder lives on `Embedded` (`src/sdk/search/`), outside this module.
+fn query_mask(session: &str) -> u128 {
+    let mut mask = crate::node::FilterBitset::new();
+    mask.set_bit(metadata_hash_bit("__ns__", NS));
+    mask.set_bit(metadata_hash_bit(
+        "session_id",
+        &value_canonical_repr(&Value::String(session.into())),
+    ));
+    mask.to_u128()
+}
+
+/// The three-way rule of the pre-gate, as a truth table: it only rejects when
+/// **both** sides carry information and the mask is not a subset.
+#[test]
+fn find937_bitset_gate_never_rejects_a_zero_on_either_side() {
+    assert!(bitset_admits(0b1010, 0), "no mask → nothing to reject");
+    assert!(
+        bitset_admits(0, 0b1010),
+        "a node without the projection says nothing → never reject (published stores)"
+    );
+    assert!(bitset_admits(0b1010, 0b0010), "mask ⊂ projection → admit");
+    assert!(bitset_admits(0b1010, 0b1010), "mask == projection → admit");
+    assert!(
+        !bitset_admits(0b1000, 0b0010),
+        "projection present but missing the mask bit → the only rejecting case"
+    );
+}
+
+/// The pre-gate on the real read path: it decides with the mask alone (the
+/// relational gate here accepts everything), it keeps the `bitset == 0` node,
+/// and it preserves the `ids` order of `FIND-936`.
+#[test]
+fn find937_mask_gate_rejects_before_the_relational_gate_and_keeps_legacy_nodes() {
+    let engine = in_memory_engine();
+    let written = seed(&engine, 4, &["s1", "s2"]); // k0000 s1 · k0001 s2 · k0002 s1 · k0003 s2
+
+    // A node with the namespace and the filter satisfied **relationally** but
+    // no projection at all: the shape of every node of a published store.
+    let mut raw = UnifiedNode::new(7);
+    raw.vector = crate::node::VectorRepresentations::Full(vec![1.0, 0.5, 0.25, 0.125]);
+    raw.relational.insert(
+        FIELD_NAMESPACE.into(),
+        crate::node::FieldValue::String(NS.into()),
+    );
+    raw.relational.insert(
+        "session_id".into(),
+        crate::node::FieldValue::String("s1".into()),
+    );
+    engine.insert(&raw).expect("insert raw node");
+
+    // Cold cache: the mask gate lives on the backend path (a cache hit is
+    // already materialized, nothing to save there), so the read has to reach it.
+    engine.cache.volatile.write().clear();
+
+    let ids = vec![
+        written[1].node_id,
+        written[0].node_id,
+        7,
+        written[2].node_id,
+    ];
+    let mask = query_mask("s1");
+
+    // Gate accepts everything: whatever is dropped, the mask dropped it.
+    let kept = engine
+        .get_many_where(&ids, mask, |_| true)
+        .expect("masked read");
+    assert_eq!(
+        kept.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![written[0].node_id, 7, written[2].node_id],
+        "s2 nodes rejected by the mask alone · raw node kept · ids order kept"
+    );
+
+    // Same ids, no mask: nothing is rejected.
+    let all = engine
+        .get_many_where(&ids, 0, |_| true)
+        .expect("unmasked read");
+    assert_eq!(
+        all.iter().map(|n| n.id).collect::<Vec<_>>(),
+        ids,
+        "mask == 0 disables the pre-gate entirely"
+    );
+}
+
+/// The safety property the whole change rests on: over a mixed corpus, every
+/// node the **relational** gate keeps is admitted by the mask gate. A node that
+/// breaks this is a lost hit, and the recall digest is the end-to-end guard.
+#[test]
+fn find937_mask_gate_is_a_superset_of_the_relational_gate() {
+    let engine = in_memory_engine();
+    let written = seed(&engine, 12, &["s1", "s2", "s3"]);
+    engine.cache.volatile.write().clear();
+
+    let ids: Vec<u128> = written.iter().map(|r| r.node_id).collect();
+    let all = engine.get_many(&ids).expect("get_many");
+    assert_eq!(all.len(), ids.len(), "every written node is live");
+
+    let mut filters = MemoryMetadata::new();
+    filters.insert("session_id".into(), Value::String("s1".into()));
+    let mask = query_mask("s1");
+
+    let mut passed = 0usize;
+    for node in &all {
+        if relational_passes_memory_gate(&node.relational, NS, &filters) {
+            passed += 1;
+            assert!(
+                bitset_admits(node.bitset.to_u128(), mask),
+                "node {} passes the relational gate but the mask would reject it \
+                 before the payload is read → lost hit",
+                node.id
+            );
+        }
+    }
+    assert!(passed > 0, "fixture must exercise the passing side");
+    println!(
+        "FIND-937 superset: {passed} of {} nodes pass the relational gate, all admitted by the mask",
+        all.len()
     );
 }

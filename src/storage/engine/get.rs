@@ -546,6 +546,28 @@ pub(crate) fn pick_rescue_payload(
         _ => decoded,
     }
 }
+/// Does a stored projection admit a query mask? (`FIND-937`)
+///
+/// The gate is a **superset**: it returns `false` only when it can prove the
+/// mask cannot match.
+///
+/// - `mask == 0` — the caller asked for no filter: nothing to reject.
+/// - `bitset == 0` — the node carries no projection: it predates the projection
+///   (every node of a store published by an older build) or was written by a
+///   path that does not run the memory constructor. Zero says *nothing*, so it
+///   never rejects; treating it as "matches nothing" loses every legacy hit.
+/// - otherwise the mask must be a subset of the projection.
+///
+/// For this to be safe, every `(key, value)` the relational gate can match must
+/// have set its bit at write time: a matching pair always does
+/// (`memory_record_to_node_owned` hashes the same pairs with the same
+/// [`metadata_hash_bit`](crate::sdk::serialization::metadata_hash_bit)), and a
+/// hash collision only makes the gate more permissive, never less.
+#[inline]
+pub(crate) fn bitset_admits(bitset: u128, mask: u128) -> bool {
+    mask == 0 || bitset == 0 || (bitset & mask) == mask
+}
+
 /// Map the persisted tier byte (1 = Hot, anything else = Cold).
 pub(crate) fn hot_or_cold(tier: u8) -> NodeTier {
     if tier == 1 {
@@ -679,14 +701,22 @@ impl StorageEngine {
     /// Retrieve multiple nodes by ID in a single batch operation.
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get_many(&self, ids: &[u128]) -> Result<Vec<UnifiedNode>> {
-        self.get_many_where(ids, |_| true)
+        self.get_many_where(ids, 0, |_| true)
     }
 
-    /// `get_many` with a **gate over the relational map** (`FIND-932`).
+    /// `get_many` with a **gate over the relational map** (`FIND-932`) and a
+    /// **Bloom pre-gate over the stored projection** (`FIND-937`).
     ///
     /// A node the gate rejects is never materialized: its vector is not decoded
     /// and no [`UnifiedNode`] is built, so a search window can be pre-filtered
     /// without paying the decode of candidates it would only discard.
+    ///
+    /// `mask` is the query's `FilterBitset` as a `u128`
+    /// (`bitset_from_filters(namespace, filters).to_u128()`), built **once** per
+    /// leg. It is checked against the header's projection before the metadata
+    /// payload is decoded: a filtered leg decodes every candidate today and
+    /// throws 93.3 % of them away in the gate right after (`FIND-937`
+    /// measurement). `mask == 0` disables the pre-gate.
     ///
     /// The gate must be a **conservative superset** of what the caller keeps —
     /// rejecting a node the caller would have kept silently loses a hit. The
@@ -695,6 +725,7 @@ impl StorageEngine {
     pub(crate) fn get_many_where(
         &self,
         ids: &[u128],
+        mask: u128,
         mut gate: impl FnMut(&crate::node::RelFields) -> bool,
     ) -> Result<Vec<UnifiedNode>> {
         self.touch_activity();
@@ -817,6 +848,46 @@ impl StorageEngine {
                 continue;
             };
 
+            // FIND-937: the projection lives in the vstore header, so the header
+            // is read *before* the payload is decoded. The mask gate below is a
+            // cheaper source for the same decision the relational gate takes
+            // later: on a filtered leg the gate discarded 93.3 % of the payloads
+            // that had just been decoded (4 410 of 4 725).
+            //
+            // Only the offset is resolved here: `node_view` clones the
+            // index-resident vector, and paying that clone for a candidate the
+            // mask is about to reject is the same waste one level down (measured:
+            // +52 µs/leg when the clone ran before the gate).
+            let index_started = probe::start(probe_on);
+            let Some(storage_offset) = self.lookup_index_offset(id) else {
+                continue;
+            };
+            let (seg_id, local_off) = unpack_offset(storage_offset);
+            let header = {
+                // Guard scoped: the segment read lock is not held across the
+                // payload decode below.
+                let vstore = self.vstore_segment_reader(seg_id, id)?;
+                let Some(header) = vstore.read_header(local_off) else {
+                    continue;
+                };
+                header
+            };
+            probe::add(&probe::PROBE.vector_ns, index_started);
+
+            if (header.flags & FLAG_TOMBSTONE) != 0 {
+                continue;
+            }
+
+            // FIND-937: superset pre-gate. `mask == 0` (no filter) and
+            // `bitset == 0` (a node written before the projection existed, or by
+            // a path that does not run the memory constructor) both say nothing,
+            // so neither rejects: a strict `matches_mask` here would drop every
+            // hit of a store published by an older build.
+            if !bitset_admits(header.bitset, mask) {
+                probe::bump(&probe::PROBE.gated, 1);
+                continue;
+            }
+
             let payload_started = probe::start(probe_on);
             let metadata: NodeMetadata = match crate::storage::ops::deserialize_node_payload(
                 metadata_bytes,
@@ -834,30 +905,16 @@ impl StorageEngine {
             }
 
             let vector_started = probe::start(probe_on);
-            let Some((storage_offset, index_vec)) = hnsw.node_view(id) else {
+            // Now that the candidate survived both gates, its index-resident
+            // payload is worth the clone (legacy rescue below reads it). A node
+            // removed from the index between the two lookups is still skipped,
+            // exactly like the single `node_view` did.
+            let Some(index_vec) = hnsw.stored_vector(id) else {
                 continue;
             };
-            let (seg_id, local_off) = unpack_offset(storage_offset);
-
-            let vstore = self
-                .vector_store
-                .get(seg_id as usize)
-                .ok_or_else(|| {
-                    crate::error::Error::generic_error(format!(
-                        "corrupt storage: segment {seg_id} out of range for node {id}"
-                    ))
-                })?
-                .read();
-            let Some(header) = vstore.read_header(local_off) else {
-                continue;
-            };
-
-            if (header.flags & FLAG_TOMBSTONE) != 0 {
-                continue;
-            }
-
             // ADR-0057 W3: in an encrypted segment the payload lives inside the
             // decrypted node blob, not in the mapping.
+            let vstore = self.vstore_segment_reader(seg_id, id)?;
             let node_bytes = vstore.node_bytes(local_off)?;
 
             let kind = crate::node::NodeFlags::vector_kind(header.flags);
