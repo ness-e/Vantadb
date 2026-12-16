@@ -80,7 +80,8 @@ name = "vanta-memory"
 #      (`cargo publish -p vanta-memory`): TP no puede crear el crate;
 #   3. configurar Trusted Publishing (repo ness-e/Vantadb, workflow release.yml);
 #   4. borrar esta entrada → release-plz gestiona vanta-memory como vantadb.
-# Ver docs/dev/tasks/DIST-01.md §Decisión release-plz y docs/dev/tasks/FIND-332.md.
+# Ver docs/dev/tasks/FIND-332.md §Pasos de desbloqueo (owner) y
+# docs/dev/workflow/PUBLISH.md §Crates — publish decision per crate.
 release = false
 
 # NOTE: the desktop Tauri app (feature-freez/desktop/src-tauri, isolated workspace, versions

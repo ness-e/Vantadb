@@ -34,7 +34,9 @@ the runner fails or is not configured.
 - **Crate distribution (DIST-01, 2026-10-04):** `vanta-memory` is **publishable**
   (`publish = false` removed; `cargo publish --dry-run` green + external smoke) with an
   explicit **hold** in `release-plz.toml` until the owner bootstraps crates.io Trusted
-  Publishing (the first publish requires an API token — bootstrap checklist in the `release-plz.toml` hold entry; rationale in `docs/dev/tasks/DIST-01.md` §Decision).
+  Publishing (the first publish requires an API token — bootstrap checklist in the `release-plz.toml`
+  hold entry; rationale in [`docs/dev/tasks/FIND-332.md`](../dev/tasks/FIND-332.md) §Verificación del setup;
+  the original decision is recorded in [`vanta-memory.md`](../dev/avance/activo/vanta-memory.md) §DIST-01).
 - **Stable Rust API:** the public surface documented here is the stable contract for in-repo
   consumers. Binding re-export: **none for TS/WASM** — `0` symbols by design (checked
   with `rg "vanta[_-]memory" vantadb-ts vantadb-wasm` → 0 matches); `vantadb-node`
