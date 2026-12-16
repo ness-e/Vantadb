@@ -1798,3 +1798,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** review con modo/contextos/veredicto en el trace, waiverRecorded propagado y fromState correcto.
 - **Resultado:** ✅
 - **Commit:** c12ee90 (.opencode) + 71283b546
+
+### FIND-952: consolidación de binarios de test (80 [[test]] → 46)
+- **Fecha:** 2026-12-16
+- **Objetivo:** consolidar 11 binarios de test en 4 agregados por directorio y fate de nextest, sin unión de features, y borrar 27 declaraciones raíz redundantes.
+- **Resultado:** ✅ 117 → 110 test targets; 52/52 verdes en los 4 agregados; review P2-01 APPROVE.
+- **Commit:** a73891dbe + e1c6f3fb2
