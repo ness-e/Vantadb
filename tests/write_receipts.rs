@@ -469,3 +469,199 @@ fn verify_fails_after_the_record_ttl_expires() {
 
     db.close().expect("close");
 }
+
+// ─── VER-10 batch: put_batch_certified ─────────────────────────────
+
+/// The batch is ONE shared WAL transaction frame (`batch_insert_with_opts`
+/// returns `Result<()>`): no per-record `record_hash` exists, so the receipt
+/// must say `no-frame` with evidence that never guesses a hash.
+fn assert_batch_wal_surface_is_honest(receipt: &vantadb::attestation::WriteReceipt) {
+    let wal = receipt
+        .surfaces
+        .iter()
+        .find(|s| s.surface == "wal")
+        .expect("wal surface");
+    assert_eq!(wal.action, "no-frame", "batch has no per-record frame hash");
+    assert!(
+        !wal.evidence.contains("record_hash="),
+        "the batch receipt must never cite a frame hash it does not have: {}",
+        wal.evidence
+    );
+    assert!(
+        wal.evidence.contains("never guessed"),
+        "the no-frame evidence must declare itself: {}",
+        wal.evidence
+    );
+}
+
+#[test]
+fn put_batch_certified_emits_one_verifiable_receipt_per_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let inputs = vec![
+        write_input("write", "batch-a"),
+        write_input("write", "batch-b"),
+        write_input("write", "batch-c"),
+    ];
+    let pairs = db.put_batch_certified(inputs).expect("put_batch_certified");
+    assert_eq!(pairs.len(), 3, "one receipt per record");
+
+    for (record, receipt) in &pairs {
+        assert_eq!(receipt.schema_version, 1);
+        assert_eq!(receipt.namespace, record.namespace);
+        assert_eq!(receipt.key, record.key);
+        assert_eq!(receipt.node_id, record.node_id.to_string());
+        assert_eq!(receipt.version, record.version);
+        assert_eq!(receipt.status, "recorded");
+        assert_eq!(receipt.surfaces.len(), 2, "store + wal exactly once");
+        assert!(receipt
+            .surfaces
+            .iter()
+            .any(|s| s.surface == "store" && s.action == "written"));
+        assert_batch_wal_surface_is_honest(receipt);
+        assert_eq!(receipt.integrity.sha256.len(), 64, "hex SHA-256");
+
+        // Verification: JSON is the SDK surface; the live record matches.
+        let json = serde_json::to_string(receipt).expect("serialize receipt");
+        let verification = db
+            .verify_write_receipt(&json)
+            .expect("batch receipt must verify against the live record");
+        assert_eq!(verification.integrity, "ok");
+        assert_eq!(verification.content, "match");
+        assert_eq!(verification.version, record.version);
+    }
+
+    db.close().expect("close");
+}
+
+#[test]
+fn put_batch_certified_empty_batch_returns_no_receipts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+    let pairs = db.put_batch_certified(Vec::new()).expect("empty batch");
+    assert!(pairs.is_empty());
+    db.close().expect("close");
+}
+
+#[test]
+fn put_batch_certified_rejects_non_finite_metadata_before_writing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let mut bad = write_input("write", "batch-nan");
+    bad.metadata
+        .insert("score".to_string(), Value::Float(f64::NAN));
+    let err = db
+        .put_batch_certified(vec![write_input("write", "batch-ok"), bad])
+        .expect_err("non-finite metadata must be rejected");
+    assert!(
+        err.to_string().contains("non-finite"),
+        "error must name the non-finite float, got: {err}"
+    );
+    // All-or-nothing: nothing was persisted.
+    assert!(db.get("write", "batch-ok").expect("get").is_none());
+    assert!(db.get("write", "batch-nan").expect("get").is_none());
+
+    db.close().expect("close");
+}
+
+#[test]
+fn put_batch_certified_rejects_duplicate_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+
+    let err = db
+        .put_batch_certified(vec![
+            write_input("write", "dup"),
+            write_input("write", "dup"),
+        ])
+        .expect_err("an in-batch duplicate has no valid receipt for the first record");
+    assert!(
+        err.to_string().contains("duplicate"),
+        "error must name the duplicate key, got: {err}"
+    );
+    assert!(db.get("write", "dup").expect("get").is_none());
+
+    db.close().expect("close");
+}
+
+#[test]
+fn batch_receipt_is_detected_tampered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+    let (_, receipt) = db
+        .put_batch_certified(vec![write_input("write", "batch-tamper")])
+        .expect("put_batch_certified")
+        .pop()
+        .expect("one pair");
+
+    let mut tampered = serde_json::to_value(&receipt).expect("to value");
+    tampered["version"] = serde_json::json!(99);
+    let err = db
+        .verify_write_receipt(&tampered.to_string())
+        .expect_err("tampered batch receipt must NOT verify");
+    assert!(
+        err.to_string().contains("integrity"),
+        "error must name the integrity failure, got: {err}"
+    );
+
+    db.close().expect("close");
+}
+
+#[test]
+fn batch_receipt_is_invalid_after_re_put() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = open_temp_db(&dir);
+    let (_, receipt) = db
+        .put_batch_certified(vec![write_input("write", "batch-reput")])
+        .expect("put_batch_certified")
+        .pop()
+        .expect("one pair");
+    let json = serde_json::to_string(&receipt).expect("serialize");
+
+    let mut altered = write_input("write", "batch-reput");
+    altered.payload = "tampered payload".to_string();
+    db.put(altered).expect("re-put with altered payload");
+
+    let err = db
+        .verify_write_receipt(&json)
+        .expect_err("stale batch receipt must NOT verify once content changes");
+    assert!(
+        err.to_string().contains("content"),
+        "error must name the content mismatch, got: {err}"
+    );
+
+    db.close().expect("close");
+}
+
+/// CLI surface: `put --attest --out` writes the receipt file itself (same
+/// Windows-safe contract as `delete --attest --out`) and it verifies.
+#[test]
+fn cli_put_attest_out_writes_a_verifiable_receipt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("receipt.json");
+    let out_str = out.to_str().expect("utf-8 path").to_string();
+
+    vantadb::cli_handlers::cmd_put_certified(
+        dir.path().to_str().expect("utf-8 path"),
+        "write",
+        "cli-attest",
+        "certified via the CLI",
+        None,
+        None,
+        Some(&out_str),
+        false,
+        false,
+    )
+    .expect("cmd_put_certified");
+
+    let json = std::fs::read_to_string(&out).expect("receipt file written by the CLI");
+    let db = open_temp_db(&dir);
+    let verification = db
+        .verify_write_receipt(&json)
+        .expect("the CLI-written receipt must verify");
+    assert_eq!(verification.namespace, "write");
+    assert_eq!(verification.key, "cli-attest");
+    db.close().expect("close");
+}

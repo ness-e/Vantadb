@@ -41,9 +41,11 @@ _arguments "${_arguments_options[@]}" : \
 '--payload=[Value to store (payload text)]:PAYLOAD:_default' \
 '--vector=[Optional vector embedding (comma-separated f32 values)]:VECTOR:_default' \
 '--metadata=[Optional metadata as a JSON object, e.g. '\''{"k"\:"v","n"\:1}'\'']:METADATA:_default' \
+'--out=[With --attest\: write the receipt to this file (UTF-8, written by the CLI itself — preferred over shell redirection on Windows)]:OUT:_default' \
 '-d+[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
 '--db=[Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or '\''./db'\'' if neither is set]:DB:_default' \
 '--memory-limit=[Optional memory limit for the database engine, in bytes. Accepts suffixes\: KB, MB, GB (also KiB, MiB, GiB), e.g. \`500MB\` or \`2GB\`. Defaults to the value of the VANTADB_MEMORY_LIMIT environment variable]:MEMORY_LIMIT:_default' \
+'--attest[Emit a write receipt (VER-10)\: content binding + WAL frame citation (or honest \`no-frame\`) + VER-01 chain reference (JSON)]' \
 '-v[Enable verbose output]' \
 '--verbose[Enable verbose output]' \
 '--json[Output complete, machine-readable JSON on stdout (never truncated). Errors still go to stderr and exit codes are unchanged. Applies to every subcommand that produces data output]' \

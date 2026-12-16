@@ -63,6 +63,14 @@ pub enum Commands {
         /// Optional metadata as a JSON object, e.g. '{"k":"v","n":1}'
         #[arg(long)]
         metadata: Option<String>,
+        /// Emit a write receipt (VER-10): content binding + WAL frame citation
+        /// (or honest `no-frame`) + VER-01 chain reference (JSON)
+        #[arg(long, default_value_t = false)]
+        attest: bool,
+        /// With --attest: write the receipt to this file (UTF-8, written by the
+        /// CLI itself — preferred over shell redirection on Windows)
+        #[arg(long, requires = "attest")]
+        out: Option<String>,
     },
 
     /// Retrieve a value from persistent memory

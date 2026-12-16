@@ -112,7 +112,8 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "confidence": { "type": "number", "description": "Optional declared confidence score in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' — a derived score is computed from parents (FIND-278)." },
                     "confidence_class": { "type": "string", "enum": ["asserted", "derived"], "description": "Optional provenance class: 'asserted' (default, direct claim from a writer) or 'derived' (computed from 'derived_from' parents). Case-insensitive (FIND-278)." },
                     "derived_from": { "type": "array", "items": {"type": "string"}, "description": "Optional same-namespace parent keys. Required non-empty when confidence_class is 'derived'; forbidden when asserted (FIND-278)." },
-                    "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683)." }
+                    "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683)." },
+                    "attest": { "type": "boolean", "description": "When true, emit a VER-10 write receipt under `receipt` (content binding, WAL frame citation or an honest no-frame, VER-01 chain reference). Verify it with the Rust SDK (`Embedded::verify_write_receipt`). Point-in-time: a later update invalidates it." }
                 },
                 "required": ["namespace", "key", "payload"]
             },
@@ -155,7 +156,8 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                             "required": ["namespace", "key", "payload"],
                             "additionalProperties": false
                         }
-                    }
+                    },
+                    "attest": { "type": "boolean", "description": "When true, emit one VER-10 write receipt per record under `receipts` (parallel to `records`). The batch commits as ONE shared WAL transaction frame, so each `wal` surface is `no-frame` (no per-record frame hash exists; never guessed). In-batch duplicate keys are rejected. Verify each receipt with the Rust SDK (`Embedded::verify_write_receipt`)." }
                 },
                 "required": ["inputs"]
             }
@@ -1981,11 +1983,21 @@ pub fn handle_tools_call(
             };
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.put(input) {
+            // VER-10: `attest` swaps in the certified write; the receipt rides
+            // in the same flat record envelope under `receipt`.
+            let attest = args["attest"].as_bool().unwrap_or(false);
+            let written = if attest {
+                embedded
+                    .put_certified(input)
+                    .map(|(record, receipt)| (record, Some(receipt)))
+            } else {
+                embedded.put(input).map(|record| (record, None))
+            };
+            match written {
                 // EMB-14: flat+flags — el record sigue plano (paridad
                 // AUD-045/structured) + `fallback` siempre + `warning` si hubo
                 // fallback (patrón avisado EMB-13, R-4 aditivo).
-                Ok(record) => {
+                Ok((record, receipt)) => {
                     let mut v = serde_json::to_value(&record)
                         .unwrap_or(json!({"error": "Serialization failed"}));
                     if let Some(obj) = v.as_object_mut() {
@@ -1995,6 +2007,9 @@ pub fn handle_tools_call(
                         obj.insert("degraded".to_string(), json!(fallback));
                         if let Some(w) = warning {
                             obj.insert("warning".to_string(), json!(w));
+                        }
+                        if let Some(receipt) = receipt {
+                            obj.insert("receipt".to_string(), json!(receipt));
                         }
                         if let Some(hint) = check_unconsolidated_dream_hint(&embedded, namespace) {
                             obj.insert("dream_hint".to_string(), json!(hint));
@@ -2066,12 +2081,25 @@ pub fn handle_tools_call(
             }
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.put_batch(inputs) {
+            let attest = args["attest"].as_bool().unwrap_or(false);
+            let written = if attest {
+                embedded.put_batch_certified(inputs).map(|pairs| {
+                    let (records, receipts): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+                    (records, Some(receipts))
+                })
+            } else {
+                embedded.put_batch(inputs).map(|records| (records, None))
+            };
+            match written {
                 // EMB-14: envelope `{records, fallback, warning?}` — el batch
                 // es array y no admite flags planos; `records` preserva el
                 // shape anterior para no perder cobertura (1 re-point).
-                Ok(records) => {
+                // VER-10: con `attest`, `receipts` viaja en paralelo a `records`.
+                Ok((records, receipts)) => {
                     let mut result = json!({"records": records, "fallback": outcome.fallback});
+                    if let Some(receipts) = receipts {
+                        result["receipts"] = json!(receipts);
+                    }
                     if let Some(w) = outcome.warning {
                         result["warning"] = json!(w);
                     }

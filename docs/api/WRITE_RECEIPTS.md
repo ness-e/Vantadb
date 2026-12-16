@@ -6,7 +6,7 @@ description: "Verifiable write receipts emitted by put_certified (Rust SDK): con
 
 # Write receipts (VER-10) — attestation of writes
 
-> **Status:** ✅ VER-10 (2026-10-05) — implemented in `src/attestation.rs` (receipt schema v1) and `src/sdk/api/memory.rs` (`put_certified`, `verify_write_receipt`). The delete-side [purge certificates](./CERTIFIED_DELETE.md) (VER-02) are unchanged.
+> **Status:** ✅ VER-10 (2026-10-05) — implemented in `src/attestation.rs` (receipt schema v1) and `src/sdk/api/memory.rs` (`put_certified`, `put_batch_certified`, `verify_write_receipt`); exposed by the CLI (`put --attest [--out]`) and MCP (`memory_put {attest:true}`, `memory_put_batch {attest:true}`). The delete-side [purge certificates](./CERTIFIED_DELETE.md) (VER-02) are unchanged.
 
 A **write receipt** is a JSON document emitted by a certified write. It binds the written record's content with an sha256, references the [WAL hash-chain](./WAL_INTEGRITY.md) (VER-01) and carries declared limits — the same *honest by construction* contract as the purge certificates. It is **opt-in**: plain `put` pays nothing.
 
@@ -14,8 +14,11 @@ A **write receipt** is a JSON document emitted by a certified write. It binds th
 
 | Surface | How |
 |---|---|
-| Rust SDK | `Embedded::put_certified(input) -> Result<(MemoryRecord, WriteReceipt)>` |
-| CLI / MCP | follow-up (tracked in the Backlog as FIND-308) |
+| Rust SDK | `Embedded::put_certified(input) -> Result<(MemoryRecord, WriteReceipt)>` · `Embedded::put_batch_certified(inputs) -> Result<Vec<(MemoryRecord, WriteReceipt)>>` (one receipt per record) |
+| CLI | `vanta-cli put --namespace <ns> --key <k> --payload <p> --attest [--out <file>]` — `--json` emits the record summary plus `receipt`; `--out` writes the raw receipt file from the CLI itself (preferred on Windows, where shell redirection can mangle non-ASCII) |
+| MCP | `memory_put` with `"attest": true` → response gains `receipt` · `memory_put_batch` with `"attest": true` → response gains `receipts` (parallel to `records`) |
+| Bindings | Python/WASM/TS do not expose certified writes yet — follow-up |
+
 
 ## What a receipt contains
 
@@ -43,7 +46,18 @@ A **write receipt** is a JSON document emitted by a certified write. It binds th
 
 When the write appended a frame, the `wal` surface evidence carries its `record_hash` as `record_hash=<64 lowercase hex>`: the hash the WAL append returned for **this** write's frame (`append_with_frame`), captured while the shard lock is held and **before** any segment rotation resets the chain head. It lives inside the `evidence` string (an existing schema field, so the receipt's public shape did not change) and is covered by the integrity hash like every other field, so an edited citation is detected.
 
-It is **cited, not re-verified**: verification does not walk the chain (the frame may live in a rotated or archived segment, or behind a checkpoint) — `vanta-cli verify` is the chain authority. A write that appended no frame of its own (a dedup/reinforce short-circuit, a node buffered into an active transaction, an in-memory engine with no WAL) reports the `wal` surface as `no-frame` with evidence saying so: the receipt never guesses a hash.
+It is **cited, not re-verified**: verification does not walk the chain (the frame may live in a rotated or archived segment, or behind a checkpoint) — `vanta-cli verify` is the chain authority. A write that appended no frame of its own (a dedup/reinforce short-circuit, a node buffered into an active transaction, an in-memory engine with no WAL, or a certified batch sharing ONE WAL transaction frame with no per-record hash) reports the `wal` surface as `no-frame` with evidence saying so: the receipt never guesses a hash.
+
+### Batch writes (`put_batch_certified`)
+
+A batch commits as **one shared WAL transaction frame** (`Begin` → `Insert` records → `Prepare` → apply → `Commit`), and the engine returns no `record_hash` for it. There is therefore **no per-record frame hash to cite**: every receipt of a certified batch reports the `wal` surface as `no-frame`, with the evidence stating it. Citing the commit frame's hash requires the engine signature to return it (tracked separately, FIND-307-adjacent) — until then the receipt is honest rather than decorated with an invented hash.
+
+Two batch-specific rules:
+
+- **In-batch duplicate keys are rejected** (`Validation`): the later upsert supersedes the earlier record, so the earlier receipt could never verify. Split the batch or use plain `put_batch`.
+- **All-or-nothing receipts:** the receipts are built from the records the staged commit returned, after the commit. Non-finite floats are rejected before the batch commits, exactly like the single write.
+
+The `store` surface and the content binding are per record and verify individually (`verify_write_receipt`), same as a single write.
 
 ### Content binding
 
@@ -69,7 +83,7 @@ A successful verification echoes `integrity: "ok"` and `content: "match"` with t
 
 ## Durability (cross-process verification)
 
-Same caveat class as the purge certificates: the receipt reflects the issuing process's live state. Call `flush()`/`close()` after `put_certified` when the receipt will be verified from **another process** — otherwise the verifier may see a stale state and fail safe (never silently pass).
+Same caveat class as the purge certificates: the receipt reflects the issuing process's live state. Call `flush()`/`close()` after `put_certified`/`put_batch_certified` when the receipt will be verified from **another process** — otherwise the verifier may see a stale state and fail safe (never silently pass).
 
 ## Scope and limits (declared, not silent)
 
@@ -86,7 +100,7 @@ Every receipt lists its limits; the summary:
 - **Expired records read as absent** — the read path treats a passed deadline as gone; verification reports it as not present.
 - **Audit logs** — write events (namespace/key) survive in the audit JSONL until retention drops them.
 - **The WAL frame is cited, not re-verified** — the `wal` surface carries the `record_hash` the append returned for this write, but verification does not walk the chain (rotated/archived segments, checkpoints); `vanta-cli verify` is the chain authority, and crash durability before WAL sync/segment rotation is the WAL's domain.
-- **A write with no frame of its own says so** — dedup/reinforce short-circuit, buffered transaction or WAL-less engine: the `wal` surface reports `no-frame` and the receipt never guesses a frame hash.
+- **A write with no frame of its own says so** — dedup/reinforce short-circuit, buffered transaction, WAL-less engine, or a certified **batch** (one shared WAL transaction frame with no per-record hash): the `wal` surface reports `no-frame` and the receipt never guesses a frame hash.
 
 ## Example
 

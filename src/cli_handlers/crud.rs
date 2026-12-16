@@ -10,28 +10,17 @@ use crate::cli_handlers::{
 use crate::error::{ChainedError, Result};
 use crate::node::{FieldValue, VectorRepresentations};
 
-#[tracing::instrument]
-/// Store a key-value record with optional vector embedding and metadata
-pub fn cmd_put(
-    db_path: &str,
+/// Parse the optional `put` operands (vector + metadata JSON) into a
+/// `MemoryInput`. Shared by [`cmd_put`] and [`cmd_put_certified`] so both
+/// accept exactly the same surface.
+fn put_input(
+    spinner: &indicatif::ProgressBar,
     namespace: &str,
     key: &str,
     payload: &str,
     vector: Option<&str>,
     metadata: Option<&str>,
-    verbose: bool,
-    json_output: bool,
-) -> Result<()> {
-    let spinner = create_spinner("Opening database...");
-
-    // API-07: writes go through the SDK (`Embedded::put`) instead of building
-    // a `UnifiedNode` and calling `engine.insert` directly. The SDK keeps the
-    // derived/text/sparse indexes current at write time (and validates
-    // namespace/key/metadata), which is what lets the read path open
-    // read-only (shared lock, no `ensure_indexes_current` reconciliation).
-    let db = open_embedded(db_path, false)?;
-    spinner.set_message("Preparing record...");
-
+) -> Result<crate::sdk::MemoryInput> {
     // Parse optional vector
     let vector_data = if let Some(vec_str) = vector {
         let parsed: std::result::Result<Vec<f32>, _> = vec_str
@@ -83,8 +72,7 @@ pub fn cmd_put(
         }
     }
 
-    spinner.set_message("Inserting record...");
-    let record = db.put(crate::sdk::MemoryInput {
+    Ok(crate::sdk::MemoryInput {
         namespace: namespace.to_string(),
         key: key.to_string(),
         payload: payload.to_string(),
@@ -93,7 +81,34 @@ pub fn cmd_put(
         sparse_vector: None,
         ttl_ms: None,
         ..Default::default()
-    })?;
+    })
+}
+
+#[tracing::instrument]
+/// Store a key-value record with optional vector embedding and metadata
+pub fn cmd_put(
+    db_path: &str,
+    namespace: &str,
+    key: &str,
+    payload: &str,
+    vector: Option<&str>,
+    metadata: Option<&str>,
+    verbose: bool,
+    json_output: bool,
+) -> Result<()> {
+    let spinner = create_spinner("Opening database...");
+
+    // API-07: writes go through the SDK (`Embedded::put`) instead of building
+    // a `UnifiedNode` and calling `engine.insert` directly. The SDK keeps the
+    // derived/text/sparse indexes current at write time (and validates
+    // namespace/key/metadata), which is what lets the read path open
+    // read-only (shared lock, no `ensure_indexes_current` reconciliation).
+    let db = open_embedded(db_path, false)?;
+    spinner.set_message("Preparing record...");
+    let input = put_input(&spinner, namespace, key, payload, vector, metadata)?;
+
+    spinner.set_message("Inserting record...");
+    let record = db.put(input)?;
     // ERR-050b: the write is WAL-buffered until flushed; a later read-only
     // open does not replay the WAL, so flush before returning.
     db.flush()?;
@@ -125,6 +140,83 @@ pub fn cmd_put(
         ));
     }
 
+    Ok(())
+}
+
+/// Store a record and emit a write receipt (VER-10).
+///
+/// The write is `Embedded::put_certified` (same semantics, quota and audit
+/// trail as `put`); the receipt carries the content binding, the WAL frame
+/// citation (or an honest `no-frame`) and the VER-01 chain reference.
+/// `--json` emits the record summary plus `receipt`; `out` writes the raw
+/// pretty receipt from the CLI itself (UTF-8; preferred over shell redirection
+/// on Windows, same rationale as `cmd_delete_certified`).
+#[tracing::instrument]
+pub fn cmd_put_certified(
+    db_path: &str,
+    namespace: &str,
+    key: &str,
+    payload: &str,
+    vector: Option<&str>,
+    metadata: Option<&str>,
+    out: Option<&str>,
+    verbose: bool,
+    json_output: bool,
+) -> Result<()> {
+    let spinner = create_spinner("Opening database...");
+    let db = open_embedded(db_path, false)?;
+    spinner.set_message("Preparing record...");
+    let input = put_input(&spinner, namespace, key, payload, vector, metadata)?;
+
+    spinner.set_message("Inserting record (certified)...");
+    let (record, receipt) = db.put_certified(input)?;
+    // ERR-050b: same flush contract as `cmd_put` — a later read-only open does
+    // not replay the WAL, and the receipt must verify against the persisted
+    // record.
+    db.flush()?;
+    spinner.finish_and_clear();
+
+    let pretty =
+        serde_json::to_string_pretty(&receipt).map_err(crate::error::Error::serialization)?;
+    if let Some(out_path) = out {
+        std::fs::write(out_path, &pretty)?;
+    }
+
+    if verbose && !json_output {
+        print_info(&format!("Node ID: {}", record.node_id));
+        if let Some(v) = vector {
+            print_info(&format!("Vector dimensions: {}", v.split(',').count()));
+        }
+    }
+
+    if json_output {
+        let mut summary = serde_json::json!({
+            "status": "stored",
+            "namespace": record.namespace,
+            "key": record.key,
+            "node_id": record.node_id.to_string(),
+            "version": record.version,
+            "payload_bytes": record.payload.len(),
+            "has_vector": record.vector.is_some(),
+            "receipt": receipt,
+        });
+        if let Some(out_path) = out {
+            summary["receipt_file"] = serde_json::json!(out_path);
+        }
+        print_json(&summary)?;
+        return Ok(());
+    }
+
+    print_success(&format!(
+        "Record stored: {}:{} ({} bytes)",
+        namespace,
+        key,
+        payload.len()
+    ));
+    match out {
+        Some(out_path) => print_success(&format!("Receipt written to {out_path}")),
+        None => println!("{pretty}"),
+    }
     Ok(())
 }
 

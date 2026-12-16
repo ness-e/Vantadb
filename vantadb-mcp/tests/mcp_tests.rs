@@ -741,6 +741,108 @@ fn test_memory_delete_attest_emits_purge_certificate() {
     assert_eq!(cert["chain"]["format_version"], json!(3));
 }
 
+/// VER-10: `memory_put {attest:true}` returns a write receipt that verifies
+/// through the SDK (the MCP response is the JSON document; verification is
+/// the same `Embedded::verify_write_receipt` the Rust API exposes).
+#[test]
+fn test_memory_put_attest_emits_verifiable_write_receipt() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+
+    let put = Some(json!({
+        "name": "memory_put",
+        "arguments": { "namespace": "wr_ns", "key": "wr_key", "payload": "attest me", "attest": true }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &default_config()).expect("tool call");
+    assert!(
+        res["isError"].is_null(),
+        "attested put must not error: {res}"
+    );
+    let payload: Value =
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).expect("put JSON");
+    assert_eq!(payload["namespace"], json!("wr_ns"));
+    assert_eq!(payload["key"], json!("wr_key"));
+    let receipt = &payload["receipt"];
+    assert_eq!(receipt["schema_version"], json!(1));
+    assert_eq!(receipt["status"], json!("recorded"));
+    assert_eq!(
+        receipt["integrity"]["sha256"].as_str().unwrap().len(),
+        64,
+        "receipt must carry the hex SHA-256 integrity hash"
+    );
+
+    let db = vantadb::Embedded::from_engine(storage.clone());
+    let json = serde_json::to_string(receipt).expect("serialize receipt");
+    let verification = db
+        .verify_write_receipt(&json)
+        .expect("MCP-emitted receipt must verify against the live record");
+    assert_eq!(verification.content, "match");
+
+    // Tampered → integrity failure (the receipt is not a blind echo).
+    let mut tampered = receipt.clone();
+    tampered["version"] = json!(99);
+    let err = db
+        .verify_write_receipt(&tampered.to_string())
+        .expect_err("tampered receipt must NOT verify");
+    assert!(
+        err.to_string().contains("integrity"),
+        "error must name the integrity failure, got: {err}"
+    );
+}
+
+/// VER-10 batch: `memory_put_batch {attest:true}` returns one receipt per
+/// record (parallel `receipts`), each verifiable; a re-put invalidates it.
+#[test]
+fn test_memory_put_batch_attest_emits_one_receipt_per_record() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+
+    let put = Some(json!({
+        "name": "memory_put_batch",
+        "arguments": {
+            "attest": true,
+            "inputs": [
+                { "namespace": "wrb_ns", "key": "k1", "payload": "one" },
+                { "namespace": "wrb_ns", "key": "k2", "payload": "two" }
+            ]
+        }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &default_config()).expect("tool call");
+    assert!(
+        res["isError"].is_null(),
+        "attested batch must not error: {res}"
+    );
+    let payload: Value =
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).expect("batch JSON");
+    let records = payload["records"].as_array().expect("records");
+    let receipts = payload["receipts"].as_array().expect("receipts");
+    assert_eq!(records.len(), 2, "records shape is preserved");
+    assert_eq!(receipts.len(), 2, "one receipt per record");
+
+    let db = vantadb::Embedded::from_engine(storage.clone());
+    for receipt in receipts {
+        let json = serde_json::to_string(receipt).expect("serialize");
+        let verification = db
+            .verify_write_receipt(&json)
+            .expect("batch receipt must verify");
+        assert_eq!(verification.content, "match");
+    }
+
+    // A re-put of the first key invalidates its receipt (point-in-time).
+    let reput = Some(json!({
+        "name": "memory_put",
+        "arguments": { "namespace": "wrb_ns", "key": "k1", "payload": "changed" }
+    }));
+    handle_tools_call(&reput, &executor, &storage, &default_config()).expect("re-put");
+    let err = db
+        .verify_write_receipt(&serde_json::to_string(&receipts[0]).expect("serialize"))
+        .expect_err("stale receipt must NOT verify after re-put");
+    assert!(
+        err.to_string().contains("content"),
+        "error must name the content mismatch, got: {err}"
+    );
+}
+
 /// DIST-16: `memory_verify_certificate` closes the VER-02 loop opened by
 /// `memory_delete {attest:true}` — verifies the certificate against the live
 /// database with a typed result. Parity contract: the tool must reproduce

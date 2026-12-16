@@ -2832,7 +2832,7 @@ _vanta__cli() {
             return 0
             ;;
         vanta__subcmd__cli__subcmd__put)
-            opts="-d -v -h --namespace --key --payload --vector --metadata --db --verbose --memory-limit --json --help"
+            opts="-d -v -h --namespace --key --payload --vector --metadata --attest --out --db --verbose --memory-limit --json --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2855,6 +2855,10 @@ _vanta__cli() {
                     return 0
                     ;;
                 --metadata)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --out)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

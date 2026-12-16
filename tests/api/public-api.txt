@@ -882,9 +882,11 @@ pub vantadb::cli::Commands::McpCall::tool: alloc::string::String
 pub vantadb::cli::Commands::Migrate(vantadb::cli::MigrateCommand)
 pub vantadb::cli::Commands::Namespace(vantadb::cli::NamespaceCommand)
 pub vantadb::cli::Commands::Put
+pub vantadb::cli::Commands::Put::attest: bool
 pub vantadb::cli::Commands::Put::key: alloc::string::String
 pub vantadb::cli::Commands::Put::metadata: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Put::namespace: alloc::string::String
+pub vantadb::cli::Commands::Put::out: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Put::payload: alloc::string::String
 pub vantadb::cli::Commands::Put::vector: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Query
@@ -1355,6 +1357,7 @@ pub fn vantadb::cli_handlers::crud::cmd_delete_certified(&str, &str, &str, core:
 pub fn vantadb::cli_handlers::crud::cmd_get(&str, &str, &str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::crud::cmd_list(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::crud::cmd_put(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::crud::cmd_put_certified(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
 pub mod vantadb::cli_handlers::data
 pub fn vantadb::cli_handlers::data::cmd_export(&str, core::option::Option<&str>, &str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::data::cmd_import(&str, &str, bool, bool) -> vantadb::error::Result<()>
@@ -1758,6 +1761,7 @@ pub fn vantadb::cli_handlers::cmd_migrate_plan(&str, bool, bool) -> vantadb::err
 pub fn vantadb::cli_handlers::cmd_namespace_info(&str, &str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_namespace_list(&str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_put(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_put_certified(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_query(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_rebuild_index(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_repair_text_index(&str, bool) -> vantadb::error::Result<()>
@@ -6672,6 +6676,7 @@ pub fn vantadb::Embedded::merge_record(&self, vantadb::MemoryRecord) -> vantadb:
 pub fn vantadb::Embedded::purge_expired(&self) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::put(&self, vantadb::MemoryInput) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::put_batch(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::put_batch_certified(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>>
 pub fn vantadb::Embedded::put_certified(&self, vantadb::MemoryInput) -> vantadb::error::Result<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>
 pub fn vantadb::Embedded::quarantine_apply(&self, &str, &str, core::option::Option<&str>) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::quarantine_promote(&self, &str, &str) -> vantadb::error::Result<vantadb::MemoryRecord>
@@ -10417,6 +10422,7 @@ pub fn vantadb::Embedded::merge_record(&self, vantadb::MemoryRecord) -> vantadb:
 pub fn vantadb::Embedded::purge_expired(&self) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::put(&self, vantadb::MemoryInput) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::put_batch(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::put_batch_certified(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>>
 pub fn vantadb::Embedded::put_certified(&self, vantadb::MemoryInput) -> vantadb::error::Result<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>
 pub fn vantadb::Embedded::quarantine_apply(&self, &str, &str, core::option::Option<&str>) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::quarantine_promote(&self, &str, &str) -> vantadb::error::Result<vantadb::MemoryRecord>

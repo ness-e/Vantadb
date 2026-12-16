@@ -1849,6 +1849,21 @@ impl Embedded {
         res
     }
 
+    /// Reject a certified write input carrying a non-finite float **before**
+    /// the write commits: the content binding serializes floats through JSON,
+    /// where `NaN`/`±Inf` collapse to `null` (ambiguous).
+    fn reject_non_finite_certified(input: &MemoryInput) -> Result<()> {
+        if let Some(path) = crate::attestation::first_non_finite_input(input) {
+            return Err(Error::Validation {
+                field: "input".into(),
+                reason: format!(
+                    "non-finite float at {path}: certified writes require finite floats (the content binding would be ambiguous)"
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Insert or update a record and emit a **write receipt** (VER-10).
     ///
     /// The write itself is [`Embedded::put`] (same semantics, quota and audit
@@ -1874,14 +1889,7 @@ impl Embedded {
     ) -> Result<(MemoryRecord, crate::attestation::WriteReceipt)> {
         // Reject before the write commits: a rejected certified write must
         // not have persisted anything (see the finiteness note above).
-        if let Some(path) = crate::attestation::first_non_finite_input(&input) {
-            return Err(Error::Validation {
-                field: "input".into(),
-                reason: format!(
-                    "non-finite float at {path}: certified writes require finite floats (the content binding would be ambiguous)"
-                ),
-            });
-        }
+        Self::reject_non_finite_certified(&input)?;
         let (record, wal_frame_record_hash) = self.put_with_frame(input)?;
         let receipt = crate::attestation::build_write_receipt(&record, wal_frame_record_hash)?;
         Ok((record, receipt))
@@ -1954,19 +1962,91 @@ impl Embedded {
             .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
         let res = self.put_batch_inner(inputs);
         // MEMG-04: same quota-reason surfacing as `put`.
-        let reason = match &res {
+        self.audit_batch_outcome(&namespace, &key, &res);
+        res
+    }
+
+    /// Shared MEMG-04 audit trail for a batch write outcome. A quota
+    /// rejection is audited with its reason (the generic err outcome would
+    /// otherwise be silent about *why*). Emitted by `put_batch` and
+    /// [`Embedded::put_batch_certified`].
+    fn audit_batch_outcome<T>(&self, namespace: &str, key: &str, res: &Result<T>) {
+        let reason = match res {
             Err(Error::ResourceLimit(msg)) => Some(format!("quota_rejected: {msg}")),
             Err(Error::QuotaExceeded(msg)) => Some(format!("quota_rejected: {msg}")),
             _ => None,
         };
         self.audit(crate::audit::AuditEvent::new(
             "put_batch",
-            &namespace,
-            &key,
+            namespace,
+            key,
             if res.is_ok() { "ok" } else { "err" },
             reason,
         ));
-        res
+    }
+
+    /// Validate a certified batch before it commits: finite floats in every
+    /// input and no in-batch duplicate key (the later upsert supersedes the
+    /// earlier record, so the earlier receipt could never verify).
+    fn validate_certified_batch(inputs: &[MemoryInput]) -> Result<()> {
+        let mut seen: HashSet<u128> = HashSet::with_capacity(inputs.len());
+        for input in inputs {
+            Self::reject_non_finite_certified(input)?;
+            if !seen.insert(memory_node_id(&input.namespace, &input.key)) {
+                return Err(Error::Validation {
+                    field: "inputs".into(),
+                    reason: format!(
+                        "duplicate key '{}' in namespace '{}': a certified batch emits one receipt per stored record and an in-batch duplicate supersedes the earlier one (split the batch or use put_batch)",
+                        input.key, input.namespace
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Insert or update multiple records and emit a **write receipt** per
+    /// record (VER-10) — the batch counterpart of [`Embedded::put_certified`].
+    ///
+    /// The write is [`Embedded::put_batch`] (same staged Stage A/B/C commit,
+    /// atomicity and audit trail); each receipt is built from the persisted
+    /// record with the same builder/verifier as the single write, and is
+    /// verified with [`Embedded::verify_write_receipt`] (serialize it to JSON
+    /// first).
+    ///
+    /// # The `wal` surface is `no-frame` (honest, by construction)
+    ///
+    /// The whole batch commits as ONE shared WAL transaction frame
+    /// (`batch_insert_with_opts`: `Begin` → `Insert` records → `Prepare` →
+    /// apply → `Commit`) and the engine returns no `record_hash` for it:
+    /// there is no per-record frame hash to cite. Each receipt reports the
+    /// `wal` surface as `no-frame` with evidence saying so — the receipt never
+    /// guesses a batch hash. Citing the commit frame's hash requires the
+    /// engine signature to return it (tracked separately, FIND-307-adjacent).
+    ///
+    /// Certified writes require **finite floats**: every input is checked
+    /// before the batch commits (nothing is persisted on rejection).
+    /// In-batch duplicate keys are rejected: the later upsert supersedes the
+    /// earlier record, so the earlier receipt would not verify.
+    #[tracing::instrument(skip(self, inputs), err)]
+    pub fn put_batch_certified(
+        &self,
+        inputs: Vec<MemoryInput>,
+    ) -> Result<Vec<(MemoryRecord, crate::attestation::WriteReceipt)>> {
+        Self::validate_certified_batch(&inputs)?;
+        let (namespace, key) = inputs
+            .first()
+            .map(|i| (i.namespace.clone(), i.key.clone()))
+            .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
+        let write = self.put_batch_inner(inputs);
+        self.audit_batch_outcome(&namespace, &key, &write);
+        write?
+            .into_iter()
+            .map(|record| {
+                let receipt = crate::attestation::build_write_receipt(&record, None)?;
+                Ok((record, receipt))
+            })
+            .collect()
     }
 
     fn put_batch_inner(&self, mut inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {

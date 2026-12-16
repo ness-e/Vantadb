@@ -72,8 +72,10 @@ complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l key -d 'Key 
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l payload -d 'Value to store (payload text)' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l vector -d 'Optional vector embedding (comma-separated f32 values)' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l metadata -d 'Optional metadata as a JSON object, e.g. \'{"k":"v","n":1}\'' -r
+complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l out -d 'With --attest: write the receipt to this file (UTF-8, written by the CLI itself — preferred over shell redirection on Windows)' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -s d -l db -d 'Path to the database directory. Defaults to the value of the VANTADB_STORAGE_PATH environment variable, or \'./db\' if neither is set' -r
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l memory-limit -d 'Optional memory limit for the database engine, in bytes. Accepts suffixes: KB, MB, GB (also KiB, MiB, GiB), e.g. `500MB` or `2GB`. Defaults to the value of the VANTADB_MEMORY_LIMIT environment variable' -r
+complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l attest -d 'Emit a write receipt (VER-10): content binding + WAL frame citation (or honest `no-frame`) + VER-01 chain reference (JSON)'
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -s v -l verbose -d 'Enable verbose output'
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -l json -d 'Output complete, machine-readable JSON on stdout (never truncated). Errors still go to stderr and exit codes are unchanged. Applies to every subcommand that produces data output'
 complete -c vanta-cli -n "__fish_vanta_cli_using_subcommand put" -s h -l help -d 'Print help'

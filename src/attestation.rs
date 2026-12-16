@@ -1024,7 +1024,7 @@ pub(crate) fn build_write_receipt(
             "the write's WAL frame is appended before store I/O (append-only history keeps the trace by design); frame record_hash={} (`vanta-cli verify` is the chain authority)",
             hex_lower(&hash)
         ),
-        None => "no WAL frame of its own was appended by this write (dedup/reinforce short-circuit, buffered transaction or a WAL-less engine): no frame hash is cited, never guessed".to_string(),
+        None => "no WAL frame of its own was appended by this write (dedup/reinforce short-circuit, buffered transaction, a WAL-less engine, or a certified batch that shares ONE WAL transaction frame with no per-record hash): no frame hash is cited, never guessed".to_string(),
     };
     let receipt = WriteReceipt {
         schema_version: WRITE_RECEIPT_SCHEMA_VERSION,
