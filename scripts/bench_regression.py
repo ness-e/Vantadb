@@ -11,11 +11,18 @@ Modes:
   extract       Parse target/criterion/ into a portable JSON report.
   compare       Compare a report JSON against the baseline.
   update-baseline  Promote a report JSON to the new baseline.
+
+Comparability: a stored baseline is only compared when it is a real
+measurement of this host. A never-measured seed (PLACEHOLDER) and a baseline
+captured on another OS/arch are reported as ignored and treated as EMPTY, so
+every label shows up as new instead of a verdict being invented (see
+placeholder_reason / host_mismatch).
 """
 
 import argparse
 import json
 import os
+import platform
 import re
 import sys
 from pathlib import Path
@@ -46,6 +53,47 @@ from pathlib import Path
 # would be baked into the baseline instead of flagged.
 REGRESSION_THRESHOLD = 10.0  # percent
 BASELINE_PATH = Path(__file__).resolve().parent.parent / "benchmarks" / "criterion_baseline.json"
+
+# The seed that was never measured: `criterion_baseline.json` was created on
+# 2026-08-30 with nominal estimates derived from reading the bench sources
+# ("PLACEHOLDER" in its description) under this commit. No bench ever produced
+# them. Comparing real numbers against them fabricates verdicts, and in
+# certification.yml job `analyze` a fabricated `has_regression` blocks the
+# promotion of the baseline (`:1161`) - the gate locks itself.
+PLACEHOLDER_COMMIT = "TBH-02-initial-seed"
+
+
+def host_id() -> str:
+    """Coarse host identity: OS + architecture.
+
+    Benchmark numbers are not portable across hosts (7-9% spread on the same
+    branch, 16-42% on the vector/hybrid families - BENCHMARKS.md §11/§20), so a
+    baseline captured elsewhere is not this host's baseline. Deliberately
+    coarse: it separates runner classes (ubuntu, windows, macos/arm), not
+    individual machines.
+    """
+    return f"{platform.system() or 'unknown'}-{platform.machine() or 'unknown'}"
+
+
+def placeholder_reason(metadata: dict) -> str | None:
+    """Why this baseline is a never-measured seed (None = real measurements)."""
+    description = str(metadata.get("description", ""))
+    commit = str(metadata.get("commit", ""))
+    if "placeholder" in description.lower() or commit == PLACEHOLDER_COMMIT:
+        return f"PLACEHOLDER baseline (commit {commit!r}): its values were never measured"
+    return None
+
+
+def host_mismatch(metadata: dict) -> str | None:
+    """Why this baseline belongs to another host (None = same host or legacy).
+
+    A baseline without `host` is legacy: it is still compared (backwards
+    compatible). Only a recorded, different host is refused.
+    """
+    captured_on = metadata.get("host")
+    if captured_on and captured_on != host_id():
+        return f"baseline captured on {captured_on!r}, this host is {host_id()!r}"
+    return None
 
 
 def find_criterion_estimates(criterion_root: str) -> list[dict]:
@@ -106,6 +154,7 @@ def extract_command(args: argparse.Namespace) -> None:
             "commit": args.commit or os.environ.get("GITHUB_SHA", "unknown"),
             "workflow": os.environ.get("GITHUB_WORKFLOW", "local"),
             "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
+            "host": host_id(),
         },
         "benchmarks": {},
     }
@@ -139,8 +188,29 @@ def compare_command(args: argparse.Namespace) -> None:
     threshold = args.threshold
 
     new_benchmarks = report.get("benchmarks", {})
+    baseline_metadata = baseline.get("metadata", {})
     baseline_benchmarks = baseline.get("benchmarks", {})
-    baseline_commit = baseline.get("metadata", {}).get("commit", "unknown")
+    baseline_commit = baseline_metadata.get("commit", "unknown")
+
+    # A baseline that cannot be compared is treated as EMPTY, never as truth:
+    # its labels fall into new_benchmarks (reported, not dropped) and no
+    # regression/improvement is invented from it. See the module docstring.
+    placeholder = placeholder_reason(baseline_metadata)
+    other_host = host_mismatch(baseline_metadata)
+    ignored = placeholder or other_host
+    if ignored:
+        print(
+            f"::notice::Ignoring baseline {BASELINE_PATH}: {ignored}. Every label is "
+            f"reported as new until a comparable baseline is captured "
+            f"(python scripts/bench_regression.py update-baseline <report>)."
+        )
+        baseline_benchmarks = {}
+        if placeholder and args.fail_on_placeholder:
+            print(
+                "::error::--fail-on-placeholder: refusing to compare against a PLACEHOLDER baseline.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
     regressions = []
     improvements = []
@@ -187,6 +257,8 @@ def compare_command(args: argparse.Namespace) -> None:
             "total": len(new_benchmarks),
             "has_regression": len(regressions) > 0,
         }
+        if ignored:
+            result["baseline_ignored"] = ignored
         if args.output:
             Path(args.output).write_text(json.dumps(result, indent=2))
             print(f"Comparison report -> {args.output}")
@@ -197,6 +269,8 @@ def compare_command(args: argparse.Namespace) -> None:
         lines = []
         lines.append("## Benchmark Regression Report\n")
         lines.append(f"- **Baseline commit:** `{baseline_commit}`")
+        if ignored:
+            lines.append(f"- **Baseline ignored:** {ignored}")
         lines.append(f"- **Current commit:** `{report.get('metadata', {}).get('commit', 'unknown')}`")
         lines.append(f"- **Threshold:** {threshold}%")
         lines.append(f"- **Total benchmarks:** {len(new_benchmarks)}")
@@ -264,7 +338,13 @@ def update_baseline_command(args: argparse.Namespace) -> None:
             "commit": report.get("metadata", {}).get("commit", "unknown"),
             "workflow": report.get("metadata", {}).get("workflow", "unknown"),
             "run_id": report.get("metadata", {}).get("run_id", "0"),
-            "description": "Baseline for nightly benchmark regression detection. "
+            # The host the numbers were measured on: compare refuses a baseline
+            # from a different host (see host_mismatch). Falls back to this host
+            # for reports extracted before the field existed.
+            "host": report.get("metadata", {}).get("host") or host_id(),
+            "description": "Baseline for nightly benchmark regression detection, "
+                           "captured from measured criterion estimates on one host "
+                           "(compared only against that host). "
                            "Update via `python scripts/bench_regression.py update-baseline`.",
         },
         "benchmarks": report.get("benchmarks", {}),
@@ -305,6 +385,9 @@ def main() -> None:
                     help="Write output to file instead of stdout")
     cmp.add_argument("--fail-on-regression", action="store_true",
                     help="Exit with code 1 if any regression found")
+    cmp.add_argument("--fail-on-placeholder", action="store_true",
+                    help="Exit with code 2 if the stored baseline is a PLACEHOLDER "
+                         "(never measured) instead of treating it as empty")
     cmp.set_defaults(func=compare_command)
 
     # update-baseline

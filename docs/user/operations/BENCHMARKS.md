@@ -594,6 +594,46 @@ informational; this is the price of a band that means something.
 So `stable_count > 0` is not the number to watch; **empty `new_benchmarks`** is.
 Read any `has_regression: true` against that spread before filing a finding.
 
+### Comparability guard (FIND-665)
+
+A stored baseline is only compared when it is a real measurement of the same
+host. `scripts/bench_regression.py` treats a baseline as **empty** (every label
+reported as `new_benchmarks`, never as a regression) and prints a `::notice::`
+when:
+
+- it is a **PLACEHOLDER** seed that was never measured (`"placeholder"` in the
+  description, or `metadata.commit == "TBH-02-initial-seed"`), or
+- it was captured on **another host** (`metadata.host` differs from the current
+  OS/arch; a baseline without `host` is legacy and is still compared).
+
+`extract` and `update-baseline` record `metadata.host`; `--fail-on-placeholder`
+turns the first case into an explicit exit 2, and the JSON comparison carries
+`baseline_ignored` with the reason. Why: comparing real numbers against invented
+ones fabricates verdicts (the seed had `hnsw_pure/insert_10k` at 1.85 s against
+21.8 s measured), and a fabricated `has_regression` blocks the promotion of the
+baseline in `certification.yml` job `analyze` (`:1161`) - the gate locks itself.
+Why host-scoped: the spread of this instrument is 7-9% on the same branch
+(16.7-42.2% for the vector/hybrid families, §20), so another machine's numbers
+are noise, not a reference.
+
+The versioned baseline is a capture of the programs that are faithful on the
+capturing host (`hnsw_pure`, `hybrid_queries`, `stress_test`; 2026-12-16,
+Windows 11 / i5-1235U). `high_density` is not captured: outside CI it seeds 1M
+nodes, and with `CI=true` its spam group requests `sample_size(3)`, below
+criterion's minimum of 10. Labels with no baseline row are reported as new (they
+cannot fire a regression) until the scheduled `analyze` promotion replaces the
+file with the runner's own capture.
+
+The capture is honest about its own noise: `std_dev` (a lower bound of the
+run-to-run spread) over the mean is 23.7% for `hnsw_pure/search_10k`, 20.3% for
+`memory vector-only`, 17.0% for `hybrid rrf`, 16.3% for `text-only bm25` and
+11.7% for `Point Lookup Valido` - five of the seven labels sit above the 10%
+band (`insert_10k` is 3.5%, the bloom reject 8.1%). On this host those five can
+report their own noise as `warning`/`critical`, and a `has_regression` from
+them blocks the promotion (`certification.yml:1161`). The band is not changed
+here: it is an owner decision (`BENCH-BAND`, Q5), and a per-family band or a
+per-label `informational` treatment needs that OK.
+
 ### Allocator A/B — `canonical_p99` (FIND-215, 2026-12-14)
 
 `jemalloc` / `custom-allocator` stay **opt-in**: neither is in `[features] default`.

@@ -1,64 +1,53 @@
 {
   "metadata": {
-    "created": "2026-08-30T16:30:00Z",
-    "commit": "TBH-02-initial-seed",
-    "workflow": "manual",
+    "created": "2026-12-16T18:48:31Z",
+    "commit": "86a24f717",
+    "workflow": "local",
     "run_id": "0",
-    "description": "Initial baseline seed for nightly benchmark regression detection. Values are PLACEHOLDER nominal estimates derived from hnsw_pure.rs / hybrid_queries.rs / stress_test.rs / high_density.rs inspection — they MUST be refreshed by the first scheduled nightly run. After the first nightly (cron '0 3 * * *') completes without regression, scripts/bench_regression.py update-baseline metricas/benchmark_report_criterion.json will overwrite this file with measured mean_ms / median_ms / std_ms from target/criterion/. Labels cover the 5 nightly benchmark groups; bench_concurrent/ is intentionally absent (that bench uses a custom main() and does not produce estimates.json — see TBH-10). Refresh procedure: git pull, wait for next nightly, or run cargo bench locally and execute scripts/bench_regression.py extract + update-baseline."
+    "host": "Windows-AMD64",
+    "description": "Baseline for nightly benchmark regression detection, captured from measured criterion estimates on one host (compared only against that host). Update via `python scripts/bench_regression.py update-baseline`."
   },
   "benchmarks": {
-    "hnsw_pure/insert_10k": {
-      "mean_ms": 1850.0,
-      "median_ms": 1820.0,
-      "std_ms": 95.0,
+    "the memory abyss/point lookup valido": {
+      "mean_ms": 0.0015664324652869578,
+      "median_ms": 0.001560483684953037,
+      "std_ms": 0.00018361986783434865,
       "unit": "ms"
     },
-    "hnsw_pure/search_10k": {
-      "mean_ms": 0.42,
-      "median_ms": 0.41,
-      "std_ms": 0.05,
-      "unit": "ms"
-    },
-    "hybrid_queries/memory text-only bm25 filtered": {
-      "mean_ms": 1.8,
-      "median_ms": 1.7,
-      "std_ms": 0.2,
+    "the memory abyss/point lookup spurious (bloom filter reject)": {
+      "mean_ms": 0.0006402393552588689,
+      "median_ms": 0.0006323801340062653,
+      "std_ms": 5.1728689613477715e-5,
       "unit": "ms"
     },
     "hybrid_queries/memory vector-only filtered": {
-      "mean_ms": 0.95,
-      "median_ms": 0.92,
-      "std_ms": 0.1,
+      "mean_ms": 31.29447,
+      "median_ms": 30.444,
+      "std_ms": 6.362039419915249,
+      "unit": "ms"
+    },
+    "hybrid_queries/memory text-only bm25 filtered": {
+      "mean_ms": 12.8213235,
+      "median_ms": 12.625375,
+      "std_ms": 2.0831010226955637,
       "unit": "ms"
     },
     "hybrid_queries/memory hybrid rrf filtered": {
-      "mean_ms": 2.6,
-      "median_ms": 2.5,
-      "std_ms": 0.3,
+      "mean_ms": 137.50611,
+      "median_ms": 133.07545,
+      "std_ms": 23.3420455775786,
       "unit": "ms"
     },
-    "The Memory Abyss/Point Lookup Valido": {
-      "mean_ms": 0.05,
-      "median_ms": 0.045,
-      "std_ms": 0.01,
+    "hnsw_pure/search_10k": {
+      "mean_ms": 156.20930925396826,
+      "median_ms": 167.51877321428574,
+      "std_ms": 37.05125323677416,
       "unit": "ms"
     },
-    "The Memory Abyss/Point Lookup Spurious (Bloom Filter Reject)": {
-      "mean_ms": 0.0035,
-      "median_ms": 0.0032,
-      "std_ms": 0.0008,
-      "unit": "ms"
-    },
-    "high_density_search/knn_search_768d": {
-      "mean_ms": 1.4,
-      "median_ms": 1.35,
-      "std_ms": 0.15,
-      "unit": "ms"
-    },
-    "logarithmic_spam_friction/50k_spam_mutations": {
-      "mean_ms": 4200.0,
-      "median_ms": 4150.0,
-      "std_ms": 210.0,
+    "hnsw_pure/insert_10k": {
+      "mean_ms": 21787.49176,
+      "median_ms": 21737.0413,
+      "std_ms": 759.8665551513169,
       "unit": "ms"
     }
   }
