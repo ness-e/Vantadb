@@ -129,9 +129,9 @@ description: "Consolidación de 10 binarios de test en 4 agregados por directori
 
 ## Context Save Point
 
-- **Hecho:** agregados `core_suite` (3→1), `logic_suite` (4→1, 3 snapshots insta renombrados por module path), `memory_suite` (2→1), `storage_fast` (2→1), todos `EQUAL` y verdes; 27 declaraciones raíz redundantes borradas con metadata idéntica; `[[test]]` 80 → 46; targets `vantadb` 117 → 110.
-- **Pendiente:** re-medición warm `--no-run`, conteo de exes, clippy scoped, nextest de los 4 agregados post-restore, review P2-01 (`vanta-review`), commit local aislado.
-- **Entorno:** otra lane tiene el lock de `target/` (builds concurrentes) y otro carril revirtió mis tracked files una vez (re-aplicado desde `target/find952-backup/`).
+- **Hecho:** commit local **`a73891dbe`** (`test(FIND-952): consolidate 10 test binaries into 4 per-directory aggregates`, 16 ficheros). Agregados `core_suite` (3→1), `logic_suite` (4→1, 3 snapshots insta renombrados por module path), `memory_suite` (2→1), `storage_fast` (2→1), todos `EQUAL` y verdes (52/52); 27 declaraciones raíz redundantes borradas con metadata idéntica; `[[test]]` 80 → 46; targets `vantadb` 117 → 110.
+- **Pendiente:** review P2-01 independiente (2 intentos de `vanta-review` fallidos por `Free usage limit reached` del workspace) → sin veredicto NO se puede `campaign_update_task_state(completed)` (HARD-07). Al volver un modelo disponible: relanzar `vanta-review` y cerrar con payload `review`.
+- **Entorno:** otra lane tiene el lock de `target/` (builds concurrentes) y otro carril revirtió mis tracked files una vez (re-aplicado desde `target/find952-backup/`). `actionlint` local cuelga → el commit usó `SKIP=actionlint` (declarado; CI lintea igual).
 
 ## Fase 1 — Evidencia de Debugging (GATE — solo tipo Bug)
 
@@ -190,7 +190,7 @@ No aplica: `FIND-952` no es un bug (build-config refactor). Sin sección.
 - **Acción:** re-medir targets/exes/tiempo; escribir el mapeo nextest/CI que queda pendiente; `cargo fmt --check`; `cargo clippy -p vantadb --all-targets -- -D warnings`; nextest de los agregados; review P2-01 con `vanta-review`; commit local aislado.
 - **Verify:** `campaign_verify_cmd` de cada comando (fallback shell si el server devuelve `-1` mudo).
 - **Resultado parcial:** `cargo fmt --check` ✅ (exit 0). `cargo clippy -p vantadb --test core_suite --test logic_suite --test memory_suite --test storage_fast -- -D warnings` ✅ (0 warnings; descubrió `clippy::duplicate_mod` en la primera pasada → refactor de `common`). `cargo nextest run ... --test core_suite --test logic_suite --test memory_suite --test storage_fast` → **52/52 passed**. Warm `--no-run`: **17.1 s** (baseline 18.03 s; target caliente compartido, sin regresión). Metadata: **110** targets `vantadb` / **224** workspace. Exes para los 110 nombres actuales: **320** (2070.1 MB) vs **349** (2213.2 MB) para 117; los exes viejos de los 11 nombres retirados (~170 MB) quedan en `deps` hasta un clean. `validate-docs-coverage.ps1` ❌ por gaps pre-existentes/ajenos (`src/config.rs`, `src/error.rs`, skills mirror) — no toqué `src/` ni skills. `campaign_update_task_state` in-progress bloqueado por WIP=3 de otros carriles.
-- **Estado:** 🟡 IN PROGRESS (falta review + commit)
+- **Estado:** 🟡 IN PROGRESS (commit `a73891dbe` hecho; falta review P2-01 independiente)
 
 ## Dependencias
 - Ninguna activa (wave 6). `FIND-1036` es el otro carril de la wave y es dueño de `.config/nextest.toml` en paralelo → por eso los binarios excluidos se difieren.
