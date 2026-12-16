@@ -7,6 +7,7 @@ description: "Cuarto lote de 20 tareas de código del workspace, cada una verifi
 
 # Plan de Ejecución: backlog de código workspace 4 (20 tareas con Paso 0 verificado)
 
+> **Campaign ID:** 0b59adf2-b558-4068-a550-c3b17203ab3d
 > **Inicio:** 2026-12-16
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-16) — filas `FIND-193`, `FIND-274`, `FIND-476`, `FIND-1011`, `FIND-1058`, `FIND-311`, `FIND-917`, `FIND-512`, `FIND-687`, `FIND-665`, `FIND-405`, `FIND-394`, `FIND-937`, `FIND-308`, `FIND-510`, `FIND-772`, `FIND-263`, `FIND-671`, `FIND-685`, `FIND-320` de [Backlog.md](../Backlog.md)
@@ -44,24 +45,24 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-193 | 0 | `.opencode/task-system/mcp/campaign-server.mjs` · `parsers.mjs` | — | `budgetStatus`/`consumeBudget`/`campaign_verify_cmd` dejan de re-resolver el plan y respetan un `planFile` explícito | `docs/dev/tasks/FIND-193.md` | 1d | 🟡 1h | 🟡 P2 | 🟨 | ⬜ PENDING |
-| FIND-274 | 0 | `dev-tools/check-harness-contract.mjs` · `docs/dev/tasks/**` | — | el contrato rechaza task files completed en la raíz, basenames duplicados entre raíz/complete/closed e ID reusado | `docs/dev/tasks/FIND-274.md` | 1d | 🟢 1-2h | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-476 | 0 | `release-plz.toml` · `vanta-memory/Cargo.toml` · `vanta-memory/README.md` · `docs/api/VANTA_MEMORY.md` | — | las 4 referencias a `docs/dev/tasks/DIST-01.md` apuntan a docs existentes (no se recrea el task file) | `docs/dev/tasks/FIND-476.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-1011 | 0 | `.git/config` del padre (sección submodule stale) | — | la sección `submodule..opencode` stale se retira sin tocar el gitdir vivo de `.opencode` | `docs/dev/tasks/FIND-1011.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-1058 | 1 | `docs/api/DEPRECATIONS.md` | — | la tabla refleja ventanas vigentes (sin vencidas/contradictorias) y los deprecados públicos registrados o exentos | `docs/dev/tasks/FIND-1058.md` | 1d | 🟡 2-3h | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-311 | 1 | `src/sdk/importers/` · `docs/api/MEMORY_INTERCHANGE_FORMAT.md` · `Cargo.toml` | — | existen conversores de los formatos de frontera documentados con tests sobre fixtures | `docs/dev/tasks/FIND-311.md` | 3d | 🟢 2-4h | 🟢 Baja | 🟨 | ⬜ PENDING |
-| FIND-917 | 1 | `src/sdk/search/{vector,mod,hybrid,lexical}.rs` · `evals/` | — | el soak queda ≤2× o el techo alcanzado se declara con evidencia y el sha256 de recall no empeora | `docs/dev/tasks/FIND-917.md` | 3d | 🟡 4-8h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-512 | 1 | `.github/dependabot.yml` | — | los directorios de dependabot existen en el árbol actual (sin paths muertos tras FIND-1101) | `docs/dev/tasks/FIND-512.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-687 | 2 | `src/python.rs` · `src/integrations.rs` · `src/cli_server.rs` · `Cargo.toml` · `DEPRECATIONS.md` | FIND-1058 en wave 1 (DEPRECATIONS.md) | la superficie muerta queda deprecada con ventana y `cli_server` conservado como shim hasta migrar sus 29 consumidores | `docs/dev/tasks/FIND-687.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-665 | 2 | `benchmarks/criterion_baseline.json` · `scripts/bench_regression.py` | — | el gate rechaza un baseline PLACEHOLDER y hay baseline real capturado por la maquinaria existente | `docs/dev/tasks/FIND-665.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-193 | 0 | `.opencode/task-system/mcp/campaign-server.mjs` · `parsers.mjs` | — | `budgetStatus`/`consumeBudget`/`campaign_verify_cmd` dejan de re-resolver el plan y respetan un `planFile` explícito | `docs/dev/tasks/FIND-193.md` | 1d | 🟡 1h | 🟡 P2 | 🟨 | ✅ COMPLETED |
+| FIND-274 | 0 | `dev-tools/check-harness-contract.mjs` · `docs/dev/tasks/**` | — | el contrato rechaza task files completed en la raíz, basenames duplicados entre raíz/complete/closed e ID reusado | `docs/dev/tasks/FIND-274.md` | 1d | 🟢 1-2h | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-476 | 0 | `release-plz.toml` · `vanta-memory/Cargo.toml` · `vanta-memory/README.md` · `docs/api/VANTA_MEMORY.md` | — | las 4 referencias a `docs/dev/tasks/DIST-01.md` apuntan a docs existentes (no se recrea el task file) | `docs/dev/tasks/FIND-476.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-1011 | 0 | `.git/config` del padre (sección submodule stale) | — | la sección `submodule..opencode` stale se retira sin tocar el gitdir vivo de `.opencode` | `docs/dev/tasks/FIND-1011.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-1058 | 1 | `docs/api/DEPRECATIONS.md` | — | la tabla refleja ventanas vigentes (sin vencidas/contradictorias) y los deprecados públicos registrados o exentos | `docs/dev/tasks/FIND-1058.md` | 1d | 🟡 2-3h | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-311 | 1 | `src/sdk/importers/` · `docs/api/MEMORY_INTERCHANGE_FORMAT.md` · `Cargo.toml` | — | existen conversores de los formatos de frontera documentados con tests sobre fixtures | `docs/dev/tasks/FIND-311.md` | 3d | 🟢 2-4h | 🟢 Baja | 🟨 | ⏳ EN PROGRESO |
+| FIND-917 | 1 | `src/sdk/search/{vector,mod,hybrid,lexical}.rs` · `evals/` | — | el soak queda ≤2× o el techo alcanzado se declara con evidencia y el sha256 de recall no empeora | `docs/dev/tasks/FIND-917.md` | 3d | 🟡 4-8h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-512 | 1 | `.github/dependabot.yml` | — | los directorios de dependabot existen en el árbol actual (sin paths muertos tras FIND-1101) | `docs/dev/tasks/FIND-512.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-687 | 2 | `src/python.rs` · `src/integrations.rs` · `src/cli_server.rs` · `Cargo.toml` · `DEPRECATIONS.md` | FIND-1058 en wave 1 (DEPRECATIONS.md) | la superficie muerta queda deprecada con ventana y `cli_server` conservado como shim hasta migrar sus 29 consumidores | `docs/dev/tasks/FIND-687.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-665 | 2 | `benchmarks/criterion_baseline.json` · `scripts/bench_regression.py` | — | el gate rechaza un baseline PLACEHOLDER y hay baseline real capturado por la maquinaria existente | `docs/dev/tasks/FIND-665.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-405 | 2 | `.github/workflows/ci-rust.yml` (adr-gate) | — | el ADR Gate usa la superficie real de API (`check-api-docs.mjs --changed`) en vez del árbol de paquete | `docs/dev/tasks/FIND-405.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-394 | 3 | `.github/workflows/nightly.yml` · `docs/user/operations/BENCHMARKS.md` | FIND-665 en wave 2 (BENCHMARKS.md) | `canonical_p99` tiene medición acotada en PR o el compile-gate se declara suficiente por escrito | `docs/dev/tasks/FIND-394.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-394 | 3 | `.github/workflows/nightly.yml` · `docs/user/operations/BENCHMARKS.md` | FIND-665 en wave 2 (BENCHMARKS.md) | `canonical_p99` tiene medición acotada en PR o el compile-gate se declara suficiente por escrito | `docs/dev/tasks/FIND-394.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-937 | 3 | `src/storage/engine/get.rs` · `src/sdk/search/lexical.rs` · `src/sdk/serialization/` | FIND-917 en wave 1 (lexical.rs) | el gate relacional corre ANTES del decode de metadata (máscara por filtros) con digest de recall intacto | `docs/dev/tasks/FIND-937.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-308 | 3 | `src/sdk/api/memory.rs` · `src/cli.rs` · `src/cli_handlers/crud.rs` · `vantadb-mcp/src/handlers/tools.rs` | FIND-685 en wave 5 (memory.rs/tools.rs) | `put_batch_certified` emite un recibo verificable por registro y CLI/MCP lo exponen | `docs/dev/tasks/FIND-308.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-510 | 3 | `scripts/verify-release.ps1` | FIND-687 en wave 2 (Cargo.toml) | un umbral de tamaño del `.crate` gatea el release con fixture grande → FAIL | `docs/dev/tasks/FIND-510.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-772 | 4 | `vanta-memory/src/core/{scene,profile}/` · `vanta-memory/src/core/record/l1_writer.rs` · `vanta-memory/examples/lineage_audit.rs` | FIND-756 ya resuelta (5a206d93f) | existe un pase de backfill idempotente (o la decisión escrita de no hacerlo) con evidencia medida | `docs/dev/tasks/FIND-772.md` | 3d | 🟡 no medido | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-263 | 4 | `scripts/docs/check-doc-examples.mjs` · `docs/api/TS_SDK.md` | FIND-917 en wave 1 (docs de search si los toca) | los fences TS de docs/ se validan con el extractor existente (sin typedoc) | `docs/dev/tasks/FIND-263.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-671 | 5 | `src/index/{port_impl,graph/core,graph/types,search/nearest,ivf}.rs` · `benches/hnsw_recall_ef.rs` · `vantadb-python/src/lib.rs` · `src/sdk/search/lexical.rs` | FIND-937 en wave 3 (lexical.rs) | métrica de build y query coinciden (o warn), IVF construye determinista y el sweep m=32 queda medido | `docs/dev/tasks/FIND-671.md` | 3d | 🟡 2-3d | 🟡 Media | 🟧 | ⬜ PENDING |
+| FIND-308 | 3 | `src/sdk/api/memory.rs` · `src/cli.rs` · `src/cli_handlers/crud.rs` · `vantadb-mcp/src/handlers/tools.rs` | FIND-685 en wave 5 (memory.rs/tools.rs) | `put_batch_certified` emite un recibo verificable por registro y CLI/MCP lo exponen | `docs/dev/tasks/FIND-308.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-510 | 3 | `scripts/verify-release.ps1` | FIND-687 en wave 2 (Cargo.toml) | un umbral de tamaño del `.crate` gatea el release con fixture grande → FAIL | `docs/dev/tasks/FIND-510.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-772 | 4 | `vanta-memory/src/core/{scene,profile}/` · `vanta-memory/src/core/record/l1_writer.rs` · `vanta-memory/examples/lineage_audit.rs` | FIND-756 ya resuelta (5a206d93f) | existe un pase de backfill idempotente (o la decisión escrita de no hacerlo) con evidencia medida | `docs/dev/tasks/FIND-772.md` | 3d | 🟡 no medido | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-263 | 4 | `scripts/docs/check-doc-examples.mjs` · `docs/api/TS_SDK.md` | FIND-917 en wave 1 (docs de search si los toca) | los fences TS de docs/ se validan con el extractor existente (sin typedoc) | `docs/dev/tasks/FIND-263.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-671 | 5 | `src/index/{port_impl,graph/core,graph/types,search/nearest,ivf}.rs` · `benches/hnsw_recall_ef.rs` · `vantadb-python/src/lib.rs` · `src/sdk/search/lexical.rs` | FIND-937 en wave 3 (lexical.rs) | métrica de build y query coinciden (o warn), IVF construye determinista y el sweep m=32 queda medido | `docs/dev/tasks/FIND-671.md` | 3d | 🟡 2-3d | 🟡 Media | 🟧 | ✅ COMPLETED |
 | FIND-685 | 5 | `src/sdk/types/record.rs` · `src/sdk/api/memory.rs` · `vantadb-mcp/src/handlers/tools.rs` · `src/server/handlers.rs` | FIND-308 en wave 3 (memory.rs/tools.rs) | `expected_version` opcional en put/batch/MCP con conflicto tipado (409) y all-or-nothing en batch | `docs/dev/tasks/FIND-685.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-320 | 6 | `vanta-memory/src/core/hooks/auto_recall.rs` · `src/rbac.rs` | FIND-772 en wave 4 (vanta-memory) | existe un `retrieve()` unico que compone trust + conflicto + abstención, opt-in y byte-idéntico por default | `docs/dev/tasks/FIND-320.md` | 3d | 🟡 3-5d | 🟡 Media | 🟧 | ⬜ PENDING |
 
@@ -589,3 +590,239 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 
 - **Paso 0 (2026-12-16):** 20/20 digests por subagente read-only en tandas de 5 (Regla 10e). Re-definidas con evidencia: FIND-274, FIND-476 (4 refs), FIND-1011 (calificación refutada: el gitdir es el repo vivo), FIND-1058, FIND-917, FIND-512 (obsoleta en parte), FIND-687 (cli_server refutado), FIND-665, FIND-510, FIND-308, FIND-263, FIND-671, FIND-772, FIND-685, FIND-320. **FIND-756 reemplazada por FIND-937** (ya resuelta en HEAD). El resto: VERIFICADAS.
 - **plan-adjust [2026-12-16]:** FIND-756 → SKIP verificado (implementada en `5a206d93f`; fila del Backlog a retirar al cerrar este plan) y FIND-937 entra en el lote. Las 19 restantes pasan a ✅ DO.
+
+~~~text
+=== RECITATION FIND-476 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-476: refs a DIST-01.md reapuntadas
+Estado: completed
+Última acción: Review P2-01 approve no independiente de modelo (fallback); waiver del owner del run. Commit 0c64465f2: 4 refs a docs existentes, task file no recreado, hold intacto.
+Resultado: OK
+Próxima acción: Wave 0: FIND-193 y FIND-274 en curso; FIND-1011 siguiente
+Contrato: verificacion: rg de DIST-01.md en release-plz/vanta-memory/docs/api -> 0; check-docs 0
+evidencia: 4 refs vivas (no 2), doc borrado a proposito en 2cbe9fe9f
+artefactos: release-plz.toml, vanta-memory/Cargo.toml, vanta-memory/README.md, docs/api/VANTA_MEMORY.md, docs/dev/tasks/complete/FIND-476.md
+invariantes: release=false de wasm y vanta-memory intacto
+deuda: review no independiente de modelo
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-193 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-193: budgetStatus/consumeBudget/campaign_verify_cmd respetan un planFile explícito
+Estado: completed
+Última acción: Commit f683567 en .opencode (3 files, +190/-32): planPath hilado en budget/verify, planFile opcional en verify_cmd, tests RED→GREEN y review P2-01 approve (ronda 3)
+Resultado: OK
+Próxima acción: Ninguna: handoff al orquestador (skill progreso no ejecutable en este carril por zona exclusiva)
+Contrato: verificacion: node --test 3 test files → 87/87 pass; harness contract → 16 checks; review P2-01 → approve. invariantes: findPlanFile sigue loud sin planFile (MEM-51), budget RMW bajo withPlanLock, firmas 2-args compatibles, 36 tools MCP. deuda: resolvePlan mantiene su fallback pre-existente (verify valida localmente); follow-ups low declarados en el task file.
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-274 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-274: task files completed en raiz + duplicados + IDs reusados
+Estado: completed
+Última acción: Review r1 changes-required (task file + baseline) -> resuelto -> cierre fijado por el revisor. Modelo fallback declarado. Commits f33d231e0 + 6b76e565d.
+Resultado: OK
+Próxima acción: Wave 0: FIND-193 y FIND-1011 en review; wave 1 siguiente
+Contrato: verificacion: check-harness-contract 16 checks (ok task-tree), self-test 131/131, check-links 0, check-staged-frontmatter 9/9
+evidencia: 233 completed en raiz -> 0; 8 pares duplicados -> 0; 2 IDs reusados -> 0 (243 violaciones del guard antes)
+artefactos: dev-tools/check-harness-contract.mjs, docs/dev/tasks/**, 12 docs con links reapuntados
+invariantes: resolvers tasks/<ID> con fallback intactos; refs verificadas antes de mover
+deuda: review no independiente de modelo
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1011 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-1011: seccion submodule stale retirada sin tocar el gitdir vivo
+Estado: completed
+Última acción: Review 2 rondas -> approve (modelo fallback declarado, no independiente). Commit 8fe00c759. git config submodule: 2 claves -> 0; .opencode intacto (132 commits, ahead 5).
+Resultado: OK
+Próxima acción: Wave 1: FIND-1058 en curso; FIND-311 siguiente
+Contrato: verificacion: git config --get-regexp '^submodule' -> exit 1; git -C .opencode rev-list --count main -> 132 antes y despues
+evidencia: el gitdir .git/modules/.opencode es el repo VIVO (no residuo); lo stale era la config del padre
+artefactos: docs/dev/tasks/complete/FIND-1011.md (el .git/config no es versionable)
+invariantes: 0 commits perdidos; .opencode/.git y .git/modules/.opencode intocados
+deuda: review no independiente de modelo
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1058 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-1058: ventanas de deprecacion consistentes
+Estado: completed
+Última acción: Review independiente lanzado por el orquestador: APPROVE (contexto fresco, mismo modelo declarado). Commit 7ccff16fe: VantaHeader -> v0.11.0 con proceso breaking, EncryptionStream -> gate VantaFile, fechas 0.8.0/0.9.0 corregidas, 12 markers reconciliados (3 activos + 9 legacy/exentos).
+Resultado: OK
+Próxima acción: Wave 1: FIND-311 y FIND-917 en curso; FIND-512 siguiente
+Contrato: verificacion: check-docs 0, check-links 0, markdownlint 0; version 0.10.0, VantaHeader en golden 2, 12 markers
+evidencia: v0.9.1 no existe (tag ni CHANGELOG); 0.8.0 y 0.9.0 fechados en CHANGELOG
+artefactos: docs/api/DEPRECATIONS.md, docs/dev/tasks/FIND-1058.md
+invariantes: ningun Removal target < v0.11.0 salvo gate justificado; no se remueve API desde docs
+deuda: nit opcional de Context Save Point (frase del delta del indice)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-512 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-512: paths de dependabot existentes
+Estado: completed
+Última acción: Review fresh approve; commit efb74e506; 14/14 directory existen.
+Resultado: OK
+Próxima acción: Wave 2: FIND-687
+Contrato: verificacion: rg vantadb-node|vantadb-ts en dependabot.yml -> 0; contrato 16 checks
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-917 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-917: el soak ANN baja a ~4,5x pero no llega a 2x (ventana ANN particionada)
+Estado: completed
+Última acción: 4a vuelta: re-medicion (3 soak: factor 5,198/5,626/6,715x, per-key 1,733/1,875/2,238x), recall 09029e78e3467e6d (500) y 910a83e19f35d36b (100) reproducidos, techo declarado con evidencia (Flat O(N) bajo flat_threshold=10000), review P2-01 approve, commit 8c155b682
+Resultado: OK
+Próxima acción: ninguna en este carril: archivar task file; registrar la fila follow-up propuesta en el Backlog desde el orquestador
+Contrato: verificacion: `cargo nextest run --profile audit -p vantadb -E 'test(sdk::search)'` -> 162/162 OK; `rustfmt --check` de los 4 ficheros de la zona -> limpio. evidencia: soak 300 turnos -> 5,198/5,626/6,715x (per-key 1,733/1,875/2,238x) con la vara <=2x NO alcanzada; recall `find906_equivalence_probe --keys 500` -> 09029e78e3467e6d y `--keys 100` -> 910a83e19f35d36b, identicos al baseline; a 315 claves el indice es Flat (flat_threshold=10000, config.rs:517) -> O(N) por consulta, y para factor <=2x el per-key tendria que ser <=0,667 (medido 1,73-2,24). artefactos: docs/dev/tasks/FIND-917.md, evals/results/soak_300t_find917_fourth{,_run2,_run3}.json, evals/results/find917_round4_{residue,recall_500,recall_100}.json. invariantes: el recall no empeora (digests identicos); no se toca la conmutacion exact_scan (vector.rs:421) sin re-basar el recall; la particion por pertenencia solo reordena trabajo, el tail mantiene falsos positivos para evitar falsos negativos. deuda: el rojo de fmt/clippy en src/sdk/importers (carril FIND-311) y los gaps de validate-docs-coverage son de otros carriles, no de esta tarea. queda_pendiente: registrar la fila follow-up 're-basar la vara a per-key <=2x o declararla no-aplicable a 300 turnos'.
+Próxima tarea si completa: FIND-311 (si sigue pendiente)
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-687 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-687 - deprecar python/integrations con ventana y documentar el shim cli_server
+Estado: completed
+Última acción: Commit 86a24f717: markers item-level (integrations) y module-level (python), shim cli_server documentado, DEPRECATIONS actualizado. R1 changes-required -> R2 approve.
+Resultado: OK
+Próxima acción: Ninguna: tarea completa. Antes del merge: segunda revision humana o de otro modelo (independencia P2-01 por modelo no satisfecha).
+Contrato: verificacion: cargo clippy -p vantadb --lib --tests -- -D warnings OK; cargo fmt --check OK; cargo nextest run --profile experimental -p vantadb --test integration 1/1; cargo check -p vantadb --features python_sdk OK; cargo check -p vantadb-server -p vanta-memory OK; git diff --stat -- tests/api/public-api.txt vacio
+evidencia:
+  - claim: integrations tiene 57 lineas en el golden y 1 consumidor de codigo | evidencia: tests/api/public-api.txt:4090-4146; tests/logic/integration.rs:11 | confianza: alta
+  - claim: cli_server es shim vivo con 29 ficheros non-md | evidencia: rg -l 'cli_server' --glob '!target' --glob '!*.md' . -> 29 | confianza: alta
+  - claim: python no tiene consumidores | evidencia: rg -l 'vantadb::python|crate::python' --glob '*.rs' . -> 0 | confianza: alta
+  - claim: 17 markers de deprecacion contabilizados | evidencia: rg -o '#\[deprecated' src/ -> 17; docs/api/DEPRECATIONS.md History | confianza: alta
+artefactos: docs/api/DEPRECATIONS.md; docs/dev/tasks/FIND-687.md; src/lib.rs; src/integrations.rs; src/python.rs; src/cli_server.rs; Cargo.toml; tests/logic/integration.rs
+invariantes: integrations sigue funcional durante la ventana (test de certificacion verde); cli_server sigue re-exportando crate::server sin cambios de superficie; public-api.txt intacto; python_sdk sigue declarada mientras exista src/python.rs; default = [cli, fjall, memmap2, fs2, roaring] no se toca
+deuda: remocion fisica de integrations/python y de la feature python_sdk agendada a v0.12.0; migracion de los 29 consumidores de cli_server planificada sin agendar; segunda revision independiente por modelo pendiente antes del merge
+queda_pendiente: el orquestador debe validar el commit 86a24f717 y archivar el task file; push/tag/release es del owner
+Próxima tarea si completa: siguiente tarea de la wave (la maneja el orquestador)
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-665 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-665: baseline criterion PLACEHOLDER -> guard + captura real
+Estado: completed
+Última acción: Steps 1-5 completos: RED reproducido (sintetico y con datos reales), guard placeholder/host implementado, captura real de hnsw_pure/hybrid_queries/stress_test, matriz a-g verificada, review P2-01 approve, commit 37a13253b
+Resultado: OK
+Próxima acción: ninguno (tarea cerrada; proxima Task 11 FIND-394)
+Contrato: verificacion: matriz a-g por shell (campaign_verify_cmd devuelve -1): self-compare 7 stable/0 regresiones; +50% -> has_regression true (exit 1); PLACEHOLDER -> 0 regresiones + exit 2 con --fail-on-placeholder; host ajeno -> new_benchmarks; legacy sin host -> compara
+evidencia:
+  - claim: el seed fabricaba veredictos | evidencia: script de HEAD contra el reporte real -> 5 regresiones critical, max +37092.69% | confianza: alta
+  - claim: baseline real capturado con extract+update-baseline | evidencia: benchmarks/criterion_baseline.json (7 labels, host Windows-AMD64, sin PLACEHOLDER) | confianza: alta
+  - claim: review P2-01 approve por agente distinto | evidencia: ses_d7fcc841effeRgsMJMiy9fXJ3P | confianza: media (mismo modelo por fallback de cuota)
+artefactos: benchmarks/criterion_baseline.json, scripts/bench_regression.py, docs/dev/tasks/FIND-665.md
+invariantes: formato benchmarks del baseline y claves del JSON de compare que consumen los workflows; REGRESSION_THRESHOLD=10 unica copia; BASELINE_PATH fijo
+deuda: ninguna
+queda_pendiente: segunda revision con modelo distinto o humana (el fallback de modelo dejo el review no independiente por modelo); actualizar la fila del plan (el server esta WIP-bloqueado)
+Próxima tarea si completa: FIND-394
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-394 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-394: canonical_p99 nunca se mide en el gate de PR
+Estado: completed
+Última acción: Decisión escrita y aplicada en BENCHMARKS §11 (Q5 resuelto: PR enforcement = compile-gate), review P2-01 approve, commit local 1219fad34
+Resultado: OK
+Próxima acción: ninguno — orquestador: registrar en Backlog/avance y cerrar la fila del plan
+Contrato: canonical_p99 tiene medición acotada en PR o el compile-gate se declara suficiente por escrito: BENCHMARKS.md §11 (:529-533) + actionlint 0 + check-links 0
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-510 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-510: gate de tamaño del .crate en verify-release.ps1 (413 de crates.io)
+Estado: completed
+Última acción: Implementado, verificado y commiteado (0b6c64693): -CratePath + sección 2b con umbral 8 MiB; matriz real 1.76 MiB->0, 11 MiB->1, 8 MiB->0, 8 MiB+1->1, sin crate->0 (SKIP), path inexistente->2; review P2-01 APPROVE.
+Resultado: OK
+Próxima acción: ninguna - tarea cerrada; el orquestador decide la próxima
+Contrato: verificacion: pwsh -NoProfile -File scripts/verify-release.ps1 -Tag v0.9.0 (real) -> ALL GREEN exit 0; matriz de fixtures -> contrato cumplido. evidencia: scripts/verify-release.ps1:338-369, docs/dev/tasks/FIND-510.md. invariantes: exit codes 0/1/2 conservados; include/exclude de Cargo.toml intactos; el modo fixture existente no cambia. deuda: ninguna. queda_pendiente: registro en plan/Backlog lo hace el orquestador; el gate SKIPea en CI porque release-verify.yml solo hace checkout (seguimiento no bloqueante).
+Próxima tarea si completa: ninguna
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-263 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-263: fences TS validados por el gate de doc-examples
+Estado: completed
+Última acción: Review independiente lanzado por el orquestador: APPROVE (26 self-tests, byLang.ts 63, missing TS 0, sonda de metodo inventado -> exit 1). Commit 14749b605.
+Resultado: OK
+Próxima acción: En curso: FIND-308, FIND-772; pendiente FIND-937 (review); luego 671, 685, 320
+Contrato: verificacion: check-doc-examples --json exit 0 (ts 63, missing 0), --self-test 26 PASS, check-links/check-docs 0
+evidencia: script padre vs HEAD sobre arboles identicos: Python/Rust identicos, solo ts:63 nuevo
+artefactos: scripts/docs/check-doc-examples.mjs, docs/dev/workflow/gate-doc-examples.md, docs/dev/tasks/complete/FIND-263.md
+invariantes: budget Python 1 intacto; budget TS 0 como ratchet; fences-firma fragment sin fallar
+deuda: runbook con numeros viejos (253/307 vs 238/277) y budget TS sin override CLI
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-308 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-308: VER-10 restante - write receipts en batches + superficies CLI/MCP
+Estado: completed
+Última acción: Implementado put_batch_certified (+ guards), CLI put --attest [--out], flag attest en memory_put/memory_put_batch, tests SDK/MCP/CLI-out, docs y golden de API. Commit local 5080333a8.
+Resultado: OK
+Próxima acción: ninguna - tarea cerrada; el plan continua con la wave 3 (FIND-394, FIND-937, FIND-510)
+Contrato: verificacion: cargo nextest run -p vantadb --test write_receipts (19/19) + cargo nextest run -p vantadb-mcp -E 'test(receipt)' (2/2) + cargo clippy -p vantadb -p vantadb-mcp --all-targets -- -D warnings + cargo fmt --check -> todos OK. evidencia: claim=put_batch_certified emite un recibo verificable por registro / evidencia=src/sdk/api/memory.rs:2032 + tests/write_receipts.rs:498 / confianza=alta; claim=el wal surface del batch es no-frame honesto (frame compartido, sin hash por registro) / evidencia=src/attestation.rs:1027 / confianza=alta; claim=CLI y MCP exponen attest / evidencia=src/cli.rs Put{attest,out} + vantadb-mcp/src/handlers/tools.rs:2086 / confianza=alta. artefactos: docs/dev/tasks/FIND-308.md, tests/api/public-api.txt. invariantes: WriteReceipt schema v1 intacto; put_batch/put_batch_inner sin cambios de contrato; firma del engine intocada. deuda: bindings Python/WASM/TS sin certificacion (pre-existente, declarada); golden de API editado a mano (validacion final en job nightly). queda_pendiente: remove Backlog row + archive task file (server), push (owner).
+Próxima tarea si completa: FIND-394
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-772 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-772: backfill idempotente de linaje + auditoria medible
+Estado: completed
+Última acción: Review r1 changes-required (2) -> fixes -> approve no independiente de modelo (fallback); waiver del owner del run. Commit 838803d1d: lineage_audit + backfill_lineage, probe 2000 ~128 us/arista.
+Resultado: OK
+Próxima acción: En vuelo: FIND-671; siguientes FIND-685, FIND-320; pendiente review de FIND-937
+Contrato: verificacion: lineage_graph 14/14, vanta-memory 812/812 audit, clippy/fmt limpios
+evidencia: probe 2000 records -> backfill 1999 aristas en 255 ms; 2a pasada 0 creadas; audit post without=0 duplicated=0
+artefactos: vanta-memory/src/core/record/l1_writer.rs, examples/lineage_audit.rs, tests/lineage_graph.rs, docs/dev/tasks/FIND-772.md
+invariantes: no backfill en reads; idempotencia probada en 2 pasadas
+deuda: duplicated puede sobre-reportar arista colgante (declarado); review no independiente de modelo
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-671 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-671: ANN quality/determinism — metric warn, IVF determinista, sweep m=32 medido
+Estado: completed
+Última acción: 4 steps completados: sort determinista en collect_entries (+test RED/GREEN), warn build!=query en HNSW (+test), knobs RECALL_M/RECALL_EFC con m=32 medido (0.9195 vs 0.8375 @ ef=10), partial select lexical medido y descartado. Commit local 7945e4c20.
+Resultado: OK
+Próxima acción: ninguna: handoff al orquestador (plan wave 5 sigue con FIND-685)
+Contrato: verificacion: cargo nextest run -p vantadb --lib -E 'test(ivf) or test(hnsw)' → 62/62 pass; cargo nextest run -p vantadb --lib --no-fail-fast → 2963/2964 (1 fallo PRE-EXISTENTE: index::core::tests::deserialize_truncated_never_panics, archivo no modificado); clippy --all-targets -D warnings → limpio; fmt --check → limpio. evidencia: claim=el build IVF itera DashMap sin ordenar y seed=42 no basta / evidencia=src/index/ivf.rs:72-86 + BENCHMARKS §14:1200-1208 + RED del test / confianza=alta; claim=m=32 mejora recall / evidencia=0.9195 vs 0.8375 @ ef=10 (docs/dev/tasks/FIND-671.md §Mediciones) / confianza=alta. artefactos: src/index/ivf.rs, src/index/search/nearest.rs, benches/hnsw_recall_ef.rs, docs/dev/tasks/FIND-671.md, docs/index.md. invariantes: wire format IVF intacto; scoring HNSW sin cambio; flat_threshold intacto. deuda: métrica de build no expuesta en Config (fuera de zona); partial select descartado con medición; warn-once diferido. queda_pendiente: review no independiente de modelo (fallback) → segunda revisión con modelo distinto o humana; avance en core-engine.md lo registra el orquestador.
+Próxima tarea si completa: FIND-685
+=== END RECITATION ===
+~~~

@@ -2893,3 +2893,15 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** rechazar un candidato por la proyeccion del header ANTES de decodificar su metadata (mascara por filtros, una vez por pata), sin perder hits: `bitset == 0` (todo almacen publicado) y `mask == 0` nunca rechazan.
 - **Resultado:** `get_many_where(ids, mask, gate)`; header leido antes del payload con offset-only (`lookup_index_offset`). Medido con el arnes `--distinct --no-fill` (80 patas, 346 claves): payloads decodificados **4 725 -> 330** (-93 %), decode **84,3 -> 12,9 us/pata**, precio del header **+23 us/pata**, neto **-48,5 us/pata**. Recall `09029e78e3467e6d` identico antes y despues. 5 tests `find937` + 171 `sdk::search`/`find935` verde.
 - **Commit:** (este commit)
+
+### FIND-671: ANN quality y determinismo (IVF ordenado, metric warn, m=32 medido)
+- **Fecha:** 2026-12-16
+- **Objetivo:** IVF construye igual con cualquier orden de inserts (sort por id antes del shuffle) y el perfil m=32 queda medido (0.9195 vs 0.8375 @ef=10).
+- **Resultado:** ✅
+- **Commit:** 7945e4c20
+
+### FIND-772: backfill idempotente de linaje + auditoria
+- **Fecha:** 2026-12-16
+- **Objetivo:** `lineage_audit --json` medible y `backfill_lineage` idempotente (~128 us/arista en probe de 2k records), sin backfill en reads.
+- **Resultado:** ✅
+- **Commit:** 838803d1d
