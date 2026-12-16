@@ -85,6 +85,19 @@
   commit that is NOT provably ours is reported as "nothing of yours was
   committed" and exits 6 — never 0.
 
+  FIND-926 — A FAILED EXPECTATION IS ROLLED BACK, AND THE MESSAGE SAYS ONLY WHAT
+  WAS MEASURED. The expectations are checked AFTER the commit exists (moving the
+  check before `commit-tree` is still declared debt: docs/dev/tasks/FIND-926.md).
+  When one fails the ref is restored with the same compare-and-swap idiom as the
+  FIND-778 restore (`git update-ref HEAD <old> <new>`): the commit stays
+  ORPHANED (harmless, `git gc` collects it) and the branch does not gain a commit
+  that does not satisfy its own message. The rollback can FAIL too (a peer moves
+  HEAD during the verification, a lock, an I/O error), so HEAD is re-read after
+  it: the script prints "rolled back" only when the CAS actually returned 0, and
+  otherwise names the real HEAD, the orphaned commit and the manual command,
+  exiting 5. Seven commits on 2026-12-03 were created and then reported FAILED;
+  each one cost another commit because `amend` is forbidden.
+
   WHEN NOT TO USE IT: interactive staging (`git add -p`) or any commit that must
   carry what is ALREADY staged in the shared index; merge commits (MERGE_HEAD
   must be in the index, and this seeds from a single tree); `--amend` (out of
@@ -191,7 +204,9 @@
   not created (malformed expectation, a hook refusal, or an I/O failure) · 3
   commit ok but the SHARED index refresh failed · 4 commit
   REFUSED by the FIND-778 result guards (nothing was created, or HEAD was
-  restored) · 5 restore itself failed · 6 REFUSED but HEAD is another lane's
+  restored) · 5 restore itself failed: HEAD still holds the commit and the
+  message prints the real HEAD plus the manual command (the FIND-778 restore, or
+  the FIND-926 rollback of a failed expectation) · 6 REFUSED but HEAD is another lane's
   commit — or HEAD moved while the hooks ran (kept, never clobbered) ·
   7 AMBIGUOUS expectation: a `-ExpectAbsent` phrase present at more than one
   site, or its single site byte-identical to the parent — an absolute claim that
@@ -1125,6 +1140,66 @@ function Test-BlobIdentity([string]$spec) {
     return 0
 }
 
+# ══ UNDO THE REF MOVE, AND CLAIM ONLY WHAT WAS MEASURED (FIND-926) ══════════
+# The rollback is the same compare-and-swap idiom as the FIND-778 restore, and
+# it can FAIL for the same reasons (a peer moves HEAD while the expectations are
+# checked, a lock, an I/O error). The old code discarded that exit with
+# `2>$null` and printed "HEAD was rolled back" regardless: a message about a
+# rollback nobody had measured. HEAD is re-read here and the sentence follows
+# the measurement; when the CAS did not win, the caller exits 5 (the documented
+# "restore itself failed") and the real HEAD + the manual command are printed.
+function Undo-CommitRef([string]$Why) {
+    & git update-ref -m "rollback ($Why): $Message" HEAD $headBefore $newCommit 2>$null
+    $rollbackExit = $LASTEXITCODE
+    $headNow = "$(& git rev-parse --verify --quiet HEAD 2>$null)".Trim()
+    $ok = $false
+    if (-not $headNow) {
+        # A concurrent process deleted the ref: "HEAD was moved again" would be
+        # a guess, and the CAS target cannot be named.
+        if ($rollbackExit -eq 0) {
+            Write-Host "  the rollback succeeded, but HEAD was deleted afterwards (it is no longer resolvable)." -ForegroundColor Red
+        } else {
+            Write-Host "  ROLLBACK FAILED (git update-ref exit $rollbackExit) and HEAD is no longer resolvable." -ForegroundColor Red
+            Write-Host "    Our commit $newCommit is orphaned; restore by hand: git update-ref HEAD $headBefore" -ForegroundColor Red
+        }
+        return $false
+    }
+    if ($headNow -eq $headBefore) {
+        if ($rollbackExit -eq 0) {
+            Write-Host "  HEAD was rolled back to $($headBefore.Substring(0, 9)) - no commit was added to the branch." -ForegroundColor Yellow
+        } else {
+            # The ref is where we want it, but OUR rollback did not put it there:
+            # claiming the rollback would be the same lie in the other direction.
+            Write-Host "  HEAD is at $($headBefore.Substring(0, 9)), but the rollback update-ref exited $rollbackExit - another process moved it there; nothing of ours remains on the branch." -ForegroundColor Yellow
+        }
+        $ok = $true
+    } elseif ($headNow -eq $newCommit) {
+        Write-Host "  ROLLBACK FAILED (git update-ref exit $rollbackExit): HEAD is still at our commit $newCommit." -ForegroundColor Red
+        Write-Host "    Fix by hand: git update-ref HEAD $headBefore $newCommit" -ForegroundColor Red
+    } elseif ($rollbackExit -eq 0) {
+        # The CAS won and HEAD moved AGAIN right after it: reporting "rolled
+        # back" without the current HEAD would be stale by one race. Whether our
+        # commit is an ancestor or an orphan is NOT claimed: only that it is no
+        # longer the tip.
+        Write-Host "  the rollback succeeded, but HEAD has moved again to $headNow (another lane); our commit $newCommit is no longer the branch tip." -ForegroundColor Yellow
+        $ok = $true
+    } else {
+        Write-Host "  ROLLBACK FAILED (git update-ref exit $rollbackExit): HEAD is at $headNow, another lane's commit." -ForegroundColor Red
+        Write-Host "    Our commit $newCommit is orphaned; do NOT force HEAD back - that would revert their work." -ForegroundColor Red
+    }
+    # The shared index was refreshed BEFORE the verification, i.e. it described
+    # the commit we created. Whatever HEAD is NOW, the index must describe IT:
+    # otherwise any lane's bare `git commit` carries content of a commit that is
+    # no longer on the branch (the FIND-753 hazard, reversed). Refreshing in
+    # every branch keeps that single rule in a single place - it is a no-op when
+    # HEAD still equals the commit the index already has.
+    & git reset -q -- @Paths @extraPaths 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  WARNING: the shared index may still describe $newCommit; fix: git reset -- $((@($Paths) + @($extraPaths)) -join ' ')" -ForegroundColor Red
+    }
+    return $ok
+}
+
 # An uncaught I/O error inside a check would surface as a non-zero exit with the
 # commit already created — and `1` reads as "content", which invites a duplicate.
 # Measured cost of not catching it: the class was right by luck.
@@ -1134,23 +1209,18 @@ try {
     foreach ($e in $ExpectBlob) { Set-FailClass (Test-BlobIdentity $e) }
 } catch {
     Write-Host "ERROR: the verification could not run: $($_.Exception.Message)" -ForegroundColor Red
-    # FIND-926 (2026-12-03): deshacer el `update-ref` antes de salir. El commit
-    # queda huerfano (inocuo; git gc lo recoge) y la rama NO gana un commit que
-    # no cumple lo que su mensaje declara. El 2026-12-03 siete commits se crearon
-    # y luego se rechazaron por una expectativa mal escrita; corregirlos exigio
-    # un commit extra cada uno porque la regla prohibe `amend`.
-    & git update-ref -m "rollback (verification could not run): $Message" HEAD $headBefore $newCommit 2>$null
-    Write-Host "  the commit object exists but the branch was NOT moved: HEAD is back at $($headBefore.Substring(0,9))." -ForegroundColor Yellow
+    # FIND-926: undo the `update-ref` before leaving; see Undo-CommitRef. The
+    # commit stays orphaned and the branch does not gain a commit whose content
+    # was never verified.
+    if (-not (Undo-CommitRef "verification could not run")) { exit 5 }
     exit 8
 }
 
 $expectCount = $ExpectAbsent.Count + $ExpectPresent.Count + $ExpectBlob.Count
 if ($failCount -gt 0) {
-    # FIND-926: mismo rollback que arriba. Sin esto, una expectativa equivocada
-    # deja el commit en la historia y el helper lo dice DESPUES (FIND-926).
-    & git update-ref -m "rollback (expectation unmet): $Message" HEAD $headBefore $newCommit 2>$null
     Write-Host "FAILED: $failCount expectation(s) unmet at $commit (exit class $failExit)." -ForegroundColor Red
-    Write-Host "  HEAD was rolled back to $($headBefore.Substring(0,9)) - no commit was added to the branch." -ForegroundColor Yellow
+    # FIND-926: same rollback as above, same honesty about its result.
+    if (-not (Undo-CommitRef "expectation unmet")) { exit 5 }
     Write-Host "  Inspect the TREE, not a commit: git cat-file -p $treePlanned`:<path>"
     if ($failExit -eq 7) { Write-Host "  class 7 = AMBIGUOUS: the expectation matched text it does not own." -ForegroundColor Yellow }
     if ($failExit -eq 8) { Write-Host "  class 8 = EXPECTATION UNTRUSTWORTHY: fix the expectation, then re-run." -ForegroundColor Yellow }

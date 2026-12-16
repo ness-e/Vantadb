@@ -57,7 +57,7 @@ function Write-Hook([string]$dir, [string]$body) {
     git -C $dir config core.hooksPath ".githooks-test"
 }
 
-function New-TestRepo([string]$name) {
+function New-TestRepo([string]$name, [switch]$WithFrontmatterStub) {
     $dir = Join-Path $ROOT $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     git -C $dir init -q
@@ -67,6 +67,17 @@ function New-TestRepo([string]$name) {
     git -C $dir config core.autocrlf false
     git -C $dir config commit.gpgsign false
     New-Item -ItemType Directory -Force (Join-Path $dir "docs") | Out-Null
+    # The helper validates the frontmatter of every staged docs/*.md with this
+    # repo-relative script. A throwaway repo has no dev-tools/: without the stub
+    # node fails with MODULE_NOT_FOUND and EVERY Backlog scenario aborts with
+    # exit 2 before reaching the guard it tests (measured at HEAD: 10 failed
+    # assertions in 19/19b/19c/19d). Only the scenarios that stage a .md file
+    # get it, so the rest keep their exact path counts. Test setup, not a
+    # weakened check: the frontmatter gate is not what those scenarios measure.
+    if ($WithFrontmatterStub) {
+        New-Item -ItemType Directory -Force (Join-Path $dir "dev-tools") | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir "dev-tools/check-staged-frontmatter.mjs"), "process.exit(0)`n")
+    }
     for ($i = 0; $i -lt 60; $i++) { Set-Content -LiteralPath (Join-Path $dir "docs/file$i.txt") -Value "line $i" -NoNewline }
     git -C $dir add -A
     git -C $dir commit -qm "init"
@@ -645,7 +656,7 @@ $odd = "can" + [char]0x00E7 + "i" + [char]0x00F3 + "n"
     # was still uncommitted. The helper's own expectation passed because it checked
     # its own row.
     Write-Host "`n[19] a commit that retires another lane's Backlog row aborts (FIND-792)" -ForegroundColor Cyan
-    $r19 = New-TestRepo "s19"
+    $r19 = New-TestRepo "s19" -WithFrontmatterStub
     New-Item -ItemType Directory -Force (Join-Path $r19 "docs/dev") | Out-Null
     $bl19 = @"
 | ID | Prioridad |
@@ -677,7 +688,7 @@ $specs = @('docs/dev/Backlog.md::| `FIND-101` |')
     # Precision: the same shape with ONLY its own row removed still commits. The
     # guard must not block normal Backlog work (pre-mortem d).
     Write-Host "`n[19b] a commit that retires only its own row still commits" -ForegroundColor Cyan
-    $r19b = New-TestRepo "s19b"
+    $r19b = New-TestRepo "s19b" -WithFrontmatterStub
     New-Item -ItemType Directory -Force (Join-Path $r19b "docs/dev") | Out-Null
     [IO.File]::WriteAllText((Join-Path $r19b "docs/dev/Backlog.md"), $bl19, $utf8)
     git -C $r19b add -A | Out-Null
@@ -698,7 +709,7 @@ $specs = @('docs/dev/Backlog.md::| `FIND-101` |')
     # 19c (P2-01 round 1, BLOCKER): the guard must key on the STAGED set, not on
     # the argument string. `-Paths docs` stages the Backlog without spelling it.
     Write-Host "`n[19c] -Paths with a DIRECTORY still reaches the Backlog guard" -ForegroundColor Cyan
-    $r19c = New-TestRepo "s19c"
+    $r19c = New-TestRepo "s19c" -WithFrontmatterStub
     New-Item -ItemType Directory -Force (Join-Path $r19c "docs/dev") | Out-Null
     [IO.File]::WriteAllText((Join-Path $r19c "docs/dev/Backlog.md"), $bl19, $utf8)
     git -C $r19c add -A | Out-Null
@@ -716,7 +727,7 @@ $specs = @('docs/dev/Backlog.md::| `FIND-101` |')
     # check saw `| `FIND-102` (blocked) |` as a removal and accused a lane of a row
     # nobody removed.
     Write-Host "`n[19d] a reformatted row is not a retirement" -ForegroundColor Cyan
-    $r19d = New-TestRepo "s19d"
+    $r19d = New-TestRepo "s19d" -WithFrontmatterStub
     New-Item -ItemType Directory -Force (Join-Path $r19d "docs/dev") | Out-Null
     [IO.File]::WriteAllText((Join-Path $r19d "docs/dev/Backlog.md"), $bl19, $utf8)
     git -C $r19d add -A | Out-Null
@@ -748,13 +759,58 @@ $specs = @('docs/dev/Backlog.md::| `FIND-101` |')
     Check ($res20.Out -match "ok blob") "reports the blob identity"
     Check ("$(git -C $r20 rev-parse 'HEAD:docs/file0.txt')".Trim() -eq $oid20) "HEAD carries exactly that blob"
 
+    # 20b (FIND-926): a failed expectation is ROLLED BACK, so HEAD must NOT move.
+    # This check used to assert the opposite ("the commit carries the new bytes"):
+    # written before the rollback existed, it now measures the defect it was
+    # meant to catch.
     $head20 = "$(git -C $r20 rev-parse HEAD)".Trim()
     [IO.File]::WriteAllText((Join-Path $r20 "docs/file0.txt"), "identity marker, changed`n", $utf8)
     $res20b = Invoke-Helper $r20 @("-Message", "test: blob mismatch", "-Paths", "docs/file0.txt",
         "-ExpectBlob", "docs/file0.txt::$oid20")
     Check ($res20b.Code -eq 1) "exit 1 on a blob that is not the declared one (got $($res20b.Code))"
     Check ($res20b.Out -match "BLOB MISMATCH") "names the mismatch with both oids"
-    Check ("$(git -C $r20 rev-parse 'HEAD:docs/file0.txt')".Trim() -ne $oid20) "the commit carries the new bytes"
+    Check ("$(git -C $r20 rev-parse HEAD)".Trim() -eq $head20) "HEAD did not move (the failed expectation was rolled back)"
+    Check ("$(git -C $r20 rev-parse 'HEAD:docs/file0.txt')".Trim() -eq $oid20) "HEAD still carries the verified blob, not the rejected one"
+    Check ($res20b.Out -match "HEAD was rolled back") "says the branch was restored (measured, not assumed)"
+    Check ($res20b.Out -notmatch "OK:") "never prints OK"
+    # The shared index was refreshed before the verification: if the rollback
+    # does not refresh it again it keeps describing the ORPHANED commit and any
+    # lane's bare `git commit` would carry the rejected content (FIND-753 class).
+    Check (@(git -C $r20 diff --cached --name-only).Count -eq 0) "the shared index does not stage the rejected commit"
+
+    # ── Scenario 21: a FAILED rollback is reported, never claimed as done ────
+    # FIND-926: the rollback is a compare-and-swap that CAN fail (a peer moves
+    # HEAD during the verification, a lock, an I/O error). The old code discarded
+    # that exit with `2>$null` and printed "HEAD was rolled back" anyway. Forced
+    # deterministically here: a `git` function refuses ONLY the rollback
+    # update-ref, so HEAD stays on the commit the verification rejected.
+    Write-Host "`n[21] a FAILED rollback is reported honestly (FIND-926)" -ForegroundColor Cyan
+    $r21 = New-TestRepo "s21"
+    $realGit21 = ((Get-Command git).Source) -replace "'", "''"
+    Set-Content -LiteralPath (Join-Path $r21 "docs/file0.txt") -Value "changed" -NoNewline
+    $headBefore21 = "$(git -C $r21 rev-parse HEAD)".Trim()
+    $call21 = @"
+`$realGit = '$realGit21'
+function git {
+    `$a = @(`$args)
+    if (`$a.Count -ge 3 -and "`$(`$a[0])" -eq 'update-ref' -and "`$(`$a[1])" -eq '-m' -and ("`$(`$a[2])" -like 'rollback*')) {
+        Write-Host '(shim) the rollback update-ref is refused on purpose'
+        `$global:LASTEXITCODE = 1
+        return
+    }
+    & `$realGit @a
+}
+& `$helper -Message 'test: rollback fails' -Paths 'docs/file0.txt' -ExpectPresent 'docs/file0.txt::texto que no existe'
+"@
+    $res21 = Invoke-HelperScripted $r21 $call21
+    $headAfter21 = "$(git -C $r21 rev-parse HEAD)".Trim()
+    Check ($res21.Code -eq 5) "exit 5 = the restore itself failed (got $($res21.Code))"
+    Check ($res21.Out -match "ROLLBACK FAILED") "names the failed rollback"
+    Check ($res21.Out -notmatch "HEAD was rolled back") "never claims the branch was restored"
+    Check ($headAfter21 -ne $headBefore21) "HEAD really is still on the rejected commit (the shim did refuse)"
+    Check ($res21.Out -match [regex]::Escape("git update-ref HEAD $headBefore21")) "prints the manual command with the pre-commit SHA"
+    Check ($res21.Out -match [regex]::Escape($headAfter21)) "names the real HEAD"
+    Check ($res21.Out -notmatch "OK:") "never prints OK"
 }
 finally {
     Remove-Item -LiteralPath $ROOT -Recurse -Force -ErrorAction SilentlyContinue
