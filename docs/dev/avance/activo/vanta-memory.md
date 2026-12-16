@@ -683,3 +683,9 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Objetivo:** el text arm del recall híbrido indexaba el `MemoryRecord` JSON completo (claves, ids, `null`, fechas): el ruido estructural era buscable y diluía el contenido en la normalización de longitud de BM25.
 - **Resultado:** ✅ `indexable_text` (`src/text_index.rs`) proyecta el payload a su campo `content` antes de tokenizar, en el único choke point que comparten put (`posting_put_ops`/`doc_stats_put_op`), delete (`posting_delete_ops`→`unique_tokens`) y accounting (`posting_count`), más `record_terms_with_analyzer`; `TEXT_INDEX_SCHEMA_VERSION` 4→5 / 5→6 (keyed +1) con rebuild obligatorio declarado (`ensure_text_index_query_ready` rechaza hasta reconstruir; el rebuild borra la partición y re-deriva). Trade-off declarado: un payload JSON con `content` deja de matchear por otras claves en BM25 (IQL `TextMatch` sigue sobre el payload crudo). RED real (doc_len 63 vs 468 con el mismo content; el registro de ruido se recordaba) → GREEN: text_index 77, lexical 15, recall_core_hybrid 8, vanta-memory 807/807, compat_v090 9/9. Review P2-01 en contexto fresco APPROVE (mismo modelo por fallback de cuota, declarado).
 - **Commit:** fdc4e703b (+ bookkeeping)
+
+### FIND-283: BM25 indexa el contenido, no el JSON entero
+- **Fecha:** 2026-12-15
+- **Objetivo:** proyeccion indexable_text con schema bump y rebuild; RED conductual (doc_len 63 vs 468).
+- **Resultado:** ✅
+- **Commit:** fdc4e703b + 5efcd8cb1

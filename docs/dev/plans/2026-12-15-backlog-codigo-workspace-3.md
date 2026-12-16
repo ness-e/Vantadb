@@ -47,15 +47,15 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1104 | 0 | `src/cli_handlers/wal.rs` · `src/wal_sharded.rs` · `tests/wal_chain_verify.rs` | — | el CLI de verify usa `resolve_shard_count` y el contrato (nunca 0 shards) queda testeado | `docs/dev/tasks/FIND-1104.md` | 1d | 🟢 1-2h | 🟢 Baja | 🟦 | ⏳ EN PROGRESO |
-| FIND-173 | 0 | `.opencode/task-system/mcp/campaign-server.mjs` | — | un spawn fallido se reporta como error con signal/mensaje, nunca como exit `-1` mudo | `docs/dev/tasks/FIND-173.md` | 1d | 🟡 1-2h | 🟡 Media | 🟨 | ⏳ EN PROGRESO |
-| FIND-195 | 0 | `vanta-proxy/src/mem_command.rs` · `src/crypto.rs` | — | `create-skill` redacta el prompt antes de persistirlo y las copias transitorias de clave se zeroizan | `docs/dev/tasks/FIND-195.md` | 1d | 🟢 1h | 🟢 Baja | 🟨 | ⬜ PENDING |
-| FIND-167 | 1 | `.opencode/task-system/mcp/campaign-server.mjs` · `parsers.mjs` | FIND-173 en wave 0 (mismo fichero) | el gate HARD-07 deja trace auditable (modo, contextos, veredicto) y no descarta el resultado del waiver | `docs/dev/tasks/FIND-167.md` | 1d | 🟢 1h | 🟢 Baja | 🟨 | ⬜ PENDING |
-| FIND-283 | 1 | `vanta-memory/src` · `src/text_index.rs` · `src/sdk/serialization/impl_text_index.rs` · `src/sdk/search/lexical.rs` | — | BM25 indexa texto de contenido, no el JSON entero (ruido estructural fuera), con bump de schema y rebuild declarado | `docs/dev/tasks/FIND-283.md` | 3d | 🟢 2-3h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-1042 | 1 | `docs/api/EMBEDDED_SDK.md` | — | el ejemplo documenta la API real (`SceneNodeWrite` + `set/get/delete/list`, campo `name`), sin símbolos inexistentes | `docs/dev/tasks/FIND-1042.md` | 1d | 🟢 2-3h | 🟠 Alta | 🟦 | ⬜ PENDING |
-| FIND-1049 | 1 | `docs/user/operations/GC_TTL.md` · `docs/user/QUICKSTART.md` · `docs/user/operations/EXPERIMENTAL_FEATURES.md` | — | GC_TTL documenta `Vec<u128>` y las guías distinguen superficie del repo vs artefacto publicado | `docs/dev/tasks/FIND-1049.md` | 1d | 🟢 2-3h | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-926 | 2 | `dev-tools/git-commit-isolated.ps1` · `dev-tools/tests/git-commit-isolated.tests.ps1` | — | una expectativa fallida no deja HEAD movido y el mensaje solo dice «rolled back» si el rollback ocurrió | `docs/dev/tasks/FIND-926.md` | 1d | 🟠 2-3h | 🟠 Alta | 🟨 | ⬜ PENDING |
-| FIND-1055 | 2 | `src/index/diskann.rs` | — | un único dueño de las 4 estructuras (actualización atómica) y lecturas concurrentes documentadas | `docs/dev/tasks/FIND-1055.md` | 3d | 🟡 2-3d | 🟢 Baja | 🟧 | ⬜ PENDING |
+| FIND-1104 | 0 | `src/cli_handlers/wal.rs` · `src/wal_sharded.rs` · `tests/wal_chain_verify.rs` | — | el CLI de verify usa `resolve_shard_count` y el contrato (nunca 0 shards) queda testeado | `docs/dev/tasks/FIND-1104.md` | 1d | 🟢 1-2h | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-173 | 0 | `.opencode/task-system/mcp/campaign-server.mjs` | — | un spawn fallido se reporta como error con signal/mensaje, nunca como exit `-1` mudo | `docs/dev/tasks/FIND-173.md` | 1d | 🟡 1-2h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-195 | 0 | `vanta-proxy/src/mem_command.rs` · `src/crypto.rs` | — | `create-skill` redacta el prompt antes de persistirlo y las copias transitorias de clave se zeroizan | `docs/dev/tasks/FIND-195.md` | 1d | 🟢 1h | 🟢 Baja | 🟨 | ✅ COMPLETED |
+| FIND-167 | 1 | `.opencode/task-system/mcp/campaign-server.mjs` · `parsers.mjs` | FIND-173 en wave 0 (mismo fichero) | el gate HARD-07 deja trace auditable (modo, contextos, veredicto) y no descarta el resultado del waiver | `docs/dev/tasks/FIND-167.md` | 1d | 🟢 1h | 🟢 Baja | 🟨 | ✅ COMPLETED |
+| FIND-283 | 1 | `vanta-memory/src` · `src/text_index.rs` · `src/sdk/serialization/impl_text_index.rs` · `src/sdk/search/lexical.rs` | — | BM25 indexa texto de contenido, no el JSON entero (ruido estructural fuera), con bump de schema y rebuild declarado | `docs/dev/tasks/FIND-283.md` | 3d | 🟢 2-3h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-1042 | 1 | `docs/api/EMBEDDED_SDK.md` | — | el ejemplo documenta la API real (`SceneNodeWrite` + `set/get/delete/list`, campo `name`), sin símbolos inexistentes | `docs/dev/tasks/FIND-1042.md` | 1d | 🟢 2-3h | 🟠 Alta | 🟦 | ✅ COMPLETED |
+| FIND-1049 | 1 | `docs/user/operations/GC_TTL.md` · `docs/user/QUICKSTART.md` · `docs/user/operations/EXPERIMENTAL_FEATURES.md` | — | GC_TTL documenta `Vec<u128>` y las guías distinguen superficie del repo vs artefacto publicado | `docs/dev/tasks/FIND-1049.md` | 1d | 🟢 2-3h | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-926 | 2 | `dev-tools/git-commit-isolated.ps1` · `dev-tools/tests/git-commit-isolated.tests.ps1` | — | una expectativa fallida no deja HEAD movido y el mensaje solo dice «rolled back» si el rollback ocurrió | `docs/dev/tasks/FIND-926.md` | 1d | 🟠 2-3h | 🟠 Alta | 🟨 | ✅ COMPLETED |
+| FIND-1055 | 2 | `src/index/diskann.rs` | — | un único dueño de las 4 estructuras (actualización atómica) y lecturas concurrentes documentadas | `docs/dev/tasks/FIND-1055.md` | 3d | 🟡 2-3d | 🟢 Baja | 🟧 | ⏳ EN PROGRESO |
 | FIND-1103 | 2 | `src/storage/engine/delete.rs` (+ `src/wal.rs` solo si la causa lo exige) | FIND-1035 cerrada (sync del WAL antes del checkpoint) | re-medir primero: el test de erasure queda verde con la causa raíz identificada, no silenciado | `docs/dev/tasks/FIND-1103.md` | 1d | 🟢 2-4h | 🟡 Media | 🟧 | ⬜ PENDING |
 | FIND-759 | 3 | `src/**` (barrido ancho de unsafe) · `Cargo.toml` (lints) | — | cada sitio unsafe tiene veredicto registrado y el lint `undocumented_unsafe_blocks` queda como gate warn | `docs/dev/tasks/FIND-759.md` | 3d | 🟡 4-6h | 🟡 Media | 🟨 | ⬜ PENDING |
 | FIND-979 | 3 | `scripts/docs/sync-workspace-version.mjs` · `examples/typescript/package-lock.json` | FIND-980 cerrada (check de links ya extendido) | el lock de examples entra al sync con claves filtradas (sin node_modules) y un negativo lo demuestra | `docs/dev/tasks/FIND-979.md` | 1d | 🟡 2-4h | 🟡 Alta | 🟦 | ⬜ PENDING |
@@ -593,3 +593,142 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 - **Paso 0 (2026-12-15):** 20/20 digests por subagente read-only en tandas de 5. Re-definidas con evidencia: FIND-173 (el `-1` = spawn error), FIND-529 n/a, FIND-979 (ya resuelta por FIND-980; residuo en examples), FIND-759 (conteos derivados 69/57), FIND-926 (rollback ya existe), FIND-941 (parcial), FIND-470 (magnitud refutada), FIND-211 (helpers inexistentes → wontfix), FIND-943 (certificación local), FIND-1062 (cita stale), FIND-1042 (SceneNodePage sí existe), FIND-1103 (causa probable: interacción WAL-sync; re-medir). El resto: VERIFICADAS.
 - **plan-adjust [2026-12-15]:** FIND-1063 (retries) y FIND-1064 (MSRV) quedaron fuera por ser decisiones del owner; entraron FIND-1055 y FIND-470. Las 20 filas restantes pasan a ✅ DO.
 - **Referencias:** norma Clean obligatoria en todas las tareas (`clean-code-clean-architecture.md`, Apéndice V mínimo) + `/cleanCA` del scope al cerrar; routing por tipo en `skills/plan-batch`.
+
+~~~text
+=== RECITATION FIND-173 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: campaign_verify_cmd: un status null se reporta con su causa (signal/mensaje), nunca como exit -1 mudo
+Estado: completed
+Última acción: classifyExecError + catchOnce + respuesta (spawnSignal/spawnMessage) + 5 tests (3 comportamiento, 2 wiring-locks); commit f7343d7 en .opencode
+Resultado: ✅ hardening.test.mjs 23/23 · dir 104/106 (2 fallos pre-existentes ajenos) · Gate H 15/15 ok
+Próxima acción: Carril del plan: alinear 2026-12-15-backlog-codigo-workspace-3.md:123 con la decisión 3 (NOTICED BUT NOT TOUCHING)
+Contrato: spawn fallido se reporta como error con signal/mensaje, nunca como exit -1 mudo
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1104 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1104: CLI de verify con resolve_shard_count y contrato testeado
+Estado: completed
+Última acción: Review fresco APPROVE (0 Critical/Required) tras fixes; commit 279da9ab4. Mutacion num_shards=1 reprodujo el falso verde antes del fix.
+Resultado: OK
+Próxima acción: Ola 0 restante: FIND-195 en curso; FIND-167 en cola
+Contrato: verificacion: wal_chain_verify 6/6, wal_sharded 46/46, wal_chain 12/12; fmt/clippy 0
+evidencia: rg resolve_shard_count en cli_handlers/wal.rs -> 2 (antes 0); mutacion -> shards:[] exit 0
+artefactos: src/cli_handlers/wal.rs, src/wal_sharded.rs, tests/wal_chain_verify.rs, docs/dev/tasks/FIND-1104.md
+invariantes: precedencia y default sin cambio; zona prohibida intacta
+deuda: 3 opcionales/nits documentados en el task file
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-195 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-195: create-skill redacta el prompt antes de persistirlo y se zeroizan las copias transitorias de clave
+Estado: completed
+Última acción: TDD (RED observado), verify multi-crate, cleanCA inline, review APPROVE, commit local aislado e6ac987fe
+Resultado: ✅
+Próxima acción: Ninguna: tarea cerrada; push/tag quedan a instrucción explícita del owner
+Contrato: Con [redact] enabled+Mask el prompt persistido lleva [REDACTED_EMAIL]/[REDACTED_AWS_KEY] y labels, sin crudos; el original solo se sella si hubo masking; copias transitorias zeroizadas y raw_key_bytes devuelve Zeroizing<[u8;32]>
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-167 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-167: trace auditable del gate HARD-07
+Estado: completed
+Última acción: Cerrada: commit .opencode c12ee90 + docs 71283b546; review P2-01 approve en 2a pasada (contexto distinto).
+Resultado: OK
+Próxima acción: Continuar ola 1: FIND-283 en curso; FIND-1042 en cola
+Contrato: verificacion: review-gate 8/8, suite mcp 109/107/2 (2 preexistentes), Gate H 14/14
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-283 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-283: BM25 sobre payload JSON — revisar el campo indexado (calidad del recall híbrido)
+Estado: completed
+Última acción: 4/4 steps ✅; review P2-01 en contexto fresco APPROVE; commits locales fdc4e703b + 5efcd8cb1
+Resultado: OK
+Próxima acción: ninguna (tarea cerrada)
+Contrato: verificacion: cargo nextest run -p vanta-memory --test recall_core_hybrid → 8/8 ✅ · text_index 77/77 ✅ · lexical 15/15 ✅ · vanta-memory 807/807 ✅ · clippy -p vantadb/-p vanta-memory 0 ✅ · fmt ✅ | evidencia: claim: el text arm indexa solo el content declarado y put/delete derivan lo mismo; evidencia: src/text_index.rs:563 indexable_text + f283_delete_removes_exactly_the_put_postings; confianza: alta | artefactos: docs/dev/tasks/FIND-283.md, src/text_index.rs, vanta-memory/tests/recall_core_hybrid.rs | invariantes: payload almacenado intacto; put y delete con la misma función pura; payload sin content byte-idéntico | deuda: opcional 1 (reusar terms en el path de mutación, mitad fuera de zona), opcional 2 (nota de usuario en docs/user/tutorials, fuera de zona) | queda_pendiente: eliminar la fila FIND-283 de docs/dev/Backlog.md (fuera de mi zona) y segunda revisión con modelo distinto si el owner la exige
+Próxima tarea si completa: ninguna
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1042 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1042: EMBEDDED_SDK.md con la API real de scene
+Estado: completed
+Última acción: Review r1 CHANGES-REQUIRED (indice perdia filas, llms 606, evidencia) -> fixes 800fe9c66 -> r2 APPROVE (vanta-review, contexto distinto).
+Resultado: OK
+Próxima acción: Ola 1: FIND-283 en curso; FIND-1049 siguiente
+Contrato: verificacion: gen-index --check 0; check-links 0; entity::scene 7/7
+evidencia: rg scene_node_ en el doc -> 4 hits antes, 0 despues; todos los metodos del doc resuelven a pub fn real
+artefactos: docs/api/EMBEDDED_SDK.md, docs/index.md, llms.txt, docs/dev/tasks/FIND-1042.md
+invariantes: sin cambios en src/; SceneNodePage sigue pinneado y re-exportado
+deuda: code() 'pending' stale en el mismo doc (fuera de scope)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1049 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1049: GC_TTL documenta Vec<u64> donde el código usa Vec<u128>; guías dicen current v0.9.0
+Estado: completed
+Última acción: 5/5 steps: tipos u128 en GC_TTL, versión repo 0.10.0 vs publicado 0.9.0 en QUICKSTART/EXPERIMENTAL, índices regenerados, gates medidos. Commits b32315376 + 2245c0bf7. Review APPROVE (vanta-review, contexto distinto).
+Resultado: OK
+Próxima acción: ninguna (handoff): siguiente tarea de la wave 1 la toma el orquestador
+Contrato: GC_TTL documenta Vec<u128> y las guías distinguen superficie del repo vs artefacto publicado. verificacion: rg 'Vec<u64>|HashSet<u64>|id: u64' GC_TTL.md -> 0; rg 'current v0.9.0' QUICKSTART+EXPERIMENTAL -> 0; check-links exit 0. evidencia: src/gc.rs:30,47,116 (u128); Cargo.toml:868 (0.10.0); git tag v0.10* vacío; ADR-0067. artefactos: docs/user/operations/GC_TTL.md, docs/user/QUICKSTART.md, docs/user/operations/EXPERIMENTAL_FEATURES.md, docs/user/index.md, docs/index.md, llms.txt, docs/dev/tasks/FIND-1049.md. invariantes: pins vantadb-py==0.9.0 intactos. deuda: Cargo.toml:<linea> de EXPERIMENTAL_FEATURES desactualizadas (colateral a FIND-*). queda_pendiente: ninguna.
+Próxima tarea si completa: siguiente tarea de wave 1 en el plan
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1055 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1055: DiskANN con 4 Mutex independientes -> un unico dueno de las 4 estructuras (update atomico) + lecturas concurrentes documentadas
+Estado: in-progress
+Última acción: DISCOVERY completo: diskann.rs leido entero (616L), blast radius mapeado (solo index/mod.rs:114-115), baseline nextest diskann 7/7, medicion 13 .lock() (plan decia 14), task file creado con Regla 0 + spec por evidencia
+Resultado: PARTIAL
+Próxima acción: Step 1 RED: tests de atomicidad (failed add sin bitset huerfano), dos lectores concurrentes, writer exclusivo y stress lector+escritor en src/index/diskann.rs; verify cargo nextest run --profile audit -p vantadb -E 'test(diskann)'
+Contrato: verificacion: pendiente (baseline: cargo nextest run --profile audit -p vantadb -E 'test(diskann)' -> 7 passed). Decision: RwLock<DiskAnnInner> unico dueno (rung 2); ArcSwap descartado por copia O(n) por insert; sin claim de throughput sin medicion
+Próxima tarea si completa: siguiente tarea de wave 2
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-926 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-926: el mensaje del rollback se imprime solo si el rollback ocurrió
+Estado: completed
+Última acción: Undo-CommitRef mide el exit del CAS y relee HEAD antes de afirmar el rollback; índice compartido re-refrescado; escenario 21 nuevo y 20b actualizado; suite 147/147; commit 63b896e24 verificado por contenido
+Resultado: OK
+Próxima acción: ninguna: deuda del reorder (verificar contra $treePlanned antes de commit-tree) declarada en docs/dev/tasks/FIND-926.md
+Contrato: verificacion: pwsh -NoProfile -File dev-tools/tests/git-commit-isolated.tests.ps1 -> exit 0, 147 PASS / 0 FAIL (campaign_verify_cmd devolvió exitCode -1 sin salida: bug intermitente del server)
+evidencia:
+  - claim: sin el refresh del índice post-rollback la assertion nueva falla
+    evidencia: FIND780_HELPER=<variante sin refresh> -> 146 PASS / 1 FAIL ('the shared index does not stage the rejected commit')
+    confianza: alta
+  - claim: contra el helper de HEAD los escenarios nuevos fallan (defecto declarado)
+    evidencia: vanta-review corrió la suite con 16aabdaee -> 142 PASS / 5 FAIL ('never claims the branch was restored', 'exit 5 = the restore itself failed (got 1)')
+    confianza: alta
+  - claim: review P2-01 APPROVE sobre el contenido final BA03B3D8 (helper) / EAC821 (tests)
+    evidencia: sesión de subagente ses_d83e90f66ffe7BkGHhXbp0Y4q8, rondas 1 (CHANGES-REQUIRED) -> 2 (APPROVE) -> 3 (APPROVE del delta de nits)
+    confianza: media (independiente en contexto, no en modelo: mismo modelo por fallback de límite de uso)
+artefactos: dev-tools/git-commit-isolated.ps1, dev-tools/tests/git-commit-isolated.tests.ps1, docs/dev/tasks/FIND-926.md
+invariantes: exit codes 0-9 conservados (5 = restore/rollback fallido); índice privado intacto; nunca amend/rewrite/push; el índice compartido describe HEAD tras el rollback
+deuda: reorder verify-before-commit y la ventana de kill entre update-ref y la verificación (declarados en el task file)
+queda_pendiente: segunda revisión P2-01 con otro modelo o humana (independencia de modelo); archivado del task file si el server lo mueve a complete/
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~

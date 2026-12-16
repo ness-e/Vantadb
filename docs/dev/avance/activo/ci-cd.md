@@ -1786,3 +1786,15 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** que una suite vaciada (0 tests) no pase el required: junit siempre subido + minimo por plataforma fail-closed.
 - **Resultado:** ✅
 - **Commit:** 18a12ed0a
+
+### FIND-173: el spawn error del task-system ya no se enmascara como -1
+- **Fecha:** 2026-12-15
+- **Objetivo:** propagar signal/mensaje y marcar spawnError a cualquier latencia en campaign_verify_cmd.
+- **Resultado:** ✅
+- **Commit:** f7343d7 (.opencode)
+
+### FIND-167: trace auditable del gate HARD-07
+- **Fecha:** 2026-12-15
+- **Objetivo:** review con modo/contextos/veredicto en el trace, waiverRecorded propagado y fromState correcto.
+- **Resultado:** ✅
+- **Commit:** c12ee90 (.opencode) + 71283b546

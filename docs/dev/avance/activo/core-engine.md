@@ -2859,3 +2859,15 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** owners target->listas como fuente unica; borrado 18x (10k) y 74x (50k) mas rapido, property test extendido.
 - **Resultado:** ✅
 - **Commit:** 0cfe18f11
+
+### FIND-1104: CLI de verify con resolve_shard_count y contrato testeado
+- **Fecha:** 2026-12-15
+- **Objetivo:** paridad estructural CLI-MCP en la resolucion de shards del WAL (nunca 0 shards) con test multi-shard.
+- **Resultado:** ✅
+- **Commit:** 279da9ab4
+
+### FIND-195: create-skill redacta el prompt y zeroiza copias de clave
+- **Fecha:** 2026-12-15
+- **Objetivo:** cerrar la fuga de PII del proxy al persistir y limpiar copias transitorias de claves (Zeroizing).
+- **Resultado:** ✅
+- **Commit:** e6ac987fe

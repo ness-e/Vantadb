@@ -3129,3 +3129,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** que los 12 tests de security/security_audit que aceptaban cualquier Result puedan fallar de verdad (Err exacto u Ok con invariante).
 - **Resultado:** ✅
 - **Commit:** 481dad01d
+
+### FIND-926: el mensaje de rollback del helper ahora sigue a la medicion
+- **Fecha:** 2026-12-15
+- **Objetivo:** Undo-CommitRef con exit capturado, HEAD releido, exit 5 si no restauro, y escenario 21 determinista.
+- **Resultado:** ✅
+- **Commit:** 63b896e24

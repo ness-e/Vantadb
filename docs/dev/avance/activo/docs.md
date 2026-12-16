@@ -152,3 +152,15 @@ tags: [vantadb, avance, docs]
 ### Cierres de la ola C (2026-12-06)
 
 - `FIND-1013`
+
+### FIND-1042: EMBEDDED_SDK.md con la API real de scene
+- **Fecha:** 2026-12-15
+- **Objetivo:** el ejemplo usa SceneNodeWrite + set/get/delete/list y el campo name (sin simbolos inexistentes).
+- **Resultado:** ✅
+- **Commit:** fbd72cb22 + 800fe9c66
+
+### FIND-1049: GC_TTL documenta Vec<u128> y las guias separan repo de publicado
+- **Fecha:** 2026-12-15
+- **Objetivo:** alinear el tipo con src/gc.rs y no prometer artefactos no publicados.
+- **Resultado:** ✅
+- **Commit:** b32315376 + 2245c0bf7
