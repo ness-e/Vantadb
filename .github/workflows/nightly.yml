@@ -160,6 +160,9 @@ jobs:
         with:
           swap-mb: 4096
           free-disk: true
+      # FIND-1036: `regression_certification` was excluded from the required
+      # nextest filter and named by NO lane. Mirror of certification.yml's
+      # storage-persistence list (same suite, same serialized run).
       - name: Run storage persistence & recovery tests
         timeout-minutes: 75
         run: >
@@ -181,6 +184,7 @@ jobs:
           --test multi_process_lock
           --test operational_metrics
           --test prefetch_benchmark
+          --test regression_certification
           --
           --test-threads=1
 

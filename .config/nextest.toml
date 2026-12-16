@@ -22,12 +22,33 @@
 # because an excluded guard is the defect; if the budget has to be honoured, the
 # alternative is a dedicated profile selected explicitly, not re-excluding it
 # (see docs/dev/operations/CI_POLICY.md §"Structural exclusions").
+#
+# ── Coverage contract for every exclusion below (FIND-1036) ─────────────────
+# An exclusion CLAIMS the binary runs elsewhere. The claim is only true if a
+# named lane executes it: full binary -> lane -> cadence table in
+# docs/dev/operations/CI_POLICY.md §"Structural exclusions". A new exclusion
+# lands WITH its lane in the same change (the `mcp_tests` defect: excluded and
+# run nowhere, removed 2026-11-30).
+#   certification.yml (weekly Sun 03:00 UTC + dispatch) / nightly.yml (daily),
+#   storage-persistence: backend_tests, storage, durability_recovery,
+#   derived_index_recovery, index_reconstruction, fjall_cold_copy_restore,
+#   property_durability, file_locking_stress, schema_evolution, gc, mmap_index,
+#   mutations, antilocality_layout, tombstone_ann_vstore, multi_process_lock,
+#   operational_metrics, prefetch_benchmark, regression_certification
+#   same workflows, failpoint-tests: chaos_integrity, wal_resilience,
+#   crash_injection · text-index: text_index_recovery
+#   ci-rust.yml required lane: chaos_migration (chaos profile step) ·
+#   concurrency_primitives (promoted 2026-12-15: 6 tests, 0.18-0.20 s
+#   execution, ~1.9 s wall, 3 runs 6/6 passed - under the ~3 min ceiling)
+# The rest are heavy/benchmark suites of certification.yml (other-heavy, hnsw,
+# stress, sift/competitive dispatch-gated) + snapshot-certification.yml; every
+# one is a row of the CI_POLICY table. The `Nextest exclusions are covered by
+# a lane` step in ci-rust.yml checks the textual half mechanically.
 default-filter = """\
 not (package(vantadb) and binary(benchmark_internal)) \
 and not (package(vantadb) and binary(benchmark_datasets)) \
 and not (package(vantadb) and binary(cli_tests)) \
 and not (package(vantadb) and binary(concurrency_parity)) \
-and not (package(vantadb) and binary(concurrency_primitives)) \
 and not (package(vantadb) and binary(derived_index_recovery)) \
 and not (package(vantadb) and binary(durability_recovery)) \
 and not (package(vantadb) and binary(edge_cases)) \

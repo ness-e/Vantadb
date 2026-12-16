@@ -292,10 +292,64 @@ broken or slow by accident. The category tag is rendered in the table column bel
 | `test_malformed_payload_extremely_large` | `tests/security.rs:324` | Ingests a 1MB payload plus 10KB of metadata; same rationale — hostile-input coverage is delegated to fuzzing                                                                                                                | RESOURCE-GUARD | Same                                                                                                         |
 
 **Structural exclusions in `.config/nextest.toml`:** the `default-filter` of the `audit` profile
-additionally excludes ~55 heavy test binaries (stress_protocol, chaos_integrity, wal_resilience,
-sift_validation, competitive_bench, etc.) via package-qualified `not (package(X) and binary(Y))`
-clauses (BND-06 scope-safe form). That list implements the two-tier split documented in this file
-(Fast Gate vs Heavy Certification) and changes only together with `certification.yml`.
+additionally excludes **55** heavy test binaries (measured: `binary(` atoms inside the
+`default-filter` block → 55; it was 56 before `concurrency_primitives` was promoted on 2026-12-15)
+via package-qualified `not (package(X) and binary(Y))` clauses (BND-06 scope-safe form). That list
+implements the two-tier split documented in this file (Fast Gate vs Heavy Certification) and
+changes only together with `certification.yml`.
+
+**Coverage contract for every exclusion (FIND-1036).** An exclusion is a claim that the binary is
+exercised _elsewhere_. The claim is only true if a named lane executes it, so every excluded binary
+maps here to the lane that runs it and when:
+
+| Lane | When | Excluded binaries it executes |
+|------|------|-------------------------------|
+| `certification.yml` `failpoint-tests` / `nightly.yml` `failpoint-tests` | weekly Sun 03:00 UTC + dispatch / daily | `chaos_integrity`, `wal_resilience`, `crash_injection` |
+| `certification.yml` `storage-persistence` / `nightly.yml` `storage-persistence` | weekly + dispatch / daily | `backend_tests`, `storage`, `durability_recovery`, `derived_index_recovery`, `index_reconstruction`, `fjall_cold_copy_restore`, `property_durability`, `file_locking_stress`, `schema_evolution`, `gc`, `mmap_index`, `mutations`, `antilocality_layout`, `tombstone_ann_vstore`, `multi_process_lock`, `operational_metrics`, `prefetch_benchmark`, `regression_certification` |
+| `certification.yml` `text-index` / `nightly.yml` `text-index` | weekly + dispatch / daily | `text_index_recovery` |
+| `certification.yml` `chaos` | weekly + dispatch | `chaos_migration` (also in the required lane, below) |
+| `certification.yml` `memory-concurrency` | weekly + dispatch | `concurrency_parity`, `edge_cases`, `memory_brutality`, `memory_export_import`, `memory_api`, `memory_telemetry`, `fuzz_proptest` |
+| `certification.yml` `other-heavy` | weekly + dispatch | `cli_tests`, `structured_api_v2`, `python_sdk_boundary`, `hybrid_ranking_metrics`, `hybrid_retrieval_quality`, `basic_node`, `hardware_profiles`, `vector_scale_check`, `integration`, `multilingual_tokenizer_integration`, `benchmark_internal`, `mcp_integration`, `e2e`, `benchmarks`, `server` |
+| `certification.yml` `hnsw-validation`, `hnsw-recall`, `stress-protocol`, `multi-namespace-stress`, `security-audit` | weekly + dispatch | `hnsw_validation`, `hnsw_recall_certification`, `stress_protocol`, `multi_namespace_stress`, `security_audit` |
+| `certification.yml` `benchmark-datasets` | weekly + dispatch | `benchmark_datasets`, `glove_dimension_scale` |
+| `certification.yml` `sift-validation` | dispatch + `include_sift` (manual only, default off) | `sift_validation` |
+| `certification.yml` `competitive-bench` | dispatch + `include_competitive` (manual only, default off) | `competitive_bench` |
+| `nightly.yml` `hnsw-validation`, `hnsw-recall` | daily | `hnsw_validation`, `hnsw_recall_certification` |
+| `snapshot-certification.yml` | push/PR filtered to `src/**` + dispatch | `snapshot_certification` |
+| `ci-rust.yml` required lane (`test`, Linux) | every push/PR | `concurrency_primitives` (promoted 2026-12-15) |
+
+`chaos_migration` is also executed by the required Linux lane: the `Feature-gated suite — chaos
+witness` step runs the `chaos` nextest profile with `--ignore-default-filter` (`ci-rust.yml`), which
+is why it appears twice.
+
+**Reachability (measured in the workflow `if:` blocks, not assumed):** apart from the required lane,
+none of these is PR-reachable. `certification.yml` runs weekly (Sunday 03:00 UTC) and on
+`workflow_dispatch` (its `push` trigger is `main` only); `nightly.yml` runs daily on
+schedule/dispatch and never on pull requests; `snapshot-certification.yml` is path-filtered to
+`src/**` on push/PR. On a `develop` push or PR the only lanes that execute are the required ones in
+`ci-rust.yml` — so a binary listed against certification/nightly is covered on that cadence, not on
+every push. That is the declared two-tier design; the required lane is where the always-on coverage
+lives.
+
+**Rules:**
+
+1. A new exclusion lands **with its covering lane** in the same change, and with a row in this table.
+2. A binary excluded from the required filter and executed by no lane is a **defect**, not a
+   judgement call — the `mcp_tests` precedent below is what happens when it is left.
+3. The textual half of the table is checked mechanically: the `Nextest exclusions are covered by a
+   lane` step in `ci-rust.yml` (Linux, required) parses the `default-filter` and fails unless every
+   excluded name appears as `--test <bin>` (any workflow) or as `binary(<bin>)`/`test(<bin>)` inside
+   a step that also passes `--ignore-default-filter` (a selector is intersected with the profile
+   filter otherwise, FIND-186). Declared ceilings: the match is textual, so job-level `if:`
+   expressions are not evaluated (a dead lane still counts), a `--test` mention does not tell
+   `cargo test` from `cargo nextest run`, and `scripts/**` is not scanned.
+4. Promoting a binary to the required lane is a **measured** decision, never a guess: run it on the
+   audit profile first and compare with the ~3 min ceiling this file already uses for exclusion
+   decisions. `concurrency_primitives` was promoted on 2026-12-15 after measuring **6 tests,
+   0.18-0.20 s of execution and ~1.9 s wall** across three consecutive runs (6/6 passed; `ci-windows`
+   profile 0.187 s). `regression_certification` (15 tests, 5.158 s execution / 8 s wall, opens real
+   engines and file locks) was wired into `storage-persistence` instead of promoted, where it runs
+   serialized (`--test-threads=1`) next to its storage siblings.
 
 **`(package(vantadb-mcp) and binary(mcp_tests))` left that list on 2026-11-30, and the reason is a
 defect class, not a preference.** While it was excluded, the two `FIND-908` tests — the ones that
@@ -812,7 +866,9 @@ recovery surfaces in ≤24h instead of ≤7d:
 
 ### 2c. Excluded-binary coverage ledger (FIND-752, 2026-11-26)
 
-The `default-filter` of `.config/nextest.toml` excludes ~55 heavy binaries by name. For six of them
+The `default-filter` of `.config/nextest.toml` excludes 55 heavy binaries by name (the full
+lane contract for all of them is §"Structural exclusions"; this ledger keeps the test-count detail
+for the seven it tracked). For six of them
 the exclusion was _documented but never measured_: nobody had counted how many tests they hold, or
 whether a healthy lane runs them at all. Counted on 2026-11-26 against `gh`, the answer is **154
 tests in the six binaries, of which 118 (77 %) had no lane that executes them** — **0 after

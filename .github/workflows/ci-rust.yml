@@ -821,6 +821,55 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # FIND-1036: an exclusion without a lane is a guard that never runs (the
+      # `mcp_tests` defect: excluded from the filter, executed by no gate). Every
+      # binary excluded from `.config/nextest.toml`'s default-filter must be
+      # executed somewhere, named as a lane selector. The binary -> lane ->
+      # cadence contract is docs/dev/operations/CI_POLICY.md §"Structural exclusions".
+      # Ceilings (declared): the match is textual - job-level `if:` expressions are
+      # not evaluated (a dead lane still counts), a `--test` mention does not tell
+      # cargo test from nextest (the latter is INTERSECTED with the profile filter,
+      # FIND-186), and `scripts/**` is not scanned. Wire binaries by name.
+      - name: Nextest exclusions are covered by a lane (FIND-1036)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t excluded < <(
+            sed -n '/^default-filter = """/,/^"""$/p' .config/nextest.toml \
+              | grep -o 'binary([A-Za-z0-9_]*)' | sed 's/binary(//;s/)//'
+          )
+          if [ "${#excluded[@]}" -eq 0 ]; then
+            echo "::error::no exclusions parsed from .config/nextest.toml - the parser is blind, not the filter empty"
+            exit 1
+          fi
+          # binary()/test() selectors are INTERSECTED with the profile filter, so
+          # they only count inside a step that opts out of it (FIND-186).
+          selector_in_step() {
+            local f
+            for f in .github/workflows/*.yml; do
+              awk -v pat="binary[(]$1[)]|test[(]$1[)]" '
+                /^[[:space:]]*- / { step++ }
+                /^[[:space:]]*#/ { next }
+                $0 ~ pat { hit[step] = 1 }
+                /--ignore-default-filter/ { opt[step] = 1 }
+                END { for (s in hit) if (opt[s]) exit 0; exit 1 }
+              ' "$f" && return 0
+            done
+            return 1
+          }
+          missing=()
+          for b in "${excluded[@]}"; do
+            hits="$(grep -nE -- "--test[[:space:]]+${b}([^A-Za-z0-9_]|$)" .github/workflows/*.yml || true)"
+            if [ -n "$hits" ] && grep -vqE '^[^:]+:[0-9]+:[[:space:]]*#' <<<"$hits"; then continue; fi
+            selector_in_step "$b" || missing+=("$b")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '::error::excluded from the required nextest filter but executed by no lane: %s\n' "${missing[*]}"
+            echo "::error::wire each into certification.yml/nightly.yml or remove its exclusion (contract: docs/dev/operations/CI_POLICY.md Structural exclusions)"
+            exit 1
+          fi
+          echo "${#excluded[@]} excluded binaries, every one covered by a lane"
+
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
