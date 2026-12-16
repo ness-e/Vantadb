@@ -123,6 +123,10 @@ impl Default for GraphAccumulator {
 // SAFETY: GraphAccumulator contains only a DashMap<u128, AtomicU64>, which is
 //         itself Send + Sync. No shared mutable state without synchronization.
 unsafe impl Send for GraphAccumulator {}
+// SAFETY: same invariant as `Send` above: the only field is a
+// `DashMap<u128, AtomicU64>`, which is itself `Sync`, so `&GraphAccumulator`
+// gives other threads only synchronized access (per-entry atomics + the
+// map's own locking). No interior mutability outside those atomics.
 unsafe impl Sync for GraphAccumulator {}
 
 #[cfg(test)]

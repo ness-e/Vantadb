@@ -793,6 +793,9 @@ fn test_layer_align_to_decodes_original_values() {
     let vec_start = h.vector_offset as usize;
     let vec_end = vec_start + h.vector_len as usize * 4;
     let byte_slice = &vfile.mmap_bytes()[vec_start..vec_end];
+    // SAFETY: (test) `byte_slice` spans `vector_len * 4` written bytes starting
+    // at the 4-aligned `vector_offset` of a page-aligned mapping; every bit
+    // pattern is a valid `f32` and `align_to` handles alignment itself.
     let (_, f32_slice, _) = unsafe { byte_slice.align_to::<f32>() };
     assert_eq!(f32_slice.len(), vec.len());
     assert_eq!(

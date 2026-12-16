@@ -79,7 +79,12 @@ pub fn is_process_alive(pid: u32) -> bool {
         }
 
         let mut exit_code: u32 = 0;
+        // SAFETY: `handle` is the non-null handle opened above with
+        // `PROCESS_QUERY_LIMITED_INFORMATION` (the access right this call needs),
+        // and `exit_code` is a valid stack `u32` out-parameter.
         let success = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+        // SAFETY: `handle` is owned by this branch, non-null, and closed exactly
+        // once on every path.
         unsafe { CloseHandle(handle) };
 
         if success != 0 {
@@ -93,6 +98,9 @@ pub fn is_process_alive(pid: u32) -> bool {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         // Signal 0 checks process existence without delivering a signal.
+        // SAFETY: `kill(pid, 0)` only probes the process table (signal 0 is never
+        // delivered); it dereferences no pointer and takes a plain `pid_t`.
+        // `EPERM` below means the process exists but belongs to another user.
         let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
         if res == 0 {
             true

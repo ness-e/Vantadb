@@ -305,6 +305,11 @@ impl CPIndex {
         self.vector_dim = new_index.vector_dim;
 
         let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        // SAFETY: `path` was just rewritten atomically at `:290` (tmp + rename),
+        // so the file is complete (`data.len()` bytes) and is reopened read+write
+        // here; `map_mut` validates the length internally. The fresh mapping
+        // replaces the previous one at `:315`, so no other writable mapping of
+        // the same region stays alive, and `file` outlives the mapping it backs.
         let new_mmap = unsafe { MmapMut::map_mut(&file)? };
         if let IndexBackend::MMapFile { ref mut mmap, .. } = self.backend {
             *mmap = Some(new_mmap);

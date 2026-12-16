@@ -875,17 +875,21 @@ pub struct File {
     pub cipher: Option<Cipher>,
 }
 
-// SAFETY: File owns a `File` handle, a `FileMap` (Mmap/MmapMut/AlignedBytes),
-// a `PathBuf`, and an `AtomicBool` — all of which are `Send`. The mmap pointers
-// are managed by the memmap2 crate or the in-memory/shim buffers (AlignedBytes,
-// `unsafe impl Send + Sync` above), all `Send + Sync`. The cipher field (behind
-// `#[cfg(feature = "encryption")]`) is Send by construction, and so is the
-// decrypted-node cache (a `Mutex` over an `LruCache` of `Arc<AlignedBlob>`). No
-// mutable aliasing crosses threads because all mutations go through `&mut self`
-// or the storage engine's locks.
+// SAFETY: `File` is `Send`: every field is an owned value or a synchronization
+// primitive — `Option<StdFile>`, `FileMap` (memmap2's `Mmap`/`MmapMut` are
+// `Send`, and `AlignedBytes` asserts it above), `PathBuf`, scalar fields, and,
+// under `encryption`, `Arc<VFileCrypto>`, `Mutex<DecryptCache>`,
+// `OnceLock<SegmentMirror>` and `Option<Cipher>` (owned key bytes,
+// `crypto.rs:706-712`). The mmap pointers are managed by memmap2 or by the
+// owned aligned buffers. This is a trust-me invariant: the compiler cannot
+// check it, and no field is `!Send` by design. No mutable aliasing crosses
+// threads because all mutations go through `&mut self` or the engine's locks.
 unsafe impl Send for File {}
-// SAFETY: same reasoning — all fields are Sync-safe, and the engine serializes
-// read-write access through `RwLock<File>`.
+// SAFETY: `File` is `Sync` for the same field-by-field reasoning: the owned
+// values are `Sync`, `memmap2` declares its mappings `Sync`, and
+// `Mutex`/`OnceLock`/`Arc` synchronize their contents. The engine serializes
+// read-write access through `RwLock<File>`. Trust-me invariant, not
+// compiler-checked (confidence: medium).
 unsafe impl Sync for File {}
 
 impl File {

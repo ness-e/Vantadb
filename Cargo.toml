@@ -823,6 +823,12 @@ manual_clamp = "allow"
 unnecessary_cast = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
+# FIND-759: every `unsafe` (block, impl) states its invariant in a
+# `// SAFETY:` comment (core-engine.md R-4). Warn-first: the per-site
+# verdicts live in docs/dev/tasks/FIND-759.md (archived under complete/).
+# The verify gate runs clippy with `-D warnings`, so a new undocumented
+# `unsafe` fails the gate instead of accumulating silently.
+undocumented_unsafe_blocks = "warn"
 
 # FIND-58: `getrandom_03` is a pure feature-unification alias (never `use`d)
 # — same rationale as `vantadb-wasm`'s `[package.metadata.cargo-machete]`.

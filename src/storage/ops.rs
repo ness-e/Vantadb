@@ -602,6 +602,9 @@ mod tests {
         let start = header.vector_offset as usize;
         let end = start + data.len() * 8;
         let raw = &vstore.mmap_bytes()[start..end];
+        // SAFETY: (test) every bit pattern is a valid `u64`; `align_to` handles
+        // alignment itself (misaligned head/tail go to the prefix/suffix), so the
+        // middle slice is a valid reinterpretation of initialized bytes.
         let (_, u64_slice, _) = unsafe { raw.align_to::<u64>() };
         assert_eq!(u64_slice, data.as_ref());
     }
@@ -672,6 +675,9 @@ mod tests {
         let start = header.vector_offset as usize;
         let end = start + data.len() * 4;
         let raw = &vstore.mmap_bytes()[start..end];
+        // SAFETY: (test) every bit pattern is a valid `f32`; `align_to` handles
+        // alignment itself, so the middle slice is a valid reinterpretation of
+        // initialized bytes.
         let (_, f32_slice, _) = unsafe { raw.align_to::<f32>() };
         assert_eq!(f32_slice, data.as_slice());
     }

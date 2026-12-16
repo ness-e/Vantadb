@@ -561,6 +561,9 @@ impl Drop for AlignedBytes {
 // shared unsafely; there is no interior mutability. So sharing across threads
 // (`Sync`) and transferring ownership (`Send`) are both sound.
 unsafe impl Send for AlignedBytes {}
+// SAFETY: same as `Send` above: `AlignedBytes` uniquely owns its allocation,
+// has no interior mutability (mutation requires `&mut self`), and only hands
+// out slices over that owned buffer, so `&AlignedBytes` is safe to share.
 unsafe impl Sync for AlignedBytes {}
 
 #[cfg(test)]
@@ -651,6 +654,9 @@ mod tests {
             .unwrap();
         file.set_len(256).unwrap();
 
+        // SAFETY: (test) the file was created and sized to 256 bytes above; the
+        // shim's `map_mut` mirrors memmap2's `# Safety` contract and only reads
+        // the file into an owned aligned buffer.
         let mut mmap = unsafe { MmapMut::map_mut(&file).unwrap() };
         let payload: Vec<u8> = (0..256usize).map(|i| (i % 251) as u8).collect();
         mmap.copy_from_slice(&payload);
