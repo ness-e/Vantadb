@@ -296,6 +296,15 @@ export function transformReleaseManifest(text, newVersion) {
 // entradas tambien son propias: si quedan viejas, el tarball publicado
 // describe un paquete local que ya no existe con esa version. Se etiquetan
 // para que el drift diga QUE entrada quedo vieja, no solo un numero.
+// FIND-979: una clave de `packages` es propia solo si es la ruta de un paquete
+// del workspace (`../native`, `../../vantadb/ts`). npm tambien materializa el
+// arbol de dependencias del paquete enlazado bajo `<ruta>/node_modules/<dep>`:
+// esas claves empiezan con ".." igual, pero llevan versiones de TERCEROS. Parse
+// y transform comparten este criterio para que no puedan divergir.
+function isOwnPathKey(key) {
+  return key.startsWith("..") && !key.split("/").includes("node_modules");
+}
+
 function nodeLockOwnVersions(text) {
   let lock;
   try {
@@ -312,7 +321,7 @@ function nodeLockOwnVersions(text) {
     own.push({ label: 'packages[""]', version: rootEntry.version });
   }
   for (const [key, entry] of Object.entries(lock.packages ?? {})) {
-    if (key.startsWith("..") && isVersion(entry?.version)) {
+    if (isOwnPathKey(key) && isVersion(entry?.version)) {
       own.push({ label: key, version: entry.version });
     }
   }
@@ -340,9 +349,10 @@ export function transformNodeLockJson(text, newVersion) {
   const ownEntry = lock.packages?.[""];
   if (ownEntry && typeof ownEntry === "object") ownEntry.version = newVersion;
   // FIND-980: mismas entradas que lee nodeLockOwnVersions (claves de ruta
-  // "..*"); solo se reescribe la version que YA existe, nunca se inventa.
+  // "..*", sin subarboles node_modules); solo se reescribe la version que YA
+  // existe, nunca se inventa.
   for (const [key, entry] of Object.entries(lock.packages ?? {})) {
-    if (key.startsWith("..") && entry && typeof entry === "object") {
+    if (isOwnPathKey(key) && entry && typeof entry === "object") {
       if (typeof entry.version === "string") entry.version = newVersion;
     }
   }
@@ -551,6 +561,18 @@ export function buildTargetSpecs(workspaceVersion, internalCrates = INTERNAL_CRA
     transform: transformNodeLockJson,
   });
 
+  // FIND-979: el lock de examples tambien declara paquetes del workspace
+  // (deps `file:` a vantadb/ts y wasm/pkg-node, `examples/typescript/package.json`).
+  // Comparte parse/transform con el del ts: isOwnPathKey descarta su arbol
+  // `../../vantadb/native/node_modules/<dep>` (cientos de versiones de terceros).
+  specs.push({
+    name: "examples/typescript/package-lock.json",
+    relPath: "examples/typescript/package-lock.json",
+    expected: workspaceVersion,
+    parse: parseNodeLockVersion,
+    transform: transformNodeLockJson,
+  });
+
   specs.push({
     name: "Cargo.toml [workspace.dependencies]",
     relPath: "Cargo.toml",
@@ -713,6 +735,33 @@ export function selfTest() {
       "linked package version not bumped",
     );
     assert(out.includes('"link": true'), "link marker lost");
+  });
+
+  // 9d. FIND-979: una clave de ruta que atraviesa `node_modules` NO es propia.
+  // npm materializa el arbol de dependencias de un paquete enlazado bajo
+  // `../<pkg>/node_modules/<dep>`: cientos de claves que tambien empiezan con
+  // "..". Sin este filtro, --check reporta drift falso masivo y --write
+  // reescribe versiones de terceros.
+  check("package-lock.json: a node_modules subtree under a path key is not own", () => {
+    const fixture =
+      '{\n  "name": "examples",\n  "packages": {\n    "../native": {\n      "name": "vantadb-node",\n      "version": "0.9.0"\n    },\n    "../native/node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
+    assert(
+      parseNodeLockVersion(fixture) === "0.9.0",
+      `third-party entry leaked into own versions: got ${parseNodeLockVersion(fixture)}`,
+    );
+    const out = transformNodeLockJson(fixture, "0.9.0");
+    assert(
+      out.includes('"../native/node_modules/dep": {\n      "version": "0.8.0"'),
+      "third-party version was rewritten",
+    );
+    const onlyNested =
+      '{\n  "name": "x",\n  "packages": {\n    "../native/node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
+    assert(
+      parseNodeLockVersion(onlyNested) === null,
+      `a lock with only nested path keys cannot be judged (null), got ${parseNodeLockVersion(
+        onlyNested,
+      )}`,
+    );
   });
 
   check('package-lock.json: leaves dependency versions alone when root "version" is absent', () => {
@@ -1002,6 +1051,13 @@ export function selfTest() {
       !names.includes("vantadb/wasm/threads-kernel/Cargo.lock"),
       "threads-kernel lock must stay out (no internal entry; own 0.1.0 version)",
     );
+  });
+
+  check("node lock: buildTargetSpecs covers both workspace node locks", () => {
+    const names = buildTargetSpecs("0.10.0").map((s) => s.relPath);
+    for (const p of ["vantadb/ts/package-lock.json", "examples/typescript/package-lock.json"]) {
+      assert(names.includes(p), `missing node lock spec ${p}`);
+    }
   });
 
   const failed = results.filter((r) => !r.ok);
