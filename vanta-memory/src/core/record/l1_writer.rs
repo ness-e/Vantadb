@@ -10,9 +10,10 @@
 //! Persistence goes through the VantaDB SDK (Principio 2) — namespace
 //! `l1/<session>`, key = record id, payload = serialized `MemoryRecord`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use serde::Serialize;
 use thiserror::Error;
 
 use vantadb::error::Error;
@@ -898,6 +899,395 @@ fn type_name(memory_type: MemoryType) -> &'static str {
         MemoryType::WorkMethod => "work_method",
         MemoryType::WorkArtifact => "work_artifact",
     }
+}
+
+// ── Lineage census + backfill (FIND-772, the debt ADR-0066 D8 leaves open) ──
+
+/// Node family a declared parent belongs to: the two the lineage sites link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParentKind {
+    /// A record of the session's `l1/` namespace.
+    L1Record,
+    /// A scene block of the session's `scene/` namespace.
+    Scene,
+}
+
+/// One parent a record declares: the id as persisted plus where to address it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeclaredParent {
+    kind: ParentKind,
+    id: String,
+}
+
+/// Declared parent ids of a stored record, deduplicated.
+///
+/// The union of every provenance the write sites persist **and materialize as
+/// `derived_from`**: the v2 `derived_from` field, `derived_from` metadata
+/// (scene/persona/profile), `source_episode_ids` metadata (L1 records), the
+/// payload's `source_message_ids` (L1's second list, the batch path included)
+/// and the persona payload's `source_scene_names` (the persona → scene edges).
+///
+/// `triplets/` records are excluded on purpose: they persist
+/// `source_episode_ids` as provenance for export, but their write path
+/// materializes lineage as subject → object predicate edges, never
+/// `derived_from` (`ontology/mod.rs`), so counting them would report a gap no
+/// pass may close.
+fn declared_parents(record: &vantadb::sdk::MemoryRecord) -> Vec<DeclaredParent> {
+    fn push_unique(parents: &mut Vec<DeclaredParent>, kind: ParentKind, id: &str) {
+        if id.is_empty()
+            || parents
+                .iter()
+                .any(|seen| seen.kind == kind && seen.id == id)
+        {
+            return;
+        }
+        parents.push(DeclaredParent {
+            kind,
+            id: id.to_string(),
+        });
+    }
+
+    let mut parents: Vec<DeclaredParent> = Vec::new();
+    if record.namespace.starts_with("triplets/") {
+        return parents;
+    }
+    for id in &record.derived_from {
+        push_unique(&mut parents, ParentKind::L1Record, id);
+    }
+    for key in ["derived_from", "source_episode_ids"] {
+        if let Some(Value::ListString(ids)) = record.metadata.get(key) {
+            for id in ids {
+                push_unique(&mut parents, ParentKind::L1Record, id);
+            }
+        }
+    }
+    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&record.payload) {
+        if let Some(ids) = payload.get("source_message_ids").and_then(|v| v.as_array()) {
+            for id in ids.iter().filter_map(|v| v.as_str()) {
+                push_unique(&mut parents, ParentKind::L1Record, id);
+            }
+        }
+        if let Some(names) = payload.get("source_scene_names").and_then(|v| v.as_array()) {
+            for name in names.iter().filter_map(|v| v.as_str()) {
+                push_unique(&mut parents, ParentKind::Scene, name);
+            }
+        }
+    }
+    parents
+}
+
+/// Every record of a namespace, paged: all versions and quarantined records
+/// included (this is a census, not a retrieval).
+fn list_namespace_records(
+    db: &Embedded,
+    ns: &str,
+) -> Result<Vec<vantadb::sdk::MemoryRecord>, L1Error> {
+    use vantadb::sdk::MemoryListOptions;
+
+    let mut records = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = db.list(
+            ns,
+            MemoryListOptions {
+                limit: 1000,
+                cursor,
+                include_quarantined: true,
+                ..Default::default()
+            },
+        )?;
+        records.extend(page.records);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(records)
+}
+
+/// Session key a memory namespace belongs to, when it carries one.
+///
+/// Lineage parents are records of the child's session, so the session is all
+/// that is needed to address them; `profile/…` carries no session (see
+/// [`ParentResolver::resolve`]).
+fn namespace_session(ns: &str) -> Option<&str> {
+    ["l1/", "scene/", "persona/"]
+        .iter()
+        .find_map(|prefix| ns.strip_prefix(prefix))
+        .filter(|session| !session.is_empty())
+}
+
+/// Index of every L1 record key → node ids, for parents of records whose
+/// namespace carries no session.
+fn index_l1_records(db: &Embedded) -> Result<BTreeMap<String, Vec<u128>>, L1Error> {
+    let mut index: BTreeMap<String, Vec<u128>> = BTreeMap::new();
+    for ns in db.list_namespaces()? {
+        if !ns.starts_with("l1/") {
+            continue;
+        }
+        for record in list_namespace_records(db, &ns)? {
+            index
+                .entry(record.key.clone())
+                .or_default()
+                .push(record.node_id);
+        }
+    }
+    Ok(index)
+}
+
+/// [`index_l1_records`], built once per pass and cached.
+fn l1_index_cached<'a>(
+    db: &Embedded,
+    cache: &'a mut Option<BTreeMap<String, Vec<u128>>>,
+) -> Result<&'a BTreeMap<String, Vec<u128>>, L1Error> {
+    if cache.is_none() {
+        *cache = Some(index_l1_records(db)?);
+    }
+    Ok(cache.get_or_insert_with(BTreeMap::new))
+}
+
+/// Address resolution shared by the census and the backfill.
+struct ParentResolver<'a> {
+    db: &'a Embedded,
+    l1_index: Option<BTreeMap<String, Vec<u128>>>,
+}
+
+impl ParentResolver<'_> {
+    fn new(db: &Embedded) -> ParentResolver<'_> {
+        ParentResolver { db, l1_index: None }
+    }
+
+    /// Forward `derived_from` targets of a node (reverse halves excluded).
+    fn forward_derived_targets(&self, node_id: u128) -> Result<Vec<u128>, L1Error> {
+        Ok(self
+            .db
+            .get_node(node_id)?
+            .map(|node| {
+                node.edges
+                    .iter()
+                    .filter(|edge| !edge.reverse && edge.label == "derived_from")
+                    .map(|edge| edge.target)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// The node a declared parent resolves to, if it exists.
+    ///
+    /// With a session, the same namespace pair the write sites use: L1 records
+    /// in `l1/<session>`, scenes in `scene/<session>`. Without one (scoped
+    /// persona), an L1 parent resolves through the unique homonym of the
+    /// `l1/*` index only — linking to every namesake would cross sessions; a
+    /// scene parent cannot be addressed and stays unresolved.
+    fn resolve(
+        &mut self,
+        session: Option<&str>,
+        parent: &DeclaredParent,
+    ) -> Result<Option<u128>, L1Error> {
+        let parent_key = sanitize_key(&parent.id);
+        let target = match (parent.kind, session) {
+            (ParentKind::L1Record, Some(session)) => Some(vantadb::sdk::memory_node_id(
+                &l1_namespace(session),
+                &parent_key,
+            )),
+            (ParentKind::Scene, Some(session)) => Some(vantadb::sdk::memory_node_id(
+                &crate::core::scene::scene_namespace(session),
+                &parent_key,
+            )),
+            (ParentKind::L1Record, None) => {
+                let index = l1_index_cached(self.db, &mut self.l1_index)?;
+                match index.get(&parent_key).map(Vec::as_slice) {
+                    Some([only]) => Some(*only),
+                    _ => None,
+                }
+            }
+            (ParentKind::Scene, None) => None,
+        };
+        match target {
+            Some(target) if self.db.get_node(target)?.is_some() => Ok(Some(target)),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// One namespace's share of a [`LineageAudit`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NamespaceLineage {
+    /// Records listed in the namespace.
+    pub records: usize,
+    /// Records that declare at least one parent.
+    pub declared: usize,
+    /// `declared` records whose resolvable parents all carry an edge.
+    pub with_derived: usize,
+    /// `declared` records with some, but not all, resolvable parents linked.
+    pub partial: usize,
+    /// `declared` records with a resolvable parent and no edge at all.
+    pub without: usize,
+    /// `declared` records with no resolvable parent (e.g. raw L0 turns): no
+    /// pass can ever link them, by design.
+    pub unlinkable: usize,
+    /// Records with more forward edges than resolvable parents (D7 symptom).
+    pub duplicated: usize,
+    /// Declared parents that do not resolve to a node (by-design L0 turns,
+    /// `Hard`-forgotten records, ambiguous homonyms).
+    pub unresolved_parents: usize,
+}
+
+/// Read-only census of declared lineage vs materialized `derived_from` edges
+/// (FIND-772).
+///
+/// Counts every record of every namespace. A record is `declared` when
+/// [`declared_parents`] is non-empty; each parent is resolved with the same
+/// addressing the write sites use ([`ParentResolver`]) and the edges are read
+/// from the graph (`get_node`), never from the write log.
+/// `declared = with_derived + partial + without + unlinkable`, and
+/// `unlinkable`/`unresolved_parents` separate the by-design cases from the
+/// real gap, so a converged database reads `without = 0, partial = 0`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LineageAudit {
+    /// Records listed across all namespaces.
+    pub records: usize,
+    /// Records that declare at least one parent.
+    pub declared: usize,
+    /// `declared` records whose resolvable parents all carry an edge.
+    pub with_derived: usize,
+    /// `declared` records with some, but not all, resolvable parents linked.
+    pub partial: usize,
+    /// `declared` records with a resolvable parent and no edge at all.
+    pub without: usize,
+    /// `declared` records with no resolvable parent: no pass can link them.
+    pub unlinkable: usize,
+    /// Records with more forward edges than resolvable parents (D7 symptom).
+    pub duplicated: usize,
+    /// Declared parents that do not resolve to a node.
+    pub unresolved_parents: usize,
+    /// The same counters, per namespace.
+    pub by_namespace: BTreeMap<String, NamespaceLineage>,
+}
+
+/// Measure the lineage universe without writing anything.
+pub fn audit_lineage(db: &Embedded) -> Result<LineageAudit, L1Error> {
+    let mut resolver = ParentResolver::new(db);
+    let mut audit = LineageAudit::default();
+    for ns in db.list_namespaces()? {
+        let session = namespace_session(&ns);
+        let mut share = NamespaceLineage::default();
+        for record in list_namespace_records(db, &ns)? {
+            share.records += 1;
+            let parents = declared_parents(&record);
+            if parents.is_empty() {
+                continue;
+            }
+            share.declared += 1;
+            let edges = resolver.forward_derived_targets(record.node_id)?;
+            let mut resolvable = 0;
+            let mut linked = 0;
+            for parent in &parents {
+                match resolver.resolve(session, parent)? {
+                    Some(target) => {
+                        resolvable += 1;
+                        if edges.contains(&target) {
+                            linked += 1;
+                        }
+                    }
+                    None => share.unresolved_parents += 1,
+                }
+            }
+            if resolvable == 0 {
+                share.unlinkable += 1;
+            } else if linked == resolvable {
+                share.with_derived += 1;
+            } else if linked == 0 {
+                share.without += 1;
+            } else {
+                share.partial += 1;
+            }
+            if edges.len() > resolvable {
+                share.duplicated += 1;
+            }
+        }
+        audit.records += share.records;
+        audit.declared += share.declared;
+        audit.with_derived += share.with_derived;
+        audit.partial += share.partial;
+        audit.without += share.without;
+        audit.unlinkable += share.unlinkable;
+        audit.duplicated += share.duplicated;
+        audit.unresolved_parents += share.unresolved_parents;
+        if share.records > 0 {
+            audit.by_namespace.insert(ns, share);
+        }
+    }
+    Ok(audit)
+}
+
+/// Report of one [`backfill_lineage`] pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LineageBackfillReport {
+    /// Records listed across all namespaces.
+    pub records_scanned: usize,
+    /// Records that declare at least one parent.
+    pub records_with_parents: usize,
+    /// Edges created by this pass.
+    pub edges_created: usize,
+    /// Declared edges that already existed (idempotency evidence).
+    pub edges_present: usize,
+    /// Parents with no node to link to (`Hard` forgotten, raw L0 turn,
+    /// ambiguous homonym) or whose edge creation failed.
+    pub skipped_missing_parent: usize,
+}
+
+/// One idempotent lineage backfill pass (FIND-772).
+///
+/// Materializes the `derived_from` edges the write sites create for records
+/// written before the endpoints were fixed (`5a206d93f`) or through a path
+/// that bypasses the lineage sites, from the provenance already persisted in
+/// their metadata (never from an LLM). Idempotent: a second pass creates no
+/// edge, because `ensure_lineage_edge` checks the forward edge first.
+///
+/// Single writer only: that check-then-act is not atomic against a concurrent
+/// writer, so the pass runs with the database's write lock held (the same
+/// `.vanta.lock` discipline as any writer). Never runs from a read path
+/// (recall/MCP): reads do not write.
+pub fn backfill_lineage(db: &Embedded) -> Result<LineageBackfillReport, L1Error> {
+    let now_ms = crate::core::conversation::now_ms();
+    let mut resolver = ParentResolver::new(db);
+    let mut report = LineageBackfillReport::default();
+    for ns in db.list_namespaces()? {
+        let session = namespace_session(&ns);
+        for record in list_namespace_records(db, &ns)? {
+            report.records_scanned += 1;
+            let parents = declared_parents(&record);
+            if parents.is_empty() {
+                continue;
+            }
+            report.records_with_parents += 1;
+            let mut existing = resolver.forward_derived_targets(record.node_id)?;
+            for parent in parents {
+                let Some(target) = resolver.resolve(session, &parent)? else {
+                    report.skipped_missing_parent += 1;
+                    continue;
+                };
+                if existing.contains(&target) {
+                    report.edges_present += 1;
+                    continue;
+                }
+                if crate::core::ontology::ensure_lineage_edge(
+                    db,
+                    record.node_id,
+                    target,
+                    "derived_from",
+                    now_ms,
+                ) {
+                    report.edges_created += 1;
+                    existing.push(target);
+                } else {
+                    report.skipped_missing_parent += 1;
+                }
+            }
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

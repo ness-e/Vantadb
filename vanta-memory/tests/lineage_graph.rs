@@ -17,10 +17,14 @@ use vanta_memory::core::abstractions::{
 use vanta_memory::core::persona::{generate_persona, PersonaGenerateParams};
 use vanta_memory::core::profile::{sync_persona_to_scope, ProfileIsolation};
 use vanta_memory::core::prompts::l1_extraction::PromptMode;
+use vanta_memory::core::record::l1_writer::{audit_lineage, backfill_lineage};
 use vanta_memory::core::record::{apply_dedup_batch, l1_reader::l1_namespace, put_record};
 use vanta_memory::core::scene::{scene_namespace, upsert_scene_with_sources};
 use vantadb::config::Config;
-use vantadb::sdk::{memory_node_id, EdgeRecord, Embedded, ForgetMode, ForgetTarget};
+use vantadb::sdk::{
+    memory_node_id, EdgeRecord, Embedded, ForgetMode, ForgetTarget, MemoryInput, MemoryMetadata,
+    Value,
+};
 
 const SESSION: &str = "s1";
 
@@ -450,4 +454,185 @@ fn scoped_persona_links_to_episodes() {
         1,
         "scoped persona → episode"
     );
+}
+
+/// A record written straight through the SDK: provenance in metadata, no
+/// lineage edge (the `memory_put`-direct bypass, FIND-772).
+fn legacy_record(db: &Embedded, id: &str, parents: &[&str]) {
+    let mut metadata = MemoryMetadata::new();
+    if !parents.is_empty() {
+        metadata.insert(
+            "derived_from".into(),
+            Value::ListString(parents.iter().map(|p| (*p).to_string()).collect()),
+        );
+    }
+    db.put(MemoryInput {
+        namespace: l1_namespace(SESSION),
+        key: id.into(),
+        payload: format!("{{\"id\":\"{id}\"}}"),
+        metadata,
+        ..Default::default()
+    })
+    .expect("direct put");
+}
+
+/// FIND-772 B1/B2 - the backfill rebuilds the edges a record written outside
+/// the lineage sites never got, and a second pass creates none.
+#[test]
+fn backfill_links_legacy_records_idempotently() {
+    let db = open_db();
+    write_l1(&db, "m_a", &[]);
+    legacy_record(&db, "m_legacy", &["m_a"]);
+
+    let before = audit_lineage(&db).expect("audit");
+    assert_eq!(
+        before.without, 1,
+        "the legacy record declares a parent and has no edge"
+    );
+
+    let first = backfill_lineage(&db).expect("backfill");
+    assert_eq!(first.edges_created, 1);
+    assert_eq!(first.skipped_missing_parent, 0);
+
+    let second = backfill_lineage(&db).expect("backfill twice");
+    assert_eq!(
+        second.edges_created, 0,
+        "idempotent: no edge on the second pass"
+    );
+    assert_eq!(second.edges_present, 1);
+
+    let after = audit_lineage(&db).expect("audit after");
+    assert_eq!(after.without, 0);
+    assert_eq!(after.with_derived, 1);
+    assert_eq!(after.duplicated, 0, "no double edge (D7)");
+    assert_eq!(
+        forward(&db, l1_node("m_legacy"), l1_node("m_a"), "derived_from"),
+        1
+    );
+}
+
+/// FIND-772 B3 - a Hard-forgotten parent is a declared skip: no edge, no
+/// invented node, no panic (the guard inside `ensure_lineage_edge`).
+#[test]
+fn backfill_skips_hard_forgotten_parent() {
+    let db = open_db();
+    write_l1(&db, "m_a", &[]);
+    db.forget(
+        &l1_namespace(SESSION),
+        ForgetTarget::Key("m_a".into()),
+        ForgetMode::Hard,
+    )
+    .expect("hard forget");
+    legacy_record(&db, "m_legacy", &["m_a"]);
+
+    let report = backfill_lineage(&db).expect("backfill");
+    assert_eq!(report.edges_created, 0);
+    assert_eq!(report.skipped_missing_parent, 1);
+    assert!(
+        db.get_node(l1_node("m_a")).unwrap().is_none(),
+        "no node invented"
+    );
+    assert_eq!(derived_forward(&db, l1_node("m_legacy")), 0);
+}
+
+/// FIND-772 B4 - a persona declares its scenes as well as its episodes: the
+/// pass links the scene parent and the census does not call it a duplicate.
+#[test]
+fn backfill_links_persona_scene_parents() {
+    let db = open_db();
+    upsert_scene_with_sources(&db, SESSION, "alpha", "summary", "content", vec![]).expect("scene");
+    let persona_ns = vanta_memory::core::persona::persona_namespace(SESSION);
+    db.put(MemoryInput {
+        namespace: persona_ns.clone(),
+        key: "persona.md".into(),
+        payload: serde_json::json!({
+            "content": "p",
+            "source_episode_ids": [],
+            "source_scene_names": ["alpha"],
+        })
+        .to_string(),
+        ..Default::default()
+    })
+    .expect("direct persona put");
+
+    let before = audit_lineage(&db).expect("audit");
+    assert_eq!(before.without, 1);
+    assert_eq!(before.duplicated, 0);
+
+    let report = backfill_lineage(&db).expect("backfill");
+    assert_eq!(report.edges_created, 1);
+    assert_eq!(
+        backfill_lineage(&db).expect("backfill twice").edges_created,
+        0
+    );
+
+    let after = audit_lineage(&db).expect("audit after");
+    assert_eq!(after.without, 0);
+    assert_eq!(after.with_derived, 1);
+    assert_eq!(after.duplicated, 0);
+    assert_eq!(
+        forward(
+            &db,
+            memory_node_id(&persona_ns, "persona.md"),
+            scene_node("alpha"),
+            "derived_from"
+        ),
+        1,
+        "persona -> scene edge rebuilt"
+    );
+}
+
+/// FIND-772 B5 - a raw L0 turn in `source_message_ids` is unlinkable by
+/// design: the census separates it from the real gap and the pass skips it.
+#[test]
+fn audit_classifies_unlinkable_l0_turns() {
+    let db = open_db();
+    db.put(MemoryInput {
+        namespace: l1_namespace(SESSION),
+        key: "m_turn".into(),
+        payload: serde_json::json!({ "id": "m_turn", "source_message_ids": ["turn-1"] })
+            .to_string(),
+        ..Default::default()
+    })
+    .expect("direct put");
+
+    let audit = audit_lineage(&db).expect("audit");
+    assert_eq!(audit.declared, 1);
+    assert_eq!(audit.without, 0, "no resolvable parent is not a gap");
+    assert_eq!(audit.unlinkable, 1);
+    assert_eq!(audit.unresolved_parents, 1);
+
+    let report = backfill_lineage(&db).expect("backfill");
+    assert_eq!(report.edges_created, 0);
+    assert_eq!(report.skipped_missing_parent, 1);
+}
+
+/// FIND-772 B6 - a half-linked record is `partial`, and the pass completes it
+/// without duplicating the edge that already existed.
+#[test]
+fn backfill_completes_partial_lineage() {
+    let db = open_db();
+    write_l1(&db, "m_a", &[]);
+    write_l1(&db, "m_b", &[]);
+    legacy_record(&db, "m_legacy", &["m_a", "m_b"]);
+    db.add_edge(
+        l1_node("m_legacy"),
+        l1_node("m_a"),
+        "derived_from",
+        None,
+        Some(1),
+    )
+    .expect("half edge");
+
+    let before = audit_lineage(&db).expect("audit");
+    assert_eq!(before.partial, 1);
+
+    let report = backfill_lineage(&db).expect("backfill");
+    assert_eq!(report.edges_created, 1);
+    assert_eq!(report.edges_present, 1);
+
+    let after = audit_lineage(&db).expect("audit after");
+    assert_eq!(after.partial, 0);
+    assert_eq!(after.with_derived, 1);
+    assert_eq!(after.duplicated, 0);
 }
