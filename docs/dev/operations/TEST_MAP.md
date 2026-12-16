@@ -17,8 +17,8 @@ tags: [vantadb, operations, test-map, testing]
 | **Core engine** (`src/`) | `cargo nextest run --profile audit -p vantadb` | `just verify` | ci-rust-10 |
 | **Core + heavy tests** | `just test` (audit profile) | `just certify` for weekly-level coverage | heavy-certification-50 |
 | **Storage layer** (`tests/storage/`) | `cargo nextest run --profile audit --test <name>` | `cargo test --release --test storage --test wal_resilience --test …` | heavy-certification-50 (storage-persistence) |
-| **HNSW / vector index** (`src/index/hnsw/`) | `cargo nextest run --profile audit --test hnsw` | `cargo test --release --test hnsw_validation --test hnsw_recall_certification` | heavy-certification-50 (hnsw-*) |
-| **Query logic / parser** (`src/query/`, `src/lang/`) | `cargo nextest run --profile experimental` | `cargo test --release --test integration --test executor --test governor` | heavy-certification-50 (other-heavy) |
+| **HNSW / vector index** (`src/index/hnsw/`) | `cargo nextest run --profile audit --test core_suite -E 'test(hnsw::)'` | `cargo test --release --test hnsw_validation --test hnsw_recall_certification` | heavy-certification-50 (hnsw-*) |
+| **Query logic / parser** (`src/query/`, `src/lang/`) | `cargo nextest run --profile experimental` | `cargo test --release --test integration --test logic_suite` | heavy-certification-50 (other-heavy) |
 | **Python bindings** (`vantadb-python/`) | `cd vantadb-python && cargo test` | `maturin develop && pytest tests/` | ci-rust-10 (via workspace) |
 | **Python integrations** (`integrations/*/`) | `pytest integrations/<name>/tests/` | — | — (no CI gate) |
 | **Integration adapters** (`vantadb-{openai,langchain,…}/`) | `cargo test -p vantadb-<name>` | `pytest` if Python-side tests exist | ci-rust-10 (compilation) |

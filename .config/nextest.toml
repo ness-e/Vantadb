@@ -166,7 +166,12 @@ filter = 'test(self_index_end_to_end)'
 slow-timeout = { period = "240s", terminate-after = 5 }
 
 [profile.experimental]
-default-filter = "test(integration) or test(parser) or test(executor) or test(governor) or test(columnar) or test(mcp_integration) or test(structured_api_v2) or test(graph)"
+# FIND-952: `test(parser)` seleccionaba 1 test cuando el binario `parser` existía;
+# al consolidarse en `logic_suite` los tests pasan a llamarse `parser::<name>` y
+# el prefijo habría seleccionado los 5. Se fija el nombre del test para conservar
+# la selección original (mismo criterio para executor/governor/graph/integration:
+# sus nombres ya contenían la palabra y no cambian).
+default-filter = "test(integration) or test(dql_parser_certification) or test(executor) or test(governor) or test(columnar) or test(mcp_integration) or test(structured_api_v2) or test(graph)"
 fail-fast = false
 failure-output = "immediate-final"
 success-output = "never"
