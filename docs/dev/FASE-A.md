@@ -16,15 +16,16 @@ tags: [vantadb, fase-a, gate, early-access, stranger-test, dx10, v0100]
 
 ## Estado del Gate Fase A (2026-11-07 — v0.10.0)
 
-1. **Pre-validación Automatizada (`DX-10` — 5 Instalaciones Limpias End-to-End):**
-   - **Estado:** ✅ **COMPLETADA (2026-11-06)**.
-   - **Evidencia Técnica:** Ejecución certificada mediante `scripts/verify_clean_installs.py` con reporte emitido en `docs/dev/reviews/2026-11-06-dx10-clean-installs-report.json`.
-   - **Canales verificados en entornos limpios aislados:**
-     1. **Python SDK:** `pip install vantadb-py` (`v0.10.0`, import canónico `import vantadb`, `Client`, `put`/`get`/`hybrid_search` en verde).
-     2. **TypeScript/WASM SDK:** `npm install vantadb` (`v0.10.0`, bundle ESM/CJS, fallback OPFS/IndexedDB verificado).
-     3. **Node.js Native SDK:** `npm install vantadb-node` (`v0.10.0`, NAPI-RS prebuilts x64/arm64 nativos sobre Fjall LSM).
-     4. **Instaladores CLI:** `scripts/install.ps1` (Windows) y `scripts/install.sh` (Linux/macOS) desplegando binario `vanta-cli` con smoke test interactivo y no interactivo exitoso.
-     5. **Servidor MCP:** Servidor `vantadb-mcp` ejecutado con perfil `--profile brain`, exponiendo 15 herramientas cognitivas estructuradas en `tools/list` (`memory_put`, `memory_get`, `memory_recall`, `memory_forget`, `scene_*`, `thread_*`, `axiom_*`, etc.).
+1. **Pre-validación Automatizada (`DX-10` — certificación offline de artefactos):**
+   - **Estado:** ✅ **COMPLETADA (offline, 2026-12-15)**.
+   - **Evidencia Técnica:** `scripts/verify_clean_installs.py` construye e instala los artefactos locales **sin red ni registro público**: el wheel del SDK de Python se instala en un venv limpio con `--no-index` (wheelhouse local) y los tarballs de npm se instalan con el registry inalcanzable. El reporte histórico `docs/dev/reviews/2026-11-06-dx10-clean-installs-report.json` era un smoke sobre el árbol fuente (`PYTHONPATH=vantadb-python`, `vantadb/ts/dist` y `vantadb/native/index.js` locales), **no** una instalación: quedó superseded por esta certificación.
+   - **Canales cubiertos (offline):**
+     1. **Python SDK:** wheel local → venv limpio → instalación `--no-index` → put/get/search/forget certificado, con `vantadb.__file__` bajo `site-packages` (no el árbol).
+     2. **TypeScript/WASM SDK:** `npm pack` → instalación del tarball con npm offline → quickstart del backend WASM.
+     3. **Node native SDK:** mismo tarball unificado `vantadb` → quickstart del backend nativo (`NativeVantaDB`, re-exportado por `vantadb`).
+     4. **Instaladores CLI:** `install.ps1`/`install.sh` en `-DryRun` (parseo de la cadena, sin descarga) + CRUD del `vanta-cli` compilado local.
+     5. **Servidor MCP:** binario local `--mcp` con perfil `brain` (initialize, tools/list, put/search/forget certificado).
+   - **Lo que NO cubre:** instalación desde registros públicos (PyPI/npm/crates.io) ni descarga/checksum de los assets del release. Eso es post-release y son dos cosas distintas: `pwsh scripts/verify-release.ps1 -Tag v<versión> -Smoke` verifica assets, checksums y **liveness** de los registros (no instala), y el *clean-machine smoke* manual de `docs/dev/workflow/PUBLISH.md` § Post-release verification §2 es el que **instala** de PyPI/npm en una máquina limpia.
 
 2. **Evaluación Externa Humana (Stranger Test con 2–3 desarrolladores sin contexto previo):**
    - **Estado:** ⏸️ **DIFERIDA AL CIERRE FINAL PREVIO AL ANUNCIO PÚBLICO** por requerir usuarios humanos externos sin contexto del equipo.
@@ -68,7 +69,7 @@ Bloqueos: / Preguntas: / Errores: / Cambios derivados: [ ]
 
 ### Producto
 - [ ] Flujo principal desde cero reproducido por desarrolladores externos sin asistencia (§1 fichas `usuario-01..03`).
-- [x] Instala en limpio certificado en los 5 canales de distribución (`DX-10`: Python, TS/WASM, Node native, CLI scripts, MCP `--profile brain`).
+- [x] Certificación offline de artefactos en los 5 canales (`DX-10`: wheel de Python en venv limpio `--no-index`, tarball npm instalado offline para WASM y native, dry-run de instaladores CLI + `vanta-cli` local, MCP `brain` local). La instalación desde registros públicos es post-release: `scripts/verify-release.ps1 -Tag v<versión> -Smoke` (liveness, no instala) + el clean-machine smoke manual de `PUBLISH.md` § Post-release verification §2 (el que instala).
 - [ ] QUICKSTART ejecutado por desarrolladores externos (`get` confirma persistencia durable local).
 - [x] 0 bugs críticos abiertos (suite core, integration tests y sanitizers en verde).
 - [x] Versión idéntica en código, paquetes y documentación — verificado `2026-11-07`: `0.10.0` en `Cargo.toml`, `vantadb-python/pyproject.toml`, `vantadb/ts/package.json` y `vantadb/native/package.json`.
@@ -128,6 +129,6 @@ Bloqueos: / Preguntas: / Errores: / Cambios derivados: [ ]
 
 ## 5. Handoff de Salida y Siguientes Pasos
 
-1. **Pre-requisito Automatizado DX-10:** Superado y cerrado con reporte formal `docs/dev/reviews/2026-11-06-dx10-clean-installs-report.json`.
+1. **Pre-requisito Automatizado DX-10:** Certificación offline de artefactos completada con `scripts/verify_clean_installs.py`; el reporte `2026-11-06-dx10-clean-installs-report.json` quedó superseded (era smoke del árbol fuente, no una instalación). La cobertura de registros públicos es post-release: `verify-release.ps1 -Smoke` (assets + checksums + liveness) y el clean-machine smoke manual de `PUBLISH.md` § Post-release verification §2 (instala de PyPI/npm).
 2. **Cierre de Fases 1 a 5 y Adelantos Fase 6:** Modularización de `StorageEngine`, cifrado AES-256-GCM unificado, vacuum HNSW, `vantadb mcp init`, Soak test 1,000 turnos y Sequential-NIAH completados.
 3. **Convocatoria del Stranger Test:** Inmediatamente previo al anuncio público, se reclutan los 2–3 desarrolladores externos para completar las fichas `usuario-01..03`. Su aprobación unánime constituirá el GO final previo a la publicación masiva del release `v0.10.0`.
