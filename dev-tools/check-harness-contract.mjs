@@ -22,7 +22,15 @@
  * the mechanical checks: git-commit-isolated.ps1 content verification,
  * check-closure.ps1, and node --test for the campaign parser.
  */
-import { readFileSync, readdirSync, statSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  readFileSync,
+  readdirSync,
+  statSync,
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1474,6 +1482,118 @@ function checkTaskFile() {
   return bad;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// FIND-274: a task file has ONE home
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The task file is the contract of a task (campaign-server.mjs: "docs/dev/tasks/
+// <ID>.md es la SPEC de la tarea, no un segundo store"). Three ways the tree
+// lies about it, all measured 2026-12-16:
+//   - 233 of 350 root files carried `status: completed`: the archive lives in
+//     complete/ (moved by campaign_update_task_state), so a completed file at
+//     the root is a stale contract that shadows the archived one;
+//   - 8 basenames existed in root AND complete/ byte-identical (FIND-1055,
+//     1062, 1103, 211, 470, 759, 941, 943) -- two copies, one contract;
+//   - 2 IDs were REUSED with different content (FIND-98 and FIND-343, root vs
+//     closed/) -- one ID, two different contracts, and `rg FIND-98` answers
+//     with both.
+//
+// CEILING (ponytail), declared rather than hidden: `completed` is judged from
+// the frontmatter `status:` when the file has one -- a body-only COMPLETED under
+// a frontmatter `active` is NOT judged (FIND-937 is exactly that shape and an
+// active plan references it); non-`.md` files are ignored; and the allowlist
+// covers only the root-completed rule (a duplicate or a reused ID has no
+// legitimate exception).
+
+/** `status:` of a task file: frontmatter wins; no frontmatter -> whole file. */
+export function taskStatus(text) {
+  const s = String(text);
+  const fm = s.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const scope = fm ? fm[1] : s;
+  const m = scope.match(/^status:\s*([^\s#]+)/m);
+  return m ? m[1].trim().toLowerCase() : null;
+}
+
+const TASK_SECTIONS = ["", "complete", "closed"];
+
+/**
+ * FIND-274: violations of the task-file tree under `dir`.
+ * `allow` holds basenames (with `.md`) exempt from the root-completed rule.
+ */
+export function taskFileViolations(dir, allow = new Set()) {
+  const out = [];
+  const tree = new Map();
+  for (const section of TASK_SECTIONS) {
+    const files = new Map();
+    const p = section ? join(dir, section) : dir;
+    try {
+      for (const e of readdirSync(p)) {
+        if (!e.endsWith(".md")) continue;
+        const fp = join(p, e);
+        if (statSync(fp).isFile()) files.set(e, read(fp));
+      }
+    } catch {
+      /* missing section: nothing to judge there */
+    }
+    tree.set(section, files);
+  }
+  const where = (s) => (s ? `docs/dev/tasks/${s}` : "docs/dev/tasks");
+  for (const [name, text] of tree.get("")) {
+    if (allow.has(name)) continue;
+    if (taskStatus(text) === "completed")
+      out.push(
+        `${where(
+          "",
+        )}/${name}: status completed at the root -- archive it (move it to complete/) or the root keeps a stale contract (allowlist: --task-allow ${name.replace(
+          /\.md$/,
+          "",
+        )} / HARNESS_TASK_ALLOW)`,
+      );
+  }
+  for (let i = 0; i < TASK_SECTIONS.length; i++) {
+    for (let j = i + 1; j < TASK_SECTIONS.length; j++) {
+      const a = TASK_SECTIONS[i];
+      const b = TASK_SECTIONS[j];
+      for (const [name, text] of tree.get(a)) {
+        const other = tree.get(b).get(name);
+        if (other === undefined) continue;
+        const pair = `${where(a)}/${name} ∩ ${where(b)}/${name}`;
+        if (other === text)
+          out.push(`${pair}: duplicate task file (byte-identical) -- delete one copy`);
+        else
+          out.push(
+            `${pair}: ID reused with DIFFERENT content -- rename one (e.g. ${name.replace(
+              /\.md$/,
+              "",
+            )}-<campaign>.md) so the ID names one contract`,
+          );
+      }
+    }
+  }
+  return out;
+}
+
+/** Allowlist of root-completed basenames: `--task-allow a,b` + HARNESS_TASK_ALLOW. */
+function taskAllowSet() {
+  const out = new Set();
+  const add = (v) =>
+    String(v || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((s) => out.add(/\.md$/.test(s) ? s : `${s}.md`));
+  for (let i = 0; i < args.length; i++) if (args[i] === "--task-allow") add(args[i + 1]);
+  add(process.env.HARNESS_TASK_ALLOW);
+  return out;
+}
+
+function checkTaskTree() {
+  const bad = taskFileViolations(join(ROOT, "docs/dev/tasks"), taskAllowSet());
+  if (verbose && !bad.length)
+    console.log("  task-tree: root/complete/closed are disjoint and no completed file at the root");
+  return bad;
+}
+
 function checkWaveQuotas() {
   const bad = [];
   const run = join(OPENCODE, "task-system/prompts/pipeline-run.md");
@@ -1999,6 +2119,7 @@ const CHECKS = [
   ["reverify (FIND-811)", checkReverify],
   ["premise (H-07)", checkPremise],
   ["taskfile (H-08)", checkTaskFile],
+  ["task-tree (FIND-274)", checkTaskTree],
   ["wave-quotas (H-06)", checkWaveQuotas],
   ["plan-fields (plan template)", checkPlanFields],
   ["nextest-select (FIND-794)", checkNextestSelect],
@@ -2965,6 +3086,69 @@ function runSelfTest() {
     "required-actor-guard: a quoted condition loses only its outer quotes",
     workflowJobs("jobs:\n  miri:\n    if: \"github.actor != 'dependabot[bot]'\"\n")[0].cond ===
       "github.actor != 'dependabot[bot]'",
+  );
+
+  // FIND-274: the task tree has ONE home per ID. Each fixture asserts WHICH
+  // rule fired (the message), not just "a violation exists": duplicate and
+  // reused ID both end in one violation, and only the message tells them apart.
+  const taskFixture = (name, files, expect) => {
+    const dir = mkdtempSync(join(tmpdir(), "hcntr-tasks-"));
+    try {
+      for (const [p, text] of Object.entries(files)) {
+        const full = join(dir, ...p.split("/"));
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, text);
+      }
+      const got = taskFileViolations(dir, new Set(expect.allow || []));
+      ok(name, expect.n === got.length && (!expect.match || got.some((v) => expect.match.test(v))));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const T_COMPLETED = "---\ntitle: x\nstatus: completed\n---\n# x\n";
+  const T_ACTIVE = "---\ntitle: x\nstatus: active\n---\n# x\n";
+  taskFixture(
+    "task-tree: completed at the root fails",
+    { "A-1.md": T_COMPLETED },
+    {
+      n: 1,
+      match: /archive it/,
+    },
+  );
+  taskFixture(
+    "task-tree: completed at the root passes when allowlisted",
+    { "A-1.md": T_COMPLETED },
+    { n: 0, allow: ["A-1.md"] },
+  );
+  taskFixture(
+    "task-tree: root ∩ complete byte-identical is a duplicate",
+    { "A-1.md": T_ACTIVE, "complete/A-1.md": T_ACTIVE },
+    { n: 1, match: /duplicate/ },
+  );
+  taskFixture(
+    "task-tree: root ∩ closed with different content is a reused ID",
+    { "A-1.md": T_ACTIVE, "closed/A-1.md": T_COMPLETED },
+    { n: 1, match: /ID reused/ },
+  );
+  taskFixture(
+    "task-tree: complete ∩ closed is judged too",
+    { "complete/A-1.md": T_COMPLETED, "closed/A-1.md": T_COMPLETED },
+    { n: 1, match: /duplicate/ },
+  );
+  taskFixture(
+    "task-tree: a clean tree passes",
+    { "A-1.md": T_ACTIVE, "complete/A-2.md": T_COMPLETED, "closed/A-3.md": T_COMPLETED },
+    { n: 0 },
+  );
+  taskFixture(
+    "task-tree: body-only completed under an active frontmatter is not judged",
+    { "A-1.md": "---\nstatus: active\n---\n- **Estado (task status):** ✅ COMPLETED\n" },
+    { n: 0 },
+  );
+  taskFixture(
+    "task-tree: non-md files are ignored",
+    { "A-1.md": T_ACTIVE, "complete/A-1.txt": T_ACTIVE },
+    { n: 0 },
   );
 
   let failed = 0;
