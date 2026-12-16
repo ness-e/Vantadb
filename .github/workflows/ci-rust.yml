@@ -738,10 +738,23 @@ jobs:
     # REGLA-5: public API changes require an ADR. Without this job the rule
     # depended on agent memory — this is the mechanical gate. Runs only on PRs
     # (push to main already passed its own PR gate); compares the PR changeset
-    # against the base SHA and fails when public API files changed unless an
-    # ADR (docs/dev/architecture/adr/ADR-NNN-*.md) was added OR the PR is explicitly
-    # marked [no-adr] in the title/description with a justification.
+    # against the base SHA and fails when the PUBLIC API SURFACE changed unless
+    # an ADR (docs/dev/architecture/adr/ADR-NNN-*.md) was added OR the PR is
+    # explicitly marked [no-adr] in the title/description with a justification.
     # Lazy by design: one depth-1 fetch + two-tree diff — no full history.
+    #
+    # FIND-405 (2026-12-16): the trigger used to be a package TREE (any file
+    # under src/, vantadb-python/, vantadb/ts/, vantadb-server/, vantadb/wasm/),
+    # so a smoke script or a binding test demanded an ADR it did not deserve and
+    # the gate taught contributors to reach for the [no-adr] bypass (postmortem
+    # 0.9.0 F7). Now the trigger is the real surface, computed by the tool that
+    # already owns it: `check-api-docs.mjs --changed` (names/kinds reachable from
+    # src/lib.rs, the .pyi stubs, vantadb/ts/src exports) plus `check-api-delta`
+    # (signature-level breakage, which the name fingerprint cannot see, read
+    # from the public-api golden diff).
+    # Fail-closed: a surface that CANNOT be evaluated (exit 3 DEGRADED / exit 2)
+    # is RED, never a silent pass. [no-adr] stays available for a human-reviewed
+    # exemption and does not suppress evaluation errors.
     name: ADR Gate (public API)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -755,26 +768,79 @@ jobs:
       - name: Detect API surface + ADR changes
         id: detect
         shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          BASE="${{ github.event.pull_request.base.sha }}"
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+            echo "::error::base ${BASE} is not resolvable in this checkout - fail closed, this is NOT a pass"
+            exit 1
+          fi
           changed="$(git diff --name-only "$BASE" HEAD)"
           echo "--- changed files ---"
           printf '%s\n' "$changed"
 
-          api=""
-          for p in src/ vantadb-python/ vantadb/ts/ vantadb-server/ vantadb/wasm/; do
-            if printf '%s\n' "$changed" | grep -q "^$p"; then
-              api="${p%/}"
-              break
-            fi
-          done
           # Single-line: a multiline value breaks the $GITHUB_OUTPUT file-command
           # parser ("Invalid format" / "Unable to process file command 'output'"
           # when a PR touches 2+ ADRs — run 35467546726). paste joins with spaces.
           adr="$(printf '%s\n' "$changed" | grep -E '^docs/dev/architecture/adr/ADR-[0-9]{3}' | paste -sd' ' - || true)"
 
+          # Signal 1: the real public surface. --json (not the exit code) because
+          # exit 0 also covers "surface changed AND docs moved", which still
+          # needs an ADR: the gate is about the API, not about the docs.
+          # The report goes to a mktemp file, never into the PR tree: the path
+          # would be PR-controlled content, and a committed directory or symlink
+          # named api-surface.json would break or redirect the redirect.
+          api_json="$(mktemp)"
+          status=0
+          node scripts/docs/check-api-docs.mjs --changed "$BASE..HEAD" --json > "$api_json" || status=$?
+          case "$status" in
+            0|1) ;; # 1 = surface changed and undocumented; both carry a JSON report
+            *)
+              echo "::error::check-api-docs.mjs could not evaluate the public surface (exit $status) - fail closed, this is NOT a pass"
+              exit "$status"
+              ;;
+          esac
+          # A missing or corrupt report is NOT "no change". The parse carries a
+          # checked exit: `if [ "$(…)" = true ]` would swallow a failure (set -e
+          # does not abort inside an if condition) and leave api empty = green.
+          api="$(API_JSON="$api_json" node -e '
+            try {
+              const r = JSON.parse(require("node:fs").readFileSync(process.env.API_JSON, "utf8"));
+              process.stdout.write(r.added.length + r.removed.length > 0 ? "surface" : "");
+            } catch (e) {
+              console.error(e);
+              process.exit(1);
+            }
+          ')" || { echo "::error::check-api-docs.mjs left no parseable JSON report - fail closed, this is NOT a pass"; exit 1; }
+          rm -f "$api_json"
+
+          # Signal 2: a changed signature keeps its name, so the fingerprint
+          # above is blind to it. check-api-delta classifies the golden diff:
+          # exit 1 = breaking, exit 2 = cannot evaluate (never a pass).
+          status=0
+          node scripts/docs/check-api-delta.mjs --base "$BASE" --strict || status=$?
+          case "$status" in
+            0) ;;
+            1) api="${api:+$api+}golden-breaking" ;;
+            *)
+              echo "::error::check-api-delta.mjs could not evaluate the public-api golden delta (exit $status) - fail closed, this is NOT a pass"
+              exit "$status"
+              ;;
+          esac
+
+          # Signal 2 only sees a signature change if the golden was regenerated.
+          # `Public API Golden (develop)` is NOT a required check today, so the
+          # stale-golden case would otherwise be invisible. A warning, not a
+          # failure: most Rust PRs legitimately touch src/ without an API change.
+          if printf '%s\n' "$changed" | grep -qE '^src/.*\.rs$' \
+             && ! printf '%s\n' "$changed" | grep -qx 'tests/api/public-api.txt'; then
+            echo "::warning::Rust sources changed and tests/api/public-api.txt did not: a signature-only API change is invisible to this gate. Regenerate the golden if the public API changed (VANTADB_PUBLIC_API_UPDATE=1)."
+          fi
+
           echo "api=$api" >> "$GITHUB_OUTPUT"
           echo "adr=$adr" >> "$GITHUB_OUTPUT"
+          echo "api signals: ${api:-none} · ADRs: ${adr:-none}"
 
       - name: Fail — API change without ADR
         if: >-
