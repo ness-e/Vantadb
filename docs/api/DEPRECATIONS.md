@@ -44,30 +44,47 @@ this page registers instances, it does not restate the policy:
 
 ### `crypto::EncryptionStream` → per-artefact AEAD envelope
 
-- **Surface:** 1 — Rust core SDK
-- **Deprecated in:** v0.9.1 (2026-10-20)
-- **Removal target:** v0.10.0 — ≥ 1 MINOR after deprecation (earliest possible)
+- **Surface:** 1 — Rust core SDK (`encryption` feature; not in the default
+  public-api snapshot)
+- **Deprecated in:** the v0.10.0 line (marker in `src/crypto.rs:1101`). The
+  attribute says `since = "0.9.1"`, but **v0.9.1 never shipped**:
+  `git tag --list 'v0.9*'` returns only `v0.9.0`, and `CHANGELOG.md` has no
+  `[0.9.1]` section.
+- **Removal target:** the VantaFile wave (unscheduled; no version assigned).
+  The previous v0.10.0 target was contradictory: this entry keeps the type,
+  and v0.10.0 is the current version. It stays while `storage::vfile` uses it
+  (`src/storage/vfile.rs:17,1582`), and it is retired with that wave in a
+  MINOR carrying a `feat!:` marker.
 - **Replacement / migration:** `EncryptionStream` frames as
   `[u32 len][nonce][ct+tag]` — it expresses **no AAD, no slot and no epoch**,
   so a ciphertext moved to another position would still authenticate
   (ADR-0057 C-6). At-rest encryption uses
   `Cipher::encrypt_with_nonce` / `decrypt_with_nonce` with a caller-chosen
   nonce, plus `crypto::registry::AadBuilder` to bind the ciphertext to its
-  slot. The type is kept (not removed) because `storage::vfile` still exposes
-  it to its own test; it is retired with the VantaFile wave.
-- **Changelog:** [`CHANGELOG.md`](../../CHANGELOG.md) § [0.9.1]
-- **Code/doc marker:** `#[deprecated]` attribute in `src/crypto.rs`
+  slot.
+- **Changelog:** [`CHANGELOG.md`](../../CHANGELOG.md) § [Unreleased]
+  ("Migration to 0.10.0") — the `[0.9.1]` reference did not exist
+- **Code/doc marker:** `#[deprecated]` attribute in `src/crypto.rs:1101`
 
 ### `VantaHeader` → `Header`
 
 - **Surface:** 1 — Rust core SDK
-- **Deprecated in:** v0.8.0 (pending release — release-plz sets the date)
-- **Removal target:** v0.9.0 — ≥ 1 MINOR after deprecation (earliest possible)
+- **Deprecated in:** v0.8.0 (2026-10-02) — shipped; `CHANGELOG.md` § [0.8.0]
+  carries the date (the previous "pending release" was stale)
+- **Removal target:** v0.11.0 (re-dated 2026-12-16; the v0.9.0 target
+  expired). v0.9.0 shipped on 2026-10-20 without the removal, and the alias
+  is still public: `tests/api/public-api.txt:788` and `:11806`
+  (`src/lib.rs:197` re-exports it). Removing it is a breaking change: it
+  needs a MINOR with `feat!:` / `BREAKING CHANGE:`, the public-api golden
+  re-blessed (`VANTADB_PUBLIC_API_UPDATE`; the golden is only validated with
+  nightly in CI) and `cargo semver-checks`. v0.11.0 is the next MINOR after
+  the current v0.10.0; if it ships without the removal, re-triage this entry
+  in the version-bump PR instead of re-dating it silently.
 - **Replacement / migration:** use `Header`; `VantaHeader` remains a
   `#[deprecated(since = "0.8.0")]` type alias, so existing code keeps
   compiling during the window
 - **Changelog:** [`CHANGELOG.md`](../../CHANGELOG.md) § [0.8.0]
-- **Code/doc marker:** `#[deprecated]` attribute in `src/binary_header.rs`
+- **Code/doc marker:** `#[deprecated]` attribute in `src/binary_header.rs:151`
 
 ### `import vantadb_py` → `import vantadb` (Python import name)
 
@@ -92,10 +109,40 @@ this page registers instances, it does not restate the policy:
   with the removal target, and `vantadb_py.Client is vantadb_py.vantadb_py.Client`)
   and documented in [`PYTHON_SDK.md` Import name](PYTHON_SDK.md#import-name)
 
-> Before v0.7.0 the only deprecated public item was the Python import alias
-> above (PY-03, v0.6.0); it stayed unregistered until FIND-118 registered it.
-> No other item on the [11 surfaces](VERSIONING.md#the-11-public-api-surfaces)
-> was deprecated before v0.7.0.
+> **History.** The Python import alias above (v0.6.0) was the first entry
+> registered here (FIND-118), not the first deprecated public item: the v0.5.0
+> anti-stutter aliases below predate the registry. Every `#[deprecated]` marker
+> in `src/` is now accounted for: 12 markers = the 3 Rust entries above + the
+> 9 items below. The Python alias has no Rust marker.
+
+## Legacy aliases (deprecated before this registry)
+
+One-line forwarding aliases (and one legacy field) kept for source
+compatibility. They are listed here, not under *Active deprecations*, because
+no removal is scheduled: each is a zero-cost forward, and removing any of them
+is a breaking change of the Rust SDK that needs its own `feat!` wave.
+
+| Item | Replacement | Marker | Status |
+|------|-------------|--------|--------|
+| `UnifiedNode::memory_size` | `UnifiedNode::size` | `since = "0.5.0"` (`src/node/unified.rs:173`) | Deferred to v1.0.0 |
+| `VectorRepresentations::memory_size` | `VectorRepresentations::size` | `since = "0.5.0"` (`src/node/vector_data.rs:278`) | Deferred to v1.0.0 |
+| `memory_record_from_node` | `record_from_node` | `since = "0.5.0"` (`src/sdk/serialization/mod.rs:529`) | Deferred to v1.0.0 |
+| `StorageEngine::get_memory_stats` | `StorageEngine::stats` | `since = "0.5.0"` (`src/storage/engine/stats.rs:107`) | Deferred to v1.0.0 |
+| `StorageEngine::check_memory_pressure` | `StorageEngine::check_pressure` | `since = "0.5.0"` (`src/storage/engine/stats.rs:209`) | Deferred to v1.0.0 |
+| `MemoryListOptions::filters` | `MemoryListOptions::filter_ops` | no `since` (`src/sdk/types/record.rs:537`) | Deferred to v1.0.0 |
+| `OllamaProvider::from_env` | `OllamaProvider::new(&LlmCfg)` | no `since` (`src/llm.rs:1306`) | Exempt — experimental |
+| `OpenAIProvider::from_env` | `OpenAIProvider::new(&LlmCfg)` | no `since` (`src/llm.rs:1391`) | Exempt — experimental |
+| `LlmClient::from_env` | `LlmClient::new(&LlmCfg)` | no `since` (`src/llm.rs:1502`) | Exempt — experimental |
+
+The six deferred aliases are public in the default surface
+(`tests/api/public-api.txt`: `:3679`, `:4836`, `:7226`, `:8089`, `:8651`,
+`:8655`), so their removal is a breaking MINOR; the v1.0.0 horizon mirrors the
+Python import alias deferral and is pending owner sign-off. The three LLM
+constructors are exempt under
+[`VERSIONING.md` § What is NOT covered](VERSIONING.md#what-is-not-covered):
+the providers are marked experimental (`labs`) in
+`docs/user/operations/EXPERIMENTAL_FEATURES.md` and compile only with the
+non-default `remote-inference` feature.
 
 ## Entry shape (fill for every new deprecation)
 
