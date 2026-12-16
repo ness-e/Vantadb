@@ -68,7 +68,14 @@ fn node_to_f32_slice(vector: &VectorRepresentations) -> Option<Vec<f32>> {
 /// The flattened `(id, bitset, vector)` view the builder clusters.
 type IvfEntries = Vec<(u128, FilterBitset, Vec<f32>)>;
 
-/// Collect the non-empty vectors of a node map for k-means.
+/// Collect the non-empty vectors of a node map for k-means, in `id` order.
+///
+/// `DashMap::iter` yields no stable order (it depends on shard layout and
+/// insertion history), and the seeded Forgy shuffle in [`IvfIndex::build_entries`]
+/// draws centroids **by position** from this Vec: `seed=42` fixes the RNG
+/// stream, not its input. Sorting here is what makes the build reproducible
+/// across processes (FIND-671; the recall@10 drift is recorded in
+/// `docs/user/operations/BENCHMARKS.md` §14).
 fn collect_entries(nodes: &dashmap::DashMap<u128, crate::index::graph::HnswNode>) -> IvfEntries {
     let mut entries: IvfEntries = Vec::new();
     for r in nodes.iter() {
@@ -82,6 +89,7 @@ fn collect_entries(nodes: &dashmap::DashMap<u128, crate::index::graph::HnswNode>
             entries.push((node.id, node.bitset.clone(), v));
         }
     }
+    entries.sort_unstable_by_key(|(id, _, _)| *id);
     entries
 }
 
@@ -696,6 +704,68 @@ mod tests {
         assert_eq!(ivf.inverted_lists.len(), 4);
         let total: usize = ivf.inverted_lists.iter().map(|l| l.len()).sum();
         assert_eq!(total, 8);
+    }
+
+    /// FIND-671: the same node set inserted in opposite orders must build the
+    /// SAME IVF. `DashMap` iteration order is not stable across insertion
+    /// orders, and the seeded Forgy shuffle draws centroids by position from
+    /// `collect_entries`' output — `seed=42` fixes the RNG stream, not the
+    /// input order. Fails without the `sort_unstable_by_key` in `collect_entries`.
+    #[test]
+    fn ivf_build_is_deterministic_across_insert_orders() {
+        let n = 32u128;
+        let vectors: Vec<(u128, Vec<f32>)> = (0..n)
+            .map(|i| {
+                let angle = (i as f32) * std::f32::consts::TAU / (n as f32);
+                (i, vec![angle.cos(), angle.sin(), (i % 5) as f32])
+            })
+            .collect();
+        let forward = DashMap::new();
+        let reverse = DashMap::new();
+        for (id, v) in &vectors {
+            forward.insert(*id, node_with(*id, v.clone()));
+        }
+        for (id, v) in vectors.iter().rev() {
+            reverse.insert(*id, node_with(*id, v.clone()));
+        }
+
+        // The only input of the k-means must already be in id order for both.
+        for nodes in [&forward, &reverse] {
+            let ids: Vec<u128> = collect_entries(nodes)
+                .iter()
+                .map(|(id, _, _)| *id)
+                .collect();
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                ids, sorted,
+                "collect_entries must yield id-sorted entries (DashMap order is not stable)"
+            );
+        }
+
+        let config = IvfConfig {
+            nlist: 4,
+            nprobe: 2,
+            distance_metric: DistanceMetric::Cosine,
+        };
+        let a = IvfIndex::build(&forward, &config, 3).expect("homogeneous 3d batch");
+        let b = IvfIndex::build(&reverse, &config, 3).expect("homogeneous 3d batch");
+
+        assert_eq!(
+            a.centroids, b.centroids,
+            "centroids must not depend on the DashMap insertion order"
+        );
+        let list_ids = |idx: &IvfIndex| -> Vec<Vec<u128>> {
+            idx.inverted_lists
+                .iter()
+                .map(|list| list.iter().map(|e| e.id).collect())
+                .collect()
+        };
+        assert_eq!(
+            list_ids(&a),
+            list_ids(&b),
+            "cluster assignment must not depend on the DashMap insertion order"
+        );
     }
 
     // ── FIND-495: the dimension comes from the index, never from the batch ──

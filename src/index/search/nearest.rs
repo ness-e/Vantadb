@@ -42,6 +42,8 @@ impl CPIndex {
     /// metric: every distance function is metric-parametric and scores
     /// exactly; the build metric only influences ANN approximation quality
     /// (graph edges, IVF centroids, SCANN codebooks), never correctness.
+    /// A mismatch on the HNSW path is **warned** (the graph edges were
+    /// selected under the build metric), never rejected.
     pub(super) fn search_nearest_with_metric(
         &self,
         query_vec: &[f32],
@@ -104,6 +106,20 @@ impl CPIndex {
                 query_mask,
                 top_k,
                 metric,
+            );
+        }
+
+        // MCP-02: the graph was built with `config.distance_metric`, but a
+        // request may carry another metric. Scoring is exact under the request
+        // metric; the mismatch only degrades ANN quality (the edges were
+        // selected under the build metric) — warn, never reject. IVF and SCANN
+        // warn in their own branches above (they are metric-bound).
+        if metric != self.config.distance_metric {
+            tracing::warn!(
+                request_metric = ?metric,
+                config_metric = ?self.config.distance_metric,
+                "hnsw graph was built with the configured metric; the per-request \
+                 distance_metric is honored for scoring but ANN quality may degrade (MCP-02)"
             );
         }
 
@@ -203,5 +219,74 @@ impl CPIndex {
             final_results.push((id, adjusted_score));
         }
         final_results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::graph::HnswConfig;
+    use crate::node::VectorRepresentations;
+
+    fn hnsw_index(metric: DistanceMetric) -> CPIndex {
+        CPIndex::new_with_config(HnswConfig {
+            m: 8,
+            m_max0: 16,
+            ef_construction: 50,
+            ef_search: 50,
+            ml: 1.0 / (8_f64).ln(),
+            distance_metric: metric,
+            flat_threshold: None, // force the real HNSW graph
+            ..HnswConfig::default()
+        })
+    }
+
+    /// MCP-02: the graph is built with the config metric, but a request may
+    /// carry its own. Scoring follows the request metric (the mismatch only
+    /// warns): a cosine-built index queried with Euclidean returns
+    /// Euclidean-scale scores (≤ 0), not cosine ones.
+    #[test]
+    fn hnsw_search_honors_request_metric() {
+        let index = hnsw_index(DistanceMetric::Cosine);
+        for i in 0u128..8 {
+            let angle = i as f32 * std::f32::consts::TAU / 8.0;
+            index
+                .add(
+                    i,
+                    FilterBitset::new(),
+                    VectorRepresentations::Full(vec![angle.cos(), angle.sin()]),
+                    0,
+                )
+                .expect("fixture vectors are non-zero-norm");
+        }
+        let query = [1.0, 0.0];
+        let all = FilterBitset::all_set();
+
+        // The config-driven entry point uses the build metric.
+        let cosine = index.search_nearest(&query, None, None, &all, 8, None);
+        assert_eq!(cosine.len(), 8, "the HNSW path must return every node");
+        assert!(
+            cosine.iter().all(|(_, s)| (-1.0..=1.0).contains(s)),
+            "cosine scores live in [-1, 1]"
+        );
+
+        // A request metric different from the build metric: warned (not
+        // rejected), and the scores are on the Euclidean scale.
+        let euclidean = index.search_nearest_with_metric(
+            &query,
+            None,
+            None,
+            &all,
+            8,
+            None,
+            DistanceMetric::Euclidean,
+        );
+        assert_eq!(euclidean.len(), 8);
+        assert!(
+            euclidean.iter().all(|(_, s)| s.is_finite() && *s <= 0.0),
+            "Euclidean scores are returned on the distance scale (≤ 0)"
+        );
+        // Both metrics pick the identical vector for this query.
+        assert_eq!(cosine[0].0, euclidean[0].0);
     }
 }

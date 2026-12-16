@@ -30,6 +30,19 @@ const TOP_K: usize = 10;
 
 const EF_SWEEP: &[usize] = &[10, 20, 50, 100, 200, 400];
 
+/// Read a `usize` from the environment, falling back to `default`.
+///
+/// Same pattern as the existing `RECALL_DATASET`/`RECALL_N`/`RECALL_NQ`
+/// knobs: the bench stays code-free to re-configure. `RECALL_M`/`RECALL_EFC`
+/// let the `HighRecall` profile (m=32, ef_c 200..400) be measured without
+/// editing this file (FIND-671).
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
 fn to_vecs(flat: &[f32], dims: usize, count: usize) -> Vec<Vec<f32>> {
     flat[..count * dims]
         .chunks_exact(dims)
@@ -158,13 +171,21 @@ fn bench_hnsw_recall_ef(c: &mut Criterion) {
     common::apply_fixed_profile(&mut group);
     group.sample_size(10);
 
-    // Build dataset once
+    // Build dataset once. `RECALL_M`/`RECALL_EFC` select the build profile
+    // (default: m=16, ef_c=100, the light profile of the published §26 curve;
+    // m=32/ef_c=200..400 is the `HighRecall` profile, FIND-671).
+    let m = env_usize("RECALL_M", 16).max(2);
+    let ef_c = env_usize("RECALL_EFC", 100).max(1);
+    println!(
+        "hnsw_recall_ef build profile: m={m}, m_max0={}, ef_construction={ef_c}",
+        m * 2
+    );
     let base_config = HnswConfig {
-        m: 16,
-        m_max0: 32,
-        ef_construction: 100,
+        m,
+        m_max0: m * 2,
+        ef_construction: ef_c,
         ef_search: 100,
-        ml: 1.0 / (16_f64).ln(),
+        ml: 1.0 / (m as f64).ln(),
         distance_metric: DistanceMetric::Cosine,
         flat_threshold: None, // None = force real HNSW search
         index_type: IndexType::Hnsw,
