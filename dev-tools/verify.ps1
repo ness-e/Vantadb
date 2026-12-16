@@ -37,6 +37,14 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
 
+# The audit profile writes a junit report ([profile.audit.junit] in .config/nextest.toml);
+# its `name` is the test's module path, i.e. the file it lives in. Both the core nextest
+# step (FIND-938) and the downstream consumers (FIND-941) judge reds against it, and each
+# use checks freshness (a stale report must never decide a verdict).
+$cargoTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+if (-not [IO.Path]::IsPathRooted($cargoTargetDir)) { $cargoTargetDir = Join-Path $ProjectRoot $cargoTargetDir }
+$junitPath = Join-Path $cargoTargetDir "nextest/audit/junit.xml"
+
 # ── FIND-938: ¿un rojo del gate Rust es veredicto sobre lo que VIAJA? ────────
 # The classifier answers one question per failure: was the file this test lives
 # in compiled from content the push carries? It is FAIL-CLOSED by construction —
@@ -101,6 +109,27 @@ function Get-ErrorLocations {
     return $locs
 }
 
+function Classify-DiagnosticLocations {
+    param([string[]]$Output, $Drift)
+    # FIND-941: the `  --> path:line:col` lines under a diagnostic are the per-FILE
+    # answer to "is this red about content this push carries?". ONE copy of the rule,
+    # shared by the core nextest verdict (:154) and the downstream consumers, so the
+    # two cannot judge the same evidence differently:
+    #   $Drift map, file differs from the tip -> foreign (named SKIP, not a verdict)
+    #   file travels, or maps to nothing      -> blocking (fail closed)
+    #   no drift (standalone / manifest)      -> every location blocks, exactly as
+    #                                           the test-name classifier behaves.
+    $foreign = @(); $blocking = @()
+    foreach ($loc in @(Get-ErrorLocations -Output $Output | Select-Object -Unique)) {
+        if ($Drift -and $Drift.Rust.ContainsKey($loc)) {
+            $foreign += [pscustomobject]@{ Test = "(tree does not compile) $loc"; File = $loc; Why = $Drift.Rust[$loc] }
+        } else {
+            $blocking += [pscustomobject]@{ Test = "(tree does not compile) $loc"; File = $loc; Why = $(if ($Drift) { 'travels' } else { 'unattributed (no tip)' }) }
+        }
+    }
+    return [pscustomobject]@{ Foreign = $foreign; Blocking = $blocking }
+}
+
 function Classify-NextestFailure {
     param([string[]]$TestNames, $Drift, [string]$Root = $ProjectRoot)
     $foreign = @(); $blocking = @()
@@ -151,19 +180,45 @@ function Get-NextestVerdict {
         return $v
     }
     # 2) Nothing ran: the tree did not compile. Attribute the diagnostics.
-    $locs = @(Get-ErrorLocations -Output $Output | Select-Object -Unique)
-    if ($locs.Count -gt 0) {
-        foreach ($loc in $locs) {
-            if ($drift.Rust.ContainsKey($loc)) {
-                $v.Foreign += [pscustomobject]@{ Test = "(tree does not compile) $loc"; File = $loc; Why = $drift.Rust[$loc] }
-            } else {
-                $v.Blocking += [pscustomobject]@{ Test = "(tree does not compile) $loc"; File = $loc; Why = "travels" }
-            }
-        }
+    $c = Classify-DiagnosticLocations -Output $Output -Drift $drift
+    if ($c.Foreign.Count -gt 0 -or $c.Blocking.Count -gt 0) {
+        $v.Foreign = $c.Foreign; $v.Blocking = $c.Blocking
         return $v
     }
     $v.Reason = "no fresh test report and no source location in the output: the failure cannot be attributed, so it blocks"
     return $v
+}
+
+function Write-NextestVerdict {
+    param($Verdict, $Output)
+    # ONE renderer for every classified red (core nextest step and downstream
+    # consumers): a downgraded red is never silent, and the rule that decides
+    # "verdict vs foreign" must not diverge between the two call sites.
+    # Returns $true when the red IS a verdict (caller fails), $false when every
+    # failure came from content this push does not carry (caller counts a SKIP).
+    if ($Verdict.Foreign.Count -gt 0) {
+        Write-Host ""
+        Write-Host "  nextest: $($Verdict.Foreign.Count) failure(s) are NOT a verdict on this push (FIND-938):" -ForegroundColor DarkYellow
+        foreach ($f in $Verdict.Foreign) {
+            Write-Host "    $($f.Test)" -ForegroundColor DarkYellow
+            Write-Host "      -> $($f.File) [$($f.Why) vs the pushed tip: this content does not travel]" -ForegroundColor DarkGray
+        }
+        Write-Host "  the tree that was compiled: $($Verdict.TreeNote). CI measures the committed tree on every push." -ForegroundColor DarkGray
+    }
+    if ($Verdict.Blocking.Count -gt 0 -or $Verdict.Reason) {
+        Write-Host " FAIL" -ForegroundColor Red
+        if ($Verdict.Reason) { Write-Host "  nextest: $($Verdict.Reason)" -ForegroundColor Red }
+        if ($Verdict.Blocking.Count -gt 0) {
+            Write-Host "  nextest: $($Verdict.Blocking.Count) failure(s) ARE a verdict on this push:" -ForegroundColor Red
+            foreach ($b in $Verdict.Blocking) {
+                Write-Host "    $($b.Test) -> $(if ($b.File) { $b.File } else { '(no source file mapped)' }) [$($b.Why)]" -ForegroundColor Red
+            }
+        }
+        Write-Host $Output -ForegroundColor Red
+        return $true
+    }
+    Write-Host " NOT MEASURED on what travels: all $($Verdict.Foreign.Count) failure(s) came from files this push does not carry." -ForegroundColor DarkYellow
+    return $false
 }
 
 # ── -ScopeSelfTest: los dos sentidos del contrato, sin empujar ni tocar src/ ──
@@ -242,6 +297,16 @@ function Invoke-ScopeSelfTest {
         & $check "no test report: an error in a drift file is not a verdict" ($stale.Foreign.Count -eq 1 -and $stale.Blocking.Count -eq 0) "foreign=$($stale.Foreign.Count) blocking=$($stale.Blocking.Count)"
         $stale2 = Get-NextestVerdict -Output @("  --> src/keep.rs:3:5", "  --> src/lib.rs:9:1") -JunitPath (Join-Path $root "absent.xml") -RunStart $freshStart -Tip $tip -Root $repo
         & $check "one error in a travelling file keeps the compile red blocking" ($stale2.Blocking.Count -eq 1 -and $stale2.Foreign.Count -eq 1) "foreign=$($stale2.Foreign.Count) blocking=$($stale2.Blocking.Count)"
+
+        # FIND-941: the per-FILE attribution the downstream step uses (a consumer
+        # does not compile: does ANY location of the diagnostic travel?).
+        $locs = @("  --> src/keep.rs:3:5", "  --> src/keep.rs:7:1", "  --> src/lib.rs:9:1")
+        $ca = Classify-DiagnosticLocations -Output $locs -Drift $drift
+        & $check "compile red: per-file attribution (drift=foreign, travels=blocking, deduped)" ($ca.Foreign.Count -eq 1 -and $ca.Blocking.Count -eq 1) "foreign=$($ca.Foreign.Count) blocking=$($ca.Blocking.Count)"
+        $caNoTip = Classify-DiagnosticLocations -Output $locs -Drift $null
+        & $check "compile red without a tip: every location is a verdict" ($caNoTip.Foreign.Count -eq 0 -and $caNoTip.Blocking.Count -eq 2) "foreign=$($caNoTip.Foreign.Count) blocking=$($caNoTip.Blocking.Count)"
+        $caNone = Classify-DiagnosticLocations -Output @("error: no location here") -Drift $drift
+        & $check "compile red with no location: none is called foreign (fail closed)" ($caNone.Foreign.Count -eq 0) "foreign=$($caNone.Foreign.Count)"
 
         $noTip = Get-NextestVerdict -Output @() -JunitPath $junit -RunStart $freshStart -Tip "" -Root $repo
         & $check "no tip (standalone verify.ps1) classifies nothing" ($noTip.Reason -match 'standalone') "reason=$($noTip.Reason)"
@@ -458,13 +523,7 @@ try {
             # enlace serial dominaba el pre-push; el valor no cambia la cobertura,
             # solo cuantos targets se enlazan a la vez.
             $nextestCmd = ("cargo", "nextest", "run", "--profile", "audit", "-p", "vantadb") + $feats + @("--build-jobs", "$Jobs", "-E", $fastGateFilter, "--no-tests", "fail")
-            # FIND-938: the audit profile writes a junit report; its `name` is the
-            # test's module path, i.e. the file it lives in (`[profile.audit.junit]`
-            # in .config/nextest.toml). Freshness is checked (a stale report from a
-            # previous run must never decide this verdict).
-            $cargoTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
-            if (-not [IO.Path]::IsPathRooted($cargoTargetDir)) { $cargoTargetDir = Join-Path $ProjectRoot $cargoTargetDir }
-            $junitPath = Join-Path $cargoTargetDir "nextest/audit/junit.xml"
+            # FIND-938: $junitPath (resolved at the top) is the report of this run.
             $nextestStart = (Get-Date).ToUniversalTime()
             $prevEAP = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
@@ -476,33 +535,12 @@ try {
                 Write-Host " ok" -ForegroundColor Green; $pass++
             } else {
                 $v = Get-NextestVerdict -Output @($nOut) -JunitPath $junitPath -RunStart $nextestStart -Tip $ScopeTip
-                if ($v.Foreign.Count -gt 0) {
-                    # A downgraded red is never silent: name the test, its file and
-                    # why that file is not what travels.
-                    Write-Host ""
-                    Write-Host "  nextest: $($v.Foreign.Count) failure(s) are NOT a verdict on this push (FIND-938):" -ForegroundColor DarkYellow
-                    foreach ($f in $v.Foreign) {
-                        Write-Host "    $($f.Test)" -ForegroundColor DarkYellow
-                        Write-Host "      -> $($f.File) [$($f.Why) vs the pushed tip: this content does not travel]" -ForegroundColor DarkGray
-                    }
-                    Write-Host "  the tree that was compiled: $($v.TreeNote). CI measures the committed tree on every push." -ForegroundColor DarkGray
-                }
-                if ($v.Blocking.Count -gt 0 -or $v.Reason) {
-                    Write-Host " FAIL" -ForegroundColor Red
-                    if ($v.Reason) { Write-Host "  nextest: $($v.Reason)" -ForegroundColor Red }
-                    if ($v.Blocking.Count -gt 0) {
-                        Write-Host "  nextest: $($v.Blocking.Count) failure(s) ARE a verdict on this push:" -ForegroundColor Red
-                        foreach ($b in $v.Blocking) {
-                            Write-Host "    $($b.Test) -> $(if ($b.File) { $b.File } else { '(no source file mapped)' }) [$($b.Why)]" -ForegroundColor Red
-                        }
-                    }
-                    Write-Host $nOut -ForegroundColor Red
+                if (Write-NextestVerdict -Verdict $v -Output $nOut) {
                     $Script:fail++
                     throw "step failed"
                 }
                 # Every failure came from code this push does not carry. The run
                 # is PARTIAL, not green: $skipped makes the summary say so.
-                Write-Host " NOT MEASURED on what travels: all $($v.Foreign.Count) failure(s) came from files this push does not carry." -ForegroundColor DarkYellow
                 $Script:skipped++
             }
         } else {
@@ -550,7 +588,14 @@ try {
                 # file — not this push's verdict) and a consumer that compiles
                 # and FAILS (FIND-903's shape, the reason this step exists).
                 # `nextest list` compiles and does not run: it separates them.
-                $broken = @(); $reasons = @{}; $realFailures = @()
+                $broken = @(); $reasons = @{}; $realFailures = @(); $foreignWip = @{}; $blockingFiles = @{}
+                # FIND-941: attributing a red needs a pushed tip. Standalone runs have
+                # none (nothing is classified and every red is a verdict - the same
+                # semantics Get-NextestVerdict applies to the core step), and manifest
+                # drift invalidates EVERY attribution because the compiled build config
+                # is not the range's.
+                $drift = if ($ScopeTip) { Get-TreeDrift -Tip $ScopeTip } else { $null }
+                if ($drift -and $drift.Manifest.Count -gt 0) { $drift = $null }
                 foreach ($c in $consumers) {
                     $lout = & cargo nextest list --profile audit -p $c 2>&1
                     if ($LASTEXITCODE -ne 0) {
@@ -582,13 +627,31 @@ try {
                         foreach ($pat in @('E0463', 'E0460', 'E0462', 'LNK1104', 'LNK2019', 'LNK1120', 'link.exe failed', '0xc0000409', 'STATUS_STACK_BUFFER_OVERRUN')) {
                             if ($allOut -match [regex]::Escape($pat)) { $isInfra = $true; break }
                         }
-                        if (-not $isInfra) { $realFailures += $c }
+                        if (-not $isInfra) {
+                            # FIND-941: attribute the diagnostics per FILE against the
+                            # pushed tip instead of blaming the consumer wholesale. Every
+                            # location in a file this push does not carry -> foreign WIP
+                            # (a NAMED SKIP, like the infra group); any location that
+                            # travels or maps to nothing -> a verdict (fail closed).
+                            $att = Classify-DiagnosticLocations -Output $lout -Drift $drift
+                            if ($att.Foreign.Count -gt 0 -and $att.Blocking.Count -eq 0) {
+                                $foreignWip[$c] = @($att.Foreign | ForEach-Object { "$($_.File) [$($_.Why)]" })
+                            } else {
+                                $realFailures += $c
+                                $blockingFiles[$c] = if ($att.Blocking.Count -gt 0) {
+                                    @($att.Blocking | ForEach-Object { "$($_.File) [$($_.Why)]" })
+                                } else {
+                                    @("no source location in the output: cannot attribute, so it blocks")
+                                }
+                            }
+                        }
                     }
                 }
                 if ($realFailures.Count -gt 0) {
                     Write-Host " FAIL $dsecs" -ForegroundColor Red
                     foreach ($c in $realFailures) {
                         Write-Host "  downstream $c ... BROKEN (not infra): $($reasons[$c])" -ForegroundColor Red
+                        foreach ($f in $blockingFiles[$c]) { Write-Host "    -> $f" -ForegroundColor Red }
                     }
                     throw "downstream (FIND-941): $($realFailures.Count) consumer(s) stopped compiling for a reason that is NOT infrastructure: [$($realFailures -join ', ')]. A consumer that breaks because of this change is a verdict, not foreign WIP - same rule FIND-938 applies to the core nextest step."
                 }
@@ -599,7 +662,8 @@ try {
                 }
                 foreach ($c in $broken) {
                     Write-Host ""
-                    Write-Host "  downstream $c ... SKIP: does not compile — $($reasons[$c])" -ForegroundColor DarkYellow
+                    $foreignNote = if ($foreignWip.ContainsKey($c)) { " [foreign WIP: $($foreignWip[$c] -join ', ')]" } else { "" }
+                    Write-Host "  downstream $c ... SKIP: does not compile — $($reasons[$c])$foreignNote" -ForegroundColor DarkYellow
                     $Script:skipped++
                 }
                 $healthy = @($consumers | Where-Object { $broken -notcontains $_ })
@@ -608,15 +672,30 @@ try {
                 } else {
                     $hp = @()
                     foreach ($c in $healthy) { $hp += @("-p", $c) }
+                    Write-Host "  downstream rerun ($($healthy.Count) consumer(s) that compile)..." -ForegroundColor Yellow -NoNewline
+                    $dStart = (Get-Date).ToUniversalTime()
+                    $prevEAP = $ErrorActionPreference
+                    $ErrorActionPreference = "Continue"
                     $out2 = & cargo nextest run --profile audit @hp --build-jobs $Jobs --no-tests fail 2>&1
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host "  downstream... FAIL $dsecs" -ForegroundColor Red
-                        Write-Host $out2 -ForegroundColor Red
-                        throw "downstream: a consumer that compiles failed its tests ($($healthy -join ', '))"
+                    $dCode = $LASTEXITCODE
+                    $ErrorActionPreference = $prevEAP
+                    if ($dCode -ne 0) {
+                        # FIND-941: the execution red is attributed with the SAME
+                        # classifier as the core nextest step - junit names when this
+                        # run wrote a fresh report, error locations otherwise. A red
+                        # from content this push does not carry is downgraded and NAMED.
+                        $v2 = Get-NextestVerdict -Output @($out2) -JunitPath $junitPath -RunStart $dStart -Tip $ScopeTip
+                        if (Write-NextestVerdict -Verdict $v2 -Output $out2) {
+                            throw "downstream: a consumer that compiles failed its tests ($($healthy -join ', '))"
+                        }
+                        Write-Host ""
+                        Write-Host "  downstream... NOT MEASURED on what travels: $($healthy.Count) consumer(s) ran, every failure is foreign WIP" -ForegroundColor DarkYellow
+                        $Script:skipped++
+                    } else {
+                        Write-Host ""
+                        Write-Host "  downstream... ok $dsecs ($($healthy.Count)/$($consumers.Count) consumers; $($broken.Count) SKIPPED: $($broken -join ', '))" -ForegroundColor Green
+                        $pass++
                     }
-                    Write-Host ""
-                    Write-Host "  downstream... ok $dsecs ($($healthy.Count)/$($consumers.Count) consumers; $($broken.Count) SKIPPED: $($broken -join ', '))" -ForegroundColor Green
-                    $pass++
                 }
             }
             # The cheap public-API detector (golden tests/api/public-api.txt):
