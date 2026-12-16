@@ -1042,6 +1042,57 @@ mínimo; secuencial 5.19×; atribución 1.00× sin costo medible vs prototipo).
 | Default OFF | byte-idéntica; 220/220 tests | `nextest` scoped | sin regresión | Good |
 | canonical_p99 consumo guard | compila (`--no-run`) | `cargo bench --no-run` | compile-gate §11 | Good |
 
+### FIND-1039 — `insert_lock` hold attribution (2026-12-16)
+
+> **Source of truth:** `benches/ingestion_concurrent.rs`, group `find1039_hold`
+> (bench-only; 0 production code changed). FIND-1039 asks whether the hold of
+> the global `insert_lock` in `insert_with_frame` (`src/storage/engine/insert.rs:247-271`)
+> can be shortened without moving the WAL out of the guard (ERR-010). The
+> group toggles ONE segment per cell with public knobs and attributes the
+> per-node cost by subtraction (not a timer inside the guard).
+>
+> **Reproduce (Regla 11):**
+>
+> ```powershell
+> cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- "find1039_hold"
+> ```
+>
+> Same §13 method: criterion `sample_size(10)`, BATCH=400, DIM=16, fresh fjall
+> DB per iteration, median time per 400 nodes.
+
+| Cell | What it toggles | ms/op | ops/s |
+|---|---|---:|---:|
+| `insert_direct` | `engine.insert` per node (default sync) | 2.251 | 444 |
+| `insert_direct_never` | idem, `Never*` (no WAL fsync) | 2.114 | 473 |
+| `b1_full` | batch 1, HNSW ON, WAL ON | 2.105 | 475 |
+| `b1_no_hnsw` | batch 1, `InsertMode::Rebuild` | 0.045 | **22 000** |
+| `b1_no_wal` | batch 1, `skip_wal=true` | 2.016 | 496 |
+| `b1_no_hnsw_no_wal` | both OFF (floor) | 0.009 | **114 000** |
+| `b32_full` | batch 32 | 2.088 | 479 |
+
+**Reading:** the hold is HNSW-insertion-bound. `b1_full − b1_no_hnsw` = **2.06 ms/op ≈ 97.8 %**
+of the hold (corroborated by the `canonical_p99` baseline, 1.76 ms/insert per vector); WAL
+append + frame ≈ 0.09 ms (≈4 %); fsync ≈ 0 (pipeline `always` vs `never`: 360 vs 356 ops/s);
+the floor (vstore + KV + cache + lock overhead) is 9 µs/op. Batching no longer amortizes:
+`b1_full ≈ b32_full` (Δ≈1 %), the `find61_batch` N=8/16/32 sweep is flat (≈500/500/515 ops/s)
+and `wire06_paired_ab` measures **1.05×** ON/OFF (12 paired samples, 0.98–1.20×) versus the
+**5.19–9.1×** recorded on 2026-09-04/28 (§13.1 / WIRE-06 above) on older index code. Confounder
+of that historical comparison: since FIND-1045 the `SyncMode::Periodic` default is
+threshold=128 per shard (was 1), which already amortizes fsync today and shrinks the marginal
+margin left for batching.
+
+**Consequence:** no `insert_lock` granularity change can move this ceiling — the dominant
+term (HNSW topology insertion) is serialized by ADR-0037 invariant 2 under any split, and
+the WAL must stay inside the guard (ERR-010). The lever for per-op hold is the cost of
+`CPIndex::insert_hnsw` itself (engine/tuner domain), not the lock. ADR-0037 decision (d)
+stands, re-validated with today's numbers.
+
+**Environment (Regla 11):** Windows 11 (win32) · 12th Gen Intel Core i5-1235U (12 logical,
+tokio worker_threads=4) · RAM 31.8 GiB · bench profile (release + debuginfo) · DIM=16 · BATCH=400.
+Date: 2026-12-16. Between-run noise on pipeline cells is high (same path measured 171–473 ops/s
+in different windows) — the attribution above uses the `b1_*` cells of one run, and the paired
+A/B for the batching ratio. Logs: `$env:TEMP\opencode\find1039_*.log` (not versioned).
+
 ## 14. IVF search hot path — optimización y baseline post-`b4ff157d`
 
 

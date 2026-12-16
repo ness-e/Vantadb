@@ -2871,3 +2871,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** cerrar la fuga de PII del proxy al persistir y limpiar copias transitorias de claves (Zeroizing).
 - **Resultado:** ✅
 - **Commit:** e6ac987fe
+
+### FIND-1039: hold de insert_lock medido por segmento (HNSW ≈97.8%) — se mantiene el lock global
+- **Fecha:** 2026-12-16
+- **Objetivo:** atribuir el hold del `insert_lock` global en `insert_with_frame` con el harness versionado y decidir por segmento si alguno es liberable sin romper ERR-010.
+- **Resultado:** ✅ HNSW add ≈97.8% del hold (2.105 ms vs 0.045 ms sin HNSW), WAL ≈4%, piso vstore+KV+cache+lock ≈9 µs/op; fsync ≈0 y batching hoy 1.05× pareado (el 9.1× histórico no reproduce). Ningún segmento liberable: decisión (d) de ADR-0037 re-validada. 0 cambios de código de producción; grupo bench `find1039_hold` + BENCHMARKS §13.
+- **Commit:** (este commit)
