@@ -462,6 +462,133 @@ export function rustLaneCensus(rows) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// FIND-470: a required check must not be skipped by an actor guard
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// GitHub counts a job skipped by `if:` as a SATISFIED required status check:
+// `skipped` reports success and does not block the merge
+// (docs.github.com/en/pull-requests/reference/status-checks, quoted in
+// ci-rust.yml:47-50). A required job guarded by
+// `github.actor != 'dependabot[bot]'` is therefore green-by-omission on every
+// Dependabot PR: nothing ran and the merge is allowed. Measured 2026-12-15:
+// 3 of develop's 15 required contexts were in that state (MSRV Check,
+// Experimental Crates Check, Miri (UB Detection)) and the two Dependabot PR
+// runs (47817504353, 47705241743) reported all 3 as skipped. The exemption
+// must be by MEASURED SCOPE (`rust-scope`), never by actor.
+//
+// Required contexts come from the ruleset snapshots under `.opencode/ops/`
+// (`ruleset-*.now.json` = the GitHub API response the ops runbook keeps), so
+// the list cannot rot into a hardcoded copy. CEILING, declared:
+//   - only rulesets WITH a snapshot are judged (main/16844590 has none today);
+//   - the YAML scan is textual: job-level `if:` is read per job key with block
+//     scalars joined, but an `if:` inherited via a YAML anchor/alias is
+//     invisible;
+//   - a job `name:` built from an expression (`Tests (${{ matrix.os }})`) is
+//     matched by the literal prefix before `${{` (`Tests (`), so a context
+//     sharing that prefix is judged too (conservative, never silent-off); a
+//     `name:` that STARTS with an expression (`${{ matrix.os }} Miri`) is not
+//     judged at all (no required context can be matched);
+//   - mapping indentation is derived from the file (2 or 4 spaces alike); if a
+//     job's keys are not all at the SAME child indent, only the first one is read;
+//   - only job-level `if:`: a step-level actor guard does not skip the job;
+//   - only actor guards are judged (event/paths guards are a different hole).
+
+/** Drop a trailing YAML `# comment`, but only outside quotes. */
+function stripYamlComment(v) {
+  let q = null;
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (q) {
+      if (c === q) q = null;
+    } else if (c === "'" || c === '"') q = c;
+    else if (c === "#" && (i === 0 || /\s/.test(v[i - 1]))) return v.slice(0, i);
+  }
+  return v;
+}
+
+/** Jobs of a workflow as `{id, name, cond}`; mapping indentation is detected. */
+export function workflowJobs(text) {
+  const lines = text.split(/\r?\n/);
+  const jobs = [];
+  let inJobs = false;
+  let jobIndent = -1;
+  let propIndent = -1;
+  let job = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^jobs:\s*(#.*)?$/.test(line)) {
+      inJobs = true;
+      jobIndent = -1;
+      job = null;
+      continue;
+    }
+    if (!inJobs || /^\s*#/.test(line) || /^\s*$/.test(line)) continue;
+    if (/^\S/.test(line)) {
+      inJobs = false; // a top-level key after `jobs:` ends the block
+      job = null;
+      continue;
+    }
+    const indent = line.match(/^ */)[0].length;
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line.slice(indent));
+    if (!kv) continue;
+    if (jobIndent < 0 || indent === jobIndent) {
+      jobIndent = indent; // the first mapping key after `jobs:` sets the indent
+      propIndent = -1;
+      job = { id: kv[1], name: kv[1], cond: "" };
+      jobs.push(job);
+      continue;
+    }
+    if (!job || indent <= jobIndent) continue;
+    if (propIndent < 0) propIndent = indent; // first child key = job property level
+    if (indent !== propIndent || (kv[1] !== "name" && kv[1] !== "if")) continue;
+    let value = stripYamlComment(kv[2]).trim();
+    if (/^[>|][-+]?$/.test(value)) {
+      // block scalar (`if: >-`): join every following more-indented line
+      const parts = [];
+      let j = i + 1;
+      while (
+        j < lines.length &&
+        (/^\s*$/.test(lines[j]) || lines[j].match(/^ */)[0].length > indent)
+      ) {
+        parts.push(lines[j].trim());
+        j++;
+      }
+      value = parts.join(" ");
+      i = j - 1;
+    } else if (/^(['"]).*\1$/.test(value)) {
+      value = value.slice(1, -1); // a MATCHED quote pair only
+    }
+    if (kv[1] === "name") job.name = value;
+    else job.cond = value;
+  }
+  return jobs;
+}
+
+/** Literal match, or literal-prefix match for `name:` built from an expression. */
+export function requiredContextMatch(name, required) {
+  if (required.has(name)) return true;
+  const expr = name.indexOf("${{");
+  if (expr <= 0) return false;
+  const prefix = name.slice(0, expr);
+  return [...required].some((c) => c.startsWith(prefix));
+}
+
+/** Required contexts whose job is skipped by an actor guard (`github.actor`). */
+export function actorGuardViolations(workflows, required) {
+  const bad = [];
+  for (const { file, text } of workflows) {
+    for (const job of workflowJobs(text)) {
+      if (!/\bgithub\.(actor|triggering_actor)\b/.test(job.cond)) continue;
+      if (!requiredContextMatch(job.name, required)) continue;
+      bad.push(
+        `${file}: job "${job.id}" reports required context "${job.name}" and is skipped by an actor guard in its if: -- a skipped job counts as SUCCESS in GitHub, so the required check is green by omission; gate it on the measured scope (rust-scope) instead`,
+      );
+    }
+  }
+  return bad;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // FIND-794: a nextest `-E` that selects nothing is not a gate
 // ─────────────────────────────────────────────────────────────────────────────
 //
@@ -1462,6 +1589,49 @@ function checkNextestSelect() {
   return bad;
 }
 
+/** FIND-470: no required context may be skipped by an actor guard. */
+function checkRequiredActorGuards() {
+  const bad = [];
+  const ops = join(OPENCODE, "ops");
+  let snapshots = [];
+  try {
+    snapshots = readdirSync(ops).filter((f) => /^ruleset-.*\.now\.json$/.test(f));
+  } catch {
+    /* no ops dir: reported below */
+  }
+  if (!snapshots.length)
+    return [
+      "required-actor-guard: no ruleset snapshot under .opencode/ops (ruleset-*.now.json) — cannot judge required contexts against actor guards",
+    ];
+  const required = new Set();
+  for (const f of snapshots) {
+    let data;
+    try {
+      data = JSON.parse(read(join(ops, f)));
+    } catch (e) {
+      bad.push(`required-actor-guard: cannot parse .opencode/ops/${f}: ${e.message}`);
+      continue;
+    }
+    for (const rule of data.rules || []) {
+      if (rule.type !== "required_status_checks") continue;
+      for (const c of (rule.parameters || {}).required_status_checks || []) required.add(c.context);
+    }
+  }
+  if (!required.size)
+    bad.push("required-actor-guard: ruleset snapshot(s) carry no required_status_checks contexts");
+  const wf = join(ROOT, ".github/workflows");
+  let files;
+  try {
+    files = readdirSync(wf).filter((f) => /\.ya?ml$/.test(f));
+  } catch {
+    bad.push("required-actor-guard: cannot list .github/workflows");
+    return bad;
+  }
+  const workflows = files.map((f) => ({ file: `.github/workflows/${f}`, text: read(join(wf, f)) }));
+  bad.push(...actorGuardViolations(workflows, required));
+  return bad;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // JS/TS test laxity (2026-11-28)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1832,6 +2002,7 @@ const CHECKS = [
   ["wave-quotas (H-06)", checkWaveQuotas],
   ["plan-fields (plan template)", checkPlanFields],
   ["nextest-select (FIND-794)", checkNextestSelect],
+  ["required-actor-guard (FIND-470)", checkRequiredActorGuards],
   ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
   ["js-test-hasAssertions (2026-11-28)", checkJsTestHasAssertions],
   ["references anti-drift (2026-12-14)", checkReferencesAntiDrift],
@@ -2684,6 +2855,116 @@ function runSelfTest() {
   ok(
     "anti-drift: inventory count mismatch is detectable",
     inventoryCountViolations("**vantadb (3):** `a` · `b`\n").length === 1,
+  );
+
+  // FIND-470: a required check skipped by an actor guard is green by omission.
+  const wfText = (jobsText) => `name: t\non: [push]\njobs:\n${jobsText}`;
+  const req = new Set(["Format Check", "Miri (UB Detection)", "Tests (Linux)"]);
+  ok(
+    "required-actor-guard: actor guard on a required job fails",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)\n    if: github.actor != 'dependabot[bot]'\n    runs-on: ubuntu-latest\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: scope gate (no actor) on a required job passes",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)\n    needs: [rust-scope]\n    if: >-\n      !cancelled() && (needs.rust-scope.outputs.rust == 'true' ||\n      needs.rust-scope.result != 'success')\n    runs-on: ubuntu-latest\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 0,
+  );
+  ok(
+    "required-actor-guard: actor guard on a NON-required job passes",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  asan:\n    name: ASan (AddressSanitizer)\n    if: github.actor != 'dependabot[bot]'\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 0,
+  );
+  ok(
+    "required-actor-guard: an expression name is matched to a required context by prefix",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  test:\n    name: Tests (${{ matrix.os }})\n    if: github.actor != 'dependabot[bot]'\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: a step-level actor guard is not a job skip",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)\n    steps:\n      - name: s\n        if: github.actor != 'dependabot[bot]'\n        run: echo hi\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 0,
+  );
+  ok(
+    "required-actor-guard: a trailing comment on name: does not hide the guard",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)  # required check\n    if: github.actor != 'dependabot[bot]'\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: 4-space job keys are read too",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: "name: t\non: [push]\njobs:\n    miri:\n        name: Miri (UB Detection)\n        if: github.actor != 'dependabot[bot]'\n",
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: a bare condition keeps its trailing quote",
+    workflowJobs("jobs:\n  miri:\n    if: github.actor != 'dependabot[bot]'\n")[0].cond ===
+      "github.actor != 'dependabot[bot]'",
+  );
+  ok(
+    "required-actor-guard: a quoted condition loses only its outer quotes",
+    workflowJobs("jobs:\n  miri:\n    if: \"github.actor != 'dependabot[bot]'\"\n")[0].cond ===
+      "github.actor != 'dependabot[bot]'",
   );
 
   let failed = 0;

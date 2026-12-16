@@ -1470,7 +1470,16 @@ jobs:
 
   msrv:
     name: MSRV Check (1.95.0)
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-470): un job omitido por `if:` reporta
+    # 'skipped' y GitHub cuenta 'skipped' como required check SATISFECHO
+    # (:47-50), asi que el guard por actor dejaba este required verde por
+    # omision en cada PR de Dependabot. La exencion pasa a ser por SCOPE
+    # MEDIDO, como clippy (:312-314): un bump de deps toca Cargo.toml/Cargo.lock,
+    # ambos en PATTERNS (:182), asi que corre igual cuando importa.
+    needs: [rust-scope]
+    if: >-
+      !cancelled() && (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result !=
+      'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1699,10 +1708,14 @@ jobs:
 
   experimental-check:
     name: Experimental Crates Check
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-470): omitido por `if:` = 'skipped' =
+    # required SATISFECHO. Exencion por scope medido (rust-scope), como clippy.
+    needs: [fmt, rust-scope]
+    if: >-
+      !cancelled() && (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result !=
+      'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [fmt]
     # CATEGORY: EXPERIMENTAL — server, MCP, WASM, and adapter crates. These
     # crates are not in workspace default-members; this job checks them so
     # regressions surface in CI. Must pass before merge.
@@ -1903,10 +1916,23 @@ jobs:
 
   miri:
     name: Miri (UB Detection)
-    if: github.actor != 'dependabot[bot]'
+    # Sin guard de dependabot (FIND-470): omitido por `if:` = 'skipped' =
+    # required SATISFECHO. Exencion por scope medido (rust-scope), como clippy.
+    #
+    # Decision de coste de Miri, declarada: medido con `gh run view` sobre los
+    # runs recientes (2026-12-15) la mediana es ~15 min (rango 9-25; timeout 90
+    # = techo, no medicion) y Tests (Windows) ~31 min de mediana (24-59). Con el
+    # gate de scope corre solo
+    # cuando el diff toca Rust (todo bump de deps: Cargo.lock/Cargo.toml en
+    # PATTERNS) y se omite en docs-only. Si el owner decide que excede el
+    # appetite, la palanca es retirar Miri del ruleset 23692587, no re-poner el
+    # guard de actor.
+    needs: [fmt, rust-scope]
+    if: >-
+      !cancelled() && (needs.rust-scope.outputs.rust == 'true' || needs.rust-scope.result !=
+      'success')
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    needs: [fmt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
