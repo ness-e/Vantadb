@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use tempfile::tempdir;
-use vantadb::sdk::importers::{letta, mem0, zep, Conversion};
+use vantadb::sdk::importers::{agents_md, aimem, amp, letta, mem0, zep, Conversion};
 use vantadb::sdk::MemoryExportLine;
 use vantadb::{ConfidenceClass, Embedded, MemoryListOptions, MemorySearchRequest, Value};
 
@@ -244,6 +244,24 @@ fn source_cases() -> Vec<(
             letta::convert_str,
             "letta/agent.af",
             vec![("letta/blocks", 2), ("letta/assistant/messages", 3)],
+        ),
+        (
+            "agents_md",
+            agents_md::convert_str,
+            "agents_md/agents-md-sample.md",
+            vec![("agents-md", 5)],
+        ),
+        (
+            "amp",
+            amp::convert_str,
+            "amp/python-preferred.md",
+            vec![("amp/user", 1)],
+        ),
+        (
+            "aimem",
+            aimem::convert_str,
+            "aimem/bundle.aimem.json",
+            vec![("aimem/11111111-1111-1111-1111-111111111111", 2)],
         ),
     ]
 }
@@ -576,6 +594,301 @@ fn letta_empty_and_text_part_content_arrays_are_handled() {
     );
 }
 
+// ── AGENTS.md ───────────────────────────────────────────────────────────
+
+#[test]
+fn agents_md_splits_heading_sections_with_breadcrumb_keys() {
+    // Arrange
+    let md = fixture("agents_md/agents-md-sample.md");
+
+    // Act
+    let conv = agents_md::convert_str(&md).expect("convert agents md");
+
+    // Assert: H1, setup, code style, testing (nested), setup repeated.
+    assert_eq!(conv.stats.converted, 5);
+    assert_eq!(conv.stats.skipped, 0);
+
+    let setup = line_for(&conv.lines, "acme-service-setup-commands");
+    assert_eq!(setup.namespace, "agents-md");
+    assert_eq!(
+        setup.payload,
+        "## Setup commands\n\n- Install deps: `pnpm install`\n- Start dev server: `pnpm dev`"
+    );
+    assert_eq!(
+        setup.metadata.get("agents_md.heading"),
+        Some(&str_value("Acme Service / Setup commands"))
+    );
+    assert_eq!(setup.metadata.get("agents_md.level"), Some(&Value::Int(2)));
+
+    // A repeated heading is disambiguated deterministically, never overwritten.
+    let repeated = line_for(&conv.lines, "acme-service-setup-commands-2");
+    assert!(repeated.payload.contains("repeated heading"));
+}
+
+#[test]
+fn agents_md_code_fence_headings_are_content_not_sections() {
+    // Arrange
+    let md = fixture("agents_md/agents-md-sample.md");
+
+    // Act
+    let conv = agents_md::convert_str(&md).expect("convert agents md");
+
+    // Assert: the `# shell comment` inside the fence stays in the payload and
+    // never becomes a section of its own.
+    let style = line_for(&conv.lines, "acme-service-code-style");
+    assert!(style
+        .payload
+        .contains("# This shell comment is not a heading"));
+    assert!(conv.lines.iter().all(|l| !l.key.contains("shell-comment")));
+}
+
+#[test]
+fn agents_md_normalizes_crlf_and_counts_empty_sections() {
+    // Arrange: CRLF file with two heading-only sections and one with body.
+    let md = "# Top\r\n\r\n## Empty\r\n\r\n## Kept\r\nbody line\r\n";
+
+    // Act
+    let conv = agents_md::convert_str(md).expect("convert agents md");
+
+    // Assert
+    assert_eq!(conv.stats.converted, 1);
+    assert_eq!(conv.stats.discarded.get("section.empty"), Some(&2));
+    let kept = line_for(&conv.lines, "top-kept");
+    assert_eq!(kept.payload, "## Kept\nbody line");
+    assert!(
+        !kept.payload.contains('\r'),
+        "CRLF normalized before mapping"
+    );
+}
+
+// ── AMP ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn amp_node_maps_frontmatter_and_body() {
+    // Arrange
+    let md = fixture("amp/python-preferred.md");
+
+    // Act
+    let conv = amp::convert_str(&md).expect("convert amp");
+
+    // Assert: one node file → one record.
+    assert_eq!(conv.stats.converted, 1);
+    let line = line_for(&conv.lines, "python-preferred");
+    assert_eq!(line.namespace, "amp/user");
+    assert!(line.payload.starts_with("# Python Preferred for Backend"));
+    assert!(
+        !line.payload.contains("id: python-preferred"),
+        "frontmatter never reaches the payload"
+    );
+    assert_eq!(line.created_at_ms, ms("2026-04-18T18:40:00+00:00"));
+    assert_eq!(line.updated_at_ms, ms("2026-04-18T19:00:00+00:00"));
+    assert_eq!(line.confidence, 0.92);
+    assert_eq!(line.metadata.get("source"), Some(&str_value("amp")));
+    assert_eq!(
+        line.metadata.get("source_id"),
+        Some(&str_value("python-preferred"))
+    );
+    assert_eq!(
+        line.metadata.get("amp.type"),
+        Some(&str_value("preference"))
+    );
+    assert_eq!(
+        line.metadata.get("amp.author"),
+        Some(&str_value("agent:zenon"))
+    );
+    assert_eq!(line.metadata.get("amp.status"), Some(&str_value("active")));
+    assert_eq!(line.metadata.get("amp.scope"), Some(&str_value("user")));
+    assert_eq!(line.metadata.get("amp.ttl"), Some(&str_value("30d")));
+    assert_eq!(
+        line.metadata.get("amp.tags"),
+        Some(&Value::ListString(vec![
+            "python".to_string(),
+            "backend".to_string(),
+            "preference".to_string()
+        ]))
+    );
+    // Body wiki-links are preserved (in order of first appearance).
+    assert_eq!(
+        line.metadata.get("amp.links"),
+        Some(&Value::ListString(vec![
+            "coding-style".to_string(),
+            "deploy-to-production".to_string()
+        ]))
+    );
+}
+
+#[test]
+fn amp_without_id_uses_content_key_and_out_of_range_confidence_is_declared() {
+    // Arrange: no id → content key; confidence outside [0,1] cannot reach the
+    // v2 transport; a nested frontmatter value the subset parser does not
+    // understand is preserved verbatim.
+    let md = "---\ntype: fact\nconfidence: 1.5\nweird:\n  nested: true\n---\n\nBody without id.\n";
+
+    // Act
+    let conv = amp::convert_str(md).expect("convert amp");
+
+    // Assert
+    assert_eq!(conv.lines.len(), 1);
+    let line = &conv.lines[0];
+    assert!(
+        line.key.starts_with("amp-"),
+        "content-hash key: {}",
+        line.key
+    );
+    assert_eq!(line.namespace, "amp");
+    assert_eq!(line.confidence, 1.0, "default confidence, not 1.5");
+    assert_eq!(
+        conv.stats.discarded.get("amp.confidence_out_of_range"),
+        Some(&1)
+    );
+    assert_eq!(
+        line.metadata.get("amp.confidence"),
+        Some(&Value::Float(1.5)),
+        "the source value survives as metadata"
+    );
+    match line.metadata.get("amp.frontmatter_raw") {
+        Some(Value::String(raw)) => assert!(raw.contains("nested")),
+        other => panic!("unparsed frontmatter must be preserved raw, got {other:?}"),
+    }
+}
+
+// ── AIMEM ───────────────────────────────────────────────────────────────
+
+#[test]
+fn aimem_bundle_maps_chunks_with_metadata_and_verifies_checksum() {
+    // Arrange: the fixture checksum is the real JCS+sha256 of the envelope.
+    let json = fixture("aimem/bundle.aimem.json");
+
+    // Act: a checksum mismatch would be an error, so success proves the check.
+    let conv = aimem::convert_str(&json).expect("convert aimem");
+
+    // Assert
+    assert_eq!(conv.stats.converted, 2);
+    assert_eq!(conv.stats.skipped, 0);
+    let chunk = line_for(&conv.lines, "urn:aimem:memoryai-prod:chunk-1");
+    assert_eq!(
+        chunk.namespace,
+        "aimem/11111111-1111-1111-1111-111111111111"
+    );
+    assert_eq!(chunk.payload, "User prefers PostgreSQL over MongoDB.");
+    assert_eq!(chunk.created_at_ms, ms("2026-04-01T09:30:00+00:00"));
+    assert_eq!(chunk.metadata.get("source"), Some(&str_value("aimem")));
+    assert_eq!(
+        chunk.metadata.get("source_id"),
+        Some(&str_value("urn:aimem:memoryai-prod:chunk-1"))
+    );
+    assert_eq!(
+        chunk.metadata.get("aimem.memory_type"),
+        Some(&str_value("preference"))
+    );
+    assert_eq!(
+        chunk.metadata.get("aimem.zone"),
+        Some(&str_value("important"))
+    );
+    assert_eq!(
+        chunk.metadata.get("aimem.tags"),
+        Some(&Value::ListString(vec![
+            "db".to_string(),
+            "stack-choice".to_string()
+        ]))
+    );
+    match chunk.metadata.get("aimem.edges") {
+        Some(Value::String(raw)) => {
+            assert!(raw.contains("chunk-2"), "resolved edge preserved: {raw}");
+            assert!(raw.contains("hebbian"), "edge type preserved: {raw}");
+        }
+        other => panic!("edges should be preserved as JSON text, got {other:?}"),
+    }
+    match chunk.metadata.get("aimem.entities") {
+        Some(Value::String(raw)) => assert!(raw.contains("PostgreSQL")),
+        other => panic!("entities should be preserved as JSON text, got {other:?}"),
+    }
+    // The edge to a chunk absent from the bundle is counted, never silent.
+    assert_eq!(conv.stats.discarded.get("edge.target_unresolved"), Some(&1));
+    // Unknown chunk fields are preserved under the aimem prefix.
+    let second = line_for(&conv.lines, "urn:aimem:memoryai-prod:chunk-2");
+    match second.metadata.get("aimem.custom_field") {
+        Some(Value::String(raw)) => assert!(raw.contains("nested")),
+        other => panic!("unknown chunk field preserved, got {other:?}"),
+    }
+}
+
+#[test]
+fn aimem_tampered_checksum_is_rejected() {
+    // Arrange: one byte of content changed → the envelope checksum no longer holds.
+    let json = fixture("aimem/bundle.aimem.json")
+        .replace("Deploys happen on Fridays", "Deploys happen on Mondays");
+
+    // Act
+    let err = aimem::convert_str(&json).expect_err("tampered bundle must be rejected");
+
+    // Assert
+    assert!(
+        err.to_string().contains("checksum"),
+        "error names the checksum, got: {err}"
+    );
+}
+
+#[test]
+fn aimem_content_hash_mismatch_skips_and_counts_the_chunk() {
+    // Arrange: no envelope checksum (tolerated) + a wrong per-chunk hash.
+    let json = r#"{"format":"aimem-bundle","version":"1","chunks":[
+        {"id":"urn:aimem:p:c1","content":"real content","content_hash":"sha256:0000"},
+        {"id":"urn:aimem:p:c2","content":"kept"}
+    ]}"#;
+
+    // Act
+    let conv = aimem::convert_str(json).expect("convert aimem");
+
+    // Assert
+    assert_eq!(conv.lines.len(), 1);
+    assert_eq!(conv.lines[0].key, "urn:aimem:p:c2");
+    assert_eq!(conv.stats.skipped, 1);
+    assert_eq!(
+        conv.stats.discarded.get("chunk.content_hash_mismatch"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn aimem_legacy_format_name_is_accepted_and_future_version_rejected() {
+    // Arrange
+    let legacy = r#"{"format":"memoryai-bundle","version":"1","chunks":[{"id":"urn:aimem:p:c1","content":"legacy ok"}]}"#;
+    let future = r#"{"format":"aimem-bundle","version":"2","chunks":[]}"#;
+    let not_a_bundle = r#"{"hello":"world"}"#;
+
+    // Act / Assert
+    let conv = aimem::convert_str(legacy).expect("legacy format name accepted");
+    assert_eq!(conv.lines.len(), 1);
+    let err = aimem::convert_str(future).expect_err("v2 bundle must be rejected");
+    assert!(err.to_string().contains("version"), "got: {err}");
+    assert!(aimem::convert_str(not_a_bundle).is_err());
+}
+
+#[test]
+fn aimem_embedding_is_declared_dropped_with_model_metadata() {
+    // Arrange: base64 LE f32 embedding (spec §2.7) with its envelope metadata.
+    let json = r#"{"format":"aimem-bundle","version":"1","embedding_dim":2,"embedding_model":"text-embedding-3-small",
+        "chunks":[{"id":"urn:aimem:p:c1","content":"with embedding","embedding":"AAAAAA=="}]}"#;
+
+    // Act
+    let conv = aimem::convert_str(json).expect("convert aimem");
+
+    // Assert: dropped, counted and declared (spec allows dropping when the
+    // model is unsupported); never silently lost.
+    let line = &conv.lines[0];
+    assert!(line.vector.is_none());
+    assert_eq!(conv.stats.discarded.get("chunk.embedding"), Some(&1));
+    assert_eq!(
+        line.metadata.get("aimem.embedding_model"),
+        Some(&str_value("text-embedding-3-small"))
+    );
+    assert_eq!(
+        line.metadata.get("aimem.embedding_dim"),
+        Some(&Value::Int(2))
+    );
+}
+
 // ── Roundtrips (import → export v2 → diff) ───────────────────────────────
 
 #[test]
@@ -621,6 +934,24 @@ fn letta_import_export_roundtrip_is_stable() {
 
     // Assert
     assert_roundtrip_stable(&before, &after);
+}
+
+#[test]
+fn every_source_import_export_roundtrip_is_stable() {
+    for (source, convert, fixture_path, _) in source_cases() {
+        // Arrange
+        let db_dir = tempdir().expect("db tempdir");
+        let export_dir = tempdir().expect("export tempdir");
+        let conv = convert(&fixture(fixture_path)).expect("convert");
+        let before = conv.lines.clone();
+
+        // Act
+        let after = import_and_export(db_dir.path(), export_dir.path(), &conv);
+
+        // Assert
+        assert_roundtrip_stable(&before, &after);
+        assert!(!before.is_empty(), "{source}: fixture converts nothing");
+    }
 }
 
 #[test]

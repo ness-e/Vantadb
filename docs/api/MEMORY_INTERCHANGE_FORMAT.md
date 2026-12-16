@@ -92,8 +92,10 @@ the confidence boundary and the validity window. `import_records` and
   filterable).
 - **No credentials, no network.** Importers read export files only; they never
   call the source system's API.
-- **Vectors.** None of the supported export files carry embeddings; attach
-  `vector` per line before importing if semantic search is required.
+- **Vectors.** None of the supported export files carry embeddings into the
+  import (AIMEM embeddings are dropped and counted, preserving their model
+  metadata); attach `vector` per line before importing if semantic search is
+  required.
 
 ## Integrity manifest
 
@@ -129,9 +131,9 @@ database instance, the import target, or edits made after export. `import_file`
 does not enforce the manifest; verification is explicit. Transports that carry
 only the JSONL (e.g. the MCP inline `export` tool) do not carry the sidecar.
 
-## Importers (Mem0 / Zep / Letta)
+## Importers (Mem0 / Zep / Letta / AMP / AGENTS.md / AIMEM)
 
-`vantadb::sdk::importers::{mem0, zep, letta}` — each exposes
+`vantadb::sdk::importers::{mem0, zep, letta, amp, agents_md, aimem}` — each exposes
 `convert_str(&str)` / `convert_file(path)`. A conversion is pure: it returns
 `Conversion { lines, stats }` where `stats` counts converted records, skipped
 records (no textual payload) and **explicit discards** (source field →
@@ -162,7 +164,9 @@ imported and not counted; each source lists what it ignores at that level:
 Mem0 wrapper keys of a `{results|data|memories}` envelope (`status`, `command`,
 `count`, `scope`, `duration_ms`, …); Zep root keys other than
 `user_id`/`graph_id`/`episodes`/`facts`/`edges` (artifact groups such as `nodes`/`communities`/`observations`/`*_summaries` are **counted** — see Zep table); Letta root `metadata` and
-`created_at`. Droppable *data* at envelope level is counted (Zep `edges` when
+`created_at`; AIMEM envelope fields other than `tenant_id`/`producer`/`embedding_*`
+(`format`, `version`, `exported_at`, `scope`, `since`, `checksum`); AGENTS.md and
+AMP have no envelope (one document / one node per conversion). Droppable *data* at envelope level is counted (Zep `edges` when
 `facts` is also present).
 
 ### Mem0
@@ -224,6 +228,72 @@ Known upstream limits (declared, not silently dropped): `.af` does not carry
 archival-memory passages nor data-source file contents, and exported secrets are
 `null` by design.
 
+### AMP (Agent Memory Protocol)
+
+Accepts **one AMP memory node file** (Markdown + YAML frontmatter,
+`spec/02-memory-nodes.md` of <https://github.com/agentmemoryprotocol/agentmemoryprotocol>,
+spec v0.1); a store directory is imported node by node. Namespace
+`amp/<scope>` (`amp` when the node declares no scope).
+
+| AMP field | Destination |
+|---|---|
+| `id` | `key`, `metadata.source_id`; without id → deterministic `amp-<xxh3>` content key |
+| Markdown body after the frontmatter | `payload` (required; a node without body is skipped) |
+| `created`, `modified` | `created_at_ms`, `updated_at_ms` |
+| `scope` | namespace component + `metadata."amp.scope"` |
+| `confidence` in `[0,1]` | `confidence` (class `Asserted`); an out-of-range value cannot reach the v2 transport → preserved as `metadata."amp.confidence"` and counted (`amp.confidence_out_of_range`) |
+| `[[wiki-links]]` in the body + frontmatter `links` | `metadata."amp.links"` (`ListString`, order of first appearance) |
+| other frontmatter keys (`type`, `author`, `source`, `status`, `tags`, `ttl`, `superseded_by`, …) | `metadata."amp.<key>"` |
+| frontmatter lines outside the parsed YAML subset (nested maps/object lists) | `metadata."amp.frontmatter_raw"` (verbatim, never dropped) |
+
+Declared: the store manifest (`amp.yaml`) and the computed `index/` are not
+consumed; `status`/`superseded_by` stay metadata (no invented v2 supersession);
+wiki-link targets are not resolved (a conversion has no database).
+
+### AGENTS.md
+
+Accepts one [AGENTS.md](https://agents.md/) file: plain Markdown, no required
+fields. It has no memory schema, so this converter mirrors the Markdown lane
+(`vanta_memory::seed::md_import`): the file is split into heading-delimited
+sections (fenced code blocks are content, never structure) and each section
+becomes one record in namespace `agents-md`, so retrieval returns the relevant
+instruction instead of the whole file.
+
+| AGENTS.md | Destination |
+|---|---|
+| heading breadcrumb | `key` — slug of `H1 / H2 / H3`, disambiguated `-2`, `-3`… when a heading repeats |
+| heading line + section body | `payload`; heading-only sections are counted (`section.empty`) |
+| heading breadcrumb, level | `metadata."agents_md.heading"`, `metadata."agents_md.level"` |
+| section ordinal | `metadata."agents_md.section"` |
+| timestamps | the format carries none → `0` sentinel |
+
+### AIMEM bundle
+
+Accepts an AIMEM Bundle (`draft-vu-aimem-bundle-00`, 2026-06-14, JSON): `format`
+`aimem-bundle` (legacy `memoryai-bundle` accepted), `version` `"1"` (a future
+major version is rejected). Chunks map to records in namespace
+`aimem/<tenant_id>` (fallback `aimem/<producer>`); edges, entities and
+chunk-entity links are preserved as JSON text on the chunk they relate to.
+
+| AIMEM | Destination |
+|---|---|
+| envelope `checksum` | **verified** before mapping (RFC 8785 JCS + sha256; mismatch → error). A bundle without checksum is accepted (declared) |
+| `chunks[].id` (URN) | `key`, `metadata.source_id` |
+| `chunks[].content` | `payload` (required; chunk skipped without it) |
+| `chunks[].content_hash` | verified; a mismatch skips the chunk and counts `chunk.content_hash_mismatch` |
+| `chunks[].created_at` | `created_at_ms` = `updated_at_ms` |
+| `chunks[].embedding` | **discarded** and counted (`chunk.embedding`), preserving `embedding_model`/`embedding_dim` as metadata — §2.7 allows a consumer to drop embeddings for an unsupported model, and `base64` is not a default dependency of this crate |
+| other chunk fields (`memory_type`, `zone`, `is_pinned`, `tags`, …) | `metadata."aimem.<field>"` |
+| `edges[]` | `metadata."aimem.edges"` on the source chunk (JSON text of the edge objects); endpoints absent from the bundle are counted (`edge.source_unresolved`, `edge.target_unresolved`) |
+| `entities[]` + `chunk_entities[]` | `metadata."aimem.entities"` on the linked chunk (JSON text of the entity objects); links/entities without a destination are counted (`chunk_entity.*`, `entity.unlinked`) |
+| COSE_Sign1 detached signature | **not verified** — signing is delegated (FIND-309); the checksum is the integrity layer this converter checks |
+
+Declared limit of the checksum verifier: object keys are sorted by UTF-16 code
+units and strings escaped exactly per JCS, but numbers are rendered by
+`serde_json` (shortest round-trip) rather than ECMAScript `Number::toString` —
+both agree for the magnitudes memory bundles use, and a divergence in exponent
+notation surfaces as a checksum mismatch, never as a silent accept.
+
 ## Determinism and idempotency
 
 - Conversion output is deterministic: same input file → identical lines.
@@ -254,20 +324,26 @@ date, and the mapping is a snapshot, not a frozen contract.
 
 | Format | What it defines | Relation to JSONL v2 | Status |
 |--------|-----------------|----------------------|--------|
-| [AGENTS.md](https://agents.md/) | Plain-Markdown instructions for coding agents (no memory schema). | Complementary: instructions live in Markdown; VantaDB memory is data. The MD export lane (`--format md`) covers the human-readable repo-memory side. | Stable de-facto format (stewarded by the Agentic AI Foundation, Linux Foundation). |
+| [AGENTS.md](https://agents.md/) | Plain-Markdown instructions for coding agents (no memory schema). | Complementary: instructions live in Markdown; VantaDB memory is data. Converted by `importers::agents_md` (one record per heading section); the MD export lane (`--format md`) covers the human-readable repo-memory side. | Stable de-facto format (stewarded by the Agentic AI Foundation, Linux Foundation). |
 | [MCP](https://modelcontextprotocol.io/) | Tool-call transport; "memory servers" are a server category, not a canonical memory format. | VantaDB exposes memory tools over MCP (`export` / `import` inline JSONL); MCP standardizes transport, the interchange format is this document. | Active standard; no memory wire format to adopt. |
 | [AAIF](https://datatracker.ietf.org/doc/draft-schemacommons-aaif/) | Portable agent *definition* + Agent State checkpoints (SHA-256 checksum of canonical JSON; signature field). | Different layer (agent definition/state, not memory records). Its checkpoint checksum aligns with this manifest's integrity approach. | IETF individual draft — v00, 2026-06-25, expires 2026-12-27 (work in progress). |
-| [AIMEM](https://datatracker.ietf.org/doc/draft-vu-aimem-bundle/) | Memory interchange *bundle* (chunks/edges/entities), sha256 checksum over canonicalized JSON, COSE_Sign1 detached signature, idempotent re-import. | Closest frontier format: shared direction on checksum + deterministic idempotent keys; not adopted yet: signatures (delegated), bundle envelope, graph edges/entities. | IETF individual draft — v00, 2026-06-14, expires 2026-12-16 (work in progress). |
-| [ALF](https://github.com/agent-life/agent-life-data-format) | ZIP container of agent durable state: memory partitions (JSONL), identity, principals, encrypted credentials. | Same memory lane (JSONL partitions + manifest); VantaDB keeps memory only — identity/credentials are out of scope. | Release candidate (1.0.0-rc.5). |
-| [AMP](https://github.com/agentmemoryprotocol/agentmemoryprotocol) | Markdown-first, graph-native memory nodes with wiki-links. | Complementary lane: human-editable Markdown (similar to the MD export lane); JSONL remains the machine transport. | Community draft (spec v0.1). |
+| [AIMEM](https://datatracker.ietf.org/doc/draft-vu-aimem-bundle/) | Memory interchange *bundle* (chunks/edges/entities), sha256 checksum over canonicalized JSON, COSE_Sign1 detached signature, idempotent re-import. | Closest frontier format: shared direction on checksum + deterministic idempotent keys. Converted by `importers::aimem`: checksum verified, chunks keyed by URN, graph preserved as metadata; embeddings dropped (counted). Signatures still delegated (FIND-309). | IETF individual draft — v00, 2026-06-14, expires 2026-12-16 (work in progress). |
+| [ALF](https://github.com/agent-life/agent-life-data-format) | ZIP container of agent durable state: memory partitions (JSONL), identity, principals, encrypted credentials. | Same memory lane (JSONL partitions + manifest); VantaDB keeps memory only — identity/credentials are out of scope. **Not converted yet:** `.alf` is a ZIP archive and this crate has no ZIP dependency (adding one is an owner decision, FIND-311). | Release candidate (1.0.0-rc.5). |
+| [AMP](https://github.com/agentmemoryprotocol/agentmemoryprotocol) | Markdown-first, graph-native memory nodes with wiki-links. | Complementary lane: human-editable Markdown (similar to the MD export lane); JSONL remains the machine transport. Converted by `importers::amp` (one node file per conversion, frontmatter mapped, unknown lines preserved raw). | Community draft (spec v0.1). |
 | [W3C CG AI Agent Memory Interop](https://www.w3.org/groups/cg/ai-agent-memory-interop/) | Protocol-level memory cell: encrypted unit, post-quantum identity binding (ML-DSA-65), per-cell DEK envelopes, tamper-evident audit trails, cryptographic erasure. | Future-facing: encryption and PQC signatures are out of current scope (signature delegated to vanta-audit; encryption is a separate track). | Community Group; v1.0 charter adopted 2026-06-19. Its normative home is the SAIHM draft below — the CG publishes reports, not standards. |
 | [SAIHM](https://datatracker.ietf.org/doc/draft-saihm-memory-protocol/) | Memory-layer protocol companion to MCP: encrypted cells (per-cell DEK), ML-DSA-65 identity binding, CBOR cells/receipts, sharing contracts with revocation, cryptographic erasure (GDPR Art.17); eight MCP tools. | Future-facing protocol layer: VantaDB's export carries records + sha256 integrity; signing/encryption/erasure receipts are separate tracks (FIND-309 / MEMG-17). | IETF individual draft — v01, 2026-05-27, expires 2026-11-28 (work in progress). |
 | [Portable Agent Memory](https://arxiv.org/abs/2605.11032) | Cryptographically-verified memory transfer: content-addressable entries linked by a Merkle-DAG provenance graph (tamper-evidence), capability-based scoped disclosure, injection-resistant rehydration, JSON-first + optional CBOR. | Same direction as this manifest (tamper-evidence over exported memory); a Merkle-DAG is an alternative to per-file signatures for the deferred signing decision (FIND-309). | Research preprint — arXiv:2605.11032, 2026-05-10 (Apache-2.0 reference SDK). |
 | [memorywire](https://arxiv.org/abs/2606.01138) | Operations wire format: JSON-Schema 2020-12 for five memory operations (remember / recall / forget / merge / expire) over four memory types, a MemoryStore interface, provenance field, optional HITL governance. | Complementary operations layer (not a storage format); composes with MCP, which VantaDB already speaks. | Research preprint — arXiv:2606.01138 v4, 2026-08-12 (reference implementation). |
 
 Adoption boundary: this document (the interchange format) is the adopted
-contract; the frontier rows above are mapped, not implemented, except where
-noted (the integrity manifest aligns with AIMEM's checksum direction).
+contract. Among the frontier rows, **AGENTS.md, AMP and AIMEM are converted**
+by the SDK importers (`src/sdk/importers/`): they map into this format,
+preserve unknown fields and count every discard. **ALF remains mapped, not
+converted** (it is a ZIP container and adding a ZIP dependency is an owner
+decision). The cryptographic layers are still delegated, not implemented:
+AIMEM's COSE signature (FIND-309), SAIHM cells and the W3C CG's encryption/PQC
+identity (MEMG-17). Where adopted, the integrity approach aligns with AIMEM's
+checksum direction (sha256 over canonical bytes).
 
 Industry baseline (Major Labs, *The State of Agent Memory*, June 2026): none of
 the six leading systems (Letta, Mem0, Zep, LangMem, model-native memory,

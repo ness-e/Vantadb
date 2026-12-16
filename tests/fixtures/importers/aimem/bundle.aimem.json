@@ -1,0 +1,59 @@
+{
+  "format": "aimem-bundle",
+  "version": "1",
+  "producer": "memoryai-prod",
+  "tenant_id": "11111111-1111-1111-1111-111111111111",
+  "exported_at": "2026-06-12T10:00:00Z",
+  "scope": "FULL",
+  "checksum": "sha256:bbbe532d5ed85270f6abb1b085e2288427d990753b4e366674d66ac36ec50146",
+  "chunks": [
+    {
+      "id": "urn:aimem:memoryai-prod:chunk-1",
+      "content": "User prefers PostgreSQL over MongoDB.",
+      "content_hash": "sha256:b6b535ceb4836c04ec472405ccbc510aba44524b159d25379df635ce36683b63",
+      "memory_type": "preference",
+      "zone": "important",
+      "is_pinned": false,
+      "created_at": "2026-04-01T09:30:00Z",
+      "tags": ["db", "stack-choice"],
+      "embedding": null
+    },
+    {
+      "id": "urn:aimem:memoryai-prod:chunk-2",
+      "content": "Deploys happen on Fridays at 16:00 UTC.",
+      "memory_type": "fact",
+      "created_at": "2026-04-02T08:00:00Z",
+      "custom_field": { "nested": true }
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "urn:aimem:memoryai-prod:chunk-1",
+      "target_id": "urn:aimem:memoryai-prod:chunk-2",
+      "edge_type": "hebbian",
+      "weight": 0.42,
+      "created_at": "2026-04-15T08:00:00Z"
+    },
+    {
+      "source_id": "urn:aimem:memoryai-prod:chunk-1",
+      "target_id": "urn:aimem:memoryai-prod:ghost",
+      "edge_type": "semantic",
+      "weight": 0.5,
+      "created_at": "2026-04-15T08:00:00Z"
+    }
+  ],
+  "entities": [
+    {
+      "id": "urn:aimem:memoryai-prod:entity-7",
+      "name": "PostgreSQL",
+      "kind": "technology",
+      "created_at": "2026-04-01T09:30:00Z"
+    }
+  ],
+  "chunk_entities": [
+    {
+      "chunk_id": "urn:aimem:memoryai-prod:chunk-1",
+      "entity_id": "urn:aimem:memoryai-prod:entity-7"
+    }
+  ]
+}

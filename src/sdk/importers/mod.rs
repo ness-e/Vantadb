@@ -1,13 +1,19 @@
 //! Importers that convert third-party memory exports into VantaDB's
 //! [interchange format](crate::sdk::MemoryExportLine) (JSONL v2).
 //!
-//! Three sources are supported — [`mem0`], [`zep`] and [`letta`] — each
-//! exposing `convert_str` / `convert_file`. A conversion is pure (no database
-//! handle, no network, no credentials): it maps a foreign export file to
-//! `MemoryExportLine`s and reports what was converted, skipped and explicitly
-//! discarded. The lines are then imported through the existing transport
-//! (`Conversion::into_records` + `Embedded::import_records`, or
-//! `Conversion::write_jsonl` + `vanta-cli import`).
+//! Six sources are supported — [`mem0`], [`zep`], [`letta`], [`amp`],
+//! [`agents_md`] and [`aimem`] — each exposing `convert_str` / `convert_file`.
+//! A conversion is pure (no database handle, no network, no credentials): it
+//! maps a foreign export file to `MemoryExportLine`s and reports what was
+//! converted, skipped and explicitly discarded. The lines are then imported
+//! through the existing transport (`Conversion::into_records` +
+//! `Embedded::import_records`, or `Conversion::write_jsonl` + `vanta-cli
+//! import`).
+//!
+//! ALF (`.alf`) is mapped in the docs but **not** converted here: it is a ZIP
+//! container and this crate has no ZIP dependency (adding one is an owner
+//! decision). AIMEM's COSE signature is not verified either (delegated,
+//! FIND-309) — the bundle checksum is.
 //!
 //! Design rules (ADR-046 §D7, VER-05):
 //! - the interchange format is the existing `MemoryExportLine` v2 — never a
@@ -17,6 +23,9 @@
 //! - every dropped source field is counted in [`ConversionStats::discarded`]
 //!   and declared in the per-source mapping table (docs/api).
 
+pub mod agents_md;
+pub mod aimem;
+pub mod amp;
 pub mod letta;
 pub mod mem0;
 pub mod zep;
@@ -105,7 +114,7 @@ impl ConversionStats {
     }
 }
 
-// ── shared helpers (used by the three importers) ─────────────────────────
+// ── shared helpers (used by the six importers) ───────────────────────────
 
 /// Maximum source-export size the importers accept (FIND-1043): the size is
 /// checked from metadata BEFORE reading, so an oversized export is rejected
