@@ -15,6 +15,11 @@
 #                                                      # FIND-980: a `name=content` token seeds the
 #                                                      # sidecar CONTENT so its validation is testable
 #                                                      # offline; a bare name only checks presence.
+#   pwsh scripts/verify-release.ps1 -Tag v0.9.0 -CratePath target/package/vantadb-0.9.0.crate
+#                                                      # FIND-510: also gates the .crate SIZE
+#                                                      # (crates.io 413) against 8 MiB; without
+#                                                      # -CratePath the target/package artifact is
+#                                                      # measured when present, else SKIPped.
 #
 # Exit codes: 0 = ALL GREEN, 1 = at least one artifact missing, 2 = bad input.
 #
@@ -52,7 +57,12 @@ param(
   # release. -Smoke is NOT offline: it still downloads from github.com (not the
   # API), so combining it with -FixtureAssets runs a live smoke.
   [string]$FixtureAssets,
-  [string]$ManifestPath
+  [string]$ManifestPath,
+  # Size seam (FIND-510), same idiom as -ManifestPath: point the crates.io 413
+  # gate at a fixture .crate (a large file makes it FAIL offline). No invoker
+  # passes it; without it the gate measures target/package/vantadb-<version>.crate
+  # when it exists, and SKIPs otherwise (a CI checkout has no build artifacts).
+  [string]$CratePath
 )
 
 $ErrorActionPreference = "Stop"
@@ -322,6 +332,39 @@ if ($script:offline) {
 } else {
   foreach ($r in $manifest.registries) {
     Test-Artifact $r.label ($r.url_template -replace '\{version\}', $Ver)
+  }
+}
+
+# --- 2b. Package size: the crates.io 413 gate (FIND-510) -----------------------
+# crates.io rejects uploads over 10 MiB with HTTP 413 (measured 2026-09-20:
+# 38 MiB -> 413; the history is in Cargo.toml:13-14). The package is ~1.8 MiB
+# today, so 8 MiB is the gate: 20% of margin below the hard limit, and it trips
+# on a 4x growth before the publish does. It measures the COMPRESSED .crate
+# (the 38 MiB was compressed size), never the unpacked directory.
+Write-Host ""
+Write-Host "Package size (crates.io 10 MiB limit)"
+$maxCrateBytes = 8MB
+$maxCrateMiB = $maxCrateBytes / 1MB
+$crateFile = $CratePath
+if (-not $crateFile) {
+  $crateFile = Join-Path $repoRoot "target" "package" "vantadb-$Ver.crate"
+}
+if (-not (Test-Path -LiteralPath $crateFile -PathType Leaf)) {
+  if ($CratePath) {
+    Write-Host "FAIL crate not found: $crateFile" -ForegroundColor Red
+    exit 2
+  }
+  Write-Skip "no .crate at $crateFile - run 'cargo package -p vantadb --no-verify' or pass -CratePath to gate its size"
+}
+else {
+  $crateBytes = (Get-Item -LiteralPath $crateFile).Length
+  $crateMiB = [math]::Round($crateBytes / 1MB, 2)
+  $crateName = Split-Path -Leaf $crateFile
+  if ($crateBytes -gt $maxCrateBytes) {
+    Write-Bad "$crateName is $crateMiB MiB ($crateBytes bytes) - over the $maxCrateMiB MiB gate; crates.io rejects uploads over 10 MiB with HTTP 413. Remediation: trim Cargo.toml include/exclude or move non-runtime assets out of the package."
+  }
+  else {
+    Write-Ok "$crateName is $crateMiB MiB ($crateBytes bytes) - at or under the $maxCrateMiB MiB gate (crates.io limit 10 MiB)"
   }
 }
 
