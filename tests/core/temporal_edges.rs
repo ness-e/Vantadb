@@ -4,10 +4,7 @@
 //! `Edge.created_at_ms` propagation (forward + reverse), temporal traversal
 //! window filtering, and serde backward-compat for the new field.
 
-#[path = "../common/mod.rs"]
-mod common;
-
-use common::{TerminalReporter, VantaHarness};
+use crate::common::{TerminalReporter, VantaHarness};
 use vantadb::graph::{GraphTraverser, TraversalDirection};
 use vantadb::node::{Edge, UnifiedNode};
 use vantadb::storage::StorageEngine;

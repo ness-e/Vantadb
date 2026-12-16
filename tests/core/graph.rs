@@ -3,10 +3,7 @@
 //! Graph Traversal Modernized Test Suite
 //! Part of the Vanta Certification ecosystem.
 
-#[path = "../common/mod.rs"]
-mod common;
-
-use common::{TerminalReporter, VantaHarness};
+use crate::common::{TerminalReporter, VantaHarness};
 use vantadb::accumulator::GraphAccumulator;
 use vantadb::graph::GraphTraverser;
 use vantadb::node::UnifiedNode;

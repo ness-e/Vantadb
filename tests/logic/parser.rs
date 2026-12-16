@@ -2,10 +2,7 @@
 //! Vanta Lisp & DQL Parser Modernized Test Suite
 //! Part of the Vanta Certification ecosystem.
 
-#[path = "../common/mod.rs"]
-mod common;
-
-use common::{TerminalReporter, VantaHarness};
+use crate::common::{TerminalReporter, VantaHarness};
 use vantadb::node::FieldValue;
 use vantadb::parser::*;
 use vantadb::query::*;
