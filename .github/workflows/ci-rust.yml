@@ -1565,11 +1565,18 @@ jobs:
           cargo llvm-cov report --locked \
             --ignore-filename-regex '(tests/|benches/)'
 
-      - name: Enforce coverage threshold (>=80%, ADR-015 coverage policy)
+      - name: Enforce coverage threshold (>=80%, root crate, audit profile)
         shell: bash
         run: |
-          # ADR-015-coverage-policy: root-gate 80% en CI (bindings/wasm/server/mcp miden en runners nativos)
-          cargo llvm-cov report --locked --json \
+          # ADR-0018: the enforced target is the root crate (vantadb), not the workspace
+          # aggregate. The aggregate printed by the step above stays a REPORT for
+          # visibility only: bindings are gated by their native suites (pytest >=85%,
+          # TS c8), never by this aggregate.
+          # Scope: the `audit` profile limits EXECUTION to the fast lane (its
+          # default-filter excludes the heavy/certification test binaries); those
+          # binaries still compile, so the measured denominator is the whole compiled
+          # root crate. Full root coverage (all binaries executed) is tracked separately.
+          cargo llvm-cov report --locked -p vantadb --json \
             --ignore-filename-regex '(tests/|benches/)' \
             | python3 -c "
           import sys, json
@@ -1582,7 +1589,7 @@ jobs:
           lines = totals.get('lines', {})
           pct = lines.get('percent', 0.0)
           ok = pct >= 80.0
-          print(f'Line coverage: {pct:.1f}% {\"✅\" if ok else \"❌\"}')
+          print(f'Root crate line coverage: {pct:.1f}% {\"✅\" if ok else \"❌\"}')
           sys.exit(0 if ok else 1)
           "
 

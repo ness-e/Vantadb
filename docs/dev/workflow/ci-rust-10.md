@@ -30,7 +30,7 @@ Pipeline completo de integración continua para el núcleo Rust del proyecto. Ej
 | `test-macos` | `cargo check` + clippy (mismos excludes) + `nextest --profile audit` | macos | 30m |
 | `msrv` | `cargo check` con toolchain 1.94.1 | ubuntu | 15m |
 | `minimal-versions` | `cargo +nightly check -Zminimal-versions` (continue-on-error) | ubuntu | 30m |
-| `coverage` | `cargo llvm-cov nextest` + enforce threshold ≥80% (ADR-0015) + subida de `lcov.info` | ubuntu | 30m |
+| `coverage` | `cargo llvm-cov nextest` (workspace, excluye wasm/server/mcp) + gate ≥80% sobre la **root crate** `-p vantadb` (ADR-0018; el agregado se reporta) + subida de `lcov.info` | ubuntu | 60m |
 | `wasm-test` | `wasm-pack test --chrome --headless` (continue-on-error; solo PR o push que toque `vantadb/wasm/`) | ubuntu | 10m |
 | `experimental-check` | `cargo check` de `vantadb-server`/`vantadb-mcp`/`vantadb-wasm` + providers por `--manifest-path` | ubuntu | 15m |
 | `release-combo` | `cargo check --release` del combo del release (`server,jemalloc` + `jemalloc`, `RUSTFLAGS=-D warnings`) — pre-gate de `release-binaries` | ubuntu | 15m |
@@ -56,7 +56,7 @@ Pipeline completo de integración continua para el núcleo Rust del proyecto. Ej
 - Tests unitarios y de integración pasan en Linux, Windows y macOS
 - Compila en la MSRV (Minimum Supported Rust Version: 1.94.1)
 - Compila con versiones mínimas de dependencias (`-Zminimal-versions`, continue-on-error)
-- Cobertura de código >= 80% (gate, ADR-0015; reporte LCOV)
+- Cobertura de código >= 80% de la **root crate** `vantadb` (gate, ADR-0018; el agregado del workspace queda como reporte) + reporte LCOV
 - API pública: sin breaking changes (`semver-checks`), snapshot dorado al día (`public-api-snapshot`) y ADR obligatorio si el PR toca la superficie (`adr-gate`)
 - Vulnerabilidades de seguridad en dependencias (`cargo audit` + OSV-Scanner)
 - Políticas de licencias y dependencias (`cargo deny`)
