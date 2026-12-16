@@ -3799,3 +3799,8 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** un agente no podía cerrar el loop del certificado: `memory_verify_certificate` cita `chain.verify_command` (`vanta-cli verify`) pero no re-verifica la cadena y no había tool MCP que lo hiciera.
 - **Resultado:** ✅ `Embedded::verify_wal_chain() -> WalChainReport` (público, `Serialize`, bounded por shard, `limits` declarados) reusa `wal_sharded::verify_shards` — la misma caminata que el CLI, veredicto idéntico por construcción; tool `wal_verify` read-only sin argumentos (`openWorldHint` false) + dispatch + perfil base; `verify_shards`/`verify_wal_file` dejan de estar gated por la feature `cli` (siguen `pub(crate)`); `incomplete_tail` documentado como no-tamper (DB viva/crash). Tests: limpio → ok; shard tampered → `ok:false` con offset/record/razón y el resto verified. `wal_chain` 12/12 · MCP 368 passed · clippy/fmt 0. Review P2-01: APPROVE (vanta-review en contexto separado; mismo modelo → no independiente por modelo, declarado). Follow-up declarado: `cli_handlers/wal.rs:188-192,307-311` → `resolve_shard_count`.
 - **Commit:** 71f7adbb4 (local, sin push)
+
+### FIND-211: triage wontfix de helpers inexistentes del SDK Python
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 7380e04d6

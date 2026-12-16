@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: backlog de código workspace 3 (20 tareas con Paso 0 verificado)"
 kind: plan
-status: active
+status: completed
 description: "Tercer lote de 20 tareas de código del workspace, cada una verificada por un subagente de Paso 0 (premisa medida, approach a reusar, relaciones/dependencias, riesgos y verify). 8 waves por solape de ficheros, de más simple a más compleja; todas se ejecutan."
 ---
 
@@ -55,18 +55,18 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-1042 | 1 | `docs/api/EMBEDDED_SDK.md` | — | el ejemplo documenta la API real (`SceneNodeWrite` + `set/get/delete/list`, campo `name`), sin símbolos inexistentes | `docs/dev/tasks/FIND-1042.md` | 1d | 🟢 2-3h | 🟠 Alta | 🟦 | ✅ COMPLETED |
 | FIND-1049 | 1 | `docs/user/operations/GC_TTL.md` · `docs/user/QUICKSTART.md` · `docs/user/operations/EXPERIMENTAL_FEATURES.md` | — | GC_TTL documenta `Vec<u128>` y las guías distinguen superficie del repo vs artefacto publicado | `docs/dev/tasks/FIND-1049.md` | 1d | 🟢 2-3h | 🟡 Media | 🟦 | ✅ COMPLETED |
 | FIND-926 | 2 | `dev-tools/git-commit-isolated.ps1` · `dev-tools/tests/git-commit-isolated.tests.ps1` | — | una expectativa fallida no deja HEAD movido y el mensaje solo dice «rolled back» si el rollback ocurrió | `docs/dev/tasks/FIND-926.md` | 1d | 🟠 2-3h | 🟠 Alta | 🟨 | ✅ COMPLETED |
-| FIND-1055 | 2 | `src/index/diskann.rs` | — | un único dueño de las 4 estructuras (actualización atómica) y lecturas concurrentes documentadas | `docs/dev/tasks/FIND-1055.md` | 3d | 🟡 2-3d | 🟢 Baja | 🟧 | ⏳ EN PROGRESO |
-| FIND-1103 | 2 | `src/storage/engine/delete.rs` (+ `src/wal.rs` solo si la causa lo exige) | FIND-1035 cerrada (sync del WAL antes del checkpoint) | re-medir primero: el test de erasure queda verde con la causa raíz identificada, no silenciado | `docs/dev/tasks/FIND-1103.md` | 1d | 🟢 2-4h | 🟡 Media | 🟧 | ⬜ PENDING |
-| FIND-759 | 3 | `src/**` (barrido ancho de unsafe) · `Cargo.toml` (lints) | — | cada sitio unsafe tiene veredicto registrado y el lint `undocumented_unsafe_blocks` queda como gate warn | `docs/dev/tasks/FIND-759.md` | 3d | 🟡 4-6h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-979 | 3 | `scripts/docs/sync-workspace-version.mjs` · `examples/typescript/package-lock.json` | FIND-980 cerrada (check de links ya extendido) | el lock de examples entra al sync con claves filtradas (sin node_modules) y un negativo lo demuestra | `docs/dev/tasks/FIND-979.md` | 1d | 🟡 2-4h | 🟡 Alta | 🟦 | ⬜ PENDING |
-| FIND-941 | 4 | `dev-tools/verify.ps1` | — | el fallo de downstream se atribuye por fichero (drift → SKIP nombrado, veredicto si viaja) reusando los helpers existentes | `docs/dev/tasks/FIND-941.md` | 1d | 🟢 3-5h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-470 | 4 | `.github/workflows/ci-rust.yml` · `dev-tools/check-harness-contract.mjs` | — | ningún job required queda vacuamente verde por un guard de actor; la exención es por scope medido | `docs/dev/tasks/FIND-470.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-211 | 4 | `vantadb-python/README.md` · `docs/api/PYTHON_SDK.md` | — | los helpers inexistentes quedan wontfix documentado con tabla de mapeo a la API actual | `docs/dev/tasks/FIND-211.md` | 1d | 🟢 1d | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-1062 | 5 | `.github/workflows/ci-rust.yml` (job coverage) | FIND-470 en wave 4 (mismo workflow) | el 80 % se gatea sobre el scope que dice (root crate) o se declara el agregado; ninguna cita stale | `docs/dev/tasks/FIND-1062.md` | 1d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
-| FIND-943 | 5 | `scripts/verify_clean_installs.py` · `docs/dev/FASE-A.md` | — | la certificación instala el paquete real (wheelhouse offline) y la etiqueta no miente sobre registries | `docs/dev/tasks/FIND-943.md` | 3d | 🟠 1-2d | 🟠 Alta | 🟨 | ⬜ PENDING |
-| FIND-1036 | 6 | `.config/nextest.toml` · `.github/workflows/ci-rust.yml` | FIND-1062 en wave 5 (mismo workflow) | los binarios de durabilidad tienen cobertura required declarada, no solo certificación | `docs/dev/tasks/FIND-1036.md` | 3d | 🟠 2-3d | 🟠 Alta | 🟨 | ⬜ PENDING |
-| FIND-952 | 6 | `Cargo.toml` (`[[test]]`) · `tests/**` | FIND-1036 en wave 6 (Cargo.toml se toca por 1036? no: 1036 es nextest.toml/ci-rust.yml) | los targets de test se consolidan por grupo de features sin unión de features (sin revivir el cuelgue :8080) | `docs/dev/tasks/FIND-952.md` | 3d | 🟡 1-2d | 🟡 Media | 🟧 | ⬜ PENDING |
-| FIND-1039 | 7 | `src/storage/engine/insert.rs` · `src/storage/engine/mod.rs` | FIND-1055 y FIND-1062 cerradas (mismo perfil de compilación/índice) | el tiempo bajo `insert_lock` queda medido y reducido sin sacar el WAL del guard (ERR-010) | `docs/dev/tasks/FIND-1039.md` | 3d | 🟠 3-5d | 🟠 Alta | 🟧 | ⬜ PENDING |
+| FIND-1055 | 2 | `src/index/diskann.rs` | — | un único dueño de las 4 estructuras (actualización atómica) y lecturas concurrentes documentadas | `docs/dev/tasks/FIND-1055.md` | 3d | 🟡 2-3d | 🟢 Baja | 🟧 | ✅ COMPLETED |
+| FIND-1103 | 2 | `src/storage/engine/delete.rs` (+ `src/wal.rs` solo si la causa lo exige) | FIND-1035 cerrada (sync del WAL antes del checkpoint) | re-medir primero: el test de erasure queda verde con la causa raíz identificada, no silenciado | `docs/dev/tasks/FIND-1103.md` | 1d | 🟢 2-4h | 🟡 Media | 🟧 | ✅ COMPLETED |
+| FIND-759 | 3 | `src/**` (barrido ancho de unsafe) · `Cargo.toml` (lints) | — | cada sitio unsafe tiene veredicto registrado y el lint `undocumented_unsafe_blocks` queda como gate warn | `docs/dev/tasks/FIND-759.md` | 3d | 🟡 4-6h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-979 | 3 | `scripts/docs/sync-workspace-version.mjs` · `examples/typescript/package-lock.json` | FIND-980 cerrada (check de links ya extendido) | el lock de examples entra al sync con claves filtradas (sin node_modules) y un negativo lo demuestra | `docs/dev/tasks/FIND-979.md` | 1d | 🟡 2-4h | 🟡 Alta | 🟦 | ✅ COMPLETED |
+| FIND-941 | 4 | `dev-tools/verify.ps1` | — | el fallo de downstream se atribuye por fichero (drift → SKIP nombrado, veredicto si viaja) reusando los helpers existentes | `docs/dev/tasks/FIND-941.md` | 1d | 🟢 3-5h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-470 | 4 | `.github/workflows/ci-rust.yml` · `dev-tools/check-harness-contract.mjs` | — | ningún job required queda vacuamente verde por un guard de actor; la exención es por scope medido | `docs/dev/tasks/FIND-470.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-211 | 4 | `vantadb-python/README.md` · `docs/api/PYTHON_SDK.md` | — | los helpers inexistentes quedan wontfix documentado con tabla de mapeo a la API actual | `docs/dev/tasks/FIND-211.md` | 1d | 🟢 1d | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-1062 | 5 | `.github/workflows/ci-rust.yml` (job coverage) | FIND-470 en wave 4 (mismo workflow) | el 80 % se gatea sobre el scope que dice (root crate) o se declara el agregado; ninguna cita stale | `docs/dev/tasks/FIND-1062.md` | 1d | 🟡 1-2d | 🟢 Baja | 🟨 | ✅ COMPLETED |
+| FIND-943 | 5 | `scripts/verify_clean_installs.py` · `docs/dev/FASE-A.md` | — | la certificación instala el paquete real (wheelhouse offline) y la etiqueta no miente sobre registries | `docs/dev/tasks/FIND-943.md` | 3d | 🟠 1-2d | 🟠 Alta | 🟨 | ✅ COMPLETED |
+| FIND-1036 | 6 | `.config/nextest.toml` · `.github/workflows/ci-rust.yml` | FIND-1062 en wave 5 (mismo workflow) | los binarios de durabilidad tienen cobertura required declarada, no solo certificación | `docs/dev/tasks/FIND-1036.md` | 3d | 🟠 2-3d | 🟠 Alta | 🟨 | ✅ COMPLETED |
+| FIND-952 | 6 | `Cargo.toml` (`[[test]]`) · `tests/**` | FIND-1036 en wave 6 (Cargo.toml se toca por 1036? no: 1036 es nextest.toml/ci-rust.yml) | los targets de test se consolidan por grupo de features sin unión de features (sin revivir el cuelgue :8080) | `docs/dev/tasks/FIND-952.md` | 3d | 🟡 1-2d | 🟡 Media | 🟧 | ✅ COMPLETED |
+| FIND-1039 | 7 | `src/storage/engine/insert.rs` · `src/storage/engine/mod.rs` | FIND-1055 y FIND-1062 cerradas (mismo perfil de compilación/índice) | el tiempo bajo `insert_lock` queda medido y reducido sin sacar el WAL del guard (ERR-010) | `docs/dev/tasks/FIND-1039.md` | 3d | 🟠 3-5d | 🟠 Alta | 🟧 | ✅ COMPLETED |
 
 ### Task 1: FIND-1104 - el CLI de verify no usa resolve_shard_count
 
@@ -696,13 +696,17 @@ Próxima tarea si completa: siguiente tarea de wave 1 en el plan
 ~~~text
 === RECITATION FIND-1055 ===
 Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
-Objetivo activo: FIND-1055: DiskANN con 4 Mutex independientes -> un unico dueno de las 4 estructuras (update atomico) + lecturas concurrentes documentadas
-Estado: in-progress
-Última acción: DISCOVERY completo: diskann.rs leido entero (616L), blast radius mapeado (solo index/mod.rs:114-115), baseline nextest diskann 7/7, medicion 13 .lock() (plan decia 14), task file creado con Regla 0 + spec por evidencia
-Resultado: PARTIAL
-Próxima acción: Step 1 RED: tests de atomicidad (failed add sin bitset huerfano), dos lectores concurrentes, writer exclusivo y stress lector+escritor en src/index/diskann.rs; verify cargo nextest run --profile audit -p vantadb -E 'test(diskann)'
-Contrato: verificacion: pendiente (baseline: cargo nextest run --profile audit -p vantadb -E 'test(diskann)' -> 7 passed). Decision: RwLock<DiskAnnInner> unico dueno (rung 2); ArcSwap descartado por copia O(n) por insert; sin claim de throughput sin medicion
-Próxima tarea si completa: siguiente tarea de wave 2
+Objetivo activo: FIND-1055: DiskANN con un dueño atómico de sus 4 estructuras
+Estado: completed
+Última acción: Review P2-01 approve (Medium de test-strength corregido y confirmado). Commit 72ba42e96: RwLock<DiskAnnInner>, lecturas concurrentes, escritura atómica, poison documentado.
+Resultado: OK
+Próxima acción: FIND-1039 (última) y cierre de FIND-952
+Contrato: verificacion: nextest diskann 11/11; clippy/fmt limpios
+evidencia: rg '.lock()' en diskann.rs -> 13 antes -> 0; único lock RwLock<DiskAnnInner> :92
+artefactos: src/index/diskann.rs, docs/dev/tasks/complete/FIND-1055.md
+invariantes: bitset+vector+grafo+medoid se publican juntos o nada; poison recuperable en reads
+deuda: lectores esperan a un writer en vuelo (sin snapshot isolation), documentado
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
 
@@ -729,6 +733,153 @@ artefactos: dev-tools/git-commit-isolated.ps1, dev-tools/tests/git-commit-isolat
 invariantes: exit codes 0-9 conservados (5 = restore/rollback fallido); índice privado intacto; nunca amend/rewrite/push; el índice compartido describe HEAD tras el rollback
 deuda: reorder verify-before-commit y la ventana de kill entre update-ref y la verificación (declarados en el task file)
 queda_pendiente: segunda revisión P2-01 con otro modelo o humana (independencia de modelo); archivado del task file si el server lo mueve a complete/
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1036 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1036: binarios de durabilidad con cobertura required declarada
+Estado: completed
+Última acción: Review P2-01 approve (vanta-review, contexto distinto). Commits 4c3fd1a80 + 7fc991006: 55 exclusiones con lane, 0 huerfanos, guard extraido, concurrency_primitives promovido (6 tests, 1.9 s).
+Resultado: OK
+Próxima acción: FIND-952 en curso; FIND-1039 ultima
+Contrato: verificacion: guard extraido exit 0; nextest list de concurrency_primitives 6/6; YAML/TOML parseados
+evidencia: 56 -> 55 atomos; huerfanos 2 -> 0; promocion medida 0.18-0.44 s
+artefactos: .config/nextest.toml, ci-rust.yml, certification.yml, nightly.yml, CI_POLICY.md, docs/dev/tasks/FIND-1036.md
+invariantes: ninguna suite required nueva de durabilidad pesada sin medir; certificacion/nightly intactos
+deuda: incidente Git-C (checkout -- . revirtio WIP ajeno; restaurado y declarado)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-952 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-952: consolidar targets de test por directorio y fate sin union de features
+Estado: completed
+Última acción: 7/7: 4 agregados verdes (52/52), 80->46 [[test]], 117->110 targets, review P2-01 APPROVE, commits a73891dbe/49434233d/e1c6f3fb2
+Resultado: OK
+Próxima acción: Ninguna: tarea cerrada; push/tag a instruccion del owner. FIND del resto propuesto en el task file.
+Contrato: 110 test targets (<=110) sin union de features, 0 tests perdidos, 52/52 verdes, clippy scoped 0, fmt 0
+Próxima tarea si completa: FIND-1039
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1103 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1103: erasure fisica re-medida
+Estado: completed
+Última acción: Re-cierre: el estado se revirtio a PENDING en una reescritura del plan. Trabajo ya commiteado (89bb79a3a) y revisado (3 rondas, approve).
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: verificacion: physical_erasure 2/2 x3; causa raiz ceccfe0c3 (FIND-1035)
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-759 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-759: unsafe con veredicto por sitio + lint
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-979 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-979: lock de examples auditado con claves filtradas
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-941 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-941: downstream con atribucion por fichero
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-470 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-470: required checks sin guard de actor
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-211 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-211: triage wontfix de helpers inexistentes
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1062 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1062: coverage gate sobre root crate
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-943 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-943: certificacion offline real del paquete
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan.
+Resultado: OK
+Próxima acción: FIND-1039 ultima
+Contrato: trabajo commiteado y revisado antes del reinicio de estado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1039 ===
+Campaign ID: 60fe2dda-5129-4868-9470-7f7eda21d84b
+Objetivo activo: FIND-1039: medir el hold de insert_lock y reducirlo sin sacar el WAL del guard (medido: HNSW ≈97.8%; sin reducción segura → mantener lock)
+Estado: completed
+Última acción: Steps 1-6 ✅; review P2-01 APPROVE (vanta-review, contexto fresco); commit local 8c6f85bd5 vía git-commit-isolated.ps1
+Resultado: OK
+Próxima acción: ninguna (última del plan); el orquestador cierra el plan
+Contrato: verificacion: nextest lib snapshot_quiesce 8/8 + edge_cases 29/29 + storage 3/3; fmt/clippy 0; hold medido con benches/ingestion_concurrent.rs (grupo find1039_hold) y decisión por segmento documentada; invariantes ERR-010/FIND-651/ERR-014/ADR-0037 inv2 preservados sin cambio de producción
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~

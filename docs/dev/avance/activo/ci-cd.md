@@ -1804,3 +1804,23 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** consolidar 11 binarios de test en 4 agregados por directorio y fate de nextest, sin unión de features, y borrar 27 declaraciones raíz redundantes.
 - **Resultado:** ✅ 117 → 110 test targets; 52/52 verdes en los 4 agregados; review P2-01 APPROVE.
 - **Commit:** a73891dbe + e1c6f3fb2
+
+### FIND-979: lock de examples auditado con claves filtradas
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 7ad3c0d39
+
+### FIND-470: required checks sin guard de actor
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 55e8f4c62
+
+### FIND-1062: coverage gate sobre la root crate
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** fb1e608b1
+
+### FIND-1036: cobertura required declarada de los binarios de durabilidad
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 4c3fd1a80
