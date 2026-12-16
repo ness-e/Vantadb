@@ -366,4 +366,113 @@ alcanzable desde esta zona**: el 58 % de la pata vive en `impl_export.rs` + `get
 lever que queda dentro de `vector.rs` mueve el hash de recall que la fila prohíbe mover.
 No se forzó.
 
+## Aporte del carril FIND-917 (4.ª vuelta, 2026-12-16) — techo declarado con evidencia
+
+### 0. Alcance de esta vuelta
+
+Plan `2026-12-16-backlog-codigo-workspace-4.md` (wave 1). **Sin cambio de código:** la zona
+exclusiva es `src/sdk/search/{vector,mod,hybrid,lexical}.rs` + `evals/`, y el contrato de la
+fila admite el segundo camino — *"el techo alcanzado se declara con evidencia y el sha256 de
+recall no empeora"*.
+
+**Impacto mapeado (Regla 0):** leídos completos `evals/soak_test.py`,
+`evals/find917_residue_probe.py`, `evals/find906_equivalence_probe.py` y
+`src/sdk/search/vector.rs:90-569`; referencias entrantes del task file: el plan de workspace 4
+y `FIND-929.md`. Veredicto: **bajo** — no se toca código de runtime; solo se agregan salidas de
+medición y esta documentación.
+
+### 1. Re-medición con el harness existente (mismos comandos)
+
+Binario: wheel `target/wheels/vantadb_py-0.10.0-cp311-abi3-win_amd64.whl` (vantadb **0.10.0**)
+instalado en `target/bench-venv`. Carga de CPU anotada por corrida (máquina compartida).
+
+| corrida | comando | factor p50 | per-key factor | p50 first → last | claves |
+|---|---|---|---|---|---|
+| 1 (CPU 34 %) | `python evals/soak_test.py --turns 300 --max-slope-factor 2.0` | **5,626×** | **1,875×** | 0,155 → 0,872 ms | 105 → 315 |
+| 2 (CPU 3 %) | idem | **5,198×** | **1,733×** | 0,167 → 0,868 ms | 105 → 315 |
+| 3 (CPU 48 %) | idem | **6,715×** | **2,238×** | 0,179 → 1,202 ms | 105 → 315 |
+
+Artefactos: `evals/results/soak_300t_find917_fourth.json`,
+`evals/results/soak_300t_find917_fourth_run2.json`,
+`evals/results/soak_300t_find917_fourth_run3.json`. La dispersión (5,2-6,7× de factor,
+1,73-2,24× de per-key) es la de una máquina compartida; el signo no cambia en ninguna corrida.
+La vara ≤2× **no se alcanza** (5,2-5,6×). Los absolutos no son comparables con las vueltas
+previas (allí el binario era 0.9.0); lo comparable es el per-key factor y la conclusión.
+
+### 2. Por qué ≤2× es inalcanzable en esta zona (el techo, con el número)
+
+- A 315 claves el índice corre en **Flat**: `flat_threshold` default = **10 000**
+  (`src/config.rs:517`) y 315 < 10 000. El escaneo plano es **O(N) por consulta por
+  definición** (3.ª vuelta: `index.search` escanea los 315 nodos; el presupuesto solo trunca
+  la salida, no el trabajo).
+- El soak compara **p50 de la última ventana de 100 turnos contra la primera**
+  (`soak_test.py:417-418`, `recent_s[-100:]`; `live_keys = turno + 5`). Las medianas de
+  ventana son 55,5 y 255,5 claves → razón media **~4,6×**. Un motor perfectamente lineal en
+  corpus reporta, por construcción, **factor ≈ 4,6× y per-key ≈ 1,53×** (el per-key divide
+  por las claves del checkpoint final, 105/315, no por la media de la ventana).
+- Medido: **5,198/5,626/6,715×** y per-key **1,733/1,875/2,238×** → el per-key está 13-46 %
+  por encima del 1,53 lineal: el coste por clave es **plano o levemente creciente**, nunca
+  decreciente. La relación exacta: `factor = 3,0 × per_key`; para cumplir ≤2× el per-key
+  tendría que ser **≤ 0,667**, o sea el motor tendría que ser *más rápido por clave* al
+  triplicar el corpus: solo con caché o con un índice sublineal, y HNSW empieza por encima
+  de `flat_threshold` = 10 000.
+- Residuo (3.ª vuelta): pata vectorial 67-75 %, ensamblado léxico+RRF 22 %. El único lever
+  dentro de `vector.rs` es la cota de conmutación `records.len() <= top_k.max(32)`
+  (`vector.rs:421`), que cambia la página *aproximada* por la *exacta* → **mueve el hash de
+  recall**: no se toca sin re-basar (regla de la fila).
+
+### 3. Recall intacto
+
+`python evals/find906_equivalence_probe.py --keys 500 --out evals/results/find917_round4_recall_500.json`
+→ `sha256[:16] = **09029e78e3467e6d**`, idéntico al baseline citado (`FIND-906`).
+El artefacto versionado `evals/results/find917_recall_500.json` tiene otros bytes
+(`5ff21364…`: formato de serialización) pero **contenido parseado idéntico** (240 casos,
+comparado con `json.loads` → igual). No hay movimiento de `(key, score)`.
+Y en el tamaño donde la partición **sí** entra, `--keys 100` →
+`sha256[:16] = 910a83e19f35d36b`, también idéntico al citado. Los dos digests de la fila se
+reproducen con el binario actual.
+
+### 4. Residuo re-medido (sin regresión)
+
+`python evals/find917_residue_probe.py --keys 105 315 --queries 20 --out evals/results/find917_round4_residue.json`:
+
+| corpus fijo 315 claves | spread | single | gate_delta (ruta del sondeo) |
+|---|---|---|---|
+| hybrid | 0,695 | 0,797 | **−0,102** |
+| vec_k10_filtered | 0,390 | 0,180 | +0,210 |
+| vec_k40_filtered | 0,521 | 0,330 | +0,191 |
+
+La ruta del sondeo ya no domina (delta híbrido ≤ 0): el residuo es la pata vectorial en
+régimen Flat, no el sondeo.
+
+### 5. Veredicto
+
+**TECHO ALCANZADO, declarado.** El contrato cumple su segundo camino: la vara no baja a 2× y
+el sha256 de recall **no empeora** (idéntico). La vara ≤2× a 300 turnos no mide una regresión
+del motor: mide "el índice ya es sublineal a 315 claves", cosa que la configuración
+(`flat_threshold` 10 000) prohíbe por diseño.
+
+**Follow-up propuesto** (fila `FIND-*` nueva; el Backlog es de otro carril y no se toca en esta
+tarea): *"soak ≤2× es inalcanzable bajo flat_threshold (O(N) por consulta): re-basar la vara a
+per-key ≤ 2× (hoy 1,73-2,24; lineal teórico 1,53) o declararla no-aplicable a 300 turnos.
+Correr por encima de 10 000 claves no basta por sí solo: `records_for_namespace` es
+O(coincidencias) y crece con el corpus (47,7 % de la pata en la 3.ª vuelta) aunque HNSW sea
+sublineal; si se intenta, medir también `impl_export.rs`/`get.rs`"*.
+
+### 6. Context Save Point
+
+- **Hecho:** re-medición completa (3 soak, recall 500 y 100, residuo), techo argumentado,
+  gates acotados: `cargo nextest run --profile audit -p vantadb -E 'test(sdk::search)'`
+  → **162/162**; `rustfmt --check` de los 4 ficheros de la zona → limpio.
+- **Rojo de otro carril (declarado, no mío):** `cargo fmt --check` y
+  `cargo clippy -p vantadb --lib --tests -- -D warnings` fallan en
+  `src/sdk/importers/{agents_md,aimem,amp}.rs` + `tests/importers.rs` (carril FIND-311,
+  edición concurrente); `scripts/validate-docs-coverage.ps1` falla por gaps preexistentes
+  (config fields, `src/error.rs`, espejo de skills).
+- **Review P2-01 (vanta-review, sesión `ses_d804fbdbfffe0Cq4ZPJzLRQ6TK`): ✅ approve.**
+  Re-ejecutó el soak (5,141×, per-key 1,714×) y el recall (`09029e78e3467e6d`), verificó la
+  tabla contra los JSON y el código sin modificar. Nits aplicados: medias de ventana
+  55,5/255,5 → razón 4,6× y per-key lineal 1,53 (no 5,0/1,67); follow-up ampliado con
+  `impl_export.rs`/`get.rs`. Sin hallazgos Critical/Required.
+
 
