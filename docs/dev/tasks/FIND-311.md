@@ -17,7 +17,7 @@ tags: [importers, memory, aimem, amp, agents-md]
 - **Turns estimados:** 12
 - **Medición:** `rg -n "pub mod" src/sdk/importers/mod.rs` → 3; `rg -n 'AGENTS.md|AMP|ALF|AIMEM' docs/api/MEMORY_INTERCHANGE_FORMAT.md` → 4 formatos
 - **Creado:** 2026-12-16T12:00
-- **last-synced:** 2026-12-16T13:10
+- **last-synced:** 2026-12-16T13:25
 - **Estado (task status):** ✅ COMPLETED
 - **Incógnitas (uphill):** 0 abiertas
 - **Pendientes (downhill):** 0 steps
@@ -169,7 +169,13 @@ Specs primarias consultadas (2026-12-16):
   - [x] No degradar el chequeo de errores en paths de dinero/seguridad.
   - [x] No gastar presupuesto infinito; paradas explícitas.
   - [x] Cobertura SDP: `SKILLS_CARGADAS` cubre el dominio (tests, API pública, docs).
-- **Veredicto:** ✅ approve — 0 cambios requeridos. Hallazgos de severidad baja anotados: (1) límite declarado del canonicalizador de números; (2) `description:` del frontmatter con la lista vieja de importers (se retoma al cierre del plan, cuando se regeneren los índices compartidos); (3) el subconjunto YAML de AMP no parsea links-objeto (se preservan crudos).
+- **Veredicto:** ✅ approve. Hallazgos Optional/Nit anotados y su resolución:
+  1. *Límite JCS subdeclarado (`1.0` → `1`, `-0`):* **resuelto** — `es_number` normaliza a la forma ECMAScript y el límite residual queda declarado (mismo fallo cerrado).
+  2. *Checksum ausente aceptado en silencio:* **resuelto** — se cuenta `bundle.checksum_missing`; un checksum no-string se rechaza. Los edges con target inexistente siguen preservados y contados (no 422: se elige preservar antes que rechazar un bundle parcial, declarado en docs).
+  3. *Links-objeto de AMP no llegan a `amp.links`:* **resuelto en docs** — la fila ahora dice que solo las entradas parseadas como strings van a `amp.links`; las object/typed links quedan en `amp.frontmatter_raw`.
+  4. *URN duplicado sobrecuenta `converted`:* **resuelto** — gana el primero y se cuenta `chunk.duplicate_id`.
+  5. *Colisión de un campo fuente `edges`/`entities` con la metadata de grafo:* **resuelto** — la metadata de grafo usa `aimem.graph.edges` / `aimem.graph.entities`, sin colisión.
+  Todo en un **commit de seguimiento** (historial append-only: nunca amend).
 
 ## Notas
 - ALF no se implementa: `.alf` es un ZIP y no hay dependencia de ZIP en el workspace (`rg '^name = "zip"' Cargo.lock` → 0); agregarla exige Gate D (decisión del owner). Se documenta como límite declarado.

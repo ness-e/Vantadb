@@ -83,11 +83,16 @@ pub fn convert_str(source: &str) -> Result<Conversion> {
             ),
         });
     }
+    let mut stats = ConversionStats::default();
     verify_checksum(obj)?;
+    if obj.get("checksum").is_none() {
+        // Envelope-level droppable metadata: the discard map is the only
+        // signal channel (same precedent as Zep's root artifact groups).
+        stats.discard("bundle.checksum_missing");
+    }
 
     let scope = string_field(obj, &["tenant_id"]).or_else(|| string_field(obj, &["producer"]));
     let namespace = scoped_namespace("aimem", scope.as_deref());
-    let mut stats = ConversionStats::default();
     let mut lines = Vec::new();
     // Chunk URN → index in `lines` (URN idempotency, §2.9).
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
@@ -120,6 +125,13 @@ pub fn convert_str(source: &str) -> Result<Conversion> {
                     stats.skipped += 1;
                     continue;
                 }
+            }
+
+            if index.contains_key(&id) {
+                // Duplicate URN inside one bundle: first wins, counted.
+                stats.discard("chunk.duplicate_id");
+                stats.skipped += 1;
+                continue;
             }
 
             let created_at_ms = chunk.get("created_at").and_then(timestamp_ms).unwrap_or(0);
@@ -214,7 +226,7 @@ fn attach_edges(
     for (source_id, edges) in by_source {
         if let Some(slot) = index.get(&source_id) {
             lines[*slot].metadata.insert(
-                "aimem.edges".to_string(),
+                "aimem.graph.edges".to_string(),
                 Value::String(JsonValue::Array(edges).to_string()),
             );
         }
@@ -272,7 +284,7 @@ fn attach_entities(
     for (chunk_id, entities) in by_chunk {
         if let Some(slot) = index.get(&chunk_id) {
             lines[*slot].metadata.insert(
-                "aimem.entities".to_string(),
+                "aimem.graph.entities".to_string(),
                 Value::String(JsonValue::Array(entities).to_string()),
             );
         }
@@ -288,17 +300,27 @@ fn attach_entities(
 }
 
 /// Verify the envelope checksum (§2.8): remove `checksum`, canonicalize
-/// (RFC 8785 JCS), sha256, compare with `sha256:<hex>`. Absent checksum is
-/// accepted (declared tolerance, same as a hand-made bundle).
+/// (RFC 8785 JCS), sha256, compare with `sha256:<hex>`.
+///
+/// A bundle without `checksum` is tolerated (declared) and reported by the
+/// caller as `bundle.checksum_missing`; a non-string checksum is malformed and
+/// rejected.
 fn verify_checksum(obj: &serde_json::Map<String, JsonValue>) -> Result<()> {
-    let Some(declared) = obj.get("checksum").and_then(JsonValue::as_str) else {
-        return Ok(());
+    let declared = match obj.get("checksum") {
+        None => return Ok(()),
+        Some(JsonValue::String(declared)) => declared,
+        Some(other) => {
+            return Err(Error::Validation {
+                field: "checksum".into(),
+                reason: format!("checksum must be a `sha256:<hex>` string, got {other}"),
+            })
+        }
     };
     let mut unsigned = obj.clone();
     unsigned.remove("checksum");
     let canonical = canonical_json(&JsonValue::Object(unsigned));
     let actual = format!("sha256:{}", sha256_hex(canonical.as_bytes()));
-    if actual != declared {
+    if actual != *declared {
         return Err(Error::Validation {
             field: "checksum".into(),
             reason: format!(
@@ -320,13 +342,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// RFC 8785 (JCS) serialization.
 ///
-/// Declared limit: object keys are sorted by UTF-16 code units (exact) and
-/// strings use standard JSON escaping (exact), but numbers are rendered by
-/// `serde_json` (shortest round-trip) instead of ECMAScript's `Number::toString`.
-/// Both agree for the magnitudes memory bundles use (weights in [0,1],
-/// integers); they diverge only in exponent notation (|x| ≥ 1e21 or < 1e-6),
-/// where a checksum would be reported as a mismatch rather than silently
-/// accepted.
+/// Numbers follow ECMAScript for the shapes memory bundles use ([`es_number`]);
+/// magnitudes outside `[1e-6, 1e21)` may still pick a different notation, which
+/// surfaces as a checksum mismatch (fail-closed), never a silent accept.
 fn canonical_json(value: &JsonValue) -> String {
     let mut out = String::new();
     write_canonical(value, &mut out);
@@ -337,7 +355,7 @@ fn write_canonical(value: &JsonValue, out: &mut String) {
     match value {
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        JsonValue::Number(n) => out.push_str(&n.to_string()),
+        JsonValue::Number(n) => out.push_str(&es_number(n)),
         JsonValue::String(s) => write_json_string(s, out),
         JsonValue::Array(items) => {
             out.push('[');
@@ -384,4 +402,24 @@ fn write_json_string(s: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+/// ECMAScript `Number::toString` for the shapes memory bundles use: shortest
+/// round-trip digits, integral floats without the `.0` ryu keeps (`1.0` → `1`),
+/// `-0` rendered as `0`, and a `+` sign on positive exponents (`1e21` →
+/// `1e+21`). Exotic magnitudes may still choose a different notation than
+/// ECMAScript; that is a declared limit and fails closed (checksum mismatch).
+fn es_number(n: &serde_json::Number) -> String {
+    let raw = n.to_string();
+    if raw == "-0.0" {
+        return "0".to_string();
+    }
+    if let Some((mantissa, exponent)) = raw.split_once('e') {
+        let sign = if exponent.starts_with('-') { "" } else { "+" };
+        return format!("{mantissa}e{sign}{exponent}");
+    }
+    match raw.strip_suffix(".0") {
+        Some(integral) => integral.to_string(),
+        None => raw,
+    }
 }

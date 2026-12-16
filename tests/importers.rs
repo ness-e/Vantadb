@@ -792,14 +792,14 @@ fn aimem_bundle_maps_chunks_with_metadata_and_verifies_checksum() {
             "stack-choice".to_string()
         ]))
     );
-    match chunk.metadata.get("aimem.edges") {
+    match chunk.metadata.get("aimem.graph.edges") {
         Some(Value::String(raw)) => {
             assert!(raw.contains("chunk-2"), "resolved edge preserved: {raw}");
             assert!(raw.contains("hebbian"), "edge type preserved: {raw}");
         }
         other => panic!("edges should be preserved as JSON text, got {other:?}"),
     }
-    match chunk.metadata.get("aimem.entities") {
+    match chunk.metadata.get("aimem.graph.entities") {
         Some(Value::String(raw)) => assert!(raw.contains("PostgreSQL")),
         other => panic!("entities should be preserved as JSON text, got {other:?}"),
     }
@@ -847,6 +847,50 @@ fn aimem_content_hash_mismatch_skips_and_counts_the_chunk() {
     assert_eq!(
         conv.stats.discarded.get("chunk.content_hash_mismatch"),
         Some(&1)
+    );
+    // No envelope checksum in the input: declared, not silent.
+    assert_eq!(
+        conv.stats.discarded.get("bundle.checksum_missing"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn aimem_duplicate_urn_is_counted_and_first_chunk_wins() {
+    // Arrange: two chunks with the same URN inside one bundle.
+    let json = r#"{"format":"aimem-bundle","version":"1","chunks":[
+        {"id":"urn:aimem:p:c1","content":"first"},
+        {"id":"urn:aimem:p:c1","content":"second"}
+    ]}"#;
+
+    // Act
+    let conv = aimem::convert_str(json).expect("convert aimem");
+
+    // Assert: one record, the duplicate is counted (converted stays exact).
+    assert_eq!(conv.lines.len(), 1);
+    assert_eq!(conv.lines[0].payload, "first");
+    assert_eq!(conv.stats.converted, 1);
+    assert_eq!(conv.stats.skipped, 1);
+    assert_eq!(conv.stats.discarded.get("chunk.duplicate_id"), Some(&1));
+}
+
+#[test]
+fn aimem_checksum_accepts_integral_float_weights() {
+    // Arrange: JCS renders `1.0` as `1` (ECMAScript), not `1.0` (Rust float
+    // display). The checksum below is the sha256 of the canonical envelope
+    // `{"chunks":[{"content":"x","half":0.5,"id":"urn:aimem:p:c1","weight":1}],
+    //  "format":"aimem-bundle","version":"1"}`.
+    let json = r#"{"format":"aimem-bundle","version":"1","checksum":"sha256:212e6b2f0e496c6489a964cafd3d49ce69842ae0a25dfc38177cafb534857894",
+        "chunks":[{"id":"urn:aimem:p:c1","content":"x","weight":1.0,"half":0.5}]}"#;
+
+    // Act
+    let conv = aimem::convert_str(json).expect("checksum must accept integral floats");
+
+    // Assert
+    assert_eq!(conv.lines.len(), 1);
+    assert_eq!(
+        conv.lines[0].metadata.get("aimem.weight"),
+        Some(&Value::Float(1.0))
     );
 }
 

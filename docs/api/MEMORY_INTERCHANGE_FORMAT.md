@@ -242,9 +242,9 @@ spec v0.1); a store directory is imported node by node. Namespace
 | `created`, `modified` | `created_at_ms`, `updated_at_ms` |
 | `scope` | namespace component + `metadata."amp.scope"` |
 | `confidence` in `[0,1]` | `confidence` (class `Asserted`); an out-of-range value cannot reach the v2 transport → preserved as `metadata."amp.confidence"` and counted (`amp.confidence_out_of_range`) |
-| `[[wiki-links]]` in the body + frontmatter `links` | `metadata."amp.links"` (`ListString`, order of first appearance) |
+| `[[wiki-links]]` in the body + frontmatter `links` entries parsed as strings | `metadata."amp.links"` (`ListString`, order of first appearance) |
 | other frontmatter keys (`type`, `author`, `source`, `status`, `tags`, `ttl`, `superseded_by`, …) | `metadata."amp.<key>"` |
-| frontmatter lines outside the parsed YAML subset (nested maps/object lists) | `metadata."amp.frontmatter_raw"` (verbatim, never dropped) |
+| frontmatter lines outside the parsed YAML subset (nested maps, object/typed links) | `metadata."amp.frontmatter_raw"` (verbatim, never dropped) |
 
 Declared: the store manifest (`amp.yaml`) and the computed `index/` are not
 consumed; `status`/`superseded_by` stay metadata (no invented v2 supersession);
@@ -277,22 +277,23 @@ chunk-entity links are preserved as JSON text on the chunk they relate to.
 
 | AIMEM | Destination |
 |---|---|
-| envelope `checksum` | **verified** before mapping (RFC 8785 JCS + sha256; mismatch → error). A bundle without checksum is accepted (declared) |
+| envelope `checksum` | **verified** before mapping (RFC 8785 JCS + sha256; mismatch → error, non-string → error). A bundle without checksum is tolerated and counted (`bundle.checksum_missing`) |
 | `chunks[].id` (URN) | `key`, `metadata.source_id` |
 | `chunks[].content` | `payload` (required; chunk skipped without it) |
 | `chunks[].content_hash` | verified; a mismatch skips the chunk and counts `chunk.content_hash_mismatch` |
 | `chunks[].created_at` | `created_at_ms` = `updated_at_ms` |
 | `chunks[].embedding` | **discarded** and counted (`chunk.embedding`), preserving `embedding_model`/`embedding_dim` as metadata — §2.7 allows a consumer to drop embeddings for an unsupported model, and `base64` is not a default dependency of this crate |
 | other chunk fields (`memory_type`, `zone`, `is_pinned`, `tags`, …) | `metadata."aimem.<field>"` |
-| `edges[]` | `metadata."aimem.edges"` on the source chunk (JSON text of the edge objects); endpoints absent from the bundle are counted (`edge.source_unresolved`, `edge.target_unresolved`) |
-| `entities[]` + `chunk_entities[]` | `metadata."aimem.entities"` on the linked chunk (JSON text of the entity objects); links/entities without a destination are counted (`chunk_entity.*`, `entity.unlinked`) |
+| `edges[]` | `metadata."aimem.graph.edges"` on the source chunk (JSON text of the edge objects); endpoints absent from the bundle are counted (`edge.source_unresolved`, `edge.target_unresolved`) |
+| `entities[]` + `chunk_entities[]` | `metadata."aimem.graph.entities"` on the linked chunk (JSON text of the entity objects); links/entities without a destination are counted (`chunk_entity.*`, `entity.unlinked`) |
+| duplicate chunk `id` inside one bundle | first wins; the duplicate is counted (`chunk.duplicate_id`) |
 | COSE_Sign1 detached signature | **not verified** — signing is delegated (FIND-309); the checksum is the integrity layer this converter checks |
 
 Declared limit of the checksum verifier: object keys are sorted by UTF-16 code
-units and strings escaped exactly per JCS, but numbers are rendered by
-`serde_json` (shortest round-trip) rather than ECMAScript `Number::toString` —
-both agree for the magnitudes memory bundles use, and a divergence in exponent
-notation surfaces as a checksum mismatch, never as a silent accept.
+units, strings escaped per JCS, and numbers follow ECMAScript for the shapes
+memory data uses (integral floats render without `.0`, `-0` as `0`, positive
+exponents with `+`). Exotic magnitudes may still pick a different notation than
+ECMAScript; that surfaces as a checksum mismatch, never as a silent accept.
 
 ## Determinism and idempotency
 
