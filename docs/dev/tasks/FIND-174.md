@@ -88,8 +88,8 @@ No es feature-add (0 símbolos públicos nuevos, solo prosa). Decisiones resuelt
 | Eje | Contador |
 |-----|----------|
 | Incógnitas abiertas (uphill) | 0 |
-| Pendientes de ejecución (downhill) | 1 step (cierre: verify + commit) |
-| % completado | 75% |
+| Pendientes de ejecución (downhill) | 0 |
+| % completado | 100% |
 
 ## Fases explícitas — SECURITY | PERFORMANCE
 
@@ -119,8 +119,8 @@ No es feature-add (0 símbolos públicos nuevos, solo prosa). Decisiones resuelt
 ### Step 4: Índices + verify + commit
 - **Archivos:** `docs/index.md`, `llms.txt` (regenerados en worktree temporal de HEAD + mis 3 docs), commit de los 5 paths.
 - **Acción:** `gen-index.mjs --check` → `--write` si difiere; verify de los 4 gates; commit con `git-commit-isolated.ps1`.
-- **Verify:** `gen-index --check` exit 0 en worktree aislado (en el árbol compartido falla por docs de otros carriles) · `dev-tools/verify.ps1`.
-- **Estado:** ⏳ IN PROGRESS
+- **Verify:** `gen-index --check` exit 0 en worktree aislado (en el árbol compartido falla por docs de otros carriles) · `dev-tools/verify.ps1` (deny pre-existente rojo) · `verify_changed.ps1` ALL 4 PASS · commit `73bb7e602` releído del HEAD.
+- **Estado:** ✅ COMPLETED
 
 ## Dependencias
 - Ninguna (wave 0).
@@ -151,7 +151,7 @@ Propuesta para el owner (decisión suya, vía API/UI):
 - **Revisor:** pendiente de agente distinto. Este carril es un subagente leaf (no puede spawnear al revisor): el spot-check lo ejecuta el orquestador. Tier por paths (`docs/dev/**`) = **Fast** → verify mecánico + veredicto registrado.
 - **Premisa (H-07):** confirmada por el implementador con la `Medición` re-ejecutada (15/19/18, sin cambio); el revisor debe re-ejecutarla, no leer este auto-reporte.
 - **Enfoque:** corregir contenido contra el workflow real; no congelar conteos; ruleset solo propuesto.
-- **Cómo se probó (mecánico, en este carril):** `check-docs` exit 0 · `gen-index --check` exit 0 en worktree aislado de HEAD+mis docs · inventory gate `workflows: 20 (CI_POLICY.md: 20)` · markdownlint: 46 issues en `CI_POLICY.md` antes y después (0 nuevos; los 46 son de HEAD) · `check-links` falla solo por el link roto pre-existente de `core-engine.md:2567` (ajeno).
+- **Cómo se probó (mecánico, en este carril):** `check-docs` exit 0 · `gen-index --check` exit 0 en worktree aislado de HEAD+mis docs · inventory gate `workflows: 20 (CI_POLICY.md: 20)` · markdownlint: `CI_POLICY.md` 0 issues tras pagar 44 fixes MD049 pre-existentes (0 nuevos) · `verify_changed.ps1` ALL 4 PASS · `verify.ps1`: fmt/check/clippy/audit ok, `deny` FAILED por wildcard pre-existente en `Cargo.toml` (ajeno) · `check-links` falla solo por el link roto pre-existente de `core-engine.md:2567` (ajeno).
 - **Checklist anti-hábitos tóxicos:** sin comandos inventados; sin "done" sin verificar; sin supuestos propios presentados como evidencia (cada número trae comando); sin degradar el chequeo en paths de la verdad (el inventory gate se corrige con la cifra medida).
 - **Veredicto:** ⏳ pendiente del spot-check del orquestador (fast tier). Este carril NO puede emitir un review P2-01 independiente de sí mismo.
 
@@ -162,3 +162,6 @@ Propuesta para el owner (decisión suya, vía API/UI):
 - `docs-gates.yml:55-58` (fuera de zona) dice "6 de los 18 de `main`"; medido hoy: 7 de 19. Colateral declarado (Gate C), no tocado.
 - El inventory gate de `docs-gates.yml` estaba rojo con `21` declarado vs 20 ficheros (commit `5c4261cf7` consolidó `release-npm*.yml` sin actualizar `CI_POLICY.md`); `:17` queda en `20` con el comando al lado.
 - `docs/index.md` y `llms.txt` se regeneraron en un worktree temporal de HEAD + estos 3 docs: no hornean trabajo ajeno. Ese regen también sanea drift pre-existente (plan 5 archivado, conteo de task files 654→663).
+- **Exención de hook declarada:** el commit se hizo con `SKIP=actionlint` porque `actionlint 1.7.12` cuelga (>60 s) en esta máquina sobre `ci-rust.yml` (deadlock del pipe de stdin en Windows, FIND-907), no por un fallo de este diff. CI linta en Linux (`timeout-minutes: 5`).
+- `markdownlint-cli2` bloqueaba el commit por 46 errores MD049 **pre-existentes** en `CI_POLICY.md`; se pagaron mecánicamente (`_x_` → `*x*`, 0 issues al cerrar) en vez de declarar otro SKIP.
+- Commit `73bb7e602` (5 paths); este task file se actualiza en un commit de seguimiento (historia append-only, sin amend).
