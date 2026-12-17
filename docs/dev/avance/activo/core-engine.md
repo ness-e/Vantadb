@@ -2911,3 +2911,13 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** conflicto de version tipado (409 / envelope MCP) y batch all-or-nothing, con dedup forzado a Off cuando hay CAS.
 - **Resultado:** ✅
 - **Commit:** d96b51db7
+
+### FIND-476: referencias a DIST-01.md reapuntadas a docs existentes
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 0c64465f2
+
+### FIND-687: deprecaciones con ventana; cli_server conservado como shim
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 86a24f717

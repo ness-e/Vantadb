@@ -1847,3 +1847,23 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Verificación:** `node scripts/docs/check-doc-examples.mjs --self-test` → exit 0 (26 aserciones, 8 nuevas de TS: firma→fragment, skip, ellipsis, métodos reales, cadena chequeada, método inventado→missing, cola primitiva sin falso positivo) · `--json` → exit 0, `byLang.ts=63`, `ts={runnable:17, fragment:46, chainsChecked:45, chainsUnresolved:0}`, missing TS 0 (Python sigue 1/1) · sonda end-to-end con un fence que nombra `db.search_memory` → exit 1 con `file:line` y cadena (fichero temporal eliminado) · `check-links.mjs` y `check-docs.mjs` → exit 0.
 - **No capturado (declarado):** tipos, argumentos y precisión por sub-cliente (unión plana de superficies: un método en el sub-cliente equivocado pasa); solo se chequean 2 segmentos (3 bajo `memory`/`graph`/`wiki`/`system`/`wasm`/`native`) para no juzgar miembros de primitivos (`db.backend.toUpperCase`); fences-firma y bloques con `...` quedan fragment (no fallan). Documentado en `docs/dev/workflow/gate-doc-examples.md`.
 - **Commit:** este commit (FIND-263)
+
+### FIND-193: planFile explicito respetado en budget/verify del task-system
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** f683567
+
+### FIND-394: compile-gate declarado suficiente para canonical_p99 en PR (con evidencia)
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 1219fad34
+
+### FIND-405: ADR gate por superficie real de API (13/13 casos)
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 8ea349769
+
+### FIND-512: dependabot.yml con directorios reales
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** efb74e506

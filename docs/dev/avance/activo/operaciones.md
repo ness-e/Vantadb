@@ -3135,3 +3135,8 @@ podian curar con codigo y el resto no:
 - **Objetivo:** Undo-CommitRef con exit capturado, HEAD releido, exit 5 si no restauro, y escenario 21 determinista.
 - **Resultado:** ✅
 - **Commit:** 63b896e24
+
+### FIND-1011: seccion submodule stale retirada; gitdir de .opencode intacto
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 8fe00c759

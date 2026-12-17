@@ -164,3 +164,8 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** alinear el tipo con src/gc.rs y no prometer artefactos no publicados.
 - **Resultado:** ✅
 - **Commit:** b32315376 + 2245c0bf7
+
+### FIND-1058: ventanas de deprecacion consistentes y markers reconciliados
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 7ccff16fe
