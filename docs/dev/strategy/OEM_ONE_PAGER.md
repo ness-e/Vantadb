@@ -123,8 +123,8 @@ pip install vantadb-py
 npm install vantadb
 
 # Standalone CLI / MCP Daemon
-# Windows:
-winget install ness-e.VantaDB
+# Windows (winget): planned, not yet available
+#   (restore the command once the package is published in winget-pkgs)
 # macOS / Linux:
 brew install ness-e/tap/vantadb
 ```

@@ -49,11 +49,11 @@ The public web surface at `https://vantadb.dev` is the primary entry point for A
 - Auto-playing, muted, looping, inline video execution.
 
 ### Installation One-Liner Tabbed Component
-Supports instant copy-to-clipboard for the five primary developer entry points:
+Supports instant copy-to-clipboard for the primary developer entry points (winget is planned, not yet available):
 1. **Python SDK:** `pip install vantadb-py`
 2. **TypeScript / Node.js:** `npm install vantadb` (or `npx vantadb`)
 3. **MCP Server Daemon:** `vanta-cli mcp init`
-4. **Windows (winget):** `winget install ness-e.VantaDB`
+4. **Windows (winget):** planned, not yet available (package not published in `winget-pkgs` yet)
 5. **macOS / Linux (Homebrew):** `brew install ness-e/tap/vantadb`
 
 ---
@@ -127,7 +127,8 @@ const INSTALL_OPTIONS: InstallOption[] = [
   { id: 'python', label: 'Python', command: 'pip install vantadb-py' },
   { id: 'node', label: 'Node / TS', command: 'npm install vantadb' },
   { id: 'mcp', label: 'MCP Daemon', command: 'vanta-cli mcp init' },
-  { id: 'winget', label: 'Windows (winget)', command: 'winget install ness-e.VantaDB' },
+  // winget: planned, not yet available (not published in winget-pkgs).
+  // Re-enable the option once the package is live.
   { id: 'brew', label: 'macOS / Linux (brew)', command: 'brew install ness-e/tap/vantadb' },
 ];
 

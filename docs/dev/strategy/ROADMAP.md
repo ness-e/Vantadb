@@ -118,7 +118,7 @@ flowchart LR
   - Canal cripto directo: **Binance (USDT / P2P)** para servicios y pagos directos.
   - Estructuración pública de la oferta de Soporte y Hardening Enterprise (desde **$750/mes** o **~$1,000/mes**).
 - **Distribución de Binarios y Seguridad:**
-  - Manifiesto de publicación en `winget` (Windows) y `brew` (macOS/Linux).
+  - Manifiesto de publicación en `winget` (Windows) y `brew` (macOS/Linux) — winget: planned, not yet available (manifest in `packaging/winget/`; not published in `winget-pkgs`).
   - Firma digital automatizada con `cosign` y `minisign` en GitHub Actions.
 
 #### Arquitectura Dual de Embeddings Locales
@@ -175,7 +175,7 @@ flowchart LR
 
 | Horizonte | Versión Target | Hito Clave | Estado | Rieles Comerciales |
 |---|---|---|---|---|
-| **H1: Lanzamiento Público Feature-Complete** | `v0.10.0` | StorageEngine Modular · Cifrado AES-256-GCM · FastGate · Demos VHS · Sequential-NIAH · Winget/Brew | ✅ Completado en Repo (Pre-Lanzamiento) — campaña de consolidación cerrada 2026-11-19; release `v0.10.0` pendiente del gate humano `FASE-A` en la ventana `2026-12-01` | Core $0 · Setup Ko-fi / Patreon / Binance |
+| **H1: Lanzamiento Público Feature-Complete** | `v0.10.0` | StorageEngine Modular · Cifrado AES-256-GCM · FastGate · Demos VHS · Sequential-NIAH · Manifiestos Winget/Brew | ✅ Completado en Repo (Pre-Lanzamiento) — campaña de consolidación cerrada 2026-11-19; release `v0.10.0` pendiente del gate humano `FASE-A` en la ventana `2026-12-01` | Core $0 · Setup Ko-fi / Patreon / Binance |
 | **H2: Estabilización LTS & Adopción** | `v1.0.0 GA` | Validación Producción · Show HN · Certificación LongMemEval 500q · Congelación API | ⏳ Siguiente Hito tras v0.10.0 | Core $0 · Soporte Enterprise ($750–$1,000/mes) |
 | **H3: Studio Pro & Cognición** | `v1.1` – `v1.5` | Vanta Studio Desktop ($9.99/mo) · Dreaming L3 · GraphRAG · ACORN | 🔮 Futuro post-v1.0.0 | Lanzamiento Suscripción Desktop ($9.99/mes) |
 | **H4: Team Sync & Enterprise** | `v2.0.0+` | Team Sync E2EE ($12/user/mo) · AI Act Compliance · P2P WAL | 🔮 Futuro H3 | Suscripción Equipos ($12/usuario/mes) |
