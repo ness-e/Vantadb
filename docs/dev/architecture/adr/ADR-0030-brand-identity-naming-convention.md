@@ -45,6 +45,31 @@ con verificación live de cada registry:
 
 **Verificación de links:** NO hay badges rotos — todos los workflows referenciados en README (`ci-rust.yml`, `gate-docs-21.yml`, `sec-codeql-30.yml`, `heavy-certification-50.yml`) existen en `.github/workflows/`. La única URL muerta es `vantadb.dev` (metadata de packaging + `enterprise@vantadb.dev` en SUPPORT.md), cuya resolución depende de la decisión de dominio del owner.
 
+### Amendment 2026-12-17 — workflow names in the link verification (FIND-409)
+
+The verification sentence above is **false as written**: of the four workflows it
+names, only `ci-rust.yml` exists in `.github/workflows/`. The other three are stale
+names of workflows that were renamed:
+
+| Named above (stale, kept for traceability) | Real workflow file today |
+|---|---|
+| `ci-rust.yml` | `ci-rust.yml` (exists, unchanged) |
+| `gate-docs-21.yml` | `docs-gates.yml` |
+| `sec-codeql-30.yml` | `platform-ops.yml` |
+| `heavy-certification-50.yml` | `certification.yml` |
+
+Verified on 2026-12-17:
+
+```powershell
+Get-ChildItem .github/workflows -Name | Select-String 'gate-docs-21|sec-codeql-30|heavy-certification-50'     # 0 matches
+Get-ChildItem .github/workflows -Name | Select-String '^(ci-rust|docs-gates|platform-ops|certification)\.yml$' # 4 matches
+```
+
+`README.md` already links the real names (`:14-16`, `:301`). This ADR is
+`proposed` (frontmatter `status`, line 4), so the documentation-skill §4
+immutability rule does not apply yet; if the owner marks it `accepted`, this
+correction must move to a superseding ADR instead of an in-place amendment.
+
 ## Decisión (PROPUESTA — owner confirma)
 
 **Convención de identidad de marca — sin renames:**
