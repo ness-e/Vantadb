@@ -55,6 +55,22 @@ pub const CURSOR_INVALID_MARKER: &str = "SEARCH_CURSOR_INVALID";
 /// Current cursor token version.
 const CURSOR_VERSION: u8 = 1;
 
+/// Clamp a request-level count (`top_k` or the derived fetch window) to
+/// [`MAX_K`](crate::config::MAX_K), warning when the request is cut so the
+/// truncation is observable (ERR-022) — the SDK counterpart of `clamp_limit`
+/// on the HTTP surface (`server::handlers`, VDB-05).
+///
+/// `MAX_K` is the same 10 000 the pagination loop already enforces through
+/// [`MAX_PAGE_WINDOW`]: a larger `top_k` can only materialize a larger ranking
+/// (`Vec::with_capacity(top_k)` in `vector.rs`) without ever returning more.
+fn clamp_top_k(requested: usize) -> usize {
+    let max = crate::config::MAX_K;
+    if requested > max {
+        tracing::warn!("top_k/window={requested} exceeds MAX_K={max}; clamping to {max} (VDB-05)");
+    }
+    requested.min(max)
+}
+
 /// Upper bound for the page fetch window (deep pages + interleaved writes).
 ///
 /// ponytail: a hard ceiling instead of an unbounded scan; pages beyond it
@@ -334,7 +350,12 @@ pub(crate) fn run_search_page(
     // `search_impl`, unreachable at top_k = 0).
     validate_namespace(&request.namespace)?;
     validate_search_options(&request)?;
-    let top_k = request.top_k;
+    // VDB-05: `top_k` is a public request field with no upper bound; the HTTP
+    // surface clamps it (`clamp_limit`) but the SDK fed it straight to
+    // `Vec::with_capacity(top_k)` (`vector.rs`) → a huge value aborts the
+    // process instead of returning a page. This is the funnel every search
+    // entry point shares, so the clamp lives here.
+    let top_k = clamp_top_k(request.top_k);
     if top_k == 0 {
         return Ok((
             MemorySearchPage {
@@ -366,6 +387,10 @@ pub(crate) fn run_search_page(
     if let Some(token) = &cursor {
         window = window.max(token.offset.saturating_add(top_k));
     }
+    // VDB-05: the window can also outgrow MAX_K (MMR fetch_k ≤
+    // MAX_MMR_CANDIDATES, or a cursor offset) before it becomes
+    // `effective.top_k` below; clamp it with the same ceiling.
+    window = clamp_top_k(window);
 
     // Fetch → post-process → page. The window grows (doubling, bounded by
     // MAX_PAGE_WINDOW) when a selector can shorten the page below `top_k`
@@ -527,4 +552,22 @@ pub(crate) fn run_search_page(
         },
         boost_report,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// VDB-05: the clamp is exactly [`crate::config::MAX_K`] (not merely
+    /// "some smaller number"). The end-to-end test
+    /// (`test_search_top_k_is_clamped_to_max_k`) proves a huge `top_k` no
+    /// longer aborts; this pins the value the SDK settles on.
+    #[test]
+    fn clamp_top_k_caps_at_max_k() {
+        let max = crate::config::MAX_K;
+        assert_eq!(clamp_top_k(max), max);
+        assert_eq!(clamp_top_k(max + 1), max);
+        assert_eq!(clamp_top_k(usize::MAX), max);
+        assert_eq!(clamp_top_k(7), 7, "under the cap nothing changes");
+    }
 }

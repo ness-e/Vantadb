@@ -2926,3 +2926,10 @@ el propio SDK ya usa— los arregla a los tres.
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** 93900da0f
+
+### FIND-442: audit del Core Rust (VDB-02..08) — clamp de top_k, commit de txn inactiva, error de delete y techo del bitset
+- **Fecha:** 2026-12-17
+- **Objetivo:** cerrar el lote VDB-02..08 del ledger 2026-10-20: el SDK clampa `top_k`/window a `MAX_K` (VDB-05), `commit_transaction` de una txn inactiva devuelve `InvalidInput` sin escribir `Commit` (VDB-06), `delete` propaga el error de su sonda pre-delete (VDB-08) y el techo de 128 bits del bitset queda documentado con test (VDB-03); VDB-02 (refutada), VDB-04 (stale) y VDB-07 (no verificado) se cierran con veredicto.
+- **Resultado:** ✅
+- **Commit:** `fix: FIND-442 — audit del Core Rust (VDB-02..08)` (este commit)
+

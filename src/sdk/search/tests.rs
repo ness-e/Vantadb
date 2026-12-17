@@ -103,6 +103,35 @@ fn test_search_top_k_zero() {
 }
 
 #[test]
+fn test_search_top_k_is_clamped_to_max_k() {
+    // VDB-05: `top_k` is a public request field with no upper bound in the
+    // SDK. The HTTP surface clamps it (`server::handlers::clamp_limit`) but
+    // `run_search_page` passed it straight to `Vec::with_capacity(top_k)`
+    // (`sdk/search/vector.rs`) → a huge value aborts the process instead of
+    // returning a page. Clamped, the search returns the available hits.
+    let db = setup();
+    insert(
+        &db,
+        "test",
+        "k1",
+        "hello world",
+        Some(vec![0.1, 0.2, 0.3]),
+        MemoryMetadata::new(),
+    );
+
+    let req = MemorySearchRequest {
+        namespace: "test".into(),
+        query_vector: vec![0.1, 0.2, 0.3],
+        top_k: usize::MAX,
+        ..Default::default()
+    };
+    let hits = db
+        .search(req)
+        .expect("top_k beyond MAX_K must be clamped, not abort");
+    assert_eq!(hits.len(), 1, "the one indexed record is returned");
+}
+
+#[test]
 fn test_search_top_k_zero_still_rejects_non_finite_query() {
     // FIND-535: the `top_k == 0` early return must not skip the finiteness
     // gate — an invalid query errors regardless of the page size, on every

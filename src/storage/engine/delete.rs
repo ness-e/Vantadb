@@ -35,7 +35,11 @@ impl StorageEngine {
         // WAL + apply inside a single insert_lock critical section (ERR-010) —
         // see insert()/delete().
         self.ensure_writable()?;
-        let pre_delete_node = self.get(id).ok().flatten();
+        // VDB-08 / R-3: a read failure is not "the node does not exist". `get`
+        // already answers `Ok(None)` for an absent node, so `?` propagates only
+        // real errors instead of discarding them with `.ok()` (which left the
+        // stats and secondary indexes desynchronized on a backend error).
+        let pre_delete_node = self.get(id)?;
         let res = {
             let _guard = self.acquire_insert_lock("acquire insert_lock in delete (WAL + apply)")?;
             if let Some(ref sharded) = self.wal {

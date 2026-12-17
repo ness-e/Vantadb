@@ -119,6 +119,61 @@ fn test_txn_commit_after_commit_errors() {
     let _ = result;
 }
 
+/// VDB-06: committing an id that is not active (never begun, already
+/// committed or aborted) is not a commit. The old "Phase 1 fallback"
+/// appended a `Commit` marker to the WAL and returned `Ok(())`, so a double
+/// commit looked successful and mutated the WAL. It must error and write
+/// nothing.
+#[test]
+fn test_commit_unknown_txn_errors_without_wal_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = crate::config::Config {
+        backend_kind: crate::backend::BackendKind::Fjall,
+        ..crate::config::Config::default()
+    };
+    let engine =
+        StorageEngine::open_with_config(dir.path().to_str().expect("db path"), Some(config))
+            .expect("open disk-backed engine");
+    let wal_records = |e: &StorageEngine| e.wal_coordinator().total_records_written();
+
+    // Unknown id: never begun.
+    let before = wal_records(&engine);
+    let err = engine
+        .commit_transaction(999)
+        .expect_err("an unknown txn id must not commit");
+    assert!(
+        matches!(err, crate::error::Error::InvalidInput(_)),
+        "expected InvalidInput, got {err:?}"
+    );
+    assert_eq!(
+        wal_records(&engine),
+        before,
+        "no Commit marker may be written for an unknown txn"
+    );
+
+    // Already committed id: the buffer is gone, `take()` returns None.
+    let txn = engine.begin_transaction().expect("begin");
+    engine.insert(&sample_node(1)).expect("insert in txn");
+    engine.commit_transaction(txn).expect("first commit");
+    let after_first = wal_records(&engine);
+    assert!(
+        after_first > before,
+        "sanity: a real commit writes WAL records ({before} → {after_first})"
+    );
+    let err = engine
+        .commit_transaction(txn)
+        .expect_err("a committed txn must not commit twice");
+    assert!(
+        matches!(err, crate::error::Error::InvalidInput(_)),
+        "expected InvalidInput, got {err:?}"
+    );
+    assert_eq!(
+        wal_records(&engine),
+        after_first,
+        "no spurious second Commit marker"
+    );
+}
+
 // ─── ERR-013: cardinality stats deferred to commit ────────────
 //
 // Buffering an insert/delete inside a transaction must NOT update

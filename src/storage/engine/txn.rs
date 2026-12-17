@@ -298,15 +298,16 @@ impl StorageEngine {
     pub fn commit_transaction(&self, txn_id: u64) -> Result<()> {
         self.ensure_writable()?;
         // 1. Verify and unregister, draining the buffer in one step.
+        // VDB-06: an id that is not active is not a commit. The old "Phase 1
+        // fallback" appended a `Commit` marker for it (mutating the WAL, and
+        // able to auto-rotate a segment) and returned `Ok(())`, so a double
+        // commit looked successful. `insert_in_txn`/`delete_in_txn` already
+        // reject an inactive id the same way, and every caller commits an id
+        // it opened (`ingestion.rs`, `impl_rebuild`, `vantadb-mcp`).
         let Some(buffer) = self.txn.take(txn_id) else {
-            // Phase 1 fallback: if no buffering, just append Commit marker.
-            // FIND-651: the append still mutates the WAL (and can auto-rotate a
-            // segment), so it must hold insert_lock like every other WAL write.
-            let _guard = self
-                .acquire_insert_lock("acquire insert_lock in commit_transaction (Commit marker)")?;
-            self.wal_coordinator()
-                .append(&crate::wal::WalRecord::Commit(txn_id))?;
-            return Ok(());
+            return Err(crate::error::Error::InvalidInput(format!(
+                "Transaction {txn_id} is not active; nothing to commit"
+            )));
         };
 
         if buffer.is_empty() {
