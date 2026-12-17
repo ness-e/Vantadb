@@ -2905,3 +2905,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** `lineage_audit --json` medible y `backfill_lineage` idempotente (~128 us/arista en probe de 2k records), sin backfill en reads.
 - **Resultado:** ✅
 - **Commit:** 838803d1d
+
+### FIND-685: CAS optimista (expected_version) en put/batch/MCP/HTTP
+- **Fecha:** 2026-12-17
+- **Objetivo:** conflicto de version tipado (409 / envelope MCP) y batch all-or-nothing, con dedup forzado a Off cuando hay CAS.
+- **Resultado:** ✅
+- **Commit:** d96b51db7

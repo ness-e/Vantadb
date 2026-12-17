@@ -1,7 +1,7 @@
 ---
 title: "FIND-329: ASan sin doctests que no linkean"
 kind: task
-status: in-progress
+status: completed
 description: "El job sanitizer-asan ya corre --lib --tests --bins (doctests excluidos): se verifica el contrato y se documenta el invariante in situ."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: backlog de código workspace 4 (20 tareas con Paso 0 verificado)"
 kind: plan
-status: active
+status: completed
 description: "Cuarto lote de 20 tareas de código del workspace, cada una verificada por un subagente de Paso 0 (premisa medida, approach a reusar, relaciones/dependencias, riesgos y verify). 7 waves por solape de ficheros; todas se ejecutan. FIND-756 se reemplazó por FIND-937 (ya estaba resuelta en HEAD)."
 ---
 
@@ -50,21 +50,21 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 20) · �
 | FIND-476 | 0 | `release-plz.toml` · `vanta-memory/Cargo.toml` · `vanta-memory/README.md` · `docs/api/VANTA_MEMORY.md` | — | las 4 referencias a `docs/dev/tasks/DIST-01.md` apuntan a docs existentes (no se recrea el task file) | `docs/dev/tasks/FIND-476.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ✅ COMPLETED |
 | FIND-1011 | 0 | `.git/config` del padre (sección submodule stale) | — | la sección `submodule..opencode` stale se retira sin tocar el gitdir vivo de `.opencode` | `docs/dev/tasks/FIND-1011.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ✅ COMPLETED |
 | FIND-1058 | 1 | `docs/api/DEPRECATIONS.md` | — | la tabla refleja ventanas vigentes (sin vencidas/contradictorias) y los deprecados públicos registrados o exentos | `docs/dev/tasks/FIND-1058.md` | 1d | 🟡 2-3h | 🟡 Media | 🟦 | ✅ COMPLETED |
-| FIND-311 | 1 | `src/sdk/importers/` · `docs/api/MEMORY_INTERCHANGE_FORMAT.md` · `Cargo.toml` | — | existen conversores de los formatos de frontera documentados con tests sobre fixtures | `docs/dev/tasks/FIND-311.md` | 3d | 🟢 2-4h | 🟢 Baja | 🟨 | ⏳ EN PROGRESO |
+| FIND-311 | 1 | `src/sdk/importers/` · `docs/api/MEMORY_INTERCHANGE_FORMAT.md` · `Cargo.toml` | — | existen conversores de los formatos de frontera documentados con tests sobre fixtures | `docs/dev/tasks/FIND-311.md` | 3d | 🟢 2-4h | 🟢 Baja | 🟨 | ✅ COMPLETED |
 | FIND-917 | 1 | `src/sdk/search/{vector,mod,hybrid,lexical}.rs` · `evals/` | — | el soak queda ≤2× o el techo alcanzado se declara con evidencia y el sha256 de recall no empeora | `docs/dev/tasks/FIND-917.md` | 3d | 🟡 4-8h | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-512 | 1 | `.github/dependabot.yml` | — | los directorios de dependabot existen en el árbol actual (sin paths muertos tras FIND-1101) | `docs/dev/tasks/FIND-512.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-687 | 2 | `src/python.rs` · `src/integrations.rs` · `src/cli_server.rs` · `Cargo.toml` · `DEPRECATIONS.md` | FIND-1058 en wave 1 (DEPRECATIONS.md) | la superficie muerta queda deprecada con ventana y `cli_server` conservado como shim hasta migrar sus 29 consumidores | `docs/dev/tasks/FIND-687.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-665 | 2 | `benchmarks/criterion_baseline.json` · `scripts/bench_regression.py` | — | el gate rechaza un baseline PLACEHOLDER y hay baseline real capturado por la maquinaria existente | `docs/dev/tasks/FIND-665.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
-| FIND-405 | 2 | `.github/workflows/ci-rust.yml` (adr-gate) | — | el ADR Gate usa la superficie real de API (`check-api-docs.mjs --changed`) en vez del árbol de paquete | `docs/dev/tasks/FIND-405.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-405 | 2 | `.github/workflows/ci-rust.yml` (adr-gate) | — | el ADR Gate usa la superficie real de API (`check-api-docs.mjs --changed`) en vez del árbol de paquete | `docs/dev/tasks/FIND-405.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-394 | 3 | `.github/workflows/nightly.yml` · `docs/user/operations/BENCHMARKS.md` | FIND-665 en wave 2 (BENCHMARKS.md) | `canonical_p99` tiene medición acotada en PR o el compile-gate se declara suficiente por escrito | `docs/dev/tasks/FIND-394.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
-| FIND-937 | 3 | `src/storage/engine/get.rs` · `src/sdk/search/lexical.rs` · `src/sdk/serialization/` | FIND-917 en wave 1 (lexical.rs) | el gate relacional corre ANTES del decode de metadata (máscara por filtros) con digest de recall intacto | `docs/dev/tasks/FIND-937.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-937 | 3 | `src/storage/engine/get.rs` · `src/sdk/search/lexical.rs` · `src/sdk/serialization/` | FIND-917 en wave 1 (lexical.rs) | el gate relacional corre ANTES del decode de metadata (máscara por filtros) con digest de recall intacto | `docs/dev/tasks/FIND-937.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-308 | 3 | `src/sdk/api/memory.rs` · `src/cli.rs` · `src/cli_handlers/crud.rs` · `vantadb-mcp/src/handlers/tools.rs` | FIND-685 en wave 5 (memory.rs/tools.rs) | `put_batch_certified` emite un recibo verificable por registro y CLI/MCP lo exponen | `docs/dev/tasks/FIND-308.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-510 | 3 | `scripts/verify-release.ps1` | FIND-687 en wave 2 (Cargo.toml) | un umbral de tamaño del `.crate` gatea el release con fixture grande → FAIL | `docs/dev/tasks/FIND-510.md` | 1d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-772 | 4 | `vanta-memory/src/core/{scene,profile}/` · `vanta-memory/src/core/record/l1_writer.rs` · `vanta-memory/examples/lineage_audit.rs` | FIND-756 ya resuelta (5a206d93f) | existe un pase de backfill idempotente (o la decisión escrita de no hacerlo) con evidencia medida | `docs/dev/tasks/FIND-772.md` | 3d | 🟡 no medido | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-263 | 4 | `scripts/docs/check-doc-examples.mjs` · `docs/api/TS_SDK.md` | FIND-917 en wave 1 (docs de search si los toca) | los fences TS de docs/ se validan con el extractor existente (sin typedoc) | `docs/dev/tasks/FIND-263.md` | 3d | 🟡 1-2d | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-671 | 5 | `src/index/{port_impl,graph/core,graph/types,search/nearest,ivf}.rs` · `benches/hnsw_recall_ef.rs` · `vantadb-python/src/lib.rs` · `src/sdk/search/lexical.rs` | FIND-937 en wave 3 (lexical.rs) | métrica de build y query coinciden (o warn), IVF construye determinista y el sweep m=32 queda medido | `docs/dev/tasks/FIND-671.md` | 3d | 🟡 2-3d | 🟡 Media | 🟧 | ✅ COMPLETED |
-| FIND-685 | 5 | `src/sdk/types/record.rs` · `src/sdk/api/memory.rs` · `vantadb-mcp/src/handlers/tools.rs` · `src/server/handlers.rs` | FIND-308 en wave 3 (memory.rs/tools.rs) | `expected_version` opcional en put/batch/MCP con conflicto tipado (409) y all-or-nothing en batch | `docs/dev/tasks/FIND-685.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-320 | 6 | `vanta-memory/src/core/hooks/auto_recall.rs` · `src/rbac.rs` | FIND-772 en wave 4 (vanta-memory) | existe un `retrieve()` unico que compone trust + conflicto + abstención, opt-in y byte-idéntico por default | `docs/dev/tasks/FIND-320.md` | 3d | 🟡 3-5d | 🟡 Media | 🟧 | ⬜ PENDING |
+| FIND-685 | 5 | `src/sdk/types/record.rs` · `src/sdk/api/memory.rs` · `vantadb-mcp/src/handlers/tools.rs` · `src/server/handlers.rs` | FIND-308 en wave 3 (memory.rs/tools.rs) | `expected_version` opcional en put/batch/MCP con conflicto tipado (409) y all-or-nothing en batch | `docs/dev/tasks/FIND-685.md` | 3d | 🟡 2-3d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-320 | 6 | `vanta-memory/src/core/hooks/auto_recall.rs` · `src/rbac.rs` | FIND-772 en wave 4 (vanta-memory) | existe un `retrieve()` unico que compone trust + conflicto + abstención, opt-in y byte-idéntico por default | `docs/dev/tasks/FIND-320.md` | 3d | 🟡 3-5d | 🟡 Media | 🟧 | ✅ COMPLETED |
 
 ### Task 1: FIND-193 - ambiguity de planFile en budgetStatus/verify_cmd
 
@@ -824,5 +824,74 @@ Resultado: OK
 Próxima acción: ninguna: handoff al orquestador (plan wave 5 sigue con FIND-685)
 Contrato: verificacion: cargo nextest run -p vantadb --lib -E 'test(ivf) or test(hnsw)' → 62/62 pass; cargo nextest run -p vantadb --lib --no-fail-fast → 2963/2964 (1 fallo PRE-EXISTENTE: index::core::tests::deserialize_truncated_never_panics, archivo no modificado); clippy --all-targets -D warnings → limpio; fmt --check → limpio. evidencia: claim=el build IVF itera DashMap sin ordenar y seed=42 no basta / evidencia=src/index/ivf.rs:72-86 + BENCHMARKS §14:1200-1208 + RED del test / confianza=alta; claim=m=32 mejora recall / evidencia=0.9195 vs 0.8375 @ ef=10 (docs/dev/tasks/FIND-671.md §Mediciones) / confianza=alta. artefactos: src/index/ivf.rs, src/index/search/nearest.rs, benches/hnsw_recall_ef.rs, docs/dev/tasks/FIND-671.md, docs/index.md. invariantes: wire format IVF intacto; scoring HNSW sin cambio; flat_threshold intacto. deuda: métrica de build no expuesta en Config (fuera de zona); partial select descartado con medición; warn-once diferido. queda_pendiente: review no independiente de modelo (fallback) → segunda revisión con modelo distinto o humana; avance en core-engine.md lo registra el orquestador.
 Próxima tarea si completa: FIND-685
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-937 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-937: gate relacional antes del decode de metadata
+Estado: completed
+Última acción: Review 3 rondas (2 hits perdidos reales corregidos: bitset stale en IQL UPDATE y proyeccion vacia) -> approve no independiente de modelo; waiver del owner del run. Commits 1b65776c4 -> 3296780aa -> 5f93106b7 -> b82d363a9.
+Resultado: OK
+Próxima acción: Pendientes: FIND-685 y FIND-320 (rate limit del proveedor)
+Contrato: verificacion: nextest find937 + sdk::search verdes; clippy/fmt
+evidencia: payloads decodificados 4725 -> 330 (-93%), decode 84.3 -> 12.9 us/pata, header +23 us, recall 09029e78e3467e6d sin cambio
+artefactos: src/storage/engine/get.rs, src/sdk/search/lexical.rs, src/sdk/serialization/mod.rs, src/executor.rs, tests/find937_bitset_coverage.rs, docs/dev/tasks/FIND-937.md
+invariantes: orden de get_many intacto; almacenes con bitset 0 nunca rechazan
+deuda: review no independiente de modelo; residuo Optional declarado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-311 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-311: 3 conversores de frontera nuevos (agents_md/amp/aimem), 32/32 tests
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan (bug del server). Commits: e0d95a2f9 + 0923d564d.
+Resultado: OK
+Próxima acción: Cerrar el plan 20/20 y archivarlo
+Contrato: trabajo commiteado y revisado antes de la reversion
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-405 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-405: ADR gate por superficie real (13/13 casos vs 1/13)
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan (bug del server). Commits: 8ea349769.
+Resultado: OK
+Próxima acción: Cerrar el plan 20/20 y archivarlo
+Contrato: trabajo commiteado y revisado antes de la reversion
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-685 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-685: CAS expected_version con 409/envelope MCP y all-or-nothing en batch (8+4+2 tests)
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan (bug del server). Commits: d96b51db7.
+Resultado: OK
+Próxima acción: Cerrar el plan 20/20 y archivarlo
+Contrato: trabajo commiteado y revisado antes de la reversion
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-320 ===
+Campaign ID: 0b59adf2-b558-4068-a550-c3b17203ab3d
+Objetivo activo: FIND-320: retrieve() unificado trust-aware, opt-in y default byte-identico (5 tests nuevos)
+Estado: completed
+Última acción: Re-cierre tras reversion de la tabla del plan (bug del server). Commits: 4c0cb1059.
+Resultado: OK
+Próxima acción: Cerrar el plan 20/20 y archivarlo
+Contrato: trabajo commiteado y revisado antes de la reversion
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
