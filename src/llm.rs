@@ -18,6 +18,8 @@
 
 use crate::config::Config;
 use crate::error::{Error, Result};
+#[cfg(feature = "embed-local")]
+use crate::telemetry::{FallbackReason, TelemetryEvent};
 #[cfg(feature = "remote-inference")]
 use reqwest::blocking::Client;
 
@@ -577,6 +579,39 @@ fn prefix_for<'a>(
     }
 }
 
+/// Record one `fallback_used` event per reason per process.
+///
+/// The degraded warm state is not memoized (`warm_local`), so the same warn
+/// repeats on every provider build or embed call; this bitmask keeps the local
+/// JSONL log bounded. The event is the machine-readable half of the DEF-08
+/// notice the `tracing::warn!` beside it already prints.
+#[cfg(feature = "embed-local")]
+fn note_fallback(reason: FallbackReason) {
+    use std::sync::atomic::AtomicU8;
+
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    let bit = match reason {
+        FallbackReason::Dylib => 1u8,
+        FallbackReason::Model => 2u8,
+        FallbackReason::Api => 4u8,
+    };
+    if mark_once(&SEEN, bit) {
+        crate::telemetry::record_event(TelemetryEvent::FallbackUsed {
+            reason,
+            surface: None,
+        });
+    }
+}
+
+/// Mark `bit` in `seen`; `true` only the first time that bit was set.
+///
+/// Split from [`note_fallback`] so the dedupe is testable with a local atomic
+/// (the process-wide one cannot be reset between tests).
+#[cfg(feature = "embed-local")]
+fn mark_once(seen: &std::sync::atomic::AtomicU8, bit: u8) -> bool {
+    seen.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0
+}
+
 #[cfg(feature = "embed-local")]
 impl LocalOnnxProvider {
     /// Create a new provider from `model_dir`.
@@ -755,6 +790,7 @@ impl LocalOnnxProvider {
                      (would SIGILL, not catchable); embedding calls fail closed (strict mode) \
                      or degrade to deterministic vectors only if the dummy fallback is opted in"
                 );
+                note_fallback(FallbackReason::Dylib);
                 return false;
             }
             let path = crate::config::resolve_ort_dylib_path();
@@ -768,6 +804,7 @@ impl LocalOnnxProvider {
                         "ONNX Runtime dylib unusable; embedding calls fail closed (strict mode) \
                          or degrade to deterministic vectors only if the dummy fallback is opted in"
                     );
+                    note_fallback(FallbackReason::Dylib);
                     return false;
                 }
             };
@@ -786,6 +823,7 @@ impl LocalOnnxProvider {
                         "ONNX Runtime environment build failed; embedding calls fail closed (strict mode) \
                          or degrade to deterministic vectors only if the dummy fallback is opted in"
                     );
+                    note_fallback(FallbackReason::Dylib);
                     return false;
                 }
             }
@@ -802,6 +840,7 @@ impl LocalOnnxProvider {
                     "ONNX Runtime API unavailable; embedding calls fail closed (strict mode) \
                      or degrade to deterministic vectors only if the dummy fallback is opted in"
                 );
+                note_fallback(FallbackReason::Api);
                 return false;
             }
             true
@@ -861,6 +900,7 @@ impl LocalOnnxProvider {
                         memory_limit = limit,
                         "ONNX session estimate exceeds memory_limit; using deterministic dummy embeddings"
                     );
+                    note_fallback(FallbackReason::Model);
                     Ok(false)
                 }
             }
@@ -919,6 +959,7 @@ impl LocalOnnxProvider {
                      treated as unusable (installed-but-not-executable) and embedding calls fail \
                      closed instead of serving deterministic vectors"
                 );
+                note_fallback(FallbackReason::Model);
                 None
             }
         }
@@ -1622,6 +1663,20 @@ mod tests {
             return 0.0;
         }
         dot / (na * nb)
+    }
+
+    // FIND-175: the fallback event is recorded at most once per reason per
+    // process; the bitmask is the mechanism, tested with a local atomic
+    // (the process-wide one cannot be reset between tests).
+    #[test]
+    fn note_fallback_marks_each_reason_once() {
+        let seen = std::sync::atomic::AtomicU8::new(0);
+        assert!(mark_once(&seen, 1), "first dylib event is recorded");
+        assert!(!mark_once(&seen, 1), "second dylib event is deduped");
+        assert!(mark_once(&seen, 2), "first model event is recorded");
+        assert!(!mark_once(&seen, 2));
+        assert!(mark_once(&seen, 4), "first api event is recorded");
+        assert!(!mark_once(&seen, 1), "other bits do not reset a set bit");
     }
 
     #[test]

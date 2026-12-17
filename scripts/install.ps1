@@ -197,6 +197,35 @@ try {
     Write-Host "⚠️ Could not persist environment variables automatically: $_" -ForegroundColor Yellow
 }
 
+# --- Local telemetry (DEF-08 §6): local-only JSONL, never network. ---
+# Opt-out with DO_NOT_TRACK=1 or VANTADB_TELEMETRY=0. Best-effort: never fails
+# the install. Delete the log with: Remove-Item "$HOME\.vantadb\telemetry-events.jsonl"
+try {
+    $dnt = if ($env:DO_NOT_TRACK) { $env:DO_NOT_TRACK.Trim().ToLower() } else { "" }
+    $tel = if ($env:VANTADB_TELEMETRY) { $env:VANTADB_TELEMETRY.Trim().ToLower() } else { "" }
+    if (($dnt -notin @("1", "true")) -and ($tel -notin @("0", "false"))) {
+        # Closed field set only: validated version, mapped arch, fixed os/channel.
+        $telVersion = "unknown"
+        if ($latestRelease -match '^v([0-9]+\.[0-9]+\.[0-9]+)$') { $telVersion = $Matches[1] }
+        $telArch = switch ($env:PROCESSOR_ARCHITECTURE) {
+            "AMD64" { "x86_64" }
+            "ARM64" { "aarch64" }
+            default { "unknown" }
+        }
+        $telLine = '{"schema_version":"1.0.0","event":"install_completed","version":"' + $telVersion + '","os":"windows","arch":"' + $telArch + '","channel":"one-liner"}'
+        $telDir = Join-Path $HOME '.vantadb'
+        $telLog = Join-Path $telDir 'telemetry-events.jsonl'
+        New-Item -ItemType Directory -Force -Path $telDir | Out-Null
+        $telSize = if (Test-Path $telLog) { (Get-Item $telLog).Length } else { 0 }
+        if ($telSize -lt 1048576) {
+            [System.IO.File]::AppendAllText($telLog, $telLine + "`n")
+            Write-Host "Local install log: $telLog (never sent; opt out with DO_NOT_TRACK=1; delete: Remove-Item `"$telLog`")" -ForegroundColor DarkGray
+        }
+    }
+} catch {
+    # best-effort: telemetry never fails an install
+}
+
 Write-Host ""
 Write-Host "💡 VantaDB CLI is ready to use in this session." -ForegroundColor Cyan
 Write-Host "   (Note: Open a new terminal window for changes to take full effect across all processes)" -ForegroundColor Yellow
