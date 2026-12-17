@@ -997,6 +997,36 @@ jobs:
           vantadb -p vantadb_py -p vanta-memory -p vantadb-server -p vantadb-mcp -p vantadb-code
           --locked --no-tests=fail
 
+      - name: Bench smoke - scores_semantics (W9-05/FIND-465)
+        # W9-05: `benches/scores_semantics.rs` existed and no workflow executed it.
+        # `cargo test --bench` runs criterion in TEST MODE - criterion picks it
+        # when `--bench` is absent (criterion 0.8.2 src/lib.rs:959-981), cargo
+        # passes no flag - so each benchmark runs once with no timing
+        # assertions: deterministic, cannot flake on ns jitter.
+        # Deliberately NOT a timed `cargo bench`: the fixed profile is 3 s warmup
+        # + 5 s measure per group (~48 s) plus a bench-profile compile for
+        # numbers no gate reads. This is a functional smoke (compiles + runs),
+        # not a performance check (CI_POLICY §6 keeps the timed bench checks in
+        # nightly.yml/certification.yml).
+        # Cost, measured: the nextest step selects 6 packages, so cargo unifies
+        # extra features into `vantadb` there (advanced-tokenizer, rayon,
+        # remote-inference, sysinfo); this step selects only `-p vantadb`, so the
+        # lib builds under a SECOND fingerprint and the bench target + criterion
+        # (which only bench targets use) compile on top: 2m30s first invocation
+        # locally with criterion cached, 1.34 s warm.
+        # The count guard is the `--no-tests=fail` analog (FIND-768): criterion
+        # exits 0 with zero benchmarks, so the executed count must equal the
+        # `bench_function` declarations in the bench source.
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP:-/tmp}/scores-smoke.log"
+          cargo test -p vantadb --features encryption,cli,arrow,tls,opentelemetry --bench scores_semantics --locked 2>&1 | tee "$log"
+          expected=$(grep -c 'bench_function(' benches/scores_semantics.rs)
+          ran=$(grep -c 'Testing scores_semantics/' "$log" || true)
+          echo "benchmarks executed: ${ran}/${expected}"
+          test "${expected}" -ge 1
+          test "${ran}" -eq "${expected}"
+
       # ── Dos invocaciones, UNA huella de features ───────────────────────────
       # FIND-1006 review O1, PROBADO por el reviewer (2026-12-06): con un solo
       # `-E` que une las dos suites, `--no-tests=fail` cubre la UNION.

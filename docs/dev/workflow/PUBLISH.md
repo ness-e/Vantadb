@@ -175,6 +175,15 @@ Publishing funcionó para el 0.8.0 (`trustpub_data.run_id = 37045089945`). En Py
 del índice git) - un token "validado" así puede seguir dando 403 al publicar. Un token solo está
 verificado si un publish real lo acepta.
 
+Otros métodos de verificación que mienten (tabla del
+[post-mortem 0.9.0 §3](../reviews/2026-10-20-release-v0.9.0-postmortem.md), tres filas incorporadas por FIND-465):
+
+| Método | Por qué miente | Método correcto |
+| ------ | -------------- | --------------- |
+| `gh api .../check-runs?per_page=100` | Trunca en 100: un commit con 128 check-runs **ocultaba 5 checks requeridos** y hacía creer que faltaban | Paginar hasta que la página venga incompleta |
+| `Invoke-WebRequest -Form` contra PyPI | Devuelve 405 (enrutado) en vez de 400/403: parece un problema de token | `requests` o `twine` — lo que usa el workflow |
+| Dump de `env` de un job leído del log | **No incluye** las variables OIDC (`ACTIONS_ID_TOKEN_REQUEST_*`) | Mirar los permisos del job (`id-token: write`) |
+
 Ventaja del token frente a OIDC: sirve igual para el **primer publish** de un paquete o crate que
 aún no existe (`vanta-memory` en crates.io), donde Trusted Publishing todavía no puede configurarse.
 
