@@ -158,6 +158,8 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 **Hallazgos críticos:**
 1. 🔴 **`llm-driver` muerto en producción**: ningún consumidor habilita la feature; `StandaloneLlmRunner` sin ella retorna `LlmError::NotConfigured`. Resultado: en el binario MCP shipped, `VANTADB_INGEST_PROVIDER=ollama|openai` **silenciosamente no hace nada**. Fix: 1 línea en `vantadb-mcp/Cargo.toml`.
 2. 🟠 **~40% del crate en pausa**: el scheduler completo (`PipelineWorker`, `MemoryPipelineManager`, `HttpCaptureBridge`, ~1,700 LOC — el subsistema mejor construido) no tiene ningún caller productivo (`bootstrap.rs:332` deja `conversation_trigger: None`). El ciclo automático L1→L3 solo corre bajo un host que no existe aún.
+
+> **Nota 2026-12-17 (FIND-292):** superado por WIRE-16/ADR-0054: `vantadb-server` HTTP y `--mcp` writer hospedan el scheduler (ADR-0054 aceptado 2026-10-01; WIRE-16, 2026-10-05; MCP-43 lo arranca en el writer `--mcp`). `bootstrap.rs:332` hoy es TLS (cita obsoleta). Matices vigentes: `vanta-cli server` no lo hospeda (ciclo Cargo) y sin runner LLM el pass se salta de forma observable (P4). El «~40 % del crate» no se reproduce: ~1,7k LOC ≈ 5 %.
 3. 🟠 Cola de aprobación (MEM-68) sin alimentador ni consumidor (FIND-110 DEFER — "mostrador vacío").
 4. 🟡 Recall O(N) full-scan de namespaces `l1/*` (`auto_recall.rs:286` — ponytail correcto hoy, primer muro de escala).
 5. 🟡 Tenancy default silenciosa: toda L1 nueva se estampa con team/agent default — puede sorprender (`l1_writer.rs:110-113`).
@@ -385,6 +387,8 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 | A12 | `vantadb-node` 0.5.0 nunca publicado al tren 0.6.x (404 en npm) | `release-npm-node.yml` + tag `node-v*` |
 | A13 | `vantadb_openai`/`vantadb_ollama` colisión de nombres providers vs integrations | `providers/` vs `integrations/` |
 | A14 | vanta-memory: scheduler ~1,700 LOC (~40% del crate) sin host productivo | `bootstrap.rs:332` (`conversation_trigger: None`) |
+
+> **Nota 2026-12-17 (FIND-292):** A14 superado por WIRE-16/ADR-0054: `vantadb-server` HTTP y `--mcp` writer hospedan el scheduler. El «~40 % del crate» no se reproduce: ~1,7k LOC ≈ 5 %. `bootstrap.rs:332` hoy es TLS (cita obsoleta).
 
 ### 🟡 MEDIOS (22)
 SyncMode::Periodic default sin surfaced · escritura multi-store no atómica in-process · salvage WAL sin fsync · mojibake 126 líneas · engine.rs fase-1 duplicado · bloom filter FPR 2% sin cablear · eviction.rs muerto (311 LOC) · shred delete-path no cableado · io_budget vaporware · inyección proxy sin presupuesto de tokens · timeout 600s corta streams · config proxy sin deny_unknown_fields · RBAC roles hardcodeados + scoping parcial · text-only search y query_sparse no expuestos en 3 SDKs · formato de filtros no intercambiable py/js · node: distance_metric→Cosine silencioso · node: index.d.ts stale falla tsc · CRASH_MODEL.md stale ×3 · docs/user/web/ 4.5K LOC fantasma · ADR-0047/ADR-0041 duplicados / ADR-0021↔025 contradictorios · versiones stale cruzadas (node, homebrew, llms.txt, CITATION, Dockerfile, 7 blogs) · healthcheck compose wget/curl.
