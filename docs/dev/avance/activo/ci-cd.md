@@ -1867,3 +1867,11 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** efb74e506
+
+### FIND-907: el cuelgue de actionlint al editar CERT tiene causa upstream medida y la mitigacion queda como respuesta
+
+- **Fecha:** 2026-12-17
+- **Objetivo:** dar evidencia reproducible y decision al cuelgue de `actionlint` al tocar el bloque certificado de `snapshot-certification.yml` (fase 02), con la mitigacion ya presente en los hooks.
+- **Resultado:** ✅ reproducido fuera del repo: copia de HEAD -> exit 0 (337 ms); +1 espacio al final de la linea -> exit 1 (SC1101); +7 chars -> HANG; +10 -> HANG (determinista, 2/2); `-shellcheck=` -> 0. Frontera medida: 4079 B linta / 4080 B cuelga = 4096 B de pipe de Windows mas el prefijo inyectado. Identico con el pin de CI (1.7.7) y con local (1.7.12) -> el pin no es la variable. Atribuido al deadlock upstream de escritura pre-`Start` en `StdinPipe` (`rhysd/actionlint#702`, `#712`, `#763`, abiertos; `#650` cerrado por el PR `#651`). En HEAD, `ci-rust.yml:1293` (9378 B) cuelga en Windows: `timeout 60 actionlint .github/workflows/*.yml` -> 124; `-shellcheck=` -> 0 en 858 ms. Decision: no se toca pin ni hooks; la mitigacion (`timeout 60`, `SKIP` anunciado, readiness TIMEOUT-continua) queda como respuesta definitiva y el comentario upstream queda preparado en el task file.
+- **Commit:** este commit
+- **Task file:** [FIND-907](../../tasks/FIND-907.md)
