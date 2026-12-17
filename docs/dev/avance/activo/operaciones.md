@@ -3140,3 +3140,9 @@ podian curar con codigo y el resto no:
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** 8fe00c759
+
+### FIND-395: los 27 benches Rust declaran su clase de ejecucion en BENCHMARKS §26
+- **Fecha:** 2026-12-17
+- **Objetivo:** que ningun bench quede huerfano en silencio: tabla de 27 con clase y razon (15 Heavy de CI programado, 12 local-only, 0 Fast, 0 no mantenido), medida con el one-liner `27/15`, y fila del Backlog corregida (decia 13 de 23).
+- **Resultado:** ✅
+- **Commit:** 7d4b91f0e
