@@ -663,10 +663,11 @@ informe describe: **se validó contra un fixture que no reproduce la forma real*
 | **Nit** | `Contains()` en `-Paths`: `-Paths doc` matcheaba `docs/…` | segmento exacto + path inexistente = exit 2 |
 | **Incidente** | durante la ronda 3, el helper creó `72643d9df` con el **árbol vacío** (2.365 paths borrados) y reportó "git commit failed"; el worktree quedó intacto (inversión HEAD↔disco) | reparado en `19f759980` por contenido (`commit-tree` del árbol de `1ed92d39e` + los 2 blobs nuevos, `update-ref`; sin `--amend` ni reset). Guard nuevo: check **`repo-integrity`** falla con árbol vacío o con un commit que borra ≥50 paths que siguen en disco. El mecanismo **no se reprodujo** → fila propuesta |
 
-**Sondas: 12/12** con los scripts sin modificar (`--root`/`-Root`): las 8 de la
+**Sondas: 13/13** con los scripts sin modificar (`--root`/`-Root`): las 8 de la
 ronda 2, la fila literal de `findings.md:31`, `**92**` como claim, `-Paths` con
 typo, la contradicción de autoría re-introducida y `repo-integrity` contra el
-commit del incidente (`--ref 72643d9df` → exit 1; `HEAD` → exit 0). **Fixtures:**
+commit del incidente (`node dev-tools/check-harness-contract.mjs --ref 72643d9df`
+→ exit 1; `--ref HEAD` → exit 0). **Fixtures:**
 31/31 (contrato) y 9/9 + 4/4 (cierre).
 
 **Conteos reales:** `-Diff` (gate) → **1** (`FIND-758.md` de otro carril, sin
@@ -727,7 +728,7 @@ lee un índice vacío → commitea el árbol vacío.
 **Abierto, como filas propuestas (no se arregla acá):** falso positivo de
 `repo-integrity` con `git rm --cached`; `HAS_MEASURE` matcheando `no medido`;
 split por `|` con pipe escapado; y la discrepancia de cifras 11/11 vs 12/12 entre
-documentos. Texto completo en `H-02-H-07.md` §"Ronda 4".
+documentos (resuelta: 13/13 en ambos, `FIND-781`). Texto completo en `H-02-H-07.md` §"Ronda 4".
 
 ## D.4 — Ronda 5
 
@@ -743,6 +744,18 @@ La ronda 4 dejó una **regresión**: su fix de conteos era código muerto en run
 **Verificación:** 9/9 sondas (8 de B1 + `MEMG-03` con fila propia → exit 0);
 `--self-test` **38/38**; `-SelfTest` **9/9 + 5/5**; `-All` **3**, `-Audit` **10**,
 `-Diff` **1**.
+
+**Input de la sonda `MEMG-03` (re-ejecutable):** el task file no existe en HEAD
+desde `2d9d66a` (2026-10-22), así que se reconstruye del commit que lo cerró:
+
+```sh
+git show 83ef556f7:docs/dev/tasks/MEMG-03.md > docs/dev/tasks/MEMG-03.md   # 33136 bytes
+rg -n "MEMG-03" docs/dev/Backlog.md                                        # :60, la fila propia que la sonda necesita
+pwsh dev-tools/check-closure.ps1 -All                                      # MEMG-03 no se reporta como huérfano
+```
+
+Verificado el 2026-12-17 con un `-Root` temporal (Backlog + fichero
+reconstruido): `CLOSURE OK (whole tree)`, exit 0.
 
 ---
 
