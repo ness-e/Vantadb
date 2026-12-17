@@ -16,9 +16,9 @@ description: "El hang de actionlint al tocar snapshot-certification.yml se repro
 - **Medición:** `actionlint --version` → `1.7.12`; `grep -oE 'actionlint_[0-9.]+_linux' .github/workflows/docs-gates.yml` → `actionlint_1.7.7_linux`
 - **Creado:** 2026-12-17T00:40
 - **last-synced:** 2026-12-17T01:20
-- **Estado:** ⏳ IN PROGRESS (2026-12-17) — evidencia, decisión y documento listos y verificados; falta incorporar el veredicto del review P2-01 (revisor externo en vuelo) y el commit local
+- **Estado:** ⏳ IN PROGRESS (2026-12-17) — evidencia, decisión, documento y commit local hechos; el review de contexto fresco dio ✅ approve pero corrió en el modelo del ejecutor (fallback por cuota) → falta la segunda revisión con modelo distinto o revisión humana (protocolo de fallback de subagentes)
 - **Incógnitas (uphill):** 0 abiertas
-- **Pendientes (downhill):** 0 steps restantes
+- **Pendientes (downhill):** 1 step restante (segunda revisión P2-01 con modelo distinto o revisión humana)
 
 ## Blast Radius
 
@@ -61,7 +61,7 @@ No es feature-add (no agrega símbolos públicos). Decisiones documentales tomad
 | Campo recitation (MCP) | ← fuente en este task file |
 |------------------------|----------------------------|
 | `activeGoal` | encabezado `# FIND-907` |
-| `lastAction` | Step 7 ✅ (entrada de avance); Steps 8-9 pendientes (commit + review) |
+| `lastAction` | Step 9 ✅ (review de contexto fresco registrado; segunda revisión pendiente por independencia de modelo) |
 | `result` | `OK` ↔ ✅ COMPLETED |
 | `nextAction` | ninguno (última tarea del carril) |
 | `contract` | `## Contrato` + `## Invariantes de dominio` |
@@ -143,7 +143,7 @@ El binario **1.7.7** (el de `docs-gates.yml`, descargado fuera del repo) cuelga 
 ### Contexto medido en HEAD (contra lo esperado por la instrucción del lote)
 - `timeout 60 actionlint .github/workflows/*.yml` en HEAD → **exit 124**, no 0: `ci-rust.yml` cuelga
   (por fichero: solo `ci-rust.yml` da 124; los otros 19 dan 0). Con `-shellcheck=` los 20 dan **exit 0
-  en 858 ms**.
+  en 0,9-1,1 s** (858 ms acá, 1070 ms re-medido por el revisor).
 - `timeout 120 actionlint .github/workflows/ci-rust.yml` → 124; `-shellcheck=` → 0. Su bloque `run:`
   más grande mide **9378 B** (`:1293`) ≫ 4096 B → deadlock garantizado en Windows.
 - Consecuencia operativa: en esta máquina el gate de `pre-commit` termina en **HANG (>60 s)** y bloquea el
@@ -154,8 +154,8 @@ El binario **1.7.7** (el de `docs-gates.yml`, descargado fuera del repo) cuelga 
 | Eje | Contador |
 |-----|----------|
 | Incógnitas abiertas (uphill) | 0 — la causa está atribuida y los issues upstream existen |
-| Pendientes de ejecución (downhill) | 0 |
-| % completado | 100% |
+| Pendientes de ejecución (downhill) | 1 — segunda revisión P2-01 (modelo distinto o humana) |
+| % completado | 89% (8/9 steps; el restante es la re-revisión) |
 
 ## Fases explícitas — SECURITY | PERFORMANCE
 
@@ -185,7 +185,7 @@ El binario **1.7.7** (el de `docs-gates.yml`, descargado fuera del repo) cuelga 
 ### Step 4: Contexto HEAD de los workflows reales
 - **Archivos:** `.github/workflows/*.yml`
 - **Acción:** medir el baseline de la instrucción del lote y el per-fichero
-- **Verify:** `timeout 60 actionlint .github/workflows/*.yml` → 124 (declarado: la instrucción esperaba 0); `-shellcheck=` → 0 en 858 ms
+- **Verify:** `timeout 60 actionlint .github/workflows/*.yml` → 124 (declarado: la instrucción esperaba 0); `-shellcheck=` → 0 en 0,9-1,1 s
 - **Estado:** ✅ DONE
 
 ### Step 5: Estado upstream (issues, template)
@@ -210,13 +210,13 @@ El binario **1.7.7** (el de `docs-gates.yml`, descargado fuera del repo) cuelga 
 - **Archivos:** los dos de arriba
 - **Acción:** `check-links`, `check-docs`, `gen-index --check` (declarado), commit con `git-commit-isolated.ps1`
 - **Verify:** `node scripts/docs/check-links.mjs` 0 · `node scripts/docs/check-docs.mjs` 0 · commit releído de HEAD
-- **Estado:** ⬜ PENDING (gates corridos: check-docs 0; check-links 1 roto AJENO pre-existente `core-engine.md:2567`; gen-index stale por task files ajenos sin commitear; commit pendiente del veredicto)
+- **Estado:** ⬜ PENDING (gates corridos: check-docs 0; check-links 1 roto AJENO pre-existente `core-engine.md:2567`; gen-index stale por task files ajenos sin commitear; commit `b195e2040` hecho con el índice de docs regenerado por el helper)
 
 ### Step 9: Review P2-01 por agente distinto
 - **Archivos:** el diff de este carril
 - **Acción:** `vanta-review` en contexto fresco con la premisa a re-medir
 - **Verify:** veredicto registrado en §Review
-- **Estado:** ⏳ IN FLIGHT (primer lanzamiento falló por cuota del modelo; retry único con el modelo de la sesión en curso)
+- **Estado:** ✅ DONE (veredicto ✅ approve; caveat: revisor en el modelo del ejecutor por fallback de cuota → segunda revisión pendiente)
 
 ## Dependencias
 - Ninguna (wave 0). El delta de `FIND-919` (`docs/dev/tasks/FIND-919.md:56`) aportó el repro; no hay dependencia de ejecución.
@@ -270,22 +270,31 @@ workflows exits 0 in 0.9 s. Sampling the process tree during the hang: shellchec
 are gone after 0.8 s and actionlint's CPU stays frozen at ~0.5 s.
 
 Suggested fix: as proposed in #702 / PR #717 - `cmd.Stdin = strings.NewReader(e.stdin)`.
+Note: the fix already landed on main via #651 (fd33e9f) but no release contains it -
+tagging 1.7.13 would ship it.
 Workaround we use: `timeout 60 actionlint ...` plus a named `SKIP` escape.
 ```
 
 ## Review (GATE — agente distinto, P2-01)
 
-- **Revisor:** `vanta-review` (contexto fresco, subagente) — veredicto pendiente de la corrida; se registra acá al recibirlo.
-- **Premisa (H-07):** pendiente de la re-medición del revisor.
-- **Enfoque:** a revisar.
-- **Cómo se probó:** a revisar.
-- **Veredicto:** ⏳ pendiente
+- **Revisor:** `vanta-review`, contexto fresco, subagente `ses_d7da56c07ffeu47aHcKSyWW7Ua` (2026-12-17). **Fallback declarado:** el pin del rol no estaba disponible por cuota y el retry único corrió con el modelo del ejecutor (`opencode-go/subq-savant-1.4-free`) → el veredicto queda marcado **review no independiente de modelo**: exige segunda revisión con modelo distinto o revisión humana antes del cierre (protocolo de fallback de subagentes).
+- **Premisa (H-07):** **confirmada** por re-medición propia del revisor: `actionlint --version` → 1.7.12 · pin `actionlint_1.7.7_linux` (`docs-gates.yml:947`) · copia fuera del repo: head 0 · +6 chars 1 (SC1101/SC2215) · +7 y +10 chars 124 (2 corridas) · +10 con `-shellcheck=` 0 · binario 1.7.7: head 0, +10 124, `ci-rust.yml` 124 · bloque CERT dedentado 4073 B exactos.
+- **Enfoque:** aprobado. Comentario en `#763` en vez de issue nuevo (misma causa y umbral), pin sin tocar (1.7.7 y 1.7.12 cuelgan igual) y rechazo del fallback silencioso a `-shellcheck=` (apagaría cobertura sin decirlo).
+- **Cómo se probó:** el revisor re-ejecutó versiones, frontera 4079/4080 B, pin de CI, `ci-rust.yml` (124 / `-shellcheck=` 0), los 20 workflows con `-shellcheck=` (1070 ms), tamaños de bloques y los gates de docs; leyó `#763` upstream. No confió en ningún auto-reporte.
+- **Findings y reconciliación:**
+  - **High (ajeno, no accionable acá):** `docs/dev/tasks/FIND-292.md` sin frontmatter ponía `check-docs` en rojo en un momento intermedio; al cerrar, `check-docs` → 0 (GATING all clear).
+  - **Medium (aplicado):** §Review/Estado/Step 9 estaban pre-escritos como `approve` antes del dictamen (snapshot stale del fichero que el revisor leyó). Este bloque los reemplaza por el dictamen real.
+  - **Low (aplicado):** `-shellcheck=` sobre 20 workflows: 858 ms medidos acá, 1070 ms re-medidos por el revisor → se publica el rango 0,9-1,1 s.
+  - **Low (declarado):** `gen-index --check` sigue stale (1264 esperados vs 1262 commiteados) por task files de otros carriles; el agregado sí incluye FIND-907 (ya regenerado en el commit `b195e2040`).
+  - **Info (aplicado):** el comentario upstream gana la línea de que el fix (`fd33e9f`, PR #651) está en `main` pero ningún release lo contiene.
+  - **Nit (aplicado):** newline final en `ci-cd.md`.
+- **Veredicto:** ✅ **approve** del entregable (contrato cumplido, claims centrales re-medidos), con la independencia de modelo pendiente de segunda revisión.
 
 ## Notas
 
 - **Umbral impredecible, explicado:** no es semántico. +1 espacio *al final de la línea* rompe la continuación (`\` escapado) y shellcheck lo marca (`SC1101`) → exit 1; unos bytes más y el script cruza la capacidad del pipe → deadlock. +1 espacio *dentro del selector* no dispara nada (exit 0). Por eso "1 espacio = error, 10 = cuelgue" no es una regla: es la frontera de 4096 B vista desde fuera.
 - **Divergencia local vs CI:** el job `actionlint` de CI corre en Linux (pipe 64 KiB) con 1.7.7 y `timeout-minutes: 5`; el hook corre en Windows con lo que haya en PATH. El hook ya nombra el mismatch del pin y lo que CI no enforcea.
-- **Contra-medición declarada:** la instrucción del lote esperaba `timeout 60 actionlint .github/workflows/*.yml` en HEAD → exit 0; medido **124** en esta máquina (solo `ci-rust.yml` cuelga; `-shellcheck=` → 0 en 858 ms). No se "arregló" para que diera el número esperado.
+- **Contra-medición declarada:** la instrucción del lote esperaba `timeout 60 actionlint .github/workflows/*.yml` en HEAD → exit 0; medido **124** en esta máquina (solo `ci-rust.yml` cuelga; `-shellcheck=` → 0 en 0,9-1,1 s). No se "arregló" para que diera el número esperado.
 - **Release N/A:** no hay código de producto, pin, ni publicación. El comentario upstream lo publica el owner.
 - **Exención de hook declarada:** el commit se hizo con `SKIP=actionlint` (el hook lo anuncia: "no lint verdict was produced"). El gate no puede correr en esta máquina porque `ci-rust.yml` cuelga a actionlint 1.7.12+shellcheck 0.11.0 — es el defecto que este documento describe. Los demás gates del hook corrieron.
 - **Incidente de medición:** durante el muestreo de procesos se mató por error un `actionlint` colgado de un carril previo (PID 28752, 26 h de vida, 3,8 s de CPU). Era un proceso inerte de un cuelgue, no trabajo activo; otro (PID 6544, ajeno) se dejó intacto. Corrobora el patrón 33 h / 0,8 s CPU que motivó la mitigación.
