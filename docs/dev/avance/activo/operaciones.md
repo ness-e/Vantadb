@@ -3146,3 +3146,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** que ningun bench quede huerfano en silencio: tabla de 27 con clase y razon (15 Heavy de CI programado, 12 local-only, 0 Fast, 0 no mantenido), medida con el one-liner `27/15`, y fila del Backlog corregida (decia 13 de 23).
 - **Resultado:** ✅
 - **Commit:** 7d4b91f0e
+
+### FIND-198: `beam` queda como sistema documentado-no-ejecutable en los runners de evals
+- **Fecha:** 2026-12-17
+- **Objetivo:** que `beam` sea visible y explicado sin escribir un runner: el dataset BEAM (MIT) pesa ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` por conversación, se descarga local y nunca va a CI (disposición en `evals/data/README.md:33-41`); el runner completo es `FIND-677`.
+- **Resultado:** ✅ `adapters.py` registra `BeamStore` (lanza `RunnerSkipped` con motivo y tamaño), `beam` entra en `SYSTEMS` y `--check` lo lista como `skip`; `--self-test` sigue en 10 checks.
+- **Commit:** c68422c3c
