@@ -3820,3 +3820,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** f09a5b905
+
+### FIND-459: gate de paridad del inventario de tools MCP (MCP.md + SKILL.md de vanta-mcp)
+- **Fecha:** 2026-12-17
+- **Objetivo:** que el conteo de tools de `docs/api/MCP.md` y `skills/vantadb-mcp/SKILL.md` no pueda driftar del codigo, con diff por nombre.
+- **Resultado:** `scripts/check_mcp_parity.mjs` deriva de `handle_tools_list()` + familias + `profile_allowed_tools()` (103 definidas, full=88, brain=16) y falla si los sets o los conteos declarados en ambos docs no coinciden; corrige el SKILL stale (84/90 -> 88/103, faltaban tools en el inventario) y cablea self-test + gate en `docs-gates.yml` (job `check-api-version`). Review P2-01: vanta-review ronda 1 changes-required (4 R + opcionales) -> ronda 2 approve; NO independiente a nivel de modelo (fallback declarado: el pin del revisor dio limite de uso) -> segunda revision con modelo distinto o humana antes de merge.
+- **Commit:** cf48b835a (local, sin push)
