@@ -5,7 +5,7 @@ description: VantaDB Model Context Protocol (MCP) server integration for persist
 
 # VantaDB MCP Integration
 
-VantaDB provides a complete MCP (Model Context Protocol) server implementation for persistent memory storage with hybrid vector and text search capabilities. The MCP server exposes **84 listed tools** (90 defined − 6 absorbed `code_*` projections): 49 core + 9 `skill_*`/`bugfix_*` + 3 listed `code_*` + 6 `wiki_*` + 1 `context_assemble` + 5 `scene_*` + 6 `thread_*` + 5 `dream_*`. It also lists 4 resources via `resources/list` (metrics, schema, the brain operating manual, and the tool catalog), supports the `memory://` and `namespace://` dynamic URI schemes via `resources/read`, and serves 4 prompt templates over stdio JSON-RPC 2.0.
+VantaDB provides a complete MCP (Model Context Protocol) server implementation for persistent memory storage with hybrid vector and text search capabilities. The MCP server exposes **88 listed tools** in the `full` profile (**103 defined** across profiles; the group table under §Available MCP Tools has the per-family split). It also lists 4 resources via `resources/list` (metrics, schema, the brain operating manual, and the tool catalog), supports the `memory://` and `namespace://` dynamic URI schemes via `resources/read`, and serves 4 prompt templates over stdio JSON-RPC 2.0.
 
 ## Quick Start
 
@@ -121,21 +121,23 @@ name — the legacy `collection_list` alias stays dispatchable but is not listed
 }
 ```
 
-## Available MCP Tools (84 listed / 90 defined)
+## Available MCP Tools (88 listed / 103 defined)
 
-The full contract for all **84 listed tools** (90 defined) lives in
-[references/api-reference.md](references/api-reference.md) § "MCP Tools" — the single source of truth. The sections below document the 49 core tools in detail; the other 35 are summarized here.
+The full contract for all **88 listed tools** (103 defined) lives in
+[references/api-reference.md](references/api-reference.md) § "MCP Tools" — the single source of truth. The sections below document the core tools in detail; the other families are summarized in the group table.
 
 | Group | Count | Tools | Precondition |
 |-------|-------|-------|--------------|
-| Core (Memory/Search/Collections/Graph/IQL/GDS/Recovery) | 49 | documented below | none beyond an open DB |
+| Core (Memory/Search/Collections/Graph/IQL/GDS/Recovery) | 52 | documented below | none beyond an open DB |
 | Review-agent Skills & Bugfix Patterns (`skill_*` / `bugfix_*`) | 9 | `skill_list`, `skill_view`, `skill_create`, `skill_update`, `skill_patch`, `skill_files_write`, `skill_extract`, `bugfix_record`, `bugfix_query` | `skill_*` takes `owner_agent` caller identity; writes need `expected_version`. `bugfix_*` records/queries bugfix patterns. |
-| Code Intelligence (`code_*`) | 3 listed (9 defined) | `code_search`, `code_explore`, `code_index` | graph nodes/edges ingested first; query-only. The 6 projections `code_callers`, `code_callees`, `code_impact`, `code_node`, `code_status`, `code_files` stay **dispatch-only** (WIRE-02): callable via `tools/call`, never listed. |
+| Code Intelligence (`code_*`) | 4 listed (13 defined) | `code_search`, `code_explore`, `code_index`, `code_watch` | graph nodes/edges ingested first; query-only except the `code_index`/`code_watch` writers. |
 | Wiki Knowledge (`wiki_*`) | 6 | `wiki_search`, `wiki_read`, `wiki_list`, `wiki_graph`, `wiki_ingest`, `wiki_ingest_status` | wiki lifecycle in `ready` state |
 | Context Engine (`context_assemble`) | 1 | `context_assemble` | read-only; session recall needs prior memory capture into the session |
 | Scenes API (`scene_*`) | 5 | `scene_read`, `scene_list`, `scene_query`, `scene_write`, `scene_edit` | reads are query-only; writes need an existing session store |
 | Threads (`thread_*`) | 6 | `thread_create`, `thread_send`, `thread_get`, `thread_list`, `thread_delete`, `thread_purge_expired` | conversation history CRUD; ids are u128 strings; delete is permanent |
 | Dreams (`dream_*`) | 5 | `dream_list`, `dream_load`, `dream_discard`, `dream_consolidate`, `dream_promote` | reviewable consolidation runs; `dream_promote` is **dry-run by default** (`dry_run:true` = plan only, L1 untouched); `dry_run:false` applies the plan to `l1/<session>` (idempotent, gated, destructive-hinted) |
+| Brain surface (`brain`-exclusive) | 6 | `memory_dream`, `memory_forget`, `vanta_scene`, `vanta_dream`, `vanta_graph`, `vanta_dispatch` | listed only in the `brain` profile (the default); `vanta_dispatch` reaches every known tool |
+| Dispatch-only (`tools/call` reachable, never listed) | 11 | `search_memory`, `collection_list`, `code_callers`, `code_callees`, `code_impact`, `code_node`, `code_status`, `code_files`, `code_cycles`, `code_implementations`, `code_repo_map_scene` | absorbed by a listed canonical tool (`absorbed_canonical`, WIRE-02) |
 
 \* `code_files` (dispatch-only) lists the file records `code_index` wrote in a namespace (`kind=file`), paginated by numeric offset cursor.
 
@@ -157,6 +159,10 @@ The full contract for all **84 listed tools** (90 defined) lives in
 **memory_delete** - Delete a memory record
 - Parameters: `namespace`, `key`
 - Returns: Success status (`{"deleted": true|false}`)
+
+**memory_verify_certificate** - Verify a stored purge certificate against the live database (counterpart of `memory_delete {attest:true}`)
+- Parameters: `certificate` (JSON object or string, or the `{deleted, certificate}` envelope returned by the attested delete)
+- Returns: `{valid: true, verification}` when the schema, integrity hash and re-checkable surfaces hold; a typed `isError` envelope when the certificate was edited or residues reappeared. Read-only; the VER-01 WAL chain is cited, not re-verified (use `wal_verify`).
 
 **memory_delete_by_filter** (MCP-18) - Batch-delete every record in a namespace whose metadata matches filters
 - Parameters: `namespace`, `filters` (required object; same shape as `memory_list` filters — flat values or `$eq`/`$neq`/`$gt`/`$gte`/`$lt`/`$lte` operators, AND semantics)
@@ -182,6 +188,18 @@ The full contract for all **84 listed tools** (90 defined) lives in
 - Returns: `{"superseded": true}`
 - Errors (self-correctable error content) if either key is missing, `old_key == new_key`, or the old record is already superseded (idempotency guard). Superseded records can be hidden from search/list with `exclude_superseded`.
 
+**memory_quarantine** (FIND-188) - Review the quarantine queue: the way OUT of quarantine
+- Parameters: `namespace`, `key`, `op` (`apply` quarantines an existing record post-hoc, `promote` releases it, `reject` discards it), optional `reason`
+- Returns: The reviewed record. `apply` is idempotent; a quarantined record is excluded from default search/list/recall and never purged by TTL.
+
+**memory_recall** (MEM-59) - High-level recall over L1 records, mirroring vanta-memory's auto-recall hook
+- Parameters: `query` (required), `scope` (`session` | `agent` | `team`), `top_k`
+- Returns: The structured hits plus the prepended context block, ranked with the D38 dual-pool + RRF logic. Read-only; does not require a `session_key`. An `l1/*` payload must be the serialized L1 envelope or it is stored but never recalled (see `memory_put`).
+
+**memory_reinforce** (MEMG-02) - Report the outcome of a recalled memory and feed it into the record's confidence
+- Parameters: `namespace`, `key`, `outcome` (`used` bumps confidence +0.05 saturated at 1.0 and stamps `last_validated_at_ms`, at most once per 5-minute window; `corrected` decays −0.10 with a floor; `unused` leaves it)
+- Returns: The updated record. The engine never infers the outcome — it is an explicit host signal.
+
 ### Search Operations
 
 **memory_search** - Hybrid vector and text search in a namespace (API-04 canonical name; the legacy `search_memory` alias stays dispatchable but is not listed)
@@ -201,6 +219,10 @@ The full contract for all **84 listed tools** (90 defined) lives in
 **search_multi** (MCP-24) - Run one search request across multiple namespaces and merge the results
 - Parameters: `namespaces` (required array of strings, must not be empty), plus the same request fields as `memory_search` (`query_vector`, `text_query`, `top_k`, `distance_metric`, `explain`, `filters`, `search_profile`). `top_k` caps the **merged** result globally.
 - Returns: A flat hit array merged across all namespaces, sorted by descending score. Namespaces that fail validation are skipped; engine errors are surfaced.
+
+**embed_texts** - Embed a batch of texts into dense float vectors via the active `EmbeddingProvider`
+- Parameters: `texts` (required array), optional `model`, `cursor`, plus `max_embed_tokens` / `max_embed_batch_size` budgeting
+- Returns: `{embeddings, next_cursor?, fallback?, warning?}` — `fallback: true` + `warning` when serving the deterministic 384d fallback vectors, never silently.
 
 ### Graph Operations
 
@@ -322,6 +344,10 @@ Notes:
 - Parameters: None
 - Returns: `{scanned_nodes, removed_nodes, reclaimed_bytes, duration_ms, success}` (a `VacuumReport`-shaped object)
 
+**wal_verify** (FIND-266) - Verifies the on-disk WAL hash-chain (SHA-256) of the open database
+- Parameters: None
+- Returns: Per shard `{format_version, records, status (verified | legacy | tampered | corrupt | incomplete_tail), ok, offset?, record?, reason?}` plus the aggregate `ok`, `shard_counts_coherent` and the declared `limits`. Read-only, no mutation; the same core walk as `vanta-cli verify`. `incomplete_tail` is not tamper (a live or uncleanly-closed database can have a half-written frame); `legacy` is a pre-chain file verified by CRC only.
+
 ### Index Recovery / Introspection (MCP-20/MCP-26)
 
 **rebuild_index** (MCP-20) - Rebuilds the HNSW vector index, derived indexes, and text index from scratch (recovery primitive for a corrupted index)
@@ -353,7 +379,10 @@ Notes:
 - Parameters: `name` (required — a plain identifier, no path separators)
 - Returns: `{path: "<snap_dir>", created_at: "<Instant debug>"}` — built manually because `FsSnapshot` does not derive `Serialize`
 - Trust boundary: the name becomes a subdirectory, so path traversal (`/`, `\`, `.`, `..`) is rejected
-- Note: `snapshot_restore` is a core feature and NOT yet implemented — this tool is create-only. Logical backup/restore lives in `export`/`import`.
+
+**snapshot_restore** (MCP-34a) - DESTRUCTIVE: schedules snapshot `<name>` to restore on the next writable open
+- Parameters: `name`, `confirm` (must be `true`)
+- Returns: The scheduled restore. Restart the server to apply it; writes made before the restart are discarded. Delete `.restore_pending` to cancel.
 
 ### Backup / Restore (MCP-17)
 
@@ -365,6 +394,10 @@ Notes:
 **import** - Imports records from a JSONL string as produced by `export`
 - Parameters: `content` (JSONL string, max 10 MB per call)
 - Returns: `VantaImportReport` `{inserted, updated, skipped, errors, duration_ms}` — empty lines are skipped and malformed lines count as `errors` instead of failing the call
+
+**verify_export_integrity** (MEMG-15) - Verifies a JSONL export file on the host filesystem against its `<path>.manifest.json` sidecar
+- Parameters: `path`
+- Returns: `{status: "ok" | "mismatch" | "no_manifest", path, expected_sha256, actual_sha256, records, namespaces, limits}` — `no_manifest` means a pre-manifest export and is never reported as `ok`. Integrity, not authenticity: an actor who edits the file and recomputes the manifest is not detected.
 
 ### Bulk Import (MCP-25)
 
@@ -595,7 +628,7 @@ VantaDB provides Python SDK integrations for popular AI frameworks:
 
 ## Editor Integration
 
-For per-IDE setup (Cursor, Claude Code, Windsurf, OpenCode, Cline, VS Code), see the [MCP API reference](https://github.com/ness-e/Vantadb/blob/main/docs/api/MCP.md) — the complete reference for the MCP surface. The quick contract for this skill is [references/api-reference.md](references/api-reference.md) § "MCP Tools (84 listed / 90 defined)".
+For per-IDE setup (Cursor, Claude Code, Windsurf, OpenCode, Cline, VS Code), see the [MCP API reference](https://github.com/ness-e/Vantadb/blob/main/docs/api/MCP.md) — the complete reference for the MCP surface. The quick contract for this skill is [references/api-reference.md](references/api-reference.md) § "MCP Tools".
 
 Supported editors:
 - Cursor

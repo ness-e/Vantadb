@@ -324,6 +324,16 @@ jobs:
           if [ "$FAIL" != "0" ]; then exit 1; fi
           echo "All tracked API doc headers match workspace version $VER."
 
+      # FIND-459 (W3-06): the MCP tool surface is defined in Rust and described
+      # twice (docs/api/MCP.md + the vanta-mcp skill). The gate derives every
+      # number from the code, compares NAME SETS both directions and checks the
+      # counts each doc states. The self-test proves the gate can fail (a stale
+      # count and a set diff are reported) before the real gate runs.
+      - name: Self-test — MCP tool inventory parity
+        run: node scripts/check_mcp_parity.mjs --self-test
+      - name: Gate — MCP.md and the vanta-mcp skill match the tool surface
+        run: node scripts/check_mcp_parity.mjs
+
   # FIND-230: the sibling of `check-api-version` for npm packaging. A stale
   # `vantadb/ts/package.json` made the 0.8.0 tag ask npm for an already
   # published version, so release-npm-61 skipped the publish in a green run

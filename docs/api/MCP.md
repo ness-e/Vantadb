@@ -1043,11 +1043,16 @@ distinct from `superseded` and TTL expiry:
 
 ## Parity
 
-Tool coverage on this page is **partially** enforced mechanically by
-`scripts/validate-docs-coverage.ps1`. That gate scans only the `handle_tools_list()` block in
-`vantadb-mcp/src/handlers/tools.rs` (all **58** core tools: 52 in `full` + 6 `brain`-exclusive in
-`tools/list`) and checks that each name appears on this page — it does **not** cover the 45 extended
-tools (36 listed + 9 absorbed `code_*`) in §Extended Tool Families, so those are maintained by hand.
+Tool coverage on this page is enforced mechanically by
+`scripts/check_mcp_parity.mjs` (CI job `Check API Docs Version` in
+`docs-gates.yml`): it derives the tool surface from `handle_tools_list()` plus
+the family `*_tool_definitions()`, compares the NAME SET against this page and
+the `vantadb-mcp` skill in both directions (with a per-name diff), and checks
+the counts this page states in the profile table, the family table, the
+core/extended headings, the universe notes and the dispatch universe. `scripts/validate-docs-coverage.ps1` additionally scans the static
+`handle_tools_list()` block in `vantadb-mcp/src/handlers/tools.rs` (all **58**
+core tools: 52 in `full` + 6 `brain`-exclusive in `tools/list`) for name
+coverage.
 
 Last sync: **2026-12-14** (`FIND-266`: `wal_verify` — VER-01 WAL hash-chain verification over MCP,
 closing the loop the purge certificate cites but does not re-verify. The verdict comes from the same
