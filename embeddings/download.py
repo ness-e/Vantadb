@@ -68,7 +68,7 @@ ALIAS_MAP: dict[str, str] = {
 }
 
 # Override explícito por modelo (lista cerrada, no glob amplio).
-# Hoy solo embeddinggemma-2 necesita override; el resto expone model.safetensors.
+# Hoy solo embeddinggemma-2 (id canónico) necesita override; el resto usa ALLOW_PATTERNS.
 
 
 def get_allow_patterns(model_id: str) -> list[str]:
@@ -377,7 +377,7 @@ def merge_lock(new_entries: dict) -> dict:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="VantaDB embeddings lazy downloader (huggingface_hub)")
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--all", action="store_true", help="descarga los 9 modelos (por defecto)")
+    g.add_argument("--all", action="store_true", help="descarga todos los modelos del manifest (por defecto)")
     p.add_argument("--only", type=str, default=None, help="lista coma-separada de ids (ej: multilingual-e5-small,bge-m3)")
     p.add_argument("--skip-exception", action="store_true", help="omite modelos con exception (Qwen3 16GB)")
     p.add_argument("--check", action="store_true", help="solo valida manifest/lock sin descargar")
