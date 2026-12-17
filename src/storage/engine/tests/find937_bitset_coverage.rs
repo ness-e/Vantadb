@@ -176,6 +176,42 @@ fn find937_a_node_without_the_projection_is_indistinguishable_from_a_legacy_one(
     );
 }
 
+/// The projection the mask reads lives in the vstore header, so it must survive
+/// a reopen: writing in one process and querying in another is the normal shape
+/// of a memory store, and a header decoded fresh from disk is the only case a
+/// search in a new process ever sees.
+#[cfg(any(feature = "fjall", feature = "rocksdb"))]
+#[test]
+fn find937_mask_still_decides_after_a_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().to_str().expect("utf8 path").to_string();
+    let written = {
+        let engine = StorageEngine::open(&path).expect("open disk engine");
+        let written = seed(&engine, 4, &["s1", "s2"]); // k0 s1 · k1 s2 · k2 s1 · k3 s2
+        let mut raw = UnifiedNode::new(7);
+        raw.vector = crate::node::VectorRepresentations::Full(vec![1.0, 0.5, 0.25, 0.125]);
+        engine.insert(&raw).expect("insert raw node");
+        engine.flush().expect("flush");
+        written
+    };
+
+    let engine = StorageEngine::open(&path).expect("reopen disk engine");
+    let ids = vec![
+        written[1].node_id,
+        written[0].node_id,
+        7,
+        written[2].node_id,
+    ];
+    let kept = engine
+        .get_many_where(&ids, query_mask("s1"), |_| true)
+        .expect("masked read after reopen");
+    assert_eq!(
+        kept.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![written[0].node_id, 7, written[2].node_id],
+        "the persisted projection decides exactly as the in-process one did"
+    );
+}
+
 // ─── The gate itself: mask pre-filter on `get_many_where` ─────────────────────
 
 /// The mask `lexical_search` builds for `(NS, session_id = session)`:

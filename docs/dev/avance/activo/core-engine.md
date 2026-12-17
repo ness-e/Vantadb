@@ -2891,7 +2891,7 @@ el propio SDK ya usa— los arregla a los tres.
 ### FIND-937: el gate relacional corre despues del decode; el bitset del header lo adelanta
 - **Fecha:** 2026-12-16
 - **Objetivo:** rechazar un candidato por la proyeccion del header ANTES de decodificar su metadata (mascara por filtros, una vez por pata), sin perder hits: `bitset == 0` (todo almacen publicado) y `mask == 0` nunca rechazan.
-- **Resultado:** `get_many_where(ids, mask, gate)`; header leido antes del payload con offset-only (`lookup_index_offset`). Medido con el arnes `--distinct --no-fill` (80 patas, 346 claves): payloads decodificados **4 725 -> 330** (-93 %), decode **84,3 -> 12,9 us/pata**, precio del header **+23 us/pata**, neto **-48,5 us/pata**. Recall `09029e78e3467e6d` identico antes y despues. 5 tests `find937` + 171 `sdk::search`/`find935` verde.
+- **Resultado:** `get_many_where(ids, mask, gate)`; header leido antes del payload con offset-only (`lookup_index_offset`). Medido con el arnes `--distinct --no-fill` (80 patas, 346 claves): payloads decodificados **4 725 -> 330** (-93 %), decode **84,3 -> 12,9 us/pata**, precio del header **+23 us/pata**, neto **-48,5 us/pata**. Recall `09029e78e3467e6d` identico antes y despues (re-medido al final). Review P2-01: **cambios aplicados** (un nodo mutado por IQL UPDATE conservaba el bitset viejo y la mascara lo rechazaba; `execute_update` ahora re-proyecta con `project_relational_field`, con test de regresion). 6 tests `find937` + 163 `sdk::search`.
 - **Commit:** (este commit)
 
 ### FIND-671: ANN quality y determinismo (IVF ordenado, metric warn, m=32 medido)

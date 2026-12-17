@@ -701,6 +701,11 @@ impl<'a> Executor<'a> {
             if k == FIELD_EMBED_STATUS {
                 continue;
             }
+            // FIND-937: this node was read back from storage and is re-inserted
+            // with its old Bloom projection. A field merged here must set its
+            // bit, or a query mask over the new value rejects the node before
+            // its payload is read (lost hit on the cold path).
+            crate::sdk::serialization::project_relational_field(&mut node, &k, &v);
             node.set_field(k, v);
         }
         Self::apply_explicit_vector(&mut node, update.vector);

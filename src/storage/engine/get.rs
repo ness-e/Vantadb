@@ -563,6 +563,10 @@ pub(crate) fn pick_rescue_payload(
 /// (`memory_record_to_node_owned` hashes the same pairs with the same
 /// [`metadata_hash_bit`](crate::sdk::serialization::metadata_hash_bit)), and a
 /// hash collision only makes the gate more permissive, never less.
+///
+/// `u128` is the header's width and `metadata_hash_bit` maps into `0..64`, so a
+/// mask never loses bits to the narrowing; if the hash space ever grows past
+/// 128 the truncation would have to be revisited here.
 #[inline]
 pub(crate) fn bitset_admits(bitset: u128, mask: u128) -> bool {
     mask == 0 || bitset == 0 || (bitset & mask) == mask

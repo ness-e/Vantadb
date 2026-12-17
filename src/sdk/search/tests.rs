@@ -1105,6 +1105,63 @@ fn test_bitset_from_filters() {
     );
 }
 
+/// `FIND-937`: the Bloom projection is a write-time snapshot, so any mutation
+/// of the relational map that persists the node must re-project it. IQL
+/// `UPDATE` merges fields into the stored node and re-inserts it; without the
+/// re-projection the node keeps the *old* value's bits and a query mask over the
+/// new value rejects it before its payload is read. The hit is lost only on the
+/// cold path: a cache hit never consults the mask, which is what made the
+/// defect invisible in warm runs.
+#[test]
+fn f937_an_iql_update_reprojects_the_bitset() {
+    let db = setup();
+    let rec = insert(
+        &db,
+        "test",
+        "a",
+        "the quarterly report mentions zebras",
+        None,
+        MemoryMetadata::from([("session_id".into(), Value::String("s1".into()))]),
+    );
+
+    db.query(&format!(
+        r#"UPDATE NODE#{} SET session_id = "s2""#,
+        rec.node_id
+    ))
+    .expect("IQL update");
+    let after = db.get("test", "a").expect("get").expect("record");
+    assert_eq!(
+        after.metadata.get("session_id"),
+        Some(&Value::String("s2".into())),
+        "the update must have landed in the relational map"
+    );
+
+    // Cold cache: the mask pre-gate runs on the backend path only.
+    db.engine_handle()
+        .expect("engine")
+        .cache
+        .volatile
+        .write()
+        .clear();
+
+    let mut filters = MemoryMetadata::new();
+    filters.insert("session_id".into(), Value::String("s2".into()));
+    let hits = db
+        .search(MemorySearchRequest {
+            namespace: "test".into(),
+            text_query: Some("zebras".into()),
+            filters,
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("search");
+    assert_eq!(
+        hits.len(),
+        1,
+        "the updated record must still be found by the value it now carries"
+    );
+}
+
 #[test]
 fn test_vector_memory_search_with_metadata_filter() {
     let db = setup();

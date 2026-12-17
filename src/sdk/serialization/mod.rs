@@ -196,6 +196,22 @@ pub fn value_canonical_repr(v: &Value) -> String {
     }
 }
 
+/// Keep a node's Bloom projection in sync with a relational mutation.
+///
+/// The projection is written once by [`memory_record_to_node_owned`]; a path
+/// that mutates `relational` and persists the node **without** re-running that
+/// constructor leaves the *old* bits behind (`FIND-937`: IQL `UPDATE` in
+/// `execute_update`). A query mask over the new value then rejects the node
+/// before its payload is read, and the hit is lost on the cold path only —
+/// a cache hit never consults the mask.
+///
+/// Setting the bit of the new `(key, value)` is enough: the old bit only makes
+/// the mask more permissive, never less.
+pub fn project_relational_field(node: &mut UnifiedNode, key: &str, value: &FieldValue) {
+    let repr = value_canonical_repr(&Value::from(value.clone()));
+    node.bitset.set_bit(metadata_hash_bit(key, &repr));
+}
+
 /// MCP-29: IQL table name under which a memory namespace is reachable via
 /// `SELECT * FROM <name>`. IQL identifiers (`src/parser/mod.rs::ident`) accept
 /// `[A-Za-z_][A-Za-z0-9_#.]*`, but namespaces may also contain `-` and `/`;
