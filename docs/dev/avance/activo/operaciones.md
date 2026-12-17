@@ -3152,3 +3152,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** que `beam` sea visible y explicado sin escribir un runner: el dataset BEAM (MIT) pesa ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` por conversación, se descarga local y nunca va a CI (disposición en `evals/data/README.md:33-41`); el runner completo es `FIND-677`.
 - **Resultado:** ✅ `adapters.py` registra `BeamStore` (lanza `RunnerSkipped` con motivo y tamaño), `beam` entra en `SYSTEMS` y `--check` lo lista como `skip`; `--self-test` sigue en 10 checks.
 - **Commit:** c68422c3c
+
+### FIND-456: los conteos del harness se miden y los Entry Points listan los commands reales
+- **Fecha:** 2026-12-17
+- **Objetivo:** que ninguna cifra del harness envejezca en silencio: `release-ci.md` deja de citar «8 instancias» de `continue-on-error` y cita el comando (la lección de `FIND-825`), la tabla Entry Points de `AGENTS.md` queda 1:1 con los command files reales (entran `telemetry-inspect` y `telemetry-report`) y los conteos de skills son comandos con lectura fechada (proyecto 7; global 341 dirs / 326 con `SKILL.md`).
+- **Resultado:** ✅ `node dev-tools/check-harness-contract.mjs --root .` → `harness contract holds (16 checks)`; 0 command files sin fila en la tabla; `rg -n '8 instancias' .opencode/rules/release-ci.md` → 0. Los ítems de regla y conteos los trajo el prerequisito `FIND-450` (cumplidos sobre su HEAD de `.opencode`).
+- **Commit:** 8abcbdd (.opencode) + 22f7c6055 (task file)
