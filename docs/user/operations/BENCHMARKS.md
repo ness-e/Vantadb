@@ -4012,7 +4012,7 @@ Every remaining benchmark and certification binary in the repository is cataloge
 
 | Target / File | Category & Workflow | What It Validates / Current Status |
 | :--- | :--- | :--- |
-| `hnsw_pure` (`benches/hnsw_pure.rs`) | Criterion (`certification.yml` weekly + PR A/B) | Raw `CPIndex` 10K build + 100-query search on GloVe-100 (`criterion_baseline.json` seed pending nightly refresh) |
+| `hnsw_pure` (`benches/hnsw_pure.rs`) | Criterion (`certification.yml` weekly + PR A/B) | Raw `CPIndex` 10K build + 100-query search on GloVe-100 (baseline: `criterion_baseline.json`) |
 | `param_sweep` (`benches/param_sweep.rs`) | Criterion (`nightly.yml`) | HNSW `M × ef_construction × ef_search` Recall@10–QPS grid over `sift-128` (requires `scripts/download_ground_truth.py`) |
 | `hybrid_queries` (`benches/hybrid_queries.rs`) | Criterion (`certification.yml` weekly) | Filtered BM25, vector, and hybrid RRF latency + lexical recall on 1,000-doc BEIR SciFact subset |
 | `stress_test` (`benches/stress_test.rs`) | Criterion (`certification.yml` weekly) | 100K-node point-lookup & Bloom-filter negative-lookup micro-bench |
