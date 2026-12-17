@@ -207,6 +207,13 @@ pub fn value_canonical_repr(v: &Value) -> String {
 ///
 /// Setting the bit of the new `(key, value)` is enough: the old bit only makes
 /// the mask more permissive, never less.
+///
+/// Known residual (review, optional, not handled here): the namespace slot is
+/// hashed by the writer and by the query as the **raw** string under `__ns__`
+/// (`metadata_hash_bit("__ns__", namespace)`), while a mutation of
+/// [`FIELD_NAMESPACE`] through here would hash its canonical `Value` repr. It
+/// only matters if `__vanta_namespace` is mutated by IQL *and* the text index is
+/// rebuilt afterwards; the namespace is not a field the APIs mutate.
 pub fn project_relational_field(node: &mut UnifiedNode, key: &str, value: &FieldValue) {
     // A partial projection is worse than none: `bitset == 0` means "unknowable"
     // and the mask never rejects it, while a bitset holding one field's bit but

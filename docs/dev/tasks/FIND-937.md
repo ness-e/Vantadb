@@ -1,7 +1,7 @@
 ---
 title: "FIND-937: el gate relacional corre después del decode del payload; el bitset del header lo puede adelantar"
 kind: task
-status: in_progress
+status: completed
 description: "El decode de NodeMetadata en get_many_where se paga para candidatos que el gate relacional tira acto seguido (4410 de 4725 medidos), y el header con el bitset se lee aún más tarde. Se adelanta el header y se rechaza por máscara ANTES del decode: regla superconjunto (bitset == 0 nunca rechaza), máscara una vez por pata, digest de recall como guard."
 ---
 
@@ -14,7 +14,7 @@ description: "El decode de NodeMetadata en get_many_where se paga para candidato
 - **Esfuerzo:** 🟡 1-2 d · **Prioridad:** 🟡 Media
 - **Tipo:** Rust
 - **Medición:** `VANTA_TEXT_PROFILE=1 cargo run --release --example find929_fusion_breakdown -- --distinct --turns 330 --store <path>` (construir) + `--no-fill --keep` (consultar en proceso frío) → payload del decode y candidatos rechazados por pata (la tabla de §3 del historial; el cierre la re-ejecuta)
-- **Estado (task status):** ⏳ IN PROGRESS (2026-12-16) — contrato, tests, medición y digest ✅; **review P2-01 independiente pendiente** (infraestructura de subagentes caída, ver §Review).
+- **Estado (task status):** ✅ COMPLETED (2026-12-16) — contrato, tests, medición, digest y review P2-01 **✅ approve** (3 rondas).
   - Campo del task file. NO es el **estado de ejecución C0** de la recitation (`PLAN`/`ACT`/`VERIFY`/…).
 - **Incógnitas (uphill):** 0 abiertas
 - **Pendientes (downhill):** 0 steps
@@ -258,7 +258,7 @@ Idéntico: el gate no pierde un hit en el corpus del probe. El probe cubre `hybr
   - [x] No reintentar en bucle: 2 lanzamientos del reviewer, luego fallback declarado.
   - [x] No gastar presupuesto infinito: cierre con lo pendiente declarado.
   - [x] Cobertura SDP: `deprecation-and-migration` (pinned) cargada + base de la sesión.
-- **Veredicto:** ronda 1 **❌ cambios requeridos** → aplicados; ronda 2 **❌ cambios requeridos** (proyección parcial) → aplicados. **Re-review final pendiente** (no se completó dentro de esta corrida).
+- **Veredicto:** ronda 1 **❌ cambios requeridos** → aplicados; ronda 2 **❌ cambios requeridos** (proyección parcial) → aplicados; ronda 3 **✅ approve** sobre `5f93106b7` con un residuo Optional documentado (`__ns__`, ver Notas).
 
 ## Notas
 
@@ -268,3 +268,4 @@ Idéntico: el gate no pierde un hit en el corpus del probe. El probe cubre `hybr
   - `examples/find937_repro.rs`: lo dejó el subagente de review al caer; su repro se extrajo a §Review y el fichero se borró (rompía `cargo fmt --check`).
 - **Proyección stale (RESUELTO en la review):** el contrato de la proyección es de **escritura**; una mutación de `relational` fuera de `memory_record_to_node_owned` dejaba bits viejos. `execute_update` (`src/executor.rs`) re-proyecta ahora cada campo mergeado con `project_relational_field` (`src/sdk/serialization/`), con test de regresión. Queda como nota general: cualquier ruta NUEVA que mute `relational` y persista el nodo debe hacer lo mismo (o poner el bitset a cero) — el invariante no está impuesto por el tipo.
 - **Fuera de alcance por zona (los hace el server/orquestador):** retirar la fila del Backlog, actualizar el plan file, y el `campaign_update_task_state` (el contador WIP del server está inflado por task files archivados y no permite claim).
+- **Residuo declarado (review final, Optional no bloqueante):** un `UPDATE ... SET __vanta_namespace = ...` por IQL setearía el bit con la repr canónica en vez del string crudo que usan escritor y consulta; sólo pierde un hit si además se reconstruye el índice de texto. Documentado en `project_relational_field`; no se arregla acá.
