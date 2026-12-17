@@ -247,6 +247,12 @@ pub async fn health_v2(State(state): State<Arc<ServerState>>) -> Response {
     .into_response()
 }
 
+/// `POST /api/v2/records` — upsert one memory record.
+///
+/// `MemoryInput.expected_version` (FIND-685) enables optimistic-concurrency
+/// control: the body only commits when the stored record version matches
+/// (`0` = must not exist yet); a mismatch returns `409 Conflict` with
+/// `{success:false, error, code}` and leaves the record untouched.
 #[tracing::instrument(skip(state))]
 pub async fn records_put(
     State(state): State<Arc<ServerState>>,
@@ -258,6 +264,11 @@ pub async fn records_put(
     }
 }
 
+/// `POST /api/v2/records/batch` — upsert several memory records atomically.
+///
+/// Each element may carry `expected_version` (FIND-685); any version conflict
+/// in the batch aborts the whole batch before any write (all-or-nothing) and
+/// returns `409 Conflict`.
 #[tracing::instrument(skip(state))]
 pub async fn records_put_batch(
     State(state): State<Arc<ServerState>>,
@@ -2011,5 +2022,131 @@ mod tests {
             let expected = crate::storage::validate_index_root(&bad).unwrap_err();
             assert_eq!(body["error"], expected.to_string(), "input {bad:?}");
         }
+    }
+
+    // ── FIND-685: HTTP CAS (expected_version → 409 Conflict) ─────────────
+
+    #[tokio::test]
+    async fn f685_records_put_expected_version_conflict_is_409_and_leaves_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = Embedded::from_engine(storage.clone());
+        db.put(MemoryInput::new("cas", "k", "v1")).unwrap();
+        let state = Arc::new(ServerState {
+            storage: storage.clone(),
+            db: db.clone(),
+            circuit_breaker: Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+                5,
+                std::time::Duration::from_secs(30),
+            )),
+            pool: Arc::new(crate::connection_pool::ConnectionPool::new(
+                10,
+                std::time::Duration::from_secs(5),
+            )),
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+
+        // Stale expected_version → 409 with the canonical error code.
+        let resp = records_put(
+            State(state.clone()),
+            Json(MemoryInput {
+                expected_version: Some(9),
+                ..MemoryInput::new("cas", "k", "v2")
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["code"], serde_json::json!("VANTADB_VALIDATION_ERROR"));
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("Execution conflict"),
+            "body: {body}"
+        );
+        let rec = db.get("cas", "k").unwrap().unwrap();
+        assert_eq!(rec.payload, "v1");
+        assert_eq!(rec.version, 1);
+
+        // Matching expected_version commits (201).
+        let ok = records_put(
+            State(state.clone()),
+            Json(MemoryInput {
+                expected_version: Some(1),
+                ..MemoryInput::new("cas", "k", "v2")
+            }),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::CREATED);
+        let rec = db.get("cas", "k").unwrap().unwrap();
+        assert_eq!(rec.payload, "v2");
+        assert_eq!(rec.version, 2);
+    }
+
+    #[tokio::test]
+    async fn f685_records_put_batch_cas_conflict_is_409_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = Embedded::from_engine(storage.clone());
+        db.put(MemoryInput::new("cas", "existing", "v1")).unwrap();
+        let state = Arc::new(ServerState {
+            storage: storage.clone(),
+            db: db.clone(),
+            circuit_breaker: Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+                5,
+                std::time::Duration::from_secs(30),
+            )),
+            pool: Arc::new(crate::connection_pool::ConnectionPool::new(
+                10,
+                std::time::Duration::from_secs(5),
+            )),
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+
+        let resp = records_put_batch(
+            State(state.clone()),
+            Json(vec![
+                MemoryInput {
+                    expected_version: Some(0),
+                    ..MemoryInput::new("cas", "fresh", "new")
+                },
+                MemoryInput {
+                    expected_version: Some(7),
+                    ..MemoryInput::new("cas", "existing", "stale")
+                },
+            ]),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["code"], serde_json::json!("VANTADB_VALIDATION_ERROR"));
+        assert!(
+            db.get("cas", "fresh").unwrap().is_none(),
+            "an earlier batch item must not commit when a later one conflicts"
+        );
+        assert_eq!(db.get("cas", "existing").unwrap().unwrap().payload, "v1");
     }
 }

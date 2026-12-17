@@ -7187,6 +7187,7 @@ pub vantadb::sdk::MemoryInput::confidence: core::option::Option<f32>
 pub vantadb::sdk::MemoryInput::confidence_class: core::option::Option<vantadb::ConfidenceClass>
 pub vantadb::sdk::MemoryInput::dedup_policy: core::option::Option<vantadb::DedupPolicy>
 pub vantadb::sdk::MemoryInput::derived_from: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub vantadb::sdk::MemoryInput::expected_version: core::option::Option<u64>
 pub vantadb::sdk::MemoryInput::key: alloc::string::String
 pub vantadb::sdk::MemoryInput::merge_policy: core::option::Option<vantadb::sdk::MergePolicy>
 pub vantadb::sdk::MemoryInput::metadata: vantadb::MemoryMetadata
@@ -10720,6 +10721,7 @@ pub vantadb::MemoryInput::confidence: core::option::Option<f32>
 pub vantadb::MemoryInput::confidence_class: core::option::Option<vantadb::ConfidenceClass>
 pub vantadb::MemoryInput::dedup_policy: core::option::Option<vantadb::DedupPolicy>
 pub vantadb::MemoryInput::derived_from: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub vantadb::MemoryInput::expected_version: core::option::Option<u64>
 pub vantadb::MemoryInput::key: alloc::string::String
 pub vantadb::MemoryInput::merge_policy: core::option::Option<vantadb::sdk::MergePolicy>
 pub vantadb::MemoryInput::metadata: vantadb::MemoryMetadata

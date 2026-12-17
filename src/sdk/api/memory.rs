@@ -1422,7 +1422,15 @@ impl Embedded {
         // EGO-07: before dedup, so the semantic stage sees the same vector the
         // record will be stored with. No-op unless `Config::embed_on_put`.
         self.embed_missing_vectors(std::slice::from_mut(&mut input))?;
-        let dedup_policy = input.dedup_policy.unwrap_or(self.config.dedup_policy);
+        let dedup_policy = if input.expected_version.is_some() {
+            // FIND-685: an optimistic-concurrency check is authoritative.
+            // FastGate dedup short-circuits (`reinforce`) return the existing
+            // record without a version bump — they would bypass the CAS and
+            // report success on a stale `expected_version`.
+            DedupPolicy::Off
+        } else {
+            input.dedup_policy.unwrap_or(self.config.dedup_policy)
+        };
         if dedup_policy == DedupPolicy::Off {
             return self.insert_one_internal(input, &admission);
         }
@@ -1603,6 +1611,22 @@ impl Embedded {
         let _write_guard = self.purge_lock.write();
         let existing =
             self.resolve_existing_for_write_locked(&engine, &input.namespace, &input.key)?;
+        // FIND-685: optimistic concurrency (CAS) on the stored version, under
+        // the same `purge_lock` write guard that serialized the read above.
+        // `Some(0)` means "must not exist yet"; a missing record is version 0
+        // (stored records start at 1). Any mismatch fails before a single
+        // mutation, leaving the record untouched.
+        if let Some(expected) = input.expected_version {
+            let actual = existing.as_ref().map(|r| r.version).unwrap_or(0);
+            if actual != expected {
+                return Err(Error::ExecutionConflict {
+                    resource: format!("{}/{}", input.namespace, input.key),
+                    detail: format!(
+                        "expected version {expected}, but the record is at version {actual}"
+                    ),
+                });
+            }
+        }
         // FIND-411: a vector whose length differs from the index dimension is
         // rejected BEFORE anything is written — the index would otherwise
         // score it as a perfect match (distance 0.0) and the write would
@@ -2164,6 +2188,21 @@ impl Embedded {
                     }
                 };
             let created_at_ms = prev_created_at_ms.unwrap_or(timestamp);
+            // FIND-685: batch CAS against the version the record will have
+            // immediately before this write (in-batch duplicate wins via
+            // `seen`, else the stored record). Evaluated in Stage A, so a
+            // conflict aborts the whole batch before Stage B commits anything.
+            if let Some(expected) = input.expected_version {
+                let actual = prev_version.unwrap_or(0);
+                if actual != expected {
+                    return Err(Error::ExecutionConflict {
+                        resource: format!("{}/{}", input.namespace, input.key),
+                        detail: format!(
+                            "expected version {expected}, but the record is at version {actual}"
+                        ),
+                    });
+                }
+            }
             let version = prev_version.map(|v| v.saturating_add(1)).unwrap_or(1);
 
             // T1 (ADR-046 §D5) + T4 (IA-7): the explicit write-time flag and an
@@ -6810,5 +6849,213 @@ mod tests {
                 .any(|l| l.contains("nothing was verified")),
             "an empty walk says so instead of a silent green: {report:?}"
         );
+    }
+
+    // ── FIND-685: optimistic concurrency (CAS) on `expected_version` ──────
+
+    #[test]
+    fn f685_cas_stale_expected_version_conflicts_and_leaves_record_untouched() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "k", "v1")).expect("seed");
+        let err = db
+            .put(MemoryInput {
+                expected_version: Some(9),
+                ..MemoryInput::new("cas", "k", "v2")
+            })
+            .expect_err("stale expected_version must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        let rec = db.get("cas", "k").expect("get").expect("record");
+        assert_eq!(rec.payload, "v1");
+        assert_eq!(rec.version, 1);
+    }
+
+    #[test]
+    fn f685_expected_version_zero_creates_absent_and_rejects_existing() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        let created = db
+            .put(MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "fresh", "v1")
+            })
+            .expect("Some(0) on an absent key must create the record");
+        assert_eq!(created.version, 1);
+
+        let err = db
+            .put(MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "fresh", "v2")
+            })
+            .expect_err("Some(0) on an existing key must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert_eq!(
+            db.get("cas", "fresh")
+                .expect("get")
+                .expect("record")
+                .payload,
+            "v1"
+        );
+    }
+
+    #[test]
+    fn f685_expected_version_nonzero_rejects_missing_record() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        let err = db
+            .put(MemoryInput {
+                expected_version: Some(1),
+                ..MemoryInput::new("cas", "missing", "v1")
+            })
+            .expect_err("non-zero expected_version on absent key must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert!(db.get("cas", "missing").expect("get").is_none());
+    }
+
+    #[test]
+    fn f685_dedup_policy_does_not_bypass_cas() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        // Same content under another key would be reinforced by Exact dedup
+        // (returning Ok without a version bump) — CAS must stay authoritative.
+        db.put(MemoryInput::new("cas", "existing", "same content"))
+            .expect("seed");
+        let rec = db
+            .put(MemoryInput {
+                dedup_policy: Some(DedupPolicy::Exact),
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "new-key", "same content")
+            })
+            .expect("CAS write must not be short-circuited by dedup");
+        assert_eq!(rec.key, "new-key");
+        assert_eq!(rec.version, 1);
+
+        let err = db
+            .put(MemoryInput {
+                dedup_policy: Some(DedupPolicy::Exact),
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "new-key", "same content")
+            })
+            .expect_err("second CAS write must conflict instead of reinforcing");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn f685_cas_two_threads_same_expected_version_exactly_one_wins() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "race", "v1")).expect("seed");
+        let outcomes = std::sync::Mutex::new(Vec::new());
+        let db_ref = &db;
+        std::thread::scope(|scope| {
+            for i in 0..2 {
+                let outcomes = &outcomes;
+                scope.spawn(move || {
+                    let res = db_ref.put(MemoryInput {
+                        expected_version: Some(1),
+                        ..MemoryInput::new("cas", "race", format!("v2-{i}"))
+                    });
+                    let ok = res.is_ok();
+                    let conflict = matches!(res, Err(Error::ExecutionConflict { .. }));
+                    outcomes.lock().expect("lock").push((ok, conflict));
+                });
+            }
+        });
+        let outcomes = outcomes.into_inner().expect("lock");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(
+            outcomes.iter().filter(|(ok, _)| *ok).count(),
+            1,
+            "exactly one writer must win the CAS: {outcomes:?}"
+        );
+        assert_eq!(
+            outcomes.iter().filter(|(_, conflict)| *conflict).count(),
+            1,
+            "the loser must get ExecutionConflict: {outcomes:?}"
+        );
+        let rec = db.get("cas", "race").expect("get").expect("record");
+        assert_eq!(rec.version, 2);
+    }
+
+    #[test]
+    fn f685_batch_cas_conflict_aborts_whole_batch() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "existing", "v1"))
+            .expect("seed");
+        let inputs = vec![
+            MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "fresh", "new")
+            },
+            MemoryInput {
+                expected_version: Some(5),
+                ..MemoryInput::new("cas", "existing", "stale")
+            },
+        ];
+        let err = db
+            .put_batch(inputs)
+            .expect_err("a CAS conflict must abort the whole batch");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert!(
+            db.get("cas", "fresh").expect("get").is_none(),
+            "an earlier batch item must not commit when a later one conflicts"
+        );
+        let existing = db.get("cas", "existing").expect("get").expect("record");
+        assert_eq!(existing.payload, "v1");
+        assert_eq!(existing.version, 1);
+    }
+
+    #[test]
+    fn f685_batch_cas_in_batch_duplicate_second_conflicts_and_commits_nothing() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        let inputs = vec![
+            MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "dup", "one")
+            },
+            MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "dup", "two")
+            },
+        ];
+        let err = db
+            .put_batch(inputs)
+            .expect_err("second in-batch write with expected 0 must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert!(db.get("cas", "dup").expect("get").is_none());
+    }
+
+    #[test]
+    fn f685_batch_expected_version_matches_current_versions() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "k", "v1")).expect("seed");
+        let records = db
+            .put_batch(vec![
+                MemoryInput {
+                    expected_version: Some(1),
+                    ..MemoryInput::new("cas", "k", "v2")
+                },
+                MemoryInput {
+                    expected_version: Some(0),
+                    ..MemoryInput::new("cas", "other", "v1")
+                },
+            ])
+            .expect("matching expected versions must commit");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].version, 2);
+        assert_eq!(records[1].version, 1);
     }
 }

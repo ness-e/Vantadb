@@ -248,6 +248,14 @@ pub struct MemoryInput {
     /// Optional deduplication policy (FastGate).
     #[serde(default)]
     pub dedup_policy: Option<DedupPolicy>,
+    /// Optional optimistic-concurrency check (CAS): when `Some(v)`, the write
+    /// only commits if the current record version equals `v` (`Some(0)` = the
+    /// record must not exist yet); otherwise it fails with
+    /// `Error::ExecutionConflict` and leaves the record untouched. When set,
+    /// dedup short-circuits are skipped so the version check is authoritative.
+    /// `None` preserves the existing upsert behavior.
+    #[serde(default)]
+    pub expected_version: Option<u64>,
 }
 
 /// Policy for duplicate detection and FastGate pre-LLM routing.
@@ -290,6 +298,7 @@ impl MemoryInput {
             quarantine: false,
             merge_policy: None,
             dedup_policy: None,
+            expected_version: None,
         }
     }
 

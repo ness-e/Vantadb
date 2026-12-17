@@ -90,7 +90,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
     let mut base_tools = json!([
         {
                 "name": "memory_put",
-                "description": "Inserts or updates a memory record in a namespace with payload, vector, optional sparse vector, optional metadata, optional TTL, and optional provenance fields (confidence, confidence_class, derived_from — FIND-278). Records without 'vector' are auto-embedded via the active provider (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning' (never a hard error).",
+                "description": "Inserts or updates a memory record in a namespace with payload, vector, optional sparse vector, optional metadata, optional TTL, and optional provenance fields (confidence, confidence_class, derived_from — FIND-278). Optional optimistic-concurrency check via 'expected_version' (CAS, FIND-685): the write only commits if the stored record is at that version ('0' = the record must not exist yet), otherwise returns an execution-conflict error without modifying the record (dedup is disabled for that write). Records without 'vector' are auto-embedded via the active provider (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning' (never a hard error).",
             "annotations": {
                 "title": "Memory Put",
                 "readOnlyHint": false,
@@ -113,6 +113,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "confidence_class": { "type": "string", "enum": ["asserted", "derived"], "description": "Optional provenance class: 'asserted' (default, direct claim from a writer) or 'derived' (computed from 'derived_from' parents). Case-insensitive (FIND-278)." },
                     "derived_from": { "type": "array", "items": {"type": "string"}, "description": "Optional same-namespace parent keys. Required non-empty when confidence_class is 'derived'; forbidden when asserted (FIND-278)." },
                     "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683)." },
+                    "expected_version": { "type": "integer", "minimum": 0, "description": "Optional optimistic-concurrency check (CAS, FIND-685): when set, the write only commits if the stored record is at this version ('0' = the record must not exist yet), otherwise returns an execution-conflict error and leaves the record untouched. Disables deduplication for this write." },
                     "attest": { "type": "boolean", "description": "When true, emit a VER-10 write receipt under `receipt` (content binding, WAL frame citation or an honest no-frame, VER-01 chain reference). Verify it with the Rust SDK (`Embedded::verify_write_receipt`). Point-in-time: a later update invalidates it." }
                 },
                 "required": ["namespace", "key", "payload"]
@@ -124,7 +125,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
                 "name": "memory_put_batch",
-                "description": "Stores multiple memory records in a single batch operation. Each input carries namespace, key, payload and optional vector/sparse_vector/metadata/expires_at_ms plus optional per-record provenance fields (confidence, confidence_class, derived_from — FIND-278). Stage A (staging) validates and resolves the WHOLE batch before any write: shape/namespace/key/metadata/vector-dimension checks, namespace quota pre-check, existing-record resolution, and domain invariants (missing derived_from parent, derivation cycles, depth limits, valid_at_ms) all run up front, so any validation or domain failure leaves zero records committed (FIND-640). Stage B commits all staged nodes via batch_insert_with_opts (internally chunked in 1000-node WAL/KV chunks with in-process rollback across chunks on error; residual: an OS/process crash mid-batch between 1000-node WAL chunks can leave an already-flushed prefix durable on reopen). Stage C commits derived/text/sparse index updates in one backend batch (reconciled on next open if post-commit bookkeeping fails). Duplicate keys are UPSERTs (version bumps). Inputs without 'vector' are auto-embedded in one batch call (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning'.",
+                "description": "Stores multiple memory records in a single batch operation. Each input carries namespace, key, payload and optional vector/sparse_vector/metadata/expires_at_ms plus optional per-record provenance fields (confidence, confidence_class, derived_from — FIND-278) and optional 'expected_version' (CAS, FIND-685). Stage A (staging) validates and resolves the WHOLE batch before any write: shape/namespace/key/metadata/vector-dimension checks, namespace quota pre-check, existing-record resolution, optimistic-concurrency checks and domain invariants (missing derived_from parent, derivation cycles, depth limits, valid_at_ms) all run up front, so any validation, conflict or domain failure leaves zero records committed (FIND-640). Stage B commits all staged nodes via batch_insert_with_opts (internally chunked in 1000-node WAL/KV chunks with in-process rollback across chunks on error; residual: an OS/process crash mid-batch between 1000-node WAL chunks can leave an already-flushed prefix durable on reopen). Stage C commits derived/text/sparse index updates in one backend batch (reconciled on next open if post-commit bookkeeping fails). Duplicate keys are UPSERTs (version bumps). Inputs without 'vector' are auto-embedded in one batch call (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning'.",
             "annotations": {
                 "title": "Memory Put Batch",
                 "readOnlyHint": false,
@@ -151,7 +152,8 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                                 "confidence": { "type": "number", "description": "Optional declared confidence in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' (FIND-278)." },
                                 "confidence_class": { "type": "string", "enum": ["asserted", "derived"], "description": "Optional provenance class: 'asserted' (default) or 'derived' — requires 'derived_from' (FIND-278)." },
                                 "derived_from": { "type": "array", "items": {"type": "string"}, "description": "Optional same-namespace parent keys; required when 'derived', forbidden when asserted (FIND-278)." },
-                                "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override ('off', 'exact', or 'semantic' — FIND-683)." }
+                                "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override ('off', 'exact', or 'semantic' — FIND-683)." },
+                                "expected_version": { "type": "integer", "minimum": 0, "description": "Optional optimistic-concurrency check (CAS, FIND-685): when set, this element only commits if the record is at this version ('0' = must not exist yet). Any conflict aborts the whole batch before any write (all-or-nothing)." }
                             },
                             "required": ["namespace", "key", "payload"],
                             "additionalProperties": false
@@ -1960,6 +1962,8 @@ pub fn handle_tools_call(
             }
 
             let dedup_policy = parse_dedup_policy(args, config)?;
+            // FIND-685: optional optimistic-concurrency check (CAS).
+            let expected_version = parse_expected_version(args)?;
 
             // FIND-278 (SCH-02/04): optional provenance fields — shape/range
             // validated at the boundary; cross-field rules stay in the core.
@@ -1979,6 +1983,7 @@ pub fn handle_tools_call(
                 confidence_class: provenance.confidence_class,
                 derived_from: provenance.derived_from,
                 dedup_policy,
+                expected_version,
                 ..Default::default()
             };
 
@@ -4483,6 +4488,7 @@ fn parse_memory_input(obj: &Value, config: &McpConfig) -> Result<vantadb::sdk::M
     // semantics as `memory_put` (malformed → -32602, all-or-nothing batch).
     let provenance = parse_provenance_fields(obj)?;
     let dedup_policy = parse_dedup_policy(obj, config)?;
+    let expected_version = parse_expected_version(obj)?;
 
     Ok(vantadb::sdk::MemoryInput {
         key: key.to_string(),
@@ -4498,6 +4504,7 @@ fn parse_memory_input(obj: &Value, config: &McpConfig) -> Result<vantadb::sdk::M
         confidence_class: provenance.confidence_class,
         derived_from: provenance.derived_from,
         dedup_policy,
+        expected_version,
         ..Default::default()
     })
 }
@@ -4626,6 +4633,26 @@ fn parse_optional_u64(obj: &Value, field: &str) -> Result<Option<u64>, Value> {
         }),
         Some(v) => Err(McpError::invalid_params(format!(
             "'{field}' must be an integer (unix milliseconds), got {}",
+            json_value_type_name(v)
+        ))
+        .to_json()),
+    }
+}
+
+/// FIND-685: parse the optional optimistic-concurrency `expected_version`
+/// (CAS). Absent/null ⇒ `None`; a present non-integer (negative or float) or
+/// non-number is rejected as invalid params (-32602), never coerced.
+fn parse_expected_version(obj: &Value) -> Result<Option<u64>, Value> {
+    match obj.get("expected_version") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n.as_u64().map(Some).ok_or_else(|| {
+            McpError::invalid_params(format!(
+                "'expected_version' must be a non-negative integer, got {n}"
+            ))
+            .to_json()
+        }),
+        Some(v) => Err(McpError::invalid_params(format!(
+            "'expected_version' must be a non-negative integer, got {}",
             json_value_type_name(v)
         ))
         .to_json()),
@@ -6048,5 +6075,206 @@ mod tests {
         assert_eq!(err_payload["code"], json!(-32004));
         assert_eq!(err_payload["data"]["code"], json!("VANTADB_NOT_FOUND"));
         assert_eq!(err_payload["data"]["retriable"], json!(false));
+    }
+
+    // ── FIND-685: expected_version (CAS) in MCP ──────────────────────────
+
+    #[test]
+    fn f685_tools_schema_advertises_expected_version() {
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let listed = handle_tools_list(&cfg).expect("tools/list");
+        let tools = listed["tools"].as_array().expect("tools array");
+        let put = tools
+            .iter()
+            .find(|t| t["name"] == "memory_put")
+            .expect("memory_put");
+        assert_eq!(
+            put["inputSchema"]["properties"]["expected_version"]["type"],
+            json!("integer")
+        );
+        assert_eq!(
+            put["inputSchema"]["properties"]["expected_version"]["minimum"],
+            json!(0)
+        );
+        let batch = tools
+            .iter()
+            .find(|t| t["name"] == "memory_put_batch")
+            .expect("memory_put_batch");
+        let item_props = &batch["inputSchema"]["properties"]["inputs"]["items"]["properties"];
+        assert_eq!(item_props["expected_version"]["type"], json!("integer"));
+        assert_eq!(item_props["expected_version"]["minimum"], json!(0));
+    }
+
+    #[test]
+    fn f685_memory_put_expected_version_creates_and_conflicts_with_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Memory,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+
+        let created = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put",
+                "arguments": {
+                    "namespace": "cas-mcp",
+                    "key": "k",
+                    "payload": "v1",
+                    "expected_version": 0
+                }
+            })),
+            &executor,
+            &engine,
+            &cfg,
+        )
+        .expect("memory_put with expected_version 0");
+        assert_ne!(
+            created.get("isError"),
+            Some(&json!(true)),
+            "unexpected error: {created}"
+        );
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        assert_eq!(embedded.get("cas-mcp", "k").unwrap().unwrap().version, 1);
+
+        let conflict = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put",
+                "arguments": {
+                    "namespace": "cas-mcp",
+                    "key": "k",
+                    "payload": "v2",
+                    "expected_version": 9
+                }
+            })),
+            &executor,
+            &engine,
+            &cfg,
+        )
+        .expect("conflict is returned as a soft error result");
+        assert_eq!(
+            conflict["isError"],
+            json!(true),
+            "expected isError envelope: {conflict}"
+        );
+        let payload: Value =
+            serde_json::from_str(conflict["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["code"], json!(-32009));
+        assert_eq!(payload["data"]["code"], json!("VANTADB_VALIDATION_ERROR"));
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("Execution conflict"),
+            "message: {payload}"
+        );
+        let rec = embedded.get("cas-mcp", "k").unwrap().unwrap();
+        assert_eq!(rec.payload, "v1");
+        assert_eq!(rec.version, 1);
+    }
+
+    #[test]
+    fn f685_memory_put_expected_version_malformed_is_invalid_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Memory,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+        for bad in [json!("1"), json!(-1), json!(1.5), json!(true)] {
+            let err = handle_tools_call(
+                &Some(json!({
+                    "name": "memory_put",
+                    "arguments": {
+                        "namespace": "cas-mcp",
+                        "key": "k",
+                        "payload": "v1",
+                        "expected_version": bad
+                    }
+                })),
+                &executor,
+                &engine,
+                &cfg,
+            )
+            .expect_err("malformed expected_version must be rejected");
+            assert_eq!(err["code"], json!(-32602), "got {err} for {bad}");
+        }
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        assert!(
+            embedded.get("cas-mcp", "k").unwrap().is_none(),
+            "rejected input must not write"
+        );
+    }
+
+    #[test]
+    fn f685_memory_put_batch_cas_conflict_aborts_and_returns_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        embedded
+            .put(vantadb::sdk::MemoryInput::new("cas-mcp", "existing", "v1"))
+            .unwrap();
+
+        let res = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put_batch",
+                "arguments": {
+                    "inputs": [
+                        {
+                            "namespace": "cas-mcp",
+                            "key": "fresh",
+                            "payload": "new",
+                            "expected_version": 0
+                        },
+                        {
+                            "namespace": "cas-mcp",
+                            "key": "existing",
+                            "payload": "stale",
+                            "expected_version": 7
+                        }
+                    ]
+                }
+            })),
+            &executor,
+            &engine,
+            &cfg,
+        )
+        .expect("batch conflict is a soft error result");
+        assert_eq!(
+            res["isError"],
+            json!(true),
+            "expected isError envelope: {res}"
+        );
+        let payload: Value =
+            serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("Execution conflict"),
+            "message: {payload}"
+        );
+        assert!(
+            embedded.get("cas-mcp", "fresh").unwrap().is_none(),
+            "earlier batch item must not commit"
+        );
+        assert_eq!(
+            embedded
+                .get("cas-mcp", "existing")
+                .unwrap()
+                .unwrap()
+                .payload,
+            "v1"
+        );
     }
 }
