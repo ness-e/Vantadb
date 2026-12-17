@@ -48,7 +48,7 @@ los comandos de arriba; la fuente citable es BENCHMARKS §19 + comando + sha256)
 | vantadb | 0.7.0 (corrida publicada 2026-09-30; código actual de `VantaAdapter` en `adapters.py` ya soporta `bge-small-en-v1.5` 384d + chunking + RRF híbrido, pendiente de re-ejecución `v0.10.x`) | `text_query` en corrida 0.7.0 · híbrido denso+BM25 en código actual | — | sí | corre |
 | mem0 OSS | `mem0ai==2.2.1` | **raw** (`infer=False`) + `fastembed==0.8.1` (`BAAI/bge-small-en-v1.5`, 384d) + `qdrant-client==1.19.1` embebido in-memory (`path: ":memory:"`); search `top_k`, threshold default 0.1; spaCy ausente (BM25 sin lemma, warning declarado) | **ninguno** (0 llamadas) | sí | corre |
 | mem0 OSS | `mem0ai==2.2.1` | native (extracción `gpt-4o-mini`) | OpenAI key | sí | **pending** (owner: keys + budget) |
-| Zep | `zep-cloud==3.30.0` | `thread.create` + `add_messages` (chunked ≤4000 chars/msg, ≤30/call, metadata `session_id`) → `graph.search(scope="episodes", limit=k)` | Zep Cloud (créditos) | N/A (sin get exacto) | **skip** (sin `ZEP_API_KEY`) |
+| Zep | `zep-cloud==3.30.0` | `thread.create` + `add_messages` (chunked ≤4000 chars/msg, ≤30/call, metadata `session_id`) → `graph.search(scope="episodes", limit=k, query ≤400 chars)` | Zep Cloud (créditos) | N/A (sin get exacto) | **skip** (sin `ZEP_API_KEY`) · contrato verificado con SDK fake 2026-12-17; corrida viva pendiente |
 | Letta | `letta==0.33.8` | — (agent harness: MemFS/dreaming, no put/search) | provider | N/A | **skip arquitectónico** |
 
 - **Skips:** documentados con motivo en `--check` y en el reporte — nunca silenciosos
@@ -90,8 +90,12 @@ los comandos de arriba; la fuente citable es BENCHMARKS §19 + comando + sha256)
 ## Disposiciones / FINDs (para LEAD)
 
 - **Zep Cloud runner**: ejecutable solo con `ZEP_API_KEY` + créditos (full split
-  ≈ 790k créditos vs free tier 10k → subset reducido + n declarado). La alternativa
-  self-host (Graphiti + Neo4j/FalkorDB + LLM keys) no está disponible en este entorno.
+  ≈ 790k créditos vs free tier 10k → subset reducido + n declarado; ambas cifras
+  son estimaciones de orden de magnitud, sin comando de re-cómputo en el repo).
+  La alternativa self-host (Graphiti + Neo4j/FalkorDB + LLM keys) no está disponible
+  en este entorno. **Verificación fechada (2026-12-17):** contrato del adapter probado
+  con SDK fake en `head_to_head.py --self-test` (10 checks) y pin `3.30.0` resuelto
+  por `--check`; **NO es una corrida viva**.
 - **Letta QA-level**: protocolo LLM-in-the-loop diferido (FIND) — su memoria es
   agente-gestionada, no un store.
 - **mem0 native**: corrida pendiente de keys/budget (orden de magnitud estimado,

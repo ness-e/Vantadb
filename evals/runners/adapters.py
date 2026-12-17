@@ -365,6 +365,17 @@ class ZepStore:
     search → graph.search(user_id=ns, query, scope="episodes", limit=top_k).
     get    → not supported (extraction-based service, no exact-key retrieval):
              write-quality is N/A for this system (declared).
+
+    Status (2026-12-17): verified by CONTRACT with a fake SDK in the offline
+    self-test (`head_to_head.py --self-test`, 10 checks) — importable and
+    contract-mapped only. This is NOT a live run: the live run needs
+    ZEP_API_KEY + Zep Cloud credits and is pending on the owner.
+
+    Hard API assumptions (module constants, not negotiated at runtime — re-check
+    against the official Zep docs if the API drifts):
+      - ZEP_MAX_MSG_CHARS keeps margin under the 4,096-char message limit
+      - ZEP_MAX_MSGS_PER_CALL caps add_messages batches (≤30/call)
+      - search truncates the query to 400 chars (API query limit)
     """
 
     name = "zep"
