@@ -478,12 +478,139 @@ def run_self_test():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # 5. summary artifact: deterministic cells only (no latencies / ingest), mergeable
+    fake_report = {
+        "dataset": {"name": "mteb/scifact", "split": "test", "corpus_size": 3,
+                    "eval_queries": 2, "files_sha256": {"corpus": "abc"}},
+        "model": {"id": "all-MiniLM-L6-v2", "rev": "1110a24", "dim": 384},
+        "protocol": {"seed": 42, "top_k": 100, "k_values": [1, 10]},
+        "engine_config": {"vanta_search_mode_at_corpus_size": "hnsw",
+                          "vanta_flat_threshold_source": "bench-default:FIND-315"},
+        "environment": {"os": "TestOS", "cpu": "TestCPU", "ram_gb": 1.0, "python": "3.x",
+                        "vantadb_py": "0.0", "sqlite_vec": "0.0"},
+        "results": [{"engine": "e1", "ingest_s": 1.0, "query_p50_ms": 2.0, "query_p99_ms": 3.0,
+                     "recall_at_k": {"1": 0.5}, "ndcg_at_10": 0.4,
+                     "index_recall_at_k": {"1": 0.5}, "retrieved_per_query": 1.0}],
+    }
+    cells = summary_cells(fake_report)
+    check("summary keeps recall/nDCG", cells["engines"]["e1"]["recall"]["1"] == 0.5
+          and cells["engines"]["e1"]["ndcg@10"] == 0.4)
+    blob = json.dumps(cells)
+    check("summary drops latencies/ingest", not any(k in blob for k in ("ingest", "p50", "p99")))
+    tmp_summary = tempfile.mkdtemp(prefix="beir_summary_")
+    try:
+        sp = os.path.join(tmp_summary, "summary.json")
+        write_summary(sp, "test_bench", "python x.py", {"os": "TestOS"}, cells)
+        write_summary(sp, "other_bench", "python y.py", {"os": "TestOS"}, {"x": 1})
+        with open(sp, encoding="utf-8") as fh:
+            merged = json.load(fh)
+        check("summary merges benches", set(merged["celdas"]) == {"test_bench", "other_bench"}
+              and merged["commit"] != "unknown")
+    finally:
+        shutil.rmtree(tmp_summary, ignore_errors=True)
+    abs_out = os.path.abspath(os.path.join("nested", "out.json"))
+    old_argv = sys.argv
+    sys.argv = ["benchmarks/x.py", "--json-output", abs_out, "--seed", "42"]
+    try:
+        cmd = _command_line()
+    finally:
+        sys.argv = old_argv
+    check("command line redacts absolute paths", abs_out not in cmd and "out.json" in cmd)
+
     print(f"\nSelf-test: {total - len(failures)}/{total} PASS")
     return 0 if not failures else 1
 
 
 # ---------------------------------------------------------------------------
-# 7. Main
+# 7. Versioned summary artifact (deterministic cells only)
+# ---------------------------------------------------------------------------
+
+def summary_cells(report):
+    """Deterministic cells of a BEIR report: recall/nDCG/index-recall + dataset digests.
+
+    Latencies and ingest time are run-dependent (single machine, machine load)
+    and stay in the full report under metricas/ (gitignored).
+    """
+    return {
+        "dataset": {
+            "name": report["dataset"]["name"],
+            "split": report["dataset"]["split"],
+            "corpus_size": report["dataset"]["corpus_size"],
+            "eval_queries": report["dataset"]["eval_queries"],
+            "files_sha256": report["dataset"]["files_sha256"],
+        },
+        "model": {
+            "id": report["model"]["id"],
+            "rev": report["model"]["rev"],
+            "dim": report["model"]["dim"],
+        },
+        "protocol": report["protocol"],
+        "config": {
+            "vanta_search_mode_at_corpus_size": report["engine_config"]["vanta_search_mode_at_corpus_size"],
+            "vanta_flat_threshold_source": report["engine_config"]["vanta_flat_threshold_source"],
+        },
+        "engines": {
+            r["engine"]: {
+                "recall": r["recall_at_k"],
+                "ndcg@10": r["ndcg_at_10"],
+                "index_recall": r["index_recall_at_k"],
+            }
+            for r in report["results"]
+        },
+    }
+
+
+def _command_line():
+    """The exact invocation, with every absolute path redacted to its basename.
+
+    The artifact must never carry host paths (invariant #3): the script path and
+    any absolute argument (e.g. --json-output) are reduced. Dataset identity is
+    covered by the sha256 cells, not by a path.
+    """
+    script = sys.argv[0].replace(os.sep, "/")
+    if os.path.isabs(script):
+        try:
+            script = os.path.relpath(script).replace(os.sep, "/")
+        except ValueError:  # different drive on Windows
+            script = os.path.basename(script)
+    args = [os.path.basename(a) if os.path.isabs(a) else a for a in sys.argv[1:]]
+    return " ".join(["python", script, *args])
+
+
+def _git_commit():
+    import subprocess
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def write_summary(path, bench_id, command, machine, cells):
+    """Merge this bench's deterministic cells into the versioned summary artifact.
+
+    One file carries several benches: the entry for `bench_id` is replaced and
+    the other entries are preserved (beir and longmemeval write the same JSON).
+    `machine` fields are unioned across runs of the same host.
+    """
+    data = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    data["schema"] = 1
+    data["fecha"] = time.strftime("%Y-%m-%d")
+    data.setdefault("maquina", {}).update(machine)
+    data["commit"] = _git_commit()
+    data.setdefault("comandos", {})[bench_id] = command
+    data.setdefault("celdas", {})[bench_id] = cells
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    print(f"Summary written to {path}")
+
+
+# ---------------------------------------------------------------------------
+# 8. Main
 # ---------------------------------------------------------------------------
 
 def main():
@@ -499,6 +626,8 @@ def main():
     parser.add_argument("--dataset-dir", type=str, default=os.path.join("benchmarks", "datasets"), help="Dataset cache dir")
     parser.add_argument("--json-output", type=str,
 default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help="JSON report path (metricas/ landing zone)")
+    parser.add_argument("--summary-out", type=str, default=None,
+                        help="Versioned summary artifact (deterministic cells only; merged into an existing JSON)")
     parser.add_argument("--batch-size", type=int, default=64, help="Embedding batch size")
     parser.add_argument("--self-test", action="store_true", help="Offline self-test (recall math + parser + sampler) and exit")
     args = parser.parse_args()
@@ -597,9 +726,13 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         import importlib.metadata as md
         import vantadb
         vantadb_version = getattr(vantadb, "__version__", None) or md.version("vantadb-py")
+    except Exception:
+        vantadb_version = "unknown"
+    try:
+        import importlib.metadata as md
         sqlite_vec_version = md.version("sqlite-vec")
     except Exception:
-        vantadb_version = sqlite_vec_version = "unknown"
+        sqlite_vec_version = "not-installed"
     flat_env = os.environ.get("VANTADB_FLAT_THRESHOLD")
     if flat_env is None:
         flat_threshold, flat_env_source = 10000, "default(src/config.rs:347)"
@@ -662,6 +795,15 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
     print(f"\nJSON report written to {out_path}")
+
+    if args.summary_out:
+        write_summary(
+            args.summary_out,
+            "beir_scifact",
+            _command_line(),
+            report["environment"],
+            summary_cells(report),
+        )
     return 0
 
 

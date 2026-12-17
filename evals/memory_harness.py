@@ -808,8 +808,116 @@ def _selftest() -> int:
     assert compute_split_ids_sha256(cal2) == h_cal
     assert compute_split_ids_sha256(hold2) == h_hold
 
-    print("memory_harness selftest: OK (20 checks, EVAL-02 verified)")
+    # summary artifact: deterministic cells only, merged into one file
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="mh_summary_")
+    try:
+        sp = pathlib.Path(tmp) / "summary.json"
+        k = rep["recall_at_k"]["k"]
+        cells = summary_cells(rep, "fastembed test")
+        assert cells[f"recall_all@{k}"] == 0.5 and cells[f"recall_any@{k}"] == 1.0, cells
+        blob = json.dumps(cells)
+        assert "p50" not in blob and "latencies" not in blob, blob
+        write_summary(sp, "longmemeval", "python x.py", {"os": "TestOS"}, cells)
+        write_summary(sp, "other", "python y.py", {"os": "TestOS"}, {"x": 1})
+        merged = json.loads(sp.read_text(encoding="utf-8"))
+        assert set(merged["celdas"]) == {"longmemeval", "other"}, merged
+        assert merged["commit"] != "unknown", merged
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    abs_out = os.path.abspath(os.path.join("nested", "out.json"))
+    old_argv = sys.argv
+    sys.argv = ["evals/x.py", "--data", abs_out, "--top-k", "5"]
+    try:
+        cmd = _command_line()
+    finally:
+        sys.argv = old_argv
+    assert abs_out not in cmd and "out.json" in cmd, cmd
+
+    print("memory_harness selftest: OK (EVAL-02 + summary verified)")
     return 0
+
+
+# ---------------------------------------------------- versioned summary artifact
+# ponytail: ~35 lines duplicated from benchmarks/beir_recall_bench.py §7 (both
+# scripts are standalone by design, no cross-dir imports); keep the two copies
+# in sync. Ceiling: extract to a shared module if a third consumer appears.
+def summary_cells(report: dict, embedder: str) -> dict:
+    """Deterministic cells only: recall (all/any), write-quality, isolation, digests.
+
+    Latencies, ingest QPS and token counts stay in the full report under
+    metricas/ (gitignored) — they vary run-to-run or are proxies.
+    """
+    meta, rec, wq = report["meta"], report["recall_at_k"], report["write_quality"]
+    k = rec["k"]
+    return {
+        "dataset": {
+            "label": meta.get("label"),
+            "data_sha256": meta.get("data_sha256"),
+            "split_mode": meta.get("split_mode"),
+            "split_ids_sha256": meta.get("split_ids_sha256"),
+            "questions": meta["questions"],
+            "nonabs": meta["nonabs"],
+            "abs": meta["abs"],
+        },
+        "config": {
+            "top_k": k,
+            "backend": meta.get("backend"),
+            "vantadb_version": meta.get("vantadb_version"),
+            "embedder": embedder,
+        },
+        f"recall_all@{k}": rec["all"],
+        f"recall_any@{k}": rec["any"],
+        "write_quality": wq["value"],
+        "isolation_violations": report["isolation"]["violations"],
+    }
+
+
+def _command_line() -> str:
+    """The exact invocation, with every absolute path redacted to its basename.
+
+    The artifact must never carry host paths: the script path and any absolute
+    argument (e.g. --data) are reduced. Dataset identity is covered by the
+    sha256 cells, not by a path.
+    """
+    script = sys.argv[0].replace(os.sep, "/")
+    if os.path.isabs(script):
+        try:
+            script = os.path.relpath(script).replace(os.sep, "/")
+        except ValueError:  # different drive on Windows
+            script = os.path.basename(script)
+    args = [os.path.basename(a) if os.path.isabs(a) else a for a in sys.argv[1:]]
+    return " ".join(["python", script, *args])
+
+
+def _git_commit() -> str:
+    import subprocess
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def write_summary(path, bench_id: str, command: str, machine: dict, cells: dict) -> None:
+    """Merge this bench's deterministic cells into the versioned summary artifact.
+
+    One file carries several benches: the entry for `bench_id` is replaced and
+    the other entries are preserved (longmemeval and beir write the same JSON).
+    `machine` fields are unioned across runs of the same host.
+    """
+    path = pathlib.Path(path)
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data["schema"] = 1
+    data["fecha"] = time.strftime("%Y-%m-%d")
+    data.setdefault("maquina", {}).update(machine)
+    data["commit"] = _git_commit()
+    data.setdefault("comandos", {})[bench_id] = command
+    data.setdefault("celdas", {})[bench_id] = cells
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(f"\nSummary: {path}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------- main
@@ -866,6 +974,8 @@ def main() -> int:
     ap.add_argument("--backend", default="memory", help="vantadb backend (memory default)")
     ap.add_argument("--label", default="", help="label recorded in the report (e.g. subset-5q)")
     ap.add_argument("--output", default=str(DEFAULT_OUTPUT))
+    ap.add_argument("--summary-out", default=None,
+                    help="Versioned summary artifact (deterministic cells only; merged into an existing JSON)")
     ap.add_argument("--no-write-quality", action="store_true", help="skip the per-record self-recovery sweep")
     ap.add_argument(
         "--split",
@@ -937,6 +1047,21 @@ def main() -> int:
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(_markdown(report))
     print(f"\nJSON: {out}", file=sys.stderr)
+
+    if args.summary_out:
+        embedder = (
+            f"fastembed {EMBED_MODEL} ({EMBED_DIMS}d)" if has_fastembed() else "none (text-only BM25)"
+        )
+        machine = dict(report["hardware"])
+        machine["embedder"] = embedder
+        machine["vantadb_version"] = store.version
+        write_summary(
+            args.summary_out,
+            "longmemeval",
+            _command_line(),
+            machine,
+            summary_cells(report, embedder),
+        )
     return 0
 
 
