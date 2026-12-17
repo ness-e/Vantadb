@@ -24,7 +24,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vantadb::sdk::{Embedded, MemoryMetadata, ValidWindow};
+use vantadb::sdk::{AbstentionReason, Embedded, MemoryMetadata, ValidWindow};
 
 use crate::core::abstractions::MemoryRecord;
 use crate::core::conversation::sanitize_key;
@@ -469,6 +469,75 @@ pub fn perform_auto_recall_scored(
     now_ms: u64,
 ) -> Result<Option<RecallResult>, RecallError> {
     perform_auto_recall_inner(db, params, embed, policy, Some((scoring, now_ms)))
+}
+
+/// FIND-320: options of the unified trust-aware [`retrieve`] contract.
+///
+/// The default (`RetrieveOptions::default()`) is **byte-identical** to
+/// [`perform_auto_recall_governed`]: legacy ordering and no abstention signal
+/// (opt-in surface, MEMG-21 precedent — never move published recall numbers).
+#[derive(Debug, Clone, Default)]
+pub struct RetrieveOptions<'a> {
+    /// MEMG-21 opt-in composite re-rank (recency + relevance + importance)
+    /// with an injected `now_ms`. `None` keeps the legacy ordering.
+    pub scoring: Option<(&'a CompositeScoring, u64)>,
+    /// SCH-07 / ADR-0046 §D2 opt-in: emit the abstention signal when the
+    /// composed pass recalls no L1 memory. Default `false` → `abstained` is
+    /// always `false` and `abstention_reason` `None`.
+    pub abstain: bool,
+}
+
+/// FIND-320: outcome of [`retrieve`] — the existing [`RecallResult`] plus the
+/// SCH-07 abstention signal (`abstained` + `abstention_reason`, ADR-0046 §D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrieveOutcome {
+    /// The recalled block, `None` when there was nothing to inject (same
+    /// contract as [`perform_auto_recall_governed`]).
+    pub result: Option<RecallResult>,
+    /// `true` only when `options.abstain` was set and the composed retrieval
+    /// recalled no L1 memory; always `false` under the default options.
+    pub abstained: bool,
+    /// Stable reason code ([`AbstentionReason`]) when `abstained`; `None`
+    /// otherwise.
+    pub abstention_reason: Option<AbstentionReason>,
+}
+
+/// FIND-320: unified, trust-aware retrieval contract.
+///
+/// Composes the layers that already exist instead of duplicating them:
+/// - **trust** — `policy` ([`InjectionPolicy`]): namespace ACL + tainted
+///   namespaces are skipped and reported in `governance.denied` (VER-04 /
+///   MEMG-10);
+/// - **freshness / filters** — `params.config` ([`RecallConfig`], FIND-286:
+///   `min_confidence`, `as_of_ms`, `valid_window`, metadata `filters`);
+/// - **conflict** — superseded L1 records ([`is_active_record`]) and
+///   superseded ADRs (`is_adr_superseded` / `superseded_by`) are excluded by
+///   the shared recall body on both routes (FIND-277, PI-2);
+/// - **abstention** — opt-in via [`RetrieveOptions::abstain`], SCH-07 shape
+///   (`abstained` + `abstention_reason`, ADR-0046 §D2). Abstention refers to
+///   the memory hit set (`recalled_memories`), never to persona/scene
+///   boilerplate; a deny-all pass still returns `Some` with the governance
+///   payload.
+///
+/// Default options are byte-identical to [`perform_auto_recall_governed`];
+/// `scoring` reproduces [`perform_auto_recall_scored`] (MEMG-21).
+pub fn retrieve(
+    db: &Embedded,
+    params: AutoRecallParams<'_>,
+    embed: Option<&EmbedFn>,
+    policy: &InjectionPolicy,
+    options: RetrieveOptions<'_>,
+) -> Result<RetrieveOutcome, RecallError> {
+    let result = perform_auto_recall_inner(db, params, embed, policy, options.scoring)?;
+    let empty = result
+        .as_ref()
+        .is_none_or(|r| r.recalled_memories.is_empty());
+    let abstained = options.abstain && empty;
+    Ok(RetrieveOutcome {
+        result,
+        abstained,
+        abstention_reason: abstained.then_some(AbstentionReason::NoCandidatesAboveThreshold),
+    })
 }
 
 /// Shared body of the auto-recall entry points. `composite` is `None` for the
@@ -1818,6 +1887,259 @@ mod tests {
         assert_eq!(
             with_hook, without_hook,
             "the guard must not change the answer, field by field"
+        );
+    }
+
+    // ── FIND-320: unified trust-aware `retrieve()` contract ──
+
+    fn put_l1(db: &Embedded, rec: &MemoryRecord, confidence: Option<f32>) {
+        db.put(vantadb::sdk::MemoryInput {
+            namespace: l1_namespace(&rec.session_key),
+            key: rec.id.clone(),
+            payload: serde_json::to_string(rec).unwrap(),
+            confidence,
+            ..Default::default()
+        })
+        .expect("put l1 record");
+    }
+
+    fn session_params<'a>(user_text: &'a str, session_key: &'a str) -> AutoRecallParams<'a> {
+        AutoRecallParams {
+            user_text,
+            session_key,
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig {
+                scope: RecallScope::Session,
+                ..RecallConfig::default()
+            },
+        }
+    }
+
+    #[test]
+    fn retrieve_default_is_byte_identical_to_governed_recall() {
+        let db = Embedded::in_memory().expect("in-memory store");
+        let active = record(
+            "r1",
+            "user prefers dark mode in the editor",
+            "2026-08-20T10:00:00Z",
+        );
+        put_l1(&db, &active, None);
+        let policy =
+            InjectionPolicy::from_parts(["l1/tainted"], std::iter::empty::<String>(), false);
+        let params = || session_params("dark mode preference in the editor", "sk");
+
+        let governed =
+            perform_auto_recall_governed(&db, params(), None, &policy).expect("governed recall");
+        let outcome =
+            retrieve(&db, params(), None, &policy, RetrieveOptions::default()).expect("retrieve");
+
+        assert_eq!(
+            outcome.result, governed,
+            "default options must reproduce perform_auto_recall_governed field by field"
+        );
+        assert!(!outcome.abstained, "abstention is opt-in");
+        assert_eq!(outcome.abstention_reason, None);
+    }
+
+    #[test]
+    fn retrieve_scoring_matches_scored_entry_point() {
+        use crate::core::record::scoring::ScoringWeights;
+
+        let db = Embedded::in_memory().expect("in-memory store");
+        // Legacy (overlap) ranks "b-many" first: 3 shared terms vs 2. The
+        // importance-only weights re-rank by declared priority, so the two
+        // orders MUST differ on this fixture — the discrimination guard below
+        // fails loudly if a future change makes this test vacuous.
+        let mut many = record("b-many", "deploy pipeline postgres", "2026-08-20T10:00:00Z");
+        many.priority = 0;
+        put_l1(&db, &many, Some(0.9));
+        let mut important = record("a-important", "deploy pipeline", "2026-09-20T10:00:00Z");
+        important.priority = 100;
+        put_l1(&db, &important, Some(0.9));
+
+        let policy = InjectionPolicy::allow_all();
+        let scoring = CompositeScoring {
+            weights: ScoringWeights {
+                relevance: 0,
+                recency: 0,
+                importance: 1000,
+            },
+            ..CompositeScoring::default()
+        };
+        let now_ms = 1_700_000_000_000;
+        let params = || session_params("deploy pipeline postgres", "sk");
+
+        let governed = perform_auto_recall_governed(&db, params(), None, &policy)
+            .expect("governed recall")
+            .expect("a result");
+        let scored = perform_auto_recall_scored(&db, params(), None, &policy, &scoring, now_ms)
+            .expect("scored recall")
+            .expect("a result");
+        assert_ne!(
+            scored.recalled_memories, governed.recalled_memories,
+            "fixture must discriminate: composite re-rank has to reorder the hits"
+        );
+
+        let outcome = retrieve(
+            &db,
+            params(),
+            None,
+            &policy,
+            RetrieveOptions {
+                scoring: Some((&scoring, now_ms)),
+                abstain: false,
+            },
+        )
+        .expect("retrieve");
+
+        assert_eq!(
+            outcome.result,
+            Some(scored),
+            "scoring options must reproduce perform_auto_recall_scored field by field"
+        );
+        assert!(!outcome.abstained);
+    }
+
+    #[test]
+    fn retrieve_composes_trust_filters_and_conflict() {
+        for core_search in [false, true] {
+            let db = Embedded::in_memory().expect("in-memory store");
+            let updated = "2026-08-20T10:00:00Z";
+
+            // trusted + active + above min_confidence: the only survivor
+            put_l1(
+                &db,
+                &record("ok", "dark mode preference in the editor", updated),
+                Some(0.9),
+            );
+            // FIND-286 filter: below min_confidence
+            put_l1(
+                &db,
+                &record("low", "dark mode preference low confidence", updated),
+                Some(0.1),
+            );
+            // conflict gate: superseded L1 payload (is_active_record)
+            let mut stale = record("stale", "dark mode preference stale", updated);
+            stale.superseded_by = Some("ok".into());
+            put_l1(&db, &stale, Some(0.9));
+            // trust gate: tainted namespace (InjectionPolicy). The agent stamp
+            // makes the record *eligible* under Agent scope, so the survivor
+            // count below catches a trust leak directly (not just via `denied`).
+            let mut tainted = record("tainted", "dark mode preference tainted", updated);
+            tainted.session_key = "evil".into();
+            tainted.agent_id = Some("default".into());
+            put_l1(&db, &tainted, Some(0.9));
+
+            // Empty allowlist = allow all, except the tainted namespace.
+            let policy =
+                InjectionPolicy::from_parts(std::iter::empty::<String>(), ["l1/evil"], false);
+            let params = || AutoRecallParams {
+                user_text: "dark mode preference",
+                session_key: "sk",
+                isolation: Some(ProfileIsolation::default()),
+                config: RecallConfig {
+                    // Agent scope widens the scan so the tainted namespace is attempted
+                    // and denied; Session scope would never even look at it.
+                    scope: RecallScope::Agent,
+                    core_search,
+                    min_confidence: Some(0.5),
+                    ..RecallConfig::default()
+                },
+            };
+
+            let outcome = retrieve(&db, params(), None, &policy, RetrieveOptions::default())
+                .expect("retrieve")
+                .result
+                .expect("the trusted survivor yields a result");
+
+            let contents: Vec<&str> = outcome
+                .recalled_memories
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect();
+            assert_eq!(
+                contents.len(),
+                1,
+                "core_search={core_search}: only the trusted, active, high-confidence record survives: {contents:?}"
+            );
+            assert!(contents[0].contains("dark mode preference in the editor"));
+            assert!(
+                outcome.governance.denied.iter().any(|ns| ns == "l1/evil"),
+                "core_search={core_search}: trust denial must be reported, never silent"
+            );
+        }
+    }
+
+    #[test]
+    fn retrieve_abstains_only_when_opted_in_and_no_memory_reaches_the_gate() {
+        let db = Embedded::in_memory().expect("in-memory store");
+        let mut tainted = record(
+            "tainted",
+            "dark mode preference in the editor",
+            "2026-08-20T10:00:00Z",
+        );
+        tainted.session_key = "evil".into();
+        put_l1(&db, &tainted, None);
+
+        let policy = InjectionPolicy::from_parts(std::iter::empty::<String>(), ["l1/evil"], false);
+        let params = || session_params("dark mode preference in the editor", "evil");
+
+        // Default: byte-identical to governed (the deny-all pass returns Some
+        // with the governance payload) and never abstains.
+        let governed =
+            perform_auto_recall_governed(&db, params(), None, &policy).expect("governed recall");
+        let default =
+            retrieve(&db, params(), None, &policy, RetrieveOptions::default()).expect("retrieve");
+        assert_eq!(default.result, governed);
+        assert!(!default.abstained);
+        assert_eq!(default.abstention_reason, None);
+
+        // Opt-in: trust denied the only source -> no memory reached the gate.
+        let outcome = retrieve(
+            &db,
+            params(),
+            None,
+            &policy,
+            RetrieveOptions {
+                abstain: true,
+                ..RetrieveOptions::default()
+            },
+        )
+        .expect("retrieve");
+        assert!(outcome.abstained);
+        assert_eq!(
+            outcome.abstention_reason,
+            Some(vantadb::sdk::AbstentionReason::NoCandidatesAboveThreshold)
+        );
+        let result = outcome.result.expect("deny-all still reports governance");
+        assert!(result.recalled_memories.is_empty());
+        assert!(
+            result.governance.denied.iter().any(|ns| ns == "l1/evil"),
+            "denial stays visible alongside abstention"
+        );
+    }
+
+    #[test]
+    fn retrieve_abstain_with_empty_store_returns_no_result_and_reason() {
+        let db = Embedded::in_memory().expect("in-memory store");
+        let policy = InjectionPolicy::allow_all();
+        let outcome = retrieve(
+            &db,
+            session_params("anything at all", "empty"),
+            None,
+            &policy,
+            RetrieveOptions {
+                abstain: true,
+                ..RetrieveOptions::default()
+            },
+        )
+        .expect("retrieve");
+
+        assert!(outcome.result.is_none());
+        assert!(outcome.abstained);
+        assert_eq!(
+            outcome.abstention_reason,
+            Some(vantadb::sdk::AbstentionReason::NoCandidatesAboveThreshold)
         );
     }
 }
