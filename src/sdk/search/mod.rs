@@ -1,5 +1,5 @@
 use super::builder::Embedded;
-use super::serialization::{validate_metadata, validate_namespace};
+use super::serialization::{validate_filter_metadata, validate_namespace};
 use super::types::*;
 use crate::error::{Error, Result};
 use std::collections::BTreeMap;
@@ -210,7 +210,7 @@ impl Embedded {
         boost: Option<&EntityBoost>,
     ) -> Result<(Vec<MemorySearchHit>, EntityBoostReport)> {
         validate_namespace(&request.namespace)?;
-        validate_metadata(&request.filters)?;
+        validate_filter_metadata(&request.filters)?;
         crate::sdk::api::memory::validate_dense_vector_finiteness(&request.query_vector, "search")?;
         if let Some(ref sparse) = request.query_sparse {
             crate::sdk::api::memory::validate_sparse_vector_finiteness(sparse, "search")?;

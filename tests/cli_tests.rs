@@ -1280,6 +1280,50 @@ fn test_delete_by_filter_missing_db() {
 }
 
 #[test]
+fn test_count_and_delete_by_filter_with_or_group() {
+    // FIND-180: `$or` is an OR of AND-clauses on the CLI channel too; it must
+    // be evaluated, not silently read as a field named "$or".
+    let (_dir, path) = setup_temp_db();
+    seed_embedded_with_meta(&path, "or_ns", "k1", "payload one", "red");
+    seed_embedded_with_meta(&path, "or_ns", "k2", "payload two", "blue");
+    seed_embedded_with_meta(&path, "or_ns", "k3", "payload three", "green");
+
+    let filter = r#"{"$or":[{"color":"red"},{"color":"blue"}]}"#;
+    let counted = vantadb::cli_handlers::cmd_count(&path, "or_ns", Some(filter), true, false);
+    assert!(counted.is_ok(), "count with $or must succeed: {counted:?}");
+
+    let deleted = vantadb::cli_handlers::cmd_delete_by_filter(&path, "or_ns", filter, false, false);
+    assert!(deleted.is_ok(), "delete with $or must succeed: {deleted:?}");
+
+    let engine = vantadb::cli_handlers::open_database(&path, true).unwrap();
+    let id = |key: &str| vantadb::cli_handlers::memory_node_id("or_ns", key);
+    assert!(engine.get(id("k1")).unwrap().is_none(), "red deleted");
+    assert!(engine.get(id("k2")).unwrap().is_none(), "blue deleted");
+    assert!(engine.get(id("k3")).unwrap().is_some(), "green remains");
+
+    // Shape errors surface as errors (never silence): cap and nesting.
+    let oversized = format!(
+        r#"{{"$or":[{}]}}"#,
+        vec![r#"{"color":"red"}"#; 65].join(",")
+    );
+    assert!(
+        vantadb::cli_handlers::cmd_count(&path, "or_ns", Some(&oversized), false, false).is_err(),
+        "65 branches must error"
+    );
+    assert!(
+        vantadb::cli_handlers::cmd_count(
+            &path,
+            "or_ns",
+            Some(r#"{"$or":[{"$or":[{"color":"red"}]}]}"#),
+            false,
+            false
+        )
+        .is_err(),
+        "nested $or must error"
+    );
+}
+
+#[test]
 fn test_count_missing_db_errors() {
     // API-07: `count` on a missing database is an error (exit≠0 via the CLI),
     // so scripts can tell "no database" apart from a real count of 0.

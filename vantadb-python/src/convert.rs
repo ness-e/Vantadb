@@ -9,10 +9,11 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use vantadb::graph::TraversalDirection;
 use vantadb::sdk::{
-    Bm25TermContribution, Capabilities, ExportIntegrityVerification, ExportReport, FilterOp,
-    HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
+    Bm25TermContribution, Capabilities, ExportIntegrityVerification, ExportReport, FilterAny,
+    FilterOp, HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
     NodeRecord, OperationalMetrics, QueryResult, RuntimeProfile, SearchExplanation,
     SearchExplanationHit, StorageTier, TextIndexAuditReport, TextIndexRepairReport, Value,
+    MAX_FILTER_ANY_BRANCHES,
 };
 use vantadb::{SparseVector, MAX_VEC_DIM};
 
@@ -811,23 +812,61 @@ pub(crate) fn py_dict_to_metadata(
 }
 
 /// Build a core `MemoryFilter` (operator filter_ops) from a Python dict,
-/// following the canonical cross-SDK wire format used by CLI/MCP/TS:
+/// following the canonical cross-SDK wire format used by CLI/MCP/TS, plus an
+/// optional `$or` group (`FilterAny`, FIND-180):
 ///
 /// - Flat value → implicit `$eq`: `{"field": "value"}`
 /// - Operator object → one item per `$op` key: `{"field": {"$eq": v, "$gte": v2}}`
+/// - `$or` → `{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}`:
+///   OR of AND-clauses; one level only, at least one non-empty branch, at most
+///   `MAX_FILTER_ANY_BRANCHES`.
 ///
 /// Supported operators: `$eq`, `$neq`, `$gt`, `$gte`, `$lt`, `$lte`.
 /// An unknown operator raises `ValueError` (same error contract as the CLI/MCP
 /// channels — never silently ignored). Values are converted with
 /// `py_any_to_value` (str/int/float/bool/datetime/list/None).
-pub(crate) fn py_dict_to_filter_ops(filters: Option<&Bound<'_, PyDict>>) -> PyResult<MemoryFilter> {
+pub(crate) fn py_dict_to_filter_ops(
+    filters: Option<&Bound<'_, PyDict>>,
+) -> PyResult<(MemoryFilter, Option<FilterAny>)> {
     let mut ops: MemoryFilter = Vec::new();
+    let mut any_branches: Vec<MemoryFilter> = Vec::new();
+    let mut saw_or = false;
     let Some(dict) = filters else {
-        return Ok(ops);
+        return Ok((ops, None));
     };
 
     for (field, spec) in dict.iter() {
         let field: String = field.extract()?;
+        if field == "$or" {
+            saw_or = true;
+            let branches = spec
+                .cast::<PyList>()
+                .map_err(|_| PyValueError::new_err("'$or' must be a list of filter dicts"))?;
+            if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                return Err(PyValueError::new_err(format!(
+                    "'$or' accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                    branches.len()
+                )));
+            }
+            for branch in branches.iter() {
+                let branch_dict = branch.cast::<PyDict>().map_err(|_| {
+                    PyValueError::new_err("each '$or' branch must be a filter dict")
+                })?;
+                let (branch_ops, nested) = py_dict_to_filter_ops(Some(branch_dict))?;
+                if nested.is_some() {
+                    return Err(PyValueError::new_err(
+                        "'$or' cannot be nested inside a '$or' branch",
+                    ));
+                }
+                any_branches.push(branch_ops);
+            }
+            continue;
+        }
+        if field.starts_with('$') {
+            return Err(PyValueError::new_err(format!(
+                "Unknown filter operator '{field}'. Supported: $or (group), $eq, $neq, $gt, $gte, $lt, $lte"
+            )));
+        }
         // Flat value → implicit equality, matching the CLI/MCP flat form.
         if spec.cast::<PyDict>().is_err() {
             ops.push(MemoryFilterItem {
@@ -861,7 +900,15 @@ pub(crate) fn py_dict_to_filter_ops(filters: Option<&Bound<'_, PyDict>>) -> PyRe
             });
         }
     }
-    Ok(ops)
+    let any = if saw_or {
+        let any = FilterAny::Any(any_branches);
+        any.validate()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Some(any)
+    } else {
+        None
+    };
+    Ok((ops, any))
 }
 
 /// Build a core `SparseVector` (dimension id → weight) from a Python dict.

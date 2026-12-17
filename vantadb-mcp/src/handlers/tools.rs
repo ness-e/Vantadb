@@ -255,7 +255,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "memory_delete_by_filter",
-            "description": "Batch-deletes every memory record in a namespace whose metadata matches the given filters (AND semantics, operators $eq/$neq/$gt/$gte/$lt/$lte, flat values are implicit $eq). Returns the number of records deleted. Requires at least one filter item to prevent accidental full-namespace deletion.",
+            "description": "Batch-deletes every memory record in a namespace whose metadata matches the given filters (AND semantics, operators $eq/$neq/$gt/$gte/$lt/$lte, flat values are implicit $eq; an additive $or group of AND-clauses is also accepted). Returns the number of records deleted. Requires at least one filter item (or an $or group) to prevent accidental full-namespace deletion.",
             "annotations": {
                 "title": "Memory Delete By Filter",
                 "readOnlyHint": false,
@@ -267,7 +267,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                 "type": "object",
                 "properties": {
                     "namespace": { "type": "string" },
-                    "filters": { "type": "object", "description": "Metadata filters; same shape as memory_list filters, e.g. {\"env\": \"dev\"} or {\"priority\": {\"$gt\": 1}}" }
+                    "filters": { "type": "object", "description": "Metadata filters; same shape as memory_list filters, e.g. {\"env\": \"dev\"}, {\"priority\": {\"$gt\": 1}} or {\"$or\": [{\"kind\": \"note\"}, {\"kind\": \"task\"}]}" }
                 },
                 "required": ["namespace", "filters"]
             }
@@ -288,7 +288,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "namespace": { "type": "string" },
                     "limit": { "type": "number", "description": "Max records, default 100" },
                     "cursor": { "type": "number", "description": "Optional pagination cursor" },
-                    "filters": { "type": "object", "description": "Optional metadata filters" },
+                    "filters": { "type": "object", "description": "Optional metadata filters: flat values (implicit $eq), operator objects ($eq/$neq/$gt/$gte/$lt/$lte) or an additive $or group of AND-clauses, e.g. {\"$or\": [{\"kind\": \"note\"}, {\"lang\": \"en\"}]} (one level, max 64 branches)" },
                     "as_of_ms": { "type": "number", "description": "Valid-time point (ADR-046 §D3, SCH-03/SCH-07): keep only records whose validity window contains this unix-ms instant. Omit for no temporal filter (default)" },
                     "valid_window": { "type": "object", "properties": { "from_ms": { "type": "number" }, "to_ms": { "type": "number" } }, "description": "Valid-time window overlap (SCH-03/SCH-07): half-open `[from_ms, to_ms)`; `from_ms < to_ms` validated at the core boundary. Omit for no filter" },
                     "include_quarantined": { "type": "boolean", "description": "Include quarantined records (SCH-05/SCH-07). Default false: quarantined content is excluded by default" },
@@ -2245,10 +2245,10 @@ pub fn handle_tools_call(
             let filter_obj = args["filters"]
                 .as_object()
                 .ok_or_else(|| McpError::invalid_params("Missing 'filters' object").to_json())?;
-            let filter = parse_filter_ops(filter_obj).map_err(|e| e.to_json())?;
+            let (filter, filter_any) = parse_filter_ops(filter_obj).map_err(|e| e.to_json())?;
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.delete_by_filter(namespace, filter) {
+            match embedded.delete_by_filter_with_any(namespace, filter, filter_any) {
                 Ok(count) => Ok(text_content(serialize_content(&json!({
                     "deleted_count": count
                 })))),
@@ -2269,19 +2269,17 @@ pub fn handle_tools_call(
             let limit = (raw_limit as usize).min(config.max_list_limit);
             let cursor = args["cursor"].as_u64().map(|c| c as usize);
 
-            let filter_ops = if let Some(obj) = args["filters"].as_object() {
+            let (filter_ops, filter_any) = if let Some(obj) = args["filters"].as_object() {
                 // AUD-048: unified filter semantics with the CLI channel —
                 // accepts both flat values (implicit $eq) and operator
                 // objects ($eq/$gt/$gte/$lt/$lte/$neq). Routed through the
                 // core's `filter_ops` slot, which already supports operators.
-                let ops = parse_filter_ops(obj).map_err(|e| e.to_json())?;
-                if ops.is_empty() {
-                    None
-                } else {
-                    Some(ops)
-                }
+                // FIND-180: `$or` rides as a separate `FilterAny` group.
+                let (ops, any) = parse_filter_ops(obj).map_err(|e| e.to_json())?;
+                let ops = if ops.is_empty() { None } else { Some(ops) };
+                (ops, any)
             } else {
-                None
+                (None, None)
             };
 
             // SCH-07 (ADR-046 §D2/§D3/§D5): same query params as the SDK list
@@ -2307,7 +2305,7 @@ pub fn handle_tools_call(
             };
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.list(namespace, options) {
+            match embedded.list_with_filter_any(namespace, options, filter_any) {
                 Ok(page) => {
                     // MCP-39: budget the envelope via apply_output_budget for
                     // consistent shape with search_multi (records + next_cursor +
@@ -4990,7 +4988,17 @@ fn parse_search_request(
     // a clear error pointing at memory_list, which supports them via
     // filter_ops.
     let filters = if let Some(obj) = args["filters"].as_object() {
-        let ops = parse_filter_ops(obj).map_err(|e| e.to_json())?;
+        let (ops, filter_any) = parse_filter_ops(obj).map_err(|e| e.to_json())?;
+        if filter_any.is_some() {
+            // FIND-180: the search model is flat equality only (no operators,
+            // no $or) — reject explicitly instead of silently ignoring $or.
+            return Ok(ParsedSearchRequest::Rejected(error_content_mcp(
+                McpError::validation(
+                    "'$or' is not supported in search filters (flat equality only); \
+                     use memory_list filters instead",
+                ),
+            )));
+        }
         let mut flat = vantadb::sdk::MemoryMetadata::new();
         for item in ops {
             if item.op == vantadb::sdk::FilterOp::Eq {

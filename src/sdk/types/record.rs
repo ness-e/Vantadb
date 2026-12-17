@@ -55,6 +55,84 @@ pub struct MemoryFilterItem {
 /// Lista de filtros combinados con AND lógico.
 pub type MemoryFilter = Vec<MemoryFilterItem>;
 
+/// Maximum number of branches accepted inside one [`FilterAny`] group
+/// (FIND-180). Groups above the cap are rejected with
+/// [`Error::Validation`](crate::error::Error::Validation) at the boundary and
+/// again at evaluation time.
+pub const MAX_FILTER_ANY_BRANCHES: usize = 64;
+
+/// OR of AND-clauses (FIND-180), additive to the flat AND [`MemoryFilter`].
+///
+/// Each branch is a full AND clause ([`MemoryFilter`]); a record matches the
+/// group when it matches **any** branch. When combined with a flat
+/// `MemoryFilter` / `filter_ops`, both groups are ANDed.
+///
+/// Wire (JSON, untagged): the bare array of clauses, e.g.
+/// `[[{field,op,value}, ...], ...]`. The bindings' `$or` DSL
+/// (`{"$or": [{"kind": "note"}, {"kind": "message", "lang": "en"}]}`)
+/// normalizes to exactly this shape.
+///
+/// `#[non_exhaustive]`: more group kinds (`And`, `Not`) may be added without a
+/// breaking change (api-contract R-6). The untagged wire is stable only while
+/// this enum has a single variant: a second group kind must land with an
+/// explicitly tagged wire (a breaking wire change) or a redesign, never as a
+/// silent untagged ambiguity. Nesting is NOT representable today: a branch is
+/// a flat AND clause.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FilterAny {
+    /// OR of AND-clauses (each clause is a [`MemoryFilter`]).
+    Any(Vec<MemoryFilter>),
+}
+
+impl FilterAny {
+    /// The AND-clauses of this group.
+    pub fn branches(&self) -> &[MemoryFilter] {
+        match self {
+            FilterAny::Any(branches) => branches,
+        }
+    }
+
+    /// Validate the group at a trust boundary (FIND-180):
+    ///
+    /// - at least one branch,
+    /// - at most [`MAX_FILTER_ANY_BRANCHES`] branches,
+    /// - no empty branch (an empty AND clause would match everything).
+    ///
+    /// Returns [`Error::Validation`](crate::error::Error::Validation) with
+    /// `field = "filter_any"` on violation; bindings map it to their native
+    /// error type.
+    pub fn validate(&self) -> crate::error::Result<()> {
+        match self {
+            FilterAny::Any(branches) => {
+                if branches.is_empty() {
+                    return Err(crate::error::Error::Validation {
+                        field: "filter_any".into(),
+                        reason: "$or requires at least one branch".into(),
+                    });
+                }
+                if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                    return Err(crate::error::Error::Validation {
+                        field: "filter_any".into(),
+                        reason: format!(
+                            "$or accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                            branches.len()
+                        ),
+                    });
+                }
+                if branches.iter().any(|branch| branch.is_empty()) {
+                    return Err(crate::error::Error::Validation {
+                        field: "filter_any".into(),
+                        reason: "each $or branch must contain at least one filter item".into(),
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Half-open valid-time query window `[from_ms, to_ms)` (ADR-046 §D3, SCH-03).
 ///
 /// Semantics: a record matches when its own validity window
@@ -1386,5 +1464,61 @@ mod tests {
             record_with_meta(&[(CONTENT_KIND_KEY, "content")]).origin(),
             None
         );
+    }
+
+    // ---- FilterAny (FIND-180) ----
+
+    fn eq_item(field: &str, value: Value) -> MemoryFilterItem {
+        MemoryFilterItem {
+            field: field.into(),
+            op: FilterOp::Eq,
+            value,
+        }
+    }
+
+    #[test]
+    fn filter_any_serde_wire_is_untagged_array_of_clauses() {
+        let any = FilterAny::Any(vec![
+            vec![eq_item("kind", Value::String("note".into()))],
+            vec![
+                eq_item("kind", Value::String("message".into())),
+                eq_item("lang", Value::String("en".into())),
+            ],
+        ]);
+        let json = serde_json::to_value(&any).expect("serialize FilterAny");
+        assert!(
+            json.is_array(),
+            "wire is the bare array of clauses (untagged), got {json}"
+        );
+        assert_eq!(json.as_array().map(Vec::len), Some(2));
+        let back: FilterAny = serde_json::from_value(json).expect("deserialize FilterAny");
+        assert_eq!(back, any);
+    }
+
+    #[test]
+    fn filter_any_validate_enforces_nonempty_and_branch_cap() {
+        let branch = vec![eq_item("kind", Value::String("note".into()))];
+
+        assert!(
+            FilterAny::Any(vec![]).validate().is_err(),
+            "an empty $or group is rejected, never a silent no-op"
+        );
+        assert!(
+            FilterAny::Any(vec![vec![]]).validate().is_err(),
+            "an empty AND branch matches everything - rejected"
+        );
+        assert!(
+            FilterAny::Any(vec![branch.clone(); MAX_FILTER_ANY_BRANCHES])
+                .validate()
+                .is_ok(),
+            "the cap itself is accepted"
+        );
+        let err = FilterAny::Any(vec![branch; MAX_FILTER_ANY_BRANCHES + 1])
+            .validate()
+            .expect_err("65 branches exceed the cap");
+        assert!(matches!(
+            err,
+            crate::error::Error::Validation { ref field, .. } if field == "filter_any"
+        ));
     }
 }

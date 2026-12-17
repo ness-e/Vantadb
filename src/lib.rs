@@ -223,14 +223,14 @@ pub use parser::IQL_VERSION;
 pub use sdk::{
     connect, default_confidence, AbstentionReason, Bm25TermContribution, BulkImportReport,
     Capabilities, ConfidenceClass, ContentKind, DedupPolicy, EdgeRecord, Embedded, ExportReport,
-    Fields, FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig, HybridFusionReport,
-    ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem, MemoryInput,
-    MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit,
+    Fields, FilterAny, FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig,
+    HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
+    MemoryInput, MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit,
     MemorySearchPage, MemorySearchRequest, MergeOutcome, MergeResult, MmrConfig, NamespaceStats,
     NamespaceStatsMap, NodeInput, NodeRecord, OperationalMetrics, QueryResult, RangeFilter,
     ReinforceOutcome, RuntimeProfile, SearchExplanation, SearchExplanationHit, SearchHit,
     StorageTier, TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value,
-    DERIVATION_DISCOUNT, MAX_DERIVATION_DEPTH,
+    DERIVATION_DISCOUNT, MAX_DERIVATION_DEPTH, MAX_FILTER_ANY_BRANCHES,
 };
 pub use sdk::{
     SkillCreateInput, SkillListOptions, SkillListPage, SkillPatchInput, SkillRecord,

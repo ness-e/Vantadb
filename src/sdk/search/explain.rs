@@ -1,5 +1,5 @@
 use super::super::builder::Embedded;
-use super::super::serialization::{validate_metadata, validate_namespace};
+use super::super::serialization::{validate_filter_metadata, validate_namespace};
 use super::super::types::*;
 use super::debug;
 use crate::error::Result;
@@ -11,7 +11,7 @@ impl Embedded {
     #[tracing::instrument(skip(self, request), err)]
     pub fn explain_memory_search(&self, request: MemorySearchRequest) -> Result<SearchExplanation> {
         validate_namespace(&request.namespace)?;
-        validate_metadata(&request.filters)?;
+        validate_filter_metadata(&request.filters)?;
 
         let (rrf_k, candidate_k) = super::fusion::resolve_search_profile(&request);
         let mode = super::fusion::search_mode(&request);

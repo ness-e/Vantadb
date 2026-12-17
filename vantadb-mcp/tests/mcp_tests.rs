@@ -2972,6 +2972,89 @@ fn test_mcp_list_filters_accept_operators() {
     assert_eq!(flat_records[0]["key"], json!("low"));
 }
 
+/// FIND-180: `$or` in `memory_list` filters is an OR of AND-clauses (union,
+/// each record once); the group is capped, cannot nest, and the flat part is
+/// ANDed with it.
+#[test]
+fn test_mcp_list_filters_accept_dollar_or() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+
+    for (key, kind, lang) in [
+        ("a", "note", "en"),
+        ("b", "task", "en"),
+        ("c", "message", "es"),
+    ] {
+        let put = Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "find180_ns",
+                "key": key,
+                "payload": format!("p {key}"),
+                "metadata": { "kind": kind, "lang": lang }
+            }
+        }));
+        assert!(handle_tools_call(&put, &executor, &storage, &default_config()).is_ok());
+    }
+
+    let list = |filters: Value| {
+        handle_tools_call(
+            &Some(json!({
+                "name": "memory_list",
+                "arguments": { "namespace": "find180_ns", "filters": filters }
+            })),
+            &executor,
+            &storage,
+            &default_config(),
+        )
+    };
+    let keys_of = |val: &Value| -> Vec<String> {
+        let page: Value =
+            serde_json::from_str(val["content"][0]["text"].as_str().unwrap()).expect("page JSON");
+        let mut keys: Vec<String> = page["records"]
+            .as_array()
+            .expect("records array")
+            .iter()
+            .map(|r| r["key"].as_str().expect("key").to_string())
+            .collect();
+        keys.sort();
+        keys
+    };
+
+    // 'a' matches both branches but appears once: union {a, b}.
+    let val =
+        list(json!({"$or": [{"kind": "note"}, {"lang": "en"}]})).expect("memory_list call returns");
+    assert!(val["isError"].is_null(), "$or must not error: {val}");
+    assert_eq!(keys_of(&val), ["a", "b"], "union without duplicates: {val}");
+
+    // Flat part ANDed with the group: lang=en ∩ (kind=note ∪ kind=task) = {a, b}.
+    let val = list(json!({"lang": "en", "$or": [{"kind": "note"}, {"kind": "task"}]}))
+        .expect("memory_list call returns");
+    assert!(
+        val["isError"].is_null(),
+        "flat AND $or must not error: {val}"
+    );
+    assert_eq!(keys_of(&val), ["a", "b"], "flat AND group: {val}");
+
+    // Shape errors are JSON-RPC parameter errors (outer Err), never silence.
+    // Cap: 65 branches rejected.
+    let branches: Vec<Value> = (0..65).map(|_| json!({"kind": "note"})).collect();
+    let err = list(json!({"$or": branches})).expect_err("65 branches must error");
+    assert!(
+        err.to_string().contains("64"),
+        "cap error must name the limit: {err}"
+    );
+
+    // Nested $or rejected.
+    assert!(
+        list(json!({"$or": [{"$or": [{"kind": "note"}]}]})).is_err(),
+        "nested $or must error"
+    );
+
+    // Empty group rejected.
+    assert!(list(json!({"$or": []})).is_err(), "empty $or must error");
+}
+
 #[test]
 fn test_mcp_search_filters_accept_eq_and_reject_range() {
     let (_dir, storage) = setup_storage();
@@ -3035,6 +3118,29 @@ fn test_mcp_search_filters_accept_eq_and_reject_range() {
     assert!(
         gt_text.contains("memory_list"),
         "range-operator error must point at memory_list, got: {gt_text}"
+    );
+
+    // FIND-180: `$or` is not representable in a search request either → the
+    // same explicit rejection, never silent "$or as a field name".
+    let or_params = Some(json!({
+        "name": LEGACY_SEARCH_ALIAS,
+        "arguments": {
+            "namespace": "aud048_search_ns",
+            "text_query": "concise",
+            "filters": { "$or": [{ "category": "dev" }] },
+            "top_k": 5
+        }
+    }));
+    let or_res = handle_tools_call(&or_params, &executor, &storage, &default_config());
+    let or_val = or_res.expect("search_memory with $or should return a call result");
+    let or_text = or_val["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        or_val["isError"].is_object() || or_text.contains("not supported"),
+        "search_memory with $or must error clearly, got: {or_text}"
+    );
+    assert!(
+        or_text.contains("memory_list"),
+        "$or error must point at memory_list, got: {or_text}"
     );
 }
 
@@ -3647,6 +3753,33 @@ fn test_memory_delete_by_filter_round_trip() {
         "deleted record must not be listed"
     );
     assert!(text.contains("task_b") && text.contains("task_c"));
+
+    // FIND-180: the same wire accepts an additive `$or` group; the union is
+    // deleted once (task_b and task_c both match env=prod).
+    let del_or = Some(json!({
+        "name": "memory_delete_by_filter",
+        "arguments": {
+            "namespace": "filter_ns",
+            "filters": {"$or": [{"env": "prod"}, {"env": "staging"}]}
+        }
+    }));
+    let res = handle_tools_call(&del_or, &executor, &storage, &default_config()).unwrap();
+    assert!(
+        res["isError"].is_null(),
+        "delete_by_filter with $or should succeed: {}",
+        res["content"][0]["text"]
+    );
+    assert_eq!(
+        res["content"][0]["text"].as_str().unwrap(),
+        r#"{"deleted_count":2}"#,
+        "$or deletes the union exactly once"
+    );
+    let res = handle_tools_call(&list, &executor, &storage, &default_config()).unwrap();
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !text.contains("task_b") && !text.contains("task_c"),
+        "$or-deleted records must not be listed: {text}"
+    );
 }
 
 /// MCP-18: operator filter ($gt) and guard rails (empty filters rejected,

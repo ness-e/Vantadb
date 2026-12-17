@@ -698,17 +698,20 @@ pub fn cmd_certificate_verify(db_path: &str, file: &str, json_output: bool) -> R
     }
 }
 
-/// Parse a JSON filter string (MongoDB-like) into a `MemoryFilter`.
+/// Parse a JSON filter string (MongoDB-like) into a `MemoryFilter` plus an
+/// optional `$or` group (`FilterAny`, FIND-180).
 ///
 /// Accepts BOTH formats (AUD-048, unified semantics with the MCP channel):
 /// - Operator objects: `{"field": {"$eq": "value"}, "score": {"$gte": 50}}`
 /// - Flat values, interpreted as implicit `$eq` (same as the MCP flat form):
 ///   `{"field": "value", "score": 50}`
+/// - `$or`: `{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}` is
+///   an OR of AND-clauses, each branch using the same flat/operator grammar.
+///   One level only (no `$or` inside a branch), at least one non-empty branch,
+///   at most `MAX_FILTER_ANY_BRANCHES`.
 pub(crate) fn parse_filter_json(
     filter_str: &str,
-) -> crate::error::Result<crate::sdk::MemoryFilter> {
-    use crate::sdk::{FilterOp, MemoryFilterItem};
-
+) -> crate::error::Result<(crate::sdk::MemoryFilter, Option<crate::sdk::FilterAny>)> {
     let root: serde_json::Value = serde_json::from_str(filter_str)
         .map_err(|e| crate::error::Error::InvalidInput(format!("Invalid filter JSON: {e}")))?;
 
@@ -716,8 +719,51 @@ pub(crate) fn parse_filter_json(
         crate::error::Error::InvalidInput("Filter must be a JSON object at the root level".into())
     })?;
 
+    parse_filter_object(obj)
+}
+
+fn parse_filter_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> crate::error::Result<(crate::sdk::MemoryFilter, Option<crate::sdk::FilterAny>)> {
+    use crate::sdk::{FilterAny, FilterOp, MemoryFilterItem, MAX_FILTER_ANY_BRANCHES};
+
     let mut items = Vec::new();
+    let mut any_branches: Vec<crate::sdk::MemoryFilter> = Vec::new();
+    let mut saw_or = false;
     for (field, spec) in obj {
+        if field == "$or" {
+            saw_or = true;
+            let branches = spec.as_array().ok_or_else(|| {
+                crate::error::Error::InvalidInput("'$or' must be an array of filter objects".into())
+            })?;
+            if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                return Err(crate::error::Error::InvalidInput(format!(
+                    "'$or' accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                    branches.len()
+                )));
+            }
+            for branch in branches {
+                let branch_obj = branch.as_object().ok_or_else(|| {
+                    crate::error::Error::InvalidInput(
+                        "each '$or' branch must be a filter object".into(),
+                    )
+                })?;
+                let (branch_items, nested) = parse_filter_object(branch_obj)?;
+                if nested.is_some() {
+                    return Err(crate::error::Error::InvalidInput(
+                        "'$or' cannot be nested inside a '$or' branch".into(),
+                    ));
+                }
+                any_branches.push(branch_items);
+            }
+            continue;
+        }
+        if field.starts_with('$') {
+            return Err(crate::error::Error::InvalidInput(format!(
+                "Unknown filter operator '{field}'. Supported: $or (group), $eq, $neq, $gt, $gte, $lt, $lte"
+            )));
+        }
+
         let Some(spec_obj) = spec.as_object() else {
             // AUD-048: flat value → implicit equality, matching the MCP
             // channel's published flat semantics `{"field": value}`.
@@ -752,7 +798,16 @@ pub(crate) fn parse_filter_json(
             });
         }
     }
-    Ok(items)
+    let any = if saw_or {
+        let any = FilterAny::Any(any_branches);
+        any.validate().map_err(|e| {
+            crate::error::Error::InvalidInput(format!("Invalid '$or' filter group: {e}"))
+        })?;
+        Some(any)
+    } else {
+        None
+    };
+    Ok((items, any))
 }
 
 fn json_to_vanta_value(v: &serde_json::Value) -> crate::error::Result<crate::sdk::Value> {
@@ -802,7 +857,7 @@ pub fn cmd_delete_by_filter(
         return Ok(());
     }
 
-    let filter = parse_filter_json(filter_str).map_err(|e| {
+    let (filter, filter_any) = parse_filter_json(filter_str).map_err(|e| {
         print_error(&format!("Filter parse error: {e}"));
         e
     })?;
@@ -811,7 +866,7 @@ pub fn cmd_delete_by_filter(
     let db = open_embedded(db_path, false)?;
     spinner.set_message("Deleting matching records...");
 
-    let deleted = db.delete_by_filter(namespace, filter)?;
+    let deleted = db.delete_by_filter_with_any(namespace, filter, filter_any)?;
     spinner.finish_and_clear();
 
     if json_output {
@@ -861,13 +916,14 @@ pub fn cmd_count(
         ))));
     }
 
-    let filter = if let Some(fs) = filter_str {
-        Some(parse_filter_json(fs).map_err(|e| {
+    let (filter, filter_any) = if let Some(fs) = filter_str {
+        let (filter, filter_any) = parse_filter_json(fs).map_err(|e| {
             print_error(&format!("Filter parse error: {e}"));
             e
-        })?)
+        })?;
+        (Some(filter), filter_any)
     } else {
-        None
+        (None, None)
     };
 
     let spinner = create_spinner("Opening database...");
@@ -886,7 +942,7 @@ pub fn cmd_count(
     };
     spinner.set_message("Counting records...");
 
-    let count = db.count(namespace, filter)?;
+    let count = db.count_with_filter_any(namespace, filter, filter_any)?;
     let (live_vector_count, estimated_bytes) = if let Ok(stats_map) = db.namespace_stats(None) {
         if let Some(st) = stats_map.get(namespace) {
             (st.live_vector_count, st.estimated_bytes)
@@ -927,4 +983,53 @@ pub fn cmd_count(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(missing_docs)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_filter_json_accepts_dollar_or() {
+        let filter = r#"{"kind":"note","$or":[{"lang":"en"},{"score":{"$gte":5}}]}"#;
+        let (items, any) = parse_filter_json(filter).expect("$or must parse");
+        assert_eq!(items.len(), 1, "flat items stay in the AND list");
+        let any = any.expect("$or becomes a FilterAny group");
+        assert_eq!(any.branches().len(), 2);
+        assert_eq!(any.branches()[0].len(), 1);
+        assert_eq!(any.branches()[1].len(), 1);
+    }
+
+    #[test]
+    fn parse_filter_json_rejects_nested_or() {
+        let filter = r#"{"$or":[{"$or":[{"kind":"note"}]}]}"#;
+        let err = parse_filter_json(filter).expect_err("nested $or is rejected");
+        assert!(err.to_string().contains("cannot be nested"), "got {err}");
+    }
+
+    #[test]
+    fn parse_filter_json_rejects_empty_or() {
+        let err = parse_filter_json(r#"{"$or":[]}"#).expect_err("empty $or is rejected");
+        assert!(err.to_string().contains("$or"), "got {err}");
+        let err = parse_filter_json(r#"{"$or":[{}]}"#).expect_err("empty branch is rejected");
+        assert!(err.to_string().contains("$or"), "got {err}");
+    }
+
+    #[test]
+    fn parse_filter_json_rejects_oversized_or() {
+        let branch = r#"{"kind":"note"}"#;
+        let branches = vec![branch; crate::sdk::MAX_FILTER_ANY_BRANCHES + 1].join(",");
+        let filter = format!(r#"{{"$or":[{branches}]}}"#);
+        let err = parse_filter_json(&filter).expect_err("65 branches are rejected");
+        assert!(err.to_string().contains("at most"), "got {err}");
+    }
+
+    #[test]
+    fn parse_filter_json_legacy_forms_unchanged() {
+        let (items, any) = parse_filter_json(r#"{"color":"red","score":{"$gt":10}}"#)
+            .expect("legacy filter parses");
+        assert_eq!(items.len(), 2);
+        assert!(any.is_none(), "no $or -> no group");
+    }
 }

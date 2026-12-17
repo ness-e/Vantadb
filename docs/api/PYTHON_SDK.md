@@ -395,8 +395,11 @@ Count memory records in a namespace, optionally filtered by metadata. The
 `filters` dict follows the canonical cross-SDK operator format: a flat value is
 an implicit `$eq` (`{"category": "task"}`), and a nested dict selects an
 operator per key (`{"score": {"$gte": 50}}`). Supported operators: `$eq`,
-`$neq`, `$gt`, `$gte`, `$lt`, `$lte`. Omit `filters` (or pass `None`) to count
-all records in the namespace. GIL-released.
+`$neq`, `$gt`, `$gte`, `$lt`, `$lte`. `$or` (FIND-180) is also accepted:
+`{"$or": [{"kind": "note"}, {"kind": "task"}]}` is an OR of AND-clauses (each
+branch uses the same grammar), ANDed with the other keys, one level only, at
+most 64 branches. Omit `filters` (or pass `None`) to count all records in the
+namespace. GIL-released.
 
 ```python
 db.put("ns", "a", "alpha", metadata={"category": "task", "score": 10})
@@ -406,6 +409,7 @@ db.put("ns", "c", "gamma", metadata={"category": "note", "score": 5})
 db.count("ns")                          # 3
 db.count("ns", {"category": "task"})    # 2
 db.count("ns", {"score": {"$gte": 20}}) # 1
+db.count("ns", {"$or": [{"category": "note"}, {"score": 50}]})  # 2
 ```
 
 #### `delete_by_filter()`
@@ -419,14 +423,17 @@ db.delete_by_filter(
 
 Delete all memory records in a namespace matching a metadata filter. The
 `filters` dict uses the same operator format as `count()` (flat value →
-implicit `$eq`, or `{"$op": value}` per key). Returns the number of records
+implicit `$eq`, or `{"$op": value}` per key), including the `$or` group
+(FIND-180). Returns the number of records
 deleted. **The filter must not be empty** — the core rejects an empty filter
-with a `RuntimeError` to prevent accidental full-namespace deletion. Use
+with a `RuntimeError` to prevent accidental full-namespace deletion (a filter
+made only of `$or` is not empty). Use
 `memory.delete()` to remove individual records. GIL-released.
 
 ```python
 deleted = db.delete_by_filter("ns", {"category": "draft"})
 print(f"Removed {deleted} draft records")
+deleted = db.delete_by_filter("ns", {"$or": [{"category": "draft"}, {"score": {"$lt": 0}}]})
 ```
 
 #### `similar_to_key()`

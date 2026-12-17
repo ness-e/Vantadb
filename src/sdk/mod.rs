@@ -42,7 +42,7 @@ pub use types::{
     default_confidence, AbstentionReason, Bm25TermContribution, Capabilities, ConfidenceClass,
     ContentKind, DedupPolicy, EdgeRecord, EntityBoost, EntityBoostProvenance, EntityBoostReport,
     EntityBoostedSearch, ExportIntegrityVerification, ExportManifest, ExportReport, Fields,
-    FilterOp, GroupByConfig, HybridFusionReport, ImportReport, IndexRebuildReport,
+    FilterAny, FilterOp, GroupByConfig, HybridFusionReport, ImportReport, IndexRebuildReport,
     MemoryExportLine, MemoryFilter, MemoryFilterItem, MemoryInput, MemoryListOptions,
     MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit, MemorySearchPage,
     MemorySearchRequest, MmrConfig, NamespaceStats, NamespaceStatsMap, NodeInput, NodeRecord,
@@ -51,5 +51,5 @@ pub use types::{
     SkillCreateInput, SkillListOptions, SkillListPage, SkillPatchInput, SkillRecord,
     SkillUpdateInput, SkillWriteResult, StorageTier, TextIndexAuditReport, TextIndexRepairReport,
     ValidWindow, Value, DERIVATION_DISCOUNT, EXPORT_MANIFEST_FORMAT,
-    EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH,
+    EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH, MAX_FILTER_ANY_BRANCHES,
 };

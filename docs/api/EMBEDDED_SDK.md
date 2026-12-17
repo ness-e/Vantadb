@@ -81,6 +81,9 @@ CRUD operations for persistent memory records identified by `(namespace, key)` p
 | `delete_by_filter(namespace, filter)` | Delete all records in a namespace matching a metadata filter. Returns `u64` count of deleted records. Filter uses `MemoryFilter` (equality + operators). Empty filter rejected to prevent accidental full-namespace deletion |
 | `count(namespace, filter)` | Count memory records in a namespace, optionally filtered by metadata. Returns `u64`. Filter uses `MemoryFilter` (equality + operators). `None` counts all records |
 | `list(namespace, options)` | List records in a namespace with cursor pagination. Returns `MemoryListPage` |
+| `list_with_filter_any(namespace, options, filter_any)` | `list` plus an optional `$or` group (FIND-180): `filter_any` is an OR of AND-clauses (each a `MemoryFilter`), ANDed with `options.filter_ops`/`options.filters`. Validated at the boundary (at most `MAX_FILTER_ANY_BRANCHES` = 64 branches, no empty branch). Returns `MemoryListPage` |
+| `count_with_filter_any(namespace, filter, filter_any)` | `count` plus the same `$or` group: a record is counted once even when it matches several branches |
+| `delete_by_filter_with_any(namespace, filter, filter_any)` | `delete_by_filter` plus the same `$or` group: deletes the union once. The empty-filter guard applies only when no `$or` group is given |
 | `list_namespaces()` | List all namespaces. Returns `Vec<String>` |
 | `search(request: MemorySearchRequest)` | Hybrid search (vector + lexical) search. Returns `Vec<MemorySearchHit>` |
 | `search_page(request: MemorySearchRequest)` | Same pipeline as `search` with cursor-based pagination (WIRE-08). Returns `MemorySearchPage { hits, next_cursor, abstained, abstention_reason }`: `next_cursor` is `Some` only when the page is full (`hits.len() == top_k`); a short page is the last page. `abstained`/`abstention_reason` carry the selective-abstention signal (ADR-0046 §D2, SCH-07) when the configured `confidence_threshold` empties the page. Resume by passing the token back in `MemorySearchRequest::cursor` — the next page returns hits after the last returned hit's identity in the current ranking. Resume is **best-effort, not a snapshot**: a hit returned in a previous page can be returned again (or skipped) when interleaved writes reorder its rank across the anchor (BM25/IDF are recalculated corpus-wide on every write); writes that rank *before* the anchor are never duplicated. This is the accepted contract, not an open defect (FIND-183 closed WONTFIX 2026-12-06): an exact cursor needs the already-returned identities — up to the 10 000-record fetch window (≈400 KB of JSON) in the token, or server-side state with TTL and write invalidation; a partial dedupe trades duplicates for false-positive omissions. The token is bound to the request's plan fingerprint (mismatch → `SEARCH_CURSOR_INVALID`) and to the current process; pagination is rejected with `mmr`/`group_by`. See [SEARCH_PARITY](./SEARCH_PARITY.md) for the Milvus/Qdrant mapping |
@@ -784,6 +787,37 @@ pub struct MemoryListPage {
     pub next_cursor: Option<usize>,
 }
 ```
+
+`next_cursor` is `Some` while the underlying scan may still have candidates, so
+a page with fewer than `limit` records (or none) can still carry a cursor:
+follow it until `None` for a complete traversal. Filters are applied per
+record, so the cursor tracks scan position, not match count.
+
+### `FilterAny` (FIND-180)
+
+```rust
+/// OR of AND-clauses, additive to the flat AND `MemoryFilter`.
+#[non_exhaustive]
+pub enum FilterAny {
+    Any(Vec<MemoryFilter>),
+}
+pub const MAX_FILTER_ANY_BRANCHES: usize = 64;
+```
+
+Wire (JSON, untagged): the bare array of clauses, e.g.
+`[[{field,op,value}, ...], ...]`. The bindings' `$or` DSL
+`{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}` normalizes to
+exactly this shape in Python `count`/`delete_by_filter`, MCP
+`memory_list`/`memory_delete_by_filter` and the CLI `count`/`delete-by-filter`.
+`$or` is one level only (a branch is a flat AND clause), must have at least one
+non-empty branch, and at most `MAX_FILTER_ANY_BRANCHES`.
+
+Violations are `Error::Validation` in the core; each binding maps them to its
+native error (`ValidationError` in Python for core-originated errors, plain
+`ValueError` for parser-shape errors; an `invalid_params`/validation error in
+MCP; `InvalidInput` in the CLI). The same `$`-reserved rule applies to every
+flat metadata filter: a `$`-prefixed key (`$or`, `$and`, …) is rejected
+explicitly, never read as a metadata field name.
 
 ### `MemorySearchHit`
 

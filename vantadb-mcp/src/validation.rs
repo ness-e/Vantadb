@@ -314,24 +314,62 @@ pub(crate) fn parse_metadata(
     Ok(meta)
 }
 
-/// Parse a JSON `filters` object into an operator-based `MemoryFilter`,
-/// accepting BOTH published filter formats (AUD-048 — unified semantics with
-/// the CLI channel):
+/// Parse a JSON `filters` object into an operator-based `MemoryFilter`, plus
+/// an optional `$or` group ([`FilterAny`](vantadb::sdk::FilterAny)), accepting
+/// BOTH published filter formats (AUD-048 — unified semantics with the CLI
+/// channel):
 ///
 /// - Flat values `{"field": value}` → implicit equality (`$eq`). This is the
 ///   MCP's long-published form and keeps working unchanged.
 /// - Operator objects `{"field": {"$eq": v}}` / `{"field": {"$gt": v}}` etc.
 ///   → explicit operators, matching the CLI's `parse_filter_json`.
+/// - `$or` (FIND-180) → `{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}`:
+///   OR of AND-clauses, each branch using the same flat/operator grammar. One
+///   level only (a branch cannot nest `$or`), at least one non-empty branch, at
+///   most [`MAX_FILTER_ANY_BRANCHES`](vantadb::sdk::MAX_FILTER_ANY_BRANCHES).
 ///
 /// Any object value whose keys are not known operators is rejected explicitly
 /// (never silently ignored), same error contract as the CLI channel.
 pub(crate) fn parse_filter_ops(
     obj: &serde_json::Map<String, Value>,
-) -> Result<vantadb::sdk::MemoryFilter, McpError> {
-    use vantadb::sdk::{FilterOp, MemoryFilterItem};
+) -> Result<(vantadb::sdk::MemoryFilter, Option<vantadb::sdk::FilterAny>), McpError> {
+    use vantadb::sdk::{FilterAny, FilterOp, MemoryFilterItem, MAX_FILTER_ANY_BRANCHES};
 
     let mut ops = Vec::with_capacity(obj.len());
+    let mut any_branches: Vec<vantadb::sdk::MemoryFilter> = Vec::new();
+    let mut saw_or = false;
     for (field, spec) in obj {
+        if field == "$or" {
+            saw_or = true;
+            let branches = spec.as_array().ok_or_else(|| {
+                McpError::invalid_params("'$or' must be an array of filter objects")
+            })?;
+            if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                return Err(McpError::validation(format!(
+                    "'$or' accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                    branches.len()
+                )));
+            }
+            for branch in branches {
+                let branch_obj = branch.as_object().ok_or_else(|| {
+                    McpError::invalid_params("each '$or' branch must be a filter object")
+                })?;
+                let (branch_ops, nested) = parse_filter_ops(branch_obj)?;
+                if nested.is_some() {
+                    return Err(McpError::invalid_params(
+                        "'$or' cannot be nested inside a '$or' branch",
+                    ));
+                }
+                any_branches.push(branch_ops);
+            }
+            continue;
+        }
+        if field.starts_with('$') {
+            return Err(McpError::invalid_params(format!(
+                "Unknown filter operator '{field}'. Supported: $or (group), $eq, $neq, $gt, $gte, $lt, $lte"
+            )));
+        }
+
         let Some(spec_obj) = spec.as_object() else {
             // Flat value → implicit equality (MCP published flat form).
             ops.push(MemoryFilterItem {
@@ -364,7 +402,15 @@ pub(crate) fn parse_filter_ops(
             });
         }
     }
-    Ok(ops)
+    let any = if saw_or {
+        let any = FilterAny::Any(any_branches);
+        any.validate()
+            .map_err(|e| McpError::validation(e.to_string()))?;
+        Some(any)
+    } else {
+        None
+    };
+    Ok((ops, any))
 }
 
 /// Parse a graph node id from a JSON-RPC value.

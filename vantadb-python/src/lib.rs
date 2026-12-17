@@ -1302,10 +1302,10 @@ impl Client {
         filters: &Bound<'_, PyDict>,
     ) -> PyResult<u64> {
         let _g = enter(&self.op_gate)?;
-        let filter_ops = py_dict_to_filter_ops(Some(filters))?;
+        let (filter_ops, filter_any) = py_dict_to_filter_ops(Some(filters))?;
         let engine = self.engine.clone();
         let namespace = namespace.to_string();
-        py.detach(move || engine.delete_by_filter(&namespace, filter_ops))
+        py.detach(move || engine.delete_by_filter_with_any(&namespace, filter_ops, filter_any))
             .map_err(map_vanta_error)
     }
 
@@ -1431,7 +1431,7 @@ impl Client {
         filters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<u64> {
         let _g = enter(&self.op_gate)?;
-        let filter_ops = py_dict_to_filter_ops(filters)?;
+        let (filter_ops, filter_any) = py_dict_to_filter_ops(filters)?;
         let filter_ops = if filter_ops.is_empty() {
             None
         } else {
@@ -1439,7 +1439,7 @@ impl Client {
         };
         let engine = self.engine.clone();
         let namespace = namespace.to_string();
-        py.detach(move || engine.count(&namespace, filter_ops))
+        py.detach(move || engine.count_with_filter_any(&namespace, filter_ops, filter_any))
             .map_err(map_vanta_error)
     }
 

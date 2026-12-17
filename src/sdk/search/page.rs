@@ -39,7 +39,7 @@ use super::super::serialization::vector_types::{
     AbstentionReason, GroupByConfig, MemorySearchHit, MemorySearchPage, MemorySearchRequest,
     RangeFilter,
 };
-use super::super::serialization::{now_ms, validate_metadata, validate_namespace};
+use super::super::serialization::{now_ms, validate_filter_metadata, validate_namespace};
 use super::fusion::{EntityBoost, EntityBoostReport};
 use super::mmr;
 use crate::error::{Error, Result};
@@ -100,7 +100,7 @@ pub(crate) fn validate_search_options(request: &MemorySearchRequest) -> Result<(
     // reporting a silent empty page. Namespace validation intentionally
     // lives in `run_search_page`: `search_multi` shares this helper but
     // ignores `request.namespace` by design.
-    validate_metadata(&request.filters)?;
+    validate_filter_metadata(&request.filters)?;
     // FIND-535: query-vector finiteness is a boundary check too — the
     // `top_k == 0` early return in `run_search_page` runs *after* this gate,
     // so a NaN/Inf query must error here instead of reporting a silent empty

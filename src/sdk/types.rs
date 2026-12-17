@@ -13,11 +13,11 @@ mod search;
 pub use graph::{EdgeRecord, NodeInput, NodeRecord, QueryResult};
 pub use record::{
     default_confidence, ConfidenceClass, ContentKind, DedupPolicy, ExportIntegrityVerification,
-    ExportManifest, ExportReport, FilterOp, ImportReport, MemoryExportLine, MemoryFilter,
-    MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryListPage, MemoryRecord, NamespaceStats,
-    NamespaceStatsMap, ReinforceOutcome, ValidWindow, DEFAULT_EXPIRING_SOON_WINDOW_MS,
-    DERIVATION_DISCOUNT, EXPORT_MANIFEST_FORMAT, EXPORT_MANIFEST_SCHEMA_VERSION,
-    MAX_DERIVATION_DEPTH,
+    ExportManifest, ExportReport, FilterAny, FilterOp, ImportReport, MemoryExportLine,
+    MemoryFilter, MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryListPage, MemoryRecord,
+    NamespaceStats, NamespaceStatsMap, ReinforceOutcome, ValidWindow,
+    DEFAULT_EXPIRING_SOON_WINDOW_MS, DERIVATION_DISCOUNT, EXPORT_MANIFEST_FORMAT,
+    EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH, MAX_FILTER_ANY_BRANCHES,
 };
 #[cfg(any(debug_assertions, test))]
 pub use search::MemorySearchDebugReport;

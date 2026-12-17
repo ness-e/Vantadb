@@ -328,6 +328,44 @@ pub(crate) fn validate_metadata(metadata: &MemoryMetadata) -> Result<()> {
     Ok(())
 }
 
+/// Validate a **filter** metadata map (FIND-180).
+///
+/// Same checks as [`validate_metadata`], plus: `$`-prefixed keys are reserved
+/// for filter operators (`$or`, `$eq`, ...) and are rejected here so a filter
+/// such as `{"$or": [...]}` can never be read as a metadata field name (the
+/// silent no-match bug this guard exists for). Metadata *writes* keep
+/// accepting such keys ([`validate_metadata`] is unchanged): the reservation
+/// is about filter syntax, not stored data.
+pub(crate) fn validate_filter_metadata(metadata: &MemoryMetadata) -> Result<()> {
+    validate_metadata(metadata)?;
+    if let Some(key) = metadata.keys().find(|key| key.starts_with('$')) {
+        return Err(Error::Validation {
+            field: "filters".into(),
+            reason: format!(
+                "filter key '{key}' is reserved for filter operators; operator groups like \
+                 $or are only supported where documented (memory list/count/delete)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Reject `$`-prefixed field names in a flat filter (FIND-180): they are
+/// operator syntax, never metadata fields, so evaluating them would silently
+/// match nothing.
+pub(crate) fn validate_filter_ops(filter_ops: &crate::sdk::types::MemoryFilter) -> Result<()> {
+    if let Some(item) = filter_ops.iter().find(|item| item.field.starts_with('$')) {
+        return Err(Error::Validation {
+            field: "filter_ops".into(),
+            reason: format!(
+                "filter field '{}' is reserved for filter operators",
+                item.field
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// `FIND-830`: the derived keys carried the record key in clear — an `ls` of
 /// the backend read which record (and, through the payload index, with which
 /// payload) each entry belonged to. The record key now travels as the same
@@ -1090,6 +1128,39 @@ pub(crate) fn matches_advanced_filters(
     })
 }
 
+/// Does a record satisfy an OR-of-AND-clauses group? (FIND-180)
+///
+/// Reuses [`matches_advanced_filters`] for every branch, so OR and AND share
+/// one comparison implementation (parity by construction). Cost is
+/// O(branches × items × records) with short-circuit on the first matching
+/// branch (`Iterator::any`) and on the first failing item inside a branch
+/// (`Iterator::all`) — the same post-filter path as the flat filter, no index.
+pub(crate) fn matches_filter_any(
+    record: &MemoryRecord,
+    filter_any: &crate::sdk::types::FilterAny,
+) -> bool {
+    filter_any
+        .branches()
+        .iter()
+        .any(|branch| matches_advanced_filters(record, branch))
+}
+
+/// Combined filter decision for a list/count/delete request (FIND-180): the
+/// flat filter (`filter_ops`, else the legacy `filters`) ANDed with the
+/// optional `$or` group.
+#[allow(deprecated)]
+pub(crate) fn matches_list_filters(
+    record: &MemoryRecord,
+    options: &crate::sdk::types::MemoryListOptions,
+    filter_any: Option<&crate::sdk::types::FilterAny>,
+) -> bool {
+    let flat = match &options.filter_ops {
+        Some(ops) => matches_advanced_filters(record, ops),
+        None => matches_memory_filters(record, &options.filters),
+    };
+    flat && filter_any.is_none_or(|any| matches_filter_any(record, any))
+}
+
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
@@ -1295,6 +1366,33 @@ mod tests {
         meta.insert("color".into(), Value::String("blue".into()));
         assert!(validate_metadata(&meta).is_ok());
         assert!(validate_metadata(&MemoryMetadata::new()).is_ok());
+    }
+
+    #[test]
+    fn validate_filter_metadata_rejects_dollar_keys_but_metadata_writes_do_not() {
+        // FIND-180: `$`-keys are operator syntax in FILTERS (never field
+        // names) but stay storable metadata (no breaking change on writes).
+        let mut meta = MemoryMetadata::new();
+        meta.insert("$or".into(), Value::String("x".into()));
+        assert!(
+            validate_metadata(&meta).is_ok(),
+            "metadata writes keep accepting $ keys"
+        );
+        let err = validate_filter_metadata(&meta).expect_err("filters reject $ keys");
+        assert!(
+            matches!(err, Error::Validation { ref field, .. } if field == "filters"),
+            "got {err:?}"
+        );
+
+        let ops = vec![MemoryFilterItem {
+            field: "$or".into(),
+            op: FilterOp::Eq,
+            value: Value::String("x".into()),
+        }];
+        assert!(
+            validate_filter_ops(&ops).is_err(),
+            "filter_ops rejects $ field names"
+        );
     }
 
     // ─── namespace_index_key / namespace_index_prefix ──────────
@@ -2617,5 +2715,121 @@ mod tests {
                 "dims inválidas deben devolver None, no saturar silencioso"
             );
         }
+    }
+
+    // ── FilterAny: evaluación por rama y paridad AND↔OR (FIND-180) ──────────
+
+    fn eq_filter(field: &str, value: Value) -> crate::sdk::types::MemoryFilter {
+        vec![crate::sdk::types::MemoryFilterItem {
+            field: field.into(),
+            op: crate::sdk::types::FilterOp::Eq,
+            value,
+        }]
+    }
+
+    #[test]
+    fn filter_any_matches_the_union_of_its_branches() {
+        use crate::sdk::types::FilterAny;
+        let r = make_record_with_meta(&[
+            ("kind", Value::String("note".into())),
+            ("lang", Value::String("en".into())),
+        ]);
+
+        let note = eq_filter("kind", Value::String("note".into()));
+        let task = eq_filter("kind", Value::String("task".into()));
+        let en = eq_filter("lang", Value::String("en".into()));
+
+        assert!(matches_filter_any(&r, &FilterAny::Any(vec![note])));
+        assert!(!matches_filter_any(&r, &FilterAny::Any(vec![task.clone()])));
+        assert!(
+            matches_filter_any(&r, &FilterAny::Any(vec![task, en])),
+            "any branch may match"
+        );
+        assert!(
+            !matches_filter_any(
+                &r,
+                &FilterAny::Any(vec![
+                    eq_filter("kind", Value::String("task".into())),
+                    eq_filter("lang", Value::String("es".into())),
+                ])
+            ),
+            "no branch matches -> whole group is false"
+        );
+    }
+
+    #[test]
+    fn filter_any_branch_must_match_the_whole_and_clause() {
+        use crate::sdk::types::FilterAny;
+        let r = make_record_with_meta(&[("kind", Value::String("note".into()))]);
+        // kind=note AND lang=en: first item matches, second does not.
+        let branch = vec![
+            crate::sdk::types::MemoryFilterItem {
+                field: "kind".into(),
+                op: crate::sdk::types::FilterOp::Eq,
+                value: Value::String("note".into()),
+            },
+            crate::sdk::types::MemoryFilterItem {
+                field: "lang".into(),
+                op: crate::sdk::types::FilterOp::Eq,
+                value: Value::String("en".into()),
+            },
+        ];
+        assert!(
+            !matches_filter_any(&r, &FilterAny::Any(vec![branch])),
+            "a branch is AND: one failing item falsifies the branch"
+        );
+    }
+
+    #[test]
+    fn filter_any_single_branch_is_exactly_the_flat_and_filter() {
+        // AND↔OR parity: Any([A]) ≡ A and Any([A,B]) ≡ A || B for the same
+        // branches, because both sides share matches_advanced_filters.
+        use crate::sdk::types::FilterAny;
+        let r = make_record_with_meta(&[
+            ("kind", Value::String("note".into())),
+            ("score", Value::Int(50)),
+        ]);
+        let branches = vec![
+            eq_filter("kind", Value::String("note".into())),
+            eq_filter("score", Value::Int(50)),
+            eq_filter("kind", Value::String("task".into())),
+        ];
+        for b in &branches {
+            assert_eq!(
+                matches_filter_any(&r, &FilterAny::Any(vec![b.clone()])),
+                matches_advanced_filters(&r, b),
+                "a one-branch OR is the AND clause itself"
+            );
+        }
+        assert_eq!(
+            matches_filter_any(&r, &FilterAny::Any(branches.clone())),
+            branches.iter().any(|b| matches_advanced_filters(&r, b)),
+            "OR is exactly the union of AND decisions"
+        );
+    }
+
+    #[test]
+    fn matches_list_filters_ands_flat_filter_with_or_group() {
+        use crate::sdk::types::{FilterAny, MemoryListOptions};
+        let r = make_record_with_meta(&[
+            ("kind", Value::String("note".into())),
+            ("lang", Value::String("en".into())),
+        ]);
+        let mut options = MemoryListOptions {
+            limit: 10,
+            ..Default::default()
+        };
+        options.filter_ops = Some(eq_filter("kind", Value::String("note".into())));
+
+        // flat AND group both match
+        let any_en = FilterAny::Any(vec![eq_filter("lang", Value::String("en".into()))]);
+        assert!(matches_list_filters(&r, &options, Some(&any_en)));
+
+        // flat matches, OR group does not → AND fails
+        let any_es = FilterAny::Any(vec![eq_filter("lang", Value::String("es".into()))]);
+        assert!(!matches_list_filters(&r, &options, Some(&any_es)));
+
+        // no OR group → exactly the flat decision
+        assert!(matches_list_filters(&r, &options, None));
     }
 }

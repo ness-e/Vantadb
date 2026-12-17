@@ -6049,6 +6049,29 @@ impl core::marker::Unpin for vantadb::sdk::EvidenceOrigin
 impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceOrigin
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceOrigin
 impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceOrigin
+#[non_exhaustive] pub enum vantadb::sdk::FilterAny
+pub vantadb::sdk::FilterAny::Any(alloc::vec::Vec<vantadb::MemoryFilter>)
+impl vantadb::FilterAny
+pub fn vantadb::FilterAny::branches(&self) -> &[vantadb::MemoryFilter]
+pub fn vantadb::FilterAny::validate(&self) -> vantadb::error::Result<()>
+impl core::clone::Clone for vantadb::FilterAny
+pub fn vantadb::FilterAny::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::FilterAny
+pub fn vantadb::FilterAny::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::FilterAny
+pub fn vantadb::FilterAny::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::FilterAny
+impl serde_core::ser::Serialize for vantadb::FilterAny
+pub fn vantadb::FilterAny::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::FilterAny
+pub fn vantadb::FilterAny::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::FilterAny
+impl core::marker::Send for vantadb::FilterAny
+impl core::marker::Sync for vantadb::FilterAny
+impl core::marker::Unpin for vantadb::FilterAny
+impl core::marker::UnsafeUnpin for vantadb::FilterAny
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::FilterAny
+impl core::panic::unwind_safe::UnwindSafe for vantadb::FilterAny
 pub enum vantadb::sdk::FilterOp
 pub vantadb::sdk::FilterOp::Eq
 pub vantadb::sdk::FilterOp::Gt
@@ -6719,9 +6742,12 @@ pub fn vantadb::Embedded::skill_store<'e>(&self, &'e vantadb::storage::StorageEn
 pub fn vantadb::Embedded::with_dedup_filter(self, alloc::rcs::arc::Arc<vantadb::utils::duplicate_prevention::DuplicatePreventionFilter>) -> Self
 impl vantadb::Embedded
 pub fn vantadb::Embedded::count(&self, &str, core::option::Option<vantadb::MemoryFilter>) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::count_with_filter_any(&self, &str, core::option::Option<vantadb::MemoryFilter>, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::delete_by_filter(&self, &str, vantadb::MemoryFilter) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::delete_by_filter_with_any(&self, &str, vantadb::MemoryFilter, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::list(&self, &str, vantadb::MemoryListOptions) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::list_namespaces(&self) -> vantadb::error::Result<alloc::vec::Vec<alloc::string::String>>
+pub fn vantadb::Embedded::list_with_filter_any(&self, &str, vantadb::MemoryListOptions, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::namespace_stats(&self, core::option::Option<u64>) -> vantadb::error::Result<vantadb::NamespaceStatsMap>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::ensure_indexes_current(&self) -> vantadb::error::Result<()>
@@ -8088,6 +8114,7 @@ pub const vantadb::sdk::FIELD_PAYLOAD: &str
 pub const vantadb::sdk::FIELD_UPDATED_AT_MS: &str
 pub const vantadb::sdk::FIELD_VERSION: &str
 pub const vantadb::sdk::MAX_DERIVATION_DEPTH: usize
+pub const vantadb::sdk::MAX_FILTER_ANY_BRANCHES: usize
 pub fn vantadb::sdk::connect(&str) -> vantadb::error::Result<vantadb::Embedded>
 pub fn vantadb::sdk::default_confidence() -> f32
 pub fn vantadb::sdk::export_line_from_record(vantadb::MemoryRecord) -> vantadb::sdk::MemoryExportLine
@@ -9767,6 +9794,29 @@ impl core::marker::Unpin for vantadb::FieldValue
 impl core::marker::UnsafeUnpin for vantadb::FieldValue
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::FieldValue
 impl core::panic::unwind_safe::UnwindSafe for vantadb::FieldValue
+#[non_exhaustive] pub enum vantadb::FilterAny
+pub vantadb::FilterAny::Any(alloc::vec::Vec<vantadb::MemoryFilter>)
+impl vantadb::FilterAny
+pub fn vantadb::FilterAny::branches(&self) -> &[vantadb::MemoryFilter]
+pub fn vantadb::FilterAny::validate(&self) -> vantadb::error::Result<()>
+impl core::clone::Clone for vantadb::FilterAny
+pub fn vantadb::FilterAny::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::FilterAny
+pub fn vantadb::FilterAny::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::FilterAny
+pub fn vantadb::FilterAny::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::FilterAny
+impl serde_core::ser::Serialize for vantadb::FilterAny
+pub fn vantadb::FilterAny::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::FilterAny
+pub fn vantadb::FilterAny::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::FilterAny
+impl core::marker::Send for vantadb::FilterAny
+impl core::marker::Sync for vantadb::FilterAny
+impl core::marker::Unpin for vantadb::FilterAny
+impl core::marker::UnsafeUnpin for vantadb::FilterAny
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::FilterAny
+impl core::panic::unwind_safe::UnwindSafe for vantadb::FilterAny
 pub enum vantadb::FilterOp
 pub vantadb::FilterOp::Eq
 pub vantadb::FilterOp::Gt
@@ -10466,9 +10516,12 @@ pub fn vantadb::Embedded::skill_store<'e>(&self, &'e vantadb::storage::StorageEn
 pub fn vantadb::Embedded::with_dedup_filter(self, alloc::rcs::arc::Arc<vantadb::utils::duplicate_prevention::DuplicatePreventionFilter>) -> Self
 impl vantadb::Embedded
 pub fn vantadb::Embedded::count(&self, &str, core::option::Option<vantadb::MemoryFilter>) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::count_with_filter_any(&self, &str, core::option::Option<vantadb::MemoryFilter>, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::delete_by_filter(&self, &str, vantadb::MemoryFilter) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::delete_by_filter_with_any(&self, &str, vantadb::MemoryFilter, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::list(&self, &str, vantadb::MemoryListOptions) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::list_namespaces(&self) -> vantadb::error::Result<alloc::vec::Vec<alloc::string::String>>
+pub fn vantadb::Embedded::list_with_filter_any(&self, &str, vantadb::MemoryListOptions, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::namespace_stats(&self, core::option::Option<u64>) -> vantadb::error::Result<vantadb::NamespaceStatsMap>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::ensure_indexes_current(&self) -> vantadb::error::Result<()>
@@ -11796,6 +11849,7 @@ pub const vantadb::IQL_VERSION: u32
 pub const vantadb::MAX_BATCH_SIZE: usize
 pub const vantadb::MAX_DERIVATION_DEPTH: usize
 pub const vantadb::MAX_F32_VEC_LEN: usize
+pub const vantadb::MAX_FILTER_ANY_BRANCHES: usize
 pub const vantadb::MAX_K: usize
 pub const vantadb::MAX_VEC_DIM: usize
 pub const vantadb::VECTOR_INDEX_VERSION: u16

@@ -12,11 +12,12 @@
 use super::super::builder::Embedded;
 use super::super::serialization::{
     memory_node_id, memory_record_from_node_include_expired, memory_record_to_node_owned, now_ms,
-    record_from_node, validate_confidence_fields, validate_key, validate_metadata,
-    validate_namespace, validate_vector_dimension, FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS,
-    FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE, FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS,
-    FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON, FIELD_QUARANTINE_REVIEW_DUE_MS,
-    FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION, SPARSE_VECTOR_EXT_KEY,
+    record_from_node, validate_confidence_fields, validate_filter_metadata, validate_key,
+    validate_metadata, validate_namespace, validate_vector_dimension, FIELD_CONFIDENCE_CLASS,
+    FIELD_CREATED_AT_MS, FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE, FIELD_PAYLOAD,
+    FIELD_QUARANTINED_AT_MS, FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON,
+    FIELD_QUARANTINE_REVIEW_DUE_MS, FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION,
+    SPARSE_VECTOR_EXT_KEY,
 };
 use super::super::types::*;
 use super::graph::{LABEL_DERIVED_FROM, LABEL_SUPERSEDED_BY, LABEL_SUPERSEDES_EDGE};
@@ -2913,7 +2914,7 @@ impl Embedded {
                 vec![key]
             }
             ForgetTarget::Filter(filters) => {
-                validate_metadata(&filters)?;
+                validate_filter_metadata(&filters)?;
                 if filters.is_empty() {
                     return Err(Error::Validation {
                         field: "filters".into(),
