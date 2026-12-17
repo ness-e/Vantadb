@@ -173,8 +173,17 @@ WASM↔Node parity on `context_text`/ids) · Node `tests/graphrag.test.ts`.
 HTTP `SearchPageV2` and the MCP search envelope (`structuredContent`). The four binding `search`
 APIs return hit arrays and have no page to carry it; consumers on those transports detect the
 threshold-empty case by setting `VANTADB_CONFIDENCE_THRESHOLD` only where the signal is surfaced
-(HTTP/MCP), or by using `search_page` from Rust. Tracked as a follow-up if a page-shaped binding API
-is ever requested.
+(HTTP/MCP), or by using `search_page` from Rust.
+
+**Decision (FIND-187, 2026-12-17) — the declared parity stays; no page-shaped binding API for now
+(YAGNI):** the additive option (`search_page`/`searchPage` per binding, reusing
+`Embedded::search_page`) was evaluated and rejected: no consumer asks for it (zero references to
+abstention or a page-shaped search in the binding tests/examples/docs; the Backlog row is
+conditional on a consumer), and it costs 4 surfaces (method + types + `.pyi`/`.d.ts` + tests) plus
+the parity snapshot `docs/api/bindings-parity.json` and per-binding docs. A partial implementation
+would leave the parity gate red. Same decision as SCH-07 (`docs/dev/tasks/closed/SCH-07.md:60`).
+**Revisit (implement it) when** a binding consumer requests it, or a binding user reports the
+silent empty array after setting `VANTADB_CONFIDENCE_THRESHOLD`.
 
 **Per-binding evidence (same-PR):** Python `tests/test_sch07.py` · Node `tests/sch07.test.ts` · TS
 `src/__tests__/sch07.test.ts` · WASM `tests/wasm_tests.rs`
