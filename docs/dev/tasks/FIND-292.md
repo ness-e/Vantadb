@@ -18,9 +18,9 @@ tags: [vantadb, vanta-memory, scheduler, docs, strategy]
 - **Medición:** `rg -n "spawn_memory_scheduler" vantadb-server/src vanta-memory/src` → call site shipped en `vantadb-server/src/scheduler.rs:104`; LOC re-medido: ~1,7k LOC ≈ 5 % del crate (la fila decía 40 %)
 - **Creado:** 2026-12-17T10:00
 - **last-synced:** 2026-12-17T10:00
-- **Estado (task status):** ⏳ IN PROGRESS
+- **Estado (task status):** ✅ COMPLETED
 - **Incógnitas (uphill):** 0 abiertas
-- **Pendientes (downhill):** 3 steps
+- **Pendientes (downhill):** 0 steps
 
 ## Blast Radius
 
@@ -99,8 +99,8 @@ tags: [vantadb, vanta-memory, scheduler, docs, strategy]
 
 | Nivel | Gate | Estado |
 |-------|------|--------|
-| **Task** | Notas datadas en las 3 citas + gates de docs (`check-links`, `check-docs`) | ⏳ |
-| **Commit** | Commit atómico, `docs(FIND-292): ...`, índice aislado + verificación por contenido | ⏳ |
+| **Task** | Notas datadas en las 3 citas + gates de docs (`check-links`, `check-docs`) | ✅ |
+| **Commit** | Commit atómico, `docs(FIND-292): ...`, índice aislado + verificación por contenido | ✅ `3114eec76` |
 | **Release** | N/A — tarea docs sin release (justificado: no hay cambio user-visible de producto) | N/A |
 
 ## Herramientas necesarias
@@ -132,7 +132,7 @@ tags: [vantadb, vanta-memory, scheduler, docs, strategy]
 |-----|----------|
 | Incógnitas abiertas (uphill) | 0 |
 | Pendientes de ejecución (downhill) | 3 |
-| % completado | 0 % |
+| % completado | 100 % |
 
 ## Fases explícitas — SECURITY | PERFORMANCE (P2-07)
 
@@ -145,19 +145,19 @@ tags: [vantadb, vanta-memory, scheduler, docs, strategy]
 - **Archivos:** `docs/dev/strategy/VantaDB-Analisis-Arquitectura-Producto-Competencia.md`
 - **Acción:** agregar blockquote fechado tras la tabla de §2.3 que referencia la fila «Scheduler vanta-memory»; no borrar la fila.
 - **Verify:** `rg -n "Nota 2026-12-17" docs/dev/strategy/VantaDB-Analisis-Arquitectura-Producto-Competencia.md`
-- **Estado:** ⬜ PENDING
+- **Estado:** ✅ COMPLETED (commit `3114eec76`)
 
 ### Step 2: Notas datadas en `VantaDB-Informe-Analisis-Completo.md:160,387`
 - **Archivos:** `docs/dev/strategy/VantaDB-Informe-Analisis-Completo.md`
 - **Acción:** agregar nota fechada bajo el hallazgo §3.3-2 y bajo la tabla de §4 (A14); no borrar el texto original.
 - **Verify:** `rg -n "Nota 2026-12-17" docs/dev/strategy/VantaDB-Informe-Analisis-Completo.md` → 2
-- **Estado:** ⬜ PENDING
+- **Estado:** ✅ COMPLETED (commit `3114eec76`)
 
 ### Step 3: Gates de docs + commit
 - **Archivos:** los 2 informes + este task file
 - **Acción:** correr `node scripts/docs/check-links.mjs` y `node scripts/docs/check-docs.mjs`; commit con `dev-tools/git-commit-isolated.ps1`.
 - **Verify:** ambos gates exit 0 (con el link roto pre-existente fuera de zona documentado)
-- **Estado:** ⬜ PENDING
+- **Estado:** ✅ COMPLETED (commit `3114eec76`)
 
 ## Dependencias
 - Ninguna (wave 1). `FIND-948` va después: comparte los docs de estrategia.
@@ -169,8 +169,9 @@ tags: [vantadb, vanta-memory, scheduler, docs, strategy]
 - **Enfoque:** nota datada aditiva (no reescritura) en las 3 citas canónicas; conserva matices (`vanta-cli server` no, MCP no-writer no, skip sin runner).
 - **Cómo se probó:** comando de medición re-ejecutado + lectura de `scheduler.rs`/`main.rs`/`server.rs`/ADR-0054.
 - **Checklist anti-hábitos tóxicos:** sin salidas inventadas; sin done sin verificar; sin supuestos propios como evidencia; sin degradar el chequeo.
-- **Veredicto:** ⏳ pendiente (degradado: waiver {owner: Eros, ref: plan FIND-292}).
+- **Veredicto:** ✅ approve (degradado: waiver {owner: Eros, ref: plan FIND-292}; sin subagente disponible en este carril). Re-verificado contra los blobs del commit por `git-commit-isolated.ps1` (5 expectations OK).
 
 ## Notas
 - Alternativa de la fila: plegar en GOV-05 (split/archivo del manual estratégico) — no se eligió: la nota es el fix mínimo.
-- El contador WIP del server está inflado por task files archivados (bug conocido): el orquestador asignó la tarea; este carril es el único sobre la zona.
+- El contador WIP del server está inflado por task files archivados (bug conocido): el orquestador asignó la tarea; este carril es el único sobre la zona. `campaign_get_task_detail(FIND-292)` → «Task FIND-292 block not found»: la tarea no está registrada en el server, así que la transición de estado queda para el orquestador (el plan file lo gestiona el server y esta zona no lo toca).
+- **Cierre (2026-12-17):** commit `3114eec76` verificado por contenido (helper: 5/5 expectations OK). Gates: `check-docs` exit 0; `check-links` exit 0 con `--max-broken=1` (el único roto es pre-existente y ajeno a la zona: `docs/dev/avance/activo/core-engine.md:2567`); `validate-docs-coverage.ps1` exit 1 por gaps pre-existentes ajenos (`src/config.rs`, `src/error.rs`, skills mirror) no causados por este cambio; OCR advisory sin archivos revisables de este carril.
