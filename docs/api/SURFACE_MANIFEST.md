@@ -41,8 +41,8 @@ tags: [vantadb, surface, release]
 | `integrations/dspy` | `vantadb-dspy` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-dspy` adapter (`release-adapters.yml`, manual dispatch) |
 | `integrations/haystack` | `vantadb-haystack` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-haystack` adapter (`release-adapters.yml`, manual dispatch) |
 | `integrations/letta` | `vantadb-letta` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-letta` adapter (`release-adapters.yml`, manual dispatch) |
-| `integrations/openai` | `vantadb-openai` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/openai` (`vantadb-openai`) |
-| `integrations/ollama` | `vantadb-ollama` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/ollama` (`vantadb-ollama`) |
+| `integrations/openai` | `vantadb-openai-adapter` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/openai` (`vantadb-openai`) |
+| `integrations/ollama` | `vantadb-ollama-adapter` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/ollama` (`vantadb-ollama`) |
 | `skills/vantadb` | `vantadb` | n/a (skill bundle) | **PUBLIC** | repository / skill mirror | distributed with repo / release checkout | Agent skill bundle (`skills/vantadb/SKILL.md`, mirrored to `.opencode/skills/vantadb/`) |
 | `skills/vantadb-mcp` | `vantadb-mcp` | n/a (skill bundle) | **PUBLIC** | repository / skill mirror | distributed with repo / release checkout | MCP agent skill bundle (`skills/vantadb-mcp/SKILL.md`, mirrored to `.opencode/skills/vantadb-mcp/`) |
 

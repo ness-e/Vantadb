@@ -1,6 +1,6 @@
 """FIND-84 + FIND-582 M-15: pins con upper-bound por adapter y pin de `vantadb-py` gateado.
 
-Lee los 9 `integrations/*/pyproject.toml` y exige dos cosas:
+Lee los 9 `integrations/*/pyproject.toml` y exige tres cosas:
 
 1. Cada dependencia de framework (toda dep que no sea `vantadb-py`) declara un
    techo `<X` (PEP 440). `vantadb-py` queda exenta de este gate porque se
@@ -12,6 +12,9 @@ Lee los 9 `integrations/*/pyproject.toml` y exige dos cosas:
    esperados se calculan desde el `Cargo.toml` raíz (ver
    `EXPECTED_VANTADB_FLOOR` / `VANTADB_CEILING` abajo), igual que en
    `sync-workspace-version.mjs`.
+3. FIND-451: ninguna distribución de `integrations/*` reusa el nombre PyPI
+   canónico de un provider (`providers/*/pyproject.toml`) — dos wheels con el
+   mismo `[project].name` colisionan en un `python -m build` + upload manual.
 
 Corre offline: solo parsea TOML, sin resolver ni descargar nada.
 """
@@ -22,6 +25,7 @@ from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parent
 ADAPTERS = sorted(p.name for p in ROOT.iterdir() if (p / "pyproject.toml").is_file())
@@ -49,9 +53,14 @@ VANTADB_CEILING = _expected_ceiling(WORKSPACE_VERSION)
 EXPECTED_VANTADB_FLOOR = WORKSPACE_VERSION
 
 
+def _project(adapter: str) -> dict:
+    return tomllib.loads(
+        (ROOT / adapter / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+
+
 def _deps(adapter: str) -> list[str]:
-    data = tomllib.loads((ROOT / adapter / "pyproject.toml").read_text(encoding="utf-8"))
-    return data["project"]["dependencies"]
+    return _project(adapter)["dependencies"]
 
 
 def _framework_deps(adapter: str) -> list[str]:
@@ -95,4 +104,35 @@ def test_vantadb_pin_has_floor_and_ceiling(adapter: str):
     expected_floor = EXPECTED_VANTADB_FLOOR
     assert expected_floor in floors, (
         f"{adapter}: piso de vantadb-py {sorted(floors)} != esperado >={expected_floor}"
+    )
+
+
+def test_adapters_do_not_reuse_provider_distribution_names():
+    """FIND-451: los twins no pueden declarar el nombre canónico de un provider.
+
+    El nombre del MÓDULO puede compartirse (`vantadb_openai` existe en la
+    integración y en el provider), pero la DISTRIBUCIÓN no: dos wheels con el
+    mismo `[project].name` colisionan en un `python -m build` + upload manual.
+    Los nombres canónicos se derivan de `providers/*/pyproject.toml` para no
+    mantener una segunda lista que driftee, y se comparan normalizados (PEP
+    503: `vantadb_openai` ≡ `vantadb-openai`).
+    """
+    provider_names = {
+        canonicalize_name(
+            tomllib.loads(path.read_text(encoding="utf-8"))["project"]["name"]
+        )
+        for path in (ROOT.parent / "providers").glob("*/pyproject.toml")
+    }
+    assert provider_names, "providers/ sin pyproject.toml: el gate quedaría vacuo"
+    names = {
+        adapter: canonicalize_name(_project(adapter)["name"]) for adapter in ADAPTERS
+    }
+    collisions = {
+        adapter: name for adapter, name in names.items() if name in provider_names
+    }
+    assert not collisions, (
+        f"integrations declaran el nombre de distribución de un provider: {collisions}"
+    )
+    assert len(set(names.values())) == len(names), (
+        f"distribuciones duplicadas entre integraciones: {names}"
     )

@@ -3,7 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "vantadb-ollama"
+# FIND-451: distribución propia de este twin source-only (FIND-273). El nombre
+# `vantadb-ollama` es del provider Rust canónico (providers/ollama) en PyPI.
+name = "vantadb-ollama-adapter"
 version = "0.10.0"
 description = "Ollama adapter for VantaDB — embedded vector memory for AI agents"
 readme = "README.md"

@@ -3,7 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "vantadb-openai"
+# FIND-451: distribución propia de este twin source-only (FIND-273). El nombre
+# `vantadb-openai` es del provider Rust canónico (providers/openai) en PyPI.
+name = "vantadb-openai-adapter"
 version = "0.10.0"
 description = "OpenAI adapter for VantaDB — embedded vector memory for AI agents"
 readme = "README.md"
