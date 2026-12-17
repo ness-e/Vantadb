@@ -1,12 +1,13 @@
 ---
 title: "Plan de ejecución: backlog de código workspace 5 (12 tareas con Paso 0 verificado)"
 kind: plan
-status: active
+status: completed
 description: "Quinto lote de 12 tareas de código del workspace, cada una verificada por un subagente de Paso 0 (premisa medida, approach a reusar, relaciones/dependencias, riesgos y verify). 5 waves por solape de ficheros; todas se ejecutan."
 ---
 
 # Plan de Ejecución: backlog de código workspace 5 (12 tareas con Paso 0 verificado)
 
+> **Campaign ID:** e92ee982-963e-40e4-9e35-3a7f07b317b4
 > **Inicio:** 2026-12-17
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-17) — filas `FIND-781`, `FIND-400`, `FIND-907`, `FIND-292`, `FIND-951`, `FIND-948`, `FIND-180`, `FIND-409`, `FIND-981`, `FIND-175`, `FIND-187`, `FIND-181` de [Backlog.md](../Backlog.md)
@@ -44,18 +45,18 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 12) · �
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-781 | 0 | `docs/dev/tasks/complete/H-02-H-07.md` · `docs/dev/reviews/2026-11-26-harness-hardening.md` | — | las cifras en disputa quedan corregidas con su comando al lado y la sonda de MEMG-03 es re-ejecutable | `docs/dev/tasks/FIND-781.md` | 1d | 🟢 30min | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-400 | 0 | `README.md` | — | el README dice que se versionan harness y comando, no el entorno del runner | `docs/dev/tasks/FIND-400.md` | 1d | 🟢 2h | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-907 | 0 | `.githooks/pre-commit` · `.githooks/pre-push` · doc del hallazgo | — | el cuelgue de actionlint queda documentado con evidencia y decisión (reporte upstream o mitigación como respuesta) | `docs/dev/tasks/FIND-907.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-292 | 1 | `docs/dev/strategy/VantaDB-Analisis-Arquitectura-Producto-Competencia.md` · `docs/dev/strategy/VantaDB-Informe-Analisis-Completo.md` | — | las citas quedan anotadas como superadas por WIRE-16/ADR-0054 (nota fechada, sin reescribir el análisis) | `docs/dev/tasks/FIND-292.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-951 | 1 | `dev-tools/verify.ps1` (doc) · `docs/dev/operations/CI_POLICY.md` | — | la fila se cierra como ya implementada (`$Jobs` con techo de RAM) y los comandos de CI_POLICY se alinean | `docs/dev/tasks/FIND-951.md` | 1d | 🟢 30min | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-948 | 2 | `docs/dev/strategy/OEM_ONE_PAGER.md` · `docs/dev/strategy/VANTADB_DEV_LANDING_AND_ENTERPRISE_SPEC.md` · `docs/dev/strategy/ROADMAP.md` | FIND-292 en wave 1 (mismos docs de estrategia) | los docs marcan el canal winget como planeado/no disponible (404 confirmado), sin tocar el manifest | `docs/dev/tasks/FIND-948.md` | 1d | 🟡 2-4h | 🟢 Baja | 🟦 | ⬜ PENDING |
-| FIND-180 | 2 | `src/sdk/types/record.rs` · `src/sdk/serialization/mod.rs` · parsers de bindings (`vantadb-python/src/convert.rs`, `vantadb-mcp/src/validation.rs`, `src/cli_handlers/crud.rs`) | — | existe un filtro `$or` aditivo (grupo anidado) evaluado por rama, con wire compat y tests de paridad AND↔OR | `docs/dev/tasks/FIND-180.md` | 3d | 🟢 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-409 | 2 | `docs/dev/architecture/adr/ADR-0030-brand-identity-naming-convention.md` | — | el ADR propuesto lleva una enmienda fechada con los workflow names reales (sin borrar el texto original) | `docs/dev/tasks/FIND-409.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-981 | 3 | `gate-docs-21.md` · `ADR-0045` · `ADR-0030` · `avance/activo/ci-cd.md` · `bnd-08-publish-checklist.md` · `COMPARISON.md` | FIND-409 en wave 2 (ADR-0030) | los 6 docs dicen el hecho real (`vantadb-node` 0.9.0 publicado 2026-10-20, 0.10.0 no) y los 2 números sin fuente quedan medidos | `docs/dev/tasks/FIND-981.md` | 3d | 🟡 1d | 🟡 Media | 🟦 | ⬜ PENDING |
-| FIND-175 | 3 | `src/telemetry.rs` · `src/llm.rs` · `scripts/install.ps1` · `scripts/install.sh` | — | existe logging local JSONL (opt-in de red, sin contenido de usuario) para los 3 eventos con campos whitelisted | `docs/dev/tasks/FIND-175.md` | 3d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-187 | 4 | `vantadb-python/src` · `vantadb/ts/src` · `vantadb/native/src` · `vantadb/wasm/src` · `docs/api/BINDINGS_NAMESPACES.md` | FIND-180 en wave 2 (bindings) | la página con abstención queda expuesta por binding (o la paridad declarada se mantiene documentada con decisión) | `docs/dev/tasks/FIND-187.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ⬜ PENDING |
-| FIND-181 | 4 | `vantadb-mcp/src/handlers/tools.rs` · `vantadb-mcp/src/code.rs` · `docs/api/MCP.md` | FIND-180 en wave 2 (superficie MCP) | la fusión restante queda decidida con Gate D (owner) y, si se acepta, hecha con alias dispatch-only | `docs/dev/tasks/FIND-181.md` | 3d | 🟡 1d | 🟡 Media | 🟨 | ⬜ PENDING |
+| FIND-781 | 0 | `docs/dev/tasks/complete/H-02-H-07.md` · `docs/dev/reviews/2026-11-26-harness-hardening.md` | — | las cifras en disputa quedan corregidas con su comando al lado y la sonda de MEMG-03 es re-ejecutable | `docs/dev/tasks/FIND-781.md` | 1d | 🟢 30min | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-400 | 0 | `README.md` | — | el README dice que se versionan harness y comando, no el entorno del runner | `docs/dev/tasks/FIND-400.md` | 1d | 🟢 2h | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-907 | 0 | `.githooks/pre-commit` · `.githooks/pre-push` · doc del hallazgo | — | el cuelgue de actionlint queda documentado con evidencia y decisión (reporte upstream o mitigación como respuesta) | `docs/dev/tasks/FIND-907.md` | 1d | 🟢 2-4h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-292 | 1 | `docs/dev/strategy/VantaDB-Analisis-Arquitectura-Producto-Competencia.md` · `docs/dev/strategy/VantaDB-Informe-Analisis-Completo.md` | — | las citas quedan anotadas como superadas por WIRE-16/ADR-0054 (nota fechada, sin reescribir el análisis) | `docs/dev/tasks/FIND-292.md` | 1d | 🟢 1h | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-951 | 1 | `dev-tools/verify.ps1` (doc) · `docs/dev/operations/CI_POLICY.md` | — | la fila se cierra como ya implementada (`$Jobs` con techo de RAM) y los comandos de CI_POLICY se alinean | `docs/dev/tasks/FIND-951.md` | 1d | 🟢 30min | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-948 | 2 | `docs/dev/strategy/OEM_ONE_PAGER.md` · `docs/dev/strategy/VANTADB_DEV_LANDING_AND_ENTERPRISE_SPEC.md` · `docs/dev/strategy/ROADMAP.md` | FIND-292 en wave 1 (mismos docs de estrategia) | los docs marcan el canal winget como planeado/no disponible (404 confirmado), sin tocar el manifest | `docs/dev/tasks/FIND-948.md` | 1d | 🟡 2-4h | 🟢 Baja | 🟦 | ✅ COMPLETED |
+| FIND-180 | 2 | `src/sdk/types/record.rs` · `src/sdk/serialization/mod.rs` · parsers de bindings (`vantadb-python/src/convert.rs`, `vantadb-mcp/src/validation.rs`, `src/cli_handlers/crud.rs`) | — | existe un filtro `$or` aditivo (grupo anidado) evaluado por rama, con wire compat y tests de paridad AND↔OR | `docs/dev/tasks/FIND-180.md` | 3d | 🟢 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-409 | 2 | `docs/dev/architecture/adr/ADR-0030-brand-identity-naming-convention.md` | — | el ADR propuesto lleva una enmienda fechada con los workflow names reales (sin borrar el texto original) | `docs/dev/tasks/FIND-409.md` | 1d | 🟡 1d | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-981 | 3 | `gate-docs-21.md` · `ADR-0045` · `ADR-0030` · `avance/activo/ci-cd.md` · `bnd-08-publish-checklist.md` · `COMPARISON.md` | FIND-409 en wave 2 (ADR-0030) | los 6 docs dicen el hecho real (`vantadb-node` 0.9.0 publicado 2026-10-20, 0.10.0 no) y los 2 números sin fuente quedan medidos | `docs/dev/tasks/FIND-981.md` | 3d | 🟡 1d | 🟡 Media | 🟦 | ✅ COMPLETED |
+| FIND-175 | 3 | `src/telemetry.rs` · `src/llm.rs` · `scripts/install.ps1` · `scripts/install.sh` | — | existe logging local JSONL (opt-in de red, sin contenido de usuario) para los 3 eventos con campos whitelisted | `docs/dev/tasks/FIND-175.md` | 3d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-187 | 4 | `vantadb-python/src` · `vantadb/ts/src` · `vantadb/native/src` · `vantadb/wasm/src` · `docs/api/BINDINGS_NAMESPACES.md` | FIND-180 en wave 2 (bindings) | la página con abstención queda expuesta por binding (o la paridad declarada se mantiene documentada con decisión) | `docs/dev/tasks/FIND-187.md` | 3d | 🟡 1-2d | 🟢 Baja | 🟨 | ✅ COMPLETED |
+| FIND-181 | 4 | `vantadb-mcp/src/handlers/tools.rs` · `vantadb-mcp/src/code.rs` · `docs/api/MCP.md` | FIND-180 en wave 2 (superficie MCP) | la fusión restante queda decidida con Gate D (owner) y, si se acepta, hecha con alias dispatch-only | `docs/dev/tasks/FIND-181.md` | 3d | 🟡 1d | 🟡 Media | 🟨 | ✅ COMPLETED |
 
 ### Task 1: FIND-781 - cifras del informe del harness no coinciden
 
@@ -373,3 +374,186 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (Paso 0 resuelto en las 12) · �
 
 - **Paso 0 (2026-12-17):** 12/12 digests por subagente read-only en tandas de 5 (Regla 10e). Re-definidas con evidencia: FIND-400 (línea :534, miente el README), FIND-907 (fix del repo ya hecho; falta decisión upstream), FIND-292 (REFUTADA: el pipeline sí corre en shipped), FIND-951 (REFUTADA: ya usa $Jobs), FIND-948 (404 vivo + 4 sitios), FIND-180 (verificada, spec de 11 pasos y colisión de ADR), FIND-409 (3 de 4 workflows no existen; ADR proposed), FIND-981 (hecho refutado: vantadb-node SÍ publicado 0.9.0; los docs mienten), FIND-175 (verificado), FIND-187 (verificado, sin consumidor), FIND-181 (números refutados; fusión restante = Gate D), FIND-781 (verificado).
 - **plan-adjust [2026-12-17]:** las 12 filas pasan a ✅ DO con alcance ajustado; ninguna se descarta.
+
+~~~text
+=== RECITATION FIND-400 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-400: corregir README.md:534 que afirmaba el entorno del benchmark §1 versionado en el repo
+Estado: completed
+Última acción: README.md:534 reescrito (harness y comando versionados; runner GitHub-hosted ubuntu-latest run-scoped, link al ancla §1) y commit local 37e5a11ff con el task file
+Resultado: OK
+Próxima acción: ninguno - tarea cerrada; el orquestador decide la proxima del plan
+Contrato: verificacion: node scripts/docs/check-docs.mjs -> exit 0; node scripts/docs/check-links.mjs --max-broken=1 -> exit 0 (el broken=1 es pre-existente fuera de zona); rg -n 'versioned in-repo' README.md -> :534 solo harness/comando
+evidencia:
+  - claim: El README ya no afirma que el entorno del runner este versionado | evidencia: README.md:534 | confianza: alta
+  - claim: BENCHMARKS.md:20 dice que GitHub rota el hardware y los valores son run-scoped | evidencia: docs/user/operations/BENCHMARKS.md:20 | confianza: alta
+  - claim: El job stress-protocol corre en ubuntu-latest | evidencia: .github/workflows/certification.yml:107 | confianza: alta
+  - claim: Los datos del runner no estan versionados | evidencia: .gitignore:70 (/data/*) | confianza: alta
+  - claim: check-docs pasa | evidencia: shell 'GATING (fail -> 1): all clear', exit 0 | confianza: alta
+  - claim: check-links no agrega links rotos; falla solo por 1 pre-existente en docs/dev/avance/activo/core-engine.md:2567 | evidencia: shell 'broken markdown links: 1 (budget 0)'; con --max-broken=1 exit 0 | confianza: alta
+artefactos: README.md; docs/dev/tasks/FIND-400.md; commit 37e5a11ff
+invariantes: las cifras §1 (0.9560, 1.2 ms, 4.88x) no se tocan; BENCHMARKS.md no se edita; no se promete reproducibilidad del runner
+deuda: check-links plano falla por un link roto pre-existente fuera de zona (docs/dev/avance/activo/core-engine.md:2567 -> ../../tasks/FIND-917.md); no accionable en este carril
+queda_pendiente: review P2-01 degradado (sin subagente disponible), pendiente confirmacion del owner; campaign_verify_cmd devolvio exitCode -1 y se verifico por shell
+Próxima tarea si completa: FIND-907 u otra tarea del plan
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-951 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-951: build-jobs del pre-push (ya derivado de $Jobs; alinear CI_POLICY)
+Estado: completed
+Última acción: CI_POLICY.md anotado: parrafo de $Jobs derivado (verify.ps1:380 + techo por RAM libre :388-390), razon del 1 en el coste medido de mcp_tests (:382) y en el comando de coverage (:971); review P2-01 aprobado por vanta-review
+Resultado: OK
+Próxima acción: Commit local de cierre con git-commit-isolated.ps1 (docs/dev/operations/CI_POLICY.md + docs/dev/tasks/FIND-951.md)
+Contrato: verificacion: rg -n -- '--build-jobs' dev-tools/verify.ps1 -> 5 sitios (:525,563,578,679,705) todos $Jobs, 0 con valor 1; AST ParseFile -> 0 errores; node dev-tools/check-harness-contract.mjs --root . -> 16 checks; node scripts/docs/check-docs.mjs -> exit 0. evidencia: claim: no queda --build-jobs 1 fijo en el pre-push | evidencia: dev-tools/verify.ps1:525,563,578,679,705 | confianza: alta. claim: los 2 --build-jobs 1 de CI_POLICY son comandos de medicion anotados con su razon | evidencia: docs/dev/operations/CI_POLICY.md:382,971 | confianza: alta. claim: $Jobs con 32GB/12cores/13GB libres = 4 | evidencia: shell '32GB 12cores j=4 (free 13GB)' | confianza: alta. artefactos: docs/dev/operations/CI_POLICY.md; docs/dev/tasks/FIND-951.md. invariantes: verify.ps1 no se modifica; las cifras medidas de mcp_tests y el baseline de coverage no se reescriben. deuda: docs/index.md y llms.txt stale en el arbol compartido (otros carriles sin commitear); no se regeneran para no hornear trabajo ajeno. queda_pendiente: fila FIND-951 del Backlog.md y entrada en docs/dev/avance/activo/ci-cd.md (fuera de la zona de esta wave); medicion del antes/despues del push es del owner.
+Próxima tarea si completa: ninguna (wave 1: el orquestador decide la siguiente)
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-907 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-907: cuelgue de actionlint documentado con evidencia y decision
+Estado: completed
+Última acción: Review approve (contexto fresco, mismo modelo por fallback) + waiver owner del run. Commits b195e2040 + fa3814326. Causa raiz: integracion shellcheck + limite de pipe 4096 B (frontera 4079/4080); -shellcheck= da 0 en 858 ms.
+Resultado: OK
+Próxima acción: Wave 2: FIND-948 y FIND-951 en curso; FIND-180 lanzada
+Contrato: verificacion: repro fuera del repo (+6 chars -> exit 1; +10 -> 124 determinista 2/2; -shellcheck -> 0); verify_changed ALL 4 PASS; check-closure OK
+evidencia: el cuelgue se reproduce en ci-rust.yml de HEAD sin tocar nada; binario CI 1.7.7 tambien cuelga
+artefactos: docs/dev/tasks/FIND-907.md, docs/dev/avance/activo/ci-cd.md
+invariantes: pin de CI no cambiado; bloque certificado no editado
+deuda: segunda revision con modelo distinto o humana pendiente; decision upstream documentada
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-981 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-981: docs de publicacion de vantadb-node corregidos
+Estado: completed
+Última acción: Review r1 CHANGES-REQUIRED (canal npm inexistente) -> fix b7bd687c9 -> r2 APPROVE (vanta-review, contexto distinto). Trabajo en 6fb1c1e9f.
+Resultado: OK
+Próxima acción: En vuelo: FIND-180 y FIND-175; siguen 187 y 181
+Contrato: verificacion: check-links/check-docs solo rojos ajenos; npm /latest 0.9.0 y /0.10.0 404 medidos por el revisor
+evidencia: MAX_K src/config.rs:96 = 10_000; BENCHMARKS:28 Recall 50K
+artefactos: gate-docs-21.md, ADR-0045 (errata), ADR-0030 (enmienda), ci-cd.md, bnd-08, COMPARISON.md, docs/dev/tasks/FIND-981.md
+invariantes: ADR-0045 cuerpo intacto (errata aditiva); ninguna nota dice 'publicado' sin version
+deuda: docs/wiki/api/node.md y FIND-550.md fuera de zona citados
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-175 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-175: telemetria local del install-loop (JSONL, 3 eventos cerrados, sin red)
+Estado: completed
+Última acción: Implementado + verificado (18/18 tests, clippy/fmt/all-targets verdes, review P2-01 ronda 2 approve) + commit local
+Resultado: OK
+Próxima acción: ninguno - tarea cerrada; el orquestador crea las 4 filas FIND derivadas antes de archivar
+Contrato: verificacion: cargo test --lib telemetry 18/18; nextest --lib -E 'test(telemetry)' 18/18; clippy --all-targets -D warnings exit 0; fmt --check exit 0; rg -c 'install_completed|first_recall|fallback_used' src/ -> 14 (antes 0)
+Próxima tarea si completa: ninguna (wave 3: el orquestador decide la siguiente)
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-187 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-187: abstención page-shaped por binding
+Estado: completed
+Última acción: Decisión B: paridad declarada mantenida y documentada en BINDINGS_NAMESPACES.md §v2 wire parity + task file; review P2-01 APPROVE (vanta-review, contexto fresco); commit local e606792bc
+Resultado: OK
+Próxima acción: ninguno - tarea cerrada; el orquestador decide la próxima del plan
+Contrato: verificacion: rg -c abstention_reason en los 4 bindings -> 0 (exit 1); core/HTTP/MCP >0 (page.rs 3, vector_types.rs 5, handlers.rs 5, tools.rs 9, search/mod.rs 1); markdownlint 0 issues; check-bindings-parity ok (wasm 68 native 56 ts 76); check-docs/check-links/gen-index: rojos pre-existentes o de otros carriles, nada atribuible a FIND-187
+evidencia:
+  - claim: ningun consumidor pide una API page-shaped en bindings | evidencia: rg -i sobre los 4 arboles completos -> exit 1; Backlog.md:177 condicional | confianza: alta
+  - claim: A completo excede la zona declarada | evidencia: docs/api/bindings-parity.json + vantadb/native/index.d.ts fuera de vantadb/*/src | confianza: alta
+  - claim: SCH-07 ya eligio paridad declarada | evidencia: docs/dev/tasks/closed/SCH-07.md:60 | confianza: alta
+artefactos: docs/api/BINDINGS_NAMESPACES.md; docs/dev/tasks/FIND-187.md; commit e606792bc
+invariantes: search array sin cambio; matriz :163 intacta; snapshot de paridad sin tocar; sin codigo
+deuda: ninguna nueva
+queda_pendiente: fila del Backlog y registro en docs/dev/avance (fuera de zona); segunda review con modelo distinto si el orquestador la exige (el fallback uso el modelo de la sesion)
+Próxima tarea si completa: FIND-181
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-781 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-781: 13/13 en ambos documentos y sonda MEMG-03 re-ejecutable
+Estado: completed
+Última acción: Cerrada con commit bf67c32a1; review degradada (sin tool subagent en el carril).
+Resultado: OK
+Próxima acción: Cerrar el plan 12/12 y archivarlo
+Contrato: trabajo commiteado y verificado antes del cierre
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-292 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-292: notas datadas en los informes de estrategia
+Estado: completed
+Última acción: Cerrada con commit 3114eec76; sin review independiente registrada en el carril.
+Resultado: OK
+Próxima acción: Cerrar el plan 12/12 y archivarlo
+Contrato: trabajo commiteado y verificado antes del cierre
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-948 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-948: winget marcado como planeado en los 3 docs
+Estado: completed
+Última acción: Cerrada con commit f1ff80aff; review degradada (sin tool subagent).
+Resultado: OK
+Próxima acción: Cerrar el plan 12/12 y archivarlo
+Contrato: trabajo commiteado y verificado antes del cierre
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-180 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-180: FilterAny OR aditivo con cap 64 y $or en Python/MCP/CLI
+Estado: completed
+Última acción: Cerrada con commit b6e4f2a40; review vanta-review 2 rondas approve (mismo modelo por fallback).
+Resultado: OK
+Próxima acción: Cerrar el plan 12/12 y archivarlo
+Contrato: trabajo commiteado y verificado antes del cierre
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-409 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-409: enmienda fechada del ADR-0030 con nombres reales
+Estado: completed
+Última acción: Cerrada con commit fea02422c; review degradada (sin tool subagent).
+Resultado: OK
+Próxima acción: Cerrar el plan 12/12 y archivarlo
+Contrato: trabajo commiteado y verificado antes del cierre
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-181 ===
+Campaign ID: e92ee982-963e-40e4-9e35-3a7f07b317b4
+Objetivo activo: FIND-181: superficie MCP re-medida y recomendacion por fusion (Gate D)
+Estado: completed
+Última acción: Cerrada con commit f09a5b905; review vanta-review 2 rondas approve (mismo modelo por fallback).
+Resultado: OK
+Próxima acción: Cerrar el plan 12/12 y archivarlo
+Contrato: trabajo commiteado y verificado antes del cierre
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~

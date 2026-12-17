@@ -2921,3 +2921,8 @@ el propio SDK ya usa— los arregla a los tres.
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** 86a24f717
+
+### FIND-175: telemetria local JSONL de los 3 eventos, red OFF por default y campos whitelisted
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 93900da0f

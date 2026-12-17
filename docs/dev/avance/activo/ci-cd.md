@@ -1876,3 +1876,8 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Resultado:** ✅ reproducido fuera del repo: copia de HEAD -> exit 0 (337 ms); +1 espacio al final de la linea -> exit 1 (SC1101); +7 chars -> HANG; +10 -> HANG (determinista, 2/2); `-shellcheck=` -> 0. Frontera medida: 4079 B linta / 4080 B cuelga = 4096 B de pipe de Windows mas el prefijo inyectado. Identico con el pin de CI (1.7.7) y con local (1.7.12) -> el pin no es la variable. Atribuido al deadlock upstream de escritura pre-`Start` en `StdinPipe` (`rhysd/actionlint#702`, `#712`, `#763`, abiertos; `#650` cerrado por el PR `#651`). En HEAD, `ci-rust.yml:1293` (9378 B) cuelga en Windows: `timeout 60 actionlint .github/workflows/*.yml` -> 124; `-shellcheck=` -> 0 en 0,9-1,1 s (858 ms aca, 1070 ms re-medido por el revisor). Decision: no se toca pin ni hooks; la mitigacion (`timeout 60`, `SKIP` anunciado, readiness TIMEOUT-continua) queda como respuesta definitiva y el comentario upstream queda preparado en el task file.
 - **Commit:** este commit
 - **Task file:** [FIND-907](../../tasks/FIND-907.md)
+
+### FIND-951: build-jobs derivado de $Jobs con techo de RAM (ya implementado) documentado
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 973e14784

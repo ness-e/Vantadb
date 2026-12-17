@@ -3810,3 +3810,13 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** `put_batch_certified` emite un recibo verificable por registro reusando el builder/verifier existentes (schema v1 sin fork) y CLI/MCP lo exponen.
 - **Resultado:** ✅ `put_batch_certified(inputs) -> Result<Vec<(MemoryRecord, WriteReceipt)>>` delega en `put_batch_inner` + `build_write_receipt` por registro; el lote es UN frame WAL (`batch_insert_with_opts -> Result<()>`), así que cada `wal` surface cita `no-frame` honesto (nunca un hash inventado); duplicados in-batch rechazados (el último upsert supersede) y guard non-finite pre-commit compartido con `put_certified`. CLI `put --attest [--out]` (`cmd_put_certified` + helper `put_input`) y `attest` en `memory_put`/`memory_put_batch` (single: `receipt`; batch: `receipts` paralelo a `records`). Tests: `write_receipts` 19/19 (verificable/tampered/re-put/non-finite/duplicados/vacío/CLI out), MCP `test(receipt)` 2/2, mcp_tests 129/129. Review P2-01: vanta-review ronda 1 REQUEST CHANGES (golden incompleto) → ronda 2 APPROVE; segunda revisión vanta-audit APPROVE (LOW del texto no-frame corregido; INFO de finitud post-embed declarado como deuda heredada). Bindings Python/WASM/TS siguen sin certificación (0 hits) → deuda declarada.
 - **Commit:** 5080333a8 (local, sin push)
+
+### FIND-187: abstencion page-shaped: decision B documentada (paridad declarada, sin consumidor)
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** e606792bc
+
+### FIND-181: superficie MCP re-medida (88 full / 16 brain) y recomendacion por fusion con Gate D
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** f09a5b905

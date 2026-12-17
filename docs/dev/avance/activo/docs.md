@@ -169,3 +169,13 @@ tags: [vantadb, avance, docs]
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** 7ccff16fe
+
+### FIND-400: README: harness y comando versionados, entorno del runner no
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 37e5a11ff
+
+### FIND-409: enmienda fechada de ADR-0030 con los nombres reales de workflow
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** fea02422c
