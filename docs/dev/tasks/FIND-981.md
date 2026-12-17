@@ -149,18 +149,16 @@ Re-medición de la premisa al cerrar (H-02), sin red: `rg -n 'MAX_K' src/config.
 
 ## Review (GATE — agente distinto, P2-01)
 
-- **Revisor:** pendiente de despacho por el orquestador (`vanta-review`/`vanta-audit`). Este carril no expone tool `subagent`, así que no puede lanzar un revisor independiente. Se documenta abajo un **self-review adversarial NO independiente** y se escala al orquestador. Sin veredicto independiente la tarea NO se marca COMPLETED.
-- **Premisa (H-07) — re-ejecutada solo por el implementador:** `rg -n 'vantadb-node' docs/dev/workflow/PUBLISH.md` → `:544` («on npm since 2026-10-20 as `0.9.0` … `latest` = `0.9.0`») · `rg -n 'MAX_K' src/config.rs` → `:96 = 10_000` · `rg -n 'Recall@10 \(Block 1\)' docs/user/operations/BENCHMARKS.md` → `:28 | 50K`. `npm view ...` pendiente (sin red).
-- **Self-review adversarial (no independiente):**
-  - R1: la línea de `Archivos` del Step 5 quedó mal formada (backtick sin cerrar) → corregida.
-  - R2: «no se compara con el workspace» era impreciso (el valor coincide hoy; lo que no existe es el gate) → «no está trackeado por ese check».
-  - R3: pre-mortem «se escribe publicado sin versión» → las 4 notas declaran `0.9.0` (`latest`, `2026-10-20`) + `0.10.0` E404 + `0.0.0-stage` (FIND-454); ninguna dice «publicado» a secas.
-  - R4: ADR-0045 (`accepted`) conserva cuerpo y decisión; ADR-0030 (`proposed`) conserva cuerpo; ambas correcciones son secciones fechadas.
-  - R5: `Informe-Analisis-Completo.md` no se tocó (fuera de zona; lo posee FIND-292).
+- **Revisor:** `vanta-review` despachado por el orquestador (agente distinto del autor, contexto fresco). Rondas sobre el commit `6fb1c1e9f` y su fix.
+- **Premisa (H-07) — re-ejecutada:** `rg -n 'vantadb-node' docs/dev/workflow/PUBLISH.md` → `:544` («on npm since 2026-10-20 as `0.9.0` … `latest` = `0.9.0`») · `rg -n 'MAX_K' src/config.rs` → `:96 = 10_000` · `rg -n 'Recall@10 \(Block 1\)' docs/user/operations/BENCHMARKS.md` → `:28 | 50K`. `npm view ...` no re-ejecutable (sin red); evidencia in-repo fechada.
+- **Ronda 1 (sobre `6fb1c1e9f`): CHANGES-REQUIRED** — 1 Required + 1 nit, ambos confirmados contra el repo:
+  - **R1 (required) — canal de publicación inexistente.** `gate-docs-21.md:22` decía que `vantadb-node` publica por `release-npm-node.yml` (tags `node-v*`). Verificado: el workflow se borró en `5c4261cf7` (JS-01E), `git tag --list 'node-v*'` → 0, `release-npm.yml:6` declara el reemplazo, y `PUBLISH.md:386` dice que el npm name está deprecado y se distribuye dentro de `vantadb`. Corregido en `:22` y `:34`: «nombre npm deprecado (último publish `0.9.0`, 2026-10-20) que se distribuye dentro de `vantadb`, publicado por `release-npm.yml` en tags `v*`».
+  - **N1 (nit) — numeración pre-enmienda.** La enmienda de ADR-0030 citaba `:85` y `:110`; con la enmienda insertada hoy son `:103` y `:128`. Corregido.
+- **Ronda 2:** pendiente de re-review sobre el fix (este carril no puede re-despachar al revisor).
 - **Enfoque:** errata/enmienda fechada en vez de reescribir ADRs; corrección de números contra la fuente canónica del repo.
 - **Cómo se probó:** ver §Verificación (comandos y salidas arriba).
 - **Checklist anti-hábitos tóxicos:** sin salidas inventadas · sin «done» sin verificar · fallos ajenos reportados, no ocultados · sin supuestos propios presentados como evidencia · sin loops de retry · cada paso conectado al contrato.
-- **Veredicto:** ⏳ **pendiente de review independiente** (self-review: sin cambios requeridos propios).
+- **Veredicto:** ronda 1: ❌ **changes-required** (aplicado exactamente); ronda 2: ⏳ **pendiente**.
 
 ## Notas
 - Sin red en este carril: la re-verificación npm no se ejecuta; se usa evidencia in-repo fechada (2026-12-04) y se declara como tal.

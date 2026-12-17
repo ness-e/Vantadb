@@ -73,7 +73,7 @@ correction must move to a superseding ADR instead of an in-place amendment.
 ### Amendment 2026-12-17 — `vantadb-node` publishing status (FIND-981)
 
 Row 10 of the table above (`:34`), inconsistency 2 (`:40`), the `npm (nativo)`
-decision row (`:85`) and pending decision 3 (`:110`) describe the pre-0.9.0
+decision row (`:103`) and pending decision 3 (`:128`) describe the pre-0.9.0
 state and are false today. Measured 2026-12-04:
 
 - `npm view vantadb-node version dist-tags --json` →

@@ -19,7 +19,7 @@ Quality gate para la documentación del proyecto. Verifica que los archivos Mark
 1. **`lint-markdown`**: ejecuta `npx markdownlint-cli2 "docs/**/*.md"` — lintea todos los MD con reglas configurables de markdownlint
 2. **`check-format`**: script bash que itera sobre todos los `*.md` en `docs/`, verifica que tengan frontmatter YAML (delimitado por `---`) y que contengan el campo `title:`
 3. **`check-api-version`**: valida `docs/api/openapi.yaml` + `docs/api/MCP.md` contra `[workspace.package] version` (incluye paridad OpenAPI/router)
-4. **`check-npm-versions`**: valida que `vantadb/ts/package.json` y `server.json` sigan la versión del workspace (FIND-230); `vantadb-node` (npm) publica por su propio canal (`release-npm-node.yml`, tags `node-v*`) y no está trackeado por ese check
+4. **`check-npm-versions`**: valida que `vantadb/ts/package.json` y `server.json` sigan la versión del workspace (FIND-230); `vantadb-node` es un nombre npm deprecado (último publish `0.9.0`, 2026-10-20) que se distribuye dentro de `vantadb`, publicado por `release-npm.yml` en tags `v*`
 5. **`check-frontier`**: valida el product frontier (docs vs features/routes)
 
 ## ¿Qué tests usa?
@@ -31,7 +31,7 @@ No usa tests. Usa **markdownlint-cli2** y scripts propios (bash/Node).
 - Formato Markdown correcto (indentación, tablas, listas, etc.)
 - Todos los documentos tienen frontmatter YAML
 - Todos los frontmatters tienen el campo `title` requerido
-- Las versiones npm de `vantadb-ts` y de `server.json` siguen la versión del workspace; `vantadb-node` sigue su propio canal de release
+- Las versiones npm de `vantadb-ts` y de `server.json` siguen la versión del workspace; `vantadb-node` es un nombre deprecado que se distribuye dentro de `vantadb`
 - El product frontier es consistente con los routes/features
 
 ## Funcionalidad final
