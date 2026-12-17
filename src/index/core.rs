@@ -62,14 +62,59 @@ mod tests {
         assert_eq!(restored.nodes.len(), index.nodes.len());
     }
 
+    /// Blocks the stress harness until `expected` insert threads signalled
+    /// completion, or `timeout` elapses (the same 1 s cap the fixed sleep had).
+    fn wait_for_inserts(
+        done: &(std::sync::Mutex<u32>, std::sync::Condvar),
+        expected: u32,
+        timeout: std::time::Duration,
+    ) {
+        let (lock, cvar) = done;
+        let guard = lock.lock().unwrap();
+        // Spurious wakeups are handled by the predicate; the timeout keeps the
+        // old 1 s cap while the insert window is still running.
+        let _ = cvar
+            .wait_timeout_while(guard, timeout, |done| *done < expected)
+            .unwrap();
+    }
+
+    #[test]
+    fn wait_for_inserts_wakes_on_completion_before_timeout() {
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let done = Arc::new((std::sync::Mutex::new(0u32), std::sync::Condvar::new()));
+        let worker_done = done.clone();
+        let worker = thread::spawn(move || {
+            // Short delay so the waiter is already blocked when notify lands.
+            thread::sleep(Duration::from_millis(50));
+            let (lock, cvar) = &*worker_done;
+            *lock.lock().unwrap() += 1;
+            cvar.notify_all();
+        });
+
+        let start = Instant::now();
+        wait_for_inserts(&done, 1, Duration::from_millis(1000));
+        let elapsed = start.elapsed();
+        worker.join().unwrap();
+
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "the barrier must wake on notify, not burn the full timeout: {elapsed:?}"
+        );
+    }
+
     #[test]
     #[ignore] // FIRST-Fast (C2T1): barrera stress 1000ms — completa: nextest --run-ignored all
     fn concurrent_search_during_insert() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
-        use std::sync::Mutex;
+        use std::sync::{Condvar, Mutex};
         use std::thread;
         use std::time::Duration;
+
+        const INSERT_THREADS: u32 = 2;
 
         let index = Arc::new(CPIndex::new_with_config(HnswConfig {
             m: 16,
@@ -83,12 +128,16 @@ mod tests {
 
         let stop = Arc::new(AtomicBool::new(false));
         let insert_mutex = Arc::new(Mutex::new(()));
+        // Barrier state: insert threads count themselves out here so the main
+        // thread can stop as soon as the stress window is over.
+        let inserts_done = Arc::new((Mutex::new(0u32), Condvar::new()));
         let mut handles = Vec::new();
 
-        for t in 0..2 {
+        for t in 0..INSERT_THREADS {
             let index = index.clone();
             let stop = stop.clone();
             let insert_mutex = insert_mutex.clone();
+            let inserts_done = inserts_done.clone();
             handles.push(thread::spawn(move || {
                 // FIRST-Repeatable (C2T2): seeded stream — same vectors every run.
                 let mut rng = StdRng::seed_from_u64(42 + t as u64);
@@ -114,6 +163,10 @@ mod tests {
                         0,
                     );
                 }
+                // Signal completion: the last insert thread ends the window.
+                let (lock, cvar) = &*inserts_done;
+                *lock.lock().unwrap() += 1;
+                cvar.notify_all();
             }));
         }
 
@@ -138,7 +191,9 @@ mod tests {
             }));
         }
 
-        thread::sleep(Duration::from_millis(1000));
+        // Same 1 s cap as the old fixed sleep, but wakes as soon as the insert
+        // threads are done instead of always burning the full second.
+        wait_for_inserts(&inserts_done, INSERT_THREADS, Duration::from_millis(1000));
         stop.store(true, Ordering::Relaxed);
 
         for handle in handles {
@@ -259,11 +314,12 @@ mod tests {
     fn deserialize_truncated_never_panics() {
         let index = build_small_test_index();
         let bytes = index.serialize_to_bytes();
-        // A version 8 index has an optional trailing 1-byte IVF presence flag
-        // (plus optional IVF payload). When truncation removes just that flag
-        // byte, the remaining data is a valid v7 index — so that point is Ok.
-        // Skip the last 1 byte to avoid false positive on optional IVF tail.
-        let truncate_len = bytes.len() - if bytes.len() > 64 { 1 } else { 0 };
+        // A version 8 index ends with optional trailing fields: the 1-byte IVF
+        // presence flag and the FIND-494 persisted vector dimension (`u64`).
+        // Truncating inside that window still yields a valid older-version
+        // index, so those lengths are Ok by design.
+        const OPTIONAL_TAIL: usize = 1 + 8; // ivf_present flag + vector_dim u64
+        let truncate_len = bytes.len().saturating_sub(OPTIONAL_TAIL);
         for len in 0..truncate_len {
             let result = CPIndex::deserialize_from_bytes(&bytes[..len], true);
             assert!(
@@ -271,6 +327,11 @@ mod tests {
                 "Expected Err for truncated input at {len}/{} bytes, got Ok",
                 bytes.len()
             );
+        }
+        // Inside the optional tail a truncation may be Ok, but it must never
+        // panic.
+        for len in truncate_len..bytes.len() {
+            let _ = CPIndex::deserialize_from_bytes(&bytes[..len], true);
         }
         let full = CPIndex::deserialize_from_bytes(&bytes, true);
         assert!(
