@@ -179,3 +179,8 @@ tags: [vantadb, avance, docs]
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** fea02422c
+
+### FIND-464: cierre de los hallazgos W8 (tooling y periferia)
+- **Fecha:** 2026-12-17
+- **Objetivo:** Cerrar los 6 hallazgos W8 del audit profundo v0.9.0 con veredicto medido (stale/verificado/refutado), sin fijar números de inventario que envejecen, y corregir las citas a `benchmarks/update_markdown.py` (borrado en `4b39c1d25`).
+- **Resultado:** ✅ W8-05 STALE · W8-06 VERIFICADO (excepción `fuzz/Cargo.lock` arreglada por FIND-404) · W8-07 VERIFICADO · W8-08 STALE PARCIAL (3 pares sh/ps1) · W8-09 VERIFICADO (0 `uses:` externos sin SHA) · W8-10 REFUTADA (`update_markdown.py` no existe). Citas muertas corregidas en `docs/dev/workflow/perf-bench-40.md:23,34` y `metricas/README.md:14`.

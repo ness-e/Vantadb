@@ -20,7 +20,7 @@ Un solo job `benchmark`:
 2. Construye el wheel Python con `maturin build --release`
 3. Instala el wheel en un virtualenv
 4. Ejecuta `benchmarks/vantadb_local_bench.py` con parámetros (size, dim, queries)
-5. Opcionalmente actualiza `BENCHMARKS.md` con `benchmarks/update_markdown.py`
+5. La tabla de `BENCHMARKS.md` se mantiene a mano desde el reporte (el script que la inyectaba, `benchmarks/update_markdown.py`, fue eliminado)
 6. Sube `benchmark_results.json` como artifact
 
 Parámetros por defecto: 10000 vectores, 128 dimensiones, 1000 queries (perfil único push/dispatch — FIND-232).
@@ -31,7 +31,7 @@ Con `ab_ref` seteado (solo dispatch), el job construye **dos** wheels — A desd
 
 ## ¿Qué tests usa?
 
-Usa scripts Python de benchmark: `vantadb_local_bench.py` y `update_markdown.py`.
+Usa el script Python de benchmark `vantadb_local_bench.py` (el antiguo `update_markdown.py` fue eliminado).
 
 ## ¿Qué verifica?
 
