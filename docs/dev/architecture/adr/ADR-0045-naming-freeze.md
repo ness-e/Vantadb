@@ -135,6 +135,23 @@ de `ADR-0030` se referencian sin resolver (carril owner / LEG-01).
 > - **Firma:** Eros (owner) — 2026-09-27
 > - **Riesgos aceptados:** divergencia de grafía entre ecosistemas (npm `vantadb` vs PyPI `vantadb-py` — inherente a los registries); `vantadb-node` sin publicar (nombre congelado antes de la primera publicación; publicarlo es deuda owner/MKT).
 
+## Errata 2026-12-17 (FIND-981)
+
+The registry state in the Context table (row 3, `:40`), the residual risk
+(`:125-127`) and the accepted risks (`:136`) is stale: `vantadb-node` **has been
+published on npm since 2026-10-20**. Measured 2026-12-04:
+
+- `npm view vantadb-node version dist-tags --json` → `{"version":"0.9.0","dist-tags":{"latest":"0.9.0"}}`;
+  `0.9.0` was published at `2026-10-20T07:20:44Z`.
+- `npm view vantadb-node@0.10.0 version` → **E404** — the workspace is `0.10.0`
+  but the npm train was not republished.
+- The `0.0.0-stage` staging placeholder is still a listed version (FIND-454).
+
+Evidence in-repo: `docs/dev/workflow/PUBLISH.md:544`,
+`docs/dev/tasks/complete/FIND-474.md:18,45`. The decision (freeze the 9 names)
+is unchanged — only the "never published" state is corrected. The body is kept
+as written per the ADR immutability rule.
+
 ## References
 
 - Contrato origen: master roadmap Task 12 (`docs/dev/plans/2026-09-26-master-roadmap.md`) · Backlog `DEF-04`.

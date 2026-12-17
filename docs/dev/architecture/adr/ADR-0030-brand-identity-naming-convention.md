@@ -70,6 +70,24 @@ Get-ChildItem .github/workflows -Name | Select-String '^(ci-rust|docs-gates|plat
 immutability rule does not apply yet; if the owner marks it `accepted`, this
 correction must move to a superseding ADR instead of an in-place amendment.
 
+### Amendment 2026-12-17 — `vantadb-node` publishing status (FIND-981)
+
+Row 10 of the table above (`:34`), inconsistency 2 (`:40`), the `npm (nativo)`
+decision row (`:85`) and pending decision 3 (`:110`) describe the pre-0.9.0
+state and are false today. Measured 2026-12-04:
+
+- `npm view vantadb-node version dist-tags --json` →
+  `{"version":"0.9.0","dist-tags":{"latest":"0.9.0"}}`; `0.9.0` published
+  `2026-10-20T07:20:44Z`.
+- `npm view vantadb-node@0.10.0 version` → **E404** — the workspace is
+  `0.10.0` but that version is not on npm.
+- The `0.0.0-stage` staging placeholder is still listed (FIND-454).
+
+So `vantadb-node` **is on npm** as `0.9.0` (`latest`); "nunca publicado" was
+true before 2026-10-20 and is not any more. The rows are kept for traceability.
+Evidence in-repo: `docs/dev/workflow/PUBLISH.md:544`,
+`docs/dev/tasks/complete/FIND-474.md:18,45`.
+
 ## Decisión (PROPUESTA — owner confirma)
 
 **Convención de identidad de marca — sin renames:**

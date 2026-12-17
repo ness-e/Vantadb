@@ -474,6 +474,7 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** Cerrar la puerta de release (merge develop→main + tag + publish) tras GO owner.
 - **Resultado:** ✅ Merge #222 (`58a41ad8`; 11/11 checks requeridos verde; ASan/TSan = ruido informativo) → release-plz publicó por el bump previo en develop: crates.io `0.7.0` + tag `v0.7.0` + GitHub Release `vantadb-v0.7.0`. Cascada: los tags de release-plz usan `GITHUB_TOKEN` → no disparan workflows; se completó con `workflow_dispatch --ref v0.7.0` (wheels `publish-pypi` evalúa `github.ref` tag) + aprobación deployments `pypi`/`npm`: npm `vantadb`/`vantadb-wasm` 0.7.0, PyPI `vantadb-py` 0.7.0, 4 wheels adjuntos al Release, SBOM ok. Release PR #223 (CHANGELOG) mergeado con bypass admin (0 checks por diseño, igual que #221).
 - **Pendiente:** `vantadb-node` (nunca publicado; EST-11), binaries (nunca construidos; parity 0.6.1 = solo wheels), release PR #225 (v0.7.1 acumulando — no mergear sin decisión).
+- **Actualización 2026-12-17 (FIND-981):** el pendiente de `vantadb-node` quedó resuelto después de esta entrada: está en npm como `0.9.0` (`latest`) desde `2026-10-20T07:20:44Z`; `0.10.0` todavía no (E404) y el placeholder `0.0.0-stage` sigue listado (FIND-454). Evidencia in-repo: `docs/dev/workflow/PUBLISH.md:544` · `docs/dev/tasks/complete/FIND-474.md:18`.
 - **Commit:** `58a41ad8` + `2d4d24bf` (main)
 
 ### Fix mojibake CHANGELOG 0.7.0 (PR #226)
