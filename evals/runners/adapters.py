@@ -25,7 +25,9 @@ Systems and pinned versions (protocol §Systems — verified against official do
     needs Neo4j/FalkorDB + LLM keys).
   * Letta (`letta==0.33.8`) — an agent harness (agent-managed memory: MemFS +
     dreaming), not a put/search store; the contract does not map. Skipped with a
-    documented rationale (QA-level protocol deferred, FIND).
+    documented rationale: its only fair protocol is QA-level (LLM-in-the-loop
+    agent + judge) and no model is available offline here; the live run is the
+    lane owner's.
   * BEAM (`mohammadtavakoli78/BEAM`, ICLR 2026, MIT) — external dataset, not an
     installed system: ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` per
     conversation (1M track), above this repo's largest artifact (≤2.4 MB), and
@@ -464,8 +466,15 @@ class LettaStore:
     Letta 0.33.x (self-hosted `letta --backend local` or Letta Cloud) manages
     memory INSIDE the agent loop (memory blocks, git-versioned MemFS, dreaming)
     behind a model provider. There is no ingest-text → retrieve-by-similarity
-    primitive to map onto the harness contract, and no provider is available in
-    this environment. A QA-level (LLM-in-the-loop) protocol is deferred (FIND).
+    primitive to map onto the harness contract.
+
+    Limit (measured 2026-12-17): QA-level is LLM-in-the-loop by definition (the
+    agent answers; an LLM judge grades) → NOT executable offline here: `letta`
+    is not installed and no model provider is configured. The only offline
+    coverage is this documented skip (asserted by `head_to_head.py --self-test`).
+    A fake agent + fake judge would exercise plumbing only and certify no metrics
+    (vacuous pass) — deliberately not added. The live QA-level run is the lane
+    owner's; no Letta metric is claimed.
     """
 
     name = "letta"
@@ -475,8 +484,9 @@ class LettaStore:
         raise RunnerSkipped(
             "letta",
             "agent harness (agent-managed memory: MemFS/dreaming), not a put/search "
-            "store — contract does not map; needs a model provider (none here). "
-            "QA-level protocol deferred (FIND)",
+            "store — contract does not map; QA-level protocol is LLM-in-the-loop "
+            "(agent + judge), not runnable offline (no provider here); live run is "
+            "the lane owner's",
         )
 
 
@@ -542,7 +552,7 @@ def check_availability(mem0_mode: str = "raw") -> list[dict]:
             else:
                 out.append({"system": name, "status": "ok", "reason": "", "version": _pkg_version("zep-cloud")})
         elif name == "letta":
-            out.append({"system": name, "status": "skip", "reason": "agent harness — store contract does not map; needs provider (see README)", "version": _pkg_version("letta")})
+            out.append({"system": name, "status": "skip", "reason": "agent harness — store contract does not map; QA-level (LLM-in-the-loop) not runnable offline without a model provider (see README)", "version": _pkg_version("letta")})
         elif name == "beam":
             out.append({"system": name, "status": "skip", "reason": "external dataset (MIT; ~4.6 MB chat.json + ~4.3 MB chat.pickle per conversation) — local download only, never CI (evals/data/README.md); full runner: FIND-677", "version": ""})
     return out
