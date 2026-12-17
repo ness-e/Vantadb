@@ -14,7 +14,9 @@ engine, VantaDB enforces a split Continuous Integration architecture.
 
 ## CI Workflow Inventory
 
-VantaDB has **21 active workflow files** in `.github/workflows/`. Each workflow is documented below.
+VantaDB has **20 active workflow files** in `.github/workflows/`. Each workflow is documented below.
+That number is not prose: the inventory gate of `docs-gates.yml` greps it and compares it with
+`find .github/workflows -maxdepth 1 -name '*.yml' | wc -l`, so it changes in the same commit as the tree.
 See `docs/dev/workflow/README.md` (inventory) and `docs/dev/workflow/TRIGGERS.md` (trigger matrix -
 source of truth is each file's `on:` block; matrix covers active files).
 
@@ -63,7 +65,7 @@ governance semantics are excluded from the default fast lane.
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `fmt`                | Format Check — `cargo fmt --check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `clippy`             | Clippy Lints — `cargo clippy -- -D warnings`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `test`               | Tests (Linux) — nextest audit profile. **The only _required_ lane built with `encryption` (FIND-1015):** 169 tests exist _only_ with the feature (`src/lib.rs:62`→`crypto`, `backends/mod.rs:6`→`kv_crypto`, `storage/engine/tests/mod.rs:27`→`encryption`, two whole-file test files, the inline `#[cfg(all(test, feature = "encryption"))]` modules and 20 per-test gated) and they gated nothing: `miri` (`:1609/:1651`) compiles the feature but filters by the `miri` test name, and CERT (`snapshot-certification.yml:259,:264,:313`) runs a 14-test slice, path-filtered and not required. 149 tests now gate. Cost: **+1.5-4 min once** (`aes-gcm` + `ring` if absent + the rebuild of `vantadb` and `vantadb-server`) and **≤1 min warm**; a dedicated job would cost **+6-12 min per push** (1.5-3 min of setup plus a cold graph or cache thrash on `linux-stable`). Windows/macOS keep the plaintext combination on purpose: 4 `cfg(not(feature = "encryption"))` tests (`index/serialize/file.rs:964`, `src/server/bootstrap.rs:1106`) assert the "encrypted file without the feature" path. **Además, desde 2026-12-06 dos steps `Feature-gated suite — …` ejecutan las suites que ningún gate corría:** los 2 tests del witness ERR-011 (`chaos_migration`, `FIND-1017`) y los 13 de la TUI (`FIND-1006`), sobre una única huella de features (`tui,failpoints`, **+31** crates normales medidos con `cargo tree`: 132→163). Son **dos invocaciones** a propósito: el review de `FIND-1006` probó que con una sola unión `--no-tests=fail` sólo cubre la unión (`1 passed`, exit 0 con la otra mitad vacía), así que cada suite tiene su `-E` y su `--no-tests=fail` (~2 s de arranque extra, cero compilación). Verificado por ejecución: `Summary 15 tests run: 15 passed`, **12.178 s**; el fingerprint nuevo recompila la lib y re-linkea los 106 targets de test (~**+1.5-4 min once**, análogo `FIND-1015`; medir en el primer run verde) |
+| `test`               | Tests (Linux) — nextest audit profile. **The only *required* lane built with `encryption` (FIND-1015):** 169 tests exist *only* with the feature (`src/lib.rs:62`→`crypto`, `backends/mod.rs:6`→`kv_crypto`, `storage/engine/tests/mod.rs:27`→`encryption`, two whole-file test files, the inline `#[cfg(all(test, feature = "encryption"))]` modules and 20 per-test gated) and they gated nothing: `miri` (`:1609/:1651`) compiles the feature but filters by the `miri` test name, and CERT (`snapshot-certification.yml:259,:264,:313`) runs a 14-test slice, path-filtered and not required. 149 tests now gate. Cost: **+1.5-4 min once** (`aes-gcm` + `ring` if absent + the rebuild of `vantadb` and `vantadb-server`) and **≤1 min warm**; a dedicated job would cost **+6-12 min per push** (1.5-3 min of setup plus a cold graph or cache thrash on `linux-stable`). Windows/macOS keep the plaintext combination on purpose: 4 `cfg(not(feature = "encryption"))` tests (`index/serialize/file.rs:964`, `src/server/bootstrap.rs:1106`) assert the "encrypted file without the feature" path. **Además, desde 2026-12-06 dos steps `Feature-gated suite — …` ejecutan las suites que ningún gate corría:** los 2 tests del witness ERR-011 (`chaos_migration`, `FIND-1017`) y los 13 de la TUI (`FIND-1006`), sobre una única huella de features (`tui,failpoints`, **+31** crates normales medidos con `cargo tree`: 132→163). Son **dos invocaciones** a propósito: el review de `FIND-1006` probó que con una sola unión `--no-tests=fail` sólo cubre la unión (`1 passed`, exit 0 con la otra mitad vacía), así que cada suite tiene su `-E` y su `--no-tests=fail` (~2 s de arranque extra, cero compilación). Verificado por ejecución: `Summary 15 tests run: 15 passed`, **12.178 s**; el fingerprint nuevo recompila la lib y re-linkea los 106 targets de test (~**+1.5-4 min once**, análogo `FIND-1015`; medir en el primer run verde) |
 | `test-windows`       | Tests (Windows) — nextest ci-windows profile                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `test-macos`         | Tests (macOS) — nextest audit profile                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `msrv`               | MSRV Check (1.94.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -98,7 +100,7 @@ governance semantics are excluded from the default fast lane.
 **A ThreadSanitizer job runs in CI again, and this time it can carry a verdict.** The lane was
 retired because, without `-Zbuild-std`, it could not adjudicate a single one of its 243 reports. It
 is back with an instrumented `std`, which is what closes that blindness. The history below is kept
-because it is the _reason_ the job now looks the way it does — what was measured, why the instrument
+because it is the *reason* the job now looks the way it does — what was measured, why the instrument
 was blind, and why a suppression file alone could not fix it. The procedure that is actually
 implemented follows in [§ How the lane comes back](#how-the-lane-comes-back-implemented-2026-11-28).
 
@@ -117,9 +119,9 @@ engine:
 | 8       | tokio `blocking::pool`: 7 shutdown (`ThreadManagementState::begin_shutdown`), 1 spawn (`VecDeque::push_back_mut`)                          | a `std::sync::Mutex` doing its job, invisibly                          |
 | 1       | `OnceLock<DistanceKernels>` init (`kernels.rs:275`)                                                                                        | the futex-based `Once`                                                 |
 
-Note what that table does _not_ say. 67 of the 243 reports do carry `vantadb::` frames — the drop
+Note what that table does *not* say. 67 of the 243 reports do carry `vantadb::` frames — the drop
 chain of `FjallBackend`/`StorageEngine`, `gc::spawn_memory_ttl_sweeper`, the test bodies — but in
-every one the _conflicting pair_ is `free`/`Atomics`/`MaybeUninit` in `std`. A real double-free or
+every one the *conflicting pair* is `free`/`Atomics`/`MaybeUninit` in `std`. A real double-free or
 use-after-free in `FjallInner`'s teardown would print the same shape, and with `std` uninstrumented
 TSan cannot tell them apart. That is the reason to retire the lane, not evidence that the engine is
 race-free.
@@ -127,29 +129,29 @@ race-free.
 **Root cause — the lane cannot see any synchronization.** TSan learns about synchronization from two
 sources: libc interception (`pthread_mutex_lock`) and compile-time instrumentation of atomics.
 VantaDB's synchronization arrives by neither route. Rust's `std::sync::Mutex`, `Once`/`OnceLock` and
-`Arc` refcounts are futex- and atomic-based _inside `std`_; `std` is not instrumented here (no
+`Arc` refcounts are futex- and atomic-based *inside `std`*; `std` is not instrumented here (no
 `-Zbuild-std`, it ships precompiled); and a futex is not a `pthread_mutex`, so the libc interceptor
 never fires. The log says it directly: the stack runs through
-`<std::sys::sync::once::futex::Once>::call`. The Rust Unstable Book is explicit — _"Using it without
-instrumenting all the program code can lead to false positive reports"_, and _"It is strongly
+`<std::sys::sync::once::futex::Once>::call`. The Rust Unstable Book is explicit — *"Using it without
+instrumenting all the program code can lead to false positive reports"*, and *"It is strongly
 recommended to combine sanitizers with recompiled and instrumented standard library, for example
-using cargo `-Zbuild-std` functionality"_
+using cargo `-Zbuild-std` functionality"*
 ([`sanitizer`](https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/sanitizer.html)).
 
 **Why a suppression file alone could not fix it.** The mechanism itself works: `race:` is matched
-against function _and_ file names of the reporting stack and of the previous-access stack, the
+against function *and* file names of the reporting stack and of the previous-access stack, the
 string being a substring with `*` implied (see
 [ThreadSanitizerSuppressions](https://github.com/google/sanitizers/wiki/ThreadSanitizerSuppressions)
 and `IsSuppressed` in
 [`tsan_suppressions.cpp`](https://github.com/llvm/llvm-project/blob/main/compiler-rt/lib/tsan/rtl/tsan_suppressions.cpp)).
 Two things blocked it, and neither is the format.
 
-_The list expires faster than a nightly cycle._ FIND-714's two entries were loaded by this very run
+*The list expires faster than a nightly cycle.* FIND-714's two entries were loaded by this very run
 — `Using suppressions: …/tsan-suppressions.txt (2 entries)` — and scored `suppression hits: 0`
 within ~24 h, because libtest replaced its event channel with a different internal type.
 `suppression hits` exists to make that rot visible, and it did its job.
 
-_Some signatures can only be named by naming engine types._ Per-family tokens do exist
+*Some signatures can only be named by naming engine types.* Per-family tokens do exist
 (`test::run_test::{closure#0}` would cover 176), but warn #42 — the 42nd `WARNING` in that
 partition's log — carries no harness and no dependency frames at all:
 
@@ -170,7 +172,7 @@ disk. A green reachable only by naming engine and storage types is the `race:std
 FIND-227 rejected, one level down — and it has to be re-earned every time those internals move,
 which the 24-hour expiry already demonstrated.
 
-That analysis is about the _fix_, not about the file. The rebuilt lane does ship a suppression file,
+That analysis is about the *fix*, not about the file. The rebuilt lane does ship a suppression file,
 but it ships one entry per class instead of one per report, and the fix it relies on is the
 instrumentation: an instrumented `std` sees its own futexes, which is why those classes are expected
 to score zero hits. A file that names engine types would still be the failure above; a file that
@@ -192,7 +194,7 @@ in `.github/workflows/ci-rust.yml` does — one job, one leg, Linux x64 only.
 
 **The suppressions file is `.github/tsan-suppressions.txt`, one entry per CLASS, never per report.**
 TSan matches a suppression as a substring (with `*` implied, `^`/`$` anchoring the whole name)
-against function _and_ file names of the reporting stack and, for races, of the previous-access
+against function *and* file names of the reporting stack and, for races, of the previous-access
 stack. The four entries are the four measured classes — libtest's own `Arc<Mutex<…>>` plumbing (176
 of the 243), the `std::sync::Mutex` futex path (58 + 8), the `Once`/`OnceLock` futex init (1, warn
 #42) and `Arc` refcounts (the drop path) — each with its reason written in the file.
@@ -269,7 +271,7 @@ que ya existía como informativo desde `FIND-967`:
 | Por qué no `semver-checks` en `develop` | **14.6 min** de runner por push (cifra del propio workflow, `ci-rust.yml:447`) compilando dos revisiones — y contra `v0.9.0` **daría verde igual**: `develop` ya es `0.10.0` y el tool deriva el bump del par de versiones (`Checking vantadb v0.9.0 -> v0.10.0 (major change)` → `no semver update required`, `FIND-960`). 14.6 min para no decir nada |
 | Por qué no se gatea el acumulado        | `--base v0.9.0` mide **217 breaking / 855 additive** (2026-12-06): pre-release el acumulado siempre es breaking ⇒ rojo permanente, el ruido que motivó el scope a `main`. Se juzga el delta del cambio                                                                                                                                                  |
 
-**Bypass declarado:** el gate pide _registro_, no calidad del registro — un PR puede escribir una
+**Bypass declarado:** el gate pide *registro*, no calidad del registro — un PR puede escribir una
 línea de prosa cualquiera en `docs/api/COMPATIBILITY.md` y pasar. Lo que **no** pasa es un toque
 vacío (`--diff-filter=AM` + «una línea añadida con contenido», verificado en bash: `+   ` y `+\t`
 dan 0, `+texto` da 1, el header `+++` no cuenta). Cerrar del todo la calidad exige parsear la tabla
@@ -310,7 +312,7 @@ implements the two-tier split documented in this file (Fast Gate vs Heavy Certif
 changes only together with `certification.yml`.
 
 **Coverage contract for every exclusion (FIND-1036).** An exclusion is a claim that the binary is
-exercised _elsewhere_. The claim is only true if a named lane executes it, so every excluded binary
+exercised *elsewhere*. The claim is only true if a named lane executes it, so every excluded binary
 maps here to the lane that runs it and when:
 
 | Lane | When | Excluded binaries it executes |
@@ -384,7 +386,7 @@ on every push to `develop`.
   compile figure attributable and is the conservative side, it is **not** the gate's setting,
   which is `$Jobs`): **184.6 s of test execution**, 126/126 passed, 0 skipped — plus **461 s of
   compilation** when the test targets are stale (646.3 s wall from a cold-ish target;
-  `cargo nextest list` of the _package_ alone, which builds all 25 test targets, was 312.9 s).
+  `cargo nextest list` of the *package* alone, which builds all 25 test targets, was 312.9 s).
 - **Verdict against the ~3 min budget: it does not fit.** 184.6 s of execution with no compilation
   is already at the ceiling, and every lane pays it on every `src/**`-and-mcp push. The guard stays
   (an excluded guard is the defect this entry exists for), so the alternative is a **dedicated
@@ -645,8 +647,8 @@ non-blocking. If Owner chooses A, promote only subset that keeps `<5` cold (e.g.
 invariant to `~8 min`, bump `ci-rust.yml:clippy`/`test` `timeout-minutes` and `dev-tools/verify.ps1`
 comments.
 
-_STABLE-08 measurement recorded 2026-08-27, branch `test/default-all` (local simulation, not
-pushed). `Cargo.toml` revert before STABLE-09; `Cargo.lock` delta 0 (already members)._
+*STABLE-08 measurement recorded 2026-08-27, branch `test/default-all` (local simulation, not
+pushed). `Cargo.toml` revert before STABLE-09; `Cargo.lock` delta 0 (already members).*
 
 ### Experimental Suite
 
@@ -709,11 +711,11 @@ read from `gh api .../runs/<id>/jobs`):
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory_concurrency` | **Already green — no change.** Not retired: it is the concurrency gate Regla 8 requires.                                                                                                                                                                    | `success` on all 25 scheduled runs since 2026-11-06 (e.g. run 45388973797, 11:57:56 → 12:06:32). Job body is identical to the pre-consolidation `heavy-certification.yml` (only `timeout-minutes` 120→180 differs), so the fix landed in code/tests, not CI (candidates in the original red window: `6b8002c1c`, `23c594f4f`, `8aad0cac1` on `tests/edge_cases.rs` — batch 1 of this job). Exact commit not isolable: the deleted workflow's runs are no longer enumerable.                                |
 | `other_heavy`        | **Fixed (CI).** TBH-01 gate scoped to the dataset this job consumes and moved after the download.                                                                                                                                                           | Failure was `=== verify_datasets: 5 missing / 5 expected ===` + exit 1 at 11:59:58, i.e. before the step that provides GloVe-100. The 5-dataset gate was unsatisfiable on a hosted runner (SIFT-1M / GloVe-300 / ground-truth subsets belong to the opt-in `sift-validation` / `competitive-bench` jobs). `scripts/verify_datasets.sh` keeps its exit 0/1 contract for local and opt-in use.                                                                                                               |
-| `mutation_test`      | **Fixed (CI) + re-categorized `INFORMATIONAL`** _(superseded by FIND-717, which turned it into a gate on a pinned surface — see the row above and §"FIND-717")_. Invalid action pin replaced; the step now produces an inventory instead of a fake "score". | It died in "Set up job" every run: `Unable to resolve action actions/upload-artifact@4e7e4d1bb8e5ae8b5b8e6dad68a47e8afbd4d76a` — that SHA does not exist (v4.5.0 is `6f51ac03…`; the repo-wide valid pin is `cf430e03…` = v7.0.2). Second defect: `--check` only cargo-checks mutants ("don't actually run the tests") and `--output-json` is not a flag, so even with a valid pin the step would have exited non-zero (cargo-mutants maps a clap usage error to `ExitCode::Usage` = 1) and the trailing ` |     | true` would have turned the job **green with no artifact**. |
+| `mutation_test`      | **Fixed (CI) + re-categorized `INFORMATIONAL`** *(superseded by FIND-717, which turned it into a gate on a pinned surface — see the row above and §"FIND-717")*. Invalid action pin replaced; the step now produces an inventory instead of a fake "score". | It died in "Set up job" every run: `Unable to resolve action actions/upload-artifact@4e7e4d1bb8e5ae8b5b8e6dad68a47e8afbd4d76a` — that SHA does not exist (v4.5.0 is `6f51ac03…`; the repo-wide valid pin is `cf430e03…` = v7.0.2). Second defect: `--check` only cargo-checks mutants ("don't actually run the tests") and `--output-json` is not a flag, so even with a valid pin the step would have exited non-zero (cargo-mutants maps a clap usage error to `ExitCode::Usage` = 1) and the trailing ` |     | true` would have turned the job **green with no artifact**. |
 
 **Category rule for this job (`mutation-test`):** it is a **gate** since FIND-717, so it carries no
 `continue-on-error` and no `|| true` (Regla 2); `if-no-files-found: error` keeps the "green but did
-nothing" mode closed. What changed is what it _measures_: `--check` never ran a test (it only
+nothing" mode closed. What changed is what it *measures*: `--check` never ran a test (it only
 cargo-checks each mutant), so the old job could not produce a mutation score even with a valid
 action pin. Contract and numbers: §"FIND-717 — the mutation gate, and what it does not cover".
 
@@ -882,14 +884,14 @@ recovery surfaces in ≤24h instead of ≤7d:
 The `default-filter` of `.config/nextest.toml` excludes 55 heavy binaries by name (the full
 lane contract for all of them is §"Structural exclusions"; this ledger keeps the test-count detail
 for the seven it tracked). For six of them
-the exclusion was _documented but never measured_: nobody had counted how many tests they hold, or
+the exclusion was *documented but never measured*: nobody had counted how many tests they hold, or
 whether a healthy lane runs them at all. Counted on 2026-11-26 against `gh`, the answer is **154
 tests in the six binaries, of which 118 (77 %) had no lane that executes them** — **0 after
 `FIND-766`**, in three steps: `FIND-768` recovered the 14 that `snapshot_certification`'s selector
 silently skipped, `FIND-767` wired the 6 of `security_audit`, and `FIND-766` took the remaining 98
 (96 `cli_tests` + 2 benchmarks) out from behind a dataset gate they never consumed. A seventh row,
 `chaos_migration`, did not come from that count: it joined on 2026-12-06 with `FIND-1017`, because
-its exclusion had _one_ lane (weekly) and none in development. "Wired", not "measured": none of the
+its exclusion had *one* lane (weekly) and none in development. "Wired", not "measured": none of the
 three has produced a run at the time of writing, so the rows of those three below state what the
 lane now selects, and the task file of each one says what is still unproven. No row says "does not
 run" any more — that is the whole point of the ledger.
@@ -1046,17 +1048,31 @@ aggregate vs per-runner binding measurement — is decided in
 
 ### 3. Docs Gate (`docs-gates.yml`)
 
-Gate de documentación (no existe `gate-docs.yml` ni `gate-docs-21.yml`): `markdownlint-cli2` sobre
-`docs/**`, `check-links`, gate de frontmatter/orphans (`scripts/docs/check-docs.mjs`), el gate de
-inventario de workflows (compara el número declarado aquí contra `.github/workflows/`) y el guard de
-documentación de release. Corren en push/PR a `main`+`develop` que toquen docs, scripts o workflows.
-**En `pull_request` ya NO hay filtro de `paths`** (`FIND-765`): un workflow que no dispara no
-reporta nada, y sus tres jobs son _required_ en `develop` — un PR que sólo tocara ficheros fuera del
-filtro quedaba con esos contexts en `Expected` para siempre. El filtro de `push` se conserva (21
-patrones).
+Gate de documentación (no existe `gate-docs.yml`; el workflow real es `docs-gates.yml` y
+`gate-docs-21.md` es un runbook histórico): links internos, frontmatter/orphans
+(`scripts/docs/check-docs.mjs`), índices generados, estructura, `markdownlint-cli2` con baseline 0,
+superficie de API pública, ejemplos Python, docstrings, secretos, rustdoc y doctests, más los gates de
+versión (API/packaging/manifests) y el inventario de workflows (compara el número declarado en este
+fichero contra `.github/workflows/`). Los jobs son los del fichero y no se enumeran acá (una lista
+copiada envejece): ver `docs/dev/workflow/gate-docs-21.md` y
+`rg -n '^  [a-z][a-z0-9-]*:$' .github/workflows/docs-gates.yml`.
+
+Corren en push/PR a `main`+`develop` **sin filtro de `paths:`** (`FIND-765` en `pull_request`,
+`FIND-816` en `push`): un workflow que no dispara no reporta nada, y sus contexts *required* quedan en
+`Expected` para siempre. Los patrones de scope viven ahora en el `env.PATTERNS` del job
+`docs-scope`, que decide si corren los 3 jobs caros (`doc-examples`, `doctests`, `rustdoc`). También
+corre en schedule semanal y dispatch.
+
+**Required checks:** los decide el ruleset de GitHub, no el repo. De este workflow hoy son required 4
+en `develop` (`Internal links resolve`, `Frontmatter schema, kind agreement, orphans`, `Generated
+indexes are current`, `Generate API reference (rustdoc)`) y 7 en `main` (los 4 + `Check npm package
+versions match workspace`, `Check API Docs Version`, `actionlint (workflows lint + inventory
+gate)`). Se leen con
+`gh api repos/ness-e/Vantadb/rulesets/<id> --jq '[.rules[]|select(.type=="required_status_checks")|.parameters.required_status_checks[].context]'`;
+agregarlos o quitarlos es acción del owner (patrón `FIND-1012`).
 
 **`ci-rust.yml` quedó igual** (`FIND-770`): `paths` fuera de `on.pull_request`, `on.push` con sus 24
-intactos, y el filtro **dentro** con un job `rust-scope` _fail-open_ que alimenta la guarda de
+intactos, y el filtro **dentro** con un job `rust-scope` *fail-open* que alimenta la guarda de
 `clippy`/`semver-checks`/`public-api-snapshot`; los **9** jobs con `needs: clippy` se omiten por
 dependencia. Así los **14** contexts de `develop` se reportan siempre. Coste medido del arreglo:
 **~570 s (6,3 %)** frente a los **9062 s / 69 min** que costaría quitar el filtro sin más. El
