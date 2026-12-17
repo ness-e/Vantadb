@@ -35,6 +35,17 @@ canonical paths are:
 AGENTS.md CI/Hooks table and this policy reconcile at the next docs sync: Regla 3 ("docs al día") is
 enforced mechanically by the docs-coverage gate, not by convention.
 
+**`--build-jobs` in the local gate is derived, not fixed (FIND-951).** `dev-tools/verify.ps1`
+computes `$Jobs` once (`:380`) as `min(logical cores, 4)` at ≥ 16 GB of installed RAM (at most 2
+at ≥ 4 GB, else 1), then caps it by *free* RAM (`:388-390`): under 6 GB free → 1, under 10 GB → at most 2.
+All five nextest invocations use it (`:525` core suite, `:563` the command it prints when
+downstream does not run, `:578` downstream, `:679` downstream rerun, `:705` public API) and every
+run prints `j=<n> (free <n>GB)`. Two limits are declared on purpose: free RAM is a snapshot, not
+the commit limit (the abort it guards against is `FIND-956`'s), and `-j 1` in the consumo guard
+(`cargo check --benches`, `:736`) is fixed with its own reason (R4: `check` does no codegen or
+linking). The two `--build-jobs 1` commands that remain in this file are measurements, not the
+gate's setting: the `mcp_tests` cost entry (§1, below) and the coverage command (§Coverage).
+
 ### 1. Fast Gate (`ci-rust.yml`)
 
 The fast gate is triggered automatically on every pull request and push to the `main` branch.
@@ -369,7 +380,9 @@ on every push to `develop`.
   population.
 - **Cost, measured 2026-11-30**
   (`cargo nextest run -p vantadb-mcp --test mcp_tests --profile audit --build-jobs 1`, Windows,
-  `test-threads = 2`): **184.6 s of test execution**, 126/126 passed, 0 skipped — plus **461 s of
+  `test-threads = 2`; the `1` belongs to this measurement — a serial build keeps the 461 s
+  compile figure attributable and is the conservative side, it is **not** the gate's setting,
+  which is `$Jobs`): **184.6 s of test execution**, 126/126 passed, 0 skipped — plus **461 s of
   compilation** when the test targets are stale (646.3 s wall from a cold-ish target;
   `cargo nextest list` of the _package_ alone, which builds all 25 test targets, was 312.9 s).
 - **Verdict against the ~3 min budget: it does not fit.** 184.6 s of execution with no compilation
@@ -959,6 +972,11 @@ cargo llvm-cov nextest --profile audit -p vantadb \
   -E "not test(/deserialize_absurd_node_count/) and not test(/test_search_with_bizarre_text_query/) and not test(/test_malformed_payload_extremely_large/)" \
   --json --output-path <target-dir>/coverage-report.json
 ```
+
+`--build-jobs 1` is the flag `dev-tools/coverage-budget.ps1:77` (the nightly job) runs: coverage
+is a report compared against a baseline measured with this exact command, the job budget is
+60 min, and wall time is not what it gates. Raising it is a new measurement, not a default to
+inherit.
 
 Without re-running tests, the JSON can be re-generated from collected profdata with
 `cargo llvm-cov report --json --output-path <target-dir>/coverage-report.json`.
