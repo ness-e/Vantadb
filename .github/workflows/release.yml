@@ -130,9 +130,23 @@ jobs:
           # Ademas la seleccion es determinista: se ordena por createdAt
           # descendente y se toma el PR abierto mas reciente (no el [0]
           # arbitrario que devuelva la API).
-          PR_BRANCH=$(gh pr list --state open --base main --json headRefName,createdAt --jq '[.[] | select(.headRefName | test("^release-plz-[0-9]{4}-"))] | sort_by(.createdAt) | reverse | .[0].headRefName // empty')
+          # FIND-449/AUD-13: release-plz puede legítimamente no abrir PR (nada que
+          # releasear), así que esto NO falla el run. Pero tampoco es un skip mudo:
+          # 3 intentos con 10 s entre ellos (propagación del PR) y, si sigue vacío,
+          # un warning visible.
+          PR_BRANCH=""
+          for attempt in 1 2 3; do
+            PR_BRANCH=$(gh pr list --state open --base main --json headRefName,createdAt --jq '[.[] | select(.headRefName | test("^release-plz-[0-9]{4}-"))] | sort_by(.createdAt) | reverse | .[0].headRefName // empty')
+            if [ -n "$PR_BRANCH" ]; then
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Attempt $attempt/3: no open release-plz PR yet; retrying in 10s..."
+              sleep 10
+            fi
+          done
           if [ -z "$PR_BRANCH" ]; then
-            echo "No open release-plz PR branch found; skipping manifest sync."
+            echo "::warning::No open release-plz PR found after 3 attempts; skipping manifest sync. If a Release PR was expected, check the release-plz-pr job output."
             exit 0
           fi
           echo "Checking out Release PR branch: $PR_BRANCH"

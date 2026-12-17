@@ -22,14 +22,14 @@
 //
 // USAGE / EXIT CODES
 //   node scripts/docs/check-npm-versions.mjs [--json] [--self-test]
-//   0 = every tracked package is in sync (or at a documented never-published version)
+//   0 = every tracked package is in sync with the workspace version
 //   1 = GATE FAILED — a tracked package drifted from the workspace version
 //   2 = cannot evaluate (Cargo.toml or workspace version unreadable) — NOT a pass
 
 import { readFileSync } from "node:fs";
 import { abs } from "./lib.mjs";
 
-// --------------------------------------------------------------------- policy
+// -------------------------------------------------------------------- targets
 
 const WORKSPACE_MANIFEST = "Cargo.toml";
 
@@ -40,11 +40,10 @@ const WORKSPACE_MANIFEST = "Cargo.toml";
  * the silent skip this gate exists to prevent. Keep the list explicit and small.
  */
 export const TARGETS = [
-  { name: "vantadb", path: "vantadb/ts/package.json", policy: "workspace" },
+  { name: "vantadb", path: "vantadb/ts/package.json" },
   {
     name: "mcp-server",
     path: "server.json",
-    policy: "workspace",
     // server.json carries a top-level "version" (same shape the parser reads)
     // that must track the workspace version
     // (docs/user/operations/MCP_REGISTRY.md). No silent-skip risk — the
@@ -94,7 +93,6 @@ export function parsePackageVersion(text) {
  */
 export function evaluate({ workspace, packages }) {
   const failures = [];
-  const notes = [];
   const rows = [];
 
   for (const p of packages) {
@@ -113,12 +111,6 @@ export function evaluate({ workspace, packages }) {
       });
     } else if (found === workspace) {
       status = "ok";
-    } else if (p.policy === "never-published" && (p.neverPublished ?? []).includes(found)) {
-      status = "ok-lagging";
-      notes.push(
-        `${p.path}: ${found} is a documented never-published version — allowed until its first ` +
-          `release, when it must match the workspace version (${expected})`,
-      );
     } else {
       status = "fail";
       failures.push({
@@ -136,7 +128,7 @@ export function evaluate({ workspace, packages }) {
     rows.push({ name: p.name, path: p.path, found, expected, status });
   }
 
-  return { workspace, rows, failures, notes, pass: failures.length === 0 };
+  return { workspace, rows, failures, pass: failures.length === 0 };
 }
 
 // -------------------------------------------------------------------- runtime
@@ -175,10 +167,6 @@ function printReport(result) {
     const suffix = r.status === "fail" ? `  (expected ${r.expected})` : "";
     console.log(`${mark} ${r.path}: ${r.found ?? "(unreadable)"}${suffix}`);
   }
-  if (result.notes.length) {
-    console.log("");
-    for (const n of result.notes) console.log(`note: ${n}`);
-  }
   console.log("");
   if (result.pass) {
     console.log(
@@ -193,7 +181,6 @@ function printReport(result) {
     console.log("How to fix: bump the npm manifest(s) above to the workspace version in the SAME");
     console.log("PR that bumps it — the release-plz Release PR (docs/dev/workflow/PUBLISH.md).");
   }
-  for (const n of result.notes) emit("notice", n);
 }
 
 function failHard(message) {
@@ -223,13 +210,7 @@ function selfTest() {
     if (!cond) throw new Error(msg);
   };
 
-  const tsPack = { name: "vantadb", path: "vantadb/ts/package.json", policy: "workspace" };
-  const nodePack = {
-    name: "vantadb-node",
-    path: "vantadb/native/package.json",
-    policy: "never-published",
-    neverPublished: ["0.7.0"],
-  };
+  const tsPack = { name: "vantadb", path: "vantadb/ts/package.json" };
 
   check("parse: [workspace.package] version wins over other keys", () => {
     const toml = [
@@ -254,8 +235,8 @@ function selfTest() {
     assert(parsePackageVersion('{"version":3}') === null, "non-string version");
     assert(parsePackageVersion("{}") === null, "missing version");
   });
-  check("gate: server.json at the workspace version passes (workspace policy)", () => {
-    const srv = { name: "mcp-server", path: "server.json", policy: "workspace" };
+  check("gate: server.json at the workspace version passes", () => {
+    const srv = { name: "mcp-server", path: "server.json" };
     const r = evaluate({ workspace: "0.8.0", packages: [{ ...srv, version: "0.8.0" }] });
     assert(r.pass, "expected pass");
     const r2 = evaluate({ workspace: "0.8.0", packages: [{ ...srv, version: "0.6.1" }] });
@@ -274,25 +255,13 @@ function selfTest() {
     assert(m.includes("0.7.0"), "must carry the found version");
     assert(m.includes("0.8.0"), "must carry the expected version");
   });
-  check("gate: node at a documented never-published version passes with a note", () => {
-    const r = evaluate({ workspace: "0.8.0", packages: [{ ...nodePack, version: "0.7.0" }] });
-    assert(r.pass, "expected pass");
-    assert(r.notes.length === 1 && r.notes[0].includes("never-published"), "expected one note");
-  });
-  check("gate: node at the workspace version passes silently", () => {
-    const r = evaluate({ workspace: "0.8.0", packages: [{ ...nodePack, version: "0.8.0" }] });
-    assert(r.pass && r.notes.length === 0, "expected silent pass");
-  });
-  check("gate: node at any OTHER stale version FAILS", () => {
-    const r = evaluate({ workspace: "0.9.0", packages: [{ ...nodePack, version: "0.6.0" }] });
-    assert(!r.pass, "expected fail");
-  });
   check("gate: one bad package fails the whole gate", () => {
+    const srv = { name: "mcp-server", path: "server.json" };
     const r = evaluate({
       workspace: "0.8.0",
       packages: [
         { ...tsPack, version: "0.7.0" },
-        { ...nodePack, version: "0.7.0" },
+        { ...srv, version: "0.8.0" },
       ],
     });
     assert(!r.pass && r.failures.length === 1, "only the ts package should fail");
