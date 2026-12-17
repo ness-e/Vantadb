@@ -2,8 +2,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use criterion::{criterion_group, criterion_main, Criterion};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use std::env;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::tempdir;
 use tokio::runtime::Runtime;
@@ -11,6 +14,17 @@ use vantadb::node::UnifiedNode;
 use vantadb::storage::StorageEngine;
 
 mod common;
+
+/// Zipf-like key over `1..=n`: a cubic skew of a uniform draw concentrates
+/// mass on low ids (the hot/cold pattern real workloads have), instead of a
+/// single fixed key that only ever exercises one node.
+/// ponytail: cubic inverse-CDF → density ∝ k^(-2/3) (Zipf exponent s≈2/3, not
+/// s≈1.2); upgrade to a rejection sampler if a heavier skew matters for the
+/// reported numbers.
+fn zipf_key(rng: &mut StdRng, n: u128) -> u128 {
+    let u: f64 = rng.random();
+    ((n as f64 * u.powi(3)).ceil() as u128).clamp(1, n)
+}
 
 fn run_stress_test(c: &mut Criterion) {
     let dir = tempdir().unwrap();
@@ -41,9 +55,15 @@ fn run_stress_test(c: &mut Criterion) {
     group.sample_size(10);
 
     group.bench_function("Point Lookup Valido", |b: &mut criterion::Bencher| {
+        // Mixed hot/cold key set (Zipf skew), not one fixed id.
+        let mut rng = StdRng::seed_from_u64(42);
+        let lookup_keys: Vec<u128> = (0..1024)
+            .map(|_| zipf_key(&mut rng, num_nodes as u128))
+            .collect();
+        let idx = AtomicUsize::new(0);
         b.to_async(&rt).iter(|| async {
-            // Nodo que seguro existe, forzando fetch real
-            let _ = black_box(storage.get(500).unwrap());
+            let key = lookup_keys[idx.fetch_add(1, Ordering::Relaxed) % lookup_keys.len()];
+            let _ = black_box(storage.get(key).unwrap());
         });
     });
 

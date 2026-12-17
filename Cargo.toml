@@ -305,6 +305,7 @@ required-features = ["async-ingestion"]
 [[bench]]
 name = "backend_compare"
 harness = false
+required-features = ["rocksdb"]
 
 [[bench]]
 name = "hnsw_recall_ef"

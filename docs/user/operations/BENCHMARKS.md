@@ -199,18 +199,15 @@ This benchmark compares query latency on a persisted dataset under `VantaFile` w
 <!-- PREFETCH_BENCHMARK_START -->
 | Metric | Without Prefetch (A) | With Prefetch (B) | Improvement (%) |
 | :--- | :--- | :--- | :--- |
-| **Average Latency** | 5.546 ms | 3.823 ms | **31.1%** |
-| **p50 Latency** | 5.018 ms | 3.793 ms | **24.4%** |
-| **p95 Latency** | 10.044 ms | 4.942 ms | **50.8%** |
-| **p99 Latency** | 15.568 ms | 5.672 ms | **63.6%** |
-| **Throughput (QPS)** | 180.3 qps | 261.6 qps | **+45.1%** |
+| **Average Latency** | 2.043 ms | 1.910 ms | **6.5%** |
+| **p50 Latency** | 1.807 ms | 1.865 ms | **-3.2%** |
+| **p95 Latency** | 3.065 ms | 2.718 ms | **11.3%** |
+| **p99 Latency** | 6.998 ms | 3.353 ms | **52.1%** |
+| **Throughput (QPS)** | 489.4 qps | 523.6 qps | **+7.0%** |
 <!-- PREFETCH_BENCHMARK_END -->
 
-> Re-measured 2026-10-29 (Windows 11 dev, Intel Core i5-1235U 12t, 31.78 GB RAM): 5k vectors × 128d, 100 queries, seed 42 (`python benchmarks/prefetch_comparison.py --size 5000 --queries 100`; Rust unit probe in `tests/prefetch_benchmark.rs`).
-> The previous table (≈1% deltas, p99 −1.3%) was two identical runs — the harness
-> set `VANTA_DISABLE_PREFETCH`, which the engine never read (renamed
-> `VANTADB_DISABLE_PREFETCH` in F3C); fixed + re-measured. Past numbers retracted.
-> **Caveat (v0.10.0):** since `PrefetchMode` defaulted to `Disabled` (`src/config.rs`), explicitly pass `VANTADB_PREFETCH=enabled` for the active arm when reproducing.
+> Re-measured 2026-12-17 (Windows 11 Pro, Intel Core i5-1235U 12t, 31.78 GB RAM; installed `vantadb` Python 0.9.0): 5k vectors × 128d, 100 queries, seed 42, warmup queries excluded, each arm in its own process (`python benchmarks/prefetch_comparison.py --size 5000 --queries 100`; Rust probe in `tests/prefetch_benchmark.rs`). On this hardware prefetch shows **no material benefit**: the deltas are run-to-run noise, and the arm order is fixed A→B (B inherits a warmer OS page cache), so a "no benefit" result is the conservative reading. Do not read single-run absolutes or the p99 delta: three runs on this host spread p99 from ~2.6 ms to ~42 ms depending on machine load.
+> The 2026-10-29 table (31.1% mean improvement) is **RETRACTED**: the harness never exported `VANTADB_PREFETCH=enabled` for the active arm, and the prefetch mode is a one-shot `OnceLock` read at open, so both arms measured the same (default `Disabled`) mode. Fixed in FIND-666: the harness sets the env before opening and runs each arm in its own process; warmup vectors are excluded from the measured set. The caveat that asked the operator to pass `VANTADB_PREFETCH=enabled` by hand is obsolete.
 
 ---
 
@@ -1690,7 +1687,7 @@ Reports: `metricas/memoria/memory_harness_report*.json` (gitignored — regenera
 | recall_all@5 / recall_any@5 by type | multi-session 0.579 / 0.942 · temporal-reasoning 0.693 / 0.913 · single-session-preference 0.700 / 0.700 · knowledge-update 0.903 / 0.944 · single-session-user 0.922 / 0.922 · single-session-assistant 0.982 / 0.982 | n=30–127 per type |
 | Query latency | **p50 1.459 ms · p95 1.984 ms · p99 2.446 ms** | 500 queries, single-thread, in-memory backend; raw latencies in the JSON |
 | Ingest | **110.0 QPS** — 23,867 sessions in 216.9 s (p50 8.52 ms/doc) | per-question namespaces |
-| Write fidelity (write-quality) | **1.0000** | 23,867/23,867 exact-key `memory.get`, payload byte-identical |
+| Write fidelity (write-quality) | **1.0000** †‡ | medido con el harness previo (espejo `_raw_sessions`, sin tocar `memory.get`): no prueba fidelidad de la DB |
 | Per-user isolation | **0 violations** / 2,500 hit checks | hits confined to the searched namespace + session set |
 | Token-economy (proxy: whitespace words) | **p50 10,483 / p99 13,856 retrieved tokens per query** (accuracy+tokens pairs in the JSON) | no tokenizer |
 | Abstention proxy (`_abs`, n=30) | 3/30 below τ=5.67 (value 0.10); false-alarm on answerable = 14/470 (2.98%) | retrieval-level proxy; QA-level abstention needs the LLM-judge report |
@@ -1700,7 +1697,16 @@ Reports: `metricas/memoria/memory_harness_report*.json` (gitignored — regenera
 
 | label | questions | recall_all@5 | recall_any@5 | write-quality | q p50/p99 (ms) | ingest QPS | ECE before → after |
 |---|---|---|---|---|---|---|---|
-| subset-5q | 5 (4 non-abs + 1 abs) | 1.0000 | 1.0000 | 1.0000 | 0.774 / 0.984 †† | 245.3 | 0.0000 → 0.0000 † |
+| subset-5q | 5 (4 non-abs + 1 abs) | 1.0000 | 1.0000 | 1.0000 †‡ | 0.774 / 0.984 †† | 245.3 | 0.0000 → 0.0000 † |
+
+†‡ **Retraída (FIND-666, 2026-12-17):** el harness previo cortocircuitaba en su espejo
+`_raw_sessions` (confidence 1.0) sin llamar a `memory.get`, así que las cifras de
+write-quality de §19 no prueban fidelidad de la DB. Con el harness corregido, la
+corrida estricta de 1 pregunta (2026-12-17) da **6/6** registros exact-key recuperados
+desde la DB y **47** sesiones chunked que no son verificables por exact-key (se
+reportan aparte, `chunked_not_checked`/`chunked_fallback_ok`). La re-corrida completa
+de 500q queda pendiente. El artefacto versionado `evals/results/recall_summary_2026-12-17.json`
+conserva la celda `write_quality` pre-FIND-666 (conocida inválida) hasta su regeneración.
 
 † degenerate: 20 pairs, all correct (4 questions × top-5) — the committed sub-sample
 is a reproducibility smoke, not a measurement sample.
@@ -3845,7 +3851,7 @@ $ci  = rg -o --no-filename -- '--bench [a-z0-9_]+' .github/workflows | % { ($_ -
 | Bench (`benches/<name>.rs`) | Class | Reason (what it measures · where it runs / why not) |
 |---|---|---|
 | `acorn_filtered_search` | Heavy | ACORN predicate-filtered HNSW latency + exact brute-force Recall@10 at 1–100 % selectivity. `certification.yml`, Light benchmarks (weekly). |
-| `backend_compare` | local-only | `StorageEngine` `put`/`get`/bulk, Fjall vs RocksDB, KV only (`VectorRepresentations::None`, no vector load). Needs `--features rocksdb` (`librocksdb-sys` + a C++ toolchain CI does not carry): manual comparison. |
+| `backend_compare` | local-only | `StorageEngine` `put`/`get`/bulk, Fjall vs RocksDB, with real vectors attached to every node. `required-features = ["rocksdb"]` (`librocksdb-sys` + a C++ toolchain CI does not carry): manual comparison (`cargo bench --features rocksdb --bench backend_compare`). |
 | `batch_existing_check` | Heavy | Per-node existence-probe cost in `batch_insert` (`fresh`, `overwrite`, `skip_existing_check`). `certification.yml` (weekly). |
 | `batch_txn_overhead` | local-only | Implicit WAL-transaction overhead (`Begin → Prepare → Commit`) in multi-chunk `batch_insert` on Fjall (`SyncMode::Never`, [ADR-0061](../../dev/architecture/adr/ADR-0061-implicit-batch-transactions.md)). Measured 2026-11-21: `n=3000` pre-T54 `112.9 ms` vs post `113.1`/`110.5 ms` (`p=0.92`, 0 % regression, gate `<10 %` PASS); `n=1000` `27.8 ms` vs `37.0–42.8 ms` (`p=0.11`, `tempdir`/Fjall variance on Windows). No CI baseline. |
 | `bench_concurrent` | Heavy | Read-only and 1-writer / T-readers (`T ∈ {1,4,8,16}`) throughput + per-thread p50/p99 over 10K × 128d. `certification.yml` (weekly). |
@@ -4028,7 +4034,7 @@ Every remaining benchmark and certification binary in the repository is cataloge
 | `glove_dimension_scale` (`tests/certification/glove_dimension_scale.rs`) | Heavy test source (pending `Cargo.toml` `[[test]]` wiring) | Dimensional scaling Recall@10 gates on real GloVe 100d (`>= 0.93`) and 300d (`>= 0.85`) |
 | `hardware_profiles` (`tests/certification/hardware_profiles.rs`) | Heavy test (`certification.yml` weekly) | `HardwareCapabilities` SIMD detection, scalar cosine fallback parity, and sustained RSS-drift guard |
 | `hybrid_retrieval_quality` & `hybrid_ranking_metrics` (`tests/certification/`) | Heavy tests (`certification.yml` weekly) | Deterministic functional assertions for BM25/vector/phrase/namespace isolation + `nDCG@10`/`MRR`/`Recall@10` sanity checks |
-| `benchmark_internal` & `benchmark_datasets` (`tests/`) | Heavy tests (`certification.yml` weekly) | 10K internal rebuild/search smoke and GloVe-100 dataset-loader gate (`TBH-01`) |
+| `benchmark_internal` & `benchmark_datasets` (`tests/`) | Heavy tests (`certification.yml` weekly) | 10K internal rebuild/search smoke (JSON report to `metricas/benchmark_internal_report.json`) and GloVe-100 dataset loader + HNSW self-recall@10 gate (`TBH-01`) |
 | `snapshot_certification` (`tests/core/snapshot_certification.rs`) | Mandatory CI (`snapshot-certification.yml`, [CI_POLICY.md](../../dev/operations/CI_POLICY.md)) | ~50 durability/correctness tests across plain, AES-256-GCM encrypted, and RocksDB snapshots with failpoints (`< 5s` hardlink guard) |
 | `evals/agent/run_eval.py` (`evals/agent/golden_cases.json`) | PR & Nightly CI (`nightly.yml` `agent-eval`) | Deterministic zero-LLM format, citation (`file:line`), and URL-resolution gate for internal review/research agent outputs |
 

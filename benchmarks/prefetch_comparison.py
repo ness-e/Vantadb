@@ -2,7 +2,15 @@
 """
 VantaDB Prefetch Performance Comparison Suite (SCALE-01c)
 Executes A/B testing on vector search latency with and without prefetching.
-Updates docs/BENCHMARKS.md with certified results.
+Updates docs/user/operations/BENCHMARKS.md with certified results.
+
+Methodology notes (why this script re-executes itself):
+  * The Rust core latches the prefetch mode in a process-global OnceLock on the
+    first `open` (src/index/graph/prefetch.rs), and the default is Disabled.
+    Setting VANTADB_PREFETCH after an open silently measures the same mode
+    twice, so each arm MUST run in its own process. The parent ingests once and
+    then spawns `--arm a` / `--arm b` children.
+  * Warmup uses dedicated vectors that are NOT part of the measured query set.
 """
 
 import argparse
@@ -12,7 +20,9 @@ import math
 import os
 import random
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 
 try:
@@ -22,6 +32,10 @@ except ImportError:
     print("Please build and install it first using:")
     print("  maturin develop --manifest-path vantadb-python/Cargo.toml --release")
     exit(1)
+
+# Canonical location (docs/BENCHMARKS.md does not exist).
+CANONICAL_BENCHMARK_DOC = os.path.join("docs", "user", "operations", "BENCHMARKS.md")
+NAMESPACE = "bench/prefetch"
 
 
 def generate_unit_vector(dim):
@@ -70,7 +84,7 @@ def print_progress_bar(current, total, prefix="", elapsed=0.0, bar_len=30):
 
 
 def update_benchmarks_markdown(markdown_path, results_table):
-    """Dynamically replaces prefetch benchmark section in docs/BENCHMARKS.md."""
+    """Dynamically replaces prefetch benchmark section in the canonical BENCHMARKS doc."""
     if not os.path.exists(markdown_path):
         print(f"Warning: {markdown_path} not found. Skipping auto-update.")
         return
@@ -101,38 +115,28 @@ def update_benchmarks_markdown(markdown_path, results_table):
     print(f"  ✅ Updated benchmark metrics in: {markdown_path}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="VantaDB Prefetch A/B Benchmark")
-    parser.add_argument("--size", type=int, default=30000, help="Number of vectors to ingest")
-    parser.add_argument("--dim", type=int, default=128, help="Dimensionality of vectors")
-    parser.add_argument("--queries", type=int, default=500, help="Number of queries to execute")
-    parser.add_argument("--top-k", type=int, default=10, help="Top-K nearest neighbors")
-    parser.add_argument("--db-path", type=str, default="data_prefetch_bench", help="Path to temp database")
-    parser.add_argument("--seed", type=int, default=42, help="RNG seed (reproducibility)")
-    args = parser.parse_args()
-    random.seed(args.seed)
+def configure_prefetch_env(arm):
+    """Set the prefetch env for one arm *before* any Client is opened.
 
-    print("╔══════════════════════════════════════════════════╗")
-    print("║   VantaDB Prefetch A/B Comparison (SCALE-01c)   ║")
-    print("╠══════════════════════════════════════════════════╣")
-    print(f"║  Dataset Size : {args.size:>10} vectors              ║")
-    print(f"║  Dimension    : {args.dim:>10}                      ║")
-    print(f"║  Queries      : {args.queries:>10}                      ║")
-    print(f"║  Top-K        : {args.top_k:>10}                      ║")
-    print(f"║  Database Path: {args.db_path:<33}║")
-    print("╚══════════════════════════════════════════════════╝")
+    arm "a" = prefetch OFF (VANTADB_DISABLE_PREFETCH=1)
+    arm "b" = prefetch ON  (VANTADB_PREFETCH=enabled)
+    """
+    if arm == "a":
+        os.environ["VANTADB_DISABLE_PREFETCH"] = "1"
+        os.environ.pop("VANTADB_PREFETCH", None)
+    elif arm == "b":
+        os.environ["VANTADB_PREFETCH"] = "enabled"
+        os.environ.pop("VANTADB_DISABLE_PREFETCH", None)
+    else:
+        raise ValueError(f"unknown arm {arm!r}")
 
-    total_start = time.perf_counter()
 
-    # Limpieza inicial
-    if os.path.exists(args.db_path):
-        print(f"\n  🗑️  Cleaning database directory: {args.db_path}")
-        shutil.rmtree(args.db_path)
+def ingest(args, namespace):
+    """Insert the synthetic corpus once, then close the DB to freeze the layout.
 
-    # Habilitamos el prefetch durante la ingesta
-    if "VANTADB_DISABLE_PREFETCH" in os.environ:
-        del os.environ["VANTADB_DISABLE_PREFETCH"]
-
+    Ingest is not part of the measurement: it runs with the ambient env (no arm
+    is configured in the parent process).
+    """
     print("\n  ⚙️  Initializing VantaDB...")
     db = vantadb.Client(args.db_path)
 
@@ -148,13 +152,9 @@ def main():
     gen_duration = time.perf_counter() - gen_start
     print(f"\n  ✅ Vector generation completed in {format_duration(gen_duration)}")
 
-    print(f"  🎲 Generating {args.queries} query vectors ({args.dim}d)...")
-    query_vectors = [generate_unit_vector(args.dim) for _ in range(args.queries)]
-
     # ── Ingesta ────────────────────────────────────────────────────
     print(f"\n  📥 Ingesting {args.size} vectors into VantaDB...")
     start_ingest = time.perf_counter()
-    namespace = "bench/prefetch"
     report_step = max(args.size // 20, 1)  # Report every 5%
     for i, vec in enumerate(vectors):
         db.put(
@@ -178,75 +178,128 @@ def main():
     gc.collect()
     time.sleep(1)
 
-    # ==================================================
-    # TEST A: Sin Prefetch (VANTADB_DISABLE_PREFETCH = 1)
-    # ==================================================
-    print("\n┌──────────────────────────────────────────────────┐")
-    print("│  TEST A: Search WITHOUT Prefetching              │")
-    print("└──────────────────────────────────────────────────┘")
-    os.environ["VANTADB_DISABLE_PREFETCH"] = "1"
 
-    print("  ⚙️  Opening database (prefetch DISABLED)...")
-    db_no_pf = vantadb.Client(args.db_path)
+def measure_arm(arm, args, namespace):
+    """Open a fresh Client with `arm`'s env already set and measure search latency."""
+    configure_prefetch_env(arm)
+    mode = "DISABLED" if arm == "a" else "ENABLED"
+    print(f"\n┌──────────────────────────────────────────────────┐")
+    print(f"│  TEST {arm.upper()}: Search with prefetch {mode:<10}      │")
+    print(f"└──────────────────────────────────────────────────┘")
+    print(f"  ⚙️  Opening database (prefetch {mode})...")
+    db = vantadb.Client(args.db_path)
 
-    # Warmup
-    print("  🔥 Warming up search cache (10 queries)...")
-    for q in query_vectors[:10]:
-        db_no_pf.search(namespace=namespace, query_vector=q, top_k=args.top_k)
+    # Same draw order in both children (same seed) => comparable arms.
+    warmup_vectors = [generate_unit_vector(args.dim) for _ in range(10)]
+    query_vectors = [generate_unit_vector(args.dim) for _ in range(args.queries)]
 
-    # Medición
+    # Warmup with vectors EXCLUDED from the measured set.
+    print("  🔥 Warming up search cache (10 dedicated queries, not measured)...")
+    for q in warmup_vectors:
+        db.search(namespace=namespace, query_vector=q, top_k=args.top_k)
+
     print(f"  📊 Measuring {args.queries} queries...")
     search_start = time.perf_counter()
-    latencies_no_pf = []
-    search_report_step = max(args.queries // 10, 1)
+    latencies = []
+    report_step = max(args.queries // 10, 1)
     for i, q in enumerate(query_vectors):
         t_start = time.perf_counter()
-        db_no_pf.search(namespace=namespace, query_vector=q, top_k=args.top_k)
-        latencies_no_pf.append((time.perf_counter() - t_start) * 1000.0)  # ms
-        if (i + 1) % search_report_step == 0 or (i + 1) == args.queries:
+        db.search(namespace=namespace, query_vector=q, top_k=args.top_k)
+        latencies.append((time.perf_counter() - t_start) * 1000.0)  # ms
+        if (i + 1) % report_step == 0 or (i + 1) == args.queries:
             print_progress_bar(i + 1, args.queries, prefix="QRY", elapsed=time.perf_counter() - search_start)
 
-    search_a_duration = time.perf_counter() - search_start
-    print(f"\n  ✅ Test A completed in {format_duration(search_a_duration)}")
-
-    db_no_pf = None
+    print(f"\n  ✅ Test {arm.upper()} completed in {format_duration(time.perf_counter() - search_start)}")
+    db = None
     gc.collect()
     time.sleep(1)
+    return latencies
 
-    # ==================================================
-    # TEST B: Con Prefetch (Default)
-    # ==================================================
-    print("\n┌──────────────────────────────────────────────────┐")
-    print("│  TEST B: Search WITH Prefetching                 │")
-    print("└──────────────────────────────────────────────────┘")
-    if "VANTADB_DISABLE_PREFETCH" in os.environ:
-        del os.environ["VANTADB_DISABLE_PREFETCH"]
 
-    print("  ⚙️  Opening database (prefetch ENABLED)...")
-    db_pf = vantadb.Client(args.db_path)
+def run_single_arm(args, namespace):
+    """Child mode: one arm per process (the prefetch mode is one-shot per process)."""
+    if not args.skip_ingest:
+        if os.path.exists(args.db_path):
+            shutil.rmtree(args.db_path)
+        ingest(args, namespace)
+    latencies = measure_arm(args.arm, args, namespace)
+    if args.results_out:
+        with open(args.results_out, "w", encoding="utf-8") as f:
+            json.dump({"arm": args.arm, "latencies_ms": latencies}, f)
+    return 0
 
-    # Warmup
-    print("  🔥 Warming up search cache (10 queries)...")
-    for q in query_vectors[:10]:
-        db_pf.search(namespace=namespace, query_vector=q, top_k=args.top_k)
 
-    # Medición
-    print(f"  📊 Measuring {args.queries} queries...")
-    search_start = time.perf_counter()
-    latencies_pf = []
-    for i, q in enumerate(query_vectors):
-        t_start = time.perf_counter()
-        db_pf.search(namespace=namespace, query_vector=q, top_k=args.top_k)
-        latencies_pf.append((time.perf_counter() - t_start) * 1000.0)  # ms
-        if (i + 1) % search_report_step == 0 or (i + 1) == args.queries:
-            print_progress_bar(i + 1, args.queries, prefix="QRY", elapsed=time.perf_counter() - search_start)
+def main():
+    parser = argparse.ArgumentParser(description="VantaDB Prefetch A/B Benchmark")
+    parser.add_argument("--size", type=int, default=30000, help="Number of vectors to ingest")
+    parser.add_argument("--dim", type=int, default=128, help="Dimensionality of vectors")
+    parser.add_argument("--queries", type=int, default=500, help="Number of queries to execute per arm")
+    parser.add_argument("--top-k", type=int, default=10, help="Top-K nearest neighbors")
+    parser.add_argument("--db-path", type=str, default="data_prefetch_bench", help="Path to temp database")
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed (reproducibility)")
+    parser.add_argument(
+        "--arm",
+        choices=["both", "a", "b"],
+        default="both",
+        help="A/B arm. 'both' (default) ingests once and runs each arm in its own process; "
+        "'a'/'b' run one arm in this process (requires an existing DB unless --skip-ingest is absent).",
+    )
+    parser.add_argument("--skip-ingest", action="store_true", help="Arm mode only: reuse an existing database")
+    parser.add_argument("--results-out", default=None, help="Arm mode only: JSON file to write this arm's latencies")
+    parser.add_argument("--no-markdown", action="store_true", help="Do not update BENCHMARKS.md (smoke runs)")
+    args = parser.parse_args()
+    random.seed(args.seed)
 
-    search_b_duration = time.perf_counter() - search_start
-    print(f"\n  ✅ Test B completed in {format_duration(search_b_duration)}")
+    print("╔══════════════════════════════════════════════════╗")
+    print("║   VantaDB Prefetch A/B Comparison (SCALE-01c)   ║")
+    print("╠══════════════════════════════════════════════════╣")
+    print(f"║  Dataset Size : {args.size:>10} vectors              ║")
+    print(f"║  Dimension    : {args.dim:>10}                      ║")
+    print(f"║  Queries      : {args.queries:>10} per arm           ║")
+    print(f"║  Top-K        : {args.top_k:>10}                      ║")
+    print(f"║  Database Path: {args.db_path:<33}║")
+    print("╚══════════════════════════════════════════════════╝")
 
-    db_pf = None
-    gc.collect()
-    time.sleep(1)
+    if args.arm != "both":
+        return run_single_arm(args, NAMESPACE)
+
+    total_start = time.perf_counter()
+
+    # Limpieza inicial
+    if os.path.exists(args.db_path):
+        print(f"\n  🗑️  Cleaning database directory: {args.db_path}")
+        shutil.rmtree(args.db_path)
+
+    ingest(args, NAMESPACE)
+
+    # ── A/B en dos procesos (el modo prefetch es one-shot por proceso) ──
+    latencies_by_arm = {}
+    with tempfile.TemporaryDirectory(prefix="prefetch_ab_") as td:
+        for arm in ("a", "b"):
+            out = os.path.join(td, f"arm_{arm}.json")
+            cmd = [
+                sys.executable, os.path.abspath(__file__),
+                "--arm", arm, "--skip-ingest",
+                "--db-path", args.db_path,
+                "--dim", str(args.dim),
+                "--queries", str(args.queries),
+                "--top-k", str(args.top_k),
+                "--seed", str(args.seed),
+                "--results-out", out,
+            ]
+            print(f"\n  ▶ arm {arm.upper()} en proceso nuevo: {' '.join(cmd)}")
+            subprocess.run(cmd, check=True)
+            with open(out, "r", encoding="utf-8") as f:
+                latencies_by_arm[arm] = json.load(f)["latencies_ms"]
+
+    latencies_no_pf = latencies_by_arm["a"]
+    latencies_pf = latencies_by_arm["b"]
+
+    # Canary: byte-identical latency lists would mean both arms measured the
+    # same prefetch mode (the OFF/OFF defect this script had) — the arms run in
+    # different processes with different env, so this should never match.
+    if latencies_no_pf == latencies_pf:
+        print("  ⚠️  A y B dieron latencias idénticas: verificá que el env del prefetch no haya sido ignorado.")
 
     # ==================================================
     # Análisis y Resultados
@@ -272,13 +325,13 @@ def main():
 
     # Construir tabla comparativa
     table = []
-    table.append("| Métrica | Sin Prefetch (A) | Con Prefetch (B) | Mejora (%) |")
+    table.append("| Metric | Without Prefetch (A) | With Prefetch (B) | Improvement (%) |")
     table.append("| :--- | :--- | :--- | :--- |")
-    table.append(f"| **Latencia Media** | {mean_no_pf:.3f} ms | {mean_pf:.3f} ms | **{red_mean:.1f}%** |")
-    table.append(f"| **Latencia p50** | {p50_no_pf:.3f} ms | {p50_pf:.3f} ms | **{red_p50:.1f}%** |")
-    table.append(f"| **Latencia p95** | {p95_no_pf:.3f} ms | {p95_pf:.3f} ms | **{red_p95:.1f}%** |")
-    table.append(f"| **Latencia p99** | {p99_no_pf:.3f} ms | {p99_pf:.3f} ms | **{red_p99:.1f}%** |")
-    table.append(f"| **Throughput (QPS)** | {qps_no_pf:.1f} qps | {qps_pf:.1f} qps | **+{gain_qps:.1f}%** |")
+    table.append(f"| **Average Latency** | {mean_no_pf:.3f} ms | {mean_pf:.3f} ms | **{red_mean:.1f}%** |")
+    table.append(f"| **p50 Latency** | {p50_no_pf:.3f} ms | {p50_pf:.3f} ms | **{red_p50:.1f}%** |")
+    table.append(f"| **p95 Latency** | {p95_no_pf:.3f} ms | {p95_pf:.3f} ms | **{red_p95:.1f}%** |")
+    table.append(f"| **p99 Latency** | {p99_no_pf:.3f} ms | {p99_pf:.3f} ms | **{red_p99:.1f}%** |")
+    table.append(f"| **Throughput (QPS)** | {qps_no_pf:.1f} qps | {qps_pf:.1f} qps | **{gain_qps:+.1f}%** |")
 
     results_table = "\n".join(table)
 
@@ -292,16 +345,17 @@ def main():
     print(f"║  Total runtime: {format_duration(total_duration):>33}║")
     print("╚══════════════════════════════════════════════════╝")
 
-    # Actualizar docs/BENCHMARKS.md
-    markdown_path = os.path.join("docs", "BENCHMARKS.md")
-    update_benchmarks_markdown(markdown_path, results_table)
+    # Actualizar la ruta canónica de BENCHMARKS
+    if not args.no_markdown:
+        update_benchmarks_markdown(CANONICAL_BENCHMARK_DOC, results_table)
 
     # Limpieza final de directorio
     if os.path.exists(args.db_path):
         shutil.rmtree(args.db_path)
     print("  🗑️  Cleaned up temporary database.")
     print("  ✅ Benchmark suite completed successfully.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

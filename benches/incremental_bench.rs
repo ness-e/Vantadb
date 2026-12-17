@@ -39,7 +39,11 @@ fn make_engine() -> StorageEngine {
 }
 
 fn generate_vectors(count: usize, dim: usize) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(42);
+    generate_vectors_seeded(count, dim, 42)
+}
+
+fn generate_vectors_seeded(count: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
+    let mut rng = StdRng::seed_from_u64(seed);
     (0..count)
         .map(|_| (0..dim).map(|_| rng.random::<f32>()).collect())
         .collect()
@@ -58,27 +62,61 @@ fn make_nodes(count: usize, dim: usize) -> Vec<UnifiedNode> {
         .collect()
 }
 
-/// Compute recall@10: for each node, query with its vector and check if its
-/// own node_id appears in the top-10 results.
-fn recall_at_10(engine: &StorageEngine, n: usize, dim: usize) -> f64 {
-    let mut hits = 0u64;
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na * nb)
+    }
+}
+
+/// Recall@10 against EXACT ground truth.
+///
+/// `stored` is the indexed corpus (the vectors that were inserted) and
+/// `queries` are HELD-OUT vectors that were never inserted. The caller builds
+/// both ONCE: the old version regenerated every stored vector per query
+/// (O(n²·dim)) and queried with the training vectors themselves, which made the
+/// number a self-lookup, not recall.
+///
+/// Note: with the default `flat_threshold` the engine scans exactly for these
+/// small corpora, so this is an insert-integrity check (it catches vectors lost
+/// by the incremental path), not a measure of HNSW graph quality.
+fn recall_at_10(engine: &StorageEngine, stored: &[Vec<f32>], queries: &[Vec<f32>]) -> f64 {
     let mask = FilterBitset::new(); // empty mask = match everything
-    for i in 0..n {
-        let vec = generate_vectors(n, dim)[i].clone();
-        let idx = engine.vec_index();
+    let idx = engine.vec_index();
+    let k = 10usize;
+    let mut recall_sum = 0.0;
+    for q in queries {
+        let mut scored: Vec<(usize, f32)> = stored
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i, cosine(q, v)))
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        let truth: std::collections::HashSet<usize> =
+            scored.into_iter().take(k).map(|(i, _)| i).collect();
         let results = idx.search_nearest(
-            black_box(&vec),
+            black_box(q),
             None,
             None,
             black_box(&mask),
-            black_box(10),
+            black_box(k),
             None,
         );
-        if results.iter().any(|(id, _)| *id == i as u128) {
-            hits += 1;
-        }
+        let hits = results
+            .iter()
+            .filter(|(id, _)| truth.contains(&(*id as usize)))
+            .count();
+        recall_sum += hits as f64 / k as f64;
     }
-    hits as f64 / n.max(1) as f64
+    if queries.is_empty() {
+        0.0
+    } else {
+        recall_sum / queries.len() as f64
+    }
 }
 
 // ─── Benchmark function ─────────────────────────────────────────────
@@ -169,6 +207,9 @@ fn bench_incremental(c: &mut Criterion) {
     println!("═════════════════════════════════════════════════════════");
     for &batch_size in &[50, 500, 2000] {
         let nodes = make_nodes(batch_size, DIM);
+        // Held-out queries (seed != corpus seed) and the stored corpus built ONCE.
+        let stored = generate_vectors(batch_size, DIM);
+        let held_out = generate_vectors_seeded(batch_size.min(100), DIM, 1234);
 
         // Incremental recall
         let engine_inc = make_engine();
@@ -183,7 +224,7 @@ fn bench_incremental(c: &mut Criterion) {
                 },
             )
             .expect("incremental insert");
-        let recall_inc = recall_at_10(&engine_inc, batch_size.min(100), DIM);
+        let recall_inc = recall_at_10(&engine_inc, &stored, &held_out);
 
         // Rebuild recall
         let engine_rebuild = make_engine();
@@ -199,7 +240,7 @@ fn bench_incremental(c: &mut Criterion) {
             )
             .expect("rebuild insert");
         engine_rebuild.rebuild_vector_index().expect("rebuild");
-        let recall_rebuild = recall_at_10(&engine_rebuild, batch_size.min(100), DIM);
+        let recall_rebuild = recall_at_10(&engine_rebuild, &stored, &held_out);
 
         println!(
             "  batch_size={:5}  Incremental recall@10={:.3}  Rebuild recall@10={:.3}  parity={:.1}%",

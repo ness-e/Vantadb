@@ -26,8 +26,10 @@ Known proxies (declared limits — never present these as LLM-judged numbers):
   * token-economy   = whitespace word count of retrieved payloads (no tokenizer).
   * abstention      = score-threshold separation on `_abs` questions; there is
     no generated answer, so this is a retrieval-level proxy.
-  * write-quality   = write→read fidelity: after ingest, every record must be
-    retrievable by exact key (`memory.get`) with a byte-identical payload.
+  * write-quality   = write→read fidelity: after ingest, every non-chunked
+    record must be retrievable from the DB by exact key (`memory.get`) with a
+    byte-identical payload (chunked sessions have no exact-key record: they are
+    counted apart, never scored as recovered).
   * per-user isolation = every hit must belong to the searched namespace and to
     the searched question's session set (per-question namespaces = per-user).
 
@@ -382,20 +384,28 @@ class VantaStore:
                 )
 
     def get(self, ns: str, key: str) -> dict | None:
-        if (ns, key) in self._raw_sessions:
-            return {
-                "payload": self._raw_sessions[(ns, key)],
-                "namespace": ns,
-                "confidence": 1.0,
-            }
+        # Always hit the real DB first: the in-memory mirror is only a fallback
+        # for chunked sessions (a long session is stored as key#cNNN chunks, so
+        # its exact key has no single record). The old short-circuit returned
+        # the mirror with confidence 1.0 and never touched db.memory.get, which
+        # made write-quality vacuous by construction.
         rec = self.db.memory.get(ns, key)
-        if rec is None:
-            return None
-        return {
-            "payload": rec.payload,
-            "namespace": rec.namespace,
-            "confidence": float(rec.confidence),
-        }
+        if rec is not None:
+            return {
+                "payload": rec.payload,
+                "namespace": rec.namespace,
+                "confidence": float(rec.confidence),
+                "source": "db",
+            }
+        raw = self._raw_sessions.get((ns, key))
+        if raw is not None:
+            return {
+                "payload": raw,
+                "namespace": ns,
+                "confidence": None,
+                "source": "raw-fallback",
+            }
+        return None
 
     def search(self, ns: str, query: str, top_k: int) -> list[dict]:
         q_vec = embed_one(query)
@@ -471,7 +481,7 @@ def run_harness(
     """Core run: ingest per-question namespaces, search, compute metrics."""
     ingest_latencies_ms: list[float] = []
     query_latencies_ms: list[float] = []
-    wq_checked = wq_recovered = 0
+    wq_checked = wq_recovered = wq_chunked = wq_chunked_ok = 0
     isolation_checks = isolation_violations = 0
     hits_by_q: list[dict] = []
     session_ids_by_q: dict[str, set] = {}
@@ -492,7 +502,8 @@ def run_harness(
     ingest_s = time.perf_counter() - t_ingest0
 
     # write-quality: write→read fidelity — exact-key get must return the
-    # byte-identical payload that was written.
+    # byte-identical payload that was written, from the DB (not from the
+    # harness's own mirror).
     if measure_write_quality:
         for q in questions:
             qid = q["question_id"]
@@ -500,9 +511,19 @@ def run_harness(
             ids = list(q.get("haystack_session_ids", []))
             sessions = list(q.get("haystack_sessions", []))
             for sid, sess in zip(ids, sessions):
+                expected = f"Session {sid}:\n{session_text(sess)}"
+                if len(expected.split()) > 300:
+                    # Stored as chunks (key#cNNN): no exact-key record exists, so
+                    # it cannot be scored as fidelity. The mirror fallback is
+                    # still exercised and reported as a weaker, declared check.
+                    wq_chunked += 1
+                    rec = store.get(ns, sid)
+                    if rec is not None and rec.get("source") == "raw-fallback" and rec["payload"] == expected:
+                        wq_chunked_ok += 1
+                    continue
                 rec = store.get(ns, sid)
                 wq_checked += 1
-                if rec is not None and rec["payload"] == f"Session {sid}:\n{session_text(sess)}":
+                if rec is not None and rec.get("source") == "db" and rec["payload"] == expected:
                     wq_recovered += 1
 
     # queries + isolation + calibration pairs
@@ -665,6 +686,8 @@ def run_harness(
             "checked": wq_checked,
             "recovered_top1": wq_recovered,
             "value": (wq_recovered / wq_checked) if wq_checked else None,
+            "chunked_not_checked": wq_chunked,
+            "chunked_fallback_ok": wq_chunked_ok,
         },
         "abstention": abstention,
         "token_economy": {
@@ -705,7 +728,7 @@ class FakeStore:
 
     def get(self, ns: str, key: str) -> dict | None:
         text = self.docs.get((ns, key))
-        return None if text is None else {"payload": text, "namespace": ns, "confidence": 1.0}
+        return None if text is None else {"payload": text, "namespace": ns, "confidence": 1.0, "source": "db"}
 
     def search(self, ns: str, query: str, top_k: int) -> list[dict]:
         out = []
@@ -984,10 +1007,22 @@ def main() -> int:
         help="EVAL-02 partition mode: all (default), calibration (100q / 20 pct), or holdout (400q / 80 pct)",
     )
     ap.add_argument("--self-test", action="store_true", help="offline self-checks (no vantadb)")
+    ap.add_argument(
+        "--strict-embeddings",
+        action="store_true",
+        help="Falla si fastembed (BAAI/bge-small-en-v1.5) no está disponible en vez de degradar a BM25.",
+    )
     args = ap.parse_args()
 
     if args.self_test:
         return _selftest()
+
+    if args.strict_embeddings and not has_fastembed():
+        raise SystemExit(
+            "[memory_harness] ERROR: --strict-embeddings activado pero fastembed "
+            f"({EMBED_MODEL}) no está disponible: un ablation denso degradaría a BM25 "
+            "y reportaría un número igual."
+        )
 
     data_path = pathlib.Path(args.data)
     questions = _load_questions(data_path)

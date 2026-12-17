@@ -51,14 +51,16 @@ fn bench_hnsw_pure(c: &mut Criterion) {
                 };
                 let index = CPIndex::new_with_config(config);
 
+                // Pre-clonar FUERA de la región timed: `add` toma ownership por
+                // nodo, así que el clone es costo de setup, no de inserción.
+                let reprs: Vec<VectorRepresentations> = vectors
+                    .iter()
+                    .map(|v| VectorRepresentations::Full(v.clone()))
+                    .collect();
+
                 let start = Instant::now();
-                for (id, vec) in vectors.iter().enumerate() {
-                    let _ = index.add(
-                        id as u128,
-                        FilterBitset::all_set(),
-                        VectorRepresentations::Full(vec.clone()),
-                        0,
-                    );
+                for (id, repr) in reprs.into_iter().enumerate() {
+                    let _ = index.add(id as u128, FilterBitset::all_set(), repr, 0);
                 }
                 total_duration += start.elapsed();
             }
