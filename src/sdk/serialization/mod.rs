@@ -208,6 +208,13 @@ pub fn value_canonical_repr(v: &Value) -> String {
 /// Setting the bit of the new `(key, value)` is enough: the old bit only makes
 /// the mask more permissive, never less.
 pub fn project_relational_field(node: &mut UnifiedNode, key: &str, value: &FieldValue) {
+    // A partial projection is worse than none: `bitset == 0` means "unknowable"
+    // and the mask never rejects it, while a bitset holding one field's bit but
+    // not the namespace's is rejected by every filtered query (the mask always
+    // carries the namespace). A node that arrives with no projection keeps none.
+    if node.bitset.is_empty() {
+        return;
+    }
     let repr = value_canonical_repr(&Value::from(value.clone()));
     node.bitset.set_bit(metadata_hash_bit(key, &repr));
 }

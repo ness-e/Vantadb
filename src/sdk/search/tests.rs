@@ -1162,6 +1162,54 @@ fn f937_an_iql_update_reprojects_the_bitset() {
     );
 }
 
+/// `FIND-937`: a node with **no** projection (a store written before the
+/// projection existed, or a raw path) is *unknowable*, and the mask never
+/// rejects it. An IQL `UPDATE` must not turn that zero into a **partial**
+/// projection: the mask always carries the namespace bit, so a partial bitset
+/// is rejected by every filtered query while the relational gate accepts.
+#[test]
+fn f937_a_legacy_node_stays_unknowable_after_an_update() {
+    let db = setup();
+    let rec = insert(
+        &db,
+        "test",
+        "legacy",
+        "the quarterly report mentions zebras",
+        None,
+        MemoryMetadata::from([("session_id".into(), Value::String("s1".into()))]),
+    );
+    let engine = db.engine_handle().expect("engine");
+    // Shape of a legacy row: the payload is there, the projection is not.
+    let mut node = engine.get(rec.node_id).expect("get").expect("node");
+    node.bitset = crate::node::FilterBitset::new();
+    engine.insert(&node).expect("re-insert without projection");
+    engine.cache.volatile.write().clear();
+
+    db.query(&format!(
+        r#"UPDATE NODE#{} SET session_id = "s2""#,
+        rec.node_id
+    ))
+    .expect("IQL update");
+    engine.cache.volatile.write().clear();
+
+    let mut filters = MemoryMetadata::new();
+    filters.insert("session_id".into(), Value::String("s2".into()));
+    let hits = db
+        .search(MemorySearchRequest {
+            namespace: "test".into(),
+            text_query: Some("zebras".into()),
+            filters,
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("search");
+    assert_eq!(
+        hits.len(),
+        1,
+        "a node without a projection is unknowable, never rejectable"
+    );
+}
+
 #[test]
 fn test_vector_memory_search_with_metadata_filter() {
     let db = setup();
