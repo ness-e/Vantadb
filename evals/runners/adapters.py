@@ -26,6 +26,11 @@ Systems and pinned versions (protocol §Systems — verified against official do
   * Letta (`letta==0.33.8`) — an agent harness (agent-managed memory: MemFS +
     dreaming), not a put/search store; the contract does not map. Skipped with a
     documented rationale (QA-level protocol deferred, FIND).
+  * BEAM (`mohammadtavakoli78/BEAM`, ICLR 2026, MIT) — external dataset, not an
+    installed system: ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` per
+    conversation (1M track), above this repo's largest artifact (≤2.4 MB), and
+    the upstream evaluator is pickle/torch. Local download only, never CI
+    (`evals/data/README.md:33-41`). Full runner tracked in FIND-677.
 
 Skip policy (plan stop condition): a runner that cannot be pinned/installed or
 whose LLM cost exceeds budget is reported as a DOCUMENTED SKIP with its reason —
@@ -92,7 +97,7 @@ MEM0_EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # 384d, local ONNX (fastembed)
 MEM0_EMBED_DIMS = 384
 ZEP_MAX_MSG_CHARS = 4000  # API hard limit is 4,096 chars/message — leave margin
 ZEP_MAX_MSGS_PER_CALL = 30  # API hard limit
-SYSTEMS = ("vantadb", "mem0", "zep", "letta")
+SYSTEMS = ("vantadb", "mem0", "zep", "letta", "beam")
 
 _import = importlib.import_module  # patch point for the offline self-test
 
@@ -465,6 +470,32 @@ class LettaStore:
 
 
 # ---------------------------------------------------------------------------
+# BEAM
+# ---------------------------------------------------------------------------
+class BeamStore:
+    """BEAM is an external dataset, not an installed memory system — documented skip.
+
+    `mohammadtavakoli78/BEAM` (ICLR 2026, arXiv 2510.27246) is MIT-licensed, but
+    the 1M track ships ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` per
+    conversation (above this repo's largest artifact, ≤2.4 MB) and the upstream
+    evaluator is pickle/torch. Disposition (`evals/data/README.md:33-41`):
+    local download by the user, never committed, never CI. A full runner is
+    tracked separately in FIND-677.
+    """
+
+    name = "beam"
+    supports_write_quality = False
+
+    def __init__(self) -> None:
+        raise RunnerSkipped(
+            "beam",
+            "external dataset (MIT; ~4.6 MB chat.json + ~4.3 MB chat.pickle per "
+            "conversation) — local download only, never CI "
+            "(evals/data/README.md); full runner tracked in FIND-677",
+        )
+
+
+# ---------------------------------------------------------------------------
 # Registry / availability
 # ---------------------------------------------------------------------------
 def check_availability(mem0_mode: str = "raw") -> list[dict]:
@@ -501,6 +532,8 @@ def check_availability(mem0_mode: str = "raw") -> list[dict]:
                 out.append({"system": name, "status": "ok", "reason": "", "version": _pkg_version("zep-cloud")})
         elif name == "letta":
             out.append({"system": name, "status": "skip", "reason": "agent harness — store contract does not map; needs provider (see README)", "version": _pkg_version("letta")})
+        elif name == "beam":
+            out.append({"system": name, "status": "skip", "reason": "external dataset (MIT; ~4.6 MB chat.json + ~4.3 MB chat.pickle per conversation) — local download only, never CI (evals/data/README.md); full runner: FIND-677", "version": ""})
     return out
 
 
@@ -514,6 +547,8 @@ def build_store(system: str, mem0_mode: str = "raw", data_dir: str | None = None
         return ZepStore()
     if system == "letta":
         return LettaStore()
+    if system == "beam":
+        return BeamStore()
     raise ValueError(f"unknown system {system!r} (known: {', '.join(SYSTEMS)})")
 
 
