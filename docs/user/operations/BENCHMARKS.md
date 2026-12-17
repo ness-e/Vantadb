@@ -3811,21 +3811,66 @@ A common alternative architecture for agent memory is "context window stuffing":
 
 <a id="24-benches-solo-local-sin-ci-sin-baseline"></a>
 
-## 26. Local-only Rust benches (no CI baseline)
+## 26. Rust benches: execution class and where each one runs
 
-> Estos 7 benches existen en `benches/` y compilan (`cargo check --benches`),
-> pero ningún workflow de CI los ejecuta de forma programada (ver **§30** para los
-> 15 benches Criterion que sí corren en `nightly.yml` / `certification.yml`).
+> Every `benches/*.rs` binary is declared here with its class and the reason, so no bench is
+> silently orphaned. **§30** catalogues the ones that run in scheduled CI; the sections that
+> publish numbers for the others are **§9** (`scores_semantics`), **§22** (`encrypted_p99`,
+> `wal_throughput`), **§31** (`memory_governance`), **§32** (`code_index`) and the recall–QPS
+> curve below (`hnsw_recall_ef`).
 
-| Bench (`benches/<name>.rs`) | Qué mide | Estado / Razón de ejecución solo-local |
+**Classes (execution tier, not a cost wish):**
+
+| Class | Meaning | Count |
+|---|---|---:|
+| **Fast** | runs in the fast gate (every PR/push) | **0** |
+| **Heavy** | runs only in scheduled/heavy CI (`certification.yml` weekly, `nightly.yml` daily) | **15** |
+| **local-only** | no workflow runs it; executed by hand with a declared command (dataset, machine, hours or feature outside the CI budget) | **12** |
+| **not maintained** | nobody runs it: no owner, no data, or superseded | **0** |
+
+> **No bench runs in the fast gate.** The PR path only *compiles* `canonical_p99`
+> (`--no-run`, and only when perf sources change, `nightly.yml`); every timed bench job is
+> `schedule`/`workflow_dispatch`-gated. A bench moves to **Fast** only if a timed run is added to
+> the PR gate, and to **not maintained** only if its declared command stops working and nobody
+> fixes it.
+
+**Measurement (the count is re-derivable, not frozen):**
+
+```powershell
+$all = Get-ChildItem benches -Filter *.rs | % BaseName
+$ci  = rg -o --no-filename -- '--bench [a-z0-9_]+' .github/workflows | % { ($_ -split ' ')[1] } | Sort-Object -Unique
+"$($all.Count)/$($ci.Count)"   # 27/15 → 27 benches, 15 invoked by a workflow (2026-12-17)
+```
+
+| Bench (`benches/<name>.rs`) | Class | Reason (what it measures · where it runs / why not) |
 |---|---|---|
-| `batch_txn_overhead` | Overhead del marco WAL transaccional implícito `Begin -> Prepare -> Commit` en `batch_insert` multi-chunk sobre disco Fjall (`SyncMode::Never`, [ADR-0061](../../dev/architecture/adr/ADR-0061-implicit-batch-transactions.md)) | **Medido 2026-11-21 (Win11 dev):** `n=3000` (3 chunks) pre-T54 `112.9 ms` vs post-T54 `113.1 ms` / `110.5 ms` (`p = 0.92`, **0% regresión**, gate `<10%` PASS); `n=1000` `27.8 ms` vs `37.0–42.8 ms` (`p = 0.11`, varianza de `tempdir`/Fjall en Windows) |
-| `purge_expired` | `Embedded::purge_expired()` sobre índice escalar `__vanta_expires_at_ms` (4K × 128d) | Sin baseline CI; TTL de 1 ms sensible a wall-clock |
-| `sparse_hot_path` | Descomposición hot-path sparse (índice invertido, sort completo vs parcial, serde, códec) | 4 concerns con denominadores distintos; gate de diseño local |
-| `vfile_search` | `search_nearest` en 3 brazos: `in-memory`, `with_vfile` (`mmap` real en disco) y `with_vfile_compacted` (reordenación BFS) | Sin baseline CI; validación local de localidad de páginas |
-| `backend_compare` | `StorageEngine` `put`/`get`/bulk entre Fjall y RocksDB (`--features rocksdb`) | Solo KV (`VectorRepresentations::None`), sin carga vectorial |
-| `crash_recovery` | Latencia de `open_with_config` + replay de WAL tras cierre limpio (`100`..`100k` nodos sin vectores) | Reapertura limpia con page-cache caliente; no mide `kill -9` ni undo-pass con vectores |
-| `scores_semantics` | Micro-helpers `f32` `O(1)` (`rrf_contribution`, conversiones coseno — detalle en **§9**) | ~2–15 ns/op, dominado por jitter de reloj en runners compartidos |
+| `acorn_filtered_search` | Heavy | ACORN predicate-filtered HNSW latency + exact brute-force Recall@10 at 1–100 % selectivity. `certification.yml`, Light benchmarks (weekly). |
+| `backend_compare` | local-only | `StorageEngine` `put`/`get`/bulk, Fjall vs RocksDB, KV only (`VectorRepresentations::None`, no vector load). Needs `--features rocksdb` (`librocksdb-sys` + a C++ toolchain CI does not carry): manual comparison. |
+| `batch_existing_check` | Heavy | Per-node existence-probe cost in `batch_insert` (`fresh`, `overwrite`, `skip_existing_check`). `certification.yml` (weekly). |
+| `batch_txn_overhead` | local-only | Implicit WAL-transaction overhead (`Begin → Prepare → Commit`) in multi-chunk `batch_insert` on Fjall (`SyncMode::Never`, [ADR-0061](../../dev/architecture/adr/ADR-0061-implicit-batch-transactions.md)). Measured 2026-11-21: `n=3000` pre-T54 `112.9 ms` vs post `113.1`/`110.5 ms` (`p=0.92`, 0 % regression, gate `<10 %` PASS); `n=1000` `27.8 ms` vs `37.0–42.8 ms` (`p=0.11`, `tempdir`/Fjall variance on Windows). No CI baseline. |
+| `bench_concurrent` | Heavy | Read-only and 1-writer / T-readers (`T ∈ {1,4,8,16}`) throughput + per-thread p50/p99 over 10K × 128d. `certification.yml` (weekly). |
+| `canonical_p99` | Heavy | Canonical Regla 9 baseline: 100k GloVe-100d insert + 1,000 held-out queries (p50/p95/p99 + recall@10). `certification.yml` (weekly) + `nightly.yml` (daily); on PRs only the `--no-run` compile gate. |
+| `code_index` | local-only | Indexer over a deterministic 100-file synthetic tree (50 Rust / 25 TS / 25 Python): 36.28 s first pass, 149.7 ms re-index. Published in **§32** (measured 2026-12-10); no CI job, the numbers are the baseline. |
+| `crash_recovery` | local-only | `open_with_config` latency + WAL replay after a clean close (`100`..`100k` vector-less nodes). Warm page cache; it does not measure `kill -9` or the undo pass ⇒ not a durability gate. |
+| `encrypted_p99` | local-only | Real `StorageEngine` + AEAD read path (**§22**). Needs **two builds** (plaintext and `--features encryption`) and ~15–20 min per invocation at 25k; the 3+3 protocol is hours, and two simultaneous compiles exhaust the pagefile. |
+| `high_density` | Heavy | 250K (CI) / 1M (local) × 768d k-NN search + 50K monotonic bulk mutations. `certification.yml`, own job (weekly, 360 min timeout). |
+| `hnsw_delete` | local-only | Cost of deleting K=1,000 nodes from a built HNSW (N=10k/50k, `FIND-1040`). Measures the inherent `CPIndex::remove_node` path (rebuild, tests), not the engine path ⇒ no CI gate value. |
+| `hnsw_pure` | Heavy | Raw `CPIndex` 10K build + 100-query search on GloVe-100. `certification.yml` (weekly); critcmp A/B only by `workflow_dispatch`. |
+| `hnsw_recall_ef` | local-only | Recall–QPS curve on glove-100-ann 1.18M × 100d with 10k held-out queries (curve below). ~12 h with `-j 1`: outside any CI budget. |
+| `hybrid_queries` | Heavy | Filtered BM25, vector and hybrid RRF latency + lexical recall on a BEIR SciFact subset. `certification.yml` (weekly). |
+| `incremental_bench` | Heavy | Batch-insert latency across `InsertMode::{Rebuild, Auto, Incremental}` (`10..2,000` × 768d). `certification.yml` (weekly). |
+| `ingestion_concurrent` | Heavy | Producers × consumers matrix, group-commit A/Bs and lock-hold attribution. `certification.yml` (weekly, `--features async-ingestion`; without the flag cargo silently SKIPS it). |
+| `ivf_bench` | Heavy | IVF `nlist × nprobe` recall/QPS baseline. `certification.yml` (weekly). |
+| `memory_budget` | Heavy | `rss_threshold` calibration at `lite` scale. `certification.yml` (weekly, `MEMORY_BUDGET_SCALE=lite`). |
+| `memory_governance` | local-only | Per-operation cost of memory governance (`put` plain/governed/certified, batch, quarantine; **§31**, measured 2026-12-08). No CI baseline. |
+| `param_sweep` | Heavy | HNSW `M × ef_construction × ef_search` Recall@10–QPS grid over `sift-128`. `nightly.yml` (daily; datasets provisioned). |
+| `purge_expired` | local-only | `Embedded::purge_expired()` over the `__vanta_expires_at_ms` scalar index (4K × 128d). The 1 ms TTL is wall-clock sensitive ⇒ a CI gate would be flaky. |
+| `scores_semantics` | local-only | `f32` micro-helpers, O(1) (`rrf_contribution`, cosine conversions; **§9**). ~2–15 ns/op, dominated by clock jitter on shared runners. |
+| `sparse_hot_path` | local-only | Sparse hot-path decomposition (inverted index, full vs partial sort, serde, codec). Four concerns with different denominators: a local design gate, not a CI threshold. |
+| `stress_test` | Heavy | 100K point-lookup & Bloom-filter negative-lookup micro-bench. `certification.yml` (weekly). |
+| `tokenizer_bench` | Heavy | Tantivy stemming/folding/Unicode & `batch_analyzer` reuse throughput. `certification.yml` (weekly, `--features advanced-tokenizer`). |
+| `vfile_search` | local-only | `search_nearest` in 3 arms: in-memory, `mmap` VantaFile, BFS-compacted. Local page-locality validation, host page-cache dependent. |
+| `wal_throughput` | Heavy | `WalWriter` ops/s + p50/p95/p99 across 3 `SyncMode`s × 4 batch sizes; partial series in **§22.3.3**. `certification.yml` (weekly). |
 
 ### Curva recall-QPS full-corpus (`hnsw_recall_ef`, glove-100-ann 1.18M)
 
