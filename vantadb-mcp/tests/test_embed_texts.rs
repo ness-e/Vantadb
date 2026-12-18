@@ -123,8 +123,9 @@ fn embed_texts_with_model_param() {
 }
 
 /// FIND-444 (S3-B6): the response echoes the model the call resolved to, not
-/// the old hardcoded literal. `all-MiniLM-L6-v2` is installed in the repo, so
-/// with `embed-local` this drives the real ONNX provider; in the default build
+/// the old hardcoded literal. The model weights are NOT tracked (`embeddings/models/`
+/// is gitignored), so with `embed-local` this drives the real ONNX provider only
+/// when `all-MiniLM-L6-v2` is downloaded; otherwise, and in the default build,
 /// it proves the id echo through the announced fallback (never the literal).
 #[test]
 #[serial_test::serial]
@@ -153,6 +154,19 @@ fn embed_texts_reports_the_resolved_model_id() {
         "the fallback flag must stay visible: {text}"
     );
     assert_eq!(val["dim"], 384, "all-MiniLM-L6-v2 is 384d: {text}");
+    // Only claim real vectors when the weights are actually installed (same
+    // resolution the loader uses, so a clean checkout does not fake it).
+    #[cfg(feature = "embed-local")]
+    {
+        let dir =
+            vantadb::config::resolve_model_location("embeddings/models/all-MiniLM-L6-v2/onnx");
+        if vantadb::config::model_files_present(&dir.model_dir().to_string_lossy()) {
+            assert_eq!(
+                val["fallback"], false,
+                "an installed model must serve real vectors: {text}"
+            );
+        }
+    }
 }
 
 /// FIND-444 (S3-B5): the `model` override is strict (hard error, no
