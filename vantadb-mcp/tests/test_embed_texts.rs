@@ -6,6 +6,29 @@ use tempfile::tempdir;
 use vantadb::storage::StorageEngine;
 use vantadb_mcp::*;
 
+/// Saves and restores one env var for the duration of a test (FIND-444).
+struct EnvGuard {
+    key: &'static str,
+    prev: Option<String>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: &str) -> Self {
+        let prev = std::env::var(key).ok();
+        std::env::set_var(key, value);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
 fn setup() -> (tempfile::TempDir, Arc<StorageEngine>) {
     // FIND-692: `strict_embeddings` defaults to true and, in a binary compiled
     // without `embed-local`/`remote-inference`, `embed_texts` fails closed
@@ -96,6 +119,67 @@ fn embed_texts_with_model_param() {
         val.get("fallback").is_some() && val["fallback"].is_boolean(),
         "embed_texts debe incluir 'fallback' bool, got: {}",
         text
+    );
+}
+
+/// FIND-444 (S3-B6): the response echoes the model the call resolved to, not
+/// the old hardcoded literal. `all-MiniLM-L6-v2` is installed in the repo, so
+/// with `embed-local` this drives the real ONNX provider; in the default build
+/// it proves the id echo through the announced fallback (never the literal).
+#[test]
+#[serial_test::serial]
+fn embed_texts_reports_the_resolved_model_id() {
+    let _provider = EnvGuard::set("VANTADB_EMBEDDING_PROVIDER", "local");
+    let _model = EnvGuard::set(
+        "VANTADB_LOCAL_MODEL",
+        "embeddings/models/all-MiniLM-L6-v2/onnx",
+    );
+    let (_dir, storage) = setup();
+    let executor = vantadb::executor::Executor::new(&storage);
+    let cfg = McpConfig::default();
+    let params = Some(json!({
+        "name": "embed_texts",
+        "arguments": { "texts": ["hola mundo"] }
+    }));
+    let res = handle_tools_call(&params, &executor, &storage, &cfg).unwrap();
+    let text = res["content"][0]["text"].as_str().unwrap();
+    let val: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        val["model"], "all-MiniLM-L6-v2",
+        "must report the resolved local model, not a hardcoded id: {text}"
+    );
+    assert!(
+        val["fallback"].is_boolean(),
+        "the fallback flag must stay visible: {text}"
+    );
+    assert_eq!(val["dim"], 384, "all-MiniLM-L6-v2 is 384d: {text}");
+}
+
+/// FIND-444 (S3-B5): the `model` override is strict (hard error, no
+/// deterministic fallback) while the default provider path degrades with
+/// `fallback:true` + warning. The tool description is the contract clients
+/// read, so it must state the asymmetry.
+#[test]
+fn embed_texts_description_documents_the_model_override_asymmetry() {
+    let cfg = McpConfig {
+        profile: McpProfile::Full,
+        ..McpConfig::default()
+    };
+    let list = handle_tools_list(&cfg).unwrap();
+    let tool = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "embed_texts")
+        .unwrap();
+    let desc = tool["description"].as_str().unwrap();
+    assert!(
+        desc.contains("no deterministic fallback"),
+        "the model override is strict: description must say so, got: {desc}"
+    );
+    assert!(
+        desc.contains("without the local embedder"),
+        "the description must state the no-embedder exception too, got: {desc}"
     );
 }
 

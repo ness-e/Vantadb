@@ -1151,7 +1151,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "embed_texts",
-            "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch (local ONNX default, deterministic 384d fallback). Returns fallback:true + warning when serving deterministic vectors (Q5, never silent). Supports pagination via cursor/next_cursor and budgeting via max_embed_tokens / max_embed_batch_size.",
+            "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch (local ONNX default, deterministic 384d fallback). Returns fallback:true + warning when serving deterministic vectors (Q5, never silent). Asymmetry (S3-B5, EMB-17): the `model` override is strict where the local embedder is compiled in — an unknown id, a model that cannot serve or a provider failure is a hard error with no deterministic fallback; a binary without the local embedder may instead announce a fallback for a known id (never silently). Only the default provider path always degrades to fallback:true. Supports pagination via cursor/next_cursor and budgeting via max_embed_tokens / max_embed_batch_size.",
             "annotations": {
                 "title": "Embed Texts",
                 "readOnlyHint": true,
@@ -1163,7 +1163,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                 "type": "object",
                 "properties": {
                     "texts": { "type": "array", "items": {"type": "string"}, "description": "Texts to embed (1-128 items, each 1-8000 chars)" },
-                    "model": { "type": "string", "description": "Optional model id override (e.g. multilingual-e5-small)" },
+                    "model": { "type": "string", "description": "Optional manifest model id override (EMB-17). Strict when the local embedder is compiled in: unknown id or unservable model → error, no deterministic fallback; otherwise a known id may fall back with a warning (see the tool description)" },
                     "cursor": { "type": "number", "description": "Pagination offset (default 0)" }
                 },
                 "required": ["texts"]
@@ -3856,13 +3856,14 @@ pub fn handle_tools_call(
             let next_cursor = if truncated { Some(cutoff) } else { None };
             // EMB-13: proveedor real con fallback avisado (Q5). Nunca error duro
             // sin modelo: el fallback determinista vuelve con `"fallback": true`.
-            let (embeddings, fallback, warning) =
+            let (embeddings, fallback, warning, served_model) =
                 embed_texts_via_provider(to_embed, model_opt.as_deref())
                     .map_err(|e| McpError::internal_error(e).to_json())?;
             let dim = embeddings.first().map(|v| v.len()).unwrap_or(0);
             let mut result = json!({
                 "embeddings": embeddings,
-                "model": model_opt.unwrap_or_else(|| "multilingual-e5-small".to_string()),
+                // B6 (FIND-444): the id the call resolved to, never a literal.
+                "model": served_model,
                 "dim": dim,
                 "dimensions": dim,
                 "count": embeddings.len(),
@@ -5339,13 +5340,67 @@ fn embed_texts_with_manifest_model(
 // ponytail: file-check O(1) por llamada (4 Path::exists); caché global si profiling lo pide.
 // EMB-17: `model=Some(id)` fuerza el local ONNX de ese manifest id (caché con
 // tope); `None` = path EMB-13 intacto (env provider + fallback Q5).
+/// B6 (FIND-444): wraps [`embed_texts_via_provider_inner`] with the model id
+/// the call resolved to, so the response never reports a literal.
 fn embed_texts_via_provider(
     texts: &[String],
     model: Option<&str>,
+) -> Result<(Vec<Vec<f32>>, bool, Option<String>, String), String> {
+    let cfg = vantadb::config::Config::default().llm_cfg();
+    let served_model = effective_embedding_model(&cfg, model);
+    embed_texts_via_provider_inner(texts, model, cfg.strict_embeddings)
+        .map(|(v, f, w)| (v, f, w, served_model))
+}
+
+/// B6 (FIND-444): the model identity a call resolves to.
+///
+/// `model` = the manifest id the caller forced (already validated by
+/// [`validate_manifest_model_id`]). `None` = the active provider's configured
+/// model, read from the SAME `LlmCfg` the provider factory uses
+/// (`src/llm.rs` `try_embedding_provider`) instead of a hardcoded name. In the
+/// deterministic fallback the id still names the model that could not serve;
+/// `fallback:true` + `warning` carry that fact.
+fn effective_embedding_model(cfg: &vantadb::config::LlmCfg, model: Option<&str>) -> String {
+    if let Some(id) = model {
+        return id.to_string();
+    }
+    // Routing mirror of `routes_to_local` (src/embedding_health.rs): remote
+    // only when the feature is compiled AND the provider is openai/ollama.
+    let remote = cfg!(feature = "remote-inference")
+        && matches!(cfg.embedding_provider.as_str(), "openai" | "ollama");
+    if !remote {
+        return local_model_id(&cfg.local_model_path);
+    }
+    if cfg.embedding_provider == "openai" {
+        cfg.openai_model.clone()
+    } else {
+        cfg.llm_model.clone()
+    }
+}
+
+/// Manifest-style id from a model dir: `embeddings/models/<id>/onnx` → `<id>`.
+/// Falls back to the leaf name; `"local"` is the sentinel for an unset path
+/// (the loader then applies its discovery defaults, whose exact pick is not
+/// exposed by `vantadb::config`).
+fn local_model_id(path: &str) -> String {
+    let dir = std::path::Path::new(path.trim().trim_end_matches(['/', '\\']));
+    let Some(leaf) = dir.file_name().map(|s| s.to_string_lossy().into_owned()) else {
+        return "local".to_string();
+    };
+    if leaf != "onnx" {
+        return leaf;
+    }
+    dir.parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "local".to_string())
+}
+
+fn embed_texts_via_provider_inner(
+    texts: &[String],
+    model: Option<&str>,
+    strict: bool,
 ) -> Result<(Vec<Vec<f32>>, bool, Option<String>), String> {
-    let strict = vantadb::config::Config::default()
-        .llm_cfg()
-        .strict_embeddings;
     #[cfg(any(feature = "embed-local", feature = "remote-inference"))]
     {
         if let Some(id) = model {
@@ -6284,5 +6339,64 @@ mod tests {
                 .payload,
             "v1"
         );
+    }
+
+    // ── FIND-444 (S3-B6): the reported model id is derived, never a literal ──
+
+    fn llm_cfg_for_test() -> vantadb::config::LlmCfg {
+        let mut cfg = vantadb::config::Config::default().llm_cfg();
+        // Overwrite every field the assertions read: the test never depends on
+        // the process environment.
+        cfg.local_model_path = "embeddings/models/bge-m3/onnx".to_string();
+        cfg.openai_model = "text-embedding-3-large".to_string();
+        cfg.llm_model = "nomic-embed-text".to_string();
+        cfg
+    }
+
+    #[test]
+    fn f444_effective_model_id_prefers_the_explicit_manifest_id() {
+        let cfg = llm_cfg_for_test();
+        assert_eq!(effective_embedding_model(&cfg, Some("bge-m3")), "bge-m3");
+    }
+
+    #[test]
+    fn f444_local_model_id_reads_the_manifest_style_id() {
+        assert_eq!(local_model_id("embeddings/models/bge-m3/onnx"), "bge-m3");
+        assert_eq!(local_model_id("embeddings/models/bge-m3/onnx/"), "bge-m3");
+        assert_eq!(local_model_id("C:/models/custom"), "custom");
+        // Sentinel: an unset path means "discovery defaults apply" and the
+        // exact pick is not exposed by `vantadb::config`.
+        assert_eq!(local_model_id(""), "local");
+    }
+
+    #[cfg(not(feature = "remote-inference"))]
+    #[test]
+    fn f444_without_remote_inference_every_provider_reports_the_local_model() {
+        // Mirror of `routes_to_local`: without the feature the factory always
+        // builds the local provider, whatever the configured name says.
+        let mut cfg = llm_cfg_for_test();
+        for provider in ["ollama", "openai", "local"] {
+            cfg.embedding_provider = provider.to_string();
+            assert_eq!(
+                effective_embedding_model(&cfg, None),
+                "bge-m3",
+                "provider {provider} must report the local model"
+            );
+        }
+    }
+
+    #[cfg(feature = "remote-inference")]
+    #[test]
+    fn f444_remote_providers_report_their_configured_model() {
+        let mut cfg = llm_cfg_for_test();
+        cfg.embedding_provider = "openai".to_string();
+        assert_eq!(
+            effective_embedding_model(&cfg, None),
+            "text-embedding-3-large"
+        );
+        cfg.embedding_provider = "ollama".to_string();
+        assert_eq!(effective_embedding_model(&cfg, None), "nomic-embed-text");
+        cfg.embedding_provider = "local".to_string();
+        assert_eq!(effective_embedding_model(&cfg, None), "bge-m3");
     }
 }

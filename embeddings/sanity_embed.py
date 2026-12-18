@@ -21,8 +21,13 @@ import numpy as np
 import onnxruntime as ort
 import tokenizers
 
-MODELS = pathlib.Path("embeddings/models")
-REPORT = pathlib.Path("embeddings/sanity_report.json")
+# FIND-384/FIND-444 (S3-B14): anchor to this file, not the CWD, so the script
+# works from any directory. Same pattern as download.py and verify.py.
+# Invoked from the repo root the paths are identical to the old CWD-relative
+# ones (`embeddings/` IS this script's directory), so no CWD fallback is needed.
+HERE = pathlib.Path(__file__).resolve().parent
+MODELS = HERE / "models"
+REPORT = HERE / "sanity_report.json"
 
 PAIRS = {
     "self": [("hola mundo", "hola mundo")],
