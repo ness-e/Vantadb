@@ -5,7 +5,6 @@
 
 use crate::audit::AuditEvent;
 use crate::config::MAX_K;
-use crate::connection_pool::PoolError;
 use crate::error::Result;
 use crate::metrics;
 use crate::sdk::{
@@ -17,7 +16,7 @@ use crate::server::conversation::{
 };
 use crate::server::errors::{
     bad_request_response, not_found_response, panic_error_response, pool_error_response,
-    query_error_response, response, thread_not_found_response,
+    problem_response, query_error_response, response, thread_not_found_response,
 };
 use crate::server::list_records::{ListRecordsCommand, ListRecordsUseCase, ServerListPorts};
 use crate::server::pagination::{decode_cursor, encode_cursor, list_skills_page, page_meta};
@@ -28,7 +27,7 @@ use crate::AbstentionReason;
 use crate::Error;
 use axum::{
     extract::{Extension, Path as AxumPath, Query, State},
-    http::{header, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -100,23 +99,7 @@ pub async fn execute_query(
 
     let _permit = match state.pool.acquire().await {
         Ok(p) => p,
-        Err(e) => {
-            let msg = match e {
-                PoolError::Closed => "Server query pool closed".to_string(),
-                PoolError::Timeout => "Server concurrency limit reached; retry shortly".to_string(),
-            };
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, "1")],
-                Json(QueryResponse {
-                    success: false,
-                    data: msg,
-                    node_id: None,
-                    nodes: None,
-                }),
-            )
-                .into_response();
-        }
+        Err(e) => return pool_error_response(e),
     };
 
     let storage = state.storage.clone();
@@ -176,9 +159,10 @@ pub async fn execute_query(
 // ─── /api/v2 console surface (WEB-01) ───────────────────────────────────────
 //
 // Endpoints map 1:1 to the embedded SDK (`Embedded`) so the wire format
-// is the SDK's own serde. Errors are `{success: false, error}` with the status
-// from `status` — the same shape the auth middleware and circuit
-// breaker already emit. All engine work runs under a pool permit in
+// is the SDK's own serde. Errors are RFC 9457 problems
+// (`application/problem+json`, see `crate::server::errors`) with the status
+// from `status`; the auth middleware and circuit breaker still emit their own
+// legacy JSON envelope. All engine work runs under a pool permit in
 // `spawn_blocking` (never on the Tokio runtime, R-2 server-mcp).
 
 /// Run a blocking SDK operation under a connection-pool permit.
@@ -326,17 +310,10 @@ pub async fn records_quarantine(
     // because the DB closure must be `'static`.
     let op = req.op.trim().to_string();
     if !matches!(op.as_str(), "apply" | "promote" | "reject") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "success": false,
-                "error": format!(
-                    "invalid op '{}' — supported: apply, promote, reject",
-                    req.op
-                ),
-            })),
-        )
-            .into_response();
+        return bad_request_response(format!(
+            "invalid op '{}' — supported: apply, promote, reject",
+            req.op
+        ));
     }
     let reason = req.reason;
     match run_db_op(&state, move |db| -> Result<serde_json::Value> {
@@ -418,14 +395,10 @@ pub async fn records_versions(
             let key_label = key.clone();
             match run_db_op(&state, move |db| db.get_version(&ns, &key, version)).await {
                 Ok(Some(record)) => Json(record).into_response(),
-                Ok(None) => (
+                Ok(None) => problem_response(
                     StatusCode::NOT_FOUND,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": format!("version {version} not found for key {key_label}"),
-                    })),
-                )
-                    .into_response(),
+                    format!("version {version} not found for key {key_label}"),
+                ),
                 Err(resp) => resp,
             }
         }
@@ -466,14 +439,7 @@ pub async fn records_delete_by_filter(
     let filter: MemoryFilter = match serde_json::from_str(&params.filter) {
         Ok(f) => f,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "success": false,
-                    "error": format!("invalid filter JSON: {e}"),
-                })),
-            )
-                .into_response();
+            return bad_request_response(format!("invalid filter JSON: {e}"));
         }
     };
     let ns = params.namespace;
@@ -496,11 +462,7 @@ fn clamp_limit(requested: usize) -> usize {
 
 /// Cursor inválido (no es un token de `next_cursor`) → 400 uniforme.
 fn bad_cursor_response(message: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "success": false, "error": message })),
-    )
-        .into_response()
+    bad_request_response(message)
 }
 
 /// Query params for `GET /api/v2/list`.
@@ -540,14 +502,7 @@ pub async fn records_list(
         Some(raw) => match serde_json::from_str::<MemoryFilter>(raw) {
             Ok(f) => Some(f),
             Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": format!("invalid filter_ops JSON: {e}"),
-                    })),
-                )
-                    .into_response();
+                return bad_request_response(format!("invalid filter_ops JSON: {e}"));
             }
         },
     };
@@ -809,14 +764,7 @@ pub async fn audit_events(
     Query(params): Query<AuditParams>,
 ) -> Response {
     let Some(path) = audit_log_path(&state) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "success": false,
-                "error": "audit log no configurado",
-            })),
-        )
-            .into_response();
+        return problem_response(StatusCode::NOT_FOUND, "audit log no configurado");
     };
     let namespace = params.namespace;
     let op = params.op;
@@ -844,14 +792,9 @@ pub async fn audit_events(
 
     match join {
         Ok(Ok(page)) => Json(page).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "success": false,
-                "error": format!("failed to read audit log: {e}"),
-            })),
-        )
-            .into_response(),
+        // The io detail stays server-side (log_error) and the client gets the
+        // sanitized 5xx problem with its canonical code (FIND-55).
+        Ok(Err(e)) => response(&Error::Io(e)),
         Err(e) => panic_error_response(&e),
     }
 }
@@ -869,9 +812,9 @@ pub async fn dashboard_disabled() -> Response {
 //
 // Second slice of the console API: export/import, graph traversal + GDS,
 // maintenance, threads, and snapshots. Same rules as WEB-01: the wire format
-// is the SDK's own serde, errors are `{success: false, error}` with the HTTP
-// status from `status`, and all engine work runs under a pool
-// permit in `spawn_blocking` via `run_db_op`.
+// is the SDK's own serde, errors are RFC 9457 problems
+// (`application/problem+json`) with the HTTP status from `status`, and all
+// engine work runs under a pool permit in `spawn_blocking` via `run_db_op`.
 
 /// Body for `POST /api/v2/export`.
 #[derive(Deserialize, Debug)]
@@ -954,15 +897,10 @@ pub async fn import_v2(
     // prose-only caveat.
     let quarantine = req.quarantine.unwrap_or(false);
     if quarantine && req.format.as_deref() == Some("bulk") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "success": false,
-                "error": "quarantine is not supported for format=\"bulk\" \
-                          (raw engine-path ingest, no per-record validation); use format=\"jsonl\"",
-            })),
-        )
-            .into_response();
+        return bad_request_response(
+            "quarantine is not supported for format=\"bulk\" \
+             (raw engine-path ingest, no per-record validation); use format=\"jsonl\"",
+        );
     }
     let records = req.records.clone();
     let path = req.path.clone();
@@ -1410,14 +1348,10 @@ pub async fn code_index(
     Json(req): Json<CodeIndexRequest>,
 ) -> Response {
     let Some(index) = code_index else {
-        return (
+        return problem_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "success": false,
-                "error": "code indexing is not available on this server",
-            })),
-        )
-            .into_response();
+            "code indexing is not available on this server",
+        );
     };
     let namespace = req.namespace.trim().to_string();
     if namespace.is_empty() || namespace.contains('\0') {
@@ -1624,14 +1558,7 @@ pub async fn conversation_add(
         Some(raw) => match raw.parse::<u128>() {
             Ok(id) => Some(id),
             Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": format!("invalid thread_id: {raw:?}"),
-                    })),
-                )
-                    .into_response();
+                return bad_request_response(format!("invalid thread_id: {raw:?}"));
             }
         },
         None => None,
@@ -2020,7 +1947,7 @@ mod tests {
             )
             .unwrap();
             let expected = crate::storage::validate_index_root(&bad).unwrap_err();
-            assert_eq!(body["error"], expected.to_string(), "input {bad:?}");
+            assert_eq!(body["detail"], expected.to_string(), "input {bad:?}");
         }
     }
 
@@ -2067,10 +1994,10 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
                 .unwrap();
-        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["status"], 409);
         assert_eq!(body["code"], serde_json::json!("VANTADB_VALIDATION_ERROR"));
         assert!(
-            body["error"]
+            body["detail"]
                 .as_str()
                 .unwrap()
                 .contains("Execution conflict"),
@@ -2141,7 +2068,7 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
                 .unwrap();
-        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["status"], 409);
         assert_eq!(body["code"], serde_json::json!("VANTADB_VALIDATION_ERROR"));
         assert!(
             db.get("cas", "fresh").unwrap().is_none(),

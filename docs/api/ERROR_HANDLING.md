@@ -66,11 +66,10 @@ Applied to VantaDB:
    `Display` + `is_retriable()`/`recovery_hint()`; Python: `.code` /
    `str(exc)` / `.retriable` + `.hint`; TS/WASM/Node: `DbError.code` /
    `.message` / `.details` + `.cause`; MCP: `error.data.code` /
-   `error.message` / `error.data`; HTTP: `success: false` + `error`/`data` +
-   `code` (`VANTADB_*`) with optional `hint`
-   (see [`HTTP_API.md` §Error responses](HTTP_API.md#error-responses)); full RFC 9457
-   (`type`/`title`/`status`/`detail`/`instance`) is not implemented — tracked in
-   `docs/dev/Backlog.md` (FIND-161).
+   `error.message` / `error.data`; HTTP: RFC 9457 Problem Details
+   (`application/problem+json`) with `type`/`title`/`status`/`detail` and the
+   canonical `code` (`VANTADB_*`) as an extension member
+   (see [`HTTP_API.md` §Error responses](HTTP_API.md#error-responses)).
 
 > **Resolved (ERR-CORE-01, 2026-09-02):** `Error::code()` now exists and
 > returns `&'static str` with the `VANTADB_` prefix. The table below is the
@@ -120,8 +119,8 @@ the *code*, not the class name, is the cross-binding contract) (ERR-PY-01).
 | `VANTADB_INVALID_ARGUMENT` | Caller passed a malformed argument (runtime IQL failure) | `Iql` | ❌ |
 | `VANTADB_IO_ERROR` | Filesystem or backend I/O failure | `Io` (❌), `Wal` (✅), `Backend` (✅), `Cli`, `Search`, `Runtime` | see §2 |
 | `VANTADB_WASM_ERROR` | Generic catch-all fallback (`Generic`) | `Generic` | ❌ |
-| `VANTADB_CLOSED` | Operation attempted on a closed database handle | (lifecycle, not an `Error` variant — never returned by `code()`) | ❌ |
-| `VANTADB_INTERNAL_ERROR` | Wrapped failure with no core `Error` behind it (panic, closed semaphore, cancellation, serialization) — the MCP transport's name for `-32603` | (none — transport-level; `code()` never returns it) | ❌ |
+| `VANTADB_CLOSED` | Operation attempted on a closed database handle | (lifecycle, not an `Error` variant — never returned by `code()`; the HTTP pool builder emits it when the pool is closed) | ❌ |
+| `VANTADB_INTERNAL_ERROR` | Wrapped failure with no core `Error` behind it (panic, closed semaphore, cancellation, serialization) — the MCP transport's name for `-32603` | (none — transport-level; `code()` never returns it; the HTTP panic builder emits it literally) | ❌ |
 
 > **Final mapping note (ERR-CORE-01):** the previously provisional overlap
 > between `VALIDATION_ERROR` and `INVALID_ARGUMENT` on `IqlParse` is
@@ -464,26 +463,37 @@ transport layer.
 
 ## 7. HTTP API error envelope (cross-reference)
 
-The HTTP API (`docs/api/HTTP_API.md`) returns errors as:
+Since FIND-165 the HTTP API (`docs/api/HTTP_API.md`) returns engine/handler
+errors as RFC 9457 Problem Details with the media type
+`application/problem+json`:
 
 ```json
-{ "success": false, "error": "<message>", "hint": "<optional>" }
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "record not found: note-1",
+  "code": "VANTADB_NOT_FOUND"
+}
 ```
 
-with HTTP status codes `400 / 404 / 409 / 422 / 429 / 500`. Mapping from
-`Error` variant → HTTP status is defined in `src/server/errors.rs`
-(`vanta_error_status`). Since ERR-CORE-01 both error envelopes
-(`vanta_error_response`, `query_error_response`) include a canonical
-`"code"` field alongside the message — e.g.
-`{ "success": false, "error": "...", "code": "VANTADB_NOT_FOUND" }`. See
-`docs/api/HTTP_API.md` § Error responses.
+- `type` is `about:blank` (no problem-type catalogue), so `title` is the HTTP
+  status phrase (RFC 9457 §4.2.1).
+- `status` mirrors the HTTP status; the `Error` variant → HTTP status mapping is
+  still defined in `src/server/errors.rs` (`status`).
+- `code` is the canonical `VANTADB_*` code of §1 as an extension member
+  (RFC 9457 §3.2) — the cross-binding identifier clients match on.
+- `detail` is the occurrence-specific message: descriptive for 4xx (user-input
+  data), generic for 5xx (the internal chain stays in server logs, FIND-55).
+- `instance` is omitted while no per-occurrence URI exists.
 
-> **RFC 9457 adoption (2026-09-27, owner decision — FIND-161):** the HTTP error
-> surface will migrate to RFC 9457 `application/problem+json`
-> (`type` / `title` / `status` / `detail` / `instance`), with the canonical
-> `code` preserved as an extension member for cross-binding consistency.
-> Implementation tracked as `FIND-165`; until it ships, the envelope above stays
-> the wire contract.
+The auth, rate-limit and circuit-breaker middleware (`400`/`401`/`403`/`413`/
+`429`/`503`) still emits the legacy `{ "success": false, "error": "<message>" }`
+JSON envelope; its migration is tracked separately.
+
+> **Owner decision (2026-09-27, FIND-161):** adopt RFC 9457 with `code`
+> preserved as an extension member. Implemented by FIND-165 (2026-12).
+> Spec: <https://www.rfc-editor.org/rfc/rfc9457.html>
 
 ---
 
@@ -501,6 +511,13 @@ with HTTP status codes `400 / 404 / 409 / 422 / 429 / 500`. Mapping from
 
 ## Changelog
 
+- **2026-12-18 (FIND-165)** — HTTP error surface migrated to RFC 9457 Problem
+  Details (`application/problem+json`): the 7 builders in `src/server/errors.rs`
+  emit `type`/`title`/`status`/`detail` plus `code` as an extension member; the
+  legacy `success`/`error`/`data` members are gone (breaking). `openapi.yaml`
+  (`ErrorResponse`), `HTTP_API.md` and §7 updated; the middleware
+  `400`/`401`/`403`/`413`/`429`/`503` envelopes stay legacy and are documented
+  as such.
 - **2026-09-29** — §5 gains a disambiguation table. The Python base class is
   `Error`, not `VantaError` (the `VantaError` alias was removed in 0.6.0,
   AST-010); the TS class is `DbError`, whose serialized `name` string remains

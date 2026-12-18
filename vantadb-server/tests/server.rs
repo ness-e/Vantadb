@@ -532,7 +532,7 @@ async fn code_index_route_rejects_parent_traversal_path() {
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(
-        body["error"].as_str().unwrap_or_default().contains(".."),
+        body["detail"].as_str().unwrap_or_default().contains(".."),
         "the 400 must name the rejected traversal: {body}"
     );
 }

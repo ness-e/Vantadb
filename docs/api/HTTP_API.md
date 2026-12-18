@@ -123,8 +123,12 @@ belongs to the host/proxy layer (see `vanta-proxy` cost tracking).
 
 ## Response conventions
 
-- **Success envelope:** write endpoints return `{ "success": true, ... }`; errors return
-  `{ "success": false, "error": "<message>" }` with an optional `"hint"`.
+- **Success envelope:** write endpoints return `{ "success": true, ... }`.
+- **Errors:** engine/handler failures return RFC 9457 Problem Details as
+  `application/problem+json` (`type`/`title`/`status`/`detail`, plus the canonical
+  `VANTADB_*` `code` as an extension member). The auth/rate-limit middleware still
+  returns the legacy `{ "success": false, "error": "<message>" }` envelope with an
+  optional `"hint"`. See [Error responses](#error-responses).
 - **Metadata values are typed.** Record metadata values are tagged enums:
   `{"topic": {"String": "intro"}}`. Plain JSON scalars (`{"topic": "intro"}`) are rejected
   with a deserialization error listing the valid variants: `String`, `Int`, `Float`,
@@ -239,7 +243,8 @@ query/import counters) plus per-namespace collection counts.
 
 Query the audit event log written when auditing is enabled. Query parameters: `namespace`,
 `op`, `outcome`, `limit` and the opaque `cursor`. Returns a newest-first page
-(`{events, next_cursor, has_more}`); HTTP 404 if the audit log is not configured.
+(`{events, next_cursor, has_more}`); a `404` problem (`application/problem+json`) if
+the audit log is not configured.
 
 Audit events carry an optional `request_id` field: when the caller sends
 `x-request-id`, `x-tracing-id` or `traceparent` (first match wins, truncated to
@@ -302,7 +307,8 @@ Execute an IQL (Interactive Query Language) statement against the database.
 }
 ```
 
-Parse failures return `{"success": false, "data": "Execution Error: IQL parse error ..."}`.
+Parse failures return a `400` problem (`application/problem+json`) whose `detail` is
+`"Execution Error: IQL parse error ..."` and whose `code` is `VANTADB_VALIDATION_ERROR`.
 
 ## Records
 
@@ -381,8 +387,8 @@ Upsert multiple records in one call. Body is an array of the same record objects
 ### `GET /api/v2/records/{ns}/{key}`
 
 Fetch a single record by namespace and key (URL-encode `/` inside the namespace as
-`%2F`). Returns the same wire shape as the PUT response; missing records return
-`{"error":"record not found: <key>","success":false}` with HTTP 404 semantics.
+`%2F`). Returns the same wire shape as the PUT response; missing records return a
+`404` problem (`application/problem+json`) with `detail` `"record not found: <key>"`.
 
 ### `DELETE /api/v2/records/{ns}/{key}`
 
@@ -834,7 +840,9 @@ hard cap `2000`). Response (`200`):
 
 Errors: `400` for an invalid body or path, `401`/`403` from the auth/RBAC
 layers, `503` when this server has no indexer mounted (read-only deployments),
-and the standard `5xx` envelope for engine failures.
+and the standard `5xx` problem for engine failures. Engine/handler errors are
+`application/problem+json` (RFC 9457); auth-layer errors keep the legacy JSON
+envelope.
 
 > **Security note.** `path` arrives over the network, so it is validated as
 > untrusted input before touching the filesystem: empty paths, NUL bytes and
@@ -1086,20 +1094,40 @@ refuses to start without a key regardless of host.
 
 ## Error responses
 
-All error bodies share the base shape `{ "success": false, "error": "<message>" }`:
+Engine and handler errors are RFC 9457 Problem Details, served as
+`application/problem+json`:
 
-- Engine/handler errors add the stable machine-readable `code` (`VANTADB_*` — see
-  [`ERROR_HANDLING.md`](ERROR_HANDLING.md)); match on `code`, never on the message text.
-- The query/IQL path carries the message under `data` instead of `error`.
-- Auth failures (`401`) add a `hint` with remediation guidance.
+```json
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "record not found: note-1",
+  "code": "VANTADB_NOT_FOUND"
+}
+```
 
-> **RFC 9457 (Problem Details) — adopted 2026-09-27 by owner decision (FIND-161),
-> not yet implemented.** The agreed direction is to migrate this error surface to
-> RFC 9457 `application/problem+json` (`type` / `title` / `status` / `detail` /
-> `instance`), keeping the canonical `code` as an extension member so cross-binding
-> consumers still branch on the same stable identifier. Implementation is tracked
-> as `FIND-165` in `docs/dev/Backlog.md`. **Until it lands, the envelope above is
-> the wire contract** — keep matching on `code`, never on message text.
+- `type` is `about:blank` (no problem-type catalogue yet), so `title` is the HTTP
+  status phrase and the status carries the semantics (RFC 9457 §4.2.1).
+- `status` mirrors the HTTP status code of the response.
+- `detail` is the human-readable explanation; never parse it.
+- `code` is an extension member carrying the stable machine-readable code
+  (`VANTADB_*` — full table in [`ERROR_HANDLING.md`](ERROR_HANDLING.md)).
+  **Match on `code`**, never on `detail`.
+- `instance` is omitted while there is no per-occurrence URI to point at.
+- The query/IQL path used to carry its message under `data`; it now uses `detail`
+  like every other problem.
+- `5xx` problems are sanitized: the internal error chain stays in the server logs
+  and clients receive a generic `detail` plus `code`.
+- **Legacy envelope:** the auth, rate-limit and circuit-breaker middleware still
+  returns `{ "success": false, "error": "<message>" }` (plus an optional `"hint"`)
+  as `application/json` on `400`/`401`/`403`/`413`/`429`/`503` (the 400/413 come
+  from the namespace-scoping body gate); its migration to problem details is
+  tracked separately.
+
+> **Breaking change (FIND-165):** the error body no longer carries
+> `success`/`error`/`data`. Clients that parsed those members must switch to
+> `detail`/`code`.
 
 | Status | Meaning |
 |--------|---------|
@@ -1108,8 +1136,10 @@ All error bodies share the base shape `{ "success": false, "error": "<message>" 
 | `403` | Authenticated but insufficient RBAC permissions |
 | `404` | Referenced resource (node, record, namespace, thread) not found |
 | `409` | Conflict (e.g. stale `expected_version` on a skill update) |
+| `422` | Validation error (e.g. empty vector or invalid field value) |
 | `429` | Rate limit exceeded (`Retry-After` header included) |
 | `500` | Internal server error |
+| `503` | Query pool closed/exhausted, or circuit breaker open |
 
 ## CORS
 

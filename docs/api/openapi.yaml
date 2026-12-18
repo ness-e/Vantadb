@@ -784,7 +784,7 @@ paths:
         "404":
           description: Audit log not enabled/configured
           content:
-            application/json:
+            application/problem+json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
@@ -1993,6 +1993,10 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           description: Code indexing is not available on this server (host did not inject the indexer).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v2/mcp/proxy:
     post:
@@ -2364,7 +2368,8 @@ components:
         A stored memory record, serialized as the SDK's `MemoryRecord`
         (`src/sdk/types/record.rs`). The v2 endpoints return this object
         **directly** — there is no `{success, error, data}` wrapper on
-        success paths. Errors are the only place `success` appears.
+        success paths. Errors are RFC 9457 problem details
+        (`application/problem+json`, see `ErrorResponse`), never this object.
       type: object
       required:
         - namespace
@@ -2740,12 +2745,6 @@ components:
             data: "Mutated 1 nodes: inserted"
             node_id: 42
             nodes: null
-        - summary: Error response
-          value:
-            success: false
-            data: "Execution Error: node not found: 999"
-            node_id: null
-            nodes: null
 
     # ── DTOs ──
 
@@ -2857,7 +2856,58 @@ components:
     # ── Error schemas ──
 
     ErrorResponse:
-      description: Standard error response body.
+      description: |
+        RFC 9457 Problem Details body (`application/problem+json`): the error
+        shape of every response produced by the server's error builders
+        (`src/server/errors.rs`). `type` is `about:blank` (no problem-type
+        catalogue), `title` is the HTTP status phrase, and the canonical
+        VantaDB `code` rides as an extension member (RFC 9457 §3.2) so clients
+        branch on it instead of parsing `detail`.
+      type: object
+      required:
+        - type
+        - title
+        - status
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          default: about:blank
+          description: Problem type URI; `about:blank` means the HTTP status carries the semantics.
+        title:
+          type: string
+          description: Short summary of the problem type (HTTP status phrase).
+          example: Not Found
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+          description: HTTP status of this occurrence, mirrored from the response.
+          example: 404
+        detail:
+          type: string
+          description: Occurrence-specific explanation.
+          example: "record not found: note-1"
+        instance:
+          type: string
+          format: uri-reference
+          description: URI reference identifying this occurrence (omitted while no occurrence id exists).
+        code:
+          type: string
+          description: |
+            Extension member: canonical `VANTADB_*` code (see
+            `docs/api/ERROR_HANDLING.md`). Present on every problem built by
+            the server's error builders (derived from an engine error or from
+            the mapped HTTP status); a few hand-validated routes may omit it.
+            Branch on this when present, never on `detail`.
+          example: VANTADB_NOT_FOUND
+
+    LegacyErrorResponse:
+      description: |
+        Pre-RFC-9457 error envelope still emitted by the auth, rate-limit and
+        circuit-breaker middleware (`src/server/middleware.rs`, rate-limit
+        fallback in `src/server/router.rs`) on 400/401/403/413/429/503. Its
+        migration to `application/problem+json` is tracked separately.
       type: object
       required:
         - success
@@ -2891,7 +2941,7 @@ components:
 
     RateLimitResponse:
       allOf:
-        - $ref: "#/components/schemas/ErrorResponse"
+        - $ref: "#/components/schemas/LegacyErrorResponse"
         - type: object
           properties:
             retry_after:
@@ -3101,17 +3151,23 @@ components:
 
   responses:
     BadRequest:
-      description: Invalid request (parse error, malformed query, etc.)
+      description: >-
+        Invalid request (parse error, malformed query, etc.). The
+        namespace-scoping body gate in the auth middleware can still answer
+        400/413 with the legacy envelope (see `LegacyErrorResponse`).
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "IQL parse error at line 1, col 15: unexpected token"
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: "Execution Error: IQL parse error at line 1, col 15: unexpected token"
+            code: VANTADB_VALIDATION_ERROR
 
     Unauthorized:
-      description: Missing or invalid authentication token
+      description: Missing or invalid authentication token (legacy envelope)
       headers:
         WWW-Authenticate:
           schema:
@@ -3120,18 +3176,18 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
+            $ref: "#/components/schemas/LegacyErrorResponse"
           example:
             success: false
             error: "Unauthorized"
             hint: "Provide a valid Bearer token in the Authorization header."
 
     Forbidden:
-      description: Token authenticated but insufficient RBAC permissions
+      description: Token authenticated but insufficient RBAC permissions (legacy envelope)
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
+            $ref: "#/components/schemas/LegacyErrorResponse"
           example:
             success: false
             error: "Forbidden: insufficient permissions for this operation"
@@ -3139,22 +3195,28 @@ components:
     NotFound:
       description: Referenced resource (node, namespace, etc.) not found
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "node not found: 999"
+            type: about:blank
+            title: Not Found
+            status: 404
+            detail: "Node not found: 999"
+            code: VANTADB_NOT_FOUND
 
     Conflict:
       description: Optimistic-lock conflict (stale expected_version) or duplicate resource
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "execution conflict on skill:skl-1 — expected version 1, head is 3"
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: "Execution conflict on skill:skl-1 — expected version 1, head is 3"
+            code: VANTADB_VALIDATION_ERROR
 
     TooManyRequests:
       description: Rate limit exceeded (configurable via rate_limit_rpm, default 100 req/min)
@@ -3174,12 +3236,14 @@ components:
     InternalError:
       description: Internal server error
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "Internal server error: execution task panicked: ..."
+            type: about:blank
+            title: Internal Server Error
+            status: 500
+            detail: "internal error"
 
   # ── Parameters ──
 

@@ -2,16 +2,95 @@
 //!
 //! REVIEW-10: extracted from `routing.rs` — all error mapping and response
 //! construction for the server surface.
+//!
+//! FIND-165: every builder emits RFC 9457 Problem Details
+//! (`application/problem+json`) with the canonical `VANTADB_*` code as an
+//! extension member. [`status`] stays the single status mapping and
+//! `log_error` the single observability choke point.
 
-use crate::server::state::QueryResponse;
 use crate::Error;
 use axum::{
-    http::{header, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::json;
+use serde::{Serialize, Serializer};
 use std::fmt::Display;
+
+/// Media type of RFC 9457 problem details bodies.
+pub const PROBLEM_JSON: &str = "application/problem+json";
+
+/// RFC 9457 Problem Details body shared by every HTTP error response.
+///
+/// `type` stays `about:blank` (RFC 9457 §4.2.1): the API has no catalogue of
+/// resolvable problem-type URIs, so `title` carries the HTTP status phrase and
+/// clients branch on `status` plus the `code` extension member.
+#[derive(Debug, Serialize)]
+pub struct ProblemDetails {
+    /// URI reference identifying the problem type (`about:blank` by default).
+    #[serde(rename = "type")]
+    problem_type: &'static str,
+    /// Short, human-readable summary of the problem type.
+    title: &'static str,
+    /// HTTP status code of this occurrence, repeated in the body (RFC 9457 §3.1.2).
+    #[serde(serialize_with = "serialize_status")]
+    status: StatusCode,
+    /// Occurrence-specific explanation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    /// URI reference identifying this occurrence. Omitted while the server has
+    /// no per-occurrence resource id to point at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<String>,
+    /// Extension members (RFC 9457 §3.2).
+    #[serde(flatten)]
+    extensions: ProblemExtensions,
+}
+
+/// VantaDB extension members carried inside [`ProblemDetails`].
+#[derive(Debug, Serialize)]
+struct ProblemExtensions {
+    /// Canonical `VANTADB_*` code, so clients branch without parsing `detail`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+}
+
+/// Serialize the status as the JSON number RFC 9457 §3.1.2 defines.
+fn serialize_status<S: Serializer>(status: &StatusCode, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u16(status.as_u16())
+}
+
+impl ProblemDetails {
+    /// Problem for `status`, with an optional occurrence `detail` and
+    /// canonical `code`.
+    fn new(status: StatusCode, detail: Option<String>, code: Option<&'static str>) -> Self {
+        Self {
+            problem_type: "about:blank",
+            // about:blank uses the HTTP status phrase as title (RFC 9457
+            // §4.2.1); the fallback keeps the body well-formed for
+            // non-standard codes.
+            title: status.canonical_reason().unwrap_or("HTTP error"),
+            status,
+            detail,
+            instance: None,
+            extensions: ProblemExtensions { code },
+        }
+    }
+}
+
+impl IntoResponse for ProblemDetails {
+    fn into_response(self) -> Response {
+        let status = self.status;
+        (status, [(header::CONTENT_TYPE, PROBLEM_JSON)], Json(self)).into_response()
+    }
+}
+
+/// Problem response for a rejection not backed by an [`Error`]
+/// (hand-validated routes, host-injected capabilities): status + detail, no
+/// canonical code.
+pub fn problem_response(status: StatusCode, detail: impl Into<String>) -> Response {
+    ProblemDetails::new(status, Some(detail.into()), None).into_response()
+}
 
 /// Build a generic 500 for a panicked execution task.
 ///
@@ -19,16 +98,12 @@ use std::fmt::Display;
 /// to avoid leaking internal runtime details (AUDREP-32).
 pub fn panic_error_response(panic_detail: &dyn Display) -> Response {
     tracing::error!("execution task panicked: {}", panic_detail);
-    (
+    ProblemDetails::new(
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(QueryResponse {
-            success: false,
-            data: "Internal server error".to_string(),
-            node_id: None,
-            nodes: None,
-        }),
+        Some("Internal server error".to_string()),
+        Some("VANTADB_INTERNAL_ERROR"),
     )
-        .into_response()
+    .into_response()
 }
 
 /// Map a `Error` to the HTTP status clients receive (ERR-027).
@@ -107,13 +182,10 @@ fn log_error(e: &Error, status: StatusCode) {
 ///
 /// Client mistakes (bad IQL, missing nodes, validation) map to explicit 4xx
 /// statuses; anything server-side stays a 500. Proxies and monitoring can then
-/// distinguish query errors from healthy traffic instead of relying on the
-/// body's `success` flag.
+/// distinguish query errors from healthy traffic by the HTTP status alone.
 ///
-/// ERR-CORE-01: the body carries the stable `code` field (one of the
-/// `VANTADB_*` canonical codes). Built with `json!` so the field can be added
-/// without touching the public `QueryResponse` struct; the serialized shape is
-/// identical because `node_id`/`nodes` are `None` here and skipped.
+/// ERR-CORE-01: `code` (one of the `VANTADB_*` canonical codes) travels as an
+/// RFC 9457 extension member, so clients branch on it instead of `detail`.
 ///
 /// FIND-55: 5xx bodies stay generic — the internal `Display` (io paths,
 /// storage detail) goes to server-side logs via `log_error`, and
@@ -122,101 +194,86 @@ fn log_error(e: &Error, status: StatusCode) {
 pub fn query_error_response(e: &Error) -> Response {
     let status = status(e);
     log_error(e, status);
-    let data = if status.is_server_error() {
+    let detail = if status.is_server_error() {
         "internal error".to_string()
     } else {
         format!("Execution Error: {}", e)
     };
-    (
-        status,
-        Json(json!({
-            "success": false,
-            "data": data,
-            "code": e.code(),
-        })),
-    )
-        .into_response()
+    ProblemDetails::new(status, Some(detail), Some(e.code())).into_response()
 }
 
 /// Error body shared by the `/api/v2` console endpoints.
 ///
-/// ERR-CORE-01: includes the stable `code` field alongside `error` so clients
-/// can branch programmatically instead of parsing the message (additive,
-/// backward-compatible).
+/// ERR-CORE-01: `code` rides as an RFC 9457 extension member so clients can
+/// branch programmatically instead of parsing `detail`.
 ///
 /// FIND-55: 5xx bodies stay generic (chain only in logs, `code` to clients);
 /// 4xx keep the descriptive message.
 pub fn response(e: &Error) -> Response {
     let status = status(e);
     log_error(e, status);
-    let message = if status.is_server_error() {
+    let detail = if status.is_server_error() {
         "internal error".to_string()
     } else {
         e.to_string()
     };
-    (
-        status,
-        Json(json!({
-            "success": false,
-            "error": message,
-            "code": e.code(),
-        })),
-    )
-        .into_response()
+    ProblemDetails::new(status, Some(detail), Some(e.code())).into_response()
 }
 
 /// Map a connection-pool acquisition failure to a 503 (mirrors `execute_query`).
 pub fn pool_error_response(e: crate::connection_pool::PoolError) -> Response {
-    let msg = match e {
-        crate::connection_pool::PoolError::Closed => "Server query pool closed".to_string(),
-        crate::connection_pool::PoolError::Timeout => {
-            "Server concurrency limit reached; retry shortly".to_string()
-        }
+    let (msg, code) = match e {
+        crate::connection_pool::PoolError::Closed => ("Server query pool closed", "VANTADB_CLOSED"),
+        crate::connection_pool::PoolError::Timeout => (
+            "Server concurrency limit reached; retry shortly",
+            "VANTADB_TIMEOUT",
+        ),
     };
-    (
+    let mut response = ProblemDetails::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        [(header::RETRY_AFTER, "1")],
-        Json(json!({ "success": false, "error": msg })),
+        Some(msg.to_string()),
+        Some(code),
     )
-        .into_response()
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
 }
 
 /// 400 body for malformed client input on a hand-validated route (R11).
 ///
-/// Same `{success:false, error}` shape as the rest of the API surface, for
-/// rejections that happen before any engine operation (untrusted path or
-/// identifier from the network) and therefore have no [`Error`] code.
+/// For rejections that happen before any engine operation (untrusted path or
+/// identifier from the network); the problem carries the validation code the
+/// `Error` mapping uses for invalid input.
 pub fn bad_request_response(message: impl Into<String>) -> Response {
-    (
+    ProblemDetails::new(
         StatusCode::BAD_REQUEST,
-        Json(json!({ "success": false, "error": message.into() })),
+        Some(message.into()),
+        Some("VANTADB_VALIDATION_ERROR"),
     )
-        .into_response()
+    .into_response()
 }
 
 /// 404 body for a missing record lookup (REST convention: GET/DELETE of a
 /// nonexistent key is a client mistake, not a server fault).
 pub fn not_found_response(key: &str) -> Response {
-    (
+    ProblemDetails::new(
         StatusCode::NOT_FOUND,
-        Json(json!({
-            "success": false,
-            "error": format!("record not found: {key}"),
-        })),
+        Some(format!("record not found: {key}")),
+        Some("VANTADB_NOT_FOUND"),
     )
-        .into_response()
+    .into_response()
 }
 
 /// 404 body for a missing thread.
 pub fn thread_not_found_response(id: u128) -> Response {
-    (
+    ProblemDetails::new(
         StatusCode::NOT_FOUND,
-        Json(json!({
-            "success": false,
-            "error": format!("thread not found: {id}"),
-        })),
+        Some(format!("thread not found: {id}")),
+        Some("VANTADB_NOT_FOUND"),
     )
-        .into_response()
+    .into_response()
 }
 
 #[cfg(test)]
@@ -278,37 +335,115 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             "panicked task must stay a 5xx"
         );
+        assert_eq!(
+            res.headers()[axum::http::header::CONTENT_TYPE]
+                .to_str()
+                .unwrap(),
+            "application/problem+json"
+        );
 
-        // Body must not leak the panic detail
-        let _body = res.into_body();
-        // We can't easily read the body here without async, but the function
-        // is tested in integration tests in routing.rs
+        // Body must not leak the panic detail: the problem `detail` is a fixed
+        // generic string, asserted end-to-end in routing.rs integration tests.
     }
 
-    /// ERR-CORE-01: both error envelopes carry the stable canonical `code`
-    /// field (additive — existing consumers keep `success`/`error`/`data`).
+    /// FIND-165 (RFC 9457): both error envelopes are Problem Details
+    /// (`application/problem+json`) carrying the canonical `code` as an
+    /// extension member; the legacy `success`/`error`/`data` members are gone.
     #[tokio::test]
-    async fn error_envelopes_carry_canonical_code() {
+    async fn error_envelopes_are_problem_details_with_canonical_code() {
         use axum::body::to_bytes;
         let e = Error::NodeNotFound(7);
 
-        let body: serde_json::Value = serde_json::from_slice(
-            &to_bytes(query_error_response(&e).into_body(), 4096)
-                .await
+        let resp = query_error_response(&e);
+        assert_eq!(
+            resp.headers()[axum::http::header::CONTENT_TYPE]
+                .to_str()
                 .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(body["code"], "VANTADB_NOT_FOUND");
-        assert_eq!(body["success"], false);
-        assert_eq!(body["data"], "Execution Error: Node not found: 7");
-        assert!(body.get("node_id").is_none(), "None fields stay skipped");
-        assert!(body.get("nodes").is_none());
-
+            "application/problem+json"
+        );
         let body: serde_json::Value =
-            serde_json::from_slice(&to_bytes(response(&e).into_body(), 4096).await.unwrap())
-                .unwrap();
+            serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["type"], "about:blank");
+        assert_eq!(body["title"], "Not Found");
+        assert_eq!(body["status"], 404);
         assert_eq!(body["code"], "VANTADB_NOT_FOUND");
-        assert_eq!(body["error"], "Node not found: 7");
+        assert_eq!(body["detail"], "Execution Error: Node not found: 7");
+        assert!(body.get("success").is_none(), "legacy envelope removed");
+        assert!(body.get("data").is_none(), "legacy envelope removed");
+        assert!(
+            body.get("instance").is_none(),
+            "instance is omitted when there is no occurrence URI"
+        );
+
+        let resp = response(&e);
+        assert_eq!(
+            resp.headers()[axum::http::header::CONTENT_TYPE]
+                .to_str()
+                .unwrap(),
+            "application/problem+json"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "VANTADB_NOT_FOUND");
+        assert_eq!(body["detail"], "Node not found: 7");
+        assert!(body.get("error").is_none(), "legacy envelope removed");
+    }
+
+    /// FIND-165 contract: every builder emits `application/problem+json`, the
+    /// `status` member mirrors the HTTP status (RFC 9457 §3.1.2), and each
+    /// builder that has a canonical code carries it as an extension member.
+    /// The pool 503 keeps its `Retry-After` header.
+    #[tokio::test]
+    async fn all_error_builders_emit_problem_json() {
+        use axum::body::to_bytes;
+        let e = Error::NodeNotFound(7);
+        let pool = pool_error_response(crate::connection_pool::PoolError::Timeout);
+        assert_eq!(
+            pool.headers()[axum::http::header::RETRY_AFTER],
+            "1",
+            "the 503 keeps its Retry-After hint"
+        );
+        let responses = [
+            (
+                panic_error_response(&"CONTRIVED_PANIC"),
+                Some("VANTADB_INTERNAL_ERROR"),
+            ),
+            (query_error_response(&e), Some("VANTADB_NOT_FOUND")),
+            (response(&e), Some("VANTADB_NOT_FOUND")),
+            (pool, Some("VANTADB_TIMEOUT")),
+            (
+                bad_request_response("bad input"),
+                Some("VANTADB_VALIDATION_ERROR"),
+            ),
+            (not_found_response("k"), Some("VANTADB_NOT_FOUND")),
+            (thread_not_found_response(7), Some("VANTADB_NOT_FOUND")),
+            // The generic helper has no canonical code to carry.
+            (problem_response(StatusCode::NOT_FOUND, "generic"), None),
+        ];
+        for (resp, expected_code) in responses {
+            let status = resp.status();
+            assert_eq!(
+                resp.headers()[axum::http::header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap(),
+                "application/problem+json",
+                "{status} must be a problem"
+            );
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(
+                body["status"],
+                status.as_u16(),
+                "status member mirrors HTTP"
+            );
+            assert_eq!(body["type"], "about:blank");
+            assert!(body["title"].is_string(), "about:blank needs a title");
+            assert_eq!(
+                body.get("code").and_then(|c| c.as_str()),
+                expected_code,
+                "{status} code extension member"
+            );
+        }
     }
 
     /// FIND-55: 5xx bodies must not leak the engine's internal Display (io
@@ -327,7 +462,8 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(body["data"], "internal error");
+        assert_eq!(body["status"], 500);
+        assert_eq!(body["detail"], "internal error");
         assert_eq!(body["code"], "VANTADB_IO_ERROR", "code stays for clients");
         assert!(
             !body.to_string().contains("CONTRIVED_IO_LEAK"),
@@ -338,7 +474,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(body["error"], "internal error");
+        assert_eq!(body["detail"], "internal error");
         assert_eq!(body["code"], "VANTADB_IO_ERROR");
         assert!(
             !body.to_string().contains("CONTRIVED_IO_LEAK"),
@@ -362,8 +498,9 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        assert_eq!(body["status"], 422);
         assert_eq!(
-            body["data"],
+            body["detail"],
             "Execution Error: Validation error on payload: vector must be non-empty"
         );
         assert_eq!(body["code"], "VANTADB_VALIDATION_ERROR");
@@ -372,7 +509,7 @@ mod tests {
             serde_json::from_slice(&to_bytes(response(&e).into_body(), 4096).await.unwrap())
                 .unwrap();
         assert_eq!(
-            body["error"],
+            body["detail"],
             "Validation error on payload: vector must be non-empty"
         );
         assert_eq!(body["code"], "VANTADB_VALIDATION_ERROR");
