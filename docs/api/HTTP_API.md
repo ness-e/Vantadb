@@ -791,11 +791,12 @@ The response envelope is `{success: true, data: <result>}` on success and
 `{success: false, error: {code, message, data}}` on failure.
 
 > **Scope note:** this route lives in the **MCP server's** HTTP router
-> (`vantadb-mcp/src/server.rs`), not in `src/server/router.rs` — which is why
-> `scripts/check_openapi_parity.mjs` (that scans only the core router) does not
-> cover it, and why it has no `openapi.yaml` path entry. It is loopback-only
-> and, when `api_key`/`alt_api_key` is configured, requires a matching
-> `Authorization: Bearer` header (a mismatch answers `401` with `-32005`).
+> (`vantadb-mcp/src/server.rs`), not in `src/server/router.rs`. It is
+> loopback-only and, when `api_key`/`alt_api_key` is configured, requires a
+> matching `Authorization: Bearer` header (a mismatch answers `401` with
+> `-32005`). Since FIND-446 `scripts/check_openapi_parity.mjs` scans both
+> routers and `openapi.yaml` documents the path as `x-internal: true` (internal
+> route, not part of the public surface).
 
 ## Code indexing (R11)
 

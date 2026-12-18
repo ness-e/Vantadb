@@ -674,7 +674,14 @@ async fn serve_lines<R, W>(
     }
 
     // MOD-09: wait for every in-flight response to be written before exiting.
-    while inflight.join_next().await.is_some() {}
+    // FIND-446 / A13: a task that panicked outside the inline guard must not
+    // vanish silently — surface the JoinError and count it as an error.
+    while let Some(joined) = inflight.join_next().await {
+        if let Err(e) = joined {
+            metrics.errors_total.fetch_add(1, Ordering::Relaxed);
+            error!(error = %e, "in-flight MCP request task failed; no response was written");
+        }
+    }
 }
 
 /// Write a JSON value to `stdout`, logging I/O errors instead of swallowing them.
@@ -695,6 +702,80 @@ pub(crate) async fn write_json<W: tokio::io::AsyncWrite + Unpin>(stdout: &mut W,
     }
 }
 
+// ── Panic containment seam (FIND-446 / A13) ───────────────────────────────
+
+/// One-shot panic injector for the A13 regression test, scoped to the thread
+/// that armed it: this crate's lib tests share one process, so an unscoped
+/// injector could be consumed by a parallel test's `tools/list`.
+#[cfg(test)]
+static PANIC_ONCE: std::sync::Mutex<Option<(std::thread::ThreadId, &'static str)>> =
+    std::sync::Mutex::new(None);
+
+/// Arm one injected panic for the next dispatch of `method` on this thread.
+#[cfg(test)]
+fn arm_test_panic(method: &'static str) {
+    let mut armed = PANIC_ONCE.lock().unwrap_or_else(|p| p.into_inner());
+    *armed = Some((std::thread::current().id(), method));
+}
+
+/// Consume an armed injection when it matches `method` on this thread.
+#[cfg(test)]
+fn test_panic_point(method: &str) {
+    let hit = {
+        let mut armed = PANIC_ONCE.lock().unwrap_or_else(|p| p.into_inner());
+        match *armed {
+            Some((thread, armed_method))
+                if thread == std::thread::current().id() && armed_method == method =>
+            {
+                *armed = None;
+                true
+            }
+            _ => false,
+        }
+    };
+    if hit {
+        panic!("injected test panic in {method}");
+    }
+}
+
+/// No-op in production builds: the panic seam exists only for tests.
+#[cfg(not(test))]
+#[inline]
+fn test_panic_point(_method: &str) {}
+
+/// Run a synchronous handler, turning a panic into a JSON-RPC internal error
+/// (-32603) instead of letting it unwind the request task (FIND-446 / A13).
+///
+/// Without this a panicking inline handler kills its spawned task in the
+/// `JoinSet`: the drain discards the `JoinError`, no response is ever written
+/// and the client waits forever for that request id. `AssertUnwindSafe` is
+/// deliberate: a panic aborts the request, and the only state it can leave
+/// inconsistent is per-request locals dropped with the response; the shared
+/// state touched here (semaphore permits, metrics atomics, the cancellation
+/// registry) is guarded and panic-safe via `Drop`/atomics.
+fn catch_panic<T>(f: impl FnOnce() -> Result<T, Value>) -> Result<T, Value> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(out) => out,
+        Err(payload) => {
+            let msg = panic_message(&*payload);
+            error!(panic = %msg, "MCP handler panicked; answering JSON-RPC internal error");
+            Err(McpError::internal_error(format!("Handler panicked: {msg}")).to_json())
+        }
+    }
+}
+
+/// Best-effort text of a panic payload (`&str` or `String`, the two shapes
+/// `panic!` produces).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
+}
+
 /// Route a parsed JSON-RPC request, enforcing concurrency limits, timeouts and
 /// instrumentation.
 pub(crate) async fn dispatch_request(
@@ -709,8 +790,11 @@ pub(crate) async fn dispatch_request(
     let start = Instant::now();
 
     let result = match req.method.as_str() {
-        "initialize" => handle_initialize(req.params.as_ref(), config),
-        "tools/list" => handle_tools_list(config),
+        "initialize" => catch_panic(|| handle_initialize(req.params.as_ref(), config)),
+        "tools/list" => catch_panic(|| {
+            test_panic_point(&req.method);
+            handle_tools_list(config)
+        }),
         "tools/call" => {
             if let Some(ref id) = req.id {
                 let id_str = match id {
@@ -753,7 +837,7 @@ pub(crate) async fn dispatch_request(
             .map_err(|_| McpError::internal_error("Request timed out").to_json())?
             .map_err(|e| McpError::internal_error(format!("Task panicked: {}", e)).to_json())?
         }
-        "resources/list" => handle_resources_list(),
+        "resources/list" => catch_panic(handle_resources_list),
         "resources/read" => {
             let sem = semaphore.clone();
             let storage_ctx = storage.clone();
@@ -777,8 +861,8 @@ pub(crate) async fn dispatch_request(
             .map_err(|_| McpError::internal_error("Request timed out").to_json())?
             .map_err(|e| McpError::internal_error(format!("Task panicked: {}", e)).to_json())?
         }
-        "prompts/list" => handle_prompts_list(),
-        "prompts/get" => handle_prompts_get(req.params.as_ref()),
+        "prompts/list" => catch_panic(handle_prompts_list),
+        "prompts/get" => catch_panic(|| handle_prompts_get(req.params.as_ref())),
         "notifications/cancelled" => {
             if let Some(params) = req.params.as_ref() {
                 let req_id_str = params.get("requestId").map(|v| match v {
@@ -835,8 +919,8 @@ pub(crate) async fn dispatch_request_proxy(
     let _active = ActiveRequestGuard::new(&metrics.active_requests);
     let start = Instant::now();
     let result: Result<Value, Value> = match req.method.as_str() {
-        "initialize" => handle_initialize(req.params.as_ref(), config),
-        "tools/list" => handle_tools_list(config),
+        "initialize" => catch_panic(|| handle_initialize(req.params.as_ref(), config)),
+        "tools/list" => catch_panic(|| handle_tools_list(config)),
         "tools/call" => {
             if let Some(ref id) = req.id {
                 let id_str = match id {
@@ -857,7 +941,7 @@ pub(crate) async fn dispatch_request_proxy(
             // Proxy path never takes fs2 lock — reqwest only, 60s timeout on writer side
             proxy.call("tools/call", &req.params).await
         }
-        "resources/list" => handle_resources_list(),
+        "resources/list" => catch_panic(handle_resources_list),
         "resources/read" => {
             let _permit = semaphore
                 .clone()
@@ -866,8 +950,8 @@ pub(crate) async fn dispatch_request_proxy(
                 .map_err(|_| McpError::internal_error("Semaphore closed").to_json())?;
             proxy.call("resources/read", &req.params).await
         }
-        "prompts/list" => handle_prompts_list(),
-        "prompts/get" => handle_prompts_get(req.params.as_ref()),
+        "prompts/list" => catch_panic(handle_prompts_list),
+        "prompts/get" => catch_panic(|| handle_prompts_get(req.params.as_ref())),
         "notifications/cancelled" => {
             if let Some(params) = req.params.as_ref() {
                 let req_id_str = params.get("requestId").map(|v| match v {
@@ -1006,7 +1090,13 @@ async fn serve_lines_proxy<R, W>(
             break;
         }
     }
-    while inflight.join_next().await.is_some() {}
+    // FIND-446 / A13: same JoinError surfacing as the local loop.
+    while let Some(joined) = inflight.join_next().await {
+        if let Err(e) = joined {
+            metrics.errors_total.fetch_add(1, Ordering::Relaxed);
+            error!(error = %e, "in-flight MCP proxy request task failed; no response was written");
+        }
+    }
 }
 
 /// Run proxy stdio server (DatabaseBusy fallback) with MCP-48 re-election:
@@ -1289,6 +1379,27 @@ mod tests {
             .await
             .expect("read server output");
         String::from_utf8(out).expect("utf8 server output")
+    }
+
+    /// FIND-446 / A13: a panicking inline handler must answer a JSON-RPC
+    /// internal error (-32603) instead of dropping the request task. Before
+    /// the guard, the panic unwound the spawned task, the drain discarded the
+    /// `JoinError` and the client waited forever for a response that never came.
+    #[tokio::test]
+    async fn panicking_tools_list_answers_internal_error() {
+        arm_test_panic("tools/list");
+        let out =
+            serve_lines_capture("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\"}\n")
+                .await;
+        let v: serde_json::Value = serde_json::from_str(out.trim())
+            .unwrap_or_else(|e| panic!("panic must yield a JSON-RPC response, got {out:?}: {e}"));
+        assert_eq!(v["id"], 11, "got: {out}");
+        assert_eq!(v["error"]["code"], -32603, "got: {out}");
+        assert_eq!(
+            v["error"]["data"]["code"], "VANTADB_INTERNAL_ERROR",
+            "got: {out}"
+        );
+        assert!(v["result"].is_null(), "got: {out}");
     }
 
     /// MOD-07 regression: a JSON-RPC notification carries no `id` and the

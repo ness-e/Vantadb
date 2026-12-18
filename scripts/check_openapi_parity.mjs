@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 // GOV-B4 / GOV-A1 — OpenAPI ↔ router parity check.
 //
-// Extracts every `.route("...", get(..).post(..))` registration from
-// src/server/router.rs (static regex + paren scanner, multi-line safe) and
-// compares against the paths/methods declared in docs/api/openapi.yaml
-// (parsed with a minimal indentation-aware reader — node stdlib only).
+// Extracts every `.route("...", get(..).post(..))` registration from BOTH
+// HTTP surfaces of the workspace (static regex + paren scanner, multi-line
+// safe) and compares the union against the paths/methods declared in
+// docs/api/openapi.yaml (minimal indentation-aware reader — node stdlib only):
+//
+//   - src/server/router.rs        core HTTP server
+//   - vantadb-mcp/src/server.rs   MCP writer listener (MCP-35 proxy route;
+//                                 its router is merged onto the core one at
+//                                 runtime, so the union is the real contract)
 //
 // Exit 0: full parity. Exit 1: lists missing/extra paths and method diffs.
 
@@ -13,7 +18,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const RS_FILE = path.join(ROOT, "src", "server", "router.rs");
+// Every VantaDB HTTP API router must be listed here. A route that lives
+// outside src/server/router.rs used to escape the gate entirely
+// (FIND-446 / A8: /api/v2/mcp/proxy in the MCP server).
+const RS_FILES = [
+  path.join(ROOT, "src", "server", "router.rs"),
+  path.join(ROOT, "vantadb-mcp", "src", "server.rs"),
+];
 const YAML_FILE = path.join(ROOT, "docs", "api", "openapi.yaml");
 
 const METHODS = new Set(["get", "post", "put", "delete", "patch", "head", "options"]);
@@ -111,13 +122,26 @@ function extractYamlPaths(text) {
 }
 
 function main() {
-  const rsRoutes = extractRsRoutes(fs.readFileSync(RS_FILE, "utf8"));
   const yamlPaths = extractYamlPaths(fs.readFileSync(YAML_FILE, "utf8"));
 
+  // Union across every HTTP surface: a path registered in ANY source must be
+  // documented. The MCP writer listener merges its proxy route onto the core
+  // router at runtime, so the union is the real contract of that listener and
+  // the core server is the subset it serves.
   const rsMap = new Map();
-  for (const r of rsRoutes) {
-    if (!rsMap.has(r.path)) rsMap.set(r.path, new Set());
-    for (const m of r.methods) rsMap.get(r.path).add(m);
+  let opCount = 0;
+  for (const file of RS_FILES) {
+    const routes = extractRsRoutes(fs.readFileSync(file, "utf8"));
+    const ops = routes.reduce((n, r) => n + r.methods.length, 0);
+    opCount += ops;
+    for (const r of routes) {
+      if (!rsMap.has(r.path)) rsMap.set(r.path, new Set());
+      for (const m of r.methods) rsMap.get(r.path).add(m);
+    }
+    const rel = path.relative(ROOT, file).split(path.sep).join("/");
+    console.log(
+      `Router (${rel}): ${new Set(routes.map((r) => r.path)).size} paths, ${ops} operations`,
+    );
   }
 
   const missing = []; // registered in Rust but absent from yaml
@@ -143,21 +167,20 @@ function main() {
   }
 
   const v2Count = [...rsMap.keys()].filter((p) => p.startsWith("/api/v2/")).length;
-  const opCount = rsRoutes.reduce((n, r) => n + r.methods.length, 0);
   console.log(
-    `Router (src/server/router.rs): ${rsMap.size} paths, ${opCount} operations (${v2Count} paths under /api/v2/*)`,
+    `Routers (union): ${rsMap.size} paths, ${opCount} operations (${v2Count} paths under /api/v2/*)`,
   );
   console.log(`OpenAPI (docs/api/openapi.yaml): ${yamlPaths.size} paths`);
 
   let ok = true;
   if (missing.length) {
     ok = false;
-    console.error("\nFAIL: routes in router.rs missing from openapi.yaml:");
+    console.error("\nFAIL: routes registered in a Rust router missing from openapi.yaml:");
     for (const m of missing.sort()) console.error(`  - ${m}`);
   }
   if (extra.length) {
     ok = false;
-    console.error("\nFAIL: paths in openapi.yaml not registered in router.rs:");
+    console.error("\nFAIL: paths in openapi.yaml not registered in any Rust router:");
     for (const e of extra.sort()) console.error(`  - ${e}`);
   }
   if (methodDiffs.length) {
@@ -166,7 +189,7 @@ function main() {
     for (const d of methodDiffs.sort()) console.error(`  - ${d}`);
   }
   if (ok) {
-    console.log("\nParity OK: openapi.yaml matches the registered router exactly.");
+    console.log("\nParity OK: openapi.yaml matches the registered routers exactly.");
     process.exit(0);
   }
   process.exit(1);

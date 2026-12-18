@@ -12,11 +12,14 @@ info:
     The HTTP server is optional and enabled via `vanta-cli server --http`
     or the `server` Cargo feature.
 
-    Parity contract: every route registered in `src/server/router.rs`
-    (`app_with_cors` + dashboard fallback via `mount_dashboard`) must appear
-    here with matching methods — enforced by `scripts/check_openapi_parity.mjs`
-    in CI (docs-gates). Endpoints marked `x-experimental: true` are unstable
-    and may change without notice.
+    Parity contract: every route registered in any Rust HTTP router must
+    appear here with matching methods — `src/server/router.rs`
+    (`app_with_cors` + dashboard fallback via `mount_dashboard`) and
+    `vantadb-mcp/src/server.rs` (MCP writer listener) — enforced by
+    `scripts/check_openapi_parity.mjs` in CI (docs-gates). Endpoints marked
+    `x-experimental: true` are unstable and may change without notice;
+    `x-internal: true` marks loopback-only routes of the MCP writer listener
+    that are not part of the public HTTP surface.
   contact:
     name: VantaDB Project
   license:
@@ -1990,6 +1993,64 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           description: Code indexing is not available on this server (host did not inject the indexer).
+
+  /api/v2/mcp/proxy:
+    post:
+      summary: MCP-over-HTTP proxy to the writer
+      description: |
+        Internal loopback route registered by the MCP server's writer listener
+        (`vantadb-mcp/src/server.rs`, MCP-35) and merged onto that listener's
+        core router. Forwards the two MCP methods that need storage to the
+        writer process: `tools/call` and `resources/read`; any other method
+        answers `-32601` in the body. The request body is a JSON-RPC-ish
+        `{method, params}` object (not a JSON-RPC envelope) and the response is
+        a `{success, data}` / `{success, error}` envelope with HTTP 200 for
+        handled methods.
+
+        Loopback-only (ephemeral port advertised through `.vanta.server.json`).
+        When `api_key`/`alt_api_key` is configured the request must carry a
+        matching `Authorization: Bearer` header, else `401` with error code
+        `-32005`. Not part of the public HTTP surface.
+      operationId: mcpProxy
+      x-internal: true
+      tags:
+        - System
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                method:
+                  type: string
+                  description: MCP method to forward (`tools/call` | `resources/read`). Defaults to `tools/call` when absent (the handler's fallback).
+                params:
+                  type: object
+                  additionalProperties: true
+                  description: Method parameters (`{name, arguments}` for tools/call, `{uri}` for resources/read).
+      responses:
+        "200":
+          description: |
+            Handled method: `{success: true, data: <result>}` or
+            `{success: false, error: {code, message, data?}}` (`data` is
+            present for domain errors; the `-32601` unsupported-method error
+            carries only `code`/`message`). Unsupported methods also answer
+            200 with `error.code = -32601`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Missing or invalid Bearer token (error code `-32005`).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
 
 components:
   securitySchemes:
