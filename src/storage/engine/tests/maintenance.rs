@@ -128,7 +128,7 @@ fn test_snapshot_backend_allowlist_requires_exact_numeric_patterns() {
 fn test_snapshot_in_memory_rejected_before_creating_directory() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut engine = in_memory_engine();
-    engine.data_dir = dir.path().to_path_buf();
+    engine.persistence.data_dir = dir.path().to_path_buf();
     let error = engine
         .create_snapshot("memory")
         .expect_err("in-memory snapshot");
@@ -711,7 +711,7 @@ fn test_refresh_index_with_vector() {
     let node = sample_node(42);
     engine.insert(&node).expect("insert");
     let offset = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.storage_offset_of(42).unwrap()
     };
     engine.refresh_index(&node, offset).expect("refresh index");
@@ -791,11 +791,11 @@ fn test_trigger_compaction_high_tombstone_fraction() {
     node.tier = NodeTier::Hot;
     engine.insert(&node).expect("insert");
     let offset = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.storage_offset_of(42).unwrap()
     };
     {
-        let mut vstore = engine.vector_store[0].write();
+        let mut vstore = engine.persistence.vector_store[0].write();
         if let Some(mut header) = vstore.read_header(offset) {
             header.flags |= FLAG_TOMBSTONE;
             vstore.write_header(offset, &header).unwrap();
@@ -830,8 +830,8 @@ fn test_trigger_compaction_reclaims_disk_space_on_high_fragmentation() {
     // Stamp 90 of 100 headers as tombstones (ids 11..=100) → 90% fragmentation,
     // far above the 15% default `vacuum_threshold_pct`.
     {
-        let mut vstore = engine.vector_store[0].write();
-        let hnsw = engine.hnsw.load();
+        let mut vstore = engine.persistence.vector_store[0].write();
+        let hnsw = engine.indexes.hnsw.load();
         for id in 11..=100u128 {
             let offset = hnsw.storage_offset_of(id).expect("offset");
             if let Some(mut header) = vstore.read_header(offset) {
@@ -842,11 +842,11 @@ fn test_trigger_compaction_reclaims_disk_space_on_high_fragmentation() {
     }
     engine.flush().expect("flush");
 
-    let size_before = engine.vector_store[0].read().mmap_bytes().len();
+    let size_before = engine.persistence.vector_store[0].read().mmap_bytes().len();
 
     engine.trigger_compaction().expect("trigger compaction");
 
-    let size_after = engine.vector_store[0].read().mmap_bytes().len();
+    let size_after = engine.persistence.vector_store[0].read().mmap_bytes().len();
     assert!(
         size_after < size_before,
         "compaction must reclaim bytes: before={size_before}, after={size_after}"
@@ -940,7 +940,7 @@ fn compact_layout_bfs_keeps_vectorless_records() {
         engine.insert(&node).expect("insert vectorless");
     }
     assert_eq!(
-        engine.hnsw.load().entry_point(),
+        engine.indexes.hnsw.load().entry_point(),
         None,
         "fixture: a graph of vector-less records has no entry point"
     );
@@ -972,7 +972,7 @@ fn compact_layout_bfs_keeps_vectorless_record_after_deleting_the_indexed_one() {
     engine.delete(1, "test").expect("delete indexed");
     engine.compact_layout_bfs().expect("compact");
 
-    let live = crate::storage::archive::live_record_ids(&engine.vector_store[0].read());
+    let live = crate::storage::archive::live_record_ids(&engine.persistence.vector_store[0].read());
     assert!(
         !live.contains(&1),
         "the purged record must not stay live after the rewrite: {live:?}"
@@ -996,14 +996,14 @@ fn compact_level_keeps_live_records_the_graph_does_not_promote() {
     let mut unindexed = UnifiedNode::new(900);
     unindexed.vector = crate::node::VectorRepresentations::None;
     let offset = {
-        let mut l0 = engine.vector_store[0].write();
+        let mut l0 = engine.persistence.vector_store[0].write();
         crate::storage::ops::write_node_to_vstore(&mut l0, &unindexed).expect("write unindexed")
     };
     engine.insert(&sample_node(901)).expect("insert indexed");
 
     let report = engine.compact_level(0).expect("compact L0");
 
-    let header_id = engine.vector_store[0]
+    let header_id = engine.persistence.vector_store[0]
         .read()
         .read_header(offset)
         .map(|h| h.id);
@@ -1046,7 +1046,7 @@ fn compact_layout_bfs_drops_leftovers_of_records_that_live_in_another_segment() 
     unindexed.vector = crate::node::VectorRepresentations::None;
     engine.insert(&unindexed).expect("insert vectorless");
     {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         assert!(hnsw.remove_node(900), "fixture: node 900 leaves the graph");
     }
     engine.insert(&sample_node(901)).expect("insert indexed");
@@ -1062,7 +1062,7 @@ fn compact_layout_bfs_drops_leftovers_of_records_that_live_in_another_segment() 
 
     engine.compact_layout_bfs().expect("rewrite segments");
 
-    let l0 = engine.vector_store[0].read();
+    let l0 = engine.persistence.vector_store[0].read();
     let live = crate::storage::archive::live_record_ids(&l0);
     assert!(
         live.contains(&900),
@@ -1109,7 +1109,7 @@ fn test_run_quantization_maintenance_quantize() {
     assert_eq!(report.scanned, 1, "should scan 1 node");
     assert_eq!(report.quantized, 1, "should quantize 1 node");
     assert_eq!(report.promoted, 0);
-    let hnsw = engine.hnsw.load();
+    let hnsw = engine.indexes.hnsw.load();
     let entry = hnsw.stored_vector(42).expect("node should exist");
     assert!(
         matches!(entry, crate::node::VectorRepresentations::SQ8(..)),
@@ -1124,7 +1124,7 @@ fn test_run_quantization_maintenance_promote() {
     node.vector = crate::node::VectorRepresentations::SQ8(Box::new([100, 50, -20]), 0.5);
     engine.insert(&node).expect("insert");
     {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         let vec_data = hnsw
             .stored_vector(7)
             .expect("node should exist after insert");
@@ -1150,7 +1150,7 @@ fn test_run_quantization_maintenance_promote() {
         report.promoted
     );
     assert_eq!(report.quantized, 0);
-    let hnsw = engine.hnsw.load();
+    let hnsw = engine.indexes.hnsw.load();
     let vec_data = hnsw.stored_vector(7).expect("node should exist");
     assert!(
         matches!(vec_data, crate::node::VectorRepresentations::Full(..)),
@@ -1231,7 +1231,7 @@ fn test_save_vector_index_mmap_roundtrip() {
     engine.insert(&sample_node(2)).expect("insert 2");
     engine.flush().expect("flush triggers save_vector_index");
 
-    // Second flush: the previous save left `self.hnsw` holding a live MMapMut on
+    // Second flush: the previous save left `self.indexes.hnsw` holding a live MMapMut on
     // `index_path` (the rename DESTINATION). Windows also requires the destination
     // to be replaceable while no stale mapping pins it, so save again after a new
     // insert to exercise the repeat-rename path.
@@ -1582,7 +1582,7 @@ fn test_flush_pending_hnsw_with_delete() {
     let engine = in_memory_engine();
     engine.insert(&sample_node(42)).expect("insert");
     {
-        let mut pending = engine.pending_hnsw_batch.lock();
+        let mut pending = engine.indexes.pending_hnsw_batch.lock();
         pending.push(PendingHnswOp {
             id: 42,
             bitset: crate::node::FilterBitset::new(),
@@ -1599,7 +1599,7 @@ fn test_flush_pending_hnsw_with_delete() {
 fn test_flush_pending_hnsw_with_multiple_ops() {
     let engine = in_memory_engine();
     {
-        let mut pending = engine.pending_hnsw_batch.lock();
+        let mut pending = engine.indexes.pending_hnsw_batch.lock();
         for i in 0..3 {
             pending.push(PendingHnswOp {
                 id: 100 + i,
@@ -1638,11 +1638,11 @@ fn test_vacuum_with_tombstone() {
 
     // Manually flag the node as tombstoned
     let offset = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.storage_offset_of(42).unwrap()
     };
     {
-        let mut vstore = engine.vector_store[0].write();
+        let mut vstore = engine.persistence.vector_store[0].write();
         if let Some(mut header) = vstore.read_header(offset) {
             header.flags |= FLAG_TOMBSTONE;
             vstore.write_header(offset, &header).unwrap();
@@ -1657,7 +1657,7 @@ fn test_vacuum_with_tombstone() {
     assert!(report.success);
 
     // Verify the node is no longer in the HNSW index
-    let hnsw = engine.hnsw.load();
+    let hnsw = engine.indexes.hnsw.load();
     assert!(!hnsw.contains_node(42), "node should be removed");
 }
 
@@ -1854,7 +1854,7 @@ fn test_flush_pending_hnsw_with_mixed_ops() {
     let engine = in_memory_engine();
     engine.insert(&sample_node(77)).expect("insert");
     {
-        let mut pending = engine.pending_hnsw_batch.lock();
+        let mut pending = engine.indexes.pending_hnsw_batch.lock();
         pending.push(PendingHnswOp {
             id: 77,
             bitset: crate::node::FilterBitset::new(),
@@ -1871,7 +1871,7 @@ fn test_flush_pending_hnsw_with_mixed_ops() {
 
 /// Current LSM segment (0=L0 hot, 1=L1 warm, 2=L2 cold, 3=L3 archive) for a node.
 fn node_segment(engine: &StorageEngine, id: u128) -> u8 {
-    let hnsw = engine.hnsw.load();
+    let hnsw = engine.indexes.hnsw.load();
     let off = hnsw.storage_offset_of(id).unwrap();
     crate::lsm::unpack_offset(off).0
 }
@@ -1943,7 +1943,7 @@ fn test_tier_archive_disabled_stops_at_cold() {
     // Force L2 (cold) over its threshold. With the archive tier disabled the
     // pipeline must NOT compact L2 into L3, so no LSM report is produced.
     engine.config.segment_optimizer.lsm.l2_max_size = 8;
-    let mut vs = engine.vector_store[2].write();
+    let mut vs = engine.persistence.vector_store[2].write();
     vs.write_cursor = 16;
     drop(vs);
 
@@ -1986,7 +1986,7 @@ fn test_lsm_report_shapes() {
     engine.insert(&sample_node(51)).expect("insert");
     // Force L0 past its threshold so the pipeline actually compacts it.
     engine.config.segment_optimizer.lsm.l0_max_size = 8; // tiny
-    let mut vs = engine.vector_store[0].write();
+    let mut vs = engine.persistence.vector_store[0].write();
     vs.write_cursor = 16;
     drop(vs);
     let pipe = engine

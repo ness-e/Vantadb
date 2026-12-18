@@ -246,7 +246,7 @@ fn vector_store_surface(engine: &StorageEngine, record: &MemoryRecord) -> Surfac
     let mut segments = 0u64;
     let mut residues = 0u64;
     let mut encrypted_segments = 0u64;
-    for level in 0..engine.vector_store.len() {
+    for level in 0..engine.persistence.vector_store.len() {
         let segment = engine.vector_store_read(level);
         segments += 1;
         if segment.is_encrypted() {
@@ -298,7 +298,14 @@ fn swept_surfaces(engine: &StorageEngine, record: &MemoryRecord) -> Result<Vec<S
     );
     let shred_residues =
         u64::from(crate::shred::ShreddedRowStore::get(node_id, &*engine.backend)?.is_some());
-    let vector_index_residues = u64::from(engine.hnsw.load().storage_offset_of(node_id).is_some());
+    let vector_index_residues = u64::from(
+        engine
+            .indexes
+            .hnsw
+            .load()
+            .storage_offset_of(node_id)
+            .is_some(),
+    );
 
     let derived_ops = crate::sdk::Embedded::derived_delete_ops(engine.tag_key(), record)?;
     let derived_residues = delete_op_residues(engine, &derived_ops)?;
@@ -403,7 +410,14 @@ fn unscanned_surfaces(
     );
     let shred_residues =
         u64::from(crate::shred::ShreddedRowStore::get(node_id, &*engine.backend)?.is_some());
-    let vector_index_residues = u64::from(engine.hnsw.load().storage_offset_of(node_id).is_some());
+    let vector_index_residues = u64::from(
+        engine
+            .indexes
+            .hnsw
+            .load()
+            .storage_offset_of(node_id)
+            .is_some(),
+    );
     let version_residues = engine
         .scan_partition_prefix(BackendPartition::Versions, &version_prefix(namespace, key))?
         .len() as u64;
@@ -675,7 +689,12 @@ pub(crate) fn verify_certificate(
         &mut broken,
     );
 
-    let vector_present = engine.hnsw.load().storage_offset_of(node_id).is_some();
+    let vector_present = engine
+        .indexes
+        .hnsw
+        .load()
+        .storage_offset_of(node_id)
+        .is_some();
     recheck_surface(
         cert,
         "vector_index",

@@ -209,13 +209,13 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
             // store whose segment registry holds no L0 segment crashed the
             // operator instead of erroring. `first()` + the same error the
             // storage layer reports (`vstore0`) keeps the failure loud.
-            let Some(l0) = self.storage.vector_store.first() else {
+            let Some(l0) = self.storage.persistence.vector_store.first() else {
                 return Err(crate::error::Error::generic_error(
                     "corrupt storage: vector_store has no segment 0".to_string(),
                 ));
             };
             let neighbors = {
-                let index = self.storage.hnsw.load();
+                let index = self.storage.indexes.hnsw.load();
                 let vs = l0.read();
                 index.search_nearest(
                     &vec,
@@ -493,7 +493,7 @@ mod tests {
         op.close().expect("close");
     }
 
-    // FIND-571 (QP-20): `self.storage.vector_store[0]` was a latent panic —
+    // FIND-571 (QP-20): `self.storage.persistence.vector_store[0]` was a latent panic —
     // a store without segment 0 must surface an error, never crash the
     // operator. The error text matches the storage-layer contract
     // (`vstore0` in `storage/engine/coordinators.rs`).
@@ -502,7 +502,7 @@ mod tests {
         let (mut storage, _dir) = in_memory_storage();
         // Simulate the edge case the audit could not reach: a store whose
         // segment registry exists but holds no L0 segment.
-        storage.vector_store.clear();
+        storage.persistence.vector_store.clear();
 
         let mut op = PhysicalVectorSearch::new(&storage, "q".to_string(), 0.5);
         op.embedder = Some(healthy_embedder());

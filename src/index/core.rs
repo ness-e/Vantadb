@@ -252,7 +252,7 @@ mod tests {
         // deterministic instead of timing-sensitive.
         storage.flush_pending_hnsw().unwrap();
 
-        let hnsw = storage.hnsw.load();
+        let hnsw = storage.indexes.hnsw.load();
         assert!(hnsw.validate_index().is_ok());
 
         let ep = hnsw.entry_point().expect("Should have entry point");

@@ -176,6 +176,7 @@ fn put_batch_multi_chunk_atomic_commit_visible() {
             .batch_insert_with_opts(&fresh_nodes(THREE_CHUNKS), incremental_opts())
             .expect("batch commit");
         engine
+            .persistence
             .wal
             .as_ref()
             .expect("disk wal")
@@ -426,7 +427,7 @@ fn put_batch_multi_chunk_atomic_rotation() {
 
     {
         let engine = disk_engine(path, cfg.clone());
-        let wal = engine.wal.as_ref().expect("disk wal");
+        let wal = engine.persistence.wal.as_ref().expect("disk wal");
         fail::cfg("put_batch_wal_chunk_fail", "pause").expect("park wal phase");
         let nodes = fresh_nodes(THREE_CHUNKS);
 
@@ -569,7 +570,7 @@ fn put_batch_multi_chunk_atomic_concurrent_insert() {
 
     {
         let engine = disk_engine(path, cfg.clone());
-        let wal = engine.wal.as_ref().expect("disk wal");
+        let wal = engine.persistence.wal.as_ref().expect("disk wal");
         let nodes = fresh_nodes(THREE_CHUNKS);
         fail::cfg("put_batch_chunk_commit_fail", "pause").expect("park apply phase");
 

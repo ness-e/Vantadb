@@ -245,7 +245,7 @@ impl StorageEngine {
         // (try_push_pending_hnsw never blocks on the guard we hold here).
         let frame = {
             let _guard = self.acquire_insert_lock("acquire insert_lock in insert (WAL + queue)")?;
-            let frame = if let Some(ref sharded) = self.wal {
+            let frame = if let Some(ref sharded) = self.persistence.wal {
                 // FIND-1060 (contract clone, kept): `WalRecord::Insert` is
                 // owned and must carry the sealed `last_accessed` that WAL
                 // replay restores (`init.rs`); `append` serializes in place
@@ -302,13 +302,13 @@ impl StorageEngine {
         }
 
         // PERF-07: add new edges to global index
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             for edge in &node.edges {
                 ei.insert(node.id, edge.target);
             }
         }
         // PERF-08: add new scalar entries
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             for (field, value) in &node.relational {
                 si.insert(field, value, node.id);
             }
@@ -340,12 +340,12 @@ impl StorageEngine {
 
     /// Remove an overwritten node's old edge/scalar index entries.
     pub(crate) fn remove_existing_indexes(&self, existing: &ExistingMeta, id: u128) {
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             for edge in &existing.edges {
                 ei.remove_edge(id, edge.target);
             }
         }
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             for (field, value) in &existing.relational {
                 si.remove(field, value, id);
             }
@@ -372,12 +372,12 @@ impl StorageEngine {
                 bump_val_map(val_map, val_key);
             }
         }
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             for edge in &node.edges {
                 ei.insert(node.id, edge.target);
             }
         }
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             for (field, value) in &node.relational {
                 si.insert(field, value, node.id);
             }
@@ -405,7 +405,7 @@ impl StorageEngine {
         if opts.skip_wal {
             return Ok(());
         }
-        if let Some(ref sharded) = self.wal {
+        if let Some(ref sharded) = self.persistence.wal {
             let records: Vec<WalRecord> = nodes
                 .iter()
                 .map(|n| {
@@ -469,7 +469,7 @@ impl StorageEngine {
     /// PERF-30: auto-flush past threshold (only when insert_lock is free).
     pub(crate) fn maybe_auto_flush(&self) {
         if let Some(threshold) = self.config.flush_threshold {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             if hnsw.node_count() >= threshold && self.insert_lock.try_lock().is_some() {
                 drop(hnsw);
                 if let Err(e) = self.flush() {
@@ -579,7 +579,7 @@ impl StorageEngine {
         &self,
         entries: Vec<(u128, FilterBitset, VectorRepresentations, u64)>,
     ) -> Result<()> {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         // Single RNG stream (seed 42) shared by all entries — same draws as the
         // pre-split loop; the sort below is only meaningful with real spread.
         let levels = hnsw.bulk_levels_seeded(42, entries.len());
@@ -711,7 +711,7 @@ impl StorageEngine {
             .backend
             .put(BackendPartition::Default, &key, &metadata_val)
         {
-            self.hnsw.load().remove_node(node.id);
+            self.indexes.hnsw.load().remove_node(node.id);
             let mut vstore = self.vstore0()?;
             if let Err(te) = vstore.set_tombstone(local_off, true) {
                 tracing::error!(
@@ -778,7 +778,7 @@ impl StorageEngine {
         // would block on the very guard we hold. Skipped flushes happen at the
         // next uncontended call or user-initiated flush().
         if let Some(threshold) = self.config.flush_threshold {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             if hnsw.node_count() >= threshold && self.insert_lock.try_lock().is_some() {
                 drop(hnsw);
                 if let Err(e) = self.flush() {
@@ -1020,7 +1020,7 @@ impl StorageEngine {
         //
         // `opts.skip_wal` opts out of the frame entirely (no WAL → nothing to
         // discard; documented opt-in for regenerable bulk loads).
-        let wal_framed = !opts.skip_wal && self.wal.is_some();
+        let wal_framed = !opts.skip_wal && self.persistence.wal.is_some();
         let batch_txn = self.txn.alloc_implicit_id();
 
         let execution_result: Result<()> = (|| {
@@ -1167,7 +1167,7 @@ impl StorageEngine {
             );
             #[cfg(target_arch = "wasm32")]
             let _rollback_guard = rollback_guard;
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             let mut vstore_opt = self.vstore0().ok();
 
             for applied in applied_records.into_iter().rev() {

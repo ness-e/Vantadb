@@ -1203,7 +1203,7 @@ mod tests {
             // The vector index is a DIFFERENT population than the store: it
             // holds no node while the store holds ten (an index that was
             // never recovered, for instance).
-            storage.hnsw.store(Arc::new(empty_index()));
+            storage.indexes.hnsw.store(Arc::new(empty_index()));
 
             let ids = run(
                 &storage,

@@ -266,7 +266,7 @@ impl StorageEngine {
 
     /// HNSW index → packed storage offset. `None` = not indexed.
     pub(crate) fn lookup_index_offset(&self, id: u128) -> Option<u64> {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         hnsw.storage_offset_of(id)
     }
 
@@ -288,6 +288,7 @@ impl StorageEngine {
         id: u128,
     ) -> Result<parking_lot::RwLockReadGuard<'_, crate::storage::vfile::File>> {
         Ok(self
+            .persistence
             .vector_store
             .get(seg_id as usize)
             .ok_or_else(|| {
@@ -332,7 +333,7 @@ impl StorageEngine {
         if !legacy || !empty {
             return decoded;
         }
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let Some(vec_data) = hnsw.stored_vector(id) else {
             return decoded;
         };
@@ -636,7 +637,7 @@ impl StorageEngine {
     /// the volatile cache so search queries don't cold-read them from disk.
     pub(crate) fn warm_hnsw_top_layer(&self) {
         let top_ids = {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             // &***: Guard → Arc → Box → dyn (one deref per wrapper).
             crate::cache_warmer::CacheWarmer::hnsw_top_layer_ids(&***hnsw)
         };
@@ -843,7 +844,7 @@ impl StorageEngine {
             backend_map.insert(u128::from_le_bytes(key_slice), v);
         }
 
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         probe::add(&probe::PROBE.bookkeeping_ns, book_started);
 
         for &i in &remaining_indices {

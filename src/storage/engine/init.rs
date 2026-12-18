@@ -248,10 +248,8 @@ impl StorageEngine {
         let tag_key = crate::text_index::TagKey::Unkeyed;
 
         let engine = Self {
-            tag_key,
             config: config.clone(),
             read_only: config.read_only,
-            hnsw: arc_swap::ArcSwap::new(Arc::new(hnsw)),
             insert_lock: parking_lot::FairMutex::new(()),
             sdk_purge_lock: std::sync::Arc::new(parking_lot::RwLock::new(())),
             // FIND-661: engine-owned SDK locks — every `Embedded` wrapper
@@ -265,15 +263,16 @@ impl StorageEngine {
             sdk_dedup_filter: std::sync::Arc::new(
                 crate::utils::duplicate_prevention::DuplicatePreventionFilter::default(),
             ),
-            pending_hnsw_batch: parking_lot::Mutex::new(Vec::new()),
             cache: super::cache::CacheLayer::new(cardinality_stats),
             last_query_timestamp: std::sync::atomic::AtomicU64::new(0),
             txn: super::txn::TxnManager::new(),
             emergency_maintenance_trigger: std::sync::atomic::AtomicBool::new(false),
-            data_dir,
-            vector_store,
-            segment_registry,
-            wal: wal_writer.map(std::sync::Arc::new),
+            persistence: super::PersistenceState {
+                data_dir,
+                vector_store,
+                segment_registry,
+                wal: wal_writer.map(std::sync::Arc::new),
+            },
             _lock_file: lock_file,
             #[cfg(feature = "encryption")]
             _crypto_guard: encryption.take_guard(),
@@ -286,24 +285,29 @@ impl StorageEngine {
                     crate::vector::governor::QuantizationConfig::default(),
                 ),
             ),
-            edge_index: Some(std::sync::Arc::new(crate::edge_index::EdgeIndex::new())),
-            scalar_index: Some(std::sync::Arc::new(crate::scalar_index::ScalarIndex::new())),
-            label_intern: parking_lot::Mutex::new(
-                match backend.get(BackendPartition::InternalMetadata, super::LABEL_INTERN_KEY) {
-                    Ok(Some(bytes)) => match LabelIntern::from_bytes(&bytes) {
-                        Ok(intern) => intern,
+            indexes: super::SecondaryIndexes {
+                hnsw: arc_swap::ArcSwap::new(Arc::new(hnsw)),
+                pending_hnsw_batch: parking_lot::Mutex::new(Vec::new()),
+                edge_index: Some(std::sync::Arc::new(crate::edge_index::EdgeIndex::new())),
+                scalar_index: Some(std::sync::Arc::new(crate::scalar_index::ScalarIndex::new())),
+                label_intern: parking_lot::Mutex::new(
+                    match backend.get(BackendPartition::InternalMetadata, super::LABEL_INTERN_KEY) {
+                        Ok(Some(bytes)) => match LabelIntern::from_bytes(&bytes) {
+                            Ok(intern) => intern,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "failed to deserialize label intern, starting empty");
+                                LabelIntern::new()
+                            }
+                        },
+                        Ok(None) => LabelIntern::new(),
                         Err(e) => {
-                            tracing::warn!(error = %e, "failed to deserialize label intern, starting empty");
+                            tracing::warn!(error = %e, "failed to read label intern from metadata, starting empty");
                             LabelIntern::new()
                         }
                     },
-                    Ok(None) => LabelIntern::new(),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "failed to read label intern from metadata, starting empty");
-                        LabelIntern::new()
-                    }
-                },
-            ),
+                ),
+                tag_key,
+            },
         };
 
         // OLD-20: Warm HNSW top-layer nodes on startup so the first search

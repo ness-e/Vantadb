@@ -42,7 +42,7 @@ impl StorageEngine {
         let pre_delete_node = self.get(id)?;
         let res = {
             let _guard = self.acquire_insert_lock("acquire insert_lock in delete (WAL + apply)")?;
-            if let Some(ref sharded) = self.wal {
+            if let Some(ref sharded) = self.persistence.wal {
                 sharded.append(&crate::wal::WalRecord::Delete { id })?;
             }
             self.apply_delete_inner(id, LockPolicy::AssumeHeld)?;
@@ -106,11 +106,11 @@ impl StorageEngine {
         }
 
         // PERF-07: cascade — remove all edges referencing this node
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             ei.remove_all_for_node(id);
         }
         // PERF-08: remove node from scalar index
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             si.remove_node(id);
         }
     }
@@ -142,14 +142,14 @@ impl StorageEngine {
         };
 
         let packed = {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             hnsw.storage_offset_of(id)
         };
 
         // PERF-23: vector store tombstone
         if let Some(packed) = packed {
             let (seg_id, local_off) = unpack_offset(packed);
-            if let Some(vs) = self.vector_store.get(seg_id as usize) {
+            if let Some(vs) = self.persistence.vector_store.get(seg_id as usize) {
                 let mut vstore = vs.write();
                 vstore.set_tombstone(local_off, true)?;
             }
@@ -170,7 +170,7 @@ impl StorageEngine {
     /// Remove a node from the HNSW graph and promote a replacement entry point
     /// if the removed node was the entry point. Caller must hold `insert_lock`.
     fn remove_hnsw_entry(&self, id: u128) {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         hnsw.remove_node(id);
 
         // PERF-23: If we just removed the entry point, promote a replacement
@@ -219,10 +219,10 @@ impl StorageEngine {
                             val_map.retain(|_, &mut v| v > 0);
                         }
                     }
-                    if let Some(ref ei) = self.edge_index {
+                    if let Some(ref ei) = self.indexes.edge_index {
                         ei.remove_all_for_node(id);
                     }
-                    if let Some(ref si) = self.scalar_index {
+                    if let Some(ref si) = self.indexes.scalar_index {
                         si.remove_node(id);
                     }
                 }
@@ -239,17 +239,17 @@ impl StorageEngine {
 
         // Phase 2: WAL batch append
         let wal_records: Vec<WalRecord> = ids.iter().map(|&id| WalRecord::Delete { id }).collect();
-        if let Some(ref sharded) = self.wal {
+        if let Some(ref sharded) = self.persistence.wal {
             sharded.batch_append(wal_records)?;
         }
 
         // Phase 3: HNSW node removal + vector store tombstone marking
         {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             for &id in ids {
                 if let Some(packed) = hnsw.storage_offset_of(id) {
                     let (seg_id, local_off) = unpack_offset(packed);
-                    if let Some(vs) = self.vector_store.get(seg_id as usize) {
+                    if let Some(vs) = self.persistence.vector_store.get(seg_id as usize) {
                         let mut vstore = vs.write();
                         vstore.set_tombstone(local_off, true)?;
                     }

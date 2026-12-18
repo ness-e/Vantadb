@@ -1275,7 +1275,7 @@ mod tests {
         // Point the corrupt record at a header slot that does not exist: the
         // backend row stays intact, only the vstore side is unusable.
         let engine = db.engine_handle().unwrap();
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.remove_node(corrupt);
         hnsw.add_node(
             corrupt,
@@ -1400,7 +1400,7 @@ mod tests {
         // The vector index forgets the id; the backend row stays live (no
         // transaction marker).
         let engine = db.engine_handle().unwrap();
-        engine.hnsw.load().remove_node(orphan);
+        engine.indexes.hnsw.load().remove_node(orphan);
         assert!(
             matches!(
                 engine.materialize_uncached(orphan).unwrap(),
@@ -1451,7 +1451,7 @@ mod tests {
         let orphan = db.put(input).unwrap().node_id;
 
         let engine = db.engine_handle().unwrap();
-        engine.hnsw.load().remove_node(orphan);
+        engine.indexes.hnsw.load().remove_node(orphan);
 
         let report = db.rebuild_sparse_index_with_report().unwrap();
         assert_eq!(

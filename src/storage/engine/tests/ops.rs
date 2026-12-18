@@ -715,7 +715,7 @@ fn test_get_missing_hnsw_entry() {
     engine.insert(&sample_node(42)).expect("insert");
     engine.cache.volatile.write().remove(&42);
     {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.remove_node(42);
     }
     let retrieved = engine.get(42).expect("get");
@@ -728,11 +728,11 @@ fn test_get_vstore_tombstone() {
     engine.insert(&sample_node(42)).expect("insert");
     engine.cache.volatile.write().remove(&42);
     let offset = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.storage_offset_of(42).unwrap()
     };
     {
-        let mut vstore = engine.vector_store[0].write();
+        let mut vstore = engine.persistence.vector_store[0].write();
         if let Some(mut header) = vstore.read_header(offset) {
             header.flags |= FLAG_TOMBSTONE;
             vstore.write_header(offset, &header).unwrap();
@@ -752,12 +752,12 @@ fn test_get_vector_bounds_exceeded() {
     node.vector = crate::node::VectorRepresentations::Full(vec![0.1, 0.2, 0.3]);
     engine.insert(&node).expect("insert");
     let offset = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.storage_offset_of(42).unwrap()
     };
     engine.cache.volatile.write().remove(&42);
     {
-        let mut vstore = engine.vector_store[0].write();
+        let mut vstore = engine.persistence.vector_store[0].write();
         if let Some(mut header) = vstore.read_header(offset) {
             header.vector_len = u32::MAX;
             vstore.write_header(offset, &header).unwrap();
@@ -816,7 +816,7 @@ fn test_delete_entry_point_promotion() {
         engine.insert(&node).expect("insert");
     }
     let ep = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.entry_point().expect("entry point should exist")
     };
     engine.delete(ep, "test").expect("delete entry point");
@@ -834,7 +834,7 @@ fn test_delete_entry_point_promotion() {
         }
     }
     let new_ep = {
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         hnsw.entry_point()
     };
     assert!(
@@ -1583,7 +1583,7 @@ fn test_delete_vs_consolidate_no_resurrection() {
 
     // delete() completo: quita HNSW + cache + backend metadata.
     engine.delete(42, "FND-02-M3").expect("delete");
-    assert!(engine.hnsw.load().storage_offset_of(42).is_none());
+    assert!(engine.indexes.hnsw.load().storage_offset_of(42).is_none());
     assert!(engine.get(42).expect("get after delete").is_none());
 
     // consolidate_node sobre el snapshot stale NO debe resucitar el nodo:
@@ -1602,7 +1602,7 @@ fn test_delete_vs_consolidate_no_resurrection() {
         "FND-02-M3: consolidate resucitó metadata en backend de un nodo eliminado"
     );
     assert!(
-        engine.hnsw.load().storage_offset_of(42).is_none(),
+        engine.indexes.hnsw.load().storage_offset_of(42).is_none(),
         "FND-02-M3: consolidate resucitó la entrada HNSW de un nodo eliminado"
     );
     assert!(
@@ -1665,7 +1665,7 @@ fn test_delete_vs_evict_concurrent_no_zombie() {
     // Invariante: ningún nodo eliminado puede quedar en el HNSW (ni metadata
     // en backend). El delete es la última operación sobre cada id, así que
     // cualquier consolidación posterior debió ser skippeada por el version check.
-    let hnsw = engine.hnsw.load();
+    let hnsw = engine.indexes.hnsw.load();
     for i in 0..N {
         assert!(
             hnsw.storage_offset_of(i).is_none(),

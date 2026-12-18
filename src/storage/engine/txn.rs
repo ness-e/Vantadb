@@ -488,7 +488,7 @@ impl StorageEngine {
                 }
             }
             // Clear pending HNSW mutations from the aborted attempt
-            self.pending_hnsw_batch.lock().clear();
+            self.indexes.pending_hnsw_batch.lock().clear();
 
             let _ = self
                 .wal_coordinator()
@@ -657,13 +657,14 @@ impl StorageEngine {
             }
         }
 
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let Some((storage_offset, index_vec)) = hnsw.node_view(id) else {
             return Ok(None);
         };
         let (seg_id, local_off) = unpack_offset(storage_offset);
 
         let vstore = self
+            .persistence
             .vector_store
             .get(seg_id as usize)
             .ok_or_else(|| {

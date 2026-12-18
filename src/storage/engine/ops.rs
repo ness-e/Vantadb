@@ -62,7 +62,7 @@ impl BatchInsertOptions {
 impl StorageEngine {
     /// Pre-validate 100% of batch elements in memory before touching WAL, backend, or index (FIND-221).
     pub(crate) fn validate_batch_elements(&self, nodes: &[UnifiedNode]) -> Result<()> {
-        let mut expected_dim = self.hnsw.load().vector_dimension();
+        let mut expected_dim = self.indexes.hnsw.load().vector_dimension();
         for node in nodes {
             for field in node.relational.keys() {
                 if field.is_empty() {
@@ -107,22 +107,30 @@ impl StorageEngine {
     pub(crate) fn vstore0(
         &self,
     ) -> Result<parking_lot::RwLockWriteGuard<'_, crate::storage::vfile::File>> {
-        self.vector_store.first().map(|v| v.write()).ok_or_else(|| {
-            crate::error::Error::generic_error(
-                "corrupt storage: vector_store has no segment 0".to_string(),
-            )
-        })
+        self.persistence
+            .vector_store
+            .first()
+            .map(|v| v.write())
+            .ok_or_else(|| {
+                crate::error::Error::generic_error(
+                    "corrupt storage: vector_store has no segment 0".to_string(),
+                )
+            })
     }
 
     /// Read-guard twin of [`Self::vstore0`] for read-only paths (ERR-003).
     pub(crate) fn vstore0_read(
         &self,
     ) -> Result<parking_lot::RwLockReadGuard<'_, crate::storage::vfile::File>> {
-        self.vector_store.first().map(|v| v.read()).ok_or_else(|| {
-            crate::error::Error::generic_error(
-                "corrupt storage: vector_store has no segment 0".to_string(),
-            )
-        })
+        self.persistence
+            .vector_store
+            .first()
+            .map(|v| v.read())
+            .ok_or_else(|| {
+                crate::error::Error::generic_error(
+                    "corrupt storage: vector_store has no segment 0".to_string(),
+                )
+            })
     }
 
     /// Scan the backend and physically remove entries whose MVCC delete
@@ -189,14 +197,14 @@ impl StorageEngine {
     /// deadlock, since `insert_lock` is not reentrant.
     pub(crate) fn drain_hnsw_batch_locked(&self) -> Result<bool> {
         let ops = {
-            let mut pending = self.pending_hnsw_batch.lock();
+            let mut pending = self.indexes.pending_hnsw_batch.lock();
             if pending.is_empty() {
                 return Ok(false);
             }
             std::mem::take(&mut *pending)
         };
 
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         // Consume the taken batch by value: the Vec was already moved out of
         // the mutex via `mem::take`, so iterating by value moves each op into
         // `add` instead of cloning bitset+vector per insert (AUD-024).
@@ -216,7 +224,7 @@ impl StorageEngine {
     /// flushed atomically under one lock acquisition.
     pub(crate) fn try_push_pending_hnsw(&self, op: PendingHnswOp) -> Result<()> {
         let batch_len = {
-            let mut pending = self.pending_hnsw_batch.lock();
+            let mut pending = self.indexes.pending_hnsw_batch.lock();
             pending.push(op);
             pending.len()
         };
@@ -236,14 +244,14 @@ impl StorageEngine {
         // (insert_lock is not reentrant) when called under a held guard.
         if let Some(_guard) = self.insert_lock.try_lock() {
             let ops = {
-                let mut pending = self.pending_hnsw_batch.lock();
+                let mut pending = self.indexes.pending_hnsw_batch.lock();
                 // could have been drained by another thread — double-check
                 if pending.is_empty() {
                     return Ok(());
                 }
                 std::mem::take(&mut *pending)
             };
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             // Same ownership refactor as drain_hnsw_batch_locked (AUD-024):
             // consume the taken batch by value to avoid 2 heap clones/insert.
             for op in ops {
@@ -303,7 +311,7 @@ impl StorageEngine {
         let entries = self.backend.scan(BackendPartition::Default)?;
 
         let raw_nodes = {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
 
             let mut collected = Vec::with_capacity(entries.len().min(limit));
             for (key, value) in entries {
@@ -332,6 +340,7 @@ impl StorageEngine {
                 };
                 let (seg_id, local_off) = unpack_offset(storage_offset);
                 let vstore = self
+                    .persistence
                     .vector_store
                     .get(seg_id as usize)
                     .ok_or_else(|| {

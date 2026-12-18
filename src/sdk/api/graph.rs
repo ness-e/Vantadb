@@ -402,7 +402,7 @@ impl Embedded {
             // time (the NaN sentinel), so the node was invisible to search
             // without any error. Reject it at the entry point, like the
             // memory path does (FIND-411).
-            validate_vector_dimension(engine.hnsw.load().vector_dimension(), vector.len())?;
+            validate_vector_dimension(engine.indexes.hnsw.load().vector_dimension(), vector.len())?;
             node.vector = VectorRepresentations::Full(vector);
             node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
         }
@@ -713,7 +713,10 @@ impl Embedded {
                 // holds vectors of ONE dimension, so a record with a vector of
                 // another length would be restored and then dropped at query
                 // time (invisible to search, no error).
-                validate_vector_dimension(engine.hnsw.load().vector_dimension(), vector.len())?;
+                validate_vector_dimension(
+                    engine.indexes.hnsw.load().vector_dimension(),
+                    vector.len(),
+                )?;
                 node.vector = VectorRepresentations::Full(vector);
                 node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
             }

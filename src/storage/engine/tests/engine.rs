@@ -1534,7 +1534,7 @@ fn d1a_serialize_batch_nodes_fills_vecs() {
 #[test]
 fn d1a_stage_one_node_returns_offset_and_put() {
     let engine = in_memory_engine();
-    let mut guard = engine.vector_store[0].write();
+    let mut guard = engine.persistence.vector_store[0].write();
     let (off, op) = engine
         .stage_one_node(&mut guard, &sample_node(101), 7, 42)
         .expect("stage");
@@ -1561,7 +1561,7 @@ fn d1a_tombstone_offset_flags_header() {
         )
         .expect("serialize");
     let (_, local) = unpack_offset(bufs.vstore_offsets[0]);
-    let mut guard = engine.vector_store[0].write();
+    let mut guard = engine.persistence.vector_store[0].write();
     let before = guard.read_header(local).expect("header").flags;
     let err = crate::error::Error::generic_error("boom".to_string());
     tombstone_offset(&mut guard, bufs.vstore_offsets[0], &err);

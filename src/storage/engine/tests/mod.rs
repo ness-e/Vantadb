@@ -67,7 +67,10 @@ pub(super) fn in_memory_tiered_engine() -> StorageEngine {
     let mut engine = in_memory_engine();
     for _ in 1..4 {
         let vs = crate::storage::vfile::File::create_in_memory(64 * MIB);
-        engine.vector_store.push(parking_lot::RwLock::new(vs));
+        engine
+            .persistence
+            .vector_store
+            .push(parking_lot::RwLock::new(vs));
     }
     engine
 }
@@ -167,7 +170,11 @@ fn test_txn_crash_physical_undo_pass_on_recovery() {
         // Simulate crash after Step 5 (mutations written to KV + vstore) but before Step 6 (no Commit)
         // WAL has [Begin(tid), Insert(dirty_node), Delete { id: existing_id }, Prepare]
         let dirty_node = sample_node(dirty_id);
-        let wal = engine.wal.as_ref().expect("disk engine has WAL");
+        let wal = engine
+            .persistence
+            .wal
+            .as_ref()
+            .expect("disk engine has WAL");
         wal.append(&WalRecord::Begin(tid)).expect("append begin");
         wal.append(&WalRecord::Insert(dirty_node.clone()))
             .expect("append insert");
@@ -305,7 +312,7 @@ fn test_crash_01_rotated_wal_segments_replay_on_recovery() {
         {
             let engine =
                 StorageEngine::open_with_config(path, Some(cfg.clone())).expect("open engine");
-            let wal = engine.wal.as_ref().expect("has wal");
+            let wal = engine.persistence.wal.as_ref().expect("has wal");
 
             // Segmento 1: nodos 1..=20
             for id in 1..=20 {
@@ -352,7 +359,7 @@ fn test_crash_01_rotated_wal_segments_replay_on_recovery() {
         {
             let engine = StorageEngine::open_with_config(path, Some(cfg.clone()))
                 .expect("open single shard engine");
-            let wal = engine.wal.as_ref().expect("has wal");
+            let wal = engine.persistence.wal.as_ref().expect("has wal");
 
             // Segmento 1: nodos 1..=15
             for id in 1..=15 {

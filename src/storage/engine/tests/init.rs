@@ -64,7 +64,7 @@ fn test_open_in_memory_respects_memory_limit_reservation() {
     let engine = StorageEngine::open_with_config(":memory:", Some(config))
         .expect("16 MiB in-memory store must open");
     {
-        let l0 = engine.vector_store[0].read();
+        let l0 = engine.persistence.vector_store[0].read();
         assert!(
             l0.size <= 16 * 1024 * 1024 / 4,
             "in-memory L0 reserved {} bytes against a 16 MiB budget",
@@ -73,7 +73,7 @@ fn test_open_in_memory_respects_memory_limit_reservation() {
     }
     // The hard growth cap turns `memory_limit` into a real bound: a
     // segment that would grow past the declared budget is rejected.
-    let mut l0 = engine.vector_store[0].write();
+    let mut l0 = engine.persistence.vector_store[0].write();
     let err = l0.grow_to(20 * 1024 * 1024).unwrap_err();
     assert!(
         matches!(err, crate::error::Error::ResourceLimit(_)),
@@ -307,7 +307,7 @@ fn test_open_with_read_only_wal_disabled() {
     let engine = StorageEngine::open_with_config(":memory:", Some(config))
         .expect("read-only with WAL disabled");
     assert!(engine.read_only);
-    assert!(engine.wal.is_none());
+    assert!(engine.persistence.wal.is_none());
 }
 
 #[test]
@@ -465,15 +465,21 @@ fn test_emergency_maintenance_trigger_field() {
 #[test]
 fn test_data_dir_field_in_memory() {
     let engine = in_memory_engine();
-    let dir = &engine.data_dir;
+    let dir = &engine.persistence.data_dir;
     let _ = dir.as_os_str().len();
 }
 
 #[test]
 fn test_edge_and_scalar_index_fields() {
     let engine = in_memory_engine();
-    assert!(engine.edge_index.is_some(), "edge_index should exist");
-    assert!(engine.scalar_index.is_some(), "scalar_index should exist");
+    assert!(
+        engine.indexes.edge_index.is_some(),
+        "edge_index should exist"
+    );
+    assert!(
+        engine.indexes.scalar_index.is_some(),
+        "scalar_index should exist"
+    );
 }
 
 // ─── MOD-04: scalar index rebuild on reopen ───────────────────
@@ -540,7 +546,11 @@ fn open_disk_engine_with_wal(path: &str) -> StorageEngine {
 /// tail never became durable across shards.
 #[cfg(any(feature = "fjall", feature = "rocksdb"))]
 fn simulate_crash_after(engine: &StorageEngine, records: &[crate::wal::WalRecord]) {
-    let wal = engine.wal.as_ref().expect("engine opened with a WAL");
+    let wal = engine
+        .persistence
+        .wal
+        .as_ref()
+        .expect("engine opened with a WAL");
     for r in records {
         wal.append(r).expect("append crash-sim record");
     }

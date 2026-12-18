@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-618 documentation pages; it deliberately omits the 701 task files,
+618 documentation pages; it deliberately omits the 702 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -215,7 +215,7 @@ is in docs/index.md in the repository.
 - [Model Context Protocol (MCP) Server](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/mcp/index.md): MCP server reference for VantaDB: tools, profiles, Brain cognitive profile, and AI IDE integration
 - [README — Investigación comparativa agent-memory (2026-11-07)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/agent-memory-2026-11-07/README.md): Indice de 42 informes ampliados y revisados, con limites documentales y OpenViking como referencia
 - [Report Registry — docs/dev/reports/INDEX.md](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reports/INDEX.md): Notas
-- [Reviews y auditorias - indice](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/INDEX.md): Mapa de los informes de revision y auditoria del proyecto. La campana del 2026-10-20 (auditoria exhaustiva del arbol v0.9.0) tiene 24 ficheros: este indice dice cual es cual.
+- [Reviews y auditorías - índice](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/INDEX.md): Punto de entrada de los reviews de VantaDB. El único review vivo en el repo es REVIEW-UNIFICADO-2026-12-18.md; los 69 informes originales quedaron sintetizados ahí y migrados a Notion.
 - [TencentCloud/TencentDB-Agent-Memory - dossier de extracción](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/TencentDB-Agent-Memory/README.md): Ocho unidades candidatas del informe TencentDB Agent Memory (captura/cursor, préstamo, derivados, hooks, retención, recall y embeddings) como filas del esquema canónico de 10 columnas
 - [The-Vibe-Company/quivr - dossier de extracción](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/quivr/README.md): Candidatas del informe Quivr: recibo revisionado y retiro absorbente de fuente, publicación por generación, observaciones retractables, entrega durable firmada, resolución viva redactada y anclas de fuente
 - [VantaDB Documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/README.md): Welcome to the VantaDB documentation vault

@@ -61,18 +61,23 @@ impl StorageEngine {
 
     /// Returns detailed memory usage statistics for this engine instance.
     pub fn stats(&self) -> MemoryStats {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let guard = self.cache.volatile.read();
 
         // ponytail: sum across all LSM levels
-        let total_vstore_size: u64 = self.vector_store.iter().map(|vs| vs.read().size).sum();
+        let total_vstore_size: u64 = self
+            .persistence
+            .vector_store
+            .iter()
+            .map(|vs| vs.read().size)
+            .sum();
 
         let logical =
             hnsw.estimate_memory_bytes() as u64 + total_vstore_size + (guard.len() as u64 * 1536);
 
         let physical = {
             let mut total: Option<u64> = None;
-            for vs in &self.vector_store {
+            for vs in &self.persistence.vector_store {
                 let guard = vs.read();
                 if let Some(rb) = guard.mmap_resident_bytes() {
                     total = Some(total.unwrap_or(0) + rb);

@@ -3364,7 +3364,7 @@ mod tests {
         .expect("open read-only");
         let ex = Executor::new(&ro_storage);
 
-        let before_labels = ro_storage.label_intern.lock().len();
+        let before_labels = ro_storage.indexes.label_intern.lock().len();
 
         let err_insert = ex
             .execute_statement(Statement::Insert(InsertStatement {
@@ -3393,7 +3393,7 @@ mod tests {
         );
 
         assert_eq!(
-            ro_storage.label_intern.lock().len(),
+            ro_storage.indexes.label_intern.lock().len(),
             before_labels,
             "read-only RELATE must not mutate label_intern in memory"
         );

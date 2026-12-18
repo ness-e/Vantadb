@@ -326,6 +326,83 @@ pub struct IndexRebuildReport {
     pub success: bool,
 }
 
+/// Persistence state: the on-disk artefacts and their live handles.
+///
+/// Extracted from `StorageEngine` (FIND-1057, Phase 1) so the persistence
+/// lifecycle is one cohesive sub-struct instead of four fields mixed with
+/// locks, indexes and runtime governors. Field visibility stays
+/// `pub(crate)`: intra-crate access is direct (zero-cost), the public
+/// surface keeps its accessor methods on [`StorageEngine`].
+pub(crate) struct PersistenceState {
+    /// Path to the data directory.
+    ///
+    /// FIND-656: `pub(crate)` — was `pub`; external readers use
+    /// [`StorageEngine::data_dir`].
+    pub(crate) data_dir: PathBuf,
+    /// Vector store files for persistent node vector data — one per LSM level.
+    /// Index 0 = L0 (hot), 1 = L1 (warm), 2 = L2 (cold).
+    /// All new writes go to index 0. Reads use unpack_offset() to select the correct file.
+    ///
+    /// FIND-655: `pub(crate)` — a `write()` guard on these files bypasses
+    /// `insert_lock` while `create_snapshot` mirrors `data_dir`. External
+    /// readers use [`StorageEngine::vector_store_read`]; mutation only from
+    /// engine code inside the write barrier.
+    pub(crate) vector_store: Vec<RwLock<File>>,
+    /// Multi-level LSM segment registry tracking level metadata.
+    // Reason: accessed by compaction and LSM tiering routines; kept on engine struct for lifecycle ownership.
+    #[allow(dead_code)]
+    pub(crate) segment_registry: SegmentRegistry,
+    /// Sharded write-ahead log for crash durability with reduced mutex contention.
+    pub(crate) wal: Option<std::sync::Arc<crate::wal_sharded::ShardedWal>>,
+}
+
+/// Secondary indexes kept in sync with the KV backend.
+///
+/// Extracted from `StorageEngine` (FIND-1057, Phase 2): the HNSW handle and its
+/// pending mutation batch, the scalar/edge indexes, the edge-label interner and
+/// the blind-tag key are one cohesive index sub-struct. Lock discipline is
+/// unchanged: `insert_lock` (still on the engine) serializes mutations, and the
+/// documented global order names these fields as members of its inner set
+/// (`.opencode/rules/concurrency-async.md` R-8).
+pub(crate) struct SecondaryIndexes {
+    /// Thread-safe HNSW index behind the cycle-breaking handle (F3X: ADR-042).
+    /// Boxed because `Arc` requires `Sized` for arc-swap's `RefCnt`.
+    ///
+    /// FIND-655: `pub(crate)`, not `pub` — a public field let any downstream
+    /// crate `load()` the live `dyn IndexPort` and call graph mutators
+    /// (`add_node`/`remove_node`/`set_entry_point`/`repair_orphan_links`)
+    /// without `insert_lock`, mutating the index while `create_snapshot`
+    /// mirrors `vector_index.bin` (the FIND-651 quiesce barrier). External
+    /// readers go through [`StorageEngine::vec_index`], which returns the
+    /// read-only [`IndexReader`] facade; every mutating path stays behind
+    /// engine wrappers (`insert`/`delete`/`vacuum`/`fresh_hnsw`) that hold
+    /// `insert_lock`.
+    pub(crate) hnsw: ArcSwap<Box<dyn IndexPort>>,
+    /// Pending HNSW mutations awaiting batch flush under a single
+    /// `insert_lock` acquisition (Rayon micro-batching, P1).
+    pub(crate) pending_hnsw_batch: parking_lot::Mutex<Vec<PendingHnswOp>>,
+    /// Global edge index for referential integrity.
+    ///
+    /// Tracks every directed edge `(source → target)` so that cascade delete
+    /// (PERF-07) can find incoming edges when a node is removed.
+    pub(crate) edge_index: Option<std::sync::Arc<crate::edge_index::EdgeIndex>>,
+    /// Secondary scalar indexes.
+    ///
+    /// `field → value → [node_id]` hash map that turns
+    /// `filter_field` from a full table scan
+    /// into an O(1) lookup (PERF-08).
+    pub(crate) scalar_index: Option<std::sync::Arc<crate::scalar_index::ScalarIndex>>,
+    /// Bidirectional edge label interner: String ↔ u32.
+    /// Reduces per-edge label overhead from ~24-32 bytes to 4 bytes.
+    pub(crate) label_intern: parking_lot::Mutex<LabelIntern>,
+    /// The key of the index blind tags (`FIND-829`), resolved once at the open.
+    ///
+    /// It is a **correctness input**, not a tunable: a keyless tag written into
+    /// a keyed index makes the record silently unreachable (the `R1` failure of
+    /// `FIND-830`). Passed by reference everywhere, never cloned into a global.
+    pub(crate) tag_key: crate::text_index::TagKey,
+}
+
 /// Central storage facade coordinating the KV backend, HNSW index, vector store, and WAL.
 pub struct StorageEngine {
     /// Abstract KV backend. No RocksDB types leak through this field.
@@ -340,19 +417,6 @@ pub struct StorageEngine {
     /// FIND-656: `pub(crate)` — was `pub`; external readers use
     /// [`Self::is_read_only`].
     pub(crate) read_only: bool,
-    /// Thread-safe HNSW index behind the cycle-breaking handle (F3X: ADR-042).
-    /// Boxed because `Arc` requires `Sized` for arc-swap's `RefCnt`.
-    ///
-    /// FIND-655: `pub(crate)`, not `pub` — a public field let any downstream
-    /// crate `load()` the live `dyn IndexPort` and call graph mutators
-    /// (`add_node`/`remove_node`/`set_entry_point`/`repair_orphan_links`)
-    /// without `insert_lock`, mutating the index while `create_snapshot`
-    /// mirrors `vector_index.bin` (the FIND-651 quiesce barrier). External
-    /// readers go through [`Self::vec_index`], which returns the read-only
-    /// [`IndexReader`] facade; every mutating path stays behind engine
-    /// wrappers (`insert`/`delete`/`vacuum`/`fresh_hnsw`) that hold
-    /// `insert_lock`.
-    pub(crate) hnsw: ArcSwap<Box<dyn IndexPort>>,
     /// Serializes insert/refresh operations to avoid bidirectional
     /// neighbor update races. Searches acquire hnsw.read() freely.
     ///
@@ -424,9 +488,6 @@ pub struct StorageEngine {
     /// which live in the engine either way. `Embedded::with_dedup_filter`
     /// still overrides per handle.
     pub(crate) sdk_dedup_filter: Arc<crate::utils::duplicate_prevention::DuplicatePreventionFilter>,
-    /// Pending HNSW mutations awaiting batch flush under a single
-    /// `insert_lock` acquisition (Rayon micro-batching, P1).
-    pub(crate) pending_hnsw_batch: parking_lot::Mutex<Vec<PendingHnswOp>>,
     /// Cache layer: volatile hot-node map, BM25 text caches,
     /// cardinality stats and predictive warmer (C2S3b, SRP).
     /// Pure state lives in [`cache::CacheLayer`]; the engine only
@@ -440,41 +501,16 @@ pub struct StorageEngine {
     pub(crate) txn: TxnManager,
     /// Flag signalling emergency maintenance (e.g. cache pressure).
     pub emergency_maintenance_trigger: AtomicBool,
-    /// Path to the data directory.
-    ///
-    /// FIND-656: `pub(crate)` — was `pub`; external readers use
-    /// [`Self::data_dir`].
-    pub(crate) data_dir: PathBuf,
-    /// Vector store files for persistent node vector data — one per LSM level.
-    /// Index 0 = L0 (hot), 1 = L1 (warm), 2 = L2 (cold).
-    /// All new writes go to index 0. Reads use unpack_offset() to select the correct file.
-    ///
-    /// FIND-655: `pub(crate)` — a `write()` guard on these files bypasses
-    /// `insert_lock` while `create_snapshot` mirrors `data_dir`. External
-    /// readers use [`vector_store_read`](Self::vector_store_read); mutation
-    /// only from engine code inside the write barrier.
-    pub(crate) vector_store: Vec<RwLock<File>>,
-    /// Multi-level LSM segment registry tracking level metadata.
-    // Reason: accessed by compaction and LSM tiering routines; kept on engine struct for lifecycle ownership.
-    #[allow(dead_code)]
-    pub(crate) segment_registry: SegmentRegistry,
-    /// Sharded write-ahead log for crash durability with reduced mutex contention.
-    pub(crate) wal: Option<std::sync::Arc<crate::wal_sharded::ShardedWal>>,
+    /// Persistence state: data directory, vector-store segments, LSM segment
+    /// registry and the sharded WAL (FIND-1057, Phase 1).
+    pub(crate) persistence: PersistenceState,
+    /// Secondary indexes: HNSW handle + pending batch, scalar/edge indexes,
+    /// label interner and the blind-tag key (FIND-1057, Phase 2).
+    pub(crate) indexes: SecondaryIndexes,
     /// Memory governor for adaptive eviction
     pub(crate) memory_governor: Option<std::sync::Arc<crate::memory_governor::MemoryGovernor>>,
     /// Quantization governor for auto-transition f32 ↔ SQ8 (PERF-09)
     pub(crate) quantization_governor: std::sync::Arc<crate::vector::governor::QuantizationGovernor>,
-    /// Global edge index for referential integrity.
-    ///
-    /// Tracks every directed edge `(source → target)` so that cascade delete
-    /// (PERF-07) can find incoming edges when a node is removed.
-    pub(crate) edge_index: Option<std::sync::Arc<crate::edge_index::EdgeIndex>>,
-    /// Secondary scalar indexes.
-    ///
-    /// `field → value → [node_id]` hash map that turns
-    /// `filter_field` from a full table scan
-    /// into an O(1) lookup (PERF-08).
-    pub(crate) scalar_index: Option<std::sync::Arc<crate::scalar_index::ScalarIndex>>,
     /// File handle for multi-process isolation lock
     pub(crate) _lock_file: Option<StdFile>,
     /// Ref-counted process crypto registration guard (FIND-635): purges
@@ -482,15 +518,6 @@ pub struct StorageEngine {
     /// this storage root closes/drops.
     #[cfg(feature = "encryption")]
     pub(crate) _crypto_guard: Option<crate::crypto::ProcessCryptoGuard>,
-    /// Bidirectional edge label interner: String ↔ u32.
-    /// Reduces per-edge label overhead from ~24-32 bytes to 4 bytes.
-    pub(crate) label_intern: parking_lot::Mutex<LabelIntern>,
-    /// The key of the index blind tags (`FIND-829`), resolved once at the open.
-    ///
-    /// It is a **correctness input**, not a tunable: a keyless tag written into
-    /// a keyed index makes the record silently unreachable (the `R1` failure of
-    /// `FIND-830`). Passed by reference everywhere, never cloned into a global.
-    pub(crate) tag_key: crate::text_index::TagKey,
 }
 
 // ─── Internal helpers used across sub-modules ──────────────────
@@ -501,8 +528,9 @@ impl StorageEngine {
     /// FIND-655: `pub(crate)` — the coordinator exposes mutating methods
     /// (`add_node`/`remove_node`/`set_entry_point`/`load_index`) that bypass
     /// `insert_lock` by design; callers run inside engine lock sections.
+    #[inline]
     pub(crate) fn index_coordinator(&self) -> IndexCoordinator<'_> {
-        IndexCoordinator::new(&self.hnsw, &self.pending_hnsw_batch)
+        IndexCoordinator::new(&self.indexes.hnsw, &self.indexes.pending_hnsw_batch)
     }
 
     /// The engine's resolved configuration (read-only view).
@@ -515,8 +543,9 @@ impl StorageEngine {
 
     /// The key of the index blind tags (`FIND-829`) — `Unkeyed` for a plaintext
     /// database, `Blind` when the backend is encrypted.
+    #[inline]
     pub(crate) fn tag_key(&self) -> &crate::text_index::TagKey {
-        &self.tag_key
+        &self.indexes.tag_key
     }
 
     /// Mutable access to the engine's configuration.
@@ -533,8 +562,9 @@ impl StorageEngine {
     /// in-memory engines).
     ///
     /// FIND-656: replaces the `pub data_dir` field.
+    #[inline]
     pub fn data_dir(&self) -> &std::path::Path {
-        &self.data_dir
+        &self.persistence.data_dir
     }
 
     /// Whether the engine was opened read-only (EGO-09).
@@ -565,13 +595,15 @@ impl StorageEngine {
     ///     let _ = f.write_all(b"bypass");
     /// }
     /// ```
+    #[inline]
     pub fn vector_store_read(&self, level: usize) -> parking_lot::RwLockReadGuard<'_, File> {
-        self.vector_store
+        self.persistence
+            .vector_store
             .get(level)
             .unwrap_or_else(|| {
                 panic!(
                     "vector_store_read: level {level} out of range                      ({} segments)",
-                    self.vector_store.len()
+                    self.persistence.vector_store.len()
                 )
             })
             .read()
@@ -582,16 +614,21 @@ impl StorageEngine {
     /// FIND-655: `pub(crate)` — the service exposes `vstore0()` write guards
     /// plus `write_node_l0`/`set_tombstone_at_packed_offset`, all of which
     /// bypass `insert_lock` during snapshot mirroring.
+    #[inline]
     pub(crate) fn vector_store_service(&self) -> VectorStoreService<'_> {
-        VectorStoreService::new(&self.vector_store, &self.segment_registry)
+        VectorStoreService::new(
+            &self.persistence.vector_store,
+            &self.persistence.segment_registry,
+        )
     }
 
     /// Return the WalCoordinator facade for write-ahead log operations.
     ///
     /// FIND-655: `pub(crate)` — `append`/`batch_append`/`rotate_all` mutate
     /// the WAL mirrored under `insert_lock`, desyncing `checkpoint_seq`.
+    #[inline]
     pub(crate) fn wal_coordinator(&self) -> WalCoordinator<'_> {
-        WalCoordinator::new(self.wal.as_ref())
+        WalCoordinator::new(self.persistence.wal.as_ref())
     }
 
     /// Replay a single write operation during WAL recovery.
@@ -632,7 +669,7 @@ impl StorageEngine {
     /// Creates a new entry if the label hasn't been seen before.
     /// Persists updated state to `BackendPartition::InternalMetadata` (NOT-01 / FIND-609).
     pub fn intern_label(&self, label: &str) -> u32 {
-        let mut intern = self.label_intern.lock();
+        let mut intern = self.indexes.label_intern.lock();
         let prev_len = intern.len();
         let id = intern.intern(label);
         if intern.len() > prev_len && !self.is_read_only() {
@@ -651,7 +688,11 @@ impl StorageEngine {
 
     /// Resolve a label_id back to its string, if known.
     pub fn resolve_label(&self, id: u32) -> Option<String> {
-        self.label_intern.lock().resolve(id).map(|s| s.to_string())
+        self.indexes
+            .label_intern
+            .lock()
+            .resolve(id)
+            .map(|s| s.to_string())
     }
 
     /// Resolve a batch of label ids in a **single** `label_intern`
@@ -671,7 +712,7 @@ impl StorageEngine {
         &self,
         ids: &std::collections::HashSet<u32>,
     ) -> std::collections::HashMap<u32, String> {
-        let intern = self.label_intern.lock();
+        let intern = self.indexes.label_intern.lock();
         ids.iter()
             .filter_map(|&id| intern.resolve(id).map(|s| (id, s.to_string())))
             .collect()
@@ -679,7 +720,10 @@ impl StorageEngine {
 
     /// Convert a `UnifiedNode` to an SDK `NodeRecord`, resolving edge labels.
     pub fn node_to_record(&self, node: crate::node::UnifiedNode) -> crate::sdk::NodeRecord {
-        crate::sdk::serialization::graph_types::unified_to_record(node, &self.label_intern.lock())
+        crate::sdk::serialization::graph_types::unified_to_record(
+            node,
+            &self.indexes.label_intern.lock(),
+        )
     }
 }
 
@@ -693,10 +737,11 @@ impl StorageEngine {
     /// surface of [`IndexPort`], so callers invoke trait methods without
     /// binding to the concrete index type (F3X: ADR-042) and can never
     /// bypass the `insert_lock` quiesce barrier (FIND-651) with a mutating
-    /// call. Crate-internal mutation paths use `self.hnsw` directly under
+    /// call. Crate-internal mutation paths use `self.indexes.hnsw` directly under
     /// the lock.
+    #[inline]
     pub fn vec_index(&self) -> IndexReader {
-        IndexReader::new(self.hnsw.load())
+        IndexReader::new(self.indexes.hnsw.load())
     }
 }
 
@@ -709,7 +754,7 @@ impl StorageEngine {
     /// maintained scalar index so `purge_expired` avoids a full O(N) scan.
     /// Falls back to an empty set if the index is not present.
     pub(crate) fn scalar_lookup_int_le(&self, field: &str, max: i64) -> Vec<u128> {
-        match &self.scalar_index {
+        match &self.indexes.scalar_index {
             Some(si) => si.lookup_int_le(field, max),
             None => Vec::new(),
         }
@@ -725,7 +770,7 @@ impl StorageEngine {
         use crate::backend::BackendPartition;
         use crate::storage::ops::{deserialize_node_payload, NodeMetadata};
 
-        let Some(si) = &self.scalar_index else {
+        let Some(si) = &self.indexes.scalar_index else {
             return Ok(());
         };
         let entries = self.backend.scan(BackendPartition::Default)?;
@@ -1663,7 +1708,7 @@ impl StorageEngine {
         Self::validate_snapshot_name(name)?;
         let backend_kind = snapshot_backend_kind(self.config.backend_kind)?;
 
-        let snapshots = self.data_dir.join("snapshots");
+        let snapshots = self.persistence.data_dir.join("snapshots");
         std::fs::create_dir_all(&snapshots)?;
         let snap_dir = snapshots.join(name);
         std::fs::create_dir(&snap_dir)?;
@@ -1689,8 +1734,12 @@ impl StorageEngine {
             if !self.is_read_only() {
                 self.flush_locked()?;
             }
-            mirror_data_dir(&self.data_dir, &snap_data)?;
-            let storage_root = self.data_dir.parent().unwrap_or(&self.data_dir);
+            mirror_data_dir(&self.persistence.data_dir, &snap_data)?;
+            let storage_root = self
+                .persistence
+                .data_dir
+                .parent()
+                .unwrap_or(&self.persistence.data_dir);
             match backend_kind {
                 SnapshotBackendKind::Fjall => {
                     mirror_backend_to(storage_root, &snap_dir, backend_kind)?;
@@ -1716,7 +1765,7 @@ impl StorageEngine {
 
     /// List existing snapshot names.
     pub fn list_snapshots(&self) -> crate::error::Result<Vec<String>> {
-        let snap_dir = self.data_dir.join("snapshots");
+        let snap_dir = self.persistence.data_dir.join("snapshots");
         if !snap_dir.exists() {
             return Ok(Vec::new());
         }
