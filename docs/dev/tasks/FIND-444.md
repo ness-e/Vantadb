@@ -38,7 +38,7 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
 
 ## Contrato
 
-"`cargo nextest run -p vantadb-mcp` y `cargo nextest run -p vantadb --lib embedding` pasan, `python embeddings/sanity_embed.py` desde otro CWD termina OK, y la respuesta de `embed_texts` reporta el id resuelto (test falsable) con la asimetría de `model` declarada en la descripción de la tool"
+"`cargo nextest run -p vantadb-mcp` y `cargo nextest run -p vantadb --lib embedding` pasan, `python embeddings/sanity_embed.py` desde otro CWD termina OK, y la respuesta de `embed_texts` reporta el id resuelto (test falsable; centinela `local` cuando el path del modelo local está unset y aplica discovery) con la asimetría estricto/leniente de `model` declarada en la descripción de la tool"
 
 ## Spec (SDD)
 
@@ -52,7 +52,7 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
 
 ## Invariantes de dominio (handoff — MUST)
 
-- **Invariantes a preservar:** el wire shape/keys de `embed_texts` no cambia (`embeddings`, `model`, `dim`, `dimensions`, `count`, `truncated`, `next_cursor`, `fallback`, `warning?`, `total_texts?`); `fallback:true` ⇔ `warning` presente; `model=Some(id)` sigue siendo estricto (error duro, nunca fallback silencioso); el loader (`src/llm.rs`) y el probe (`src/embedding_health.rs`) siguen compartiendo la MISMA resolución de candidatos (FIND-703/704); `sanity_embed.py` no escribe fuera de `embeddings/`.
+- **Invariantes a preservar:** el wire shape/keys de `embed_texts` no cambia (`embeddings`, `model`, `dim`, `dimensions`, `count`, `truncated`, `next_cursor`, `fallback`, `warning?`, `total_texts?`); `fallback:true` ⇔ `warning` presente; `model=Some(id)` es estricto donde `embed-local` está compilado (error duro) y sin `embed-local` en modo leniente puede degradar a fallback ANUNCIADO (`fallback:true` + `warning`), nunca silencioso; el campo `model` nunca es un literal fijo (id del argumento, modelo configurado del provider, o centinela `local` si el path está unset); el loader (`src/llm.rs`) y el probe (`src/embedding_health.rs`) siguen compartiendo la MISMA resolución de candidatos (FIND-703/704); `sanity_embed.py` no escribe fuera de `embeddings/`.
 - **Comandos de verificación:** `cargo nextest run -p vantadb-mcp` · `cargo nextest run -p vantadb --lib embedding` · `python embeddings/sanity_embed.py` desde otro CWD · `pwsh dev-tools/verify_changed.ps1`
 - **Deuda pendiente:** ninguna nueva. Observado y NO tocado: `docs/api/MCP.md:439-457` podría declarar la asimetría de `model` (fuera de la zona exclusiva de esta tarea).
 
@@ -113,7 +113,7 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
 
 ## Fase 1 — Evidencia de Debugging (GATE — tipo Bug)
 
-- **Repro B6:** `cargo nextest run -p vantadb-mcp --test test_embed_texts embed_texts_reports_the_resolved_model_id` con `VANTADB_LOCAL_MODEL=embeddings/models/bge-base-en-v1.5/onnx` → la respuesta trae `"model": "multilingual-e5-small"` (RED).
+- **Repro B6:** `cargo nextest run -p vantadb-mcp --test test_embed_texts embed_texts_reports_the_resolved_model_id` con `VANTADB_LOCAL_MODEL=embeddings/models/all-MiniLM-L6-v2/onnx` → la respuesta trae `"model": "multilingual-e5-small"` (RED).
 - **Repro B14:** desde `$env:TEMP`, importar `sanity_embed` → `MODELS.is_dir() == False` (RED).
 - **Hipótesis:** B6 = el campo se arma del literal en el handler en vez del id resuelto por el provider; B14 = paths de módulo relativos al CWD en vez de `__file__`.
 - **1 variable controlada:** por intento, un solo cambio: (B6) la fuente del campo `model`; (B14) la base de resolución de paths.
@@ -134,7 +134,7 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
 
 ### Step 2: B6 — la respuesta reporta el id servido (test RED)
 - **Archivos:** `vantadb-mcp/tests/test_embed_texts.rs`
-- **Acción:** test `embed_texts_reports_the_resolved_model_id` (serial + EnvGuard): fija `VANTADB_EMBEDDING_PROVIDER=local`, `VANTADB_LOCAL_MODEL=embeddings/models/bge-base-en-v1.5/onnx`, `VANTADB_STRICT_EMBEDDINGS=false`; llama `embed_texts` sin `model`; assertea `val["model"] == "bge-base-en-v1.5"`. Verificar RED contra el literal actual.
+- **Acción:** test `embed_texts_reports_the_resolved_model_id` (serial + EnvGuard): fija `VANTADB_EMBEDDING_PROVIDER=local`, `VANTADB_LOCAL_MODEL=embeddings/models/all-MiniLM-L6-v2/onnx` (descargado en el host; los pesos no están trackeados), `VANTADB_STRICT_EMBEDDINGS=false` vía `setup()`; llama `embed_texts` sin `model`; assertea `val["model"] == "all-MiniLM-L6-v2"` + `fallback` bool + `dim == 384` y, con `embed-local` y pesos presentes, `fallback == false`. Verificar RED contra el literal actual.
 - **Verify:** `cargo nextest run -p vantadb-mcp --test test_embed_texts embed_texts_reports_the_resolved_model_id` → falla con `multilingual-e5-small`
 - **Estado:** ✅ COMPLETED
 
@@ -184,11 +184,11 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
   - [x] No degradar el chequeo de errores en paths de dinero/seguridad.
   - [x] No gastar presupuesto infinito; paradas explícitas.
   - [x] Cobertura SDP (v3): 8 skills cargadas cubren dominio (MCP server, Rust, Python, TDD, security, doubt).
-- **Veredicto:** ❌ changes-required (vanta-review, 2026-12-17, sesión `ses_d795a7a84ffeo7n95Q0dN3cOda`). Los 4 hallazgos required se aplicaron y se verificaron: (1) `local_model_id("")` centinela `"local"` documentado en código y contrato; (2) `effective_embedding_model` pura sobre `&LlmCfg` con 4 unit tests (id explícito, `local_model_id`, routing sin/con `remote-inference`), handler test con `all-MiniLM-L6-v2` (instalado) + asserts de fallback/dim; (3) guard `_strict` eliminado (el `Once` de `setup()` es el único dueño de `strict`); (4) descripción B5 `:1154`/`:1166` con el matiz del binario sin embedder y test de ambos lados. Re-verificación pendiente del veredicto final del revisor (segunda ronda lanzada).
+- **Veredicto:** ❌ changes-required (vanta-review, 2026-12-17, sesión `ses_d795a7a84ffeo7n95Q0dN3cOda`). Ronda 1 (4 required): (1) centinela `local` documentado en el doc comment y en el Contrato; (2) `effective_embedding_model` pura sobre `&LlmCfg` con 4 unit tests (id explícito, `local_model_id`, routing sin/con `remote-inference`), handler test con `all-MiniLM-L6-v2` + asserts de fallback/dim; (3) guard `_strict` eliminado (el `Once` de `setup()` es el único dueño de `strict`); (4) descripción B5 con el matiz estricto/leniente y test de ambos lados. Ronda 2 (3 required, texto): (5) `:1154`/`:1166` reescritos con la regla completa (strict default = fail-closed; fallback solo leniente; override estricto si `embed-local`; excepción del binario sin embedder), (6) Contrato/Invariantes alineados con el centinela y el alcance real de "estricto", (7) Step 2/Repro B6 actualizados a `all-MiniLM-L6-v2` y comentario del test corregido (pesos no trackeados) + assert condicionado a `model_files_present`. Veredicto final de la ronda 3 pendiente.
 
 ## Notas
 - B6 conserva el literal en la tabla fallback del manifest (`tools.rs:5217`, espejo de `embeddings/manifest.json`): la premisa se re-mide con `rg` y ese hit es legítimo.
 - B14 no necesita fallback a CWD: `__file__` siempre existe para un script y, invocado desde la raíz, `HERE` es exactamente el `embeddings/` que nombraba la ruta relativa vieja.
 - `embeddings/sanity_report.json` es un artefacto versionado que el script reescribe al correr: el verify lo restaura si cambia.
 - **/cleanCA del scope (Apéndice V):** sin deuda 🟡/🔴 nueva en el diff. `effective_embedding_model`/`local_model_id` ≤20 líneas y ≤3 args; sin `unwrap` en prod (el `unwrap_or_else` sobre `Option` es un default documentado, no un error enmascarado); sin dependencia outward; comentarios de "por qué". Pre-existente y NO tocado: `math` sin uso en `sanity_embed.py:18`.
-- **Estado del cierre:** steps 1-5 ✅ verificados; review P2-01: primera ronda ❌ changes-required (4 ítems, todos aplicados) → segunda ronda en curso. Commit pendiente del veredicto final (pipeline §Cierre: review → commit).
+- **Estado del cierre:** steps 1-5 ✅ verificados; review P2-01: ronda 1 ❌ changes-required (4 ítems) y ronda 2 ❌ changes-required (3 ítems de texto) — los 7 aplicados y re-verificados; ronda 3 en curso para el veredicto final. Commits locales: `1ae52f05e` + el de esta ronda.

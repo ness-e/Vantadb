@@ -1151,7 +1151,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "embed_texts",
-            "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch (local ONNX default, deterministic 384d fallback). Returns fallback:true + warning when serving deterministic vectors (Q5, never silent). Asymmetry (S3-B5, EMB-17): the `model` override is strict where the local embedder is compiled in — an unknown id, a model that cannot serve or a provider failure is a hard error with no deterministic fallback; a binary without the local embedder may instead announce a fallback for a known id (never silently). Only the default provider path always degrades to fallback:true. Supports pagination via cursor/next_cursor and budgeting via max_embed_tokens / max_embed_batch_size.",
+            "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch. Response: `model` = the id the call resolved to (the `model` argument when given, else the active provider's configured model; `local` sentinel when the local model path is unset and discovery applies), `dim`/`dimensions`, `count`, cursor pagination via next_cursor and budgeting via max_embed_tokens / max_embed_batch_size. Degradation (S3-B5, EMB-17): without `model`, real vectors when a provider works; fallback:true + warning only in lenient mode (VANTADB_STRICT_EMBEDDINGS=false); strict mode (the default) fails closed. With `model`, the override is strict where the local embedder is compiled in (unknown id, unservable model or provider failure = hard error with no deterministic fallback, even in lenient mode); a binary without the local embedder may announce a fallback for a known id in lenient mode.",
             "annotations": {
                 "title": "Embed Texts",
                 "readOnlyHint": true,
@@ -1163,7 +1163,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                 "type": "object",
                 "properties": {
                     "texts": { "type": "array", "items": {"type": "string"}, "description": "Texts to embed (1-128 items, each 1-8000 chars)" },
-                    "model": { "type": "string", "description": "Optional manifest model id override (EMB-17). Strict when the local embedder is compiled in: unknown id or unservable model → error, no deterministic fallback; otherwise a known id may fall back with a warning (see the tool description)" },
+                    "model": { "type": "string", "description": "Optional manifest model id override (EMB-17). Strict where the local embedder is compiled in: unknown id or unservable model → error with no deterministic fallback; a binary without it may fall back with a warning in lenient mode (see the tool description)" },
                     "cursor": { "type": "number", "description": "Pagination offset (default 0)" }
                 },
                 "required": ["texts"]
