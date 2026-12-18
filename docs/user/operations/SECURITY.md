@@ -501,7 +501,7 @@ monitoring): see [`docs/user/operations/hardening.md`](hardening.md).
 
 ## Reporting a Vulnerability
 
-See the [GitHub Security Advisories](https://github.com/ness-e/VantaDB/security/advisories) page for the full disclosure policy.
+See the [GitHub Security Advisories](https://github.com/ness-e/Vantadb/security/advisories) page for the full disclosure policy.
 
 Do **not** report security vulnerabilities through public GitHub issues, Discord, or Twitter.
 

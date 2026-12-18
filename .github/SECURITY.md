@@ -12,7 +12,7 @@
 Do not open public GitHub issues for security vulnerabilities.
 
 Please report vulnerabilities through:
-- **GitHub Security Advisories:** https://github.com/ness-e/VantaDB/security/advisories
+- **GitHub Security Advisories:** https://github.com/ness-e/Vantadb/security/advisories
 
 Please include reproduction steps, affected components, and potential impact. We will review reports promptly and publish patches with appropriate security advisories.
 

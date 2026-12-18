@@ -168,7 +168,7 @@ Tarea 100 % docs, sin símbolos públicos nuevos (Phase 1b: ninguna señal aplic
 - **Veredicto:** ✅ approve **degradado** (waiver declarado, no bypass silencioso).
 
 ## Notas
-- El case de la URL es un detalle cosmético: GitHub resuelve case-insensitive, pero 720 vs 1 ocurrencia en el repo hace `VantaDB` la forma consistente. `git remote -v` dice `ness-e/Vantadb` (GitHub lo resuelve igual).
+- El case de la URL es cosmético (GitHub resuelve case-insensitive), pero la forma canónica la documenta `README.md:59` ("the GitHub repository is `ness-e/Vantadb`") y la confirma `git remote -v` (`ness-e/Vantadb`): la unificación va a `Vantadb`. El primer commit la hizo al revés; el commit de seguimiento la corrige (historia append-only, RULES.md §13). La medición inicial (720 vs 1) era inválida: `-match` de PowerShell es case-insensitive y agrupó ambas formas.
 - La tabla de versiones de `.github/SECURITY.md` (`0.9.x`) está stale y NO se toca (fuera de contrato; requiere medir releases).
 - `campaign_update_task_state` rechazó el estado con el bug conocido del WIP (3 "en progreso" que en realidad son task files archivados en `tasks/complete/`: FIND-182, FIND-442, FIND-446). El orquestador asignó la tarea; no se reclamó estado en el server.
 - `grep` no está en PATH de pwsh: la Medición se corrió con el comando exacto vía `bash` de Git for Windows (`grep -c` → 1/1; antes `git show HEAD:... | grep -c` → 0/0).
