@@ -3833,3 +3833,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** que el conteo de tools de `docs/api/MCP.md` y `skills/vantadb-mcp/SKILL.md` no pueda driftar del codigo, con diff por nombre.
 - **Resultado:** `scripts/check_mcp_parity.mjs` deriva de `handle_tools_list()` + familias + `profile_allowed_tools()` (103 definidas, full=88, brain=16) y falla si los sets o los conteos declarados en ambos docs no coinciden; corrige el SKILL stale (84/90 -> 88/103, faltaban tools en el inventario) y cablea self-test + gate en `docs-gates.yml` (job `check-api-version`). Review P2-01: vanta-review ronda 1 changes-required (4 R + opcionales) -> ronda 2 approve; NO independiente a nivel de modelo (fallback declarado: el pin del revisor dio limite de uso) -> segunda revision con modelo distinto o humana antes de merge.
 - **Commit:** cf48b835a (local, sin push)
+
+### FIND-443: wasm sparse query cableado; gap Node documentado
+- **Fecha:** 2026-12-17
+- **Objetivo:** S3-A7: `query_sparse` viaja del request WASM al core (un solo `into_memory_search_request` para los 3 builders, 2 tests host con score 2.5 fijado); S3-A8: gap de 3 metodos del addon napi documentado como decision y citas "Python-only" de degree centrality corregidas.
+- **Resultado:** ✅ S3-A7 arreglado (campo aditivo; sin el campo el mapeo es identico al previo), S3-A8 documentado (`generate_snippet`/`operational_metrics`/`graph_page_rank` no exportados; `graphDegree` si existe), S3-A2/A3/A4/A5/A6 cerrados con evidencia. Review P2-01: APPROVE (vanta-review en contexto separado; fallback de modelo declarado). Deuda: guard client-side de `vantadb-ts` (`vantadb.ts:782`) sigue rechazando `query_sparse`.
+- **Commit:** 2ba1f71d5 (local, sin push)
