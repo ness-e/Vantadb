@@ -42,7 +42,10 @@
 //! # Key Derivation
 //!
 //! The encryption key is loaded from the `VANTADB_ENCRYPTION_KEY` environment
-//! variable as a hex-encoded 32-byte (64 hex char) value.
+//! variable (or the key file / key command sources) as textual material: a
+//! hex-encoded 32-byte (64 hex char) value, or a 24-word BIP-39 mnemonic
+//! decoded to its 256-bit entropy (the same 32 bytes — never the BIP-39 seed
+//! nor a passphrase). See [`decode_key_material`].
 //!
 //! * A value that decodes to exactly 32 bytes is used directly as the AES-256
 //! key. This is the recommended form (a real random key, no derivation
@@ -73,6 +76,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce as AesNonce,
 };
+use bip39::Mnemonic;
 use rand::RngCore;
 use ring::pbkdf2;
 use sha2::{Digest, Sha256};
@@ -219,13 +223,15 @@ impl<T: Zeroize> Drop for Zeroizing<T> {
 pub enum KeySource {
     /// Read from the `VANTADB_ENCRYPTION_KEY` environment variable.
     Environment,
-    /// Read from a file holding the hex-encoded key.
+    /// Read from a file holding the textual key (hex, or a 24-word BIP-39
+    /// mnemonic decoded to its entropy).
     ///
     /// On Unix the file must be a regular file (never a symlink) whose mode
     /// grants no group/other access (`0600`-equivalent). On Windows the check
     /// is limited to "regular file, non-empty" — ACL inspection is out of scope.
     File(std::path::PathBuf),
-    /// Read from a command whose stdout is the hex-encoded key
+    /// Read from a command whose stdout is the textual key (hex, or a 24-word
+    /// BIP-39 mnemonic decoded to its entropy)
     /// (KMS / secret-manager shim: `aws kms decrypt ...`).
     ///
     /// The command runs **once at open**; its output is captured into a
@@ -237,7 +243,7 @@ impl KeySource {
     /// Read the raw key material from this source.
     ///
     /// The material is decoded from its textual form ([`decode_key_material`]:
-    /// hex today, a BIP-39 mnemonic once the dependency is approved) and
+    /// hex, or a BIP-39 mnemonic decoded to its entropy) and
     /// returned in a zeroizing holder. It is never logged and never included
     /// in an error message.
     pub fn read_key_material(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
@@ -283,8 +289,8 @@ pub fn resolve_master_key(
 /// Resolve the master key **material** from the three sources, in the fixed
 /// precedence **environment → key file → key command** (ADR-0057 D2).
 ///
-/// Unlike [`resolve_master_key`], this returns the **raw material** (hex
-/// decoded) instead of a [`Cipher`]. The at-rest registry needs the material
+/// Unlike [`resolve_master_key`], this returns the **raw material** ([`decode_key_material`]:
+/// hex, or a BIP-39 mnemonic decoded to its entropy) instead of a [`Cipher`]. The at-rest registry needs the material
 /// itself: it stretches a passphrase **once** with the database salt
 /// (ADR-0057 C-4), and a `Cipher` built from a passphrase has no recoverable
 /// raw key (`raw_key_bytes` refuses it). The material is returned in a
@@ -506,9 +512,8 @@ fn process_decision() -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
 /// Read the textual master key from a file, enforcing the Unix permission rules
 /// (ADR-0057 D2): regular file, never a symlink, `0600`-equivalent mode.
 ///
-/// The file holds hex today; a BIP-39 mnemonic is accepted once the
-/// dependency is approved ([`decode_key_material`]). The material is returned
-/// in a zeroizing holder.
+/// The file holds hex, or a 24-word BIP-39 mnemonic ([`decode_key_material`]).
+/// The material is returned in a zeroizing holder.
 ///
 /// `pub(crate)` so `vanta-cli encryption rotate --new-key-file` applies the
 /// same policy to the **new** key as to the current one (FIND-587 R-2).
@@ -573,8 +578,8 @@ pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>
 /// The command comes from the operator's own environment, so the shell is the
 /// expected execution context (`aws kms decrypt --key-id ...`). Its stdout is
 /// captured into a zeroizing buffer and **never logged**; a failing command
-/// reports only its exit status. The output is hex today, or a BIP-39
-/// mnemonic once the dependency is approved ([`decode_key_material`]).
+/// reports only its exit status. The output is hex or a 24-word BIP-39
+/// mnemonic ([`decode_key_material`]).
 fn run_key_command(cmd: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let output = run_shell(cmd)
         .map_err(|e| CryptoError::KeySourceFailed(format!("key command could not run: {e}")))?;
@@ -615,12 +620,15 @@ fn run_shell(cmd: &str) -> std::io::Result<std::process::Output> {
 /// environment → key file → key command.
 #[derive(Debug, Clone, Default)]
 pub struct EncryptionConfig {
-    /// Source 1 — the `VANTADB_ENCRYPTION_KEY` environment variable (hex).
+    /// Source 1 — the `VANTADB_ENCRYPTION_KEY` environment variable (hex, or a
+    /// 24-word BIP-39 mnemonic).
     /// `None` means "read the environment variable".
     pub env_key: Option<String>,
-    /// Source 2 — a file holding the hex master key.
+    /// Source 2 — a file holding the textual master key (hex, or a 24-word
+    /// BIP-39 mnemonic).
     pub key_file: Option<std::path::PathBuf>,
-    /// Source 3 — a command whose stdout is the hex master key.
+    /// Source 3 — a command whose stdout is the textual master key (hex, or a
+    /// 24-word BIP-39 mnemonic).
     pub key_cmd: Option<String>,
 }
 
@@ -755,8 +763,8 @@ impl Cipher {
     /// Load the key from the `VANTADB_ENCRYPTION_KEY` environment variable.
     ///
     /// Accepts the same textual forms as every other key source
-    /// ([`decode_key_material`]): a hex-encoded key today, a BIP-39 mnemonic
-    /// once the dependency is approved.
+    /// ([`decode_key_material`]): a hex-encoded key, or a 24-word BIP-39
+    /// mnemonic decoded to its entropy.
     pub fn from_env() -> Result<Self, CryptoError> {
         let encoded = Config::default()
             .encryption_key
@@ -1233,19 +1241,20 @@ pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>, CryptoError> {
 /// Decode textual master-key material into the raw key bytes.
 ///
 /// This is the **single** decoder for every key source (environment, key
-/// file, key command, stdin): the accepted spellings must never diverge
-/// between paths.
+/// file, key command, stdin, [`Cipher::from_env`]): the accepted spellings
+/// must never diverge between paths.
 ///
 /// * **Hex** (always): 32-byte keys are 64 hex chars; an optional `0x` prefix
 ///   and surrounding whitespace are accepted (see [`decode_hex`]).
-/// * **BIP-39 mnemonic** (pending Gate D): a 24-word phrase is decoded to its
+/// * **BIP-39 mnemonic**: a 24-word English phrase is decoded to its
 ///   **entropy** (256 bits = the same 32 bytes as the equivalent hex) — never
-///   to its BIP-39 seed and never as a passphrase. The optional BIP-39
-///   passphrase is deliberately unsupported: it only enters through
-///   `Mnemonic::to_seed`, which would produce a different key and silently
-///   open a different database. 12/15/18/21-word phrases are rejected: their
-///   entropy (16/20/24/28 bytes) is shorter than a key, and [`Cipher::new`]
-///   would PBKDF2-stretch it as a passphrase.
+///   to its BIP-39 seed and never as a passphrase. `Mnemonic::parse`
+///   normalizes NFKD. The optional BIP-39 passphrase is deliberately
+///   unsupported: it only enters through `Mnemonic::to_seed`, which applies
+///   PBKDF2 and would produce a different key, silently opening a different
+///   database. 12/15/18/21-word phrases are rejected: their entropy
+///   (16/20/24/28 bytes) is shorter than a key and [`Cipher::new`] would
+///   PBKDF2-stretch it as a passphrase.
 ///
 /// # Errors
 ///
@@ -1254,23 +1263,57 @@ pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>, CryptoError> {
 /// as the command source, `key_from_command_reads_stdout_and_never_logs_it`).
 pub(crate) fn decode_key_material(s: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let trimmed = s.trim();
-    match decode_hex(trimmed) {
-        Ok(bytes) => Ok(Zeroizing::new(bytes)),
-        Err(hex_error) => {
-            // Gate D pending: a phrase-shaped value is rejected explicitly
-            // instead of falling through to `Cipher::new` as a PBKDF2
-            // passphrase downstream. The `bip39` crate validates the wordlist
-            // and checksum once the dependency is approved.
-            if matches!(trimmed.split_whitespace().count(), 12 | 15 | 18 | 21 | 24) {
-                return Err(CryptoError::InvalidKey(
-                    "BIP-39 mnemonic key material is not enabled in this build; \
-                     provide a hex key or approve the `bip39` dependency"
-                        .into(),
-                ));
-            }
-            Err(hex_error)
+    if let Ok(bytes) = decode_hex(trimmed) {
+        // `decode_hex("")` and `decode_hex("0x")` are `Ok(vec![])`: empty key
+        // material would reach `Cipher::new` as an empty PBKDF2 passphrase.
+        // Empty is never valid key material.
+        if bytes.is_empty() {
+            return Err(CryptoError::InvalidKey(
+                "empty key material: provide a hex key or a 24-word BIP-39 mnemonic".into(),
+            ));
         }
+        return Ok(Zeroizing::new(bytes));
     }
+    // BIP-39: the phrase is the SAME key in another spelling. Decode it to
+    // its ENTROPY, never to its seed and never as a passphrase
+    // (docs/dev/research/find-647-mnemonic.md).
+    let words = trimmed.split_whitespace().count();
+    match words {
+        // 16/20/24/28 bytes of entropy would be stretched by `Cipher::new`
+        // as a passphrase: a different key, silently.
+        12 | 15 | 18 | 21 => {
+            return Err(CryptoError::InvalidKey(format!(
+                "a BIP-39 mnemonic master key must be 24 words (256-bit): {words} words \
+                 decode to fewer than 32 bytes, which would be stretched as a passphrase"
+            )))
+        }
+        // A passphrase is a second argument of BIP-39, not part of the
+        // phrase: reject it explicitly, never truncate to the first 24 words.
+        n if n > 24 => {
+            return Err(CryptoError::InvalidKey(
+                "a BIP-39 mnemonic master key must be exactly 24 words: a mnemonic \
+                 followed by a passphrase is not supported (the phrase is key \
+                 material, not a seed)"
+                    .into(),
+            ))
+        }
+        _ => {}
+    }
+    let mnemonic = Mnemonic::parse(trimmed).map_err(|_| {
+        // The crate error is dropped and the input is never echoed: it is
+        // key material (same rule as the command source).
+        CryptoError::InvalidKey(
+            "not a hex key nor a valid BIP-39 mnemonic (24 words, English wordlist)".into(),
+        )
+    })?;
+    let entropy = Zeroizing::new(mnemonic.to_entropy());
+    if entropy.len() != 32 {
+        // Defensive: 24 valid words always decode to 32 bytes.
+        return Err(CryptoError::InvalidKey(
+            "a BIP-39 mnemonic master key must decode to 32 bytes".into(),
+        ));
+    }
+    Ok(entropy)
 }
 
 /// Summary returned by [`verify_registry_key`] without holding any registry
@@ -1378,56 +1421,118 @@ mod tests {
         assert_eq!(&decode_key_material(&prefixed).unwrap()[..], &material[..]);
     }
 
-    #[test]
-    fn decode_key_material_rejects_a_mnemonic_without_echoing_it() {
-        // Gate D pending: the phrase is rejected explicitly, never handed to
-        // `Cipher::new` as a PBKDF2 passphrase, and the error never carries it.
-        // Official vector (24 words = 256-bit entropy = the 32 bytes a hex key
-        // carries): https://github.com/trezor/python-mnemonic/blob/master/vectors.json
-        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
-        assert_eq!(phrase.split_whitespace().count(), 24);
-        let err = decode_key_material(phrase).unwrap_err();
-        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
-        assert!(
-            err.to_string().contains("BIP-39"),
-            "the error must name the pending mnemonic form: {err}"
-        );
-        assert!(
-            !err.to_string().contains("abandon"),
-            "the mnemonic leaked into the error: {err}"
-        );
-    }
+    /// Official BIP-39 English vectors: `(entropy hex, mnemonic)`. Source:
+    /// https://github.com/trezor/python-mnemonic/blob/master/vectors.json
+    /// (cited by https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki).
+    /// The vectors' `seed` column is PBKDF2 with passphrase "TREZOR" and is
+    /// deliberately NOT used: the key is the ENTROPY, never the seed.
+    const BIP39_VECTORS: &[(&str, &str)] = &[
+        (
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+        ),
+        (
+            "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+            "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title",
+        ),
+        (
+            "8080808080808080808080808080808080808080808080808080808080808080",
+            "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless",
+        ),
+        (
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+        ),
+    ];
 
     #[test]
-    fn decode_key_material_rejects_every_mnemonic_word_count() {
-        // 12/15/18/21 words would decode to 16/20/24/28 bytes, which
-        // `Cipher::new` would PBKDF2-stretch as a passphrase; 24 words is the
-        // only 32-byte count. Every count is rejected while Gate D is
-        // pending (the explicit BIP-39 message is asserted by the 24-word
-        // test above; with the dependency the reason becomes wordlist or
-        // checksum, so this only pins the rejection + no echo).
-        for words in [12, 15, 18, 21, 24] {
-            let phrase = vec!["abandon"; words].join(" ");
-            let err = decode_key_material(&phrase).unwrap_err();
-            assert!(
-                matches!(err, CryptoError::InvalidKey(_)),
-                "{words} words must be rejected: {err}"
+    fn decode_key_material_matches_official_bip39_vectors() {
+        for (entropy_hex, mnemonic) in BIP39_VECTORS {
+            let from_mnemonic = decode_key_material(mnemonic).unwrap();
+            let from_hex = decode_key_material(entropy_hex).unwrap();
+            assert_eq!(
+                &from_mnemonic[..],
+                &from_hex[..],
+                "a mnemonic is the same key as its entropy hex"
             );
-            assert!(
-                !err.to_string().contains("abandon"),
-                "{words} words leaked into the error: {err}"
-            );
+            assert_eq!(from_mnemonic.len(), 32);
+            assert_eq!(&from_mnemonic[..], &decode_hex(entropy_hex).unwrap()[..]);
         }
     }
 
     #[test]
-    fn decode_key_material_keeps_the_hex_error_for_garbage() {
+    fn bip39_vectors_roundtrip_entropy_to_mnemonic() {
+        // The vectors are the official entropy↔mnemonic pairs: regenerating
+        // the phrase from the entropy must give the exact vector text.
+        for (entropy_hex, mnemonic) in BIP39_VECTORS {
+            let entropy = decode_hex(entropy_hex).unwrap();
+            let regenerated = Mnemonic::from_entropy(&entropy).unwrap();
+            assert_eq!(&regenerated.to_string(), mnemonic);
+        }
+    }
+
+    #[test]
+    fn decode_key_material_rejects_non_24_word_phrases() {
+        // 12/15/18/21 words decode to 16/20/24/28 bytes, which `Cipher::new`
+        // would PBKDF2-stretch as a passphrase: rejected explicitly.
+        for words in [12, 15, 18, 21] {
+            let phrase = vec!["abandon"; words].join(" ");
+            let err = decode_key_material(&phrase).unwrap_err();
+            assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+            assert!(
+                err.to_string().contains("24 words"),
+                "{words} words must be rejected for not being 24: {err}"
+            );
+            assert!(!err.to_string().contains("abandon"), "leaked: {err}");
+        }
+    }
+
+    #[test]
+    fn decode_key_material_rejects_a_bip39_passphrase() {
+        // The passphrase is a second argument of BIP-39, not part of the
+        // phrase: it is rejected explicitly (never silently ignored) and the
+        // error never echoes the phrase nor the passphrase.
+        let with_passphrase = format!("{} TREZOR", BIP39_VECTORS[0].1);
+        let err = decode_key_material(&with_passphrase).unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(
+            err.to_string().contains("passphrase"),
+            "the error must name the unsupported passphrase: {err}"
+        );
+        assert!(!err.to_string().contains("abandon"), "leaked: {err}");
+        assert!(!err.to_string().contains("TREZOR"), "leaked: {err}");
+    }
+
+    #[test]
+    fn decode_key_material_rejects_an_invalid_checksum() {
+        let phrase = vec!["abandon"; 24].join(" ");
+        let err = decode_key_material(&phrase).unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(!err.to_string().contains("abandon"), "leaked: {err}");
+    }
+
+    #[test]
+    fn decode_key_material_rejects_empty_input() {
+        // An empty value must never reach `Cipher::new` as an empty passphrase
+        // (the env source and an empty stdin line can both carry it). `0x` is
+        // included: `decode_hex` strips the prefix and yields zero bytes.
+        for empty in ["", "   ", "\n", "0x", "0X"] {
+            let err = decode_key_material(empty).unwrap_err();
+            assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn decode_key_material_rejects_garbage_without_echoing_it() {
+        // The detailed hex diagnostic is dropped in favour of one stable
+        // message naming both accepted forms; the input is never echoed.
         let err = decode_key_material("zzzz").unwrap_err();
         assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
         assert!(
-            err.to_string().contains("hex"),
-            "non-mnemonic garbage keeps the hex error: {err}"
+            err.to_string().contains("hex") && err.to_string().contains("BIP-39"),
+            "the error names both accepted forms: {err}"
         );
+        assert!(!err.to_string().contains("zzzz"), "leaked: {err}");
     }
 
     #[test]

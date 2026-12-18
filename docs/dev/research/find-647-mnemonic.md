@@ -2,23 +2,22 @@
 title: "FIND-647 — mnemonic BIP-39 como material de clave (propuesta para Gate D)"
 kind: research
 status: active
-description: "Propuesta para Gate D: aceptar un mnemonic BIP-39 además de hex decodificándolo a entropía (nunca seed ni passphrase), con vectores oficiales Trezor, normalización NFKD, rechazo explícito de passphrase y evidencia de la dependencia bip39 (licencia CC0-1.0 no permitida hoy por deny.toml)."
+description: "Registro de FIND-647: aceptar un mnemonic BIP-39 además de hex decodificándolo a entropía (nunca seed ni passphrase), con vectores oficiales Trezor, normalización NFKD, rechazo explícito de passphrase y evidencia de la dependencia bip39. Gate D aprobado por el owner el 2026-12-18 (CC0-1.0 permitida en deny.toml)."
 tags: [research, crypto, bip39, master-key, gate-d]
 ---
 
 # FIND-647 — mnemonic BIP-39 como material de clave (propuesta para Gate D)
 
-**Rol:** propuesta técnica. **Decide:** Gate D (owner). Este documento **no elige** la
-dependencia: enumera opciones, mide lo que hay y fija criterios para que la decisión sea
-informada.
-**Implementado en este run (sin dep):** el helper único `decode_key_material`
-(`src/crypto.rs`, junto a `decode_hex`) con el caso hex intacto y el rechazo explícito de
-input con forma de mnemonic; wiring en las tres fuentes y stdin. **No implementado:**
-parseo BIP-39 real, vectores oficiales y rechazo de passphrase con la crate.
+**Rol:** propuesta técnica + registro de la implementación. **Decide:** Gate D (owner).
+**Estado 2026-12-18:** Gate D **aprobado** por el owner («Aprobar bip39»): `bip39` 3.0.0
+(features `zeroize` + default) como dep opcional bajo `encryption`, y `CC0-1.0` en
+`deny.toml`. Implementado: `decode_key_material` acepta hex o mnemonic de 24 palabras
+(decodificado a **entropía**), rechaza passphrase y word counts ≠ 24, con los vectores
+oficiales Trezor en tests. La passphrase BIP-39 sigue sin soportarse por diseño.
 **Fila viva:** `FIND-647` en el plan [2026-12-17-backlog-codigo-workspace-6](../plans/2026-12-17-backlog-codigo-workspace-6.md) (Task 30, wave 8).
 **Task file:** [FIND-647](../tasks/FIND-647.md).
 **Contrato de vínculo:** [KEY_RUNBOOK](../../user/operations/security/KEY_RUNBOOK.md) (líneas 60-75: fuentes y reglas de higiene) y
-[CONFIGURATION](../../user/operations/CONFIGURATION.md) (líneas 83-85: `encryption_key`/`_file`/`_cmd`, hoy "hex 32-byte").
+[CONFIGURATION](../../user/operations/CONFIGURATION.md) (líneas 83-85: `encryption_key`/`_file`/`_cmd`, hoy "hex 32-byte" — su actualización a "hex o mnemonic" queda fuera de la zona de esta tarea).
 
 ## Índice
 
@@ -36,13 +35,13 @@ parseo BIP-39 real, vectores oficiales y rechazo de passphrase con la crate.
 
 ## §1 Estado medido
 
-| Punto | Medición (2026-12-18, al cerrar este run) |
+| Punto | Medición (2026-12-18, estado final del run) |
 |---|---|
-| Decoder único | `decode_hex` en `src/crypto.rs:1206`; `decode_key_material` en `:1255`; acepta `0x` y trim, opera sobre BYTES |
-| Fuentes | `resolve_master_key_material_strict` despacha en `:337/:340/:343`; `read_key_file` (`:515`) → `run_key_command` (`:578`); `KeySource::{Environment,File,Command}`; `Cipher::from_env` (`:760`); stdin en `src/cli_handlers/encryption.rs:107` |
-| Dependencia mnemonic | `rg -c 'mnemonic\|bip39' Cargo.toml` → `0` |
-| `zeroize` | NO es dependencia directa; `src/crypto.rs:147-211` define `Zeroize`/`Zeroizing` locales (`fill(0)` + `black_box`) |
-| Clave corta | `Cipher::new` (`src/crypto.rs:737`): 32 bytes = clave AES cruda; cualquier otra longitud = passphrase → PBKDF2-HMAC-SHA256 210 000 iteraciones |
+| Decoder único | `decode_hex` en `src/crypto.rs:1214`; `decode_key_material` en `:1264`; acepta `0x` y trim, opera sobre BYTES |
+| Fuentes | `resolve_master_key_material_strict` despacha en `:343/:346/:349`; `read_key_file` (`:520`) → `run_key_command` (`:583`); `KeySource::{Environment,File,Command}`; `Cipher::from_env` (`:768`); stdin en `src/cli_handlers/encryption.rs:107` |
+| Dependencia mnemonic | `bip39 = { version = "3.0.0", optional = true, features = ["zeroize"] }` bajo `encryption`; `rg -c 'mnemonic\|bip39' Cargo.toml` → `4` (baseline de la fila: `0`) |
+| `zeroize` | NO es dependencia directa; `src/crypto.rs` define `Zeroize`/`Zeroizing` locales (`fill(0)` + `black_box`) |
+| Clave corta | `Cipher::new` (`src/crypto.rs:745`): 32 bytes = clave AES cruda; cualquier otra longitud = passphrase → PBKDF2-HMAC-SHA256 210 000 iteraciones |
 | Persistencia | La master key NUNCA se persiste (vive en memoria por storage root) → el mnemonic es entrada aditiva, no cambia el formato on-disk |
 
 ## §2 Semántica: entropía, nunca seed ni passphrase
@@ -102,10 +101,10 @@ de texto) solo puede llegar como palabras extra detrás de la frase:
 
 Diseño: parsear estrictamente y, si el input *contiene* una frase válida seguida de tokens extra,
 rechazar con un error que diga que la passphrase no está soportada (nunca ignorarla en silencio).
-Hoy (sin dep) el caso de 25 tokens (24 palabras + passphrase) cae en el error genérico de hex,
-que tampoco hace eco del input; el rechazo explícito de passphrase llega con la crate.
+Implementado: `>24` palabras → error explícito de passphrase; una passphrase que haga exceder
+`MAX_KEY_LINE` se rechaza como línea demasiado larga (sigue siendo un rechazo, nunca un uso).
 El mensaje de error es fijo y **no contiene el input** (patrón ya testeado
-`key_from_command_reads_stdout_and_never_logs_it`, `src/crypto.rs:1746`): un mnemonic es
+`key_from_command_reads_stdout_and_never_logs_it`, `src/crypto.rs:1851`): un mnemonic es
 material de clave igual que la salida de un KMS.
 
 ## §6 Word counts aceptados: solo 24
@@ -128,18 +127,23 @@ hex — fuera de alcance.
 **Opción A (recomendada por evidencia): `bip39` 3.0.0** (rust-bitcoin), https://docs.rs/bip39.
 
 - **Licencias (medido 2026-12-18 vía crates.io API):** `bip39` 3.0.0 = `CC0-1.0`;
-  `bitcoin_hashes` 0.14.0 = `CC0-1.0`; `hex-conservative` 0.2.3 = `CC0-1.0`;
-  `unicode-normalization` 0.1.26 = `(MIT OR Apache-2.0) AND Unicode-3.0`.
-  **`deny.toml` hoy no permite `CC0-1.0`** (`allow = ["MIT", "Apache-2.0", ...]`): Gate D debe
+  `bitcoin_hashes` 0.14.101 = `CC0-1.0`; `hex-conservative` 0.2.3 = `CC0-1.0`;
+  `unicode-normalization` 0.1.26 = `(MIT OR Apache-2.0) AND Unicode-3.0`; `arrayvec` 0.7.9
+  (transitiva de `hex-conservative`) = MIT/Apache-2.0 (ya permitida).
+  **`deny.toml` no permitía `CC0-1.0`** (`allow = ["MIT", "Apache-2.0", ...]`): Gate D debía
   decidir entre añadirla a la allow-list del owner (es permissiva, sin copyleft) o descartar la
   crate. Son **tres** crates CC0, no una.
+- **RESUELTO 2026-12-18 (Gate D):** el owner aprobó A y las licencias `CC0-1.0` en `deny.toml`
+  («Aprobar bip39», question del orquestador). `cargo deny check licenses` → `licenses ok`.
 - **Deps normales (crates.io API):** `bitcoin_hashes >=0.12,<0.15` es **obligatoria**;
-  `bitcoin_hashes` 0.14.0 arrastra `hex-conservative ^0.2` obligatoria. Opcionales que
-  activaríamos: `zeroize ^1.5` (feature `zeroize`, que además pide `zeroize_derive`) y
-  `unicode-normalization ^0.1.22` (feature default; NFKD). `serde`/`rand`/`rand_core` NO se activan.
-- **Lock actual:** solo `zeroize` 1.9.0 está en `Cargo.lock`; `unicode-normalization`,
-  `bitcoin_hashes`, `hex-conservative` y `zeroize_derive` **no** están en ningún lock del
-  workspace. `cargo tree`/`cargo bloat` se corren al aprobar (Regla 9).
+  `bitcoin_hashes` arrastra `hex-conservative ^0.2` obligatoria. Opcionales que
+  activamos: `zeroize ^1.5` (feature `zeroize`, que además pide `zeroize_derive`) y
+  `unicode-normalization ^0.1.22` (feature default; NFKD). `serde` SÍ se activa (la feature
+  default `std` de bip39 es `serde/std`); `rand`/`rand_core` NO.
+- **Lock (baseline pre-aprobación):** solo `zeroize` 1.9.0 estaba en `Cargo.lock`; `unicode-normalization`,
+  `bitcoin_hashes`, `hex-conservative`, `zeroize_derive` y `arrayvec` **no** estaban en ningún lock del
+  workspace. Tras la aprobación entran al lock vía `cargo check --features encryption` (6 paquetes nuevos:
+  `arrayvec`, `bip39`, `bitcoin_hashes`, `hex-conservative`, `unicode-normalization`, `zeroize_derive`).
 - **Features relevantes:** `zeroize` (impl `Zeroize` + `Drop` para `Mnemonic`),
   `unicode-normalization` (default; NFKD), `std`/`alloc` (default; `to_entropy`). Inglés siempre
   incluido; otros wordlists son features. `rand` NO se necesita (no generamos frases).
@@ -156,38 +160,42 @@ si el owner rechaza `CC0-1.0`.
 medida sobre A.
 
 **Recomendación:** aprobar A + `CC0-1.0` en `deny.toml` (decisión del owner, Gate D). Evidence de
-licencia, features y API arriba.
+licencia, features y API arriba. **Aprobado por el owner el 2026-12-18.**
 
 ## §8 Plan de implementación si Gate D aprueba
 
-Tarea corta sobre el helper ya existente:
+Ejecutado el 2026-12-18 (Gate D aprobado):
 
-1. `Cargo.toml`: `bip39 = { version = "3", optional = true, features = ["zeroize"] }`;
+1. ✅ `Cargo.toml`: `bip39 = { version = "3.0.0", optional = true, features = ["zeroize"] }`;
    `encryption = ["dep:aes-gcm", "dep:ring", "dep:bip39"]`.
-2. `deny.toml`: `CC0-1.0` en `[licenses] allow` (si el owner lo aprueba).
-3. `decode_key_material` (`src/crypto.rs`): hex primero; si falla, `Mnemonic::parse(trimmed)` →
-   solo `word_count() == 24` → `to_entropy()` → `Zeroizing`. Passphrase extra → rechazo (§5).
-   `to_seed` nunca se llama.
-4. `MAX_KEY_LINE` de stdin (`src/cli_handlers/encryption.rs:82`): **no hace falta subirlo para
+2. ✅ `deny.toml`: `CC0-1.0` en `[licenses] allow` (`cargo deny check licenses` → ok).
+3. ✅ `decode_key_material` (`src/crypto.rs`): hex primero; si falla, word count ≠ 24 →
+   rechazo explícito; 24 → `Mnemonic::parse` → `to_entropy()` → `Zeroizing`. Passphrase extra
+   (>24 palabras) → rechazo (§5). `to_seed` nunca se llama.
+4. ✅ `MAX_KEY_LINE` de stdin (`src/cli_handlers/encryption.rs:82`): **no hace falta subirlo para
    inglés.** Medido: el wordlist inglés tiene max 8 chars por palabra → 24 × 8 + 23 espacios = 215
    bytes < 256. Solo se subiría si se habilitan wordlists no-ingleses (fuera de alcance).
-5. `Cipher::from_env` (`src/crypto.rs:760`): ya usa `decode_key_material` (hecho en este run); sin paso pendiente.
-6. Tests: vectores Trezor (§3) en ambas direcciones, 12 palabras rechazado, passphrase rechazada,
-   error sin frase, hex == mnemonic para la misma entropía.
+5. ✅ `Cipher::from_env` (`src/crypto.rs:768`): usa `decode_key_material`.
+6. ✅ Tests (`src/crypto.rs`, `src/cli_handlers/encryption.rs`): vectores Trezor (§3) en ambas
+   direcciones, 12/15/18/21 palabras rechazadas, passphrase rechazada, checksum inválido, error
+   sin frase, hex == mnemonic para la misma entropía, stdin decodifica y rechaza passphrase.
 
 ## §9 Criterios de aceptación
 
-- [ ] Para cada vector oficial: `decode_key_material(mnemonic)? == entropy_bytes` (solo columna entropy).
-- [ ] Un mnemonic de 24 palabras produce `Cipher::new` con clave cruda (no PBKDF2): `raw_key_bytes()` es `Ok`.
-- [ ] 12/15/18/21 palabras → error explícito (nunca un `Cipher` por passphrase).
-- [ ] 24 palabras + passphrase → error explícito.
-- [ ] Ningún error contiene la frase (assert sobre todas las palabras del vector).
-- [ ] Hex sigue decodificando igual (test existente + nuevo de equivalencia).
+Cubiertos por tests (medido 2026-12-18):
+
+- [x] Para cada vector oficial: `decode_key_material(mnemonic)? == entropy_bytes` (solo columna entropy) — `decode_key_material_matches_official_bip39_vectors`.
+- [x] Un mnemonic de 24 palabras produce `Cipher::new` con clave cruda (no PBKDF2): la entropía es de 32 bytes → `raw_key_bytes()` es `Ok` (la equivalencia hex == mnemonic lo prueba).
+- [x] 12/15/18/21 palabras → error explícito (nunca un `Cipher` por passphrase) — `decode_key_material_rejects_non_24_word_phrases`.
+- [x] 24 palabras + passphrase → error explícito — `decode_key_material_rejects_a_bip39_passphrase`.
+- [x] Ningún error contiene la frase (assert sobre palabras del vector).
+- [x] Hex sigue decodificando igual (test existente + `decode_key_material_hex_matches_decode_hex`).
 
 ## §10 Follow-ups
 
-- `Cipher::from_env` (`src/crypto.rs:760`) ya usa `decode_key_material` (mismo decoder que las fuentes); el call site de `vanta-proxy` queda cubierto.
+- `Cipher::from_env` (`src/crypto.rs:768`) usa `decode_key_material` (mismo decoder que las fuentes); el call site de `vanta-proxy` queda cubierto.
 - Wordlists no-ingleses (japonés + NFKD pesado): feature aparte, no pedida; si se habilita, subir `MAX_KEY_LINE` (24 × max-word + espacios).
+- Sincronizar `KEY_RUNBOOK.md`/`CONFIGURATION.md` ("hex 32-byte" → "hex o mnemonic de 24 palabras"): fuera de la zona de esta tarea.
 
 ## Referencias
 
