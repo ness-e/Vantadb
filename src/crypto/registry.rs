@@ -661,10 +661,17 @@ impl KeyRegistry {
                 entry.epoch = epoch;
             }
         }
+        // The epoch must be durable BEFORE the first encryption under it
+        // (ADR-0057 D3): persist first, install the allocator only on success.
+        // On failure the previous allocator (if any) stays, so no nonce is ever
+        // handed out under an epoch that is not on disk. The in-memory epoch is
+        // not rolled back: `persist` does not expose the commit point, and a
+        // post-rename failure means the disk already holds the new epoch. A
+        // leftover unpersisted epoch is never used to encrypt (it has no
+        // allocator) and the next `begin_epoch` overwrites it.
+        self.persist()?;
         self.allocators
             .insert(artifact, Arc::new(NonceAllocator::new(artifact, epoch)));
-        // The epoch must be durable BEFORE the first encryption under it.
-        self.persist()?;
         Ok(epoch)
     }
 
@@ -1599,5 +1606,57 @@ mod tests {
         let reopened = KeyRegistry::open_existing(dir.path(), &old_key)
             .expect("disk registry must still open with old key after pre-rename failure");
         assert_eq!(reopened.key_version(), 1);
+    }
+
+    /// FIND-593 #1: a failed epoch persist must not install the allocator.
+    ///
+    /// The epoch is only usable once it is durable on disk (ADR-0057 D3):
+    /// persisting before installing keeps the installed allocator and the
+    /// registry file in agreement, so no nonce is ever handed out under an
+    /// epoch that is not on disk. A retry allocates a fresh epoch.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn begin_epoch_persist_failure_leaves_the_durable_allocator_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = material(0xb1);
+        let mut registry = KeyRegistry::open_or_create(dir.path(), &key).unwrap();
+        assert!(registry.allocator(Artifact::Wal).is_none());
+
+        // The very first epoch: the persist fails before the rename.
+        fail::cfg("registry_persist_before_rename", "return").unwrap();
+        let err = registry.begin_epoch(Artifact::Wal).unwrap_err();
+        fail::remove("registry_persist_before_rename");
+        assert!(
+            matches!(err, CryptoError::RegistryIo(_)),
+            "expected RegistryIo, got: {err}"
+        );
+        assert!(
+            registry.allocator(Artifact::Wal).is_none(),
+            "a failed persist must not install the allocator"
+        );
+        let file = decode(&std::fs::read(KeyRegistry::path_in(dir.path())).unwrap()).unwrap();
+        assert!(file.entries.is_empty(), "nothing was persisted");
+
+        // Retry without the failpoint: the epoch is installed and durable.
+        let first = registry.begin_epoch(Artifact::Wal).unwrap();
+        assert_eq!(registry.allocator(Artifact::Wal).unwrap().epoch(), first);
+        let file = decode(&std::fs::read(KeyRegistry::path_in(dir.path())).unwrap()).unwrap();
+        assert_eq!(file.entries[0].epoch, first);
+
+        // A later failure must not replace the allocator of the durable epoch.
+        fail::cfg("registry_persist_before_rename", "return").unwrap();
+        let err = registry.begin_epoch(Artifact::Wal).unwrap_err();
+        fail::remove("registry_persist_before_rename");
+        assert!(
+            matches!(err, CryptoError::RegistryIo(_)),
+            "expected RegistryIo, got: {err}"
+        );
+        assert_eq!(
+            registry.allocator(Artifact::Wal).unwrap().epoch(),
+            first,
+            "the allocator of the durable epoch must stay installed"
+        );
+        let file = decode(&std::fs::read(KeyRegistry::path_in(dir.path())).unwrap()).unwrap();
+        assert_eq!(file.entries[0].epoch, first, "the disk epoch did not move");
     }
 }

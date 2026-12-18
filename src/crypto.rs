@@ -1,10 +1,3 @@
-// ponytail: AES-GCM/Aes256Gcm/PBKDF2 calls below return errors only for inputs
-// that we statically know cannot fail (32-byte key, fixed nonces, infallible
-// cipher). Spreading a per-call `#[allow]` would add 6+ attribute lines for
-// zero behavior change. Blanket allow with this rationale is the simpler
-// contract — see individual `expect` strings for the specific invariant.
-#![allow(clippy::expect_used, clippy::unwrap_used)]
-
 //! AES-256-GCM primitives and envelope format for VantaDB.
 //!
 //! Provides [`Cipher`](crate::crypto::Cipher) for encrypt/decrypt operations and [`EncryptionStream`](crate::crypto::EncryptionStream)
@@ -956,6 +949,9 @@ impl Cipher {
     /// it — unwinding will abort in most configurations. Callers who need a
     /// fallible interface should use [`EncryptionStream`], which wraps this
     /// call into [`io::Result`] at the stream boundary.
+    // INVARIANT (B2b, cat. (b)): the expects below cannot fail (RustCrypto
+    // infallibility guarantee; `Cipher` holds exactly one of raw_key/password).
+    #[allow(clippy::expect_used)]
     pub fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
         // aead 0.6 removed `AeadCore::generate_nonce`: fill from the OS CSPRNG
         // directly (same source `Generate` would use) via rand 0.9.
@@ -1044,6 +1040,8 @@ impl Cipher {
 }
 
 /// Build an AES-256-GCM cipher from a raw 32-byte key.
+// INVARIANT (B2b, cat. (b)): a 32-byte key always satisfies AES-256's length.
+#[allow(clippy::expect_used)]
 fn cipher_from_raw(key: &[u8; 32]) -> Aes256Gcm {
     // INVARIANT (B2b, cat. (b)): 32-byte key always satisfies AES-256 length.
     Aes256Gcm::new_from_slice(key)
@@ -1051,6 +1049,8 @@ fn cipher_from_raw(key: &[u8; 32]) -> Aes256Gcm {
 }
 
 /// Key-stretch a passphrase via PBKDF2-HMAC-SHA256 into a 32-byte AES key.
+// INVARIANT (B2b, cat. (b)): `KDF_ITERATIONS` is a non-zero const.
+#[allow(clippy::expect_used)]
 fn derive_from_password(password: &[u8], salt: &[u8]) -> Aes256Gcm {
     let mut key = [0u8; 32];
     // INVARIANT (B2b, cat. (b)): `KDF_ITERATIONS` is a non-zero const.

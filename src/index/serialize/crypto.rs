@@ -14,8 +14,10 @@
 //!   `format_version = 9` is the encrypted one. The reader decides by the
 //!   **bytes on disk**, never by the configuration (ADR-0057 D1/D7).
 //! * The **AAD** binds the image to its **path relative to the storage root**
-//!   (`data/vector_index.bin`), so an image moved to another place does not
-//!   authenticate (ADR-0057 D4).
+//!   (`data/vector_index.bin`). That string is identical in every database, so
+//!   it only rejects an envelope moved to a different relative path inside one
+//!   root: what separates databases is the per-database DEK, whose KEK is
+//!   derived from the `db_salt` (ADR-0057 D4).
 //! * The nonce is `epoch ‖ counter`; the epoch is persisted **before** the
 //!   first encryption under it (ADR-0057 D3).
 //!
@@ -328,9 +330,12 @@ impl HnswImageCrypto {
 /// The public identifier of the image: its path relative to the storage root.
 ///
 /// `data_dir` is the storage root's `data` directory and the image is
-/// `data/vector_index.bin` → the identifier is `data/vector_index.bin`.
-/// It is **not** a secret: it is public metadata bound into the AAD so an
-/// image moved to another place does not authenticate (ADR-0057 D4).
+/// `data/vector_index.bin` → the identifier is `data/vector_index.bin` in
+/// **every** database. It is **not** a secret: it is public metadata bound
+/// into the AAD, and its only protection is against an envelope moved to a
+/// different relative path inside one storage root. What separates databases
+/// is the per-database DEK (the KEK is derived from the `db_salt`), not this
+/// path (ADR-0057 D4).
 #[cfg(feature = "encryption")]
 pub(crate) fn image_identifier(data_dir: &Path, image_path: &Path) -> Vec<u8> {
     let root = data_dir.parent().unwrap_or(data_dir);
