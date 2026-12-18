@@ -1,8 +1,8 @@
 ---
 title: "FIND-444: audit embeddings - id de modelo servido, anchor __file__, B7/B17 documentados"
 kind: task
-status: in-progress
-description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small en vez del id servido por el provider; S3-B14 vivo: sanity_embed.py resolvía rutas contra el CWD; S3-B5: asimetría de model documentada en la descripción de la tool; S3-B7: residual documentado (probe alineado al loader, identidad pide dim del grafo ONNX); S3-B17: ponytail existente, sin cambio."
+status: completed
+description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small en vez del id servido por el provider; S3-B14 vivo: sanity_embed.py resolvía rutas contra el CWD; S3-B5: asimetría estricto/leniente de model documentada en la descripción de la tool; S3-B7: residual documentado (probe alineado al loader, identidad pide dim del grafo ONNX); S3-B17: ponytail existente, sin cambio."
 ---
 
 # FIND-444: audit embeddings — S3-B5/B6/B7/B14/B17
@@ -146,7 +146,7 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
 
 ### Step 4: B5 — documentar la asimetría de `model` en la descripción
 - **Archivos:** `vantadb-mcp/src/handlers/tools.rs`, `vantadb-mcp/tests/test_embed_texts.rs`
-- **Acción:** RED: test que exige la asimetría en la descripción; GREEN: agregar a la descripción de `embed_texts` que `model` es estricto (id desconocido / modelo sin archivos / provider que falla = error duro, sin fallback determinista) y solo el camino por defecto degrada a `fallback:true` + `warning`.
+- **Acción:** RED: test que exige la asimetría en la descripción; GREEN: documentar en `embed_texts` la regla completa (S3-B5/EMB-17): sin `model` → vectores reales o `fallback:true` + `warning` solo en modo leniente (`VANTADB_STRICT_EMBEDDINGS=false`), modo estricto (default) falla cerrado; con `model` → error duro donde `embed-local` está compilado (id desconocido / modelo no servible / provider que falla), incluso leniente; binario sin embedder local → fallback anunciado para un id conocido en modo leniente.
 - **Verify:** `cargo nextest run -p vantadb-mcp --test test_embed_texts embed_texts_description_documents_the_model_override_asymmetry` → OK
 - **Estado:** ✅ COMPLETED
 
@@ -160,14 +160,14 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
 - **Archivos:** todos
 - **Acción:** `cargo check -p vantadb-mcp`, `cargo fmt --check`, `cargo clippy -p vantadb-mcp --all-targets -- -D warnings`, `cargo nextest run -p vantadb-mcp`, `cargo nextest run -p vantadb --lib embedding`, `python embeddings/sanity_embed.py` desde otro CWD, `pwsh dev-tools/verify_changed.ps1`; restaurar `embeddings/sanity_report.json` si el run lo modifica; review P2-01 por agente distinto; commit aislado.
 - **Verify:** todos los comandos arriba → OK
-- **Estado:** ⬜ PENDING
+- **Estado:** ✅ COMPLETED
 
 ## Dependencias
 - Ninguna: wave 3, sin prerequisito declarado.
 
 ## Review (GATE — agente distinto, P2-01)
 
-- **Revisor:** `vanta-review` (agente distinto; tier FAST según la tabla mecánica: `vantadb-mcp/src/**`, `embeddings/**`, `src/config.rs`/`src/embedding_health.rs` no están en la lista adversarial) — lanzado como sub-agente el 2026-12-17 (sesión `ses_d795a7a84ffeo7n95Q0dN3cOda`). **Veredicto independiente pendiente de recolección** (el sub-agente corre en background; el orquestador lo recibe por SARL RESUME).
+- **Revisor:** `vanta-review` (agente distinto; tier FAST según la tabla mecánica: `vantadb-mcp/src/**`, `embeddings/**`, `src/config.rs`/`src/embedding_health.rs` no están en la lista adversarial) — sub-agente, sesión `ses_d795a7a84ffeo7n95Q0dN3cOda`, 3 rondas el 2026-12-17. **Veredicto final: ✅ approve.**
 - **Premisa (H-07):** confirmada — re-medición del implementador (el revisor la re-ejecuta al emitir veredicto): `rg -n 'multilingual-e5-small' vantadb-mcp/src/handlers/tools.rs` → `:1166 :3865 :5216` antes → `:5217` al cerrar (hit vivo eliminado; queda la tabla fallback del manifest). `rg -n 'Path\(' embeddings/sanity_embed.py` → `:24-25` antes → `:28` al cerrar (`pathlib.Path(__file__).resolve().parent`).
 - **Enfoque:** B6 devuelve el id servido desde un wrapper fino sobre la lógica existente (sin tocar el trait público `EmbeddingProvider` ni `src/llm.rs`); B14 replica el anchor FIND-384 ya usado por `download.py`/`verify.py`; B7/B17 se documentan sin código porque restringir solo el probe re-abriría FIND-703 y validar identidad exige dim del grafo ONNX (session load, techo ya documentado en `embedding_health.rs:36-38`).
 - **Cómo se probó:** tests RED→GREEN reales (`embed_texts_reports_the_resolved_model_id`: falló con `multilingual-e5-small`; `embed_texts_description_documents_the_model_override_asymmetry`: falló sin la frase), import de `sanity_embed` desde otro CWD (falló antes: `MODELS=embeddings\models`), script completo desde otro CWD (18/18 categorías PASS), `cargo nextest run -p vantadb-mcp` 377 passed, `cargo nextest run -p vantadb --lib embedding` 7 passed, fmt/clippy OK, `verify_changed.ps1` con docs-coverage FAIL pre-existente (gaps en ficheros ajenos al diff).
@@ -184,11 +184,11 @@ description: "S3-B6 vivo: embed_texts reportaba el literal multilingual-e5-small
   - [x] No degradar el chequeo de errores en paths de dinero/seguridad.
   - [x] No gastar presupuesto infinito; paradas explícitas.
   - [x] Cobertura SDP (v3): 8 skills cargadas cubren dominio (MCP server, Rust, Python, TDD, security, doubt).
-- **Veredicto:** ❌ changes-required (vanta-review, 2026-12-17, sesión `ses_d795a7a84ffeo7n95Q0dN3cOda`). Ronda 1 (4 required): (1) centinela `local` documentado en el doc comment y en el Contrato; (2) `effective_embedding_model` pura sobre `&LlmCfg` con 4 unit tests (id explícito, `local_model_id`, routing sin/con `remote-inference`), handler test con `all-MiniLM-L6-v2` + asserts de fallback/dim; (3) guard `_strict` eliminado (el `Once` de `setup()` es el único dueño de `strict`); (4) descripción B5 con el matiz estricto/leniente y test de ambos lados. Ronda 2 (3 required, texto): (5) `:1154`/`:1166` reescritos con la regla completa (strict default = fail-closed; fallback solo leniente; override estricto si `embed-local`; excepción del binario sin embedder), (6) Contrato/Invariantes alineados con el centinela y el alcance real de "estricto", (7) Step 2/Repro B6 actualizados a `all-MiniLM-L6-v2` y comentario del test corregido (pesos no trackeados) + assert condicionado a `model_files_present`. Veredicto final de la ronda 3 pendiente.
+- **Veredicto:** ✅ **approve** (ronda 3, vanta-review, 2026-12-17, sesión `ses_d795a7a84ffeo7n95Q0dN3cOda`). Historial: ronda 1 ❌ changes-required (4 ítems: centinela `local`; `effective_embedding_model` pura + unit tests; guard `_strict` eliminado; matiz B5), ronda 2 ❌ changes-required (3 ítems de texto: `:1154`/`:1166` con la regla completa; Contrato/Invariantes alineados; Step 2/Repro y comentario del test actualizados), ronda 3 ✅ approve (7 ítems resueltos y verificados; sin required). Observación no bloqueante del revisor: el commit `53a54f0b0` (mensaje `wip`) se squashearía antes de push — decisión del owner/lead, historia append-only.
 
 ## Notas
 - B6 conserva el literal en la tabla fallback del manifest (`tools.rs:5217`, espejo de `embeddings/manifest.json`): la premisa se re-mide con `rg` y ese hit es legítimo.
 - B14 no necesita fallback a CWD: `__file__` siempre existe para un script y, invocado desde la raíz, `HERE` es exactamente el `embeddings/` que nombraba la ruta relativa vieja.
 - `embeddings/sanity_report.json` es un artefacto versionado que el script reescribe al correr: el verify lo restaura si cambia.
 - **/cleanCA del scope (Apéndice V):** sin deuda 🟡/🔴 nueva en el diff. `effective_embedding_model`/`local_model_id` ≤20 líneas y ≤3 args; sin `unwrap` en prod (el `unwrap_or_else` sobre `Option` es un default documentado, no un error enmascarado); sin dependencia outward; comentarios de "por qué". Pre-existente y NO tocado: `math` sin uso en `sanity_embed.py:18`.
-- **Estado del cierre:** steps 1-5 ✅ verificados; review P2-01: ronda 1 ❌ changes-required (4 ítems) y ronda 2 ❌ changes-required (3 ítems de texto) — los 7 aplicados y re-verificados; ronda 3 en curso para el veredicto final. Commits locales: `1ae52f05e` + el de esta ronda.
+- **Estado del cierre:** todos los steps ✅; review P2-01 ✅ approve (3 rondas, 7 required aplicados y re-verificados); verify verde salvo docs-coverage pre-existente. Commits locales: `1ae52f05e` (implementación) · `53a54f0b0` (ronda 2, mensaje `wip` por un sondeo del hook — append-only) · `a22d15e99` (ronda 2, docs/contrato). Registro en `docs/dev/avance/` y plan file: a cargo del orquestador (fuera de la zona exclusiva).
