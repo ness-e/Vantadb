@@ -16,8 +16,8 @@ use vantadb::config::Config;
 use vantadb::index::IndexType;
 use vantadb::metadata;
 use vantadb::sdk::{
-    Embedded, MemoryInput, MemoryListOptions, MemorySearchRequest, NodeInput, SearchProfileConfig,
-    SearchProfileMode, ValidWindow,
+    Embedded, GroupByConfig, MemoryInput, MemoryListOptions, MemorySearchRequest, NodeInput,
+    SearchProfileConfig, SearchProfileMode, ValidWindow,
 };
 // EGO-15: the GraphRAG knobs (`max_degree_per_node` / `min_edge_weight`) are
 // core pipeline settings — the binding only forwards them.
@@ -1583,6 +1583,10 @@ impl Client {
     ///         dimension id (``{7: 1.5}``); fused with dense/text scores.
     ///         Pass an empty ``query_vector`` with ``text_query`` for
     ///         text-only (BM25) search.
+    ///     group_by: Optional dict ``{"field": str, "group_size": int}``
+    ///         (WIRE-08): after ranking, keep at most ``group_size`` hits
+    ///         (default 1) per value of the metadata ``field``. Omitted = no
+    ///         grouping. ``top_k`` caps total hits, not group count.
     ///
     /// Returns:
     ///     `list[SearchHit]`: Search hits ordered by relevance, each exposing
@@ -1610,7 +1614,7 @@ impl Client {
     ///     True
     ///     ```
     // PyO3 keyword argument binding requires matching function parameters in Rust.
-    #[pyo3(signature = (namespace, query_vector=None, filters=None, text_query=None, top_k=10, distance_metric=None, method=None, explain=false, exclude_superseded=false, query_sparse=None, min_confidence=None, as_of_ms=None, valid_window=None, include_quarantined=false))]
+    #[pyo3(signature = (namespace, query_vector=None, filters=None, text_query=None, top_k=10, distance_metric=None, method=None, explain=false, exclude_superseded=false, query_sparse=None, min_confidence=None, as_of_ms=None, valid_window=None, include_quarantined=false, group_by=None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -1629,6 +1633,7 @@ impl Client {
         as_of_ms: Option<u64>,
         valid_window: Option<&Bound<'_, PyDict>>,
         include_quarantined: bool,
+        group_by: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Vec<VantaPySearchHit>> {
         let _g = enter(&self.op_gate)?;
         let metric = parse_distance_metric(distance_metric)?;
@@ -1659,7 +1664,7 @@ impl Client {
             include_quarantined,
             search_profile: None,
             range: None,
-            group_by: None,
+            group_by: py_group_by(group_by)?,
             mmr: None,
             cursor: None,
         };
@@ -1700,6 +1705,9 @@ impl Client {
     ///     exclude_superseded: Hide records marked as superseded (ADR-028).
     ///     query_sparse: Optional dict of sparse query weights (``u32`` dim →
     ///         weight); empty ``query_vector`` + ``text_query`` = text-only.
+    ///     group_by: Optional dict ``{"field": str, "group_size": int}``
+    ///         (WIRE-08); each per-namespace search applies it before the
+    ///         merged top-k, so groups are per namespace.
     ///
     /// Returns:
     ///     `list[SearchHit]`: Hits ordered by descending relevance score.
@@ -1719,7 +1727,7 @@ impl Client {
     ///     >>> len(hits) >= 1
     ///     True
     ///     ```
-    #[pyo3(signature = (namespaces, query_vector, filters=None, text_query=None, top_k=10, distance_metric=None, explain=false, exclude_superseded=false, query_sparse=None, min_confidence=None, as_of_ms=None, valid_window=None, include_quarantined=false))]
+    #[pyo3(signature = (namespaces, query_vector, filters=None, text_query=None, top_k=10, distance_metric=None, explain=false, exclude_superseded=false, query_sparse=None, min_confidence=None, as_of_ms=None, valid_window=None, include_quarantined=false, group_by=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_multi(
         &self,
@@ -1737,6 +1745,7 @@ impl Client {
         as_of_ms: Option<u64>,
         valid_window: Option<&Bound<'_, PyDict>>,
         include_quarantined: bool,
+        group_by: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Vec<VantaPySearchHit>> {
         let _g = enter(&self.op_gate)?;
         if namespaces.is_empty() {
@@ -1765,7 +1774,7 @@ impl Client {
             include_quarantined,
             search_profile: None,
             range: None,
-            group_by: None,
+            group_by: py_group_by(group_by)?,
             mmr: None,
             cursor: None,
         };
@@ -1809,6 +1818,15 @@ impl Client {
     ///     min_edge_weight: Optional edge-weight floor — edges below it are
     ///         skipped during expansion. Omitted ⇒ no filter (every edge kept,
     ///         the pre-EGO-15 behavior).
+    ///     group_by: Optional dict ``{"field": str, "group_size": int}``
+    ///         (WIRE-08) applied to the seed search: at most ``group_size``
+    ///         seeds (default 1) per value of the metadata ``field``, so a fixed
+    ///         ``seed_k`` covers more distinct groups. Omitted ⇒ no grouping
+    ///         (byte-identical to the previous behavior).
+    ///     seed_k: Optional seed depth override (default: pipeline 10). Omitted
+    ///         keeps the default; clamped to ``MAX_K`` by the core.
+    ///     retrieval_top_k: Optional final node count override (default:
+    ///         pipeline 20). Omitted keeps the default.
     ///
     /// Returns:
     ///     dict: ``{"nodes": [{"id", "content", "score", "hop_distance"}],
@@ -1837,6 +1855,9 @@ impl Client {
         query_vector=None,
         max_degree_per_node=None,
         min_edge_weight=None,
+        group_by=None,
+        seed_k=None,
+        retrieval_top_k=None,
     ))]
     fn graphrag_search(
         &self,
@@ -1846,6 +1867,9 @@ impl Client {
         query_vector: Option<&Bound<'_, PyAny>>,
         max_degree_per_node: Option<usize>,
         min_edge_weight: Option<f32>,
+        group_by: Option<&Bound<'_, PyDict>>,
+        seed_k: Option<usize>,
+        retrieval_top_k: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
         let _g = enter(&self.op_gate)?;
         let vector = match query_vector {
@@ -1860,17 +1884,33 @@ impl Client {
                 )));
             }
         }
+        let group_by = py_group_by(group_by)?;
         let namespace = namespace.to_string();
         let engine = self.engine.clone();
-        // EGO-15: opt-in knobs. With neither passed the call below is byte-for-
-        // byte the pre-EGO-15 `graphrag_search` (default pipeline).
-        let pipeline = (max_degree_per_node.is_some() || min_edge_weight.is_some()).then(|| {
+        // EGO-15 + WIRE-08: opt-in knobs. With none passed the call below is
+        // byte-for-byte the previous `graphrag_search` (default pipeline).
+        let pipeline = (max_degree_per_node.is_some()
+            || min_edge_weight.is_some()
+            || group_by.is_some()
+            || seed_k.is_some()
+            || retrieval_top_k.is_some())
+        .then(|| {
             let pipeline = GraphRagPipeline::new();
             let pipeline = match max_degree_per_node {
                 Some(max_degree_per_node) => pipeline.with_max_degree_per_node(max_degree_per_node),
                 None => pipeline,
             };
-            pipeline.with_min_edge_weight(min_edge_weight)
+            let pipeline = pipeline
+                .with_min_edge_weight(min_edge_weight)
+                .with_group_by(group_by);
+            let pipeline = match seed_k {
+                Some(seed_k) => pipeline.with_seed_k(seed_k),
+                None => pipeline,
+            };
+            match retrieval_top_k {
+                Some(retrieval_top_k) => pipeline.with_retrieval_top_k(retrieval_top_k),
+                None => pipeline,
+            }
         });
         // GIL RELEASED: pure Rust — seed search + graph expansion + ranking.
         let result = py
@@ -2444,7 +2484,8 @@ impl Client {
     /// ``distance_metric``, ``method``, ``explain``, ``query_sparse`` and —
     /// since FIND-578 — the parity fields ``exclude_superseded``,
     /// ``min_confidence``, ``as_of_ms``, ``valid_window``,
-    /// ``include_quarantined`` and ``search_profile``.
+    /// ``include_quarantined`` and ``search_profile``; since FIND-656,
+    /// ``group_by`` (same dict contract as ``search``).
     ///
     /// [1]: https://vantadb.github.io (see `vantadb_py.SearchRequest`)
     ///
@@ -3325,6 +3366,19 @@ impl Client {
             None => None,
         };
 
+        // WIRE-08: same `group_by` dict contract as `Client.search`.
+        let group_by = match Self::request_field(obj, "group_by")? {
+            Some(v) => {
+                let dict = v.cast::<PyDict>().map_err(|_| {
+                    PyTypeError::new_err(
+                        "search request 'group_by' must be a dict {field, group_size}",
+                    )
+                })?;
+                py_group_by(Some(dict))?
+            }
+            None => None,
+        };
+
         Ok((
             MemorySearchRequest {
                 namespace,
@@ -3344,7 +3398,7 @@ impl Client {
                 include_quarantined,
                 search_profile,
                 range: None,
-                group_by: None,
+                group_by,
                 mmr: None,
                 cursor: None,
             },
@@ -3390,6 +3444,41 @@ fn py_valid_window(value: Option<&Bound<'_, PyDict>>) -> PyResult<Option<ValidWi
         .extract::<u64>()
         .map_err(|_| PyValueError::new_err("valid_window.to_ms must be a non-negative integer"))?;
     Ok(Some(ValidWindow { from_ms, to_ms }))
+}
+
+/// WIRE-08: parse the Python `group_by` dict (`{"field": str, "group_size"?: int}`)
+/// into the core [`GroupByConfig`] — same wire names as the SDK/JSON shape.
+/// A non-dict value raises PyO3 `TypeError` at the call site, as does a
+/// non-string key; malformed values raise `ValueError`; the semantic boundary
+/// (non-empty `field`, `group_size >= 1`) is validated by the core boundary
+/// (`SEARCH_OPTIONS_INVALID`), same contract as `valid_window`.
+fn py_group_by(value: Option<&Bound<'_, PyDict>>) -> PyResult<Option<GroupByConfig>> {
+    let Some(dict) = value else { return Ok(None) };
+
+    const KNOWN_KEYS: [&str; 2] = ["field", "group_size"];
+    for (key, _) in dict.iter() {
+        let key: String = key.extract()?;
+        if !KNOWN_KEYS.contains(&key.as_str()) {
+            return Err(PyValueError::new_err(format!(
+                "Unknown group_by key \"{key}\" — known values: {}",
+                KNOWN_KEYS.join(", ")
+            )));
+        }
+    }
+
+    let field = dict
+        .get_item("field")?
+        .ok_or_else(|| PyValueError::new_err("group_by requires 'field'"))?
+        .extract::<String>()
+        .map_err(|_| PyValueError::new_err("group_by.field must be a string"))?;
+    let group_size = match dict.get_item("group_size")? {
+        Some(v) if !v.is_none() => v.extract::<usize>().map_err(|_| {
+            PyValueError::new_err("group_by.group_size must be a non-negative integer")
+        })?,
+        _ => 1,
+    };
+
+    Ok(Some(GroupByConfig { field, group_size }))
 }
 
 /// FIND-578: parse a `search_profile` dict into the core

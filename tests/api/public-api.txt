@@ -3374,6 +3374,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantadb::graphrag::pipeline::Gr
 impl core::panic::unwind_safe::UnwindSafe for vantadb::graphrag::pipeline::GraphRagNode
 pub struct vantadb::graphrag::pipeline::GraphRagPipeline
 pub vantadb::graphrag::pipeline::GraphRagPipeline::expansion_hops: usize
+pub vantadb::graphrag::pipeline::GraphRagPipeline::group_by: core::option::Option<vantadb::GroupByConfig>
 pub vantadb::graphrag::pipeline::GraphRagPipeline::max_degree_per_node: usize
 pub vantadb::graphrag::pipeline::GraphRagPipeline::max_expansion_nodes: usize
 pub vantadb::graphrag::pipeline::GraphRagPipeline::min_edge_weight: core::option::Option<f32>
@@ -3383,6 +3384,7 @@ impl vantadb::graphrag::pipeline::GraphRagPipeline
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::new() -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::search(&self, &vantadb::Embedded, &str, core::option::Option<&str>, core::option::Option<&[f32]>) -> vantadb::error::Result<vantadb::graphrag::pipeline::GraphRagResult>
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_expansion_hops(self, usize) -> Self
+pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_group_by(self, core::option::Option<vantadb::GroupByConfig>) -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_max_degree_per_node(self, usize) -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_max_expansion_nodes(self, usize) -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_min_edge_weight(self, core::option::Option<f32>) -> Self

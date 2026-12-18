@@ -87,6 +87,7 @@ class SearchRequest:
     valid_window: dict | None
     include_quarantined: bool
     search_profile: dict | None
+    group_by: dict | None
 
     def __init__(
         self,
@@ -105,6 +106,7 @@ class SearchRequest:
         valid_window: dict | None = None,
         include_quarantined: bool = False,
         search_profile: dict | None = None,
+        group_by: dict | None = None,
     ) -> None: ...
     def asdict(self) -> dict:
         """Return this request as a plain dict (for non-dataclass callers)."""

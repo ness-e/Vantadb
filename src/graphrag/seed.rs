@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::sdk::{Embedded, MemorySearchRequest};
+use crate::sdk::{Embedded, GroupByConfig, MemorySearchRequest};
 
 pub fn find_seeds(
     embedded: &Embedded,
@@ -7,6 +7,20 @@ pub fn find_seeds(
     query: Option<&str>,
     query_vector: Option<&[f32]>,
     k: usize,
+) -> Result<Vec<(u128, f32)>> {
+    find_seeds_with_group_by(embedded, namespace, query, query_vector, k, None)
+}
+
+/// Same seed search as [`find_seeds`], with an optional WIRE-08 `group_by`
+/// selection applied by the core search pipeline (at most `group_size` seeds
+/// per value of `field`). `None` is byte-identical to [`find_seeds`].
+pub(crate) fn find_seeds_with_group_by(
+    embedded: &Embedded,
+    namespace: &str,
+    query: Option<&str>,
+    query_vector: Option<&[f32]>,
+    k: usize,
+    group_by: Option<&GroupByConfig>,
 ) -> Result<Vec<(u128, f32)>> {
     if k == 0 {
         return Ok(Vec::new());
@@ -25,6 +39,7 @@ pub fn find_seeds(
         text_query: query.map(|q| q.to_string()),
         top_k: k,
         distance_metric,
+        group_by: group_by.cloned(),
         ..Default::default()
     };
 

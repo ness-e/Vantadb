@@ -1,7 +1,7 @@
 use crate::error::Result;
 pub use crate::graphrag::expand::DEFAULT_MAX_DEGREE_PER_NODE;
 use crate::graphrag::{context, expand, retrieve, seed};
-use crate::sdk::Embedded;
+use crate::sdk::{Embedded, GroupByConfig};
 use serde::Serialize;
 
 pub struct GraphRagPipeline {
@@ -15,6 +15,12 @@ pub struct GraphRagPipeline {
     /// EGO-15 (follow-up): skip edges below this weight during expansion
     /// (`None` = keep all edges, the pre-EGO-15 behavior).
     pub min_edge_weight: Option<f32>,
+    /// WIRE-08: optional group-by selection over the seed search (`None` =
+    /// disabled, the pre-existing behavior). At most `group_size` seeds are
+    /// kept per value of the metadata `field` (e.g. `session_id`), which makes
+    /// a fixed `seed_k` cover more distinct groups instead of many chunks of
+    /// the same one.
+    pub group_by: Option<GroupByConfig>,
 }
 
 /// DIST-15: canonical wire shape for the bindings (Py/TS/Node/WASM).
@@ -70,6 +76,7 @@ impl GraphRagPipeline {
             retrieval_top_k: 20,
             max_degree_per_node: DEFAULT_MAX_DEGREE_PER_NODE,
             min_edge_weight: None,
+            group_by: None,
         }
     }
 
@@ -103,6 +110,13 @@ impl GraphRagPipeline {
         self
     }
 
+    /// WIRE-08: apply a group-by selection to the seed search (`None` keeps the
+    /// pre-existing behavior). Same semantics as `MemorySearchRequest::group_by`.
+    pub fn with_group_by(mut self, group_by: Option<GroupByConfig>) -> Self {
+        self.group_by = group_by;
+        self
+    }
+
     pub fn search(
         &self,
         embedded: &Embedded,
@@ -110,7 +124,14 @@ impl GraphRagPipeline {
         query: Option<&str>,
         query_vector: Option<&[f32]>,
     ) -> Result<GraphRagResult> {
-        let seed_scores = seed::find_seeds(embedded, namespace, query, query_vector, self.seed_k)?;
+        let seed_scores = seed::find_seeds_with_group_by(
+            embedded,
+            namespace,
+            query,
+            query_vector,
+            self.seed_k,
+            self.group_by.as_ref(),
+        )?;
 
         let engine = embedded.engine_handle()?;
 
@@ -161,5 +182,58 @@ impl GraphRagPipeline {
                 expansion_hops_used: expanded.max_hops_reached,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::connect::connect;
+    use crate::sdk::types::{GroupByConfig, MemoryInput, MemoryMetadata, Value};
+
+    fn put(db: &Embedded, namespace: &str, key: &str, payload: &str, session: &str) {
+        let mut metadata = MemoryMetadata::new();
+        metadata.insert("session_id".into(), Value::String(session.into()));
+        db.put(MemoryInput {
+            namespace: namespace.into(),
+            key: key.into(),
+            payload: payload.into(),
+            metadata,
+            vector: None,
+            sparse_vector: None,
+            ttl_ms: None,
+            ..Default::default()
+        })
+        .expect("put should succeed");
+    }
+
+    #[test]
+    fn graphrag_pipeline_group_by_limits_seed_hits_per_session() {
+        let db = connect(":memory:").expect("in-memory db open");
+        // Session A contributes 3 matching chunks, session B one.
+        put(&db, "gp", "a1", "alpha one", "A");
+        put(&db, "gp", "a2", "alpha two", "A");
+        put(&db, "gp", "a3", "alpha three", "A");
+        put(&db, "gp", "b1", "alpha four", "B");
+
+        let ungrouped = GraphRagPipeline::new()
+            .search(&db, "gp", Some("alpha"), None)
+            .expect("graphrag search");
+        assert_eq!(
+            ungrouped.stats.seeds_found, 4,
+            "without group_by every matching chunk is a seed"
+        );
+
+        let grouped = GraphRagPipeline::new()
+            .with_group_by(Some(GroupByConfig {
+                field: "session_id".into(),
+                group_size: 1,
+            }))
+            .search(&db, "gp", Some("alpha"), None)
+            .expect("graphrag search with group_by");
+        assert_eq!(
+            grouped.stats.seeds_found, 2,
+            "group_size=1 keeps one seed per session"
+        );
     }
 }

@@ -164,6 +164,9 @@ class SearchRequest:
             "lexical_weight"?: float, "sparse_weight"?: float}`` — the
             per-request search profile (MEM-01, FIND-578). Omitted fields use
             the core defaults.
+        group_by: Optional dict ``{"field": str, "group_size": int}`` (WIRE-08):
+            after ranking, keep at most ``group_size`` hits per metadata field
+            value (FIND-656).
 
     Example::
 
@@ -196,6 +199,7 @@ class SearchRequest:
     valid_window: dict | None = None
     include_quarantined: bool = False
     search_profile: dict | None = None
+    group_by: dict | None = None
 
     def asdict(self) -> dict:
         """Return this request as a plain dict (for non-dataclass callers).
