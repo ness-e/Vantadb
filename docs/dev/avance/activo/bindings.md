@@ -3845,3 +3845,13 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** que el gate de parity cubra el router del MCP (`/api/v2/mcp/proxy` documentado con `x-internal`), que un panic de handler inline responda error JSON-RPC en vez de dejar el request sin respuesta, y que `MCP_REGISTRY.md` deje de citar 0.8.0/develop.
 - **Resultado:** A8: `check_openapi_parity.mjs` escanea `[src/server/router.rs, vantadb-mcp/src/server.rs]` (unión; el listener MCP mergea ambos en runtime) y `openapi.yaml:1997` documenta el proxy (RED verificado: path faltante → GREEN 41 paths). A13: `catch_panic` (catch_unwind+AssertUnwindSafe → `McpError::internal_error`) en las ramas inline síncronas de ambas dispatch (`initialize`, `tools/list`, `prompts/list`, `prompts/get`, `resources/list`) + `JoinError` logueado en los dos drains; test de panic inyectado (seam cfg(test) one-shot thread-scoped) RED `got ""` → GREEN `-32603` con `VANTADB_INTERNAL_ERROR`; 381/381 nextest. A11: `MCP_REGISTRY.md:39-41` → 0.10.0/main (server.json intacto; `validate-mcp-server.py` VALID). Review P2-01: vanta-review APPROVE (premisa H-07 re-ejecutada; nits aplicados post-veredicto). Ceiling: panic en el await-side queda con JoinError logueado, sin respuesta.
 - **Commit:** b1e133346 (local, sin push)
+
+### FIND-451: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 61bca3b16
+
+### FIND-458: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** fb2e60ff0

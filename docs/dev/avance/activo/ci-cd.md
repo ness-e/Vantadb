@@ -1881,3 +1881,13 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Fecha:** 2026-12-17
 - **Resultado:** ✅
 - **Commit:** 973e14784
+
+### FIND-174: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 73bb7e602
+
+### FIND-449: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 58ea3ab39

@@ -2933,3 +2933,28 @@ el propio SDK ya usa— los arregla a los tres.
 - **Resultado:** ✅
 - **Commit:** `fix: FIND-442 — audit del Core Rust (VDB-02..08)` (este commit)
 
+
+### FIND-460: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 43eda8157
+
+### FIND-462: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 90ffc824d
+
+### FIND-593: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 2cf7f2a33
+
+### FIND-182: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** b160cc24c
+
+### FIND-647: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 6cd5c8fe9

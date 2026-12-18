@@ -3158,3 +3158,33 @@ podian curar con codigo y el resto no:
 - **Objetivo:** que ninguna cifra del harness envejezca en silencio: `release-ci.md` deja de citar «8 instancias» de `continue-on-error` y cita el comando (la lección de `FIND-825`), la tabla Entry Points de `AGENTS.md` queda 1:1 con los command files reales (entran `telemetry-inspect` y `telemetry-report`) y los conteos de skills son comandos con lectura fechada (proyecto 7; global 341 dirs / 326 con `SKILL.md`).
 - **Resultado:** ✅ `node dev-tools/check-harness-contract.mjs --root .` → `harness contract holds (16 checks)`; 0 command files sin fila en la tabla; `rg -n '8 instancias' .opencode/rules/release-ci.md` → 0. Los ítems de regla y conteos los trajo el prerequisito `FIND-450` (cumplidos sobre su HEAD de `.opencode`).
 - **Commit:** 8abcbdd (.opencode) + 22f7c6055 (task file)
+
+### FIND-205: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** f3fb07383
+
+### FIND-393: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 0eba68b57
+
+### FIND-511: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 0f23ea51d
+
+### FIND-206: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 235bcc0e2
+
+### FIND-452: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** f04b3beec
+
+### FIND-463: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 168feee8a
