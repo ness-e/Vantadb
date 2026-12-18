@@ -231,8 +231,14 @@ export interface ListPage {
 /** Request shape for `search`. Mirrors `SearchRequest` in `lib.rs`. */
 export interface SearchRequestInput {
   namespace: string;
-  /** Query dense embedding vector. */
+  /** Query dense embedding vector. May be empty when `text_query` or
+   * `query_sparse` carries the query signal. */
   query_vector: Float32Array | number[];
+  /** Optional sparse query vector (dimension id → weight), same shape as
+   * `MemoryRecordInput.sparse_vector`. Runs the sparse leg and fuses it with
+   * the dense/text legs (RRF); a sparse-only request (empty `query_vector`,
+   * no text query) returns sparse dot-product hits. */
+  query_sparse?: SparseVector | null;
   /** Optional metadata filter. Values take the plain or tagged input form
    * (`MetadataValueInput`). */
   filters?: Record<string, MetadataValueInput>;

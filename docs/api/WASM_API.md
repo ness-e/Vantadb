@@ -87,6 +87,27 @@ The WASM binding carries the v2 memory wire natively:
   declared parity note in
   [`BINDINGS_NAMESPACES.md`](BINDINGS_NAMESPACES.md#v2-wire-parity-sch-07).
 
+## Sparse queries (S3-A7, FIND-443)
+
+`search()`, `explain_memory_search()` and `search_multi()` accept `query_sparse`
+on the request: a sparse term-weight vector (`SparseVector` =
+`Record<string, number>` in the binding types; JS object keys are always
+strings and dimension ids parse back to `u32`), with the same wire shape as
+`put()`'s `sparse_vector`. The binding forwards it to the core's sparse leg
+(before S3-A7 it was dropped silently):
+
+- **Hybrid**: with a dense vector and/or `text_query`, the sparse leg is fused
+  with the other legs via RRF; `score` stays higher-is-better.
+- **Sparse-only**: `query_vector: []` + no text query returns sparse hits whose
+  `score` is the sparse dot product `Σ query_weight × posting_weight`.
+- Omitted / `null` = no sparse leg, so pre-existing callers see no change.
+- The `vantadb-ts` wrapper still rejects `query_sparse` client-side
+  (`vantadb/ts/src/vantadb.ts:782`) until that guard is removed; call the WASM
+  binding directly to use it today.
+- Pinned by `vantadb/wasm/src/lib.rs` tests `search_request_forwards_query_sparse`
+  and `sparse_query_pins_dot_product_score` (score `2.5` for query
+  `{1: 1.0, 2: 0.5}` over a record `{1: 2.0, 2: 1.0}`).
+
 ### Cross-binding pointer
 
 The full rationale and the pinned-CI tests live in

@@ -232,15 +232,15 @@ silent empty array after setting `VANTADB_CONFIDENCE_THRESHOLD`.
 | `delete_by_filter`          | memory | full operator `filter_ops`                                                                                                                |
 | `list`                      | memory | supports `exclude_superseded` (WSM-06)                                                                                                    |
 | `list_namespaces`           | memory |                                                                                                                                           |
-| `search`                    | memory | hybrid request; supports `exclude_superseded`                                                                                             |
+| `search`                    | memory | hybrid request; supports `exclude_superseded` and `query_sparse` (S3-A7)                                                                  |
 | `search_vector`             | memory | pure ANN                                                                                                                                  |
-| `search_multi`              | memory | cross-namespace hybrid search                                                                                                             |
+| `search_multi`              | memory | cross-namespace hybrid search; supports `query_sparse` (S3-A7)                                                                            |
 | `graphrag_search`           | memory | graph-RAG pipeline (seed→expand→retrieve→context) — DIST-15                                                                               |
 | `similar_to_key`            | memory | vector search from existing key                                                                                                           |
 | `forget`                    | memory | scope purge with certificate (WIRE-style forget)                                                                                          |
 | `count`                     | memory | optional operator filter                                                                                                                  |
 | `supersede`                 | memory | mark record as superseded                                                                                                                 |
-| `explain_memory_search`     | memory | explain plan                                                                                                                              |
+| `explain_memory_search`     | memory | explain plan; supports `query_sparse` (S3-A7)                                                                                             |
 | `generate_snippet`          | memory | text highlight over payload                                                                                                               |
 | `purge_expired`             | memory | TTL housekeeping                                                                                                                          |
 | `insert_node`               | graph  |                                                                                                                                           |
@@ -279,6 +279,21 @@ silent empty array after setting `VANTADB_CONFIDENCE_THRESHOLD`.
 The full mechanical count of the WASM surface lives in [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)
 (gate `dev-tools/check-bindings-parity.mjs`); this domain table is the hand-classified subset, not
 the total.
+
+## Native backend (`vantadb/native` → napi class `VantaDb`)
+
+The native addon is the second JS backend ("additional backend to WASM", JS package model in
+ADR-0068). Its method set is tracked mechanically in [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)
+(`bindings-parity.json` key `native`, gate `dev-tools/check-bindings-parity.mjs`).
+
+**Documented surface gap (FIND-443 / S3-A8) — decision: document, do not export:** the addon does
+**not** expose `generate_snippet`, `operational_metrics` or `graph_page_rank`, although the core
+APIs exist (`Embedded::generate_snippet`, `Embedded::operational_metrics`,
+`Embedded::graph_page_rank`). No consumer requested them and `vantadb/ts/src/native.ts` does not
+promise them, so three new napi methods (plus a rebuilt addon, a regenerated `index.d.ts`, the
+parity snapshot and tests) would be more surface than value; the gap is declared here instead of
+being silent. Degree centrality **is** exposed as `graphDegree` (`vantadb/native/src/lib.rs:935` →
+`engine.graph_degree_centrality`). Revisit when a consumer asks.
 
 ## TypeScript (`vantadb/ts/src/vantadb.ts`) — public methods (authoritative count: [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md)) (verificado 2026-09-15: +`count`/`supersede`/`similarToKey`/`searchMulti`/`removeEdge`; +`graphragSearch` DIST-15 2026-10-04; +`recoverArchivedNodes` TS-11 2026-10-04; +`parse` FIND-156 2026-11-24; +`verifyExportIntegrity`/`embedTexts`/`embeddingHealth` FIND-310/FIND-326 2026-12-06)
 
@@ -349,7 +364,9 @@ instead of fabricating a result.)
 [`BINDINGS_PARITY.md`](BINDINGS_PARITY.md))
 
 **Not exposed in TS (wasm-only or Python-only), deferred per D43/D42:**
-`graph_page_rank`/`graph_degree_centrality` (Python-only), `bulk_import`/`bulk_import_bytes`
+`graph_page_rank` (Python-only; not exposed by the native addon either),
+`graph_degree_centrality` (Python name — the capability exists on every JS backend as
+`graph_degree` in WASM/Node and `graphDegree` in TS), `bulk_import`/`bulk_import_bytes`
 (wasm/Python-only), `hardware_profile` (Python-only).
 `verifyExportIntegrity`/`embedTexts`/`embeddingHealth` exist on `Client` but fail closed with
 `VANTADB_NOT_SUPPORTED` because `Client` wraps the WASM binding (no provider, no sidecar —
@@ -375,7 +392,7 @@ follow §Sub-Client Roadmap.
 | `graph_topological_sort`  | graph  | ✅            |                                                                                                                                                                                                                                                                             |
 | `graph_is_dag`            | graph  | ✅            |                                                                                                                                                                                                                                                                             |
 | `graph_page_rank`         | graph  | ✅            | Python-only                                                                                                                                                                                                                                                                 |
-| `graph_degree_centrality` | graph  | ✅            | Python-only (= wasm `graph_degree`)                                                                                                                                                                                                                                         |
+| `graph_degree_centrality` | graph  | ✅            | Same capability everywhere under per-binding names: wasm/Node `graph_degree`/`graphDegree`, TS `graphDegree`                                                                                                                                                                |
 | `put`                     | memory | ✅            | also on `db.memory`                                                                                                                                                                                                                                                         |
 | `put_batch`               | memory | ✅            | array-of-objects `[{...}]` (W1/API-02), also on `db.memory`                                                                                                                                                                                                                 |
 | `put_batch_raw`           | memory | ✅            | Python-only, also on `db.memory`                                                                                                                                                                                                                                            |

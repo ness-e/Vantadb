@@ -183,6 +183,19 @@ where
 struct SearchRequest {
     namespace: String,
     query_vector: Vec<f32>,
+    /// Optional sparse query vector (dimension id → weight). Same wire shape
+    /// as `put`'s `sparse_vector`: plain JS objects carry string keys, which
+    /// [`deserialize_sparse_vector`] parses back to `u32`. When present the
+    /// core runs the sparse leg and fuses it with the dense/text legs (RRF); a
+    /// sparse-only request (empty `query_vector`, no text query) returns
+    /// sparse dot-product hits. Omitted = no sparse leg, so the pre-S3-A7
+    /// behavior (dense + text only) is unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_sparse_vector"
+    )]
+    query_sparse: Option<SparseVector>,
     #[serde(default)]
     filters: MemoryMetadata,
     /// Hide superseded records from results.
@@ -221,6 +234,45 @@ fn default_top_k() -> usize {
 }
 fn default_distance() -> String {
     "Cosine".to_string()
+}
+
+impl SearchRequest {
+    /// Map the JS request onto the core `MemorySearchRequest`.
+    ///
+    /// Single source of truth for the three builders (`search`,
+    /// `explain_memory_search`, `search_multi`): they used to duplicate the
+    /// distance-metric match and the whole struct literal, and all three
+    /// dropped `query_sparse` on the floor (S3-A7) even though the core runs
+    /// the sparse leg. `force_explain` is set by `explain_memory_search`.
+    fn into_memory_search_request(self, force_explain: bool) -> MemorySearchRequest {
+        let distance = match self.distance_metric.as_str() {
+            "Euclidean" => vantadb::DistanceMetric::Euclidean,
+            _ => vantadb::DistanceMetric::Cosine,
+        };
+        MemorySearchRequest {
+            namespace: self.namespace,
+            query_vector: self.query_vector,
+            query_sparse: self.query_sparse,
+            #[allow(deprecated)]
+            filters: self.filters,
+            text_query: self.text_query,
+            top_k: clamp_top_k_warn(self.top_k),
+            distance_metric: distance,
+            explain: force_explain || self.explain,
+            exclude_superseded: self.exclude_superseded,
+            // SCH-04: opt-in confidence filter (ADR-046 §D2).
+            min_confidence: self.min_confidence,
+            // SCH-07: temporal + quarantine query params (ADR-046 §D3/§D5).
+            as_of_ms: self.as_of_ms,
+            valid_window: self.valid_window,
+            include_quarantined: self.include_quarantined,
+            search_profile: None,
+            range: None,
+            group_by: None,
+            mmr: None,
+            cursor: None,
+        }
+    }
 }
 
 /// List/pagination options deserialized from JS.
@@ -1409,33 +1461,7 @@ impl Client {
             ))));
         }
         validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
-        let distance = match req.distance_metric.as_str() {
-            "Euclidean" => vantadb::DistanceMetric::Euclidean,
-            _ => vantadb::DistanceMetric::Cosine,
-        };
-        let vanta_req = MemorySearchRequest {
-            namespace: req.namespace,
-            query_vector: req.query_vector,
-            query_sparse: None,
-            #[allow(deprecated)]
-            filters: req.filters,
-            text_query: req.text_query,
-            top_k: clamp_top_k_warn(req.top_k),
-            distance_metric: distance,
-            explain: req.explain,
-            exclude_superseded: req.exclude_superseded,
-            // SCH-04: opt-in confidence filter (ADR-046 §D2).
-            min_confidence: req.min_confidence,
-            // SCH-07: temporal + quarantine query params (ADR-046 §D3/§D5).
-            as_of_ms: req.as_of_ms,
-            valid_window: req.valid_window,
-            include_quarantined: req.include_quarantined,
-            search_profile: None,
-            range: None,
-            group_by: None,
-            mmr: None,
-            cursor: None,
-        };
+        let vanta_req = req.into_memory_search_request(false);
         let hits = self.inner.search(vanta_req).map_err(to_js_err)?;
         let arr = js_sys::Array::new();
         for hit in hits {
@@ -1548,33 +1574,7 @@ impl Client {
             ))));
         }
         validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
-        let distance = match req.distance_metric.as_str() {
-            "Euclidean" => vantadb::DistanceMetric::Euclidean,
-            _ => vantadb::DistanceMetric::Cosine,
-        };
-        let vanta_req = MemorySearchRequest {
-            namespace: req.namespace,
-            query_vector: req.query_vector,
-            query_sparse: None,
-            #[allow(deprecated)]
-            filters: req.filters,
-            text_query: req.text_query,
-            top_k: clamp_top_k_warn(req.top_k),
-            distance_metric: distance,
-            explain: true,
-            exclude_superseded: req.exclude_superseded,
-            // SCH-04: opt-in confidence filter (ADR-046 §D2).
-            min_confidence: req.min_confidence,
-            // SCH-07: temporal + quarantine query params (ADR-046 §D3/§D5).
-            as_of_ms: req.as_of_ms,
-            valid_window: req.valid_window,
-            include_quarantined: req.include_quarantined,
-            search_profile: None,
-            range: None,
-            group_by: None,
-            mmr: None,
-            cursor: None,
-        };
+        let vanta_req = req.into_memory_search_request(true);
         let explanation = self
             .inner
             .explain_memory_search(vanta_req)
@@ -1710,33 +1710,9 @@ impl Client {
             ))));
         }
         validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
-        let distance = match req.distance_metric.as_str() {
-            "Euclidean" => vantadb::DistanceMetric::Euclidean,
-            _ => vantadb::DistanceMetric::Cosine,
-        };
-        let vanta_req = MemorySearchRequest {
-            namespace: String::new(),
-            query_vector: req.query_vector,
-            #[allow(deprecated)]
-            filters: req.filters,
-            query_sparse: None,
-            text_query: req.text_query,
-            top_k: clamp_top_k_warn(req.top_k),
-            distance_metric: distance,
-            explain: req.explain,
-            exclude_superseded: req.exclude_superseded,
-            // SCH-04: opt-in confidence filter (ADR-046 §D2).
-            min_confidence: req.min_confidence,
-            // SCH-07: temporal + quarantine query params (ADR-046 §D3/§D5).
-            as_of_ms: req.as_of_ms,
-            valid_window: req.valid_window,
-            include_quarantined: req.include_quarantined,
-            search_profile: None,
-            range: None,
-            group_by: None,
-            mmr: None,
-            cursor: None,
-        };
+        let mut vanta_req = req.into_memory_search_request(false);
+        // search_multi scopes by the `namespaces` argument, not the request field.
+        vanta_req.namespace.clear();
         let ns_refs: Vec<&str> = ns_vec.iter().map(String::as_str).collect();
         let hits = self
             .inner
@@ -3391,6 +3367,58 @@ mod tests {
             "expected 3 unique records, got {}",
             records.len()
         );
+    }
+
+    // ── S3-A7: sparse query is forwarded, not dropped ──
+
+    /// The JS request accepts `query_sparse` with string keys (the same
+    /// `Record<number, number>` shape as `put`'s `sparse_vector`) and the
+    /// mapped core request carries it. Before S3-A7 all three builders
+    /// hardcoded an empty sparse leg.
+    #[test]
+    fn search_request_forwards_query_sparse() {
+        let req: SearchRequest = serde_json::from_value(serde_json::json!({
+            "namespace": "ns",
+            "query_vector": [],
+            "query_sparse": { "1": 1.0, "2": 0.5 },
+            "top_k": 5
+        }))
+        .expect("request deserializes");
+        let mapped = req.into_memory_search_request(false);
+        let sparse = mapped.query_sparse.expect("query_sparse must be forwarded");
+        assert_eq!(sparse.0.get(&1), Some(&1.0));
+        assert_eq!(sparse.0.get(&2), Some(&0.5));
+    }
+
+    /// Sparse-only request end-to-end through the core engine: the score is
+    /// the sparse dot product (Σ query weight × posting weight per dimension),
+    /// so it pins both the wiring and the ranking value.
+    #[test]
+    fn sparse_query_pins_dot_product_score() {
+        let db = Embedded::open_with_config(Config {
+            backend_kind: BackendKind::InMemory,
+            ..Config::default()
+        })
+        .expect("in-memory engine opens");
+        let mut input = MemoryInput::new("sparse", "doc", "hello world");
+        input.sparse_vector = Some(SparseVector(std::collections::BTreeMap::from([
+            (1u32, 2.0f32),
+            (2u32, 1.0f32),
+        ])));
+        db.put(input).expect("put with sparse vector");
+
+        let req: SearchRequest = serde_json::from_value(serde_json::json!({
+            "namespace": "sparse",
+            "query_vector": [],
+            "query_sparse": { "1": 1.0, "2": 0.5 },
+            "top_k": 5
+        }))
+        .expect("request deserializes");
+        let hits = db
+            .search(req.into_memory_search_request(false))
+            .expect("sparse search");
+        assert_eq!(hits.len(), 1, "the sparse leg must return the record");
+        assert_eq!(hits[0].score, 2.5, "1.0*2.0 + 0.5*1.0");
     }
 }
 
