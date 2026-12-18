@@ -994,3 +994,9 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
+
+## Media 2026-12-18 - FIND-182: la palanca real del hold es CPIndex::insert_hnsw (1)
+
+| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
+|---|---|---|---|---|---|---|---|---|---|
+| `FIND-1105` | 🟡 Media | **`CPIndex::insert_hnsw` domina el hold de `insert_lock` (~98 %) y no se amortiza por lote** | `src/index/graph/core.rs:433` | 🟠 3-5d | 🟠 Alta | 🆕 Pendiente | El techo de ingestión es el add HNSW por nodo, no el lock ni el WAL. **Medición:** `cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- find1039_hold` (2026-12-18) → `b1_full` 3.355 ms/op vs `b1_no_hnsw` 0.0566 ms/op → HNSW ≈98.3 % del hold (camino batch, cota superior: sin existence check); `wire06_paired_ab` OFF/ON mediana 0.995× (n=10, rango 0.82–1.11×); `wal_throughput/periodic` batch 1→100→1000: 113.68→188.55→766.91 Kelem/s (el WAL sí amortiza, pero es una fracción menor del op). Acción: perfilar `insert_hnsw` (`search_layer` + `connect_layer_neighbors` + kernels de distancia) con flamegraph y atacar el hot spot. | Origen: FIND-182 (plan 2026-12-17-backlog-codigo-workspace-6) · Ver: ADR-0037, ADR-0038 | — |

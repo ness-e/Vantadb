@@ -261,3 +261,58 @@ read-your-writes.
 **Deferred (tracked):** dedicated `wal_group_commit` bench + failpoint loss
 window + engine-level variant for concurrent single-`insert()` writers +
 appendable segments → `FIND-182` (Backlog). Status stays `proposed`.
+
+## Implementation status — FIND-182 re-measurement (2026-12-18)
+
+> **Addendum — decision record, not a status flip.** The two deferred legs were
+> re-evaluated with fresh measurements before building anything (Regla 9). The
+> status stays `proposed`; the §Acceptance evidence still does not exist.
+
+### Measured (Win11 · i5-1235U · 31.8 GiB · bench profile, DIM=16 · BATCH=400)
+
+> **Comparability.** The host is a shared 15 W laptop, more loaded than on
+> 2026-12-16 (criterion flagged a regression vs its stored baseline; cells are
+> +26 % to +118 % vs FIND-1039, main cells +41 % to +118 %). Absolute values
+> are not comparable across runs; only within-run ratios are used below.
+
+Reproduce (Regla 11):
+
+```powershell
+cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- "wire06_paired_ab"
+cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- "find1039_hold"
+cargo bench -p vantadb --bench wal_throughput -- "wal_throughput/periodic/batch_(1|100|1000)/plaintext"
+```
+
+| Claim | Measurement | Result |
+|---|---|---|
+| Batching raises the ingestion ceiling | Paired A/B OFF vs ON, same window, chunk 32 | **0.995× median (n=10, range 0.82–1.11×)** — no win; FIND-1039 measured 1.05× (0.98–1.20×), both within noise and far from the historical 5.19–9.1× (pre `FIND-1045` threshold-128) |
+| HNSW is the dominant term | `b1_full − b1_no_hnsw` | **3.298 ms/op = 98.3 %** of the hold (confirms FIND-1039's 97.8 %; measured on the `b1_*` batch path with `InsertMode::Rebuild` for the no-HNSW cell — the bench documents that cell as "≠ push+drain HNSW", so the delta is the batch HNSW phase cost, not an in-guard timer — and with `skip_existing_check: true`, so it is an upper bound of HNSW's share of the hold, inferred to the `insert_with_frame` hold) |
+| The WAL is the remaining lever | `b1_full − b1_no_wal` | **−0.27 ms this run (negative → within noise, not measurable)**. The +4.2 % often quoted is FIND-1039's run, not inherited; fsync alone ≈1.8 % (noisy) |
+| Batching amortizes the dominant term | `b32_full` vs `b1_full` | 4.553 vs 3.355 ms/op → **inverted vs FIND-1039** (flat there) and not used as a pillar: sequential unpaired cells are noise-dominated per the bench's own doc. The decisive batching evidence is the paired A/B |
+| The WAL itself does amortize | `wal_throughput/periodic` batch 1 → 100 → 1000 | 113.68 → 188.55 → 766.91 Kelem/s (1.66× / 6.7×) — real, but the WAL is a small fraction of the end-to-end op (0.26 % by the microbench) |
+
+Not run (declared): `canonical_p99` (100k-index rebuild per sample, ≈33 min
+estimated at today's rate, re-measures the same HNSW add) and
+`wire06_attribution` (sizes the `skip_existing_check=false` production slice,
+which can only shrink the 98.3 % share).
+
+### Decision
+
+- **Appendable segments (leg) → deferred.** They do not exist today (only the
+  compactor budget, `config.rs:349`); they are a new architecture design
+  (immutable segments + background compaction) that needs its own ADR, and
+  `ADR-0037` (d) keeps the global lock. The hold is HNSW, so they do not move
+  the ceiling.
+- **Engine-level group-commit variant with watermark → deferred.** The measured
+  marginal ceiling is ≈0 (paired 0.995×) while HNSW owns ~98 % of the hold. A
+  coordinator with a declared loss window (`R1` ack-before-fsync, `R2`
+  coordinator death) buys no measurable throughput and adds a durability
+  protocol to every `flush()`/checkpoint integration. **No `WalBatchConfig`,
+  no watermark, no `returned = queued` ack was implemented** — the ack contract
+  stays `returned ⇒ applied + durable per SyncMode`.
+- **Reopen signal (documented, not guessed):** reopen only when
+  `CPIndex::insert_hnsw` stops dominating the hold (e.g. HNSW < 50 %) **and** the
+  paired A/B shows ≥ 2×. Until then, building the coordinator is speculation.
+- **Real lever:** `CPIndex::insert_hnsw` (`src/index/graph/core.rs:433`,
+  ~2–3.3 ms/add) → **`FIND-1105`, registered in `docs/dev/Backlog.md`**,
+  owned by `vanta-engine`/`vanta-tuner`.
