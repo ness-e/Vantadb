@@ -16,6 +16,8 @@ Please report vulnerabilities through:
 
 Please include reproduction steps, affected components, and potential impact. We will review reports promptly and publish patches with appropriate security advisories.
 
+For incident response and recovery procedures (severity levels, escalation, post-incident review), see the [Disaster Recovery Runbook](../docs/user/operations/DISASTER_RECOVERY_RUNBOOK.md).
+
 ## Security Architecture & Scope
 
 - **AES-256-GCM encryption at rest (opt-in)** behind feature `encryption` (not in `default`) with per-artifact envelopes (the **WAL**, **VantaFile** segments, **HNSW** index images, and **backend** key-value store).
@@ -24,4 +26,4 @@ Please include reproduction steps, affected components, and potential impact. We
 - **Path traversal prevention** on all filesystem operations and database paths.
 - **Role-based access control (RBAC) and TLS 1.2+** support on the optional HTTP server (`tls` feature).
 
-For full security practices, threat model, and cryptographic boundaries, refer to [`docs/user/operations/SECURITY.md`](docs/user/operations/SECURITY.md) and [`docs/user/operations/security/KEY_RUNBOOK.md`](docs/user/operations/security/KEY_RUNBOOK.md).
+For full security practices, threat model, and cryptographic boundaries, refer to [`docs/user/operations/SECURITY.md`](../docs/user/operations/SECURITY.md) and [`docs/user/operations/security/KEY_RUNBOOK.md`](../docs/user/operations/security/KEY_RUNBOOK.md).

@@ -600,6 +600,7 @@ Results are printed to the console and written to `metricas/benchmarks/vanta_ben
 | [Mutation & Recovery Protocol](docs/dev/architecture/MUTATION_RECOVERY_PROTOCOL.md) | Canonical mutation order and WAL recovery behavior. |
 | [Text Index Design](docs/dev/architecture/TEXT_INDEX_DESIGN.md) | BM25, phrase positions, derived index repair, and Hybrid Retrieval v1 boundaries. |
 | [Operations & Configuration](docs/user/operations/CONFIGURATION.md) | Runtime parameters and server wrapper configuration. |
+| [Disaster Recovery Runbook](docs/user/operations/DISASTER_RECOVERY_RUNBOOK.md) | Incident response, severity levels, recovery procedures, escalation, and post-incident review. |
 | [Memory Telemetry](docs/user/operations/MEMORY_TELEMETRY.md) | Process-memory metrics contract and interpretation guidelines. |
 | [Python SDK Status](docs/api/PYTHON_SDK.md) | Stable boundary, current binding surface, and distribution policy. |
 | [Python Release Policy](docs/user/operations/PYTHON_RELEASE_POLICY.md) | TestPyPI, production publishing, signing, release assets, and rollback. |
