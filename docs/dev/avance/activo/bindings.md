@@ -2301,6 +2301,13 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
   `src/text_index.rs:23,178,855`).
 - **Commit:** b04d33bf
 
+### FIND-335: backfill de reviews P2-01 de EGO-01..04 (Ola 1)
+
+- **Fecha:** 2026-12-17
+- **Objetivo:** cerrar el gate P2-01 de los 4 diffs de la Ola 1, cuyos task files tenían solo self-review degradado.
+- **Resultado:** ✅ 4/4 `approve` de `vanta-review` (subagente read-only, contexto separado): EGO-01 ✅, EGO-02 ✅, EGO-03 ✅, EGO-04 ✅; sin Critical/High, solo Low/Info. Review **estático** (las suites de v0.9.0 no se re-ejecutaron) y **no independiente por modelo** (mismo modelo que el implementador; pin `deepseek-v4.1-flash-free` con límite de uso → fallback al modelo de sesión, declarado). No certifica HEAD (EGO-03 continuó en `1a1d8b08a`). Veredicto por tarea: `docs/dev/tasks/FIND-335.md`.
+- **Commit:** local, sin push (`docs: FIND-335 - backfill de reviews P2-01 de EGO-01..04`)
+
 ### EGO-05: `Value` no acepta escalares JS planos (IEEE-754 → Int)
 
 - **Fecha:** 2026-10-18
