@@ -3188,3 +3188,8 @@ podian curar con codigo y el resto no:
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** 168feee8a
+
+### FIND-666: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)

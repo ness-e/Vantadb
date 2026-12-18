@@ -2958,3 +2958,8 @@ el propio SDK ya usa— los arregla a los tres.
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** 6cd5c8fe9
+
+### FIND-444: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)

@@ -1891,3 +1891,83 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** 58ea3ab39
+
+### FIND-953: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-954: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-955: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-956: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-960: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-961: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-962: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-963: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-964: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-965: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-966: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-967: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-968: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-969: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-970: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-971: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
