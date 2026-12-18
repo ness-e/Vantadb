@@ -236,25 +236,20 @@ pub enum KeySource {
 impl KeySource {
     /// Read the raw key material from this source.
     ///
-    /// The material is hex-decoded and returned in a zeroizing holder. It is
-    /// never logged and never included in an error message.
+    /// The material is decoded from its textual form ([`decode_key_material`]:
+    /// hex today, a BIP-39 mnemonic once the dependency is approved) and
+    /// returned in a zeroizing holder. It is never logged and never included
+    /// in an error message.
     pub fn read_key_material(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         match self {
             KeySource::Environment => {
                 let encoded = Config::default()
                     .encryption_key
                     .ok_or(CryptoError::KeyNotSet)?;
-                let key = decode_hex(&encoded)?;
-                Ok(Zeroizing::new(key))
+                decode_key_material(&encoded)
             }
-            KeySource::File(path) => {
-                let key = read_key_file(path)?;
-                Ok(Zeroizing::new(key))
-            }
-            KeySource::Command(cmd) => {
-                let key = run_key_command(cmd)?;
-                Ok(Zeroizing::new(key))
-            }
+            KeySource::File(path) => read_key_file(path),
+            KeySource::Command(cmd) => run_key_command(cmd),
         }
     }
 
@@ -339,13 +334,13 @@ pub fn resolve_master_key_material_strict(
     key_cmd: Option<&str>,
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if let Some(encoded) = env_key {
-        return Ok(Zeroizing::new(decode_hex(encoded)?));
+        return decode_key_material(encoded);
     }
     if let Some(path) = key_file {
-        return Ok(Zeroizing::new(read_key_file(path)?));
+        return read_key_file(path);
     }
     if let Some(cmd) = key_cmd {
-        return Ok(Zeroizing::new(run_key_command(cmd)?));
+        return run_key_command(cmd);
     }
     Err(CryptoError::KeyNotSet)
 }
@@ -508,12 +503,16 @@ fn process_decision() -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
     table.values().next().cloned()
 }
 
-/// Read the hex master key from a file, enforcing the Unix permission rules
+/// Read the textual master key from a file, enforcing the Unix permission rules
 /// (ADR-0057 D2): regular file, never a symlink, `0600`-equivalent mode.
+///
+/// The file holds hex today; a BIP-39 mnemonic is accepted once the
+/// dependency is approved ([`decode_key_material`]). The material is returned
+/// in a zeroizing holder.
 ///
 /// `pub(crate)` so `vanta-cli encryption rotate --new-key-file` applies the
 /// same policy to the **new** key as to the current one (FIND-587 R-2).
-pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Vec<u8>, CryptoError> {
+pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -551,8 +550,13 @@ pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Vec<u8>, CryptoErr
             )));
         }
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| CryptoError::KeySourceFailed(format!("key file {}: {e}", path.display())))?;
+    let bytes =
+        Zeroizing::new(std::fs::read(path).map_err(|e| {
+            CryptoError::KeySourceFailed(format!("key file {}: {e}", path.display()))
+        })?);
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        CryptoError::KeySourceFailed(format!("key file {} is not UTF-8: {e}", path.display()))
+    })?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(CryptoError::KeySourceFailed(format!(
@@ -560,17 +564,18 @@ pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Vec<u8>, CryptoErr
             path.display()
         )));
     }
-    decode_hex(trimmed)
+    decode_key_material(trimmed)
         .map_err(|e| CryptoError::KeySourceFailed(format!("key file {}: {e}", path.display())))
 }
 
-/// Run a key command through the platform shell and hex-decode its stdout.
+/// Run a key command through the platform shell and decode its stdout.
 ///
 /// The command comes from the operator's own environment, so the shell is the
 /// expected execution context (`aws kms decrypt --key-id ...`). Its stdout is
 /// captured into a zeroizing buffer and **never logged**; a failing command
-/// reports only its exit status.
-fn run_key_command(cmd: &str) -> Result<Vec<u8>, CryptoError> {
+/// reports only its exit status. The output is hex today, or a BIP-39
+/// mnemonic once the dependency is approved ([`decode_key_material`]).
+fn run_key_command(cmd: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let output = run_shell(cmd)
         .map_err(|e| CryptoError::KeySourceFailed(format!("key command could not run: {e}")))?;
     if !output.status.success() {
@@ -579,15 +584,16 @@ fn run_key_command(cmd: &str) -> Result<Vec<u8>, CryptoError> {
             output.status
         )));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let stdout = Zeroizing::new(output.stdout);
+    let text = String::from_utf8_lossy(&stdout);
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(CryptoError::KeySourceFailed(
             "key command produced no output".into(),
         ));
     }
-    decode_hex(trimmed).map_err(|e| {
-        CryptoError::KeySourceFailed(format!("key command output is not a hex key: {e}"))
+    decode_key_material(trimmed).map_err(|e| {
+        CryptoError::KeySourceFailed(format!("key command output is not a valid key: {e}"))
     })
 }
 
@@ -748,15 +754,15 @@ impl Cipher {
 
     /// Load the key from the `VANTADB_ENCRYPTION_KEY` environment variable.
     ///
-    /// Expects a hex-encoded 32-byte key (64 hex characters, optional `0x` prefix).
+    /// Accepts the same textual forms as every other key source
+    /// ([`decode_key_material`]): a hex-encoded key today, a BIP-39 mnemonic
+    /// once the dependency is approved.
     pub fn from_env() -> Result<Self, CryptoError> {
         let encoded = Config::default()
             .encryption_key
             .ok_or(CryptoError::KeyNotSet)?;
-        let mut key = decode_hex(&encoded)?;
-        let cipher = Self::new(&key);
-        key.zeroize();
-        Ok(cipher)
+        let key = decode_key_material(&encoded)?;
+        Ok(Self::new(&key))
     }
 
     /// Derive a per-namespace cipher from this master cipher (VER-03).
@@ -1224,6 +1230,49 @@ pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>, CryptoError> {
         .collect()
 }
 
+/// Decode textual master-key material into the raw key bytes.
+///
+/// This is the **single** decoder for every key source (environment, key
+/// file, key command, stdin): the accepted spellings must never diverge
+/// between paths.
+///
+/// * **Hex** (always): 32-byte keys are 64 hex chars; an optional `0x` prefix
+///   and surrounding whitespace are accepted (see [`decode_hex`]).
+/// * **BIP-39 mnemonic** (pending Gate D): a 24-word phrase is decoded to its
+///   **entropy** (256 bits = the same 32 bytes as the equivalent hex) — never
+///   to its BIP-39 seed and never as a passphrase. The optional BIP-39
+///   passphrase is deliberately unsupported: it only enters through
+///   `Mnemonic::to_seed`, which would produce a different key and silently
+///   open a different database. 12/15/18/21-word phrases are rejected: their
+///   entropy (16/20/24/28 bytes) is shorter than a key, and [`Cipher::new`]
+///   would PBKDF2-stretch it as a passphrase.
+///
+/// # Errors
+///
+/// [`CryptoError::InvalidKey`] when the input is neither hex nor a supported
+/// mnemonic. The error never carries the input: it is key material (same rule
+/// as the command source, `key_from_command_reads_stdout_and_never_logs_it`).
+pub(crate) fn decode_key_material(s: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let trimmed = s.trim();
+    match decode_hex(trimmed) {
+        Ok(bytes) => Ok(Zeroizing::new(bytes)),
+        Err(hex_error) => {
+            // Gate D pending: a phrase-shaped value is rejected explicitly
+            // instead of falling through to `Cipher::new` as a PBKDF2
+            // passphrase downstream. The `bip39` crate validates the wordlist
+            // and checksum once the dependency is approved.
+            if matches!(trimmed.split_whitespace().count(), 12 | 15 | 18 | 21 | 24) {
+                return Err(CryptoError::InvalidKey(
+                    "BIP-39 mnemonic key material is not enabled in this build; \
+                     provide a hex key or approve the `bip39` dependency"
+                        .into(),
+                ));
+            }
+            Err(hex_error)
+        }
+    }
+}
+
 /// Summary returned by [`verify_registry_key`] without holding any registry
 /// handle open or modifying on-disk state.
 ///
@@ -1315,6 +1364,70 @@ mod tests {
     fn test_decode_hex_invalid_char() {
         let result = decode_hex("zzzz");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn decode_key_material_hex_matches_decode_hex() {
+        let hex_str = "a1b2c3d4e5f6789012345678abcdef0123456789abcdef0123456789abcdef01";
+        let material = decode_key_material(hex_str).unwrap();
+        assert_eq!(&material[..], &decode_hex(hex_str).unwrap()[..]);
+        assert_eq!(material.len(), 32);
+
+        // Same accepted forms as decode_hex: `0x` prefix and surrounding whitespace.
+        let prefixed = format!("  0x{hex_str}\n");
+        assert_eq!(&decode_key_material(&prefixed).unwrap()[..], &material[..]);
+    }
+
+    #[test]
+    fn decode_key_material_rejects_a_mnemonic_without_echoing_it() {
+        // Gate D pending: the phrase is rejected explicitly, never handed to
+        // `Cipher::new` as a PBKDF2 passphrase, and the error never carries it.
+        // Official vector (24 words = 256-bit entropy = the 32 bytes a hex key
+        // carries): https://github.com/trezor/python-mnemonic/blob/master/vectors.json
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        assert_eq!(phrase.split_whitespace().count(), 24);
+        let err = decode_key_material(phrase).unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(
+            err.to_string().contains("BIP-39"),
+            "the error must name the pending mnemonic form: {err}"
+        );
+        assert!(
+            !err.to_string().contains("abandon"),
+            "the mnemonic leaked into the error: {err}"
+        );
+    }
+
+    #[test]
+    fn decode_key_material_rejects_every_mnemonic_word_count() {
+        // 12/15/18/21 words would decode to 16/20/24/28 bytes, which
+        // `Cipher::new` would PBKDF2-stretch as a passphrase; 24 words is the
+        // only 32-byte count. Every count is rejected while Gate D is
+        // pending (the explicit BIP-39 message is asserted by the 24-word
+        // test above; with the dependency the reason becomes wordlist or
+        // checksum, so this only pins the rejection + no echo).
+        for words in [12, 15, 18, 21, 24] {
+            let phrase = vec!["abandon"; words].join(" ");
+            let err = decode_key_material(&phrase).unwrap_err();
+            assert!(
+                matches!(err, CryptoError::InvalidKey(_)),
+                "{words} words must be rejected: {err}"
+            );
+            assert!(
+                !err.to_string().contains("abandon"),
+                "{words} words leaked into the error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_key_material_keeps_the_hex_error_for_garbage() {
+        let err = decode_key_material("zzzz").unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(
+            err.to_string().contains("hex"),
+            "non-mnemonic garbage keeps the hex error: {err}"
+        );
     }
 
     #[test]

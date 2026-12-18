@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-617 documentation pages; it deliberately omits the 674 task files,
+618 documentation pages; it deliberately omits the 675 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -399,6 +399,7 @@ is in docs/index.md in the repository.
 - [FIND-180 — filtros $or: cómo están por dentro, diseño del cambio y tareas atómicas](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-180-filtros-or-spec.md): Análisis medido del filtrado de búsqueda actual, evaluación del rediseño para $or (DSL vs estructura anidada vs or acotado) y desglose en tareas atómicas sin implementar.
 - [FIND-299 — indexación de código: qué existe, qué falta, dónde debe vivir y cuánto cuesta](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-299-code-indexing-analysis.md): Auditoría medida de code_index (ejecutada contra el MCP real, no solo leída), matriz externa con CodeGraph/codebase-memory-mcp/Graphify/Aider/SCIP, veredicto de ubicación (seguir en vantadb-mcp, nunca src/code/) y de tree-sitter (adoptar: 4-6 días). Cinco defectos reproducidos, todos de contrato.
 - [FIND-309 — firma del export: esquema y gestión de clave (propuesta para Gate D)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-309-export-signature.md): Propuesta para Gate D: opciones de firma del manifest de export (HMAC-SHA256 con clave del engine, Ed25519 con keypair del caller, COSE_Sign1/ML-DSA), dónde vive la clave, formato del campo, semántica de verificación y compat de exports viejos, con criterios de decisión. No implementa.
+- [FIND-647 — mnemonic BIP-39 como material de clave (propuesta para Gate D)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-647-mnemonic.md): Propuesta para Gate D: aceptar un mnemonic BIP-39 además de hex decodificándolo a entropía (nunca seed ni passphrase), con vectores oficiales Trezor, normalización NFKD, rechazo explícito de passphrase y evidencia de la dependencia bip39 (licencia CC0-1.0 no permitida hoy por deny.toml).
 - [FIND-672 — plan de medición: justicia de la comparación, perfilado y brecha vs sqlite-vec](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/find-672-benchmark-plan.md): Auditoría de justicia de la comparación, mapa de etapas del pipeline, hipótesis de la pérdida de calidad y plan/tareas de medición con la herramienta de perfilado elegida para Windows.
 - [Faiss: arquitectura, identidad vectorial, filtros y reapertura frente a VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/faiss/FAISS.md): Investigación estática profunda de Faiss con flujos, incidencias públicas, runners ANN y candidatos de integración sin sustituir el motor
 - [Flowise: composición de recuperación y configuración observable](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/Flowise/FLOWISE.md): Análisis estático de ejecución, colas, estado, memoria, índices derivados y canvas de Flowise frente a los seams existentes de VantaDB

@@ -67,7 +67,8 @@ fn acquire_rotation_lock(base_path: &std::path::Path) -> Result<std::fs::File> {
 
 /// Read one key line from `reader` (stdin in production, a `Cursor` in
 /// tests): at most `MAX_KEY_LINE` bytes — a hex master key is ≤100 bytes —
-/// with the trailing newline stripped by `decode_hex`'s internal `trim`.
+/// with the trailing newline stripped by `decode_key_material`'s internal
+/// `trim`.
 /// The raw buffer is zeroized on every path, including a mid-read error
 /// (audit R-3): an unbounded `read_until` on an endless stdin is an OOM
 /// vector and a partial key must never linger unwiped.
@@ -103,9 +104,8 @@ fn read_key_line<R: std::io::BufRead>(
     let raw = Zeroizing::new(raw);
     let text = std::str::from_utf8(&raw[..])
         .map_err(|e| Error::generic_error(format!("{source_label} is not UTF-8: {e}")))?;
-    Ok(Zeroizing::new(crate::crypto::decode_hex(text).map_err(
-        |e| Error::generic_error(format!("{source_label} is not valid: {e}")),
-    )?))
+    crate::crypto::decode_key_material(text)
+        .map_err(|e| Error::generic_error(format!("{source_label} is not valid: {e}")))
 }
 
 #[cfg(feature = "encryption")]
@@ -120,10 +120,8 @@ fn read_key_file_zeroizing(
     path: &str,
     source_label: &str,
 ) -> Result<crate::crypto::Zeroizing<Vec<u8>>> {
-    Ok(crate::crypto::Zeroizing::new(
-        crate::crypto::read_key_file(std::path::Path::new(path))
-            .map_err(|e| Error::generic_error(format!("{source_label} is not valid: {e}")))?,
-    ))
+    crate::crypto::read_key_file(std::path::Path::new(path))
+        .map_err(|e| Error::generic_error(format!("{source_label} is not valid: {e}")))
 }
 
 /// Resolve master key material from the standard environment variables into a
@@ -417,6 +415,25 @@ mod tests {
         let err = read_new_key_line(Cursor::new(b"not-hex\n".to_vec()))
             .expect_err("garbage must be rejected");
         assert!(err.to_string().contains("stdin"), "unexpected: {err}");
+    }
+
+    /// FIND-647: a mnemonic line from stdin is rejected explicitly (Gate D
+    /// pending) and the error never echoes the phrase.
+    #[test]
+    fn read_new_key_line_rejects_a_mnemonic_without_echoing_it() {
+        use std::io::Cursor;
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let err = read_new_key_line(Cursor::new(format!("{phrase}\n").into_bytes()))
+            .expect_err("a mnemonic must be rejected while Gate D is pending");
+        assert!(err.to_string().contains("stdin"), "unexpected: {err}");
+        assert!(
+            err.to_string().contains("BIP-39"),
+            "the explicit mnemonic rejection must reach stdin: {err}"
+        );
+        assert!(
+            !err.to_string().contains("abandon"),
+            "the mnemonic leaked into the error: {err}"
+        );
     }
 
     /// FIND-587 (a): with `.vanta.lock` held exclusively (a live engine),
