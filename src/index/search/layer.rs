@@ -4,16 +4,100 @@ use ahash::RandomState;
 use std::collections::BinaryHeap;
 
 use super::pool::{give_nl, take_nl};
-use super::profile::SearchProfile;
+use super::SearchProfile;
 use crate::index::distance::{
     cosine_sim_cached_norms, euclidean_distance_squared_f32, f32_slice_similarity,
 };
 use crate::index::graph::{self, CPIndex, NeighborVec, NodeSim, NodeSimMin};
 use crate::node::{DistanceMetric, FilterBitset, NodeFlags};
 
+/// Test-only counter: distance scores served by the `INSERT` specialization.
+/// Proves the insert path routes through `search_layer_insert`; it does NOT
+/// claim anything about shard locks (those still guard every access).
+#[cfg(test)]
+static INSERT_FAST_PATH_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn tests_insert_fast_path_hits() -> u64 {
+    INSERT_FAST_PATH_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl CPIndex {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_layer(
+        &self,
+        query_vec: &[f32],
+        query_norm: Option<f32>,
+        query_inv_norm: Option<f32>,
+        entry_points: &[u128],
+        ef: usize,
+        layer: usize,
+        query_mask: &FilterBitset,
+        acorn_expansion: bool,
+        vector_store: Option<&dyn crate::index_port::VectorStoreRef>,
+        metric: DistanceMetric,
+        visited: &mut std::collections::HashSet<u128, RandomState>,
+        profile: &mut SearchProfile,
+    ) -> BinaryHeap<NodeSimMin> {
+        self.search_layer_impl::<false>(
+            query_vec,
+            query_norm,
+            query_inv_norm,
+            entry_points,
+            ef,
+            layer,
+            query_mask,
+            acorn_expansion,
+            vector_store,
+            metric,
+            visited,
+            profile,
+        )
+    }
+
+    /// Insert-path specialization of [`Self::search_layer`].
+    ///
+    /// FIND-1111: the insert path always runs with `vector_store = None`, an
+    /// all-set query mask and ACORN disabled (see `insert_hnsw*`), so those
+    /// three runtime branches are compile-time constants here. The body is the
+    /// same single implementation (`search_layer_impl::<true>`): identical
+    /// traversal order, heaps and tie-breaks as the generic path with those
+    /// arguments, only the dead branches are eliminated by monomorphization.
+    /// It must stay result-equivalent to
+    /// `search_layer(..., None, ALL_BITSET, false, ...)`.
+    pub(crate) fn search_layer_insert(
+        &self,
+        query_vec: &[f32],
+        query_norm: Option<f32>,
+        query_inv_norm: Option<f32>,
+        entry_points: &[u128],
+        ef: usize,
+        layer: usize,
+        metric: DistanceMetric,
+        visited: &mut std::collections::HashSet<u128, RandomState>,
+    ) -> BinaryHeap<NodeSimMin> {
+        self.search_layer_impl::<true>(
+            query_vec,
+            query_norm,
+            query_inv_norm,
+            entry_points,
+            ef,
+            layer,
+            &crate::node::ALL_BITSET,
+            false,
+            None,
+            metric,
+            visited,
+            &mut SearchProfile::new(),
+        )
+    }
+
+    /// `INSERT = true` is the insert specialization (see
+    /// [`Self::search_layer_insert`]): `vector_store` is never read, the query
+    /// mask is all-set and ACORN is off. `INSERT = false` is the general path
+    /// used by search and tests, byte-for-byte the pre-FIND-1111 behavior.
+    #[allow(clippy::too_many_arguments)]
+    fn search_layer_impl<const INSERT: bool>(
         &self,
         query_vec: &[f32],
         query_norm: Option<f32>,
@@ -33,7 +117,7 @@ impl CPIndex {
 
         // AUD-047: metric scoring for the disk path is identical for entry
         // points and neighbor candidates — single helper, zero-cost (Fn,
-        // inlined in release).
+        // inlined in release). Dead code in the INSERT specialization.
         let metric_score = |vec: &[f32], inv_cached_norm: f32| -> f32 {
             match metric {
                 DistanceMetric::Cosine => {
@@ -58,8 +142,16 @@ impl CPIndex {
                 // ERR-042: read the disk header once per entry point and reuse
                 // it for both the distance computation and the tombstone
                 // eligibility check below (was 2x read_header per entry point).
-                let node_header = vector_store.and_then(|vs| vs.read_header(node.storage_offset));
-                let d = if let Some(vs) = vector_store {
+                let node_header = if INSERT {
+                    None
+                } else {
+                    vector_store.and_then(|vs| vs.read_header(node.storage_offset))
+                };
+                let d = if INSERT {
+                    #[cfg(test)]
+                    INSERT_FAST_PATH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric)
+                } else if let Some(vs) = vector_store {
                     // ADR-032: quantized vectors (Binary/Turbo/SQ8) are not scored from vstore
                     // f32 bytes — they delegate to fast_similarity which already knows
                     // how to handle their in-memory HNSW representation. Only FULL
@@ -96,7 +188,9 @@ impl CPIndex {
                     self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric)
                 };
 
-                let eligible = if vector_store.is_some() {
+                let eligible = if INSERT {
+                    (node.flags & NodeFlags::TOMBSTONE) == 0
+                } else if vector_store.is_some() {
                     node_header
                         .map(|h| (h.flags & NodeFlags::TOMBSTONE) == 0)
                         .unwrap_or(false)
@@ -113,7 +207,8 @@ impl CPIndex {
                 // it is never a result — and it must not enter the result
                 // heap, where `NodeSimMin` would rank it as the worst entry
                 // and starve the `ef` budget.
-                if !d.is_nan() && (query_mask.is_all_set() || node.bitset.matches_mask(query_mask))
+                if !d.is_nan()
+                    && (INSERT || query_mask.is_all_set() || node.bitset.matches_mask(query_mask))
                 {
                     results.push(NodeSimMin(d, ep));
                 }
@@ -170,7 +265,7 @@ impl CPIndex {
             };
 
             if let Some(neighbors_list) = neighbors {
-                if graph::should_prefetch() {
+                if !INSERT && graph::should_prefetch() {
                     // FIND-509: an encrypted segment keeps `vector_offset` as an
                     // **in-blob** index (`ENCRYPTED_PAYLOAD_OFFSET`, 64), not a
                     // file address (FIND-545) — the hint would touch the
@@ -232,15 +327,29 @@ impl CPIndex {
                             // and reuse it for both the distance computation and
                             // the tombstone eligibility check below (was 2x
                             // read_header per candidate in this hot loop).
-                            let node_header =
-                                vector_store.and_then(|vs| vs.read_header(neighbor.storage_offset));
+                            let node_header = if INSERT {
+                                None
+                            } else {
+                                vector_store.and_then(|vs| vs.read_header(neighbor.storage_offset))
+                            };
                             let kind = node_header.map(|h| NodeFlags::vector_kind(h.flags));
                             let is_full = matches!(
                                 kind,
                                 Some(k) if k == NodeFlags::VECTOR_KIND_FULL
                                     || (k == 0 && node_header.map(|h| h.vector_len > 0).unwrap_or(false))
                             );
-                            let d = if let Some(vs) = vector_store {
+                            let d = if INSERT {
+                                #[cfg(test)]
+                                INSERT_FAST_PATH_HITS
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                self.fast_similarity(
+                                    query_vec,
+                                    query_norm,
+                                    query_inv_norm,
+                                    &neighbor,
+                                    metric,
+                                )
+                            } else if let Some(vs) = vector_store {
                                 if !is_full {
                                     self.fast_similarity(
                                         query_vec,
@@ -283,7 +392,9 @@ impl CPIndex {
                                 )
                             };
 
-                            let eligible = if vector_store.is_some() {
+                            let eligible = if INSERT {
+                                (neighbor.flags & NodeFlags::TOMBSTONE) == 0
+                            } else if vector_store.is_some() {
                                 node_header
                                     .map(|h| (h.flags & NodeFlags::TOMBSTONE) == 0)
                                     .unwrap_or(false)
@@ -308,7 +419,8 @@ impl CPIndex {
                                 // FIND-411: `NaN` = dimension mismatch — the
                                 // neighbour is traversed but never reported.
                                 if !d.is_nan()
-                                    && (query_mask.is_all_set()
+                                    && (INSERT
+                                        || query_mask.is_all_set()
                                         || neighbor.bitset.matches_mask(query_mask))
                                 {
                                     results.push(NodeSimMin(d, neighbor_id));
@@ -323,7 +435,7 @@ impl CPIndex {
                                 // sparse non-matching regions.
                                 // Uses inline neighbor cache (neighbor is already loaded from
                                 // nodes.get above — no extra DashMap access).
-                                if acorn_expansion && !query_mask.is_all_set() {
+                                if !INSERT && acorn_expansion && !query_mask.is_all_set() {
                                     let passes_filter = query_mask.is_all_set()
                                         || neighbor.bitset.matches_mask(query_mask);
                                     if !passes_filter {
@@ -415,5 +527,113 @@ impl CPIndex {
             }
         }
         results
+    }
+}
+
+#[cfg(test)]
+mod t1111_tests {
+    use crate::index::graph::{CPIndex, HnswConfig};
+    use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
+    use ahash::RandomState;
+    use std::collections::HashSet;
+
+    fn tiny_index(metric: DistanceMetric) -> CPIndex {
+        let idx = CPIndex::new_with_config(HnswConfig {
+            m: 8,
+            m_max0: 16,
+            ef_construction: 32,
+            ef_search: 32,
+            distance_metric: metric,
+            ..HnswConfig::default()
+        });
+        for i in 0..64u128 {
+            let v: Vec<f32> = (0..16)
+                .map(|d| ((i as usize * 7 + d) % 23) as f32 / 23.0)
+                .collect();
+            idx.add(
+                i,
+                FilterBitset::all_set(),
+                VectorRepresentations::Full(v),
+                0,
+            )
+            .expect("insert");
+        }
+        idx
+    }
+
+    /// Prove-It: the insert specialization must return EXACTLY the same result
+    /// heap as the generic path with the arguments the insert path uses
+    /// (`vector_store = None`, all-set mask, no ACORN). Same traversal, same
+    /// tie-breaks, same `ef` budget. Runs for both dense metrics (Cosine,
+    /// Euclidean) so the metric-dependent scoring branches are covered.
+    #[test]
+    fn search_layer_insert_is_result_equivalent_to_generic() {
+        for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean] {
+            let idx = tiny_index(metric);
+            let q: Vec<f32> = (0..16).map(|d| (d % 5) as f32 / 5.0).collect();
+            let ep = [0u128];
+            let mut visited_generic: HashSet<u128, RandomState> =
+                HashSet::with_capacity_and_hasher(96, RandomState::new());
+            let mut profile = crate::index::search::SearchProfile::new();
+            let generic = idx.search_layer(
+                &q,
+                None,
+                None,
+                &ep,
+                32,
+                0,
+                &crate::node::ALL_BITSET,
+                false,
+                None,
+                metric,
+                &mut visited_generic,
+                &mut profile,
+            );
+            let mut visited_fast: HashSet<u128, RandomState> =
+                HashSet::with_capacity_and_hasher(96, RandomState::new());
+            let fast =
+                idx.search_layer_insert(&q, None, None, &ep, 32, 0, metric, &mut visited_fast);
+
+            let mut a: Vec<(u128, u32)> =
+                generic.into_iter().map(|c| (c.1, c.0.to_bits())).collect();
+            let mut b: Vec<(u128, u32)> = fast.into_iter().map(|c| (c.1, c.0.to_bits())).collect();
+            a.sort_unstable();
+            b.sort_unstable();
+            assert_eq!(
+                a, b,
+                "insert specialization diverged from the generic path ({metric:?})"
+            );
+            // visited must agree too (same traversal set).
+            let mut va: Vec<u128> = visited_generic.into_iter().collect();
+            let mut vb: Vec<u128> = visited_fast.into_iter().collect();
+            va.sort_unstable();
+            vb.sort_unstable();
+            assert_eq!(va, vb, "visited set diverged ({metric:?})");
+        }
+    }
+
+    /// The insert HNSW path actually routes through the specialization: a
+    /// counter in the `INSERT` branch proves the fast scoring branch ran, and
+    /// the graph is unchanged versus the generic decision sequence (golden
+    /// determinism is covered by `hnsw_recall_snapshot`).
+    ///
+    /// The counter is a process-wide static: sound under nextest (one process
+    /// per test), and only ever a monotonic `fetch_add`.
+    #[test]
+    fn insert_path_uses_specialized_search() {
+        let idx = tiny_index(DistanceMetric::Cosine);
+        let before = super::tests_insert_fast_path_hits();
+        idx.add(
+            999,
+            FilterBitset::all_set(),
+            VectorRepresentations::Full(vec![0.25; 16]),
+            0,
+        )
+        .expect("insert");
+        let after = super::tests_insert_fast_path_hits();
+        assert!(
+            after > before,
+            "the insert path did not use search_layer_insert"
+        );
     }
 }

@@ -4,7 +4,6 @@
 use super::types::*;
 use crate::index::distance::f32_l2_norm;
 use crate::index::distance::*;
-use crate::index::search::SearchProfile;
 use ahash::RandomState;
 use dashmap::DashMap;
 use portable_atomic::AtomicU128;
@@ -542,19 +541,15 @@ impl CPIndex {
 
         for layer in (level + 1..=top_layer).rev() {
             visited.clear();
-            let mut w = self.search_layer(
+            let mut w = self.search_layer_insert(
                 &query_f32,
                 query_norm,
                 query_inv_norm,
                 &curr_entry_points,
                 1,
                 layer,
-                &crate::node::ALL_BITSET,
-                false, // no ACORN during construction
-                None,
                 self.config.distance_metric,
                 &mut visited,
-                &mut SearchProfile::new(),
             );
             if let Some(NodeSimMin(_, best_id)) = w.pop() {
                 curr_entry_points = vec![best_id];
@@ -564,19 +559,15 @@ impl CPIndex {
         let start_layer = std::cmp::min(level, top_layer);
         for layer in (0..=start_layer).rev() {
             visited.clear();
-            let w = self.search_layer(
+            let w = self.search_layer_insert(
                 &query_f32,
                 query_norm,
                 query_inv_norm,
                 &curr_entry_points,
                 ef_cons,
                 layer,
-                &crate::node::ALL_BITSET,
-                false, // no ACORN during construction
-                None,
                 self.config.distance_metric,
                 &mut visited,
-                &mut SearchProfile::new(),
             );
 
             let m_max = if layer == 0 {
@@ -717,19 +708,15 @@ impl CPIndex {
 
         for layer in (level + 1..=top_layer).rev() {
             visited.clear();
-            let mut w = self.search_layer(
+            let mut w = self.search_layer_insert(
                 &query_f32,
                 query_norm,
                 query_inv_norm,
                 &curr_entry_points,
                 1,
                 layer,
-                &crate::node::ALL_BITSET,
-                false,
-                None,
                 self.config.distance_metric,
                 &mut visited,
-                &mut SearchProfile::new(),
             );
             if let Some(NodeSimMin(_, best_id)) = w.pop() {
                 curr_entry_points = vec![best_id];
@@ -739,19 +726,15 @@ impl CPIndex {
         let start_layer = std::cmp::min(level, top_layer);
         for layer in (0..=start_layer).rev() {
             visited.clear();
-            let w = self.search_layer(
+            let w = self.search_layer_insert(
                 &query_f32,
                 query_norm,
                 query_inv_norm,
                 &curr_entry_points,
                 ef_cons,
                 layer,
-                &crate::node::ALL_BITSET,
-                false,
-                None,
                 self.config.distance_metric,
                 &mut visited,
-                &mut SearchProfile::new(),
             );
 
             let m_max = if layer == 0 {

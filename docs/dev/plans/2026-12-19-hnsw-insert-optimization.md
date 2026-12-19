@@ -7,6 +7,7 @@ description: "Tres fases secuenciales para bajar el hold de insert_lock en HNSW:
 
 # Plan de Ejecución: optimización de HNSW insert (3 fases)
 
+> **Campaign ID:** 887fa903-c40b-4845-9593-146b83b13b85
 > **Inicio:** 2026-12-19
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** lote recibido en `/pipeline plan docs/dev/Backlog.md` (2026-12-19) — filas `FIND-1110`, `FIND-1111`, `FIND-1112` de [Backlog.md](../Backlog.md)
@@ -48,8 +49,8 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (la atribución está medida) · 
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1110 | 0 | `src/index/graph/core.rs` · `src/index/search/layer.rs` · `src/storage/engine/insert.rs` | — | `find1039_hold` mejora fuera del ruido con recall ≥ 0.9950 (prefetch cableado, pools, sin clones) | `docs/dev/tasks/FIND-1110.md` | 1d | 🟢 4-8h | 🟡 Media | 🟨 | ⬜ PENDING |
-| FIND-1111 | 1 | `src/index/graph/core.rs` · `src/index/search/layer.rs` | FIND-1110 en wave 0 (mismos ficheros) | el acceso por slot bajo `insert_lock` elimina locks/hash por arista: `find1039_hold` mejora > ruido y recall ≥ 0.9950 | `docs/dev/tasks/FIND-1111.md` | 3d | 🟠 1-3d | 🟡 Media | 🟧 | ⬜ PENDING |
+| FIND-1110 | 0 | `src/index/graph/core.rs` · `src/index/search/layer.rs` · `src/storage/engine/insert.rs` | — | `find1039_hold` mejora fuera del ruido con recall ≥ 0.9950 (prefetch cableado, pools, sin clones) | `docs/dev/tasks/FIND-1110.md` | 1d | 🟢 4-8h | 🟡 Media | 🟨 | ✅ COMPLETED |
+| FIND-1111 | 1 | `src/index/graph/core.rs` · `src/index/search/layer.rs` | FIND-1110 en wave 0 (mismos ficheros) | el acceso por slot bajo `insert_lock` elimina locks/hash por arista: `find1039_hold` mejora > ruido y recall ≥ 0.9950 · **Cierre 2026-12-19:** el mecanismo literal quedó **refutado por soundness** (nodes es `pub`; readers concurrentes + `&mut` posterior = UB; `shards()` requiere `raw-api` no habilitada). Gate cumplido con la especialización const-generic del insert (`search_layer_impl<INSERT>`): A/B mediana **1.336 s → 360 ms (3.72×, ~299 → ~1112 ops/s)**, recall **0.9950** idéntico | `docs/dev/tasks/FIND-1111.md` | 3d | 🟠 1-3d | 🟡 Media | 🟧 | ✅ COMPLETED |
 | FIND-1112 | 2 | `src/index/graph/core.rs` · `src/index/graph/types.rs` | FIND-1111 en wave 1 (mismos ficheros) | vecinos `[u32; M]` fijos + vectores contiguos EN MEMORIA (formato v9 intacto): `find1039_hold` y `hnsw_pure` mejoran con recall ≥ 0.9950 | `docs/dev/tasks/FIND-1112.md` | 3d | 🟠 3-5d | 🟢 Baja | 🟧 | ⬜ PENDING |
 
 ### Task 1: FIND-1110 - prefetch cableado + pools + clones
@@ -100,9 +101,11 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (la atribución está medida) · 
   **Iteraciones:**
   | # | Acción | Resultado | Herramienta |
   |---|--------|-----------|-------------|
-  | — | — | — | — |
+  | 1 | Micro-atribución de primitivas (temporal, fuera del diff) | `DashMap::get` 35 ns vs distancia 16 ns: el get es ~40 % por arista; sin `raw-api` solo el lock (14 ns) es recuperable, y el doble hash lo anula | criterion |
+  | 2 | Análisis de soundness de la vista por slot | NO implementable sound en zona: `nodes` es API pública, readers concurrentes + `&mut` posterior = UB, slab de copias O(dim) prohibitivo, espejo persistente desincroniza por `port_impl`/deserialización | lectura + reglas |
+  | 3 | `search_layer_impl<const INSERT>` (una implementación; insert monomorfiza vstore/máscara/acorn como constantes) | A/B `b1_full` 1.336 s → 360 ms (**3.72×**, ~299→~1112 ops/s); recall 0.9950 idéntico; controles `b1_no_hnsw` iguales; bisectriz `variant_x` (INSERT=false) = HEAD | criterion + nextest |
 
-  **Notas:** Si el lock por arista no domina al medir el slot view, revertir (Regla 9) y cerrar con el número.
+  **Notas:** ✅ Wave 1 cerrada con gate de velocidad superado por la especialización const-generic del insert (la vista por slot sin locks quedó refutada por soundness y se documentó en `docs/dev/tasks/FIND-1111.md`). Recall 0.9950 y determinismo 1.0000×3 intactos.
 
 ### Task 3: FIND-1112 - layout SoA en memoria
 
@@ -143,3 +146,37 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (la atribución está medida) · 
 
 - Las 3 filas se crearon en el Backlog el 2026-12-19 (FIND-1110/1111/1112), derivadas de FIND-1105.
 - Evidencia base: `docs/dev/tasks/complete/FIND-1105.md` (techo declarado, 2 optimizaciones revertidas con número y con recall).
+
+~~~text
+=== RECITATION FIND-1110 ===
+Campaign ID: 887fa903-c40b-4845-9593-146b83b13b85
+Objetivo activo: FIND-1110: wins baratos de HNSW insert (prefetch/pools/clones)
+Estado: completed
+Última acción: Medido y revertido: +1.0% (< banda ±10%), recall 0.9950 intacto. Commit cb9ddf15e (solo docs). Prefetch bloqueado por API publica + PrefetchMode disabled.
+Resultado: OK (techo documentado)
+Próxima acción: Wave 1: FIND-1111 (acceso por slot bajo insert_lock)
+Contrato: verificacion: A/B 5 pares intercalados 301 -> 304 ops/s; recall snapshot 0.9950; across-scales 1.0000 x3
+evidencia: prefetch no medible (IndexPort publico sin vector store; PrefetchMode::Disabled default config.rs:1134)
+artefactos: docs/dev/tasks/FIND-1110.md, BENCHMARKS.md (commit cb9ddf15e)
+invariantes: src/ identico a HEAD (revert incondicional); sin cambio de algoritmo
+deuda: prefetch requiere cambio de API publica fuera de zona; techo <2% declarado
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1111 ===
+Campaign ID: 887fa903-c40b-4845-9593-146b83b13b85
+Objetivo activo: FIND-1111: acceso por slot bajo insert_lock (wave 1)
+Estado: in-progress (pendiente review + commit)
+Última acción: Especialización const-generic del insert medida: b1_full 1.333 s -> 360 ms (3.70x, ~299->~1110 ops/s), recall 0.9950 intacto. La vista por slot sin locks quedó refutada por soundness (nodes es API pública; readers concurrentes + &mut posterior = UB).
+Resultado: OK (gate de velocidad y precisión superados)
+Próxima acción: review P2-01 (vanta-review) y commit local
+Contrato: verificacion: A/B 4 pares alternados 1.333 s -> 360 ms; recall snapshot 0.9950/0.9950; across-scales 1.0000 x3; lib 454/454; storage 3/3; quiesce 8/8
+evidencia: target/find1111_ab/ab_log2.txt, ab_log3.txt; bisectriz variant_x (INSERT=false) = HEAD
+artefactos: docs/dev/tasks/FIND-1111.md, src/index/search/layer.rs, src/index/graph/core.rs
+invariantes: topología idéntica (seed 42), recall >= 0.9950, formato v8/v9 intacto, orden de locks sin cambio, nodes conserva su tipo público
+deuda: atribución fina del branch que aporta el 3.7x (mecanismo documentado a nivel de monomorfización)
+Próxima tarea si completa: FIND-1112
+=== END RECITATION ===
+~~~
