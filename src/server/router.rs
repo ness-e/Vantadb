@@ -215,6 +215,10 @@ pub fn app_with_extra(
             post(super::handlers::records_put_batch),
         )
         .route(
+            "/api/v2/records/merge",
+            post(super::handlers::records_merge),
+        )
+        .route(
             "/api/v2/records/{ns}/{key}",
             get(super::handlers::records_get).delete(super::handlers::records_delete),
         )

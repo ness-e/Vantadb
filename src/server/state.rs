@@ -453,8 +453,10 @@ pub(crate) fn extract_namespace(path: &str, query: Option<&str>) -> Option<Strin
     if let Some(rest) = path.strip_prefix("/api/v2/records/") {
         if let Some(ns_end) = rest.find('/') {
             return Some(simple_url_decode(&rest[..ns_end]));
-        } else if !rest.is_empty() && rest != "batch" {
-            // /api/v2/records/{ns} (no trailing slash)
+        } else if !rest.is_empty() && !matches!(rest, "batch" | "merge") {
+            // /api/v2/records/{ns} (no trailing slash); `batch`/`merge` are
+            // collection-level actions whose namespace (if any) travels in
+            // the body, never a namespace named after the action.
             return Some(simple_url_decode(rest));
         }
     }
@@ -481,6 +483,7 @@ pub(crate) fn is_body_namespace_route(path: &str, method: &str) -> bool {
             path,
             "/api/v2/records"
                 | "/api/v2/records/batch"
+                | "/api/v2/records/merge"
                 | "/api/v2/search"
                 | "/api/v2/export"
                 | "/api/v2/import"
@@ -516,7 +519,7 @@ pub(crate) fn body_namespaces_for_route(path: &str, value: &serde_json::Value) -
 
     let mut out: Vec<String> = Vec::new();
     match path {
-        "/api/v2/records" | "/api/v2/search" | "/api/v2/export" => {
+        "/api/v2/records" | "/api/v2/records/merge" | "/api/v2/search" | "/api/v2/export" => {
             if let Some(ns) = namespace_of(value) {
                 push_unique(&mut out, ns);
             }
@@ -661,7 +664,12 @@ mod tests {
     #[test]
     fn body_namespaces_single_surfaces_read_top_level() {
         let value = serde_json::json!({"namespace": "alpha", "key": "k"});
-        for path in ["/api/v2/records", "/api/v2/search", "/api/v2/export"] {
+        for path in [
+            "/api/v2/records",
+            "/api/v2/records/merge",
+            "/api/v2/search",
+            "/api/v2/export",
+        ] {
             assert_eq!(
                 body_namespaces_for_route(path, &value),
                 vec!["alpha".to_string()],
@@ -728,6 +736,23 @@ mod tests {
         );
     }
 
+    /// FIND-303: the merge action must never be read as a namespace named
+    /// "merge" (that would let a scoped role for `merge` pass the path check
+    /// while the real body namespace goes unchecked).
+    #[test]
+    fn extract_namespace_ignores_collection_actions() {
+        assert_eq!(extract_namespace("/api/v2/records/merge", None), None);
+        assert_eq!(extract_namespace("/api/v2/records/batch", None), None);
+        assert_eq!(
+            extract_namespace("/api/v2/records/agent%2Fmain", None),
+            Some("agent/main".to_string())
+        );
+        assert_eq!(
+            extract_namespace("/api/v2/records/alpha/k1", None),
+            Some("alpha".to_string())
+        );
+    }
+
     #[test]
     fn body_namespaces_non_body_routes_yield_empty() {
         let value = serde_json::json!({"namespace": "alpha"});
@@ -740,6 +765,7 @@ mod tests {
         for path in [
             "/api/v2/records",
             "/api/v2/records/batch",
+            "/api/v2/records/merge",
             "/api/v2/search",
             "/api/v2/export",
             "/api/v2/import",

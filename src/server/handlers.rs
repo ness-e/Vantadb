@@ -248,6 +248,25 @@ pub async fn records_put(
     }
 }
 
+/// `POST /api/v2/records/merge` — multi-writer merge (MEMG-05, ADR-0055).
+///
+/// The body is a complete `MemoryRecord` (the shape `GET /records/{ns}/{key}`
+/// returns) carrying the **writer's** `updated_at_ms`; [`Embedded::merge_record`]
+/// owns the policy (explicit LWW over `(updated_at_ms, content bytes)` with
+/// conflict detection), re-derives store-local bookkeeping and commits durably
+/// before returning. The response is the non-silent [`crate::sdk::MergeResult`]
+/// (`inserted` | `updated` | `stale_rejected` | `already_current` + `conflict`).
+#[tracing::instrument(skip(state))]
+pub async fn records_merge(
+    State(state): State<Arc<ServerState>>,
+    Json(record): Json<MemoryRecord>,
+) -> Response {
+    match run_db_op(&state, move |db| db.merge_record(record)).await {
+        Ok(result) => Json(result).into_response(),
+        Err(resp) => resp,
+    }
+}
+
 /// `POST /api/v2/records/batch` — upsert several memory records atomically.
 ///
 /// Each element may carry `expected_version` (FIND-685); any version conflict
@@ -2075,5 +2094,114 @@ mod tests {
             "an earlier batch item must not commit when a later one conflicts"
         );
         assert_eq!(db.get("cas", "existing").unwrap().unwrap().payload, "v1");
+    }
+
+    // ── FIND-303: HTTP merge endpoint (MEMG-05, ADR-0055) ────────────────
+
+    /// Minimal server state for handler-level tests (same shape as the
+    /// FIND-685 tests above, over a real tempdir storage).
+    fn merge_state() -> (tempfile::TempDir, Arc<ServerState>) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = Embedded::from_engine(storage.clone());
+        let state = Arc::new(ServerState {
+            storage,
+            db,
+            circuit_breaker: Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+                5,
+                std::time::Duration::from_secs(30),
+            )),
+            pool: Arc::new(crate::connection_pool::ConnectionPool::new(
+                10,
+                std::time::Duration::from_secs(5),
+            )),
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+        (dir, state)
+    }
+
+    /// One writer's version of the shared record, as a sync transport carries it.
+    fn writer_record(payload: &str, updated_at_ms: u64) -> MemoryRecord {
+        MemoryRecord {
+            namespace: "sync/writers".into(),
+            key: "shared".into(),
+            payload: payload.into(),
+            updated_at_ms,
+            version: 1,
+            ..Default::default()
+        }
+    }
+
+    /// POST one record through the merge handler; returns the `MergeResult` JSON.
+    async fn merge_once(state: &Arc<ServerState>, record: MemoryRecord) -> serde_json::Value {
+        let resp = records_merge(State(state.clone()), Json(record)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn records_merge_converges_across_arrival_orders() {
+        let (_dir_a, state_a) = merge_state();
+        let (_dir_b, state_b) = merge_state();
+        let write_set = [("one", 100u64), ("two", 200), ("three", 300)];
+
+        for (payload, ts) in write_set {
+            merge_once(&state_a, writer_record(payload, ts)).await;
+        }
+        for (payload, ts) in write_set.iter().rev() {
+            merge_once(&state_b, writer_record(payload, *ts)).await;
+        }
+
+        let a = state_a.db.get("sync/writers", "shared").unwrap().unwrap();
+        let b = state_b.db.get("sync/writers", "shared").unwrap().unwrap();
+        assert_eq!(
+            (a.payload.as_str(), a.updated_at_ms),
+            (b.payload.as_str(), b.updated_at_ms),
+            "any arrival order of the same write set must converge"
+        );
+        assert_eq!((a.payload.as_str(), a.updated_at_ms), ("three", 300));
+    }
+
+    #[tokio::test]
+    async fn records_merge_flags_equal_time_conflict_in_both_orders() {
+        let (_dir_ab, state_ab) = merge_state();
+        let (_dir_ba, state_ba) = merge_state();
+
+        merge_once(&state_ab, writer_record("alpha", 100)).await;
+        let last_ab = merge_once(&state_ab, writer_record("beta", 100)).await;
+        merge_once(&state_ba, writer_record("beta", 100)).await;
+        let last_ba = merge_once(&state_ba, writer_record("alpha", 100)).await;
+
+        assert_eq!(last_ab["conflict"], true, "a->b must flag the conflict");
+        assert_eq!(last_ba["conflict"], true, "b->a must flag the conflict");
+        let ab = state_ab.db.get("sync/writers", "shared").unwrap().unwrap();
+        let ba = state_ba.db.get("sync/writers", "shared").unwrap().unwrap();
+        assert_eq!(
+            (ab.payload.as_str(), ab.updated_at_ms),
+            (ba.payload.as_str(), ba.updated_at_ms),
+            "the equal-time tie-break must declare the same winner in both orders"
+        );
+    }
+
+    #[tokio::test]
+    async fn records_merge_rejects_stale_without_silence() {
+        let (_dir, state) = merge_state();
+        let seed = merge_once(&state, writer_record("newer", 200)).await;
+        assert_eq!(seed["outcome"], "inserted");
+        let stale = merge_once(&state, writer_record("older", 100)).await;
+        assert_eq!(stale["outcome"], "stale_rejected");
+        assert_eq!(stale["conflict"], false);
+        assert_eq!(stale["winner_updated_at_ms"], 200);
+        let stored = state.db.get("sync/writers", "shared").unwrap().unwrap();
+        assert_eq!(stored.payload, "newer", "a stale merge must not overwrite");
     }
 }

@@ -22,17 +22,17 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools.
 // Defaults are pessimistic (readOnlyHint false, destructiveHint true,
 // idempotentHint false, openWorldHint true) — we set them explicitly.
-// Summary (95 tool definitions, 52 base + 43 extend; WIRE-02 lists 88 across
+// Summary (96 tool definitions, 53 base + 43 extend; WIRE-02 lists 89 across
 // profiles and absorbs 7 `code_*` projections as dispatch-only, on top of the
 // 2 API-04 aliases `search_memory`/`collection_list` — all 9 absorbed names
 // stay dispatchable through their canonical listed tool):
 // - readOnlyHint true (52 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, wal_verify, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
-// - readOnlyHint false (43 tools): memory_put, memory_put_batch, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
+// - readOnlyHint false (44 tools): memory_put, memory_put_batch, memory_merge, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
 // - destructiveHint true (14 tools): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote
 // - destructiveHint false (81 tools): all others — additive or read-only
-// - idempotentHint true (71 tools): all readOnly true (52) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
+// - idempotentHint true (72 tools): all readOnly true (52) plus safe-retry writes (memory_delete, memory_delete_by_filter, memory_merge, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
 // - openWorldHint true (5 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index, code_watch — host filesystem path
-// - openWorldHint false (90 tools): closed embedded DB
+// - openWorldHint false (91 tools): closed embedded DB
 // This comment intentionally contains readOnlyHint, destructiveHint, idempotentHint, openWorldHint literals for grep coverage verification (MCP-38 contract: every listed tool carries the 4 hints; `rg -o` reaches ≥70 hits across src — no hand-maintained grand totals: measure with `rg -o "readOnlyHint|destructiveHint|idempotentHint|openWorldHint" <paths> | measure` at review time).
 // Example annotation block per tool: {"title":"...","readOnlyHint":bool,"destructiveHint":bool,"idempotentHint":bool,"openWorldHint":bool}
 // Per-tool registry for extended surface (40 tools) — each line carries the 4 hints so `rg readOnlyHint handlers/tools.rs` reaches ≥70 even before counting the distributed files:
@@ -162,6 +162,47 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "attest": { "type": "boolean", "description": "When true, emit one VER-10 write receipt per record under `receipts` (parallel to `records`). The batch commits as ONE shared WAL transaction frame, so each `wal` surface is `no-frame` (no per-record frame hash exists; never guessed). In-batch duplicate keys are rejected. Verify each receipt with the Rust SDK (`Embedded::verify_write_receipt`)." }
                 },
                 "required": ["inputs"]
+            }
+        },
+        {
+                "name": "memory_merge",
+                "description": "Multi-writer merge (MEMG-05, ADR-0055): resolves an incoming writer's record against the stored one with explicit last-write-wins over (updated_at_ms, canonical content bytes) and conflict detection at equal time. 'record' is a COMPLETE MemoryRecord (the shape memory_get returns) carrying the WRITER's updated_at_ms; node_id is re-derived from namespace+key, while created_at_ms/version stay store-local bookkeeping (preserved and version advanced on update, taken from the incoming record on first insert). Returns the non-silent MergeResult {outcome: inserted|updated|stale_rejected|already_current, conflict, winner_updated_at_ms}: stale_rejected means the stored record is newer (or won the equal-time tie-break) and the incoming one was NOT stored; conflict=true marks an equal-time collision resolved by the deterministic content tie-break. Declared limits: wall-clock skew can invert causal order, and put racing a merge on the same key is outside v1 coverage.",
+            "annotations": {
+                "title": "Memory Merge",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "record": {
+                        "type": "object",
+                        "description": "Complete MemoryRecord to merge (same shape as memory_get's result). updated_at_ms is the writer clock that decides the LWW order. Every field of the record wire shape is accepted; the required list is exactly what the record deserializer demands.",
+                        "properties": {
+                            "namespace": { "type": "string" },
+                            "key": { "type": "string" },
+                            "payload": { "type": "string" },
+                            "metadata": { "type": "object" },
+                            "created_at_ms": { "type": "integer", "minimum": 0 },
+                            "updated_at_ms": { "type": "integer", "minimum": 0, "description": "Writer clock: decides the LWW order." },
+                            "version": { "type": "integer", "minimum": 0 },
+                            "node_id": { "type": "string", "description": "u128 as a decimal string (legacy u64 numbers accepted); re-derived by the merge." },
+                            "vector": { "type": ["array", "null"], "items": { "type": "number" } },
+                            "expires_at_ms": { "type": ["integer", "null"] },
+                            "sparse_vector": { "type": ["object", "null"], "additionalProperties": { "type": "number" } }
+                        },
+                        "required": ["namespace", "key", "payload", "metadata", "created_at_ms", "updated_at_ms", "version", "node_id", "vector", "expires_at_ms"],
+                        "additionalProperties": true
+                    }
+                },
+                "required": ["record"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "description": "MergeResult: outcome, conflict, winner_updated_at_ms"
             }
         },
         {
@@ -1479,7 +1520,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             set
         }
         Full => {
-            // Full profile (88 listed tools, measured 2026-12-13 —
+            // Full profile (89 listed tools, measured 2026-12-19 —
             // `initialize` derives the count from `listed_tool_count`, never
             // from this comment): all listed base + extended families. The 9 absorbed `code_*` projections stay dispatch-only
             // (WIRE-02) — the listed code surface is `code_search`/`code_explore`/`code_index`/`code_watch`.
@@ -1597,6 +1638,14 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
                 "dream_promote",
             ];
             for t in dream_tools {
+                set.insert(t);
+            }
+
+            // Sync primitives (MEMG-05): multi-writer merge is not part of the
+            // daily memory CRUD surface, so the `memory` profile keeps its
+            // declared 24-tool ceiling and this lists in `full` only.
+            let sync_tools = ["memory_merge"];
+            for t in sync_tools {
                 set.insert(t);
             }
 
@@ -2110,6 +2159,44 @@ pub fn handle_tools_call(
                     }
                     Ok(structured_text_content(&result))
                 }
+                Err(e) => Ok(error_content_vanta(e)),
+            }
+        }
+
+        "memory_merge" => {
+            // Multi-writer merge (MEMG-05, ADR-0055): thin glue over the SDK
+            // policy. `record` is the COMPLETE transport unit (the shape
+            // memory_get returns); the SDK owns resolution, validation and the
+            // durable commit. Boundary guards mirror memory_put's limits.
+            let record_value = args
+                .get("record")
+                .ok_or_else(|| McpError::invalid_params("Missing 'record' object").to_json())?;
+            if !record_value.is_object() {
+                return Err(McpError::invalid_params("'record' must be an object").to_json());
+            }
+            let record: vantadb::MemoryRecord = serde_json::from_value(record_value.clone())
+                .map_err(|e| {
+                    McpError::invalid_params(format!("Invalid 'record': {e}")).to_json()
+                })?;
+            validate_identifier(&record.namespace, "namespace", config.max_namespace_length)
+                .map_err(|e| e.to_json())?;
+            validate_identifier(&record.key, "key", config.max_key_length)
+                .map_err(|e| e.to_json())?;
+            validate_payload(&record.payload, config.max_payload_length)
+                .map_err(|e| e.to_json())?;
+            if let Some(vector) = record.vector.as_deref() {
+                if let Some(expected) = index_vector_dim(storage) {
+                    if vector.len() != expected {
+                        return Ok(error_content_mcp(McpError::validation(
+                            dim_mismatch_guidance(expected, vector.len()),
+                        )));
+                    }
+                }
+            }
+
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.merge_record(record) {
+                Ok(result) => Ok(text_content_structured(&result)),
                 Err(e) => Ok(error_content_vanta(e)),
             }
         }
@@ -5737,11 +5824,11 @@ mod tests {
             );
         }
 
-        // Full profile should still list 88 tools (WIRE-02 invariant)
+        // Full profile should still list 89 tools (WIRE-02 invariant + FIND-303)
         let full_set = profile_allowed_tools(McpProfile::Full);
         assert_eq!(
             full_set.len(),
-            88,
+            89,
             "Full profile count drift: {}",
             full_set.len()
         );
@@ -5781,6 +5868,12 @@ mod tests {
         assert!(profile_allows_call(McpProfile::Brain, "bugfix_record"));
         assert!(profile_allows_call(McpProfile::Brain, "bugfix_query"));
         assert!(!profile_allows_call(McpProfile::Brain, "non_existent_tool"));
+
+        // FIND-303: the multi-writer merge lists in `full` only (the `memory`
+        // profile keeps its declared 24-tool ceiling).
+        assert!(profile_allows_call(McpProfile::Full, "memory_merge"));
+        assert!(!profile_allows_call(McpProfile::Memory, "memory_merge"));
+        assert!(!profile_allows_call(McpProfile::Agent, "memory_merge"));
 
         // Restricted profiles do not allow unlisted bugfix tools
         assert!(!profile_allows_call(McpProfile::Agent, "bugfix_record"));
@@ -5848,6 +5941,127 @@ mod tests {
             "unexpected error: {res}"
         );
         assert!(embedded.get("default", "k1").unwrap().is_none());
+    }
+
+    /// FIND-303: the MCP merge tool is thin glue over `merge_record` — the
+    /// non-silent outcome, the stale rejection and the equal-time conflict
+    /// surface exactly as the SDK declares them (never re-decided here).
+    #[test]
+    fn memory_merge_dispatches_through_merge_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+        let call = |payload: &str, updated_at_ms: u64| {
+            handle_tools_call(
+                &Some(json!({
+                    "name": "memory_merge",
+                    "arguments": {"record": {
+                        "namespace": "mcp/merge",
+                        "key": "shared",
+                        "payload": payload,
+                        "metadata": {},
+                        "created_at_ms": 0,
+                        "updated_at_ms": updated_at_ms,
+                        "version": 0,
+                        "node_id": "0",
+                        "vector": null,
+                        "expires_at_ms": null
+                    }}
+                })),
+                &executor,
+                &engine,
+                &cfg,
+            )
+            .expect("memory_merge dispatch")
+        };
+
+        let inserted = call("alpha", 100);
+        assert_eq!(inserted["structuredContent"]["outcome"], "inserted");
+        assert_eq!(inserted["structuredContent"]["conflict"], false);
+
+        let stale = call("beta", 50);
+        assert_eq!(stale["structuredContent"]["outcome"], "stale_rejected");
+        assert_eq!(stale["structuredContent"]["winner_updated_at_ms"], 100);
+
+        let conflict = call("gamma", 100);
+        assert_eq!(conflict["structuredContent"]["conflict"], true);
+        assert_eq!(conflict["structuredContent"]["winner_updated_at_ms"], 100);
+
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        let stored = embedded.get("mcp/merge", "shared").unwrap().unwrap();
+        assert_eq!(stored.updated_at_ms, 100);
+    }
+
+    /// FIND-303 (review P2-01): the published `record` schema must be
+    /// sufficient for the deserializer the dispatch actually uses. A minimal
+    /// object carrying exactly the schema's `required` keys must deserialize
+    /// into a `MemoryRecord`; if serde grows a required field, this fails.
+    #[test]
+    fn memory_merge_record_schema_matches_serde_requirements() {
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let listed = handle_tools_list(&cfg).expect("tools/list");
+        let tool = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "memory_merge")
+            .expect("memory_merge in full profile");
+        let record_schema = &tool["inputSchema"]["properties"]["record"];
+        let required: Vec<&str> = record_schema["required"]
+            .as_array()
+            .expect("record.required")
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let mut sorted = required.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            vec![
+                "created_at_ms",
+                "expires_at_ms",
+                "key",
+                "metadata",
+                "namespace",
+                "node_id",
+                "payload",
+                "updated_at_ms",
+                "vector",
+                "version",
+            ],
+            "record.required must be exactly the fields the record deserializer demands"
+        );
+
+        // The fixture carries every schema-required key with a serde-valid value.
+        let minimal = json!({
+            "namespace": "ns",
+            "key": "k",
+            "payload": "p",
+            "metadata": {},
+            "created_at_ms": 0,
+            "updated_at_ms": 1,
+            "version": 0,
+            "node_id": "0",
+            "vector": null,
+            "expires_at_ms": null,
+        });
+        for field in &required {
+            assert!(
+                minimal.get(*field).is_some(),
+                "schema requires '{field}' but the fixture does not carry it"
+            );
+        }
+        serde_json::from_value::<vantadb::MemoryRecord>(minimal).expect(
+            "a record with exactly the schema's required keys must deserialize \
+             (schema and serde requirements diverged)",
+        );
     }
 
     #[test]

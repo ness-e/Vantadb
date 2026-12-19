@@ -129,6 +129,11 @@ semantics are unchanged, and the WAL/shipping paths are untouched.
   need to carry it.
 - `merge_record` goes through the raw transport (`put_record_exact`): like imports, it does **not**
   write version-history snapshots (see [Version History](#version-history-vs-core-07)).
+- **Surfaces:** the same policy is exposed over HTTP (`POST /api/v2/records/merge`, see
+  [HTTP_API.md](./HTTP_API.md)) and MCP (`memory_merge`, `full` profile, see [MCP.md](./MCP.md));
+  both are thin adapters over `merge_record` and serialize `MergeResult` with the wire tokens
+  `inserted` | `updated` | `stale_rejected` | `already_current`. Python/WASM/TS bindings are not
+  exposed yet (declared in ADR-0055).
 
 ### Version History (VS-CORE-07)
 

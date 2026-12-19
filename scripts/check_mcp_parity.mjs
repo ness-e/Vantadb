@@ -137,6 +137,7 @@ export function computeProfiles(arrays) {
       need(arrays, "scene"),
       need(arrays, "context"),
       need(arrays, "dream"),
+      need(arrays, "sync"),
     ),
   };
 }

@@ -97,6 +97,7 @@ Two clarifications on the semantics:
 | `POST /api/v2/records/{ns}/{key}/quarantine` | path | enforced (`apply`/`promote`/`reject` are namespace-scoped like the record ops) |
 | `POST /api/v2/records` | body (`namespace`) | enforced |
 | `POST /api/v2/records/batch` | body (every item) | enforced — any foreign namespace denies the whole batch |
+| `POST /api/v2/records/merge` | body (`namespace`) | enforced |
 | `DELETE /api/v2/records/{ns}/{key}` | path | enforced |
 | `DELETE /api/v2/records?namespace=&filter=` | query | enforced |
 | `GET /api/v2/list?namespace=` | query | enforced; no `namespace` → denied (all-namespaces fan-out needs a global role) |
@@ -383,6 +384,42 @@ curl -X DELETE "http://127.0.0.1:8080/api/v2/records?namespace=agent/main&filter
 
 Upsert multiple records in one call. Body is an array of the same record objects used by
 `POST /api/v2/records`; the response is an array of stored records.
+
+### `POST /api/v2/records/merge`
+
+Multi-writer merge (`MEMG-05`, [ADR-0055](../dev/architecture/adr/ADR-0055-multi-writer-merge-lww.md)):
+resolves an incoming writer's record against the stored one with explicit last-write-wins over
+`(updated_at_ms, canonical content bytes)` and conflict detection at equal time.
+
+The body is a **complete** `MemoryRecord` — the shape `GET /api/v2/records/{ns}/{key}` returns, so a
+sync client can read from one store and merge into another unchanged. It carries the **writer's**
+`updated_at_ms` (the clock that decides the order). `node_id` is re-derived from namespace+key;
+`created_at_ms` and `version` are store-local bookkeeping (on update the stored creation time is
+kept and the version advances past the record it replaces; on first insert the incoming values are
+persisted as-is, so a sync client should send the source record verbatim).
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v2/records/merge \
+  -H 'content-type: application/json' \
+  -d '{"namespace":"agent/main","key":"note-1","payload":"v2","metadata":{},
+       "created_at_ms":0,"updated_at_ms":1787432600000,"version":1,"node_id":"0",
+       "vector":null,"expires_at_ms":null}'
+```
+
+The response is the non-silent decision:
+
+```json
+{ "outcome": "updated", "conflict": false, "winner_updated_at_ms": 1787432600000 }
+```
+
+`outcome` is one of `inserted` (no current record), `updated` (incoming won), `stale_rejected`
+(stored record is newer or won the tie-break — the incoming record was **not** stored), or
+`already_current` (identical content, older/equal clock — no write). `conflict: true` marks an
+equal-time collision resolved by the deterministic content tie-break.
+
+Declared limits (ADR-0055): wall-clock skew between writers can invert the true causal order; the
+equal-time tie-break is arbitrary-but-convergent, not semantic; and `put` racing a merge on the same
+key is outside v1 coverage (the merge lock serializes merge-vs-merge only).
 
 ### `GET /api/v2/records/{ns}/{key}`
 
@@ -1054,6 +1091,7 @@ refuses to start without a key regardless of host.
 | `POST` | `/api/v2/records` | Bearer (if configured) | Records | Put record (upsert) |
 | `DELETE` | `/api/v2/records` | Bearer (if configured) | Records | Delete records by metadata filter |
 | `POST` | `/api/v2/records/batch` | Bearer (if configured) | Records | Put records batch |
+| `POST` | `/api/v2/records/merge` | Bearer (if configured) | Records | Multi-writer merge (ADR-0055) |
 | `GET` | `/api/v2/records/{ns}/{key}` | Bearer (if configured) | Records | Get record |
 | `DELETE` | `/api/v2/records/{ns}/{key}` | Bearer (if configured) | Records | Delete record (tombstone) |
 | `GET` | `/api/v2/records/{ns}/{key}/versions` | Bearer (if configured) | Records | List record versions |

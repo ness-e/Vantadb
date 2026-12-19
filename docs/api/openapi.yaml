@@ -412,6 +412,46 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v2/records/merge:
+    post:
+      summary: Merge record
+      description: >-
+        Multi-writer merge (MEMG-05, ADR-0055): resolves the incoming writer's record against the
+        stored one with explicit last-write-wins over `(updated_at_ms, canonical content bytes)`
+        and conflict detection at equal time. The body is a complete `MemoryRecord` (the shape
+        `GET /api/v2/records/{ns}/{key}` returns) carrying the WRITER's `updated_at_ms`; `node_id`
+        is re-derived from namespace+key while `created_at_ms`/`version` stay store-local
+        bookkeeping (preserved and advanced on update, taken verbatim on first insert). Returns
+        the non-silent decision.
+      operationId: mergeRecord
+      tags:
+        - Records
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeRecordInput"
+      responses:
+        "200":
+          description: Merge decision (outcome, conflict, winner_updated_at_ms)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v2/records/{ns}/{key}:
     get:
       summary: Get record
@@ -2454,6 +2494,44 @@ components:
           format: float
           description: Declared/computed confidence in [0,1]
       additionalProperties: true
+
+    MergeRecordInput:
+      description: >-
+        The incoming writer's complete record for `POST /api/v2/records/merge`: the same shape
+        `GET /api/v2/records/{ns}/{key}` returns (a sync client can round-trip it unchanged).
+        `updated_at_ms` is the writer clock that decides the LWW order; `node_id` is re-derived by
+        the merge, while `created_at_ms`/`version` are store-local bookkeeping.
+      allOf:
+        - $ref: "#/components/schemas/RecordResponse"
+      required: [node_id, vector, expires_at_ms]
+
+    MergeResult:
+      description: >-
+        Non-silent multi-writer merge decision (`MergeResult` in `src/sdk/merge.rs`, ADR-0055):
+        every merge reports what won, what was rejected, or that nothing changed.
+      type: object
+      required:
+        - outcome
+        - conflict
+        - winner_updated_at_ms
+      properties:
+        outcome:
+          type: string
+          enum: [inserted, updated, stale_rejected, already_current]
+          description: >-
+            What happened to the incoming record: `inserted` (no current record), `updated`
+            (incoming won the declared order), `stale_rejected` (the stored record is newer or won
+            the equal-time tie-break; the incoming record was NOT stored), `already_current`
+            (identical content with an older or equal clock; no write).
+        conflict:
+          type: boolean
+          description: >-
+            True when both versions existed, differed and shared the same `updated_at_ms` — a
+            detected conflict resolved by the deterministic content tie-break.
+        winner_updated_at_ms:
+          type: integer
+          format: int64
+          description: "`updated_at_ms` of the version stored after the merge."
 
     DeleteResult:
       description: 'Deletion acknowledgement — {"deleted": true}.'

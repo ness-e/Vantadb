@@ -5541,7 +5541,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 88 listed tools (95 in handle_tools_list() − 7 WIRE-02 absorbed code_*
+/// Verifies: 89 listed tools (96 in handle_tools_list() − 7 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -5558,8 +5558,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        88,
-        "expected 88 listed tools (95 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
+        89,
+        "expected 89 listed tools (96 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5740,8 +5740,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 88 listed tools (52 base + 43 extend − 7 WIRE-02 absorbed
-    // code_* projections; 95 in handle_tools_list()).
+    // Full profile — 89 listed tools (53 base + 43 extend − 7 WIRE-02 absorbed
+    // code_* projections; 96 in handle_tools_list()).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5750,8 +5750,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        88,
-        "Full profile should list 88 tools (95 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
+        89,
+        "Full profile should list 89 tools (96 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
@@ -6650,8 +6650,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        88,
-        "expected 88 listed tools after WIRE-02 absorption, got {}",
+        89,
+        "expected 89 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }
@@ -6667,6 +6667,7 @@ fn test_api04_base_tool_schemas_strict() {
     let strict: std::collections::HashSet<&str> = [
         "memory_put",
         "memory_put_batch",
+        "memory_merge",
         "memory_get",
         "memory_delete",
         "memory_delete_by_filter",

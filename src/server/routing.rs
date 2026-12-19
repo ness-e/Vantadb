@@ -41,10 +41,10 @@ pub use crate::server::handlers::{
     graph_degree, graph_dfs, graph_pagerank, graph_v2_bfs, graph_v2_degree, graph_v2_dfs,
     health_check, health_v2, import_v2, iql_autocomplete, maintenance_compact, maintenance_flush,
     maintenance_purge, maintenance_rebuild_index, metrics_endpoint, metrics_v2, records_delete,
-    records_delete_by_filter, records_get, records_list, records_put, records_put_batch,
-    records_search, records_versions, skill_create, skill_delete, skill_listing, skill_patch,
-    skill_update, snapshots_create, snapshots_list, threads_create, threads_delete, threads_get,
-    threads_list, threads_send_message,
+    records_delete_by_filter, records_get, records_list, records_merge, records_put,
+    records_put_batch, records_search, records_versions, skill_create, skill_delete, skill_listing,
+    skill_patch, skill_update, snapshots_create, snapshots_list, threads_create, threads_delete,
+    threads_get, threads_list, threads_send_message,
 };
 
 // ── State re-exports ─────────────────────────────────────────────────────────

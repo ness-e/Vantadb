@@ -5,7 +5,7 @@ description: VantaDB Model Context Protocol (MCP) server integration for persist
 
 # VantaDB MCP Integration
 
-VantaDB provides a complete MCP (Model Context Protocol) server implementation for persistent memory storage with hybrid vector and text search capabilities. The MCP server exposes **88 listed tools** in the `full` profile (**103 defined** across profiles; the group table under §Available MCP Tools has the per-family split). It also lists 4 resources via `resources/list` (metrics, schema, the brain operating manual, and the tool catalog), supports the `memory://` and `namespace://` dynamic URI schemes via `resources/read`, and serves 4 prompt templates over stdio JSON-RPC 2.0.
+VantaDB provides a complete MCP (Model Context Protocol) server implementation for persistent memory storage with hybrid vector and text search capabilities. The MCP server exposes **89 listed tools** in the `full` profile (**104 defined** across profiles; the group table under §Available MCP Tools has the per-family split). It also lists 4 resources via `resources/list` (metrics, schema, the brain operating manual, and the tool catalog), supports the `memory://` and `namespace://` dynamic URI schemes via `resources/read`, and serves 4 prompt templates over stdio JSON-RPC 2.0.
 
 ## Quick Start
 
@@ -121,14 +121,14 @@ name — the legacy `collection_list` alias stays dispatchable but is not listed
 }
 ```
 
-## Available MCP Tools (88 listed / 103 defined)
+## Available MCP Tools (89 listed / 104 defined)
 
-The full contract for all **88 listed tools** (103 defined) lives in
-[references/api-reference.md](references/api-reference.md) § "MCP Tools" — the single source of truth. The sections below document the core tools in detail; the other families are summarized in the group table.
+The long-form reference for the tools lives in
+[references/api-reference.md](references/api-reference.md) § "MCP Tools" (it trails the code; the live `tools/list` surface is authoritative). The sections below document the core tools in detail; the other families are summarized in the group table.
 
 | Group | Count | Tools | Precondition |
 |-------|-------|-------|--------------|
-| Core (Memory/Search/Collections/Graph/IQL/GDS/Recovery) | 52 | documented below | none beyond an open DB |
+| Core (Memory/Search/Collections/Graph/IQL/GDS/Recovery) | 53 | documented below | none beyond an open DB |
 | Review-agent Skills & Bugfix Patterns (`skill_*` / `bugfix_*`) | 9 | `skill_list`, `skill_view`, `skill_create`, `skill_update`, `skill_patch`, `skill_files_write`, `skill_extract`, `bugfix_record`, `bugfix_query` | `skill_*` takes `owner_agent` caller identity; writes need `expected_version`. `bugfix_*` records/queries bugfix patterns. |
 | Code Intelligence (`code_*`) | 4 listed (13 defined) | `code_search`, `code_explore`, `code_index`, `code_watch` | graph nodes/edges ingested first; query-only except the `code_index`/`code_watch` writers. |
 | Wiki Knowledge (`wiki_*`) | 6 | `wiki_search`, `wiki_read`, `wiki_list`, `wiki_graph`, `wiki_ingest`, `wiki_ingest_status` | wiki lifecycle in `ready` state |
@@ -151,6 +151,11 @@ The full contract for all **88 listed tools** (103 defined) lives in
 - Parameters: `inputs` (required array; each entry: `namespace`, `key`, `payload` required + same optional fields as `memory_put`)
 - All-or-nothing: an invalid input fails the whole call before any write. Duplicate keys are UPSERTs (version bumps). Vector dims must match the live index.
 - Returns: JSON array of the created/updated records
+
+**memory_merge** (listed only in `full`; callable in `brain` via `tools/call`) - Multi-writer merge with explicit LWW + conflict detection (ADR-0055)
+- Parameters: `record` (required complete `MemoryRecord` object, the shape `memory_get` returns, carrying the writer's `updated_at_ms`)
+- Returns: `{outcome, conflict, winner_updated_at_ms}` — `outcome` ∈ `inserted` | `updated` | `stale_rejected` | `already_current`; never silent
+- Limits: wall-clock skew can invert causal order; the equal-time tie-break is arbitrary-but-convergent; `put` racing a merge is outside v1 coverage
 
 **memory_get** - Retrieve a memory record
 - Parameters: `namespace`, `key`

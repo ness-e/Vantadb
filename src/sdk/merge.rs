@@ -51,7 +51,12 @@ pub enum MergePolicy {
 }
 
 /// How an incoming multi-writer record was resolved against the stored one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Serializes as the stable wire tokens `inserted` | `updated` |
+/// `stale_rejected` | `already_current` (HTTP `/api/v2/records/merge` and the
+/// MCP `memory_merge` tool): the single source of the merge wire vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum MergeOutcome {
     /// No current record — the incoming record was stored.
@@ -69,7 +74,7 @@ pub enum MergeOutcome {
 /// Non-silent decision returned by every merge
 /// ([`Embedded::merge_record`](crate::sdk::Embedded::merge_record)): callers
 /// always learn what won, what was rejected, or that nothing changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MergeResult {
     /// What happened to the incoming record.
