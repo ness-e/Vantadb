@@ -210,7 +210,17 @@ fn walk_files(
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !accept(ext) {
-            tracing::debug!(path = %path.display(), "wiki scan: skipped non-accepted entry");
+            // FIND-1108: pdf/docx are known document formats with no ingestor
+            // yet (parser deps pending a Gate D). Say so instead of silently
+            // discarding them; everything else stays a debug skip.
+            if ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("docx") {
+                tracing::warn!(
+                    path = %path.display(),
+                    "wiki scan: pdf/docx ingestion needs a parser dependency; file skipped"
+                );
+            } else {
+                tracing::debug!(path = %path.display(), "wiki scan: skipped non-accepted entry");
+            }
             continue;
         }
         // Traversal guard: resolve symlinks/`..` and require containment.

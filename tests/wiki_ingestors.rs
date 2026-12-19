@@ -1,14 +1,17 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 //! MEMG-08 (MGR-25): document ingestors end-to-end — scan a directory of
-//! txt/json/csv sources into `MemoryInput` chunks with mandatory provenance
-//! (`source`/`page`/`chunk`), ingest them into the engine and retrieve them.
+//! txt/json/csv/md/html sources into `MemoryInput` chunks with mandatory
+//! provenance (`source`/`page`/`chunk`), ingest them into the engine and
+//! retrieve them.
 //!
-//! Contract under test (plan Task 52):
+//! Contract under test (plan Task 52 + FIND-298):
 //! - format → chunks `MemoryInput` (trait `Ingestor`, registry `default_ingestors`)
 //! - `metadata.source={file,page,chunk}` on every chunk (flat keys — `Value`
 //!   has no object variant; the MCP metadata parser rejects nested objects)
 //! - `SOURCE_CHAR_BUDGET` (28k) counted on emitted payload, truncated declared
 //! - deterministic keys `{rel_path}#{chunk}` → re-scan is idempotent
+//! - html is accepted natively (no parser dep); pdf/docx are not accepted until
+//!   a Gate D approves their parser dependencies (`FIND-1108`)
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -208,6 +211,39 @@ fn scan_respects_source_char_budget_and_declares_truncation() {
         inputs.iter().all(|i| !i.key.starts_with("c.txt")),
         "scan stops once the budget is exhausted"
     );
+}
+
+#[test]
+fn html_sources_are_scanned_and_pdf_docx_are_not() {
+    let root = tempdir().expect("tempdir");
+    write(
+        root.path(),
+        "pages/index.html",
+        "<html><head><title>Index</title></head><body><p>needle-topic &amp; more</p></body></html>",
+    );
+    write(root.path(), "pages/legacy.htm", "<p>htm is html too</p>");
+    write(root.path(), "docs/report.pdf", "%PDF-1.7 text-ish");
+    write(root.path(), "docs/report.docx", "PK zip-ish");
+
+    let inputs = scan_ingestable_sources(root.path(), "docs", &default_ingestors()).expect("scan");
+
+    let keys: BTreeSet<&str> = inputs.iter().map(|i| i.key.as_str()).collect();
+    assert!(keys.contains("pages/index.html#0"), "{keys:?}");
+    assert!(keys.contains("pages/legacy.htm#0"), "{keys:?}");
+    assert!(
+        !keys.iter().any(|k| k.contains("report.")),
+        "pdf/docx stay unaccepted until a parser dep is approved: {keys:?}"
+    );
+    let index = inputs
+        .iter()
+        .find(|i| i.key == "pages/index.html#0")
+        .expect("html chunk");
+    assert!(
+        index.payload.contains("needle-topic & more"),
+        "entities decoded: {}",
+        index.payload
+    );
+    assert_eq!(meta_str(index, "title").as_deref(), Some("Index"));
 }
 
 #[test]

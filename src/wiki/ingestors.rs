@@ -20,15 +20,16 @@
 //! (chunk overlap included): the chunk that crosses the budget is truncated to
 //! fit and the scan stops — declared truncation (plan pre-mortem 3).
 //!
-//! Declared format order (cost/benefit, plan Task 52): **txt/json/csv** (this
-//! module) → html → pdf → docx (FIND-298 — the latter three need parser
-//! dependencies that the MGR-25 spec must sanction first). Source-code files
+//! Declared format order (cost/benefit, plan Task 52): **txt/json/csv/md**
+//! (this module) → **html** (this module, native tag stripper — no parser
+//! dependency) → pdf → docx (FIND-1108: the latter two need parser
+//! dependencies that a Gate D must sanction first). Source-code files
 //! (rs/py/ts) are out of scope by MGR-22 — they belong to the code graph, not
 //! to document ingestion.
 
 use std::path::Path;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::sdk::types::{MemoryInput, Value};
 use crate::wiki::chunker::{chunk_text, DEFAULT_OVERLAP_CHARS, DEFAULT_TARGET_CHARS};
 use crate::wiki::sources::{collect_text_files, SOURCE_CHAR_BUDGET};
@@ -46,7 +47,7 @@ pub const META_CHUNK: &str = "chunk";
 ///
 /// Implementors declare the file extensions they handle and (optionally)
 /// override [`Ingestor::ingest`] when the format is not already plain text
-/// (e.g. pdf/docx later — FIND-298).
+/// (html strips markup; pdf/docx later, `FIND-1108`).
 pub trait Ingestor: Send + Sync {
     /// Lowercase file extensions handled by this ingestor (no leading dot).
     /// Matching is **exact-case**: a `NOTES.TXT` file is not matched by `txt`.
@@ -107,6 +108,18 @@ pub struct CsvIngestor;
 /// extracts YAML/JSON frontmatter, hierarchical headings (`h1`..`h3`), and
 /// tagged code blocks (`lang`) as filterable metadata.
 pub struct MdIngestor;
+
+/// HTML ingestor (`.html`, `.htm`) — strips markup down to plain text and
+/// delegates chunking/provenance to [`TxtIngestor`].
+///
+/// No parser dependency: a linear state machine drops tags, skips
+/// `script`/`style` bodies and comments, decodes a small character-reference
+/// table (single pass, non-recursive) and keeps the first `<title>` as flat
+/// `title` metadata (the same key [`MdIngestor`] stamps from frontmatter).
+/// The input is capped at `HTML_MAX_INPUT_CHARS` *before* parsing and the
+/// parse runs under `catch_unwind`, so malformed or hostile markup cannot
+/// abort the scan: a per-file `Err` is skipped by the caller.
+pub struct HtmlIngestor;
 
 impl Ingestor for TxtIngestor {
     fn extensions(&self) -> &'static [&'static str] {
@@ -291,6 +304,376 @@ impl Ingestor for MdIngestor {
             inputs.push(input);
         }
         Ok(inputs)
+    }
+}
+
+impl Ingestor for HtmlIngestor {
+    fn extensions(&self) -> &'static [&'static str] {
+        &["html", "htm"]
+    }
+
+    fn ingest(&self, namespace: &str, file: &str, content: &str) -> Result<Vec<MemoryInput>> {
+        // Bound the working set BEFORE parsing: markup inflates over the text it
+        // carries and the machine's buffers are input-sized. Declared
+        // truncation, same contract as the scan budget.
+        let bounded = truncate_chars(content, HTML_MAX_INPUT_CHARS);
+        // A parser bug must skip one file, not abort the scan (per-file `Err`
+        // is the documented contract). Under `panic = "abort"` this is a no-op.
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_html(bounded)));
+        let Ok((raw_text, title)) = parsed else {
+            return Err(Error::InvalidInput(format!(
+                "html ingest: parser panicked on `{file}`"
+            )));
+        };
+        let mut inputs = TxtIngestor.ingest(namespace, file, &normalize_html_text(&raw_text))?;
+        if let Some(title) = title.filter(|t| !t.is_empty()) {
+            for input in &mut inputs {
+                input
+                    .metadata
+                    .insert("title".to_string(), Value::String(title.clone()));
+            }
+        }
+        Ok(inputs)
+    }
+}
+
+/// Cap on the html input handed to the state machine, in characters.
+///
+/// Markup inflates roughly 5-10x over the text it carries and the machine's
+/// buffers are input-sized, so parsing is bounded at a constant multiple of
+/// the scan budget ([`SOURCE_CHAR_BUDGET`]) instead of trusting the file size.
+/// Crossing it truncates (declared); the file read itself is not bounded here.
+const HTML_MAX_INPUT_CHARS: usize = SOURCE_CHAR_BUDGET * 8;
+
+/// Longest prefix of `text` with at most `max` characters.
+fn truncate_chars(text: &str, max: usize) -> &str {
+    match text.char_indices().nth(max) {
+        Some((byte, _)) => &text[..byte],
+        None => text,
+    }
+}
+
+/// State of the html stripper ([`parse_html`]).
+enum HtmlState {
+    /// Ordinary text: emit, decode references, watch for `<`.
+    Text,
+    /// Inside a tag or declaration: accumulate until the closing `>`.
+    Tag { buf: String, quote: Option<char> },
+    /// Inside `<!-- ... -->`.
+    Comment,
+    /// Inside `<script>`/`<style>`: skip until the matching closing tag.
+    RawText { closing: &'static str },
+    /// Inside `<title>`: collected as metadata, not emitted as body text.
+    Title,
+}
+
+/// Strip html markup to plain text plus the first `<title>`.
+///
+/// Linear in the input; buffers are input-sized and the caller caps the input
+/// ([`HTML_MAX_INPUT_CHARS`]). Never recurses: character references are
+/// decoded once, so no entity-expansion bomb is possible.
+fn parse_html(input: &str) -> (String, Option<String>) {
+    let mut text = String::with_capacity(input.len());
+    let mut title = String::new();
+    let mut title_taken = false;
+    let mut state = HtmlState::Text;
+    let mut pos = 0;
+
+    while pos < input.len() {
+        let rest = &input[pos..];
+        let Some(c) = rest.chars().next() else {
+            break; // pos < len guarantees a char; defensive only
+        };
+        state = match state {
+            HtmlState::Text => {
+                if rest.starts_with("<!--") {
+                    pos += 4;
+                    HtmlState::Comment
+                } else if c == '<' && starts_tag(rest) {
+                    pos += 1;
+                    HtmlState::Tag {
+                        buf: String::new(),
+                        quote: None,
+                    }
+                } else if c == '&' {
+                    let (decoded, consumed) = decode_entity(rest);
+                    text.push_str(&decoded);
+                    pos += consumed;
+                    HtmlState::Text
+                } else {
+                    // Html whitespace semantics: runs collapse in the final pass.
+                    text.push(if c.is_whitespace() { ' ' } else { c });
+                    pos += c.len_utf8();
+                    HtmlState::Text
+                }
+            }
+            HtmlState::Tag { mut buf, mut quote } => {
+                if let Some(q) = quote {
+                    if c == q {
+                        quote = None;
+                    }
+                    pos += c.len_utf8();
+                    HtmlState::Tag { buf, quote }
+                } else if (c == '"' || c == '\'') && buf.trim_end().ends_with('=') {
+                    pos += c.len_utf8();
+                    HtmlState::Tag {
+                        buf,
+                        quote: Some(c),
+                    }
+                } else if c == '>' {
+                    let tag = buf.trim().to_ascii_lowercase();
+                    let (closing, name) = tag_name(&tag);
+                    pos += 1;
+                    if !closing && (name == "script" || name == "style") {
+                        HtmlState::RawText {
+                            closing: if name == "script" { "script" } else { "style" },
+                        }
+                    } else if !closing && name == "title" && !title_taken {
+                        HtmlState::Title
+                    } else {
+                        if closing && name == "title" {
+                            title_taken = true;
+                        }
+                        if is_block_tag(name) {
+                            text.push('\n');
+                        }
+                        HtmlState::Text
+                    }
+                } else {
+                    buf.push(c);
+                    pos += c.len_utf8();
+                    HtmlState::Tag { buf, quote }
+                }
+            }
+            HtmlState::Comment => {
+                if rest.starts_with("-->") {
+                    pos += 3;
+                    HtmlState::Text
+                } else {
+                    pos += c.len_utf8();
+                    HtmlState::Comment
+                }
+            }
+            HtmlState::RawText { closing } => {
+                if c == '<' && starts_closing_tag(rest, closing) {
+                    pos += 1;
+                    HtmlState::Tag {
+                        buf: String::new(),
+                        quote: None,
+                    }
+                } else {
+                    pos += c.len_utf8();
+                    HtmlState::RawText { closing }
+                }
+            }
+            HtmlState::Title => {
+                if c == '<' && starts_closing_tag(rest, "title") {
+                    pos += 1;
+                    HtmlState::Tag {
+                        buf: String::new(),
+                        quote: None,
+                    }
+                } else if c == '&' {
+                    let (decoded, consumed) = decode_entity(rest);
+                    title.push_str(&decoded);
+                    pos += consumed;
+                    HtmlState::Title
+                } else {
+                    title.push(if c.is_whitespace() { ' ' } else { c });
+                    pos += c.len_utf8();
+                    HtmlState::Title
+                }
+            }
+        };
+    }
+
+    (text, normalize_title(&title))
+}
+
+/// `(closing, lowercase name)` of a raw tag body (the text between `<` and `>`).
+fn tag_name(tag: &str) -> (bool, &str) {
+    let tag = tag.trim_start();
+    let (closing, tag) = match tag.strip_prefix('/') {
+        Some(rest) => (true, rest),
+        None => (false, tag),
+    };
+    let name = tag
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("");
+    (closing, name)
+}
+
+/// Tags whose boundaries separate text blocks (paragraph-level html).
+fn is_block_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "br"
+            | "dd"
+            | "div"
+            | "dl"
+            | "dt"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "table"
+            | "td"
+            | "th"
+            | "tr"
+            | "ul"
+    )
+}
+
+/// `rest` opens a tag (`<` followed by a letter, `/`, `!` or `?`); a bare `<`
+/// in prose ("5 < 10") stays text instead of swallowing it until the next `>`.
+fn starts_tag(rest: &str) -> bool {
+    match rest.chars().nth(1) {
+        Some(c) => c.is_ascii_alphabetic() || c == '/' || c == '!' || c == '?',
+        None => false,
+    }
+}
+
+/// `rest` opens the closing tag of `name`: `</name` followed by a tag
+/// boundary (`>`, `/`, whitespace or end). ASCII-case-insensitive.
+///
+/// The boundary matters: `</scriptx>` does not close a `script` element, and
+/// treating it as one would leak the rest of the script body as text.
+/// Byte slicing is boundary-safe for ASCII names: UTF-8 lead/continuation
+/// bytes are >= 0x80 and never equal an ASCII byte.
+fn starts_closing_tag(rest: &str, name: &str) -> bool {
+    if !rest.starts_with("</") {
+        return false;
+    }
+    let Some(after) = rest.get(2..2 + name.len()) else {
+        return false;
+    };
+    if !after.eq_ignore_ascii_case(name) {
+        return false;
+    }
+    match rest[2 + name.len()..].chars().next() {
+        Some(c) => c == '>' || c == '/' || c.is_whitespace(),
+        None => true,
+    }
+}
+
+/// Named character references decoded by the html ingestor: a subset of the
+/// HTML5 table (the names that occur in prose). Unknown names stay literal.
+const NAMED_ENTITIES: &[(&str, &str)] = &[
+    ("amp", "&"),
+    ("apos", "'"),
+    ("copy", "©"),
+    ("gt", ">"),
+    ("hellip", "…"),
+    ("lt", "<"),
+    ("mdash", "—"),
+    ("nbsp", " "),
+    ("ndash", "–"),
+    ("quot", "\""),
+    ("reg", "®"),
+    ("trade", "™"),
+];
+
+/// Decode one character reference at the start of `rest` (which begins with
+/// `&`). Returns the text to emit and how many input bytes were consumed.
+///
+/// Non-recursive by construction: a reference is decoded once, so `&amp;lt;`
+/// becomes `&lt;`, never `<` (no expansion bomb). An unknown or unparseable
+/// reference emits the literal `&` and lets the rest of the text follow.
+fn decode_entity(rest: &str) -> (String, usize) {
+    /// Longest reference this decoder recognizes is `&hellip;` (8 bytes).
+    const MAX_REFERENCE_CHARS: usize = 32;
+    let Some(end) = rest
+        .bytes()
+        .take(MAX_REFERENCE_CHARS)
+        .position(|b| b == b';')
+    else {
+        return ("&".to_string(), 1);
+    };
+    let name = &rest[1..end];
+    if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        return decode_numeric(hex, 16, end + 1);
+    }
+    if let Some(dec) = name.strip_prefix('#') {
+        return decode_numeric(dec, 10, end + 1);
+    }
+    match NAMED_ENTITIES.iter().find(|(key, _)| *key == name) {
+        Some((_, value)) => ((*value).to_string(), end + 1),
+        None => ("&".to_string(), 1),
+    }
+}
+
+/// Numeric character reference → char (U+FFFD for NUL / out-of-range scalars,
+/// literal `&` when the digits do not parse).
+fn decode_numeric(digits: &str, radix: u32, consumed: usize) -> (String, usize) {
+    // `from_str_radix` accepts a leading `+`; html does not (`&#+65;` is literal).
+    if digits.is_empty() || digits.starts_with('+') {
+        return ("&".to_string(), 1);
+    }
+    let Ok(code) = u32::from_str_radix(digits, radix) else {
+        return ("&".to_string(), 1);
+    };
+    match char::from_u32(code) {
+        Some('\0') | None => ("\u{FFFD}".to_string(), consumed),
+        Some(c) => (c.to_string(), consumed),
+    }
+}
+
+/// Collapse the stripped text into paragraph-separated lines: html whitespace
+/// runs become one space, empty lines disappear, and block boundaries (the
+/// `\n` pushed by [`is_block_tag`]) become blank-line paragraph breaks so the
+/// chunker sees real units instead of one giant paragraph.
+fn normalize_html_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        if line.split_whitespace().next().is_none() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        let mut first = true;
+        for word in line.split_whitespace() {
+            if !first {
+                out.push(' ');
+            }
+            out.push_str(word);
+            first = false;
+        }
+    }
+    out
+}
+
+/// Max characters kept from a `<title>` capture. The title is stamped on
+/// EVERY chunk's metadata, and metadata does not count against the scan
+/// budget ([`SOURCE_CHAR_BUDGET`] bounds payload only), so it needs its own cap.
+const TITLE_MAX_CHARS: usize = 256;
+
+/// Collapse a `<title>` capture to one trimmed, capped line (`None` when empty).
+fn normalize_title(title: &str) -> Option<String> {
+    let normalized = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized.chars().take(TITLE_MAX_CHARS).collect())
     }
 }
 
@@ -592,16 +975,18 @@ fn extract_md_code_langs(body: &str) -> Vec<String> {
     langs
 }
 
-/// Built-in registry in the declared cost order: txt → json → csv → md.
+/// Built-in registry in the declared cost order: txt → json → csv → md → html.
 ///
 /// A scan accepts a file when ANY ingestor in the registry declares its
-/// extension; extend this list as formats land (html → pdf → docx, FIND-298).
+/// extension; extend this list as formats land (pdf → docx still need parser
+/// dependencies, `FIND-1108`).
 pub fn default_ingestors() -> Vec<Box<dyn Ingestor>> {
     vec![
         Box::new(TxtIngestor),
         Box::new(JsonIngestor),
         Box::new(CsvIngestor),
         Box::new(MdIngestor),
+        Box::new(HtmlIngestor),
     ]
 }
 
@@ -1122,5 +1507,212 @@ Fast streaming ingestion.
             .expect("list str filter");
         assert_eq!(res_str.records.len(), 1);
         assert_eq!(res_str.records[0].key, "guide.md#0");
+    }
+
+    // ── FIND-298: ingestor html (sin dep nueva) ──
+
+    #[test]
+    fn html_ingestor_strips_tags_decodes_entities_and_extracts_title() {
+        let html = concat!(
+            "<!DOCTYPE html>\n",
+            "<html><head><title>A &amp; B</title>",
+            "<style>body { color: red; }</style></head>\n",
+            "<body>\n",
+            "  <h1>Hello</h1>\n",
+            "  <p>World &lt;tag&gt; &#65;&#x42; &nbsp;end</p>\n",
+            "  <script>var hidden = \"<p>not text</p>\";</script>\n",
+            "  <!-- a comment that must vanish -->\n",
+            "</body></html>",
+        );
+
+        let inputs = HtmlIngestor
+            .ingest("docs", "page.html", html)
+            .expect("ingest");
+
+        assert_eq!(inputs.len(), 1);
+        let doc = &inputs[0];
+        assert_eq!(provenance(doc), ("page.html".to_string(), 0, 0));
+        assert!(doc.payload.contains("Hello"), "{}", doc.payload);
+        assert!(
+            doc.payload.contains("World <tag> AB end"),
+            "{}",
+            doc.payload
+        );
+        assert!(
+            !doc.payload.contains("not text"),
+            "script bodies are skipped"
+        );
+        assert!(
+            !doc.payload.contains("color: red"),
+            "style bodies are skipped"
+        );
+        assert!(!doc.payload.contains("comment"), "comments are skipped");
+        assert_eq!(
+            doc.metadata.get("title"),
+            Some(&Value::String("A & B".to_string()))
+        );
+    }
+
+    #[test]
+    fn html_block_tags_become_paragraph_breaks() {
+        let inputs = HtmlIngestor
+            .ingest("docs", "p.html", "<p>one</p><p>two</p>")
+            .expect("ingest");
+        assert_eq!(inputs[0].payload, "one\n\ntwo");
+    }
+
+    #[test]
+    fn html_entities_decode_once_never_recursively() {
+        let inputs = HtmlIngestor
+            .ingest(
+                "docs",
+                "e.html",
+                "<p>&amp;lt; &bogus; &#xZZ; &#0; &#+65;</p>",
+            )
+            .expect("ingest");
+        let payload = &inputs[0].payload;
+        assert!(payload.contains("&lt;"), "one pass only: {payload}");
+        assert!(!payload.contains('<'), "no recursive expansion: {payload}");
+        assert!(
+            payload.contains("&bogus;"),
+            "unknown names stay literal: {payload}"
+        );
+        assert!(
+            payload.contains("&#xZZ;"),
+            "unparseable numeric reference stays literal: {payload}"
+        );
+        assert!(
+            payload.contains("&#+65;"),
+            "signed numeric reference stays literal: {payload}"
+        );
+        assert!(
+            payload.contains('\u{FFFD}'),
+            "invalid scalar becomes U+FFFD: {payload}"
+        );
+    }
+
+    #[test]
+    fn malformed_html_never_panics() {
+        let cases = [
+            "<div class=\"x",
+            "<!-- open comment",
+            "<script>var x = 1;",
+            "<title>unclosed",
+            "<<<>>>",
+            "<a href='x>y'>z</a>",
+            "<",
+            "&",
+            "</>",
+            "<p>text",
+        ];
+        for case in cases {
+            let out = HtmlIngestor.ingest("docs", "m.html", case);
+            assert!(
+                out.is_ok(),
+                "case {case:?} must neither panic nor error: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn html_raw_text_needs_a_real_closing_tag_and_bare_lt_stays_text() {
+        let inputs = HtmlIngestor
+            .ingest(
+                "docs",
+                "raw.html",
+                "<p>5 < 10</p><script>a = '</scriptx>'; leak()</script><p>after</p>",
+            )
+            .expect("ingest");
+        let payload = &inputs[0].payload;
+        assert!(payload.contains("5 < 10"), "bare `<` stays text: {payload}");
+        assert!(
+            !payload.contains("leak"),
+            "`</scriptx>` must not close script: {payload}"
+        );
+        assert!(payload.contains("after"), "{payload}");
+    }
+
+    #[test]
+    fn html_unclosed_title_capture_is_capped() {
+        let mut html = String::from("<p>body</p><title>");
+        html.push_str(&"t".repeat(TITLE_MAX_CHARS * 4));
+
+        let inputs = HtmlIngestor
+            .ingest("docs", "t.html", &html)
+            .expect("ingest");
+
+        let title = match inputs[0].metadata.get("title") {
+            Some(Value::String(s)) => s.clone(),
+            other => panic!("missing `title` metadata: {other:?}"),
+        };
+        assert_eq!(
+            title.chars().count(),
+            TITLE_MAX_CHARS,
+            "an unclosed <title> is capped, not the whole file"
+        );
+    }
+
+    #[test]
+    fn html_unquoted_attribute_apostrophe_does_not_swallow_text() {
+        let inputs = HtmlIngestor
+            .ingest("docs", "q.html", "<div title=it's>Hello</div>")
+            .expect("ingest");
+        assert!(
+            inputs[0].payload.contains("Hello"),
+            "an apostrophe in an unquoted value must not open a quote: {}",
+            inputs[0].payload
+        );
+    }
+
+    #[test]
+    fn html_without_text_yields_no_chunks() {
+        let inputs = HtmlIngestor
+            .ingest(
+                "docs",
+                "empty.html",
+                "<html><body><script>x</script></body></html>",
+            )
+            .expect("ingest");
+        assert!(inputs.is_empty());
+    }
+
+    #[test]
+    fn html_input_is_capped_before_parsing() {
+        let mut html = String::from("<p>");
+        html.push_str(&"a".repeat(HTML_MAX_INPUT_CHARS));
+        html.push_str("NEEDLE</p>");
+
+        let inputs = HtmlIngestor
+            .ingest("docs", "big.html", &html)
+            .expect("ingest");
+
+        assert!(!inputs.is_empty(), "the capped prefix still ingests");
+        assert!(
+            inputs.iter().all(|i| !i.payload.contains("NEEDLE")),
+            "content past the cap must not be parsed"
+        );
+    }
+
+    #[test]
+    fn default_registry_dispatches_html_and_rejects_pdf_docx() {
+        assert!(HtmlIngestor.extensions().contains(&"html"));
+        assert!(HtmlIngestor.extensions().contains(&"htm"));
+
+        let root = temp_root();
+        write(root.path(), "page.html", "<p>from html</p>");
+        write(root.path(), "page.htm", "<p>from htm</p>");
+        write(root.path(), "report.pdf", "%PDF-1.7 text-ish");
+        write(root.path(), "report.docx", "PK zip-ish");
+
+        let inputs =
+            scan_ingestable_sources(root.path(), "docs", &default_ingestors()).expect("scan");
+
+        let keys: Vec<&str> = inputs.iter().map(|i| i.key.as_str()).collect();
+        assert!(keys.contains(&"page.html#0"), "{keys:?}");
+        assert!(keys.contains(&"page.htm#0"), "{keys:?}");
+        assert!(
+            !keys.iter().any(|k| k.contains("report.")),
+            "pdf/docx stay unaccepted until a parser dep is approved: {keys:?}"
+        );
     }
 }
