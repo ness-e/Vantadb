@@ -61,9 +61,9 @@ authorizes it.
 loader yet). Two tenant credentials can be provisioned per server (primary
 `VANTADB_API_KEY` + rotation/alt `VANTADB_ALT_API_KEY`); N-credential
 provisioning is future work (FIND-304). Namespace-scoped roles are declared in
-`rbac.roles` (role name → `namespace_read` / `namespace_write` lists) and are
-registered **in addition to** the built-in `admin`/`reader`/`writer` roles —
-built-in names cannot be overridden.
+`rbac.roles` (role name → `namespace_read` / `namespace_write` /
+`namespace_delete` lists) and are registered **in addition to** the built-in
+`admin`/`reader`/`writer` roles — built-in names cannot be overridden.
 
 **Enforcement.** A credential whose role holds no global permission can only
 touch its granted namespaces. The namespace is read from the request path
@@ -90,6 +90,11 @@ Two clarifications on the semantics:
   to the coarse global check and was allowed; it now returns `403`.
 - `POST /api/v2/search` is a read operation: it requires a **read** grant
   (`namespace_read`), not a write grant.
+- **Delete is its own action (FIND-301).** `DELETE` requires
+  `namespace_delete` for the namespace; a role that does not declare it keeps
+  deleting through `namespace_write` (backward compatibility). The coarse
+  global check for delete stays write-class, so the built-in `writer` role
+  keeps its global semantics.
 
 | Surface | Namespace source | Scoped credential |
 |---|---|---|

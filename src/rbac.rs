@@ -17,6 +17,9 @@ pub(crate) enum Permission {
     NamespaceRead(String),
     /// Write access to a specific namespace.
     NamespaceWrite(String),
+    /// Delete access to a specific namespace (FIND-301). When a role does not
+    /// declare it, [`Permission::NamespaceWrite`] still covers delete.
+    NamespaceDelete(String),
 }
 
 /// Read vs write access for namespace-scoped checks (D2: replaces `write: bool`).
@@ -24,6 +27,10 @@ pub(crate) enum Permission {
 pub(crate) enum AccessMode {
     Read,
     Write,
+    /// Delete: requires `NamespaceDelete(ns)`, falling back to
+    /// `NamespaceWrite(ns)` for roles that predate the per-action split
+    /// (FIND-301 compatibility).
+    Delete,
 }
 
 /// Configuration for a single role.
@@ -71,16 +78,30 @@ impl Rbac {
         let roles = self.roles.read();
         match roles.get(role) {
             Some(config) => {
-                if config.permissions.contains(&Permission::Admin) {
-                    return true;
-                }
-                let ns_perm = match mode {
-                    AccessMode::Write => Permission::NamespaceWrite(namespace.to_string()),
-                    AccessMode::Read => Permission::NamespaceRead(namespace.to_string()),
-                };
-                config.permissions.contains(&ns_perm)
+                config.permissions.contains(&Permission::Admin)
+                    || namespace_granted(&config.permissions, namespace, mode)
             }
             None => false,
+        }
+    }
+}
+
+/// True when `permissions` grant `mode` on `namespace`.
+///
+/// FIND-301: delete is per-action when declared (`NamespaceDelete`) and falls
+/// back to `NamespaceWrite` otherwise, so a role that never declared delete
+/// keeps deleting exactly as before. The fallback is per namespace on purpose:
+/// adding a delete grant for one namespace never narrows another.
+fn namespace_granted(permissions: &[Permission], namespace: &str, mode: AccessMode) -> bool {
+    match mode {
+        AccessMode::Read => permissions.contains(&Permission::NamespaceRead(namespace.to_string())),
+        AccessMode::Write => {
+            permissions.contains(&Permission::NamespaceWrite(namespace.to_string()))
+        }
+        AccessMode::Delete => {
+            let ns = namespace.to_string();
+            permissions.contains(&Permission::NamespaceDelete(ns.clone()))
+                || permissions.contains(&Permission::NamespaceWrite(ns))
         }
     }
 }
@@ -160,6 +181,39 @@ mod tests {
         let rbac = setup_rbac();
         assert!(rbac.can_access_namespace("admin", "anything", AccessMode::Write));
         assert!(rbac.can_access_namespace("admin", "anything", AccessMode::Read));
+        assert!(rbac.can_access_namespace("admin", "anything", AccessMode::Delete));
+    }
+
+    #[test]
+    fn test_rbac_can_access_namespace_delete_explicit_grant() {
+        // FIND-301: an explicit NamespaceDelete grant authorizes delete on
+        // that namespace only — and grants nothing for read/write.
+        let rbac = Rbac::new();
+        rbac.add_role(
+            "ns_deleter",
+            vec![Permission::NamespaceDelete("team".into())],
+        );
+        assert!(rbac.can_access_namespace("ns_deleter", "team", AccessMode::Delete));
+        assert!(!rbac.can_access_namespace("ns_deleter", "other", AccessMode::Delete));
+        assert!(!rbac.can_access_namespace("ns_deleter", "team", AccessMode::Write));
+    }
+
+    #[test]
+    fn test_rbac_can_access_namespace_delete_falls_back_to_write() {
+        // FIND-301 compat: a role that does not declare NamespaceDelete keeps
+        // deleting through NamespaceWrite, so pre-existing credentials never
+        // lose capabilities.
+        let rbac = Rbac::new();
+        rbac.add_role("ns_writer", vec![Permission::NamespaceWrite("team".into())]);
+        assert!(rbac.can_access_namespace("ns_writer", "team", AccessMode::Delete));
+        assert!(!rbac.can_access_namespace("ns_writer", "other", AccessMode::Delete));
+    }
+
+    #[test]
+    fn test_rbac_can_access_namespace_delete_denied_for_read_only() {
+        let rbac = Rbac::new();
+        rbac.add_role("ns_reader", vec![Permission::NamespaceRead("team".into())]);
+        assert!(!rbac.can_access_namespace("ns_reader", "team", AccessMode::Delete));
     }
 
     #[test]

@@ -362,8 +362,9 @@ async fn rbac_read_denial_is_audited_with_action_read() {
 }
 
 /// A denied delete is audited with `action=delete` and the enforcement mode
-/// it actually went through (`enforced=write` — today's write-covers-delete
-/// mapping; the strict separation is FIND-301).
+/// it actually went through (`enforced=delete` since FIND-301; the write
+/// fallback for roles without a delete grant happens inside
+/// `can_access_namespace`, not in the audit label).
 #[tokio::test]
 async fn rbac_delete_denial_is_audited_with_action_delete() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -383,7 +384,7 @@ async fn rbac_delete_denial_is_audited_with_action_delete() {
         .expect("delete denial must be audited");
     let reason = denied["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("action=delete"), "reason: {reason}");
-    assert!(reason.contains("enforced=write"), "reason: {reason}");
+    assert!(reason.contains("enforced=delete"), "reason: {reason}");
 }
 
 // ── MEMG-04: aislamiento multi-tenant (2 credenciales namespace-scoped) ────
@@ -408,6 +409,7 @@ fn two_tenant_state_with_audit(audit: Option<&std::path::Path>) -> Arc<ServerSta
             // `agent/main` covers the percent-encoded-path regression (R3).
             namespace_read: vec!["alpha".to_string(), "agent/main".to_string()],
             namespace_write: vec!["alpha".to_string(), "agent/main".to_string()],
+            namespace_delete: Vec::new(),
         },
     );
     roles.insert(
@@ -415,6 +417,7 @@ fn two_tenant_state_with_audit(audit: Option<&std::path::Path>) -> Arc<ServerSta
         RbacRoleCfg {
             namespace_read: vec!["beta".to_string()],
             namespace_write: vec!["beta".to_string()],
+            namespace_delete: Vec::new(),
         },
     );
     let storage = match audit {
@@ -603,7 +606,9 @@ async fn tenant_list_is_namespace_scoped_and_list_all_is_denied() {
     assert_eq!(all, 403, "scoped tenant must not list all namespaces");
 }
 
-/// Delete surface (path namespace).
+/// Delete surface (path namespace). `tenant_alpha` holds no `namespace_delete`
+/// grant: this locks the FIND-301 compatibility fallback (write still covers
+/// delete for pre-existing roles).
 #[tokio::test]
 async fn tenant_delete_is_namespace_scoped() {
     let state = two_tenant_state();
@@ -807,6 +812,7 @@ async fn read_only_scoped_role_can_search_own_namespace() {
         RbacRoleCfg {
             namespace_read: vec!["alpha".to_string()],
             namespace_write: Vec::new(),
+            namespace_delete: Vec::new(),
         },
     );
     let storage = in_memory_storage();
@@ -850,4 +856,59 @@ async fn read_only_scoped_role_can_search_own_namespace() {
     )
     .await;
     assert_eq!(cross, 403, "read-only role must not search beta");
+}
+
+// ── FIND-301: per-action delete grant ─────────────────────────────────────
+
+/// A role that declares `namespace_delete` (and no write) may delete its own
+/// namespace, may not delete a sibling, and may not write: delete is its own
+/// action, not a synonym of write.
+#[tokio::test]
+async fn delete_only_scoped_role_can_delete_own_namespace_but_not_write() {
+    let mut token_role_map = HashMap::new();
+    token_role_map.insert(KEY.to_string(), "tenant_deleter".to_string());
+    let mut roles = HashMap::new();
+    roles.insert(
+        "tenant_deleter".to_string(),
+        RbacRoleCfg {
+            namespace_read: Vec::new(),
+            namespace_write: Vec::new(),
+            namespace_delete: vec!["alpha".to_string()],
+        },
+    );
+    let storage = in_memory_storage();
+    let db = Embedded::from_engine(storage.clone());
+    let state = Arc::new(ServerState {
+        storage,
+        db,
+        circuit_breaker: Arc::new(CircuitBreaker::new(100, Duration::from_secs(30))),
+        pool: Arc::new(ConnectionPool::new(4, Duration::from_millis(100))),
+        api_key: Some(Arc::from(KEY)),
+        alt_api_key: None,
+        jwt_secret: None,
+        rbac_config: RbacConfig {
+            token_role_map,
+            roles,
+        },
+        trusted_proxies: Vec::new(),
+        allow_insecure: true,
+        conversation_trigger: None,
+        activity_tracker: Arc::new(vantadb::cli_server::ActivityTracker::new()),
+    });
+    let addr = spawn(state).await;
+
+    let own = http_delete(addr, "/api/v2/records/alpha/k1", KEY).await;
+    assert!(
+        own != 401 && own != 403,
+        "delete grant must authorize deleting its own namespace (got {own})"
+    );
+
+    let cross = http_delete(addr, "/api/v2/records/beta/k1", KEY).await;
+    assert_eq!(
+        cross, 403,
+        "delete grant for alpha must not authorize deleting beta"
+    );
+
+    let write = http_post(addr, "/api/v2/records?namespace=alpha", KEY, "{}").await;
+    assert_eq!(write, 403, "a delete-only role must not write");
 }

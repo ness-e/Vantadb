@@ -309,9 +309,12 @@ impl fmt::Debug for RbacCfg {
 pub struct RbacRoleCfg {
     /// Namespaces this role may read (and search/list/export).
     pub namespace_read: Vec<String>,
-    /// Namespaces this role may write (write covers delete in v0.9.0;
-    /// action-level separation is FIND-301).
+    /// Namespaces this role may write.
     pub namespace_write: Vec<String>,
+    /// Namespaces this role may delete (FIND-301). Additive: a role that
+    /// declares nothing here still deletes through [`Self::namespace_write`]
+    /// (backward compatibility); an explicit entry grants delete on its own.
+    pub namespace_delete: Vec<String>,
 }
 
 /// Compat alias: `RbacConfig` es el nombre historico; `RbacCfg` es el canonico F3C.

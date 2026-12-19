@@ -281,24 +281,28 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
             }
             // `POST /api/v2/search` is a read operation (no mutation): map it
             // to `AccessMode::Read` so a least-privilege scoped role with
-            // only `namespace_read` can search its own namespace. All other
-            // write methods keep the write mapping (DELETE-is-write is the
-            // compat behavior; strict per-action separation is FIND-301).
+            // only `namespace_read` can search its own namespace. DELETE has
+            // its own mode (FIND-301): `NamespaceDelete(ns)` when the role
+            // declares it, else the pre-existing `NamespaceWrite(ns)` fallback
+            // (a role that never declared delete keeps working unchanged).
             let is_search_post =
                 req.method() == axum::http::Method::POST && path == "/api/v2/search";
             let mode = if is_search_post {
                 AccessMode::Read
             } else {
                 match req.method().as_str() {
-                    "POST" | "PUT" | "PATCH" | "DELETE" => AccessMode::Write,
+                    "DELETE" => AccessMode::Delete,
+                    "POST" | "PUT" | "PATCH" => AccessMode::Write,
                     _ => AccessMode::Read,
                 }
             };
-            let is_write = matches!(mode, AccessMode::Write);
-            // MEMG-10: the *request* action label for the audit (the
-            // enforcement mode below keeps the compat mapping — DELETE is
-            // still covered by write; strict per-action enforcement is
-            // FIND-301). `scope` names which check ran.
+            // Coarse (global) permission class: delete stays write-class so
+            // the built-in `writer` role keeps its global semantics (no
+            // privilege widening); the per-action split happens at the
+            // namespace level inside `can_access_namespace`.
+            let is_write = matches!(mode, AccessMode::Write | AccessMode::Delete);
+            // MEMG-10: the *request* action label for the audit; `scope` names
+            // which check ran and `enforced` the mode it ran with.
             let action = if is_search_post {
                 "read"
             } else {
@@ -308,7 +312,11 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
                     _ => "read",
                 }
             };
-            let enforced = if is_write { "write" } else { "read" };
+            let enforced = match mode {
+                AccessMode::Delete => "delete",
+                AccessMode::Write => "write",
+                AccessMode::Read => "read",
+            };
             let coarse_ok = {
                 let permission = if is_write {
                     Permission::Write

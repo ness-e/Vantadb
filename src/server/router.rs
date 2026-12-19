@@ -183,6 +183,15 @@ pub fn app_with_extra(
                 .iter()
                 .map(|ns| Permission::NamespaceWrite(ns.clone())),
         );
+        // FIND-301: explicit delete grants; roles without them keep deleting
+        // through NamespaceWrite (compatibility fallback in
+        // `Rbac::can_access_namespace`).
+        permissions.extend(
+            role_cfg
+                .namespace_delete
+                .iter()
+                .map(|ns| Permission::NamespaceDelete(ns.clone())),
+        );
         rbac.add_role(name, permissions);
     }
     let auth_state = AuthState::new(
