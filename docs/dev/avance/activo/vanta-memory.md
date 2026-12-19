@@ -689,3 +689,9 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Objetivo:** proyeccion indexable_text con schema bump y rebuild; RED conductual (doc_len 63 vs 468).
 - **Resultado:** ✅
 - **Commit:** fdc4e703b + 5efcd8cb1
+
+### FIND-255: port wasm de la capa cognitiva (`vanta-memory`)
+- **Fecha:** 2026-12-19
+- **Objetivo:** que `vanta-memory` compile para wasm32-unknown-unknown con una feature propia `wasm` (sin flags mágicos), reloj portable (`web_time`), fs con stub explícito y path LLM wasm-LLM-free.
+- **Resultado:** ✅ `wasm = ["vantadb/wasm"]` en `vanta-memory/Cargo.toml`; `web-time` + jiff feature `js` (target wasm); el helper único `now_ms()` (`core/conversation/l0_recorder.rs`) usa `web_time` y `SystemClock` delega en él; `import_seed_file`/`import_md_dir` devuelven `ErrorKind::Unsupported` en wasm; `llm-driver` degrada a `NotConfigured` en wasm; `remote-inference` en wasm es `compile_error!` declarado. Contrato `cargo check -p vanta-memory --target wasm32-unknown-unknown --no-default-features --features wasm --locked` ✅ · nativo ✅ · 832 tests ✅ · clippy/fmt ✅ · review P2-01 ✅ approve (mismo modelo por fallback de cuota, declarado).
+- **Commit:** 040f4fd8c
