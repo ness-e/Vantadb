@@ -1971,3 +1971,8 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-166: prosa del harness sincronizada con HARD-07 y el schema real
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 3fcf292

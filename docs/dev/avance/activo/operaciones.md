@@ -3193,3 +3193,8 @@ podian curar con codigo y el resto no:
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-217: runbook de desastres enlazado desde README y SECURITY
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 637777939

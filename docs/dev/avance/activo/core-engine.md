@@ -2963,3 +2963,23 @@ el propio SDK ya usa— los arregla a los tres.
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-1057: StorageEngine 29 -> 21 campos en 2 sub-structs
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 4ef580b57
+
+### FIND-1107: EncryptionContext tipado con generacion y purga acotada
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 632adafcc
+
+### FIND-1106: atribucion de fsync (5,6% del coste de creacion) + Gate D propuesto
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 731bfdb04
+
+### FIND-1105: insert_hnsw: techo declarado con atribucion (search_layer 73%, shrink 25%)
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** ca635065a
