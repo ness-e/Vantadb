@@ -325,6 +325,7 @@ fn persist_planned(db: &Embedded, ns: &str, planned: &PlannedWrite) -> Result<()
         planned.vector.clone(),
         None,
         Some(planned.dedup_policy),
+        None,
     )?;
     let new_key = sanitize_key(&planned.record.id);
     if stored.key == new_key {
@@ -445,7 +446,15 @@ fn mark_contradicted_targets(
         // often has cosine >= 0.92 against `old` (negation pair), so Semantic
         // FastGate would trigger `NoopReinforce` on `new_key` and silently
         // drop `old.superseded_by` (FIND-281 r2).
-        put_record_with_options(db, ns, &old, vector, confidence, Some(DedupPolicy::Off))?;
+        put_record_with_options(
+            db,
+            ns,
+            &old,
+            vector,
+            confidence,
+            Some(DedupPolicy::Off),
+            None,
+        )?;
     }
     Ok(())
 }
@@ -514,6 +523,7 @@ pub fn apply_dedup_batch(
                 planned.vector.clone(),
                 None,
                 Some(planned.dedup_policy),
+                None,
             )
         })
         .collect::<Result<Vec<MemoryInput>, L1Error>>()?;
@@ -708,6 +718,7 @@ fn record_input(
     vector: Option<Vec<f32>>,
     confidence_override: Option<&StoredConfidence>,
     dedup_policy_override: Option<DedupPolicy>,
+    quarantine: Option<(&str, &str)>,
 ) -> Result<MemoryInput, L1Error> {
     let mut metadata = MemoryMetadata::new();
     metadata.insert(
@@ -775,6 +786,11 @@ fn record_input(
         confidence,
         derived_from,
         dedup_policy: Some(dedup_policy_override.unwrap_or_else(default_l1_dedup_policy)),
+        // T1b: the caller (dream promotion) declares the stamps of a
+        // quarantine entry; the core validates them at the boundary.
+        quarantine: quarantine.is_some(),
+        quarantine_reason: quarantine.map(|(reason, _)| reason.to_string()),
+        quarantine_by: quarantine.map(|(_, by)| by.to_string()),
         ..Default::default()
     })
 }
@@ -785,7 +801,7 @@ pub fn put_record(
     record: &MemoryRecord,
     vector: Option<Vec<f32>>,
 ) -> Result<vantadb::sdk::MemoryRecord, L1Error> {
-    put_record_with_options(db, ns, record, vector, None, None)
+    put_record_with_options(db, ns, record, vector, None, None, None)
 }
 
 /// `put_record` with explicit confidence provenance and FastGate dedup policy
@@ -805,6 +821,7 @@ pub(crate) fn put_record_with_options(
     vector: Option<Vec<f32>>,
     confidence_override: Option<StoredConfidence>,
     dedup_policy_override: Option<DedupPolicy>,
+    quarantine: Option<(&str, &str)>,
 ) -> Result<vantadb::sdk::MemoryRecord, L1Error> {
     debug_assert!(
         record.vector.is_none(),
@@ -818,6 +835,7 @@ pub(crate) fn put_record_with_options(
         vector,
         confidence_override.as_ref(),
         dedup_policy_override,
+        quarantine,
     )?)?;
 
     // Graph edges for derived records/axioms (TEC-15, ADR-0066): the record's

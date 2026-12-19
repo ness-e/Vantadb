@@ -320,6 +320,24 @@ pub struct MemoryInput {
     /// of an already-quarantined key preserves the state either way (I2).
     #[serde(default)]
     pub quarantine: bool,
+    /// Reason code stamped when this write enters quarantine (T1b, ADR-046
+    /// §D5): the stable set is ``explicit_write`` | ``unreviewed_import`` |
+    /// ``derived_promotion`` | ``policy_match`` (open: lowercase snake_case,
+    /// validated at the boundary; ``policy_match`` is reserved for admission
+    /// decisions). Validated whenever declared, consumed only when the write
+    /// actually enters quarantine (the flag above or an admission decision);
+    /// ``None`` keeps the historical default (``explicit_write`` for the
+    /// flag). An admission decision always wins over a caller-declared value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_reason: Option<String>,
+    /// Principal that applied the quarantine, paired with
+    /// [`Self::quarantine_reason`] (e.g. ``system:dream_promote``). Like a
+    /// writer's `origin`, it is a **declaration, not an identity**
+    /// (proof-of-write D1/D3). ``None`` keeps the historical default
+    /// (``system:put`` / ``system:put_batch``); a declared value must be a
+    /// non-empty, control-character-free principal of at most 128 bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_by: Option<String>,
     /// Optional merge policy for multi-writer / update resolution.
     #[serde(default)]
     pub merge_policy: Option<crate::sdk::merge::MergePolicy>,
@@ -374,6 +392,8 @@ impl MemoryInput {
             confidence: None,
             derived_from: None,
             quarantine: false,
+            quarantine_reason: None,
+            quarantine_by: None,
             merge_policy: None,
             dedup_policy: None,
             expected_version: None,
@@ -1339,6 +1359,31 @@ mod tests {
         assert_eq!(input.confidence, None);
         assert_eq!(input.derived_from, None);
         assert!(!input.quarantine, "v1 absent quarantine flag ⇒ false (T1)");
+        assert_eq!(
+            input.quarantine_reason, None,
+            "v1 absent reason ⇒ historical default (T1b)"
+        );
+        assert_eq!(
+            input.quarantine_by, None,
+            "v1 absent applier ⇒ historical default (T1b)"
+        );
+    }
+
+    #[test]
+    fn memory_input_declared_quarantine_stamps_roundtrip() {
+        // T1b (ADR-046 §D5): a caller may declare the reason/applier of a
+        // quarantine entry; both are additive wire fields.
+        let input = MemoryInput {
+            quarantine: true,
+            quarantine_reason: Some("derived_promotion".into()),
+            quarantine_by: Some("system:dream_promote".into()),
+            ..MemoryInput::new("ns", "k", "p")
+        };
+        let json = serde_json::to_string(&input).unwrap();
+        let back: MemoryInput = serde_json::from_str(&json).unwrap();
+        assert!(back.quarantine);
+        assert_eq!(back.quarantine_reason.as_deref(), Some("derived_promotion"));
+        assert_eq!(back.quarantine_by.as_deref(), Some("system:dream_promote"));
     }
 
     #[test]

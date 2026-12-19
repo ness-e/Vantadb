@@ -250,6 +250,57 @@ fn validate_quarantine_reason(reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validate the caller-declared quarantine stamps of a write (T1b, ADR-046
+/// §D5): the reason follows the open code contract above, `policy_match` stays
+/// reserved to admission decisions, and the applier principal must be a
+/// non-empty, control-character-free string of bounded length. Both are
+/// validated whenever declared and consumed only when the write enters
+/// quarantine (write-time flag or admission decision).
+fn validate_quarantine_declaration(input: &MemoryInput, admission_quarantines: bool) -> Result<()> {
+    if let Some(reason) = input.quarantine_reason.as_deref() {
+        validate_quarantine_reason(reason)?;
+        // `policy_match` is the admission's own reason (IA-7): a caller
+        // declaring it without an admission decision would forge the engine's
+        // attribution.
+        if reason == "policy_match" && !admission_quarantines {
+            return Err(Error::Validation {
+                field: "quarantine_reason".into(),
+                reason: "policy_match is reserved for admission decisions".into(),
+            });
+        }
+    }
+    if let Some(by) = input.quarantine_by.as_deref() {
+        if by.trim().is_empty() || by.len() > 128 || by.chars().any(|c| c.is_control()) {
+            return Err(Error::Validation {
+                field: "quarantine_by".into(),
+                reason: "must be a non-empty principal (<= 128 bytes, no control characters) when provided".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The effective `(reason, by)` pair of a quarantine entry (T1/T1b, IA-7): an
+/// admission decision is the engine's own and always wins; otherwise the
+/// caller-declared stamps apply, falling back to the historical defaults of
+/// each write path.
+fn effective_quarantine_stamps<'a>(
+    admission: Option<(&'a str, &'a str)>,
+    input: &'a MemoryInput,
+    default_by: &'a str,
+) -> (&'a str, &'a str) {
+    match admission {
+        Some((reason, by)) => (reason, by),
+        None => (
+            input
+                .quarantine_reason
+                .as_deref()
+                .unwrap_or("explicit_write"),
+            input.quarantine_by.as_deref().unwrap_or(default_by),
+        ),
+    }
+}
+
 /// MEMG-03: carry node-resident graph state that the record→node projection
 /// cannot represent — `edges` and `label_index` — from the node currently
 /// stored under `node.id` (if any) into `node` before an upsert. The record is
@@ -1593,6 +1644,7 @@ impl Embedded {
         validate_namespace(&input.namespace)?;
         validate_key(&input.key)?;
         validate_metadata(&input.metadata)?;
+        validate_quarantine_declaration(&input, admission.quarantine.is_some())?;
         validate_input_vectors_finiteness(
             input.vector.as_deref(),
             input.sparse_vector.as_ref(),
@@ -1685,9 +1737,11 @@ impl Embedded {
             quarantine.at_ms = Some(timestamp);
             // IA-7: an admission `Quarantine` stamps `policy_match` /
             // `system:admission`; the explicit client flag keeps
-            // `explicit_write` / `system:put`. Same four fields as
-            // `enter_quarantine` (reuses `quarantine_review_due_ms`).
-            let (reason, by) = admission_quarantine.unwrap_or(("explicit_write", "system:put"));
+            // `explicit_write` / `system:put` unless the caller declared its
+            // own stamps (T1b). Same four fields as `enter_quarantine`
+            // (reuses `quarantine_review_due_ms`).
+            let (reason, by) =
+                effective_quarantine_stamps(admission_quarantine, &input, "system:put");
             quarantine.reason = Some(reason.to_string());
             quarantine.by = Some(by.to_string());
             quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
@@ -2091,10 +2145,11 @@ impl Embedded {
         // stamps are applied to the record in Stage A.
         let admission_tokens = self.admit_write_batch(&inputs)?;
 
-        for input in &inputs {
+        for (input, admission_token) in inputs.iter().zip(&admission_tokens) {
             validate_namespace(&input.namespace)?;
             validate_key(&input.key)?;
             validate_metadata(&input.metadata)?;
+            validate_quarantine_declaration(input, admission_token.quarantine.is_some())?;
             validate_input_vectors_finiteness(
                 input.vector.as_deref(),
                 input.sparse_vector.as_ref(),
@@ -2158,7 +2213,9 @@ impl Embedded {
         // cleanup after the batch insert), parallel to `records`.
         let mut stale_lineage: Vec<Vec<(u128, &'static str)>> = Vec::with_capacity(inputs.len());
         // SCH-05 review F3: T1 entries of this batch, audited post-commit.
-        let mut entered_quarantine: Vec<(String, String, &'static str)> = Vec::new();
+        // Owned strings: the reason may borrow from the caller-declared
+        // stamps of each input (T1b), which do not outlive the batch loop.
+        let mut entered_quarantine: Vec<(String, String, String)> = Vec::new();
         // FIND-1066: projected quarantine counts for the whole batch, so a
         // batch cannot overshoot the cap between staging and commit.
         let mut quarantine_budget: BTreeMap<String, usize> = BTreeMap::new();
@@ -2221,12 +2278,18 @@ impl Embedded {
                 quarantine.at_ms = Some(timestamp);
                 // IA-7: admission stamps `policy_match` / `system:admission`;
                 // the explicit client flag keeps `explicit_write` /
-                // `system:put_batch`.
-                let (reason, by) = admission_q.unwrap_or(("explicit_write", "system:put_batch"));
+                // `system:put_batch` unless the caller declared its own
+                // stamps (T1b).
+                let (reason, by) =
+                    effective_quarantine_stamps(admission_q, input, "system:put_batch");
                 quarantine.reason = Some(reason.to_string());
                 quarantine.by = Some(by.to_string());
                 quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
-                entered_quarantine.push((input.namespace.clone(), input.key.clone(), reason));
+                entered_quarantine.push((
+                    input.namespace.clone(),
+                    input.key.clone(),
+                    reason.to_string(),
+                ));
             }
 
             let (confidence_class, confidence, derived_from) =
@@ -2386,7 +2449,7 @@ impl Embedded {
                 ns,
                 key,
                 "ok",
-                Some((*reason).to_string()),
+                Some(reason.clone()),
             ));
         }
 
@@ -5510,6 +5573,91 @@ mod tests {
         let stored = memory_record_from_node_include_expired(&node).expect("memory record");
         assert_eq!(stored.quarantined_at_ms, Some(1));
         assert_eq!(stored.payload, "rewritten payload");
+    }
+
+    /// T1b (ADR-046 §D5): the caller-declared reason/applier are stamped on a
+    /// write-time quarantine entry instead of the historical defaults.
+    #[test]
+    fn put_declared_quarantine_stamps_are_persisted() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "declared_quarantine";
+        let record = db
+            .put(MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("derived_promotion".into()),
+                quarantine_by: Some("system:dream_promote".into()),
+                ..MemoryInput::new(ns, "k", "payload")
+            })
+            .expect("put");
+        assert!(record.quarantined_at_ms.is_some());
+        assert_eq!(
+            record.quarantine_reason.as_deref(),
+            Some("derived_promotion")
+        );
+        assert_eq!(
+            record.quarantined_by.as_deref(),
+            Some("system:dream_promote")
+        );
+        assert!(record.quarantine_review_due_ms.is_some());
+    }
+
+    /// T1b (ADR-046 §D5): the batch path stamps the caller-declared
+    /// reason/applier too (its own `system:put_batch` fallback).
+    #[test]
+    fn put_batch_declared_quarantine_stamps_are_persisted() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let records = db
+            .put_batch(vec![MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("derived_promotion".into()),
+                quarantine_by: Some("system:dream_promote".into()),
+                ..MemoryInput::new("declared_batch", "k", "payload")
+            }])
+            .expect("batch");
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].quarantine_reason.as_deref(),
+            Some("derived_promotion")
+        );
+        assert_eq!(
+            records[0].quarantined_by.as_deref(),
+            Some("system:dream_promote")
+        );
+        assert!(records[0].quarantined_at_ms.is_some());
+    }
+
+    /// T1b: `policy_match` is the admission's own attribution; a caller can
+    /// not declare it without an admission decision.
+    #[test]
+    fn put_rejects_reserved_policy_match_without_admission() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let err = db
+            .put(MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("policy_match".into()),
+                ..MemoryInput::new("ns", "k", "payload")
+            })
+            .expect_err("policy_match is reserved for admission");
+        assert!(matches!(err, Error::Validation { ref field, .. } if field == "quarantine_reason"));
+        assert!(db.get("ns", "k").expect("get").is_none());
+    }
+
+    /// T1b boundary: a malformed declared reason is rejected before any write.
+    #[test]
+    fn put_rejects_malformed_declared_quarantine_reason() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let err = db
+            .put(MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("Not Snake".into()),
+                ..MemoryInput::new("ns", "k", "payload")
+            })
+            .expect_err("uppercase/space reason must be rejected");
+        assert!(matches!(err, Error::Validation { ref field, .. } if field == "quarantine_reason"));
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "nothing persisted"
+        );
     }
 
     /// FIND-250 (review round 1): T2 is the documented exit from quarantine,

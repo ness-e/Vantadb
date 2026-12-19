@@ -46,10 +46,12 @@ use thiserror::Error;
 
 use crate::core::abstractions::{MemoryRecord, MemoryType};
 use crate::core::conversation::{sanitize_component, sanitize_key};
-use crate::core::record::l1_writer::{preserved_confidence, put_record_with_options};
+use crate::core::record::l1_writer::{
+    preserved_confidence, put_record_with_options, StoredConfidence,
+};
 use crate::core::record::lifecycle::mark_contradiction;
 use crate::core::record::{l1_namespace, read_session_records, L1Error};
-use vantadb::sdk::DedupPolicy;
+use vantadb::sdk::{ConfidenceClass, DedupPolicy};
 
 // Re-export the canonical contradiction provenance type so dream consumers
 // don't have to reach into MEM-60's lifecycle module.
@@ -95,6 +97,13 @@ pub struct DreamConfig {
     /// Mode for autonomous safe promotion (TEC-18): executes promote_dream_run
     /// and triggers skill extraction when confidence >= 0.85 and 0 contradictions.
     pub auto_promote_safe: bool,
+    /// Quarantine the promotions written as `Derived` (T1b, ADR-046 §D5): the
+    /// promoted record enters quarantine with `reason=derived_promotion` and
+    /// `by=system:dream_promote`, so it is excluded from default retrieval
+    /// until an explicit review (`quarantine_promote`). Default: `true` (the
+    /// ADR-046 §D5 default for dream promotion) — `false` promotes derived
+    /// records directly, which is only safe for trusted runs.
+    pub quarantine_derived_promotions: bool,
 }
 
 impl std::fmt::Debug for DreamConfig {
@@ -107,6 +116,10 @@ impl std::fmt::Debug for DreamConfig {
             )
             .field("run_id_salt", &self.run_id_salt)
             .field("auto_promote_safe", &self.auto_promote_safe)
+            .field(
+                "quarantine_derived_promotions",
+                &self.quarantine_derived_promotions,
+            )
             .finish()
     }
 }
@@ -123,6 +136,7 @@ impl Clone for DreamConfig {
             dreaming_runner: None, // explicit choice: don't share trait objects
             run_id_salt: self.run_id_salt.clone(),
             auto_promote_safe: self.auto_promote_safe,
+            quarantine_derived_promotions: self.quarantine_derived_promotions,
         }
     }
 }
@@ -134,6 +148,7 @@ impl Default for DreamConfig {
             dreaming_runner: None,
             run_id_salt: String::new(),
             auto_promote_safe: false,
+            quarantine_derived_promotions: true,
         }
     }
 }
@@ -160,6 +175,12 @@ impl DreamConfig {
     /// Builder-style override: auto_promote_safe mode (TEC-18).
     pub fn with_auto_promote_safe(mut self, auto: bool) -> Self {
         self.auto_promote_safe = auto;
+        self
+    }
+
+    /// Builder-style override: quarantine of derived promotions (T1b).
+    pub fn with_quarantine_derived_promotions(mut self, quarantine: bool) -> Self {
+        self.quarantine_derived_promotions = quarantine;
         self
     }
 }
@@ -516,11 +537,10 @@ fn millis_to_iso8601(ms: u64) -> String {
 
 /// Scan a session's L1 records (read-only over `l1/<session>`).
 ///
-/// Returns a clone of every record — mutating the returned Vec does not
-/// affect the store. This is the only function in the dream module that
-/// *reads* `l1/<session>` (via the canonical [`read_session_records`] reader,
-/// MEM-11; paged + skips corrupt records); the only *writer* is
-/// `promote_dream_run`, behind an explicit plan + quality gate.
+/// Returns a clone of every record from the recall view (quarantined records
+/// excluded, SCH-05). This is the consolidation input set; promotion planning
+/// uses [`scan_session_records_for_promotion`], which sees quarantined
+/// records too.
 pub fn scan_session_records(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
@@ -532,6 +552,66 @@ pub fn scan_session_records(
     }
     read_session_records(db, session_id)
         .map_err(|e: L1Error| ConsolidationError::Read(e.to_string()))
+}
+
+/// Every record of `l1/<session>` for **promotion planning**, quarantined
+/// records included.
+///
+/// A promotion can itself enter quarantine (T1b on a derived `ADD`), and the
+/// quarantine is sticky until review. Planning against the recall view
+/// (which excludes quarantined records, SCH-05) would make the promoted record
+/// invisible, re-classify it as `ADD` on the next promote and rewrite it
+/// forever (version bump each time) instead of converging to all-`NOOP`; the
+/// supersede quality gate would also reject a target that exists but is held.
+/// `DELETE` stays scoped to the run's `input_ids`, and `build_promotion` keeps
+/// held records out of the plan: a record quarantined after the run is never
+/// destroyed by a promotion.
+fn scan_session_records_for_promotion(
+    db: &vantadb::sdk::Embedded,
+    session_id: &str,
+) -> Result<Vec<MemoryRecord>, ConsolidationError> {
+    if session_id.is_empty() {
+        return Err(ConsolidationError::InvalidSessionId(
+            "session_id must not be empty".into(),
+        ));
+    }
+    let namespace = l1_namespace(session_id);
+    let mut records = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = db
+            .list(
+                &namespace,
+                vantadb::sdk::MemoryListOptions {
+                    limit: 1000,
+                    cursor,
+                    include_quarantined: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| ConsolidationError::Read(e.to_string()))?;
+        for record in page.records {
+            match serde_json::from_str::<MemoryRecord>(&record.payload) {
+                Ok(mut mem) => {
+                    // Same vector hygiene as the L1 reader (shared filter).
+                    mem.vector = crate::core::record::l1_reader::usable_vector_filter(
+                        record.vector.as_deref(),
+                    );
+                    records.push(mem);
+                }
+                // Same best-effort fallback as the L1 reader: a non-envelope
+                // payload (document, ADR) still participates as a record.
+                Err(_) => {
+                    records.push(crate::core::record::l1_reader::sdk_to_memory_record(record))
+                }
+            }
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(records)
 }
 
 /// Namespace for one dream run: `dream/<sanitized_session>/<run_id>`.
@@ -772,7 +852,7 @@ fn build_promotion(
 ) -> Result<(PromotionPlan, DreamRun, Vec<MemoryRecord>), ConsolidationError> {
     let run = load_dream_run(db, session_id, run_id)?
         .ok_or_else(|| ConsolidationError::Read(format!("dream run {run_id} not found")))?;
-    let l1 = scan_session_records(db, session_id)?;
+    let l1 = scan_session_records_for_promotion(db, session_id)?;
     let namespace = l1_namespace(session_id);
 
     let mut consolidated_ids: HashSet<&str> = HashSet::new();
@@ -813,12 +893,38 @@ fn build_promotion(
     // DELETE: records the run scanned but the consolidated view dropped
     // (dedup/merge outcome). Post-run additions — anything outside
     // `input_ids` — are left untouched. Sorted by key for determinism.
+    //
+    // A record held for quarantine review is skipped: the promotion scan sees
+    // quarantined records (so a promoted-and-held record converges to NOOP),
+    // but a hold is not a delete shield in reverse either — the plan keeps the
+    // outcome of HEAD's recall-view plan. T4 (`quarantine_reject`) is the
+    // audited destructive exit.
     let mut deletes: Vec<&MemoryRecord> = l1
         .iter()
         .filter(|r| scanned.contains(r.id.as_str()) && !consolidated_ids.contains(r.id.as_str()))
         .collect();
     deletes.sort_by(|a, b| a.id.cmp(&b.id));
     for record in deletes {
+        let storage_key = sanitize_key(&record.id);
+        // Fail closed: an unreadable stored state is not a licence to delete.
+        match db.get(&namespace, &storage_key) {
+            Ok(Some(stored)) if stored.quarantined_at_ms.is_some() => {
+                tracing::debug!(
+                    record_id = %record.id,
+                    "dream promotion leaves a quarantined record out of the plan"
+                );
+                continue;
+            }
+            Err(e) => {
+                tracing::debug!(
+                    record_id = %record.id,
+                    error = %e,
+                    "dream promotion delete target unreadable; leaving it out of the plan"
+                );
+                continue;
+            }
+            _ => {}
+        }
         ops.push(PromotionOp {
             action: PromotionAction::Delete,
             namespace: namespace.clone(),
@@ -885,6 +991,16 @@ fn build_promotion(
 /// stripped because vectors live on the store node, not inside the payload
 /// (mirrors `l1_writer::put_record`). Without the strip, a record read back
 /// from L1 would compare unequal to the same record before persisting.
+///
+/// The Art. 50 provenance keys and the dream lineage declaration
+/// ([`DERIVED_FROM_METADATA_KEY`]) are annotations of the consolidation, not
+/// content: they never move a record between `NOOP` and `UPDATE`, so
+/// re-promoting an applied run keeps converging to all-`NOOP` even when the
+/// lineage lives only on the engine record (FIND-280).
+///
+/// Declared trade-off: a lineage-only edit is therefore `NOOP` (it is not
+/// promoted), and an `Asserted` record that lost its parents cannot be
+/// re-promoted to `Derived` by declaration alone.
 fn canonical_payload(record: &MemoryRecord) -> Result<String, ConsolidationError> {
     let mut stripped = record.clone();
     stripped.vector = None;
@@ -893,12 +1009,87 @@ fn canonical_payload(record: &MemoryRecord) -> Result<String, ConsolidationError
         map.remove("synthesizer_model");
         map.remove("confidence_score");
         map.remove("prompt_hash");
+        map.remove(DERIVED_FROM_METADATA_KEY);
         if map.is_empty() {
             stripped.metadata = serde_json::Value::Null;
         }
     }
     serde_json::to_string(&stripped)
         .map_err(|e| ConsolidationError::Store(format!("serialize record {}: {e}", record.id)))
+}
+
+/// Metadata key a [`Dreamer`] uses to declare the L1 parent record ids of a
+/// consolidated record it synthesized (`{"derived_from": ["m_a", "m_b"]}`).
+///
+/// Declared, never inferred (V1/V4): the promotion only writes the record as
+/// `Derived` when it carries this declaration, and a declaration whose parents
+/// do not all resolve in `l1/<session>` degrades the write to `Asserted`
+/// instead of failing it. Same lineage channel already used by the scene,
+/// persona and profile writers (`l1_writer::declared_parents`).
+///
+/// Applied on `ADD` only (a record new in L1): an `UPDATE` keeps the class
+/// already stored on the node (FIND-658), so a declaration on an existing
+/// record never re-classifies or quarantines it.
+pub const DERIVED_FROM_METADATA_KEY: &str = "derived_from";
+
+/// Parent ids a consolidated record declares for itself, deduplicated in
+/// declaration order (empty = no declared lineage).
+fn declared_derived_from(record: &MemoryRecord) -> Vec<String> {
+    let mut parents: Vec<String> = Vec::new();
+    if let Some(items) = record
+        .metadata
+        .get(DERIVED_FROM_METADATA_KEY)
+        .and_then(|v| v.as_array())
+    {
+        for item in items.iter().filter_map(|v| v.as_str()) {
+            if !item.is_empty() && !parents.iter().any(|seen| seen == item) {
+                parents.push(item.to_string());
+            }
+        }
+    }
+    parents
+}
+
+/// Resolve a declared lineage against the current `l1/<session>` state.
+///
+/// Parent ids are normalized to their **storage key** (`sanitize_key`, the key
+/// `l1_writer` persists records under) before resolving and before being
+/// returned: the core resolves `derived_from` entries verbatim against the
+/// namespace, so a raw id with `/`, `:` or spaces would never match its record
+/// (silent degradation to `Asserted`) or would leave a parent list that does
+/// not address the stored keys.
+///
+/// `Some(parents)` only when every declared parent still exists: a partial set
+/// would compute the derived score (V2) over the wrong parent set. Any
+/// missing/unreadable parent ⇒ `None` (the write degrades to `Asserted`,
+/// never fails).
+fn resolvable_declared_parents(
+    db: &vantadb::sdk::Embedded,
+    namespace: &str,
+    record: &MemoryRecord,
+) -> Option<Vec<String>> {
+    let mut parents: Vec<String> = Vec::new();
+    for parent in declared_derived_from(record) {
+        let storage_key = sanitize_key(&parent);
+        if !parents.contains(&storage_key) {
+            parents.push(storage_key);
+        }
+    }
+    if parents.is_empty() {
+        return None;
+    }
+    let all_present = parents
+        .iter()
+        .all(|parent| matches!(db.get(namespace, parent), Ok(Some(_))));
+    if all_present {
+        Some(parents)
+    } else {
+        tracing::debug!(
+            record_id = %record.id,
+            "declared dream lineage has parents missing from l1; degrading to asserted"
+        );
+        None
+    }
 }
 
 /// Classify why an `UPDATE` exists (first match wins): supersede pointer >
@@ -933,10 +1124,25 @@ fn classify_update(
 /// re-running converges (each re-run applies only the remaining diffs).
 /// Re-promoting an already-applied run returns an all-`NOOP` plan and writes
 /// nothing.
+///
+/// Uses [`DreamConfig::default`] (derived promotions quarantined, T1b ON).
+/// Hosts that need other promotion policy call
+/// [`promote_dream_run_with_config`].
 pub fn promote_dream_run(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
     run_id: &str,
+) -> Result<PromotionPlan, ConsolidationError> {
+    promote_dream_run_with_config(db, session_id, run_id, &DreamConfig::default())
+}
+
+/// [`promote_dream_run`] with an explicit [`DreamConfig`] for the promotion
+/// policy (`quarantine_derived_promotions`, T1b).
+pub fn promote_dream_run_with_config(
+    db: &vantadb::sdk::Embedded,
+    session_id: &str,
+    run_id: &str,
+    config: &DreamConfig,
 ) -> Result<PromotionPlan, ConsolidationError> {
     let (plan, run, l1) = build_promotion(db, session_id, run_id)?;
     let namespace = l1_namespace(session_id);
@@ -973,7 +1179,13 @@ pub fn promote_dream_run(
                 // record first so we preserve its stored `confidence`,
                 // `confidence_class`, and `derived_from` lineage instead of
                 // resetting to `Asserted` / `default_confidence()`.
-                let confidence_override = if op.action == PromotionAction::Update {
+                //
+                // FIND-280: on `Add`, a record the Dreamer synthesized with a
+                // declared lineage is written `Derived` (MGR-12 §3.4, V1) with
+                // no declared score (D4b) and, by default, quarantined as a
+                // derived promotion (T1b, ADR-046 §D5) so it is reviewed before
+                // it can be recalled.
+                let mut confidence_override = if op.action == PromotionAction::Update {
                     match db.get(&namespace, &storage_key) {
                         Ok(Some(stored)) => Some(preserved_confidence(db, &namespace, &stored)),
                         Ok(None) => None,
@@ -989,6 +1201,19 @@ pub fn promote_dream_run(
                 } else {
                     None
                 };
+                let mut quarantine = None;
+                if op.action == PromotionAction::Add {
+                    if let Some(parents) = resolvable_declared_parents(db, &namespace, &stripped) {
+                        confidence_override = Some(StoredConfidence {
+                            class: ConfidenceClass::Derived,
+                            score: None,
+                            derived_from: Some(parents),
+                        });
+                        if config.quarantine_derived_promotions {
+                            quarantine = Some(("derived_promotion", "system:dream_promote"));
+                        }
+                    }
+                }
                 // FIND-658 (sibling of MEMG-27): write-first UPSERT with
                 // `DedupPolicy::Off` — never `db.delete` before `put_record`.
                 // `FIND-190` (`src/storage/engine/insert.rs`) already invalidates
@@ -997,15 +1222,44 @@ pub fn promote_dream_run(
                 // lineage intact. `DedupPolicy::Off` prevents FastGate
                 // `NoopReinforce` from silently swallowing promoted records
                 // whose embeddings are >= 0.92 cosine to live targets.
-                put_record_with_options(
+                match put_record_with_options(
                     db,
                     &namespace,
                     &stripped,
-                    vector,
+                    vector.clone(),
                     confidence_override,
                     Some(DedupPolicy::Off),
-                )
-                .map_err(|e| ConsolidationError::Store(format!("promote upsert: {e}")))?;
+                    quarantine,
+                ) {
+                    Ok(_) => {}
+                    // FIND-280 pre-mortem: a parent deleted between the
+                    // resolvability filter and the write must degrade the
+                    // promotion to `Asserted`, never fail it (the rejected
+                    // write committed nothing: V1 validation runs before any
+                    // mutation).
+                    Err(L1Error::Vanta(vantadb::error::Error::Validation {
+                        ref field,
+                        ref reason,
+                    })) if field == "derived_from" && reason.contains("not found") => {
+                        tracing::warn!(
+                            record_id = %op.key,
+                            "dream promotion parents vanished mid-write; degrading to asserted"
+                        );
+                        put_record_with_options(
+                            db,
+                            &namespace,
+                            &stripped,
+                            vector,
+                            None,
+                            Some(DedupPolicy::Off),
+                            None,
+                        )
+                        .map_err(|e| ConsolidationError::Store(format!("promote upsert: {e}")))?;
+                    }
+                    Err(e) => {
+                        return Err(ConsolidationError::Store(format!("promote upsert: {e}")))
+                    }
+                }
                 written_keys.insert(storage_key);
                 written += 1;
             }
@@ -1174,7 +1428,9 @@ pub fn consolidate_session(
             (sum_priority as f64) / (run.consolidated.len() as f64 * 100.0)
         };
 
-        if avg_confidence >= 0.85 && promote_dream_run(db, session_id, &run.run_id).is_ok() {
+        if avg_confidence >= 0.85
+            && promote_dream_run_with_config(db, session_id, &run.run_id, config).is_ok()
+        {
             trigger_skill_extraction_cascade(db, session_id);
         }
     }
@@ -1508,5 +1764,286 @@ mod tests {
         let out = d.consolidate(records.clone(), &ctx).expect("identity");
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "a");
+    }
+
+    // ── FIND-280: derived promotion + T1b quarantine ────────────────────
+
+    fn open_db() -> vantadb::sdk::Embedded {
+        vantadb::sdk::Embedded::open_with_config(vantadb::config::Config::in_memory())
+            .expect("open in-memory db")
+    }
+
+    /// Seed one real L1 record whose payload is a [`MemoryRecord`]. The key is
+    /// the storage key (`sanitize_key`), exactly like `l1_writer` persists it.
+    fn seed_l1(db: &vantadb::sdk::Embedded, session: &str, id: &str) {
+        let record = rec(
+            id,
+            "ui",
+            &format!("content {id}"),
+            80,
+            "2026-08-20T10:00:00.000Z",
+        );
+        db.put(vantadb::sdk::MemoryInput {
+            namespace: l1_namespace(session),
+            key: sanitize_key(id),
+            payload: serde_json::to_string(&record).expect("serialize"),
+            ..Default::default()
+        })
+        .expect("seed l1");
+    }
+
+    /// Dreamer that appends one synthesized record declaring `parents`.
+    struct LineageDreamer {
+        parents: Vec<String>,
+    }
+
+    impl Dreamer for LineageDreamer {
+        fn label(&self) -> &str {
+            "lineage"
+        }
+        fn consolidate(
+            &self,
+            mut records: Vec<MemoryRecord>,
+            _ctx: &DreamContext,
+        ) -> Result<Vec<MemoryRecord>, String> {
+            let mut child = records
+                .first()
+                .cloned()
+                .ok_or_else(|| "no inputs".to_string())?;
+            child.id = "m_child".into();
+            child.content = "synthesis of the session".into();
+            child.metadata = json!({ DERIVED_FROM_METADATA_KEY: self.parents });
+            records.push(child);
+            Ok(records)
+        }
+    }
+
+    fn run_with_lineage(
+        db: &vantadb::sdk::Embedded,
+        session: &str,
+        parents: &[&str],
+        config: DreamConfig,
+    ) -> DreamRun {
+        let dreamer = LineageDreamer {
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+        };
+        let config = config
+            .with_run_id_salt("find280")
+            .with_dreamer(Box::new(dreamer));
+        consolidate_session(db, session, 1_000_000, 0, &config).expect("consolidate")
+    }
+
+    #[test]
+    fn derived_promotion_is_quarantined_with_declared_lineage() {
+        let db = open_db();
+        let session = "sess-280";
+        seed_l1(&db, session, "m_p1");
+        seed_l1(&db, session, "m_p2");
+        let run = run_with_lineage(&db, session, &["m_p1", "m_p2"], DreamConfig::default());
+
+        let plan = promote_dream_run(&db, session, &run.run_id).expect("promote");
+        assert!(
+            plan.ops
+                .iter()
+                .any(|op| op.action == PromotionAction::Add && op.key == "m_child"),
+            "the synthesized record is an ADD"
+        );
+
+        let stored = db
+            .get(&l1_namespace(session), "m_child")
+            .expect("get promoted")
+            .expect("promoted record");
+        assert_eq!(stored.confidence_class, ConfidenceClass::Derived);
+        assert_eq!(
+            stored.derived_from,
+            vec!["m_p1".to_string(), "m_p2".to_string()]
+        );
+        assert_eq!(
+            stored.quarantine_reason.as_deref(),
+            Some("derived_promotion"),
+            "T1b default ON"
+        );
+        assert_eq!(
+            stored.quarantined_by.as_deref(),
+            Some("system:dream_promote")
+        );
+        assert!(stored.quarantined_at_ms.is_some());
+        assert!(stored.quarantine_review_due_ms.is_some());
+
+        // Convergence while the record is HELD: the promotion plan must see
+        // quarantined records, or it would re-classify the promoted key as ADD
+        // and rewrite it (version bump) on every promote. The plan is
+        // all-NOOP and L1 stays byte-identical, gate ON, no review yet.
+        let again = promote_dream_run(&db, session, &run.run_id).expect("re-promote");
+        assert_eq!(
+            again.counts().writes(),
+            0,
+            "second apply converges to all-NOOP (lineage excluded from the diff): {:?}",
+            again.ops
+        );
+        let after = db
+            .get(&l1_namespace(session), "m_child")
+            .expect("get")
+            .expect("record");
+        assert_eq!(after.version, stored.version, "no rewrite while held");
+        assert_eq!(after.updated_at_ms, stored.updated_at_ms);
+        assert_eq!(after.quarantined_at_ms, stored.quarantined_at_ms);
+
+        // T2 is the documented exit; after the review it still converges.
+        db.quarantine_promote(&l1_namespace(session), "m_child")
+            .expect("review promotes the quarantined record");
+        let reviewed = promote_dream_run(&db, session, &run.run_id).expect("re-promote");
+        assert_eq!(reviewed.counts().writes(), 0);
+    }
+
+    #[test]
+    fn legacy_run_json_replays_with_serde_defaults() {
+        // A run.json written before the optional fields existed (no input_ids,
+        // merged_ids, contradicted_ids, normalized_count nor consolidated)
+        // deserializes and promotes as an empty plan: the replay contract.
+        let db = open_db();
+        let session = "sess-280-replay";
+        let legacy = r#"{"run_id":"run-legacy","session_id":"sess-280-replay",
+            "started_at_ms":1,"ended_at_ms":2,"inputs_scanned":0,
+            "runner_label":"none","consolidated":[]}"#;
+        db.put(vantadb::sdk::MemoryInput {
+            namespace: dream_namespace(session, "run-legacy"),
+            key: "run.json".into(),
+            payload: legacy.into(),
+            ..Default::default()
+        })
+        .expect("seed legacy run.json");
+
+        let run = load_dream_run(&db, session, "run-legacy")
+            .expect("load")
+            .expect("legacy run parses");
+        assert!(run.input_ids.is_empty());
+        assert!(run.consolidated.is_empty());
+        let plan = promote_dream_run(&db, session, "run-legacy").expect("promote");
+        assert_eq!(plan.counts().writes(), 0);
+    }
+
+    #[test]
+    fn derived_promotion_resolves_parents_by_storage_key() {
+        // L1 records are persisted under `sanitize_key(id)`; a declared parent
+        // with `/` or `:` must resolve to its storage key (and be persisted as
+        // one), not degrade silently.
+        let db = open_db();
+        let session = "sess-280-sanitize";
+        seed_l1(&db, session, "m:weird/parent");
+        assert_eq!(sanitize_key("m:weird/parent"), "m_weird_parent");
+
+        let run = run_with_lineage(&db, session, &["m:weird/parent"], DreamConfig::default());
+        promote_dream_run(&db, session, &run.run_id).expect("promote");
+        let stored = db
+            .get(&l1_namespace(session), "m_child")
+            .expect("get")
+            .expect("record");
+        assert_eq!(stored.confidence_class, ConfidenceClass::Derived);
+        assert_eq!(stored.derived_from, vec!["m_weird_parent".to_string()]);
+        assert!(stored.quarantined_at_ms.is_some());
+    }
+
+    #[test]
+    fn derived_promotion_without_gate_is_not_quarantined() {
+        let db = open_db();
+        let session = "sess-280-off";
+        seed_l1(&db, session, "m_p1");
+        let config = DreamConfig::default().with_quarantine_derived_promotions(false);
+        let run = run_with_lineage(&db, session, &["m_p1"], config.clone());
+
+        promote_dream_run_with_config(&db, session, &run.run_id, &config).expect("promote");
+        let stored = db
+            .get(&l1_namespace(session), "m_child")
+            .expect("get")
+            .expect("record");
+        assert_eq!(stored.confidence_class, ConfidenceClass::Derived);
+        assert_eq!(stored.derived_from, vec!["m_p1".to_string()]);
+        assert!(
+            stored.quarantined_at_ms.is_none(),
+            "gate OFF promotes without quarantine"
+        );
+        assert_eq!(stored.quarantine_reason, None);
+    }
+
+    #[test]
+    fn derived_promotion_with_missing_parent_degrades_to_asserted() {
+        let db = open_db();
+        let session = "sess-280-missing";
+        seed_l1(&db, session, "m_p1");
+        // `m_ghost` does not exist: a partial parent set would compute the
+        // score over the wrong set (V2), so the write degrades entirely.
+        let run = run_with_lineage(&db, session, &["m_p1", "m_ghost"], DreamConfig::default());
+
+        promote_dream_run(&db, session, &run.run_id).expect("promotion never fails on lineage");
+        let stored = db
+            .get(&l1_namespace(session), "m_child")
+            .expect("get")
+            .expect("record");
+        assert_eq!(stored.confidence_class, ConfidenceClass::Asserted);
+        assert!(stored.derived_from.is_empty());
+        assert!(stored.quarantined_at_ms.is_none());
+    }
+
+    #[test]
+    fn promotion_without_declared_lineage_stays_asserted() {
+        let db = open_db();
+        let session = "sess-280-plain";
+        seed_l1(&db, session, "m_p1");
+        let run = run_with_lineage(&db, session, &[], DreamConfig::default());
+
+        promote_dream_run(&db, session, &run.run_id).expect("promote");
+        let stored = db
+            .get(&l1_namespace(session), "m_child")
+            .expect("get")
+            .expect("record");
+        assert_eq!(stored.confidence_class, ConfidenceClass::Asserted);
+        assert!(stored.derived_from.is_empty());
+        assert!(stored.quarantined_at_ms.is_none());
+    }
+
+    #[test]
+    fn promotion_never_deletes_a_record_quarantined_after_the_run() {
+        struct DropDreamer;
+        impl Dreamer for DropDreamer {
+            fn label(&self) -> &str {
+                "drop"
+            }
+            fn consolidate(
+                &self,
+                records: Vec<MemoryRecord>,
+                _ctx: &DreamContext,
+            ) -> Result<Vec<MemoryRecord>, String> {
+                // Dedup outcome: the record disappears from the view.
+                Ok(records.into_iter().filter(|r| r.id != "m_drop").collect())
+            }
+        }
+        let db = open_db();
+        let session = "sess-280-del";
+        seed_l1(&db, session, "m_keep");
+        seed_l1(&db, session, "m_drop");
+        let config = DreamConfig::default()
+            .with_run_id_salt("drop")
+            .with_dreamer(Box::new(DropDreamer));
+        let run = consolidate_session(&db, session, 1_000_000, 0, &config).expect("consolidate");
+
+        // The hold arrives AFTER the run: the record is in `input_ids` and in
+        // the (quarantine-inclusive) promotion scan, but it is under review.
+        db.quarantine_apply(&l1_namespace(session), "m_drop", Some("policy_match"))
+            .expect("hold after run");
+
+        let plan = promote_dream_run(&db, session, &run.run_id).expect("promote");
+        assert!(
+            !plan
+                .ops
+                .iter()
+                .any(|op| op.action == PromotionAction::Delete && op.key == "m_drop"),
+            "a held record is never a delete target: {:?}",
+            plan.ops
+        );
+        assert!(db
+            .get(&l1_namespace(session), "m_drop")
+            .expect("get")
+            .is_some());
     }
 }

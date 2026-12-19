@@ -419,21 +419,70 @@ fn parse_yaml_scalar(v: &str) -> serde_json::Value {
 /// `record_from_export_line` → [`Embedded::import_records`] (ADR-046 §D7) — so
 /// the validity window, confidence, derivation and quarantine state round-trip
 /// verbatim and every write is validated at the core boundary.
+///
+/// Uniform compatible default: no import-level quarantine (D5e). See
+/// [`import_md_dir_with_options`] for T1c.
 pub fn import_md_dir(db: &Embedded, dir: &Path) -> Result<SeedCounts, MdImportError> {
+    import_md_dir_with_options(db, dir, MdImportOptions::default())
+}
+
+/// Options of one [`import_md_dir_with_options`] run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MdImportOptions {
+    /// Quarantine every imported record that does not already carry quarantine
+    /// state (T1c, ADR-046 §D5): entries are stamped `unreviewed_import` by
+    /// `system:import`. Default `false` (D5e: the uniform import default; opt in
+    /// for files of untrusted origin).
+    pub quarantine: bool,
+}
+
+/// [`import_md_dir`] with explicit options (T1c, ADR-046 §D5).
+///
+/// `options.quarantine = true` marks every imported record that does not
+/// already carry quarantine state as `unreviewed_import` / `system:import`, so
+/// the content is excluded from default retrieval until an explicit review
+/// (`quarantine_promote`). A record already held for another reason keeps its
+/// existing stamps (sticky, I2); a record whose MD projection is unchanged is
+/// skipped, unless this run quarantines it (T1c).
+///
+/// Not re-exported from `seed` (the module path is public:
+/// `seed::md_import::import_md_dir_with_options`); `vanta-seed` adopts the flag
+/// separately.
+pub fn import_md_dir_with_options(
+    db: &Embedded,
+    dir: &Path,
+    options: MdImportOptions,
+) -> Result<SeedCounts, MdImportError> {
     let mut counts = SeedCounts::default();
     let mut changed: Vec<MemoryRecord> = Vec::new();
     let mut links: Vec<String> = Vec::new();
     walk(dir, &mut |path| {
         let parsed = parse_md_file(path)?;
         links.extend(parsed.links.iter().cloned());
-        let candidate = parsed.record;
+        let mut candidate = parsed.record;
         // Idempotency: compare the full MD projection against the stored
         // record. Vectors are excluded because the MD format does not carry
         // them (re-importing must not wipe an existing vector).
         if let Some(existing) = db.get(&candidate.namespace, &candidate.key)? {
-            if same_projection(&existing, &candidate) {
+            // A held record is only "unchanged" when this run would not have
+            // quarantined it: the import-level option is also effective on a
+            // tree that was already imported (otherwise "quarantine every
+            // imported record" would silently do nothing on the second run).
+            let wants_quarantine = options.quarantine && existing.quarantined_at_ms.is_none();
+            if same_projection(&existing, &candidate) && !wants_quarantine {
                 counts.unchanged += 1;
                 return Ok(());
+            }
+            // Sticky quarantine (I2): when the file declares no quarantine
+            // state of its own, the rewrite carries the stored one. Otherwise
+            // the import-level option would stamp `unreviewed_import` over
+            // (say) a `policy_match` admission hold. A file that DOES declare
+            // state is the v2 exact transport and keeps it verbatim.
+            if candidate.quarantined_at_ms.is_none() {
+                candidate.quarantined_at_ms = existing.quarantined_at_ms;
+                candidate.quarantine_reason = existing.quarantine_reason;
+                candidate.quarantined_by = existing.quarantined_by;
+                candidate.quarantine_review_due_ms = existing.quarantine_review_due_ms;
             }
         }
         changed.push(candidate);
@@ -443,9 +492,17 @@ pub fn import_md_dir(db: &Embedded, dir: &Path) -> Result<SeedCounts, MdImportEr
     if !changed.is_empty() {
         // `import_records` validates each record (class/confidence/window/
         // node id, ADR-046 §D4b) and rebuilds derived + text indexes.
-        let report = db.import_records(changed, false)?;
+        let report = db.import_records(changed, options.quarantine)?;
         counts.created += report.inserted as usize;
         counts.updated += report.updated as usize;
+        if report.quarantined > 0 {
+            // `SeedCounts` has no quarantine counter: the per-record state and
+            // this log line are the audit trail.
+            tracing::info!(
+                quarantined = report.quarantined,
+                "md import quarantined records as unreviewed_import"
+            );
+        }
         if report.errors > 0 {
             return Err(MdImportError::Validation(format!(
                 "{} record(s) failed validation during md import",
@@ -468,6 +525,12 @@ pub fn import_md_dir(db: &Embedded, dir: &Path) -> Result<SeedCounts, MdImportEr
 
 /// True when the stored record and the MD-derived candidate describe the same
 /// state once the non-MD fields (vectors) are zeroed.
+///
+/// The quarantine fields are projected through the sticky rule (I2) the import
+/// actually applies: a candidate that declares no quarantine state leaves the
+/// stored state untouched, so it must compare equal to it. Without this, a
+/// record quarantined by a previous import would differ from its own MD
+/// projection forever and be rewritten (reported `updated`) on every run.
 fn same_projection(existing: &MemoryRecord, candidate: &MemoryRecord) -> bool {
     let mut a = existing.clone();
     let mut b = candidate.clone();
@@ -475,6 +538,12 @@ fn same_projection(existing: &MemoryRecord, candidate: &MemoryRecord) -> bool {
     a.sparse_vector = None;
     b.vector = None;
     b.sparse_vector = None;
+    if b.quarantined_at_ms.is_none() {
+        a.quarantined_at_ms = None;
+        a.quarantine_reason = None;
+        a.quarantined_by = None;
+        a.quarantine_review_due_ms = None;
+    }
     a == b
 }
 
@@ -575,6 +644,117 @@ mod tests {
         let (payload, links) = split_related_block(body);
         assert_eq!(payload, body);
         assert!(links.is_empty());
+    }
+
+    #[test]
+    fn import_md_dir_with_options_marks_unreviewed_import() {
+        let db = open_db();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let md = "---\n{\"schema_version\":2,\"namespace\":\"ns\",\"key\":\"k1\",\
+\"version\":1,\"node_id\":\"0\",\"created_at_ms\":1000,\"updated_at_ms\":1000,\
+\"metadata\":{},\"valid_at_ms\":1000,\"confidence_class\":\"Asserted\",\
+\"confidence\":1.0,\"derived_from\":[]}\n---\n\nuntrusted body\n";
+        write_md(tmp.path(), "ns/k1.md", md);
+
+        let counts =
+            import_md_dir_with_options(&db, tmp.path(), MdImportOptions { quarantine: true })
+                .expect("import");
+        assert_eq!(counts.created, 1);
+
+        let got = db.get("ns", "k1").expect("get").expect("exists");
+        assert_eq!(
+            got.quarantine_reason.as_deref(),
+            Some("unreviewed_import"),
+            "T1c stamp"
+        );
+        assert_eq!(got.quarantined_by.as_deref(), Some("system:import"));
+        assert!(got.quarantined_at_ms.is_some());
+        assert!(got.quarantine_review_due_ms.is_some());
+
+        // Second run: the quarantined record still matches its MD projection
+        // (sticky projection), so the import is a no-op, not a rewrite.
+        let again =
+            import_md_dir_with_options(&db, tmp.path(), MdImportOptions { quarantine: true })
+                .expect("re-import");
+        assert_eq!(again.unchanged, 1);
+        assert_eq!(again.updated, 0, "quarantine state is not an MD projection");
+
+        // The default 2-arg entry keeps D5e (no quarantine).
+        let db2 = open_db();
+        import_md_dir(&db2, tmp.path()).expect("default import");
+        let plain = db2.get("ns", "k1").expect("get").expect("exists");
+        assert!(plain.quarantined_at_ms.is_none(), "D5e default");
+    }
+
+    #[test]
+    fn import_md_dir_quarantine_applies_to_already_imported_records() {
+        // The import-level option is not import-time only: a tree imported
+        // plainly and later judged untrusted is still quarantined once, and
+        // the run after that is a no-op again.
+        let db = open_db();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let md = "---\n{\"schema_version\":2,\"namespace\":\"ns\",\"key\":\"k2\",\
+\"version\":1,\"node_id\":\"0\",\"created_at_ms\":1000,\"updated_at_ms\":1000,\
+\"metadata\":{},\"valid_at_ms\":1000,\"confidence_class\":\"Asserted\",\
+\"confidence\":1.0,\"derived_from\":[]}\n---\n\nbody\n";
+        write_md(tmp.path(), "ns/k2.md", md);
+
+        import_md_dir(&db, tmp.path()).expect("plain import");
+        assert!(
+            db.get("ns", "k2")
+                .expect("get")
+                .expect("exists")
+                .quarantined_at_ms
+                .is_none(),
+            "plain import keeps D5e"
+        );
+
+        let counts =
+            import_md_dir_with_options(&db, tmp.path(), MdImportOptions { quarantine: true })
+                .expect("quarantine import");
+        assert_eq!(counts.updated, 1);
+        let held = db.get("ns", "k2").expect("get").expect("exists");
+        assert_eq!(held.quarantine_reason.as_deref(), Some("unreviewed_import"));
+        assert_eq!(held.quarantined_by.as_deref(), Some("system:import"));
+
+        let again =
+            import_md_dir_with_options(&db, tmp.path(), MdImportOptions { quarantine: true })
+                .expect("re-import");
+        assert_eq!(again.unchanged, 1);
+        assert_eq!(again.updated, 0);
+    }
+
+    #[test]
+    fn import_md_dir_preserves_existing_quarantine_stamps() {
+        let db = open_db();
+        db.put(vantadb::sdk::MemoryInput::new("ns", "held", "old body"))
+            .expect("seed");
+        db.quarantine_apply("ns", "held", Some("policy_match"))
+            .expect("admission-style hold");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let md = "---\n{\"schema_version\":2,\"namespace\":\"ns\",\"key\":\"held\",\
+\"version\":1,\"node_id\":\"0\",\"created_at_ms\":1000,\"updated_at_ms\":1000,\
+\"metadata\":{},\"valid_at_ms\":1000,\"confidence_class\":\"Asserted\",\
+\"confidence\":1.0,\"derived_from\":[]}\n---\n\nnew body from md\n";
+        write_md(tmp.path(), "ns/held.md", md);
+
+        let counts =
+            import_md_dir_with_options(&db, tmp.path(), MdImportOptions { quarantine: true })
+                .expect("import");
+        assert_eq!(counts.updated, 1, "payload changed");
+
+        let after = db.get("ns", "held").expect("get").expect("exists");
+        assert_eq!(after.payload, "new body from md");
+        assert_eq!(
+            after.quarantine_reason.as_deref(),
+            Some("policy_match"),
+            "an existing hold keeps its stamps (sticky, I2)"
+        );
+        assert_eq!(
+            after.quarantined_by.as_deref(),
+            Some("system:quarantine_apply")
+        );
     }
 
     #[test]
