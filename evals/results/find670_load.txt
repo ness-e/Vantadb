@@ -1,0 +1,6 @@
+==== P1 encrypted=False exit=0 wall_s=242.7 BEFORE cpu_pct=0 foreign_build_procs=0 free_gb=12.26 AFTER cpu_pct=27 foreign_build_procs=0 free_gb=12.4
+==== E1 encrypted=True exit=0 wall_s=247.4 BEFORE cpu_pct=28 foreign_build_procs=0 free_gb=12.4 AFTER cpu_pct=36 foreign_build_procs=0 free_gb=12.49
+==== P2 encrypted=False exit=0 wall_s=355.3 BEFORE cpu_pct=19 foreign_build_procs=0 free_gb=12.57 AFTER cpu_pct=46 foreign_build_procs=0 free_gb=12.3
+==== E2 encrypted=True exit=0 wall_s=416.3 BEFORE cpu_pct=29 foreign_build_procs=0 free_gb=12.51 AFTER cpu_pct=31 foreign_build_procs=2 free_gb=11.99
+==== P3 exe=.\evals\results\find670_plain.exe exit=0 wall_s=130.8 BEFORE cpu_pct=24 foreign_build_procs=0 free_gb=12.55 AFTER cpu_pct=26 foreign_build_procs=2 free_gb=12.39
+==== E3 exe=.\evals\results\find670_enc.exe exit=0 wall_s=124.2 BEFORE cpu_pct=23 foreign_build_procs=2 free_gb=12.4 AFTER cpu_pct=54 foreign_build_procs=4 free_gb=11.34

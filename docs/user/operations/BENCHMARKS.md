@@ -3428,6 +3428,120 @@ se ejecuta con un comando, imprime sus propios contadores (`samples`, `batch`, `
 p99 se va a 50 µs (techo flojo: sólo caza un cambio de primitiva, no jitter). El techo no es la
 medición; la medición es la tabla de arriba.
 
+### 22.10 The mirror re-measured, 2026-12-19 — the read path is at parity and cold start is attributed (`FIND-670`)
+
+> **Source of truth:** `benches/encrypted_p99.rs` (`ENCRYPTED_P99_PROBE=1`), the driver
+> [`evals/results/find670_run.ps1`](../../../evals/results/find670_run.ps1), the consolidation
+> [`evals/results/find670_consolidate.mjs`](../../../evals/results/find670_consolidate.mjs) and the artifact
+> [`evals/results/encrypted_p99_2026-12-19_find670.json`](../../../evals/results/encrypted_p99_2026-12-19_find670.json).
+
+§22.5 published +31.12 / +49.94 / +92.29 % with a noisy box and an **inconclusive** band test; §22.8
+showed the mirror puts the encrypted side at parity but could only afford **two** pairs at 3-97 %
+load. This section re-runs the fixed **3+3** protocol of §22.4/§22.5 on the post-mirror tree, records
+the box's load per run, and attributes what is left.
+
+**Command** (Regla 11; one invocation = one run, interleaved P1 E1 P2 E2 P3 E3):
+
+```powershell
+$env:ENCRYPTED_P99_SCALE = "25000"; $env:ENCRYPTED_P99_RUNS = "1"; $env:ENCRYPTED_P99_PROBE = "1"
+evals/results/find670_run.ps1 -Tag P1                     # plaintext
+evals/results/find670_run.ps1 -Tag E1 -Encrypted          # --features encryption
+
+# P3/E3: the two binaries copied aside and run with --bench (alternating features made
+# cargo rebuild the crate on every invocation; §22.4 already ran the exes directly):
+$env:ENCRYPTED_P99_SCALE = "25000"; $env:ENCRYPTED_P99_RUNS = "1"; $env:ENCRYPTED_P99_PROBE = "1"
+$env:ENCRYPTED_P99_OUT = "evals/results/find670_P3.results.txt"; evals/results/find670_plain.exe --bench
+$env:ENCRYPTED_P99_OUT = "evals/results/find670_E3.results.txt"; evals/results/find670_enc.exe   --bench
+```
+
+**Environment** (Regla 11):
+
+| Field | Value |
+| :--- | :--- |
+| Date | **2026-12-19 02:57 → ~03:25** (−04:00) |
+| OS | Windows 11 Pro 10.0.26200 (`x86_64-pc-windows-msvc`) |
+| CPU / RAM | 12th Gen Intel Core i5-1235U (10c/12t) · 31.78 GB (11.3-12.6 GB free) |
+| Toolchain | rustc 1.95.0 (59807616e) / cargo 1.95.0 |
+| Profile | `bench` = release (`opt-level 3`, `lto = "thin"`, `codegen-units = 1`) + `debug = 1` |
+| Dataset | GloVe-100, 25 000 × 100d, 1 000 queries, `top_k = 10` |
+| Commit | `731bfdb04` (develop) |
+| Binaries | plaintext `sha256 AAABDA09…` · encrypted `sha256 2103B519…` (same source, only the feature differs) |
+| Config | `Config::default()` + `with_encryption(<hex 32 B>)` + `with_flush_threshold(1000)` |
+| Self-checks | `mode=plaintext wal_version=Some(3)` / `mode=encrypted wal_version=Some(5)`, `hits=10`, `ram_bound=ok`, `exit=0` in **all six** |
+| Load (per run, before → after; two instant samples per run, **not** during it) | P1 0→27 % · E1 28→36 % · P2 19→46 % · E2 29→31 % (2 build procs appear) · P3 24→26 % (2) · E3 23→54 % (4). **The box was never silent**: the samples span 0-54 % CPU and foreign builds appear during the last three runs. |
+
+#### 22.10.1 Results — 3+3 interleaved
+
+| Metric | Plaintext (min / **med** / max) | Encrypted (min / **med** / max) | Δ of the **medians** | Paired Δ (P1/E1, P2/E2, P3/E3) |
+| :--- | :---: | :---: | ---: | :---: |
+| **search p50** (ms) | 2.3403 / **2.3414** / 3.8796 | 2.2135 / **2.2602** / 2.7314 | **−3.47 %** | −3.47 / +16.71 / −42.95 % |
+| **search p95** (ms) | 4.2952 / **4.3413** / 6.2356 | 3.6840 / **3.7583** / 5.0940 | **−13.43 %** | −14.23 / +17.34 / −39.73 % |
+| **search p99** (ms) | 5.6107 / **5.7296** / 11.3323 | 4.5269 / **4.6778** / 7.9329 | **−18.36 %** | −16.63 / +38.45 / −60.05 % |
+| `insert` 25 000 nodes (s) | 77.436 / **88.939** / 89.810 | 76.581 / **79.348** / 96.379 | −10.78 % | −13.89 / +24.46 / −11.65 % |
+| `flush` (s) | 0.174 / **0.255** / 0.354 | 0.222 / **0.300** / 0.307 | +17.65 % | +20.39 / +27.59 / −15.25 % |
+| `cold start` (s) | 1.060 / **1.066** / 1.746 | 1.257 / **1.257** / 1.560 | **+17.92 %** | +17.92 / +47.17 / −28.01 % |
+| criterion mean of the pass (s) | 2.3978 / **2.4028** / 2.8989 | 2.6729 / **2.7821** / 3.3756 | +15.79 % | +16.03 / +40.49 / −7.80 % |
+
+**The band test decides nothing** (gates A and B both false for p50, p95 and p99: the spread within
+a variant is larger than the effect), because the box carried a neighbour. **What is published is
+the paired delta with the load annotated per run, exactly as §22.4.5 requires.** The only positive
+pair in the search percentiles is **pair 2**, the one measured while the foreign builds appeared.
+
+#### 22.10.2 The deterministic evidence (no clock): the encrypted read path adds **zero**
+
+Every encrypted run reports, on the measured pass:
+
+```
+PROBE INDIRECTION ... reads=0 ... indirection_net_pct=0.00 residual_net_pct=100.00
+PROBE TOTAL ... aead_pct=0.00 copy_pct=0.00 mat_pct=0.00 residual_pct=100.00
+PROBE MIRROR plaintext_bytes=12800016 nodes=25000 build_ms=21.9487 refused_bytes=0 refused_budget=0
+```
+
+`reads=0` is the mirror serving every read: the AEAD, the copy, the materialisation and the
+lock/hash/lease indirection are all **0.00 %** of the pass, and the whole pass is the residual the
+plaintext path pays too (walk + distance arithmetic). The overlay costs **12 800 016 B (12.2 MiB)**
+and **21.95-24.91 ms** of one-off build for 25 000 nodes (512 B/node) in each run.
+
+#### 22.10.3 Verdict and attribution
+
+- **The ≤ +15 % budget of ADR-0057 §6 is consistent with being met at the median in the read path
+  (not certified)**: p50 **−3.47 %**, p95 **−13.43 %**, p99 **−18.36 %**. The encrypted side is at
+  parity with the clear one, and the deterministic split above says the encrypted path contributes
+  nothing per read. This agrees with §22.8's gate (−2.5 / +0.4 / −6.0 %) on a second, independent
+  3+3. The one instrument that reads the other way is the criterion mean of the pass (+15.79 %
+  median): it is a mean over 10 passes and therefore outlier-sensitive, it is not the gate metric
+  (the ADR's is the p99), and its paired deltas change sign with the box (+16.03 / +40.49 / −7.80 %);
+  it is published, not hidden, but it does not govern.
+- **p50, attributed:** the median is −3.47 % (parity). The probe assigns 100 % of the pass to
+  `residual`, which the plaintext path pays as well; there is no encrypted-path bucket left to
+  attribute. The +16.71 % of pair 2 belongs to the pair measured while the foreign builds appeared
+  (load column above); no mechanism is claimed for it.
+- **Cold start, attributed: +17.92 % median (1.066 → 1.257 s, ≈ +191 ms).** Of that, the registry
+  epochs are **measured in this same session**: a reopen pays 4 `begin_epoch` persists (the count
+  is documented at `benches/encrypted_p99.rs:186-189`) at `epoch_persist_med_ms` = 9.29 / 9.36 /
+  9.96 ms (FSYNC_PROBE; p95 10.0-11.4) ⇒ **≈ 37-40 ms (≈ 20 %)**. An empty encrypted reopen costs
+  70.9-78.7 ms (OPEN_PROBE) and **already includes those epochs**, so it is a baseline, not an
+  addend: the remainder (≈ 150 ms) is only an **upper bound** for the AEAD and the extra I/O of
+  reopening the populated artifacts (WAL replay + backend reads + HNSW image), not a split of it.
+  §22.5 published +31.34 % for cold start as the **median of the paired deltas** (its min/med/max
+  go 0.935 → 1.295 s, i.e. +38.5 % on the medians): same order, and the cold gap is real,
+  one-off, and mostly *not* the registry.
+- **`flush`, attributed:** the bimodality of §22.5 did **not** reproduce — all six runs are
+  0.174-0.354 s (the encrypted side was 0.26-0.31 s then and 0.22-0.31 s now). The −82.4 % of §22.5
+  was a machine artifact, not AEAD (which can only add work). The +17.65 % median here is inside the
+  ×2 spread across the six runs: not separable from noise.
+- **`insert`, attributed:** no measurable cost (−10.78 % median). The write-path AEAD is amortized
+  against the WAL fsync and the backend/vstore writes (~3.2 ms/node).
+- **The mirror ceiling is a declared bound, measured:** 512 B/node at 100d ⇒ the 256 MiB per-segment
+  budget covers **≈ 524 000 nodes** at this dimensionality (≈ 43 000 at 1536d); beyond it the mirror
+  is refused (`refused_bytes`/`refused_budget`) and the decrypt cache keeps serving.
+- **What this section does not conclude:** no band test holds on this box, so no figure here is
+  certifiable in the §22.4 sense (silent machine). The mechanism claim rests on the probe (no
+  clock); the wall clock agrees in sign at the median.
+- **Context of the absolute numbers:** this session's fsync is ~2.4× slower than FIND-1106's
+  (`epoch_persist_med_ms` 9.3-10.0 vs 3.93; empty create 781-827 ms vs 409.6). Absolute times are
+  comparable only within this session; the ratios are what is used.
+
 ---
 
 ## Planificado 2026-09-24 - sin números aún (Regla 11)
