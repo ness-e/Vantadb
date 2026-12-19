@@ -155,7 +155,7 @@ description: "html entra sin dep nueva y pdf/docx tienen decisión (Gate D o FIN
 - **Archivos:** `docs/dev/tasks/FIND-298.md`, `docs/dev/Backlog.md` (filas FIND-1108/1109)
 - **Acción:** `fmt`/`clippy`/`nextest` scoped, DoD, review por agente distinto (P2-01, 2 rondas), commit local con `git-commit-isolated.ps1`.
 - **Verify:** `cargo fmt --check` ✅ · `cargo clippy -p vantadb --all-targets -- -D warnings` ✅ · `cargo nextest run -p vantadb wiki` ✅ (60/60) · `cargo doc -p vantadb --no-deps` → 10 warnings, todos preexistentes (0 propios: ningún `HtmlIngestor`/helper nuevo en la lista)
-- **Estado:** ⏳ IN PROGRESS (review ronda 2 ✅ APPROVE; falta el commit)
+- **Estado:** ✅ COMPLETED (commit local `9b95b1db7`; review ronda 2 ✅ APPROVE)
 
 ## Dependencias
 - Ninguna: wave 1, sin prerequisito declarado en el plan.
