@@ -58,7 +58,7 @@ Every figure below is copied from [`docs/user/operations/BENCHMARKS.md`](operati
 
 ### 2.1 Core engine certification (pure Rust, 10K–100K scale)
 
-From [BENCHMARKS.md §1](operations/BENCHMARKS.md#-1-core-engine-certification-results-rust), produced by [`tests/certification/stress_protocol.rs`](../../tests/certification/stress_protocol.rs) under the heavy-certification CI workflow (AVX2 environment):
+From [BENCHMARKS.md §1](operations/BENCHMARKS.md#-1-core-engine-certification-results-rust), produced by [`tests/certification/stress_protocol.rs`](../../tests/certification/stress_protocol.rs) under the `certification.yml` CI workflow (AVX2 environment):
 
 | Metric | Scale / Dataset | Value | Status |
 | :--- | :--- | :--- | :--- |

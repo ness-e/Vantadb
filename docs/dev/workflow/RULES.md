@@ -153,7 +153,7 @@ on:
 
 ### 7 — Branch scoping: `pull_request` declares `branches` in a two-branch repo
 
-- **Must:** declare `branches: [main]` (or `[main, develop]` where dual validation is intentional: `ci-rustdoc.yml`, `gate-docs.yml`) on every `pull_request:` trigger; PR-only informational workflows (`arch-metrics-informational.yml`, `bench-canonical-p99-informational.yml`, `ocr-delegate.yml`) and path-scoped lanes (`fuzz.yml`, `heavy-bench-nightly.yml`) document why they omit it.
+- **Must:** declare `branches: [main]` (or `[main, develop]` where dual validation is intentional: `ci-rust.yml`) on every `pull_request:` trigger; PR-only informational jobs (`arch-metrics`, `bench-informational`, `ocr-delegate` in `nightly.yml`) and path-scoped lanes (`certification.yml`) document why they omit it.
 - **Must not:** leave `pull_request:` bare without a reason — in a `main`/`develop` repo an unscoped PR trigger fires on branches that never merge.
 - **Por qué:** explicit branches make the merge contract reviewable; bare triggers are implicit allow-lists.
 

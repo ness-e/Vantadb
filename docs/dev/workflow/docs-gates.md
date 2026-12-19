@@ -3,7 +3,7 @@ title: "`docs-gates.yml` — GATE: Docs"
 kind: runbook
 status: active
 description: "Gate de documentación: links internos, frontmatter, índices generados, estructura, lint, API surface, ejemplos, rustdoc y doctests"
-tags: [vantadb, ci, gate-docs]
+tags: [vantadb, ci, docs-gates]
 ---
 
 # `docs-gates.yml` — GATE: Docs
@@ -12,7 +12,7 @@ tags: [vantadb, ci, gate-docs]
 
 Quality gate de la documentación del proyecto: verifica que los archivos Markdown en `docs/` estén bien formateados, tengan frontmatter YAML válido con los campos requeridos, que sus links internos resuelvan, que los índices generados estén al día y que la API pública no cambie sin su documentación.
 
-El workflow real es `.github/workflows/docs-gates.yml`. **No existe `gate-docs.yml`** (tampoco `gate-docs-21.yml`): este runbook conserva el nombre de fichero histórico `gate-docs-21.md`; el rename de runbooks es alcance de `FIND-399`.
+El workflow real es `.github/workflows/docs-gates.yml`. **No existe `gate-docs.yml`** (tampoco `gate-docs-21.yml`): eran los nombres viejos de este gate, y este runbook se llamó `gate-docs-21.md` hasta que `FIND-399` lo renombró a `docs-gates.md`.
 
 ## ¿Cómo lo hace?
 

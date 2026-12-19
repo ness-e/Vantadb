@@ -1,12 +1,14 @@
 ---
-title: "`heavy-certification.yml` — HEAVY: Certification — All Tests"
+title: "`certification.yml` — HEAVY: Certification - tests, benches, chaos, fuzz"
 kind: runbook
 status: active
-description: "Suite completa de certificación que ejecuta todos los tests pesados de VantaDB en modo release. Prueba estrés del protocolo, validación HNSW, recuperación de índices, persistencia de storage, concurrencia, memoria, failpoints, y tests..."
-tags: [vantadb, ci, heavy-certification]
+description: "Suite completa de certificación que ejecuta todos los tests pesados de VantaDB en modo release más benches, chaos y fuzz. Prueba estrés del protocolo, validación HNSW, recuperación de índices, persistencia de storage, concurrencia, memoria, failpoints, y tests..."
+tags: [vantadb, ci, certification]
 ---
 
-# `heavy-certification.yml` — HEAVY: Certification — All Tests
+# `certification.yml` — HEAVY: Certification - tests, benches, chaos, fuzz
+
+> Este runbook se llamó `heavy-certification-50.md` y titulaba el workflow `heavy-certification.yml`; ese fichero no existe desde la consolidación CI-08 (`a4c290914`), que lo fusionó con `heavy-bench-nightly.yml`, `chaos.yml` y `fuzz.yml` en `certification.yml`.
 
 ## ¿Qué hace?
 
@@ -14,7 +16,7 @@ Suite completa de certificación que ejecuta todos los tests pesados de VantaDB 
 
 ## ¿Cómo lo hace?
 
-9 jobs paralelos, cada uno ejecutando tests específicos:
+Jobs de certificación (la lista viva es el fichero: `rg -n '^  [a-z][a-z0-9_-]*:$' .github/workflows/certification.yml`). Los jobs de tests pesados son 9, cada uno ejecutando tests específicos:
 
 | Job | Tests que ejecuta | Flags | Timeout |
 |-----|------------------|-------|---------|
@@ -50,8 +52,23 @@ Certificar que VantaDB cumple con los estándares de calidad, durabilidad y rend
 
 ## ¿Cuándo se ejecuta?
 
-- **Semanal** (domingo 03:00 UTC) vía `schedule`
+- **Push** a `main` con cambios en `src/**`, `tests/**`, `Cargo.toml`, `Cargo.lock`, `.config/nextest.toml`, `fuzz/**`, `vantadb-*/**`, `vanta-memory/**` o el propio workflow
+- **Pull Request** con los mismos paths (sin `branches:`, para no perder el fuzz histórico)
+- **Schedule** con tres crons, cada uno corre solo su familia: benches 02:00 diario, certificación domingo 03:00, fuzz lunes 06:00 UTC
 - **Workflow dispatch** manual, con opciones para incluir SIFT validation y competitive benchmarks
+
+## Benchmarks (absorbidos de `heavy-bench-nightly.yml`)
+
+Los benches que corrían en el workflow nocturno ahora son jobs de este fichero:
+
+| Job | Qué hace |
+|-----|----------|
+| `light-benchmarks` | Serie de benches con `cargo bench` (`hnsw_pure`, `hybrid_queries`, `canonical_p99`, `ingestion_concurrent`, …), cron diario 02:00. Cap 240 min (FIND-716) |
+| `high-density` | `high_density` en el perfil de máxima densidad, cron diario 02:00. Cap 360 min (FIND-716) |
+| `analyze` | Une los directorios de resultados y publica la comparación (tolera directorios faltantes) |
+| `critcmp-regression` | Comparación critcmp opt-in contra un artefacto `critcmp-baseline` previo (input `enable_critcmp`) |
+
+La serie canónica `canonical_p99` + `param_sweep` de la lane informativa vive en `nightly.yml` (job `bench-informational`). El análisis de regresiones usa `scripts/bench_regression.py` y abre un issue con cada regresión detectada.
 
 ## CI Gate (`ci-gate`)
 

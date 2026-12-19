@@ -32,7 +32,7 @@ El job `ci-gate`:
 
 ## ¿Cómo se usa?
 
-Los callers (ej. `heavy-certification.yml`, `heavy-bench-nightly.yml`, `fuzz.yml`) lo invocan como job:
+Los callers (ej. `certification.yml`, `nightly.yml`) lo invocan como job:
 
 ```yaml
 ci-gate:

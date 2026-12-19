@@ -752,7 +752,7 @@ decisión: DEFAULT_RSS_THRESHOLD=0.80 calibrado 2026-09-03 — MANTENER 0.80 (ca
 > cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion
 > ```
 >
-> **Nightly coverage:** `heavy-bench-nightly-51.yml` (`light-benchmarks`)
+> **Nightly coverage:** `certification.yml` (`light-benchmarks`)
 > runs this bench with `--features async-ingestion` — the flag is load-bearing
 > (`required-features` in `Cargo.toml`, otherwise cargo silently SKIPS the bench).
 

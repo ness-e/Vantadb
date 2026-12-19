@@ -14,23 +14,23 @@ tags: [vantadb, operations, test-map, testing]
 
 | If you change… | Run this first | Then run | CI gate |
 |---|---|---|---|
-| **Core engine** (`src/`) | `cargo nextest run --profile audit -p vantadb` | `just verify` | ci-rust-10 |
-| **Core + heavy tests** | `just test` (audit profile) | `just certify` for weekly-level coverage | heavy-certification-50 |
-| **Storage layer** (`tests/storage/`) | `cargo nextest run --profile audit --test <name>` | `cargo test --release --test storage --test wal_resilience --test …` | heavy-certification-50 (storage-persistence) |
-| **HNSW / vector index** (`src/index/hnsw/`) | `cargo nextest run --profile audit --test core_suite -E 'test(hnsw::)'` | `cargo test --release --test hnsw_validation --test hnsw_recall_certification` | heavy-certification-50 (hnsw-*) |
-| **Query logic / parser** (`src/query/`, `src/lang/`) | `cargo nextest run --profile experimental` | `cargo test --release --test integration --test logic_suite` | heavy-certification-50 (other-heavy) |
-| **Python bindings** (`vantadb-python/`) | `cd vantadb-python && cargo test` | `maturin develop && pytest tests/` | ci-rust-10 (via workspace) |
+| **Core engine** (`src/`) | `cargo nextest run --profile audit -p vantadb` | `just verify` | ci-rust |
+| **Core + heavy tests** | `just test` (audit profile) | `just certify` for weekly-level coverage | certification |
+| **Storage layer** (`tests/storage/`) | `cargo nextest run --profile audit --test <name>` | `cargo test --release --test storage --test wal_resilience --test …` | certification (storage-persistence) |
+| **HNSW / vector index** (`src/index/hnsw/`) | `cargo nextest run --profile audit --test core_suite -E 'test(hnsw::)'` | `cargo test --release --test hnsw_validation --test hnsw_recall_certification` | certification (hnsw-*) |
+| **Query logic / parser** (`src/query/`, `src/lang/`) | `cargo nextest run --profile experimental` | `cargo test --release --test integration --test logic_suite` | certification (other-heavy) |
+| **Python bindings** (`vantadb-python/`) | `cd vantadb-python && cargo test` | `maturin develop && pytest tests/` | ci-rust (via workspace) |
 | **Python integrations** (`integrations/*/`) | `pytest integrations/<name>/tests/` | — | — (no CI gate) |
-| **Integration adapters** (`vantadb-{openai,langchain,…}/`) | `cargo test -p vantadb-<name>` | `pytest` if Python-side tests exist | ci-rust-10 (compilation) |
-| **WASM crate** (`vantadb/wasm/`) | `cargo check -p vantadb-wasm` | `wasm-pack test --chrome --headless` | ci-rust-10 (check + wasm job) |
+| **Integration adapters** (`vantadb-{openai,langchain,…}/`) | `cargo test -p vantadb-<name>` | `pytest` if Python-side tests exist | ci-rust (compilation) |
+| **WASM crate** (`vantadb/wasm/`) | `cargo check -p vantadb-wasm` | `wasm-pack test --chrome --headless` | ci-rust (check + wasm job) |
 | **TS SDK** (`vantadb/ts/`) | `cd vantadb-ts && npx vitest run` | `cd vantadb-ts && npm run build` | — (no CI gate for TS SDK) |
 | **Web frontend** (`web/`) | `cd web && npx tsc --noEmit && npm run lint` | `cd web && npm run build` | ci-web-11 |
-| **Server** (`vantadb-server/`) | `cargo nextest run -p vantadb-server` | `cargo test --release -p vantadb-server --test e2e` | heavy-certification-50 (other-heavy) |
-| **MCP** (`vantadb-mcp/`) | `cargo nextest run -p vantadb-mcp` | `cargo test --release -p vantadb-mcp --test mcp_tests` | heavy-certification-50 (other-heavy) |
+| **Server** (`vantadb-server/`) | `cargo nextest run -p vantadb-server` | `cargo test --release -p vantadb-server --test e2e` | certification (other-heavy) |
+| **MCP** (`vantadb-mcp/`) | `cargo nextest run -p vantadb-mcp` | `cargo test --release -p vantadb-mcp --test mcp_tests` | certification (other-heavy) |
 | **Documentation** (`docs/`) | — | `npx markdownlint-cli2 "docs/**/*.md"` | docs-gates |
-| **CI config** (`.github/`) | `just fmt && just clippy` | `just verify` | ci-rust-10 |
-| **Dependencies** (`Cargo.toml`, `Cargo.lock`) | `just deny && just audit-cargo` | `just machete` | ci-rust-10 (deny + audit) |
-| **Benchmarks** (`benches/`, `tests/benchmark_*`) | `cargo bench` (criterion) | `cargo test --release --test benchmark_internal` | heavy-bench-nightly-51 |
+| **CI config** (`.github/`) | `just fmt && just clippy` | `just verify` | ci-rust |
+| **Dependencies** (`Cargo.toml`, `Cargo.lock`) | `just deny && just audit-cargo` | `just machete` | ci-rust (deny + audit) |
+| **Benchmarks** (`benches/`, `tests/benchmark_*`) | `cargo bench` (criterion) | `cargo test --release --test benchmark_internal` | nightly |
 
 ## Justfile Targets
 
@@ -59,13 +59,13 @@ tags: [vantadb, operations, test-map, testing]
 
 | Gate workflow | What it covers | Frequency | Required for merge |
 |---|---|---|---|
-| **ci-rust-10** | Build, clippy, nextest audit (Linux/Win/macOS), coverage ≥59%, cargo-deny, cargo-audit, miri (UB), MSRV, ASan/TSan | Every push/PR to main | **Yes** (fmt+clippy+test+deny+audit) |
+| **ci-rust** | Build, clippy, nextest audit (Linux/Win/macOS), coverage ≥59%, cargo-deny, cargo-audit, miri (UB), MSRV, ASan/TSan | Every push/PR to main | **Yes** (fmt+clippy+test+deny+audit) |
 | **ci-web-11** | Web build, lint, tsc | Every push/PR touching `web/` | **Yes** for web changes |
-| **heavy-certification-50** | Full test suite: stress, HNSW validation, storage persistence, failpoints, text index, memory concurrency, benchmarks | Weekly (Sun) + manual trigger | No (weekly quality signal) |
-| **heavy-bench-nightly-51** | Performance benchmarks | Nightly | No (regression signal) |
+| **certification** | Full test suite: stress, HNSW validation, storage persistence, failpoints, text index, memory concurrency, benchmarks | Weekly (Sun) + manual trigger | No (weekly quality signal) |
+| **nightly** | Performance benchmarks | Nightly | No (regression signal) |
 | **docs-gates** | Markdown lint + frontmatter validation | Every push/PR touching `docs/` | **Yes** for doc changes |
-| **fuzz-40** | Fuzz testing (Linux, nightly) | On demand | No |
-| **sec-codeql-30** | CodeQL security analysis | On push to main | No |
+| **certification** (fuzz jobs) | Fuzz testing (Linux, nightly) | On demand | No |
+| **platform-ops** | CodeQL security analysis | On push/PR to main/develop (paths) + weekly | No |
 | **release-*** | Binary, wheel, npm, SBOM publishing | Tag/release | N/A |
 
 ## Per-Crate Test Commands
@@ -96,7 +96,7 @@ Tests are organized in `tests/` (core crate) by category:
 
 ## Coverage
 
-- **CI threshold**: ≥59% line coverage (enforced in `ci-rust-10.yml` via `cargo-llvm-cov`)
+- **CI threshold**: ≥59% line coverage (enforced in `ci-rust.yml` via `cargo-llvm-cov`)
 - **Coverage exclusions**: `tests/`, `benches/`, `packages/experimental`, `crash_injection` source
 - **Report**: Generated to `lcov.info` artifact in CI
 
@@ -139,7 +139,7 @@ See `docs/dev/architecture/adr/ADR-0016-adapter-tiers.md` for full rationale.
 
 | Tier | Label | Adapters | Score range | CI gate |
 |---|---|---|---|---|
-| 🟢 **Tier 1** | Core | `vantadb-openai`/`ollama`/`litellm` (Rust), `vantadb-haystack`/`llamaindex`/`langchain`/`openai`/`ollama` (Python), `vantadb-python` (SDK) | 10/10 | ci-rust-10 (Rust), manual (Python) |
+| 🟢 **Tier 1** | Core | `vantadb-openai`/`ollama`/`litellm` (Rust), `vantadb-haystack`/`llamaindex`/`langchain`/`openai`/`ollama` (Python), `vantadb-python` (SDK) | 10/10 | ci-rust (Rust), manual (Python) |
 | 🟡 **Tier 2** | Community | `vantadb-letta`, `vantadb-mem0`, `vantadb-crewai`, `vantadb-dspy` | 9–10/10 | manual |
 | 🟠 **Tier 3** | Experimental | `vantadb-wasm`, `vantadb-mcp`, `vantadb-server`, `vantadb-ts` | varies | check/build only |
 | 🏗️ **Tier 4** | Platform | `web/` | — | ci-web-11 |

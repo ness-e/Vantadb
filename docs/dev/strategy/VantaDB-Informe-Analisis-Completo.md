@@ -192,7 +192,7 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 - **RBAC 3 capas reales** (Bearer opaco constant-time + service-id + user-key deny-by-default); roles hardcodeados en `router.rs:135-137` (rígido); namespace-scoping solo en records/search/list — snapshots/maintenance quedan con permiso global.
 - **JWT HS256 (ADR-0039):** algoritmo pineado (anti alg-confusion), `exp` obligatorio con leeway 0, fallo → 401 genérico sin oráculo. Adecuado para MVP single-instance; rotación = env + restart (deuda asumida).
 - **TLS** rustls 1.2+1.3 feature-gated; middleware en capas correcto (breaker → 1MB body limit → CORS → governor → auth → timeout); XFF solo de trusted proxies (5 tests).
-- **37 paths / 44 operaciones** — `openapi.yaml` coincide **exactamente** (verificado con `check_openapi_parity.mjs`), pero el gate que vigila la paridad (`gate-docs.yml`) tiene el trigger corrupto → la paridad de hoy es fragilidad mañana.
+- **37 paths / 44 operaciones** — `openapi.yaml` coincide **exactamente** (verificado con `check_openapi_parity.mjs`), pero el gate que vigila la paridad (`docs-gates.yml`) tiene el trigger corrupto → la paridad de hoy es fragilidad mañana.
 - Dashboard HTTP: mount point correcto, **SPA inexistente en el repo** (404 con hint).
 - docker-compose.prod.yml: hardening real (read_only, cap_drop, no-new-privileges); healthcheck de dev compose roto (usa `wget`, la imagen solo tiene `curl`); bind loopback + `ports:` publicado = puerto muerto (trampa operativa documentada).
 
@@ -326,7 +326,7 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 
 **Fallas:**
 1. 🔴 `docs/CHANGELOG.md` corrupto: **dos changelogs concatenados** (2× `# Changelog`, 2× `## [Unreleased]`, frontmatter cosido en línea ~1836).
-2. 🔴 `gate-docs.yml` trigger corrupto (`branches: ain, develop]`) → markdownlint + paridad openapi **sin vigilancia en push/PR**.
+2. 🔴 `docs-gates.yml` trigger corrupto (`branches: ain, develop]`) → markdownlint + paridad openapi **sin vigilancia en push/PR**.
 3. 🟠 `docs/user/web/` = **4,528 LOC de documentación fantasma** ("status: active") de un frontend Next.js que se movió a repo propio el 2026-09-22.
 4. 🟠 ADR-0047/ADR-0041 duplicados (anti_stutter proposed vs error-variant-renames accepted — el README cita el no-aceptado); ADR-0021 vs ADR-0025 contradictorios sin supersession; 3 convenciones de numeración.
 5. 🟠 Cementerio: 939 archivos de task con 604 completadas sin archivar; IDs reutilizados (FIND-63 = 3 bugs distintos); contadores stale (Backlog declara "70 abiertas" con 109 filas reales).
@@ -346,8 +346,8 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 2. 🔴 `install.sh:119` usa `sha256sum` → **instalador macOS roto**; checksum fail-open si falta el asset (TOFU documentado).
 3. 🟠 El wizard encadenado no puede funcionar desde el instalador (baja `setup-embeddings.ps1` a tmpdir donde `$PSScriptRoot` ya no resuelve el manifest).
 4. 🟠 `opencode.yml`: agente AI por comentario de **cualquier usuario** con `id-token: write` — sin check de `author_association`.
-5. 🟠 Baselines de regresión vacíos/placeholder (ver 3.13); colisión de crons domingo 03:00 (adapters-compat + heavy-certification).
-6. 🟡 `release-sbom.yml` sube artifact `sbom-web.json` que nadie genera (`web/` ya no existe); `perf-bench` usa tamaños distintos por trigger (no comparables); `gate-docs` con `npx markdownlint-cli2` sin versión fija.
+5. 🟠 Baselines de regresión vacíos/placeholder (ver 3.13); colisión de crons domingo 03:00 (adapters-compat + `certification.yml`).
+6. 🟡 `release-sbom.yml` sube artifact `sbom-web.json` que nadie genera (`web/` ya no existe); `perf-bench` usa tamaños distintos por trigger (no comparables); `docs-gates.yml` con `npx markdownlint-cli2` sin versión fija.
 7. 🟡 Homebrew: script de update con ruta rota (`../vantadb.rb` vs `Formula/vantadb.rb`), fórmula stale 0.5.0, FAQ promete `brew install vantadb` (falso); sin firma criptográfica de binarios (cosign/minisign ausentes); Dockerfile: `cargo-watch` en builder prod, sin `--locked`, APP_VERSION stale.
 
 ---
@@ -363,7 +363,7 @@ Vantadb/ (rama develop, 2,992 archivos, 45MB)
 | C4 | Proxy `GET /snapshot` sin auth + bind `0.0.0.0` default | `vanta-proxy/src/server.rs:744,816`, `config.rs:199` | Enumeración de sesiones/keys/costos por tercero |
 | C5 | Instalador macOS roto (`sha256sum`) | `scripts/install.sh:119` | La promesa "1 comando" falla en todo Mac |
 | C6 | Script de benchmarks Python roto (API renombrada) | `benchmarks/vantadb_local_bench.py` | Gate de regresión no-op; tabla §2 congelada; brecha 30× |
-| C7 | `gate-docs.yml` trigger YAML corrupto | `.github/workflows/gate-docs.yml:6,9` | markdownlint + paridad openapi sin vigilancia |
+| C7 | `docs-gates.yml` trigger YAML corrupto | `.github/workflows/docs-gates.yml:6,9` | markdownlint + paridad openapi sin vigilancia |
 | C8 | Fast Gate Rust sin trigger en `develop` | `ci-rust.yml:4-39` | El 90% del desarrollo sin fmt/clippy/tests |
 | C9 | Hooks de skills rotos en runtime (protocolo + pwsh) | `skills/vantadb-mcp/assets/` | Recall automático inyecta NOTHING, en silencio |
 | C10 | `docs/CHANGELOG.md` con 2 changelogs concatenados | `docs/CHANGELOG.md:~1836` | Changelog ilegible; riesgo para release-plz |
@@ -419,7 +419,7 @@ Clamping con `eprintln!` · dashboard SPA fantasma · notebook/tests duplicados 
 1. Sandbox de export/import/snapshots HTTP a directorio base + validar nombre (paridad con el guard del MCP) → C1-C3.
 2. Auth en `GET /snapshot` del proxy + refuse-to-start si bind no-loopback sin key (copiar FIND-07 del server) → C4.
 3. Fix `install.sh` macOS (`command -v sha256sum || shasum -a 256`) → C5.
-4. Arreglar trigger de `gate-docs.yml` (`[main, develop]`) → C7.
+4. Arreglar trigger de `docs-gates.yml` (`[main, develop]`) → C7.
 5. Reparar `docs/CHANGELOG.md` (deduplicar; verificar parser de release-plz tras la cirugía) → C10.
 6. Portar el bench Python a `Client` (o enterrarlo junto con perf-bench.yml) + seed + warmup + metadatos de entorno → C6.
 7. Reparar el notebook Colab → C12.

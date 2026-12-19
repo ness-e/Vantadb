@@ -1048,13 +1048,12 @@ aggregate vs per-runner binding measurement — is decided in
 
 ### 3. Docs Gate (`docs-gates.yml`)
 
-Gate de documentación (no existe `gate-docs.yml`; el workflow real es `docs-gates.yml` y
-`gate-docs-21.md` es un runbook histórico): links internos, frontmatter/orphans
+Gate de documentación (no existe `gate-docs.yml`; el workflow real es `docs-gates.yml`): links internos, frontmatter/orphans
 (`scripts/docs/check-docs.mjs`), índices generados, estructura, `markdownlint-cli2` con baseline 0,
 superficie de API pública, ejemplos Python, docstrings, secretos, rustdoc y doctests, más los gates de
 versión (API/packaging/manifests) y el inventario de workflows (compara el número declarado en este
 fichero contra `.github/workflows/`). Los jobs son los del fichero y no se enumeran acá (una lista
-copiada envejece): ver `docs/dev/workflow/gate-docs-21.md` y
+copiada envejece): ver `docs/dev/workflow/docs-gates.md` y
 `rg -n '^  [a-z][a-z0-9-]*:$' .github/workflows/docs-gates.yml`.
 
 Corren en push/PR a `main`+`develop` **sin filtro de `paths:`** (`FIND-765` en `pull_request`,

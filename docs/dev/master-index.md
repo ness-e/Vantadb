@@ -273,15 +273,15 @@ Per-workflow documentation mirrors `.github/workflows/`.
 | Document | Description |
 |----------|-------------|
 | [ci-gate.md](workflow/ci-gate.md) | Fast Gate workflow |
-| [ci-rust-10.md](workflow/ci-rust-10.md) | Rust CI workflow |
+| [ci-rust.md](workflow/ci-rust.md) | Rust CI workflow |
 | [ci-web-11.md](workflow/ci-web-11.md) | Web CI workflow |
-| [gate-docs-21.md](workflow/gate-docs-21.md) | Docs gate workflow |
+| [docs-gates.md](workflow/docs-gates.md) | Docs gate workflow |
 | [fuzz-40.md](workflow/fuzz-40.md) | Fuzzing workflow |
 | [chaos-45.md](workflow/chaos-45.md) | Chaos testing workflow |
 | [perf-bench-40.md](workflow/perf-bench-40.md) | Performance benchmark workflow |
-| [heavy-bench-nightly-51.md](workflow/heavy-bench-nightly-51.md) | Nightly heavy benchmark workflow |
-| [heavy-certification-50.md](workflow/heavy-certification-50.md) | Heavy certification workflow |
-| [sec-codeql-30.md](workflow/sec-codeql-30.md) | CodeQL security workflow |
+| [nightly.md](workflow/nightly.md) | Nightly certification subset + informational lanes |
+| [certification.md](workflow/certification.md) | Heavy certification workflow |
+| [platform-ops.md](workflow/platform-ops.md) | Platform ops (CodeQL) workflow |
 | [release-wheels-60.md](workflow/release-wheels-60.md) | Wheels release workflow |
 | [release-npm-61.md](workflow/release-npm-61.md) | NPM release workflow |
 | [release-adapters-62.md](workflow/release-adapters-62.md) | Adapters release workflow |

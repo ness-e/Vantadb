@@ -271,7 +271,7 @@ npm responde "ya publicada" y el publish **se saltea en un run verde** — pasó
 `Version 0.7.0 already published — skipping` (run `37045932895`, conclusión success); el backfill
 fue manual (`e62e0f62` + dispatch).
 
-Regla mecánica: el gate **`Check npm package versions`** (`gate-docs.yml`, script
+Regla mecánica: el gate **`Check npm package versions`** (`docs-gates.yml`, script
 `scripts/docs/check-npm-versions.mjs` — mismo script local y CI) falla si `vantadb/ts/package.json`
 ≠ versión del workspace.
 
