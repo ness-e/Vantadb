@@ -402,6 +402,10 @@ impl From<L1Error> for RecallError {
         match err {
             L1Error::Vanta(v) => Self::Vanta(v),
             L1Error::Serde(s) => Self::MalformedRecord(s.to_string()),
+            // New-able L1Error variants (rollback receipts, erasure) surface as
+            // malformed records here; the wildcard keeps this mapping
+            // exhaustive as the enum grows.
+            other => Self::MalformedRecord(other.to_string()),
         }
     }
 }

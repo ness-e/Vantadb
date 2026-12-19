@@ -591,7 +591,16 @@ fn scan_session_records_for_promotion(
             )
             .map_err(|e| ConsolidationError::Read(e.to_string()))?;
         for record in page.records {
-            match serde_json::from_str::<MemoryRecord>(&record.payload) {
+            // FIND-302: a sealed L1 envelope must be opened (or skipped when
+            // cryptographically erased) before decoding — never turned into
+            // `content` as ciphertext by the fallback below.
+            let payload =
+                match crate::core::record::l1_reader::decode_stored_payload(db, &record.payload) {
+                    Ok(Some(payload)) => payload,
+                    Ok(None) => continue,
+                    Err(err) => return Err(ConsolidationError::Read(err.to_string())),
+                };
+            match serde_json::from_str::<MemoryRecord>(&payload) {
                 Ok(mut mem) => {
                     // Same vector hygiene as the L1 reader (shared filter).
                     mem.vector = crate::core::record::l1_reader::usable_vector_filter(
@@ -601,9 +610,12 @@ fn scan_session_records_for_promotion(
                 }
                 // Same best-effort fallback as the L1 reader: a non-envelope
                 // payload (document, ADR) still participates as a record.
-                Err(_) => {
-                    records.push(crate::core::record::l1_reader::sdk_to_memory_record(record))
-                }
+                Err(_) => records.push(crate::core::record::l1_reader::sdk_to_memory_record(
+                    vantadb::sdk::MemoryRecord {
+                        payload: payload.into_owned(),
+                        ..record
+                    },
+                )),
             }
         }
         match page.next_cursor {

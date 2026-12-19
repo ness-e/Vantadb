@@ -119,10 +119,13 @@ pub struct CascadeForgetReceipt {
     /// Status: "erased" | "soft_invalidated".
     #[serde(default)]
     pub status: String,
-    /// Cryptographic erasure receipt (VER-02) when feature `erasure` is enabled.
+    /// Cryptographic erasure receipts (VER-02), one per erasure scope that
+    /// sealed an L1 record removed by this cascade (feature `erasure`).
+    /// Empty when no removed record declared a scope or the mode is not
+    /// `Certified` — never a fabricated `not_found` receipt.
     #[cfg(feature = "erasure")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub erasure_receipt: Option<crate::utils::erasure::ErasureReceipt>,
+    #[serde(default)]
+    pub erasure_receipts: Vec<crate::utils::erasure::ErasureReceipt>,
 }
 
 /// Put a semantic L3 axiom with explicit source episode provenance into the session store.
@@ -362,6 +365,30 @@ pub fn forget(
         }
     }
 
+    // Scopes that seal the L1 records this cascade removes: read from the
+    // stored metadata (never the payload) BEFORE the delete. Only scopes a
+    // removed record actually declares are reported.
+    #[cfg(feature = "erasure")]
+    let erasure_scopes: Vec<String> = {
+        let mut scopes: HashSet<String> = HashSet::new();
+        for key in target_keys.iter().chain(cascaded_l3_axiom_ids.iter()) {
+            if let Ok(Some(stored)) = db.get(&l1_ns, &sanitize_key(key)) {
+                if let Some(vantadb::sdk::Value::String(scope)) = stored
+                    .metadata
+                    .get(crate::core::record::l1_reader::ERASURE_SCOPE_METADATA_KEY)
+                {
+                    let scope = scope.trim();
+                    if !scope.is_empty() {
+                        scopes.insert(scope.to_string());
+                    }
+                }
+            }
+        }
+        let mut sorted: Vec<String> = scopes.into_iter().collect();
+        sorted.sort();
+        sorted
+    };
+
     // 4. Execute cascading erasure / invalidation according to mode
     let mut certificates: Vec<PurgeCertificate> = Vec::new();
     let mut details: Vec<CascadedItemDetail> = Vec::new();
@@ -552,16 +579,34 @@ pub fn forget(
     };
 
     #[cfg(feature = "erasure")]
-    let erasure_receipt = if mode == ForgetMode::Certified {
-        crate::utils::erasure::emit_cascade_erasure_receipt(
-            db,
-            session_id,
-            "GDPR Art. 17 right to erasure",
-            cascaded_ids.clone(),
-        )
-        .ok()
+    let erasure_receipts = if mode == ForgetMode::Certified {
+        // One receipt per real scope: the previous code attested a scope
+        // (`session_id`) nobody registered, so the receipt was always
+        // `not_found` and decoupled from the deletion. Erasing the scope is
+        // the cryptographic half of the erasure (scope-wide by contract).
+        erasure_scopes
+            .iter()
+            .filter_map(|scope| {
+                match crate::utils::erasure::emit_cascade_erasure_receipt(
+                    db,
+                    scope,
+                    "GDPR Art. 17 right to erasure",
+                    cascaded_ids.clone(),
+                ) {
+                    Ok(receipt) => Some(receipt),
+                    Err(err) => {
+                        tracing::warn!(
+                            scope = %scope,
+                            error = %err,
+                            "cascade erasure receipt failed"
+                        );
+                        None
+                    }
+                }
+            })
+            .collect()
     } else {
-        None
+        Vec::new()
     };
 
     Ok(CascadeForgetReceipt {
@@ -575,7 +620,7 @@ pub fn forget(
         certificates,
         status: status.to_string(),
         #[cfg(feature = "erasure")]
-        erasure_receipt,
+        erasure_receipts,
     })
 }
 

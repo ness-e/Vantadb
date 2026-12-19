@@ -189,6 +189,115 @@ fn rollback_to_superseded_target_declares_supersession() {
 }
 
 // ---------------------------------------------------------------------------
+// Step 3 (FIND-302) — the rollback report is a verifiable receipt:
+// sha256 self-hash + a live re-scan of the version it attests.
+// ---------------------------------------------------------------------------
+
+use sha2::Digest;
+use vanta_memory::core::record::rollback::verify_rollback_report;
+use vanta_memory::core::record::RollbackReport;
+
+/// Recompute the report self-hash exactly as the producer does (canonical body
+/// with `integrity.sha256` emptied) — the "attacker also fixed the hash"
+/// scenario for the schema/re-scan tests.
+fn rehash(report: &mut RollbackReport) {
+    report.integrity.sha256.clear();
+    let digest = sha2::Sha256::digest(serde_json::to_vec(report).unwrap());
+    report.integrity.sha256 = digest.iter().map(|b| format!("{b:02x}")).collect();
+}
+
+fn rollback_report(db: &Embedded) -> RollbackReport {
+    put_l1(db, &record("m1", "content A", 1));
+    put_l1(db, &record("m1", "content B", 2));
+    rollback_record(db, "sess-1", "m1", 1, NOW_MS).expect("rollback to v1")
+}
+
+#[test]
+fn rollback_report_verifies_against_live_state() {
+    let db = db();
+    let report = rollback_report(&db);
+    assert_eq!(report.restored_sha256.len(), 64, "64-hex payload digest");
+    assert!(
+        !report.integrity.sha256.is_empty(),
+        "the report is finalized with its integrity hash"
+    );
+
+    let json = serde_json::to_string(&report).expect("serialize report");
+    let verdict = verify_rollback_report(&db, &json).expect("verify");
+
+    assert_eq!(verdict.integrity, "ok");
+    assert_eq!(verdict.record_id, "m1");
+    assert_eq!(verdict.session_key, "sess-1");
+    assert_eq!(verdict.new_version, report.new_version);
+    assert_eq!(verdict.live_status, "live");
+    for surface in ["version", "version_history", "live_record"] {
+        assert!(
+            verdict.rechecked_surfaces.contains(&surface.to_string()),
+            "surface {surface} re-checked: {:?}",
+            verdict.rechecked_surfaces
+        );
+    }
+
+    // Append-only: a later write supersedes the attested version but the
+    // report still verifies (it attests what it wrote, not the live tip).
+    put_l1(&db, &record("m1", "content C", 3));
+    let after = verify_rollback_report(&db, &json).expect("verify after a newer write");
+    assert_eq!(after.live_status, "superseded");
+}
+
+#[test]
+fn rollback_report_integrity_detects_edits() {
+    let db = db();
+    let report = rollback_report(&db);
+    let json = serde_json::to_string(&report)
+        .unwrap()
+        .replace("\"from_version\":2", "\"from_version\":9");
+
+    match verify_rollback_report(&db, &json) {
+        Err(L1Error::ReportInvalid(msg)) => {
+            assert!(msg.contains("integrity"), "integrity rejection: {msg}")
+        }
+        other => panic!("expected integrity rejection, got {other:?}"),
+    }
+}
+
+#[test]
+fn rollback_report_rejects_schema_even_with_recomputed_hash() {
+    let db = db();
+    let mut report = rollback_report(&db);
+    // Drop the declared limits and recompute the self-hash: the schema check
+    // must still reject (not claim-driven).
+    report.out_of_scope.clear();
+    rehash(&mut report);
+    let json = serde_json::to_string(&report).unwrap();
+
+    match verify_rollback_report(&db, &json) {
+        Err(L1Error::ReportInvalid(msg)) => {
+            assert!(msg.contains("declared limits"), "schema rejection: {msg}")
+        }
+        other => panic!("expected schema rejection, got {other:?}"),
+    }
+}
+
+#[test]
+fn rollback_report_rescan_detects_a_rewritten_digest() {
+    let db = db();
+    let mut report = rollback_report(&db);
+    // A valid self-hash over a digest that does not match the stored version:
+    // only the live re-scan can catch this.
+    report.restored_sha256 = "00".repeat(32);
+    rehash(&mut report);
+    let json = serde_json::to_string(&report).unwrap();
+
+    match verify_rollback_report(&db, &json) {
+        Err(L1Error::ReportInvalid(msg)) => {
+            assert!(msg.contains("digest"), "re-scan rejection: {msg}")
+        }
+        other => panic!("expected re-scan rejection, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Step 2 — snapshot rollback declaration (Fjall + tempdir, FIND-287 pinned).
 // ---------------------------------------------------------------------------
 

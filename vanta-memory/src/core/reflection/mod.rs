@@ -196,6 +196,10 @@ impl From<L1Error> for ReflectionError {
         match err {
             L1Error::Vanta(v) => Self::Read(v.to_string()),
             L1Error::Serde(s) => Self::Read(s.to_string()),
+            // New-able L1Error variants (rollback receipts, erasure) map to a
+            // read failure here; the wildcard keeps this mapping exhaustive as
+            // the enum grows.
+            other => Self::Read(other.to_string()),
         }
     }
 }

@@ -27,7 +27,7 @@ use crate::core::abstractions::{
 use crate::core::conversation::sanitize_key;
 use crate::core::profile::profile_sync::ProfileIsolation;
 use crate::core::prompts::l1_extraction::epoch_ms_to_rfc3339;
-use crate::core::record::l1_reader::{l1_namespace, read_record};
+use crate::core::record::l1_reader::{l1_namespace, read_record, ERASURE_SCOPE_METADATA_KEY};
 use crate::core::record::lifecycle::mark_contradiction;
 
 /// Errors surfaced by the L1 writer/reader surface. One error type for the
@@ -38,6 +38,18 @@ pub enum L1Error {
     Vanta(#[from] Error),
     #[error("malformed l1 record payload: {0}")]
     Serde(#[from] serde_json::Error),
+    /// A rollback report failed its structural or integrity validation.
+    #[error("rollback report is invalid: {0}")]
+    ReportInvalid(String),
+    /// Erasure of the L1 payload failed (seal/open).
+    #[cfg(feature = "erasure")]
+    #[error("erasure: {0}")]
+    Erasure(#[from] crate::utils::erasure::ErasureError),
+    /// The record declares an erasure scope but the crate was built without
+    /// the `erasure` feature: writing it in clear would silently break the
+    /// declared erasure guarantee, so the write fails closed.
+    #[error("record declares an erasure scope but the `erasure` feature is not enabled")]
+    ErasureUnsupported,
 }
 
 /// Generate a deterministic, collision-safe record id: `m_{now_ms}_{idx}`.
@@ -518,6 +530,7 @@ pub fn apply_dedup_batch(
         .iter()
         .map(|planned| {
             record_input(
+                db,
                 &ns,
                 &planned.record,
                 planned.vector.clone(),
@@ -713,6 +726,7 @@ pub(crate) fn preserved_confidence(
 /// v2 write-side fields declared in `put_record`'s doc (valid_at + confidence
 /// — MEMG-12 single write point).
 fn record_input(
+    db: &Embedded,
     ns: &str,
     record: &MemoryRecord,
     vector: Option<Vec<f32>>,
@@ -776,7 +790,7 @@ fn record_input(
     Ok(MemoryInput {
         namespace: ns.to_string(),
         key: sanitize_key(&record.id),
-        payload: serde_json::to_string(record)?,
+        payload: seal_record_payload(db, record, serde_json::to_string(record)?)?,
         metadata,
         vector,
         sparse_vector: None,
@@ -793,6 +807,47 @@ fn record_input(
         quarantine_by: quarantine.map(|(_, by)| by.to_string()),
         ..Default::default()
     })
+}
+
+/// Declared erasure scope of a record: a non-blank `metadata.erasure_scope`
+/// string ([`ERASURE_SCOPE_METADATA_KEY`]). Host-controlled input.
+fn erasure_scope(record: &MemoryRecord) -> Option<&str> {
+    record
+        .metadata
+        .get(ERASURE_SCOPE_METADATA_KEY)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Seal the L1 payload when the record declares an erasure scope (FIND-302).
+///
+/// No declared scope → the payload is stored verbatim (byte-identical default).
+/// With a scope, the payload becomes an envelope sealed under the scope's DEK
+/// from the erasure registry (`utils::erasure`), opened by the `l1_reader`
+/// surface. Fail-closed: a declared scope that cannot be sealed (no master key,
+/// no registered DEK, feature off) errors the write instead of silently
+/// storing plaintext.
+fn seal_record_payload(
+    db: &Embedded,
+    record: &MemoryRecord,
+    plaintext: String,
+) -> Result<String, L1Error> {
+    let Some(scope) = erasure_scope(record) else {
+        return Ok(plaintext);
+    };
+    #[cfg(feature = "erasure")]
+    {
+        let master = crate::utils::erasure::process_master()?;
+        Ok(crate::utils::erasure::seal_payload(
+            db, &master, scope, &plaintext,
+        )?)
+    }
+    #[cfg(not(feature = "erasure"))]
+    {
+        let _ = (db, scope);
+        Err(L1Error::ErasureUnsupported)
+    }
 }
 
 pub fn put_record(
@@ -830,6 +885,7 @@ pub(crate) fn put_record_with_options(
     // Returns the stored record carrying the core-assigned storage version —
     // the rollback lineage (MEMG-17) reads `version` off it.
     let stored = db.put(record_input(
+        db,
         ns,
         record,
         vector,
@@ -1319,7 +1375,7 @@ mod tests {
     use vantadb::sdk::{Embedded, MemoryInput, MemoryMetadata};
     use vantadb::storage::BackendKind;
 
-    use super::{apply_dedup_batch, generate_memory_id, write_memory, EmbedFn};
+    use super::{apply_dedup_batch, generate_memory_id, write_memory, EmbedFn, L1Error};
     use crate::core::abstractions::{
         DedupAction, DedupDecision, ExtractedMemory, MemoryRecord, MemoryType,
     };
@@ -1401,6 +1457,39 @@ mod tests {
         assert_eq!(
             generate_memory_id(1_700_000_000_000, 3),
             "m_1700000000000_3"
+        );
+    }
+
+    /// FIND-302: a declared erasure scope that cannot be sealed is fail-closed
+    /// (never silently stored in clear). Covers both builds: without the
+    /// feature `ErasureUnsupported`; with it but no master/DEK an `Erasure`
+    /// error (the environment may or may not carry a master key).
+    #[test]
+    fn declared_erasure_scope_without_seal_context_fails_closed() {
+        let db = open_db();
+        let mut mem = memory("secret payload");
+        mem.metadata = serde_json::json!({ "erasure_scope": "agent-1" });
+
+        let err = write_memory(
+            &db,
+            "sess",
+            "sess",
+            &mem,
+            &decision("m_1", DedupAction::Store),
+            1_700_000_000_000,
+            0,
+            None,
+        )
+        .expect_err("a declared scope without seal context must not write");
+
+        #[cfg(feature = "erasure")]
+        let fail_closed = matches!(err, L1Error::ErasureUnsupported | L1Error::Erasure(_));
+        #[cfg(not(feature = "erasure"))]
+        let fail_closed = matches!(err, L1Error::ErasureUnsupported);
+        assert!(fail_closed, "fail-closed erasure error, got: {err:?}");
+        assert!(
+            read_session_records(&db, "sess").expect("read").is_empty(),
+            "nothing may be persisted in clear under a declared erasure scope"
         );
     }
 

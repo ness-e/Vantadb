@@ -530,7 +530,8 @@ DEK destruction and verifiable erasure receipts (VER-02 certificate contract).
 
 | Function | Contract |
 |---|---|
-| `rollback_record(db, session_key, record_id, target_version, now_ms) -> RollbackReport` | Restores the target version's payload as a **new** version (append-only lineage: nothing is rewritten or dropped). Bookkeeping advances to the rollback write (`version`/`updated_at`/`timestamps`); the report carries `from_version`/`to_version`/`new_version`, the store delta (`changes = diff_records(live, restored)`, name-ordered) and the declared `out_of_scope` (supersession restored verbatim, no cross-record cascade, deletes not resurrected, audit surfaces append-only). `NotFound` when the record or version is absent — a deleted record's history is purged, it is not resurrectable from versions |
+| `rollback_record(db, session_key, record_id, target_version, now_ms) -> RollbackReport` | Restores the target version's payload as a **new** version (append-only lineage: nothing is rewritten or dropped). Bookkeeping advances to the rollback write (`version`/`updated_at`/`timestamps`); the report carries `from_version`/`to_version`/`new_version`, the store delta (`changes = diff_records(live, restored)`, name-ordered), the declared `out_of_scope` (supersession restored verbatim, no cross-record cascade, deletes not resurrected, audit surfaces append-only, no signature) and its receipt: `restored_sha256` (digest of the stored payload of `new_version`) plus `integrity` (sha256 over the canonical body). `NotFound` when the record or version is absent — a deleted record's history is purged, it is not resurrectable from versions |
+| `verify_rollback_report(db, report_json) -> RollbackVerification` | Schema + integrity hash first, then a live re-scan on **raw stored bytes**: the attested version must exist with digest `restored_sha256`, the history tip must not be behind it, and the live tip must not be behind it either (`live_status`: `live` / `superseded` / `absent`). A report edited and re-hashed still fails the digest re-scan |
 | `rollback_snapshot(config, name) -> (Embedded, SnapshotRollbackReport)` | `restore_snapshot` plus explicit restored scope and flow `caveats`. Backend and retained versions are restored when a complete format marker and inventory are present; legacy restores leave live backend KV in place (FIND-287). Same flow: close → rollback → reopened `Embedded` |
 
 **Cryptographic erasure** (feature `erasure`) — per-scope random DEK registry
@@ -541,18 +542,46 @@ under `erasure/dek`, wrapped with the core master `Cipher`
 |---|---|
 | `create_scope(db, master, scope)` | Registers a fresh 32-byte CSPRNG DEK for the scope (record key = `sanitize_key(scope)`); an existing scope is rejected (no silent rekey — it would orphan sealed data) |
 | `seal(db, master, scope, plaintext) / open(db, master, scope, blob)` | AES-256-GCM under the scope's DEK; a different scope or a tampered blob fails to open. Blobs are caller-held — the module does not track or delete encrypted copies |
+| `seal_payload(db, master, scope, plaintext) / open_payload(db, payload)` | L1 payload envelope (`SealedPayload { vanta_sealed_payload, scope, blob }`): seals a payload string under the scope's DEK and opens it back. `open_payload` returns `Ok(None)` when the DEK no longer exists (cryptographically erased → the record reads as absent, no master needed for that verdict); tamper / wrong scope / missing master while the DEK exists is an `Err` — erasure is never confused with corruption |
+| `process_master() -> Cipher` | The master of the L1 seal path, from `VANTADB_ENCRYPTION_KEY` (`Cipher::from_env` — the same source as the rest of the erasure API) |
 | `erase_scope(db, scope, reason) -> ErasureReceipt` | Destroys the wrapped DEK through the core delete path (backend tombstone + version-history purge) and emits the receipt; everything sealed under it becomes cryptographically unrecoverable. Emits `not_found` receipts too — never silent |
 | `verify_erasure_receipt(db, receipt_json) -> ErasureVerification` | Schema + integrity hash first, then a live re-scan (`dek_record`, `version_history`). **Not claim-driven**: partial/edited/unknown-status receipts are rejected even with a recomputed hash, and a re-created scope breaks the old receipt's clean claim (`residues reappeared`) |
+
+**L1 integration (FIND-302).** An L1 record whose `metadata` carries
+`erasure_scope` (`ERASURE_SCOPE_METADATA_KEY`) is persisted as a sealed envelope:
+the single write point (`record_input`) resolves the master with
+`process_master()` and seals under that scope's DEK, and the `l1_reader`
+surface (`read_record`, `read_session_records`, `read_active_*`,
+`read_record_versions`) opens it back. Records without the metadata key are
+stored verbatim (byte-identical default). Fail-closed: a declared scope that
+cannot be sealed (no master, no registered DEK, `erasure` feature off) errors the
+write instead of silently storing plaintext. After `erase_scope`, sealed records
+read as absent (empty recall) while the stored bytes stay in place.
+Declared coverage limits: the node vector (derived from the plaintext by the
+embedding hook), the record metadata (type, priority, scope, caller metadata)
+and engine-level fields are **not** covered; consumers that decode L1 payloads
+outside `l1_reader` (auto-recall search hits, the lineage census's
+payload-derived parents) skip sealed records until they are routed through the
+opener (`dream` consolidation already routes); the envelope `scope` is not
+authenticated as AAD (a store writer rewriting it to an unregistered scope makes
+the record read as erased — availability only, the payload is unrecoverable
+either way); text/sparse indexes built from the envelope hold no plaintext, but
+copies outside the live store (snapshots, backups, archived WAL) are not
+destroyed.
 
 `ErasureReceipt` mirrors the VER-02 purge-certificate contract: schema version,
 timestamp, scope/reason/status, fixed-order surfaces, VER-01 `ChainEvidence`,
 non-empty `out_of_scope` and an sha256 self-hash — no key material, and no
 signature (ML-DSA-65 is not sanctioned by any spec; an actor who recomputes
-the hash is not detected — declared in the receipt limits). Scope of the
-erasure: payloads sealed through `seal`; wiring envelopes into the L1 write
-path is a declared deferral → FIND-302 (Backlog). Copies of the wrapped DEK
-outside the live store (snapshots, backups, WAL archives) are declared
-out-of-scope limits — see the receipt and FIND-194.
+the hash is not detected — declared in the receipt limits). A certified cascade
+forget (`forget(..., ForgetMode::Certified)`) returns one receipt per erasure
+scope that actually sealed a removed L1 record (`erasure_receipts`), discovered
+from the stored metadata before the delete; with no scope declared there is no
+receipt (never a fabricated `not_found` for `session_id`). Note that erasing a
+scope is scope-wide by contract: records of other sessions sealed under the same
+scope become unreadable too. Copies of the wrapped DEK outside the live store
+(snapshots, backups, WAL archives) remain declared out-of-scope limits — see the
+receipt and FIND-194.
 
 ## Task checkpoints (MEMG-20)
 
