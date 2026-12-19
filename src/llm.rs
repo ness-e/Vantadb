@@ -23,6 +23,16 @@ use crate::telemetry::{FallbackReason, TelemetryEvent};
 #[cfg(feature = "remote-inference")]
 use reqwest::blocking::Client;
 
+// FIND-255: reqwest's blocking client does not exist on wasm32-unknown-unknown
+// (the wasm client is async fetch-only), so the remote-inference providers are
+// native-only. wasm builds are LLM-free by design: inject an EmbeddingProvider
+// from the host instead of enabling `remote-inference`.
+#[cfg(all(feature = "remote-inference", target_arch = "wasm32"))]
+compile_error!(
+    "`remote-inference` is not supported on wasm32-unknown-unknown: \
+     inject an EmbeddingProvider from the host or disable the feature"
+);
+
 /// ort 2.x owns exactly one `Environment` per process, built explicitly and
 /// shared by every `Session` (no more global `init().commit()`). It lives here
 /// so `ensure_ort_ready` (dylib probe) and `load_session_inner` (session builds)

@@ -8,7 +8,6 @@
 //! [`FakeClock`] — fully deterministic in tests (no sleeps).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Source of wall time. Injected everywhere a deadline is compared so tests
 /// can drive time by hand.
@@ -23,10 +22,9 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+        // Single portable clock helper (FIND-255): web-time on wasm32,
+        // std::time elsewhere.
+        crate::core::conversation::now_ms()
     }
 }
 

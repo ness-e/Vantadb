@@ -18,7 +18,13 @@
 //! reaches the payload, and counts links without a destination in
 //! [`SeedCounts::links_unresolved`] (best-effort; never an import failure).
 
+// FIND-255: on wasm32-unknown-unknown there is no filesystem, so only the
+// explicit-error stub of the import entry point is reachable and the native
+// parser helpers are dead code by design.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
 
@@ -119,6 +125,7 @@ struct ParsedMd {
 
 /// Parse one MD file: split frontmatter (between the two `---` lines) from
 /// the body and return the record it describes.
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_md_file(path: &Path) -> Result<ParsedMd, MdImportError> {
     let raw = fs::read_to_string(path)?;
     parse_md_str(&raw, path)
@@ -453,6 +460,27 @@ pub fn import_md_dir_with_options(
     dir: &Path,
     options: MdImportOptions,
 ) -> Result<SeedCounts, MdImportError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (db, dir, options);
+        return Err(MdImportError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "md import reads a directory with std::fs, unavailable on wasm32-unknown-unknown",
+        )));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        import_md_dir_native(db, dir, options)
+    }
+}
+
+/// Native implementation of [`import_md_dir_with_options`] (needs `std::fs`).
+#[cfg(not(target_arch = "wasm32"))]
+fn import_md_dir_native(
+    db: &Embedded,
+    dir: &Path,
+    options: MdImportOptions,
+) -> Result<SeedCounts, MdImportError> {
     let mut counts = SeedCounts::default();
     let mut changed: Vec<MemoryRecord> = Vec::new();
     let mut links: Vec<String> = Vec::new();
@@ -561,6 +589,7 @@ fn link_target_exists(db: &Embedded, target: &str) -> Result<bool, MdImportError
     Ok(false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn walk<F>(dir: &Path, cb: &mut F) -> Result<(), MdImportError>
 where
     F: FnMut(&Path) -> Result<(), MdImportError>,
@@ -580,6 +609,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use vantadb::config::Config;
     use vantadb::storage::BackendKind;
 

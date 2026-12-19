@@ -715,9 +715,13 @@ fn l0_message_from_record(record: &MemoryRecord) -> Option<L0Message> {
 
 /// Current unix-epoch milliseconds; falls back to 0 if the clock is bogus
 /// (never panics — a 0 `recorded_at` is a harmless anomaly, not data loss).
+///
+/// Single clock helper of the crate (FIND-255): `web_time` is `std::time` on
+/// native targets and the JS clock on wasm32-unknown-unknown, where
+/// `std::time::SystemTime::now` panics.
 pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }

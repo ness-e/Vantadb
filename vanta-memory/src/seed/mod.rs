@@ -77,9 +77,24 @@ impl std::fmt::Display for SeedCounts {
 }
 
 /// Load, validate and import a seed JSON file.
+///
+/// Native only: reads the file with `std::fs`. On wasm32-unknown-unknown there
+/// is no filesystem, so the stub returns an explicit error — use
+/// [`import_seed_str`] with content you already have.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn import_seed_file(db: &Embedded, path: &std::path::Path) -> Result<SeedCounts, SeedError> {
     let raw = std::fs::read_to_string(path)?;
     import_seed_str(db, &raw)
+}
+
+/// wasm32-unknown-unknown stub of [`import_seed_file`]: no filesystem, so the
+/// failure is explicit instead of an opaque runtime error (FIND-255).
+#[cfg(target_arch = "wasm32")]
+pub fn import_seed_file(_db: &Embedded, _path: &std::path::Path) -> Result<SeedCounts, SeedError> {
+    Err(SeedError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "seed file import needs std::fs, unavailable on wasm32-unknown-unknown; use import_seed_str",
+    )))
 }
 
 /// Validate and import a seed document from raw JSON text.

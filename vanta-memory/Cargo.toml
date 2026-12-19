@@ -30,6 +30,11 @@ tracing = { workspace = true }
 # jiff (FIND-652) backs vantadb::sdk::Value::DateTime (jiff::Timestamp); used
 # in seed round-trip parsing (MD import → DateTime detection via RFC3339).
 jiff = { workspace = true }
+# FIND-255: wasm32-unknown-unknown has no OS clock (`SystemTime::now` panics).
+# web-time re-exports std::time everywhere else and routes to the JS
+# Date/Performance clock on wasm (same convention as the root crate's
+# src/utils/fs.rs:33). Zero cost on native.
+web-time = "1.1.0"
 # MEMG-17 (piezas b+c): DEK CSPRNG + sha256 de los recibos de erasure. Ambas
 # ya viven en el lockfile (mismas versiones que el core); optional bajo el
 # feature `erasure` — el build default queda intacto.
@@ -52,6 +57,11 @@ tokio = { workspace = true, features = ["rt", "time", "sync", "macros"], optiona
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 vantadb = { workspace = true, features = ["fs2"] }
 
+# FIND-255: on wasm32-unknown-unknown jiff::Timestamp::now() needs its `js`
+# feature (JS clock via js-sys/wasm-bindgen) instead of the native clock.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+jiff = { workspace = true, features = ["js"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # MEMG-17: los tests de recibos recomputan el hash canónico (paridad con el
@@ -63,6 +73,17 @@ sha2 = { workspace = true }
 vantadb = { workspace = true, features = ["remote-inference", "cli", "fjall"] }
 
 [features]
+# FIND-255: wasm32-unknown-unknown support. This is the supported entry point
+# for building this crate for wasm: it enables the core's `wasm` feature,
+# which turns on getrandom 0.3's `wasm_js` backend feature. This workspace
+# additionally selects that backend via rustflags in `.cargo/config.toml`
+# (`getrandom_backend="wasm_js"`); a consumer outside this workspace must set
+# it itself (see https://docs.rs/getrandom#webassembly-support). Combined with
+# the wasm-target dependencies above (web-time clock, jiff `js`), the crate
+# compiles for wasm; fs entry points return an explicit error there and the
+# LLM transport is wasm-LLM-free.
+wasm = ["vantadb/wasm"]
+
 # LLM-driven paths (L1 extraction, L2 scenes, L3 persona, recall composer).
 # Default off: the crate degrades to LLM-free capture/dedup/store (never blocks,
 # never loses data) when no LLM runner is plugged in. Enables the real HTTP
