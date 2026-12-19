@@ -1132,25 +1132,23 @@ pub(crate) enum EncryptionMode {
 /// artefacts — one in-memory state, one `persist` path (FIND-514).
 #[cfg(feature = "encryption")]
 pub(crate) struct DbEncryption {
-    /// The master key material (zeroizing) — `None` when no key resolved.
-    material: Option<std::sync::Arc<crate::crypto::Zeroizing<Vec<u8>>>>,
     /// The mode of the database.
     mode: EncryptionMode,
     /// The artefacts the registry records as encrypted — the **mode record**
     /// of the database (ADR-0057 D1 rule 3: no mixed mode).
     encrypted: std::collections::BTreeSet<crate::crypto::registry::Artifact>,
-    /// The storage root of this database.
-    root: std::path::PathBuf,
-    /// Whether the database is brand new (no artefact on disk yet).
     /// Whether the open is read-only: an epoch is never allocated then, and
     /// the registry is never written.
     read_only: bool,
     /// Whether the backend is in-memory: there is nothing at rest, so the
     /// key is not used and nothing is said about it.
     in_memory: bool,
-    /// RAII guard keeping `PROCESS_KEYS` / `DETECTED_MODES` entries for
-    /// `root` alive until either open fails or `StorageEngine` drops.
-    _crypto_guard: Option<crate::crypto::ProcessCryptoGuard>,
+    /// The process-wide registration of this database (FIND-1107): the typed
+    /// context that owns `root`'s entries in the process tables, holds the
+    /// master key material and purges only its own generation. It moves to
+    /// the [`StorageEngine`] at the end of the open, so the entries live
+    /// exactly as long as the engine handle.
+    context: Option<crate::crypto::EncryptionContext>,
 }
 
 #[cfg(feature = "encryption")]
@@ -1217,29 +1215,52 @@ impl DbEncryption {
             EncryptionMode::Encrypted => true,
             EncryptionMode::Plaintext => new_database && material.is_some() && !in_memory,
         };
-        let crypto_guard = crate::crypto::ProcessCryptoGuard::acquire(root);
-        crate::crypto::register_process_key(root, if encrypt { material.clone() } else { None });
-        // FIND-585: also record *why* — the backend needs to tell an
-        // "encrypt" verdict backed by ciphertext on disk from a brand-new
-        // one, so a registry lost mid-open fails closed even on an empty
-        // backend.
-        crate::crypto::register_detected_mode(root, mode == EncryptionMode::Encrypted);
+        // FIND-1107: the typed registration of this open. It owns the entries
+        // in the process tables and the material, and its `Drop` purges only
+        // its own generation.
+        let mut context = crate::crypto::EncryptionContext::acquire(root);
+        context.set_material(material);
+        // FIND-585: the detection record says *why* the verdict was taken —
+        // the backend needs to tell an "encrypt" verdict backed by ciphertext
+        // on disk from a brand-new one, so a registry lost mid-open fails
+        // closed even on an empty backend.
+        context.register(encrypt, mode == EncryptionMode::Encrypted);
 
         Ok(Self {
-            material,
             mode,
             encrypted: Default::default(),
-            root: root.to_path_buf(),
             read_only: config.read_only,
             in_memory,
-            _crypto_guard: Some(crypto_guard),
+            context: Some(context),
         })
     }
 
-    /// Transfer ownership of the process crypto registration guard to the
+    /// Transfer ownership of the process crypto registration to the
     /// constructed [`StorageEngine`].
-    fn take_guard(&mut self) -> Option<crate::crypto::ProcessCryptoGuard> {
-        self._crypto_guard.take()
+    fn take_guard(&mut self) -> Option<crate::crypto::EncryptionContext> {
+        self.context.take()
+    }
+
+    /// The master key material of this database, if one resolved.
+    ///
+    /// The material lives on the [`crate::crypto::EncryptionContext`]: it is
+    /// only taken away by [`DbEncryption::take_guard`] at the very end of the
+    /// open, after every artefact context was resolved.
+    fn material(&self) -> Option<&std::sync::Arc<crate::crypto::Zeroizing<Vec<u8>>>> {
+        debug_assert!(
+            self.context.is_some(),
+            "the material lives in the context: it is only taken at the end of the open"
+        );
+        self.context
+            .as_ref()
+            .and_then(crate::crypto::EncryptionContext::material)
+    }
+
+    /// Re-confirm this database's key decision in the process tables.
+    fn refresh(&mut self) {
+        if let Some(context) = self.context.as_mut() {
+            context.refresh();
+        }
     }
 
     /// Re-decide the mode now that the backend is open (it may have created
@@ -1249,12 +1270,12 @@ impl DbEncryption {
         self.mode = detect_encryption_mode(data_dir);
         if self.mode != EncryptionMode::Encrypted {
             // A plaintext database with a key configured: say it out loud.
-            if self.material.is_some() && !self.in_memory {
+            if self.material().is_some() && !self.in_memory {
                 warn_encryption_not_applied();
             }
             return Ok(());
         }
-        let Some(material) = self.material.as_ref() else {
+        let Some(material) = self.material().cloned() else {
             return Err(Error::EncryptionKeyRequired {
                 artifact: "database".to_string(),
             });
@@ -1279,7 +1300,7 @@ impl DbEncryption {
                 crate::crypto::registry::KeyRegistry::open_existing(data_dir, &material[..])
                     .map_err(crypto_error)?;
             self.encrypted = registry.artifacts();
-            crate::crypto::register_process_key(&self.root, Some(material.clone()));
+            self.refresh();
             return Ok(());
         }
         // The registry is the **mode record**: it says which artefacts are
@@ -1309,7 +1330,7 @@ impl DbEncryption {
             registry.ensure_dek(artifact).map_err(crypto_error)?;
         }
         self.encrypted = registry.artifacts();
-        crate::crypto::register_process_key(&self.root, Some(material.clone()));
+        self.refresh();
         Ok(())
     }
 
@@ -1326,7 +1347,7 @@ impl DbEncryption {
         if self.mode != EncryptionMode::Encrypted || !self.encrypted.contains(&Artifact::Wal) {
             return Ok(None);
         }
-        let Some(material) = self.material.as_ref() else {
+        let Some(material) = self.material() else {
             return Ok(None);
         };
         Ok(Some(crate::wal::WalCrypto::open(data_dir, &material[..])?))
@@ -1338,7 +1359,7 @@ impl DbEncryption {
         if self.mode != EncryptionMode::Encrypted || !self.encrypted.contains(&Artifact::Wal) {
             return Ok(None);
         }
-        Ok(self.material.as_ref().map(|material| &material[..]))
+        Ok(self.material().map(|material| &material[..]))
     }
 
     /// The **write** context of the `hnsw` artefact — `None` for a plaintext
@@ -1357,7 +1378,7 @@ impl DbEncryption {
         {
             return Ok(None);
         }
-        let Some(material) = self.material.as_ref() else {
+        let Some(material) = self.material() else {
             return Ok(None);
         };
         let image_path = data_dir.join("vector_index.bin");
@@ -1409,7 +1430,7 @@ impl DbEncryption {
         {
             return Ok(TagKey::Unkeyed);
         }
-        let Some(material) = self.material.as_ref() else {
+        let Some(material) = self.material() else {
             return Err(Error::EncryptionKeyRequired {
                 artifact: "text-index".to_string(),
             });

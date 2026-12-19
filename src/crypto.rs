@@ -351,22 +351,181 @@ pub fn resolve_master_key_material_strict(
     Err(CryptoError::KeyNotSet)
 }
 
-/// The engine's decisions, keyed by the storage root.
+/// The process-wide crypto tables of the engine.
 ///
-/// * the key is present with a material → the engine decided "encrypted";
-/// * the key is present without a material → the engine decided
-///   "plaintext" (the key is ignored for that database).
-static PROCESS_KEYS: std::sync::OnceLock<
-    parking_lot::Mutex<
-        std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<Zeroizing<Vec<u8>>>>>,
-    >,
-> = std::sync::OnceLock::new();
+/// One registration per storage root (the key decision), the detection
+/// record that explains it, and the live-handle bookkeeping. All three live
+/// under **one** lock (FIND-1107): a registration and the purge of a closing
+/// handle are then one atomic step, so a registration can never land between
+/// the last-handle decrement and its purge. The tables are touched at open
+/// and close only, never on a hot path.
+#[derive(Default)]
+struct ProcessCrypto {
+    /// Monotonic source of registration generations (never reused).
+    next_generation: u64,
+    /// The engine's decisions, keyed by storage root:
+    /// * present with a material → the engine decided "encrypted";
+    /// * present without a material → the engine decided "plaintext" (the
+    ///   key is ignored for that database, ADR-0057 D7).
+    keys: std::collections::HashMap<std::path::PathBuf, KeyEntry>,
+    /// Whether `detect_encryption_mode` saw encrypted artefacts, keyed by
+    /// the storage root (FIND-585).
+    detected: std::collections::HashMap<std::path::PathBuf, DetectedEntry>,
+    /// Live engine handles per storage root (FIND-635).
+    handles: std::collections::HashMap<std::path::PathBuf, HandleState>,
+}
 
-/// The table of the engine's decisions.
-fn process_keys() -> &'static parking_lot::Mutex<
-    std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<Zeroizing<Vec<u8>>>>>,
-> {
-    PROCESS_KEYS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+/// One key registration and the generation that owns it.
+struct KeyEntry {
+    generation: u64,
+    material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
+}
+
+/// One detection record and the generation that owns it.
+struct DetectedEntry {
+    generation: u64,
+    encrypted: bool,
+}
+
+/// The live handles of one storage root: the generation they are attached
+/// to and how many are open.
+struct HandleState {
+    generation: u64,
+    count: usize,
+}
+
+impl ProcessCrypto {
+    /// Hand out the next generation.
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation += 1;
+        self.next_generation
+    }
+
+    /// The generation a standalone registration belongs to: the live
+    /// handle's when one is open, a fresh one otherwise.
+    fn registration_generation(&mut self, root: &std::path::Path) -> u64 {
+        match self.handles.get(root) {
+            Some(handle) => handle.generation,
+            None => self.next_generation(),
+        }
+    }
+
+    /// Register `root`'s key decision, under `generation` when given.
+    fn register_key(
+        &mut self,
+        root: &std::path::Path,
+        material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
+        generation: Option<u64>,
+    ) {
+        let generation = match generation {
+            Some(generation) => generation,
+            None => self.registration_generation(root),
+        };
+        self.keys.insert(
+            root.to_path_buf(),
+            KeyEntry {
+                generation,
+                material,
+            },
+        );
+    }
+
+    /// Register `root`'s detection record, under `generation` when given.
+    fn register_detected(
+        &mut self,
+        root: &std::path::Path,
+        encrypted: bool,
+        generation: Option<u64>,
+    ) {
+        let generation = match generation {
+            Some(generation) => generation,
+            None => self.registration_generation(root),
+        };
+        self.detected.insert(
+            root.to_path_buf(),
+            DetectedEntry {
+                generation,
+                encrypted,
+            },
+        );
+    }
+
+    /// Take one handle of `root`, joining the live generation when one is
+    /// open.
+    fn acquire(&mut self, root: &std::path::Path) -> u64 {
+        if let Some(handle) = self.handles.get_mut(root) {
+            handle.count += 1;
+            return handle.generation;
+        }
+        let generation = self.next_generation();
+        self.handles.insert(
+            root.to_path_buf(),
+            HandleState {
+                generation,
+                count: 1,
+            },
+        );
+        generation
+    }
+
+    /// Release one handle of `root`; the last one purges the entries that
+    /// still belong to `generation`.
+    fn release(&mut self, root: &std::path::Path, generation: u64) {
+        // A handle of an older generation must neither steal a refcount from
+        // the live generation nor destroy its bookkeeping (FIND-1107 review).
+        // Generations are only superseded once their handle entry is gone, so
+        // there is nothing of the old one left to decrement.
+        if self
+            .handles
+            .get(root)
+            .is_some_and(|handle| handle.generation != generation)
+        {
+            return;
+        }
+        let last = match self.handles.get_mut(root) {
+            Some(handle) if handle.count > 1 => {
+                handle.count -= 1;
+                false
+            }
+            Some(_) => true,
+            // No bookkeeping left: nothing this handle owns can be purged.
+            None => false,
+        };
+        if last {
+            self.handles.remove(root);
+            self.purge_generation(root, generation);
+        }
+    }
+
+    /// Purge `root`'s entries **only** when they still belong to `generation`.
+    ///
+    /// This is the bounded purge of FIND-1107: a stale context (an older
+    /// generation) never evicts a registration made after it.
+    fn purge_generation(&mut self, root: &std::path::Path, generation: u64) {
+        if self
+            .keys
+            .get(root)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            self.keys.remove(root);
+        }
+        if self
+            .detected
+            .get(root)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            self.detected.remove(root);
+        }
+    }
+}
+
+/// The process-wide crypto tables.
+static PROCESS_CRYPTO: std::sync::OnceLock<parking_lot::Mutex<ProcessCrypto>> =
+    std::sync::OnceLock::new();
+
+/// The process-wide crypto tables, initialised on first use.
+fn process_crypto() -> &'static parking_lot::Mutex<ProcessCrypto> {
+    PROCESS_CRYPTO.get_or_init(|| parking_lot::Mutex::new(ProcessCrypto::default()))
 }
 
 /// Register the engine's decision for the storage root `root`.
@@ -374,12 +533,15 @@ fn process_keys() -> &'static parking_lot::Mutex<
 /// `None` means "this database is plaintext": the at-rest artefacts then
 /// resolve **no** key, whatever the environment holds (ADR-0057 D7 — a
 /// plaintext database is never migrated implicitly).
+///
+/// This is the standalone form, without an [`EncryptionContext`] handle: the
+/// registration joins the live handle's generation when one is open, and
+/// gets a fresh generation otherwise.
 pub fn register_process_key(
     root: &std::path::Path,
     material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
 ) {
-    let mut table = process_keys().lock();
-    table.insert(root.to_path_buf(), material);
+    process_crypto().lock().register_key(root, material, None);
 }
 
 /// The engine's encryption decision for the storage root `root`, if one was
@@ -398,101 +560,137 @@ pub fn register_process_key(
 pub(crate) fn encryption_decision_for(
     root: &std::path::Path,
 ) -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
-    process_keys().lock().get(root).cloned()
-}
-
-/// Whether `detect_encryption_mode` saw encrypted artefacts at `resolve`
-/// time, keyed by the storage root (FIND-585).
-///
-/// The decision table above records *what* the engine decided; this table
-/// records *why* — whether the "encrypt" verdict came from ciphertext
-/// already on disk (`mode == Encrypted`) or from a brand-new-database
-/// verdict. The backend needs the distinction in exactly one case: the
-/// registry is deleted between `resolve` and the backend open (TOCTOU).
-/// Then `decision == Some(Some)` alone cannot tell "brand new" from
-/// "registry lost mid-open" — minting a fresh registry would orphan the
-/// ciphertext that `resolve` just saw.
-static DETECTED_MODES: std::sync::OnceLock<
-    parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
-> = std::sync::OnceLock::new();
-
-/// The table of detected modes.
-fn detected_modes(
-) -> &'static parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>> {
-    DETECTED_MODES.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+    process_crypto()
+        .lock()
+        .keys
+        .get(root)
+        .map(|entry| entry.material.clone())
 }
 
 /// Record whether `detect_encryption_mode` reported `Encrypted` for `root`
-/// at `resolve` time. Called once per open, right where the decision is
-/// registered.
+/// at `resolve` time.
+///
+/// Test-only since FIND-1107: the engine registers through
+/// [`EncryptionContext`], and the remaining standalone callers are the
+/// backend tests that simulate an engine verdict.
+#[cfg(test)]
 pub(crate) fn register_detected_mode(root: &std::path::Path, encrypted_detected: bool) {
-    detected_modes()
+    process_crypto()
         .lock()
-        .insert(root.to_path_buf(), encrypted_detected);
+        .register_detected(root, encrypted_detected, None);
 }
 
 /// Whether `resolve` detected encrypted artefacts for `root` — `None` when
 /// the engine never resolved this root (a standalone open).
-pub(crate) fn encrypted_detected_for(root: &std::path::Path) -> Option<bool> {
-    detected_modes().lock().get(root).copied()
-}
-
-/// Active open engine handle counts per storage root (FIND-635).
-static ACTIVE_CRYPTO_HANDLES: std::sync::OnceLock<
-    parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
-> = std::sync::OnceLock::new();
-
-/// The table of active engine handles per storage root.
-fn active_crypto_handles(
-) -> &'static parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, usize>> {
-    ACTIVE_CRYPTO_HANDLES.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
-}
-
-/// RAII registration keeping `root`'s entries in [`PROCESS_KEYS`] and
-/// [`DETECTED_MODES`] alive while at least one engine handle for `root` is
-/// open (FIND-635).
 ///
-/// Ref-counted per storage root so closing one `read_only` handle (or aborting
-/// a contending open) does not evict entries needed by another live handle for
-/// the same root. Dropping the last handle removes both entries and wipes the
-/// `Arc<Zeroizing<Vec<u8>>>` material.
-pub(crate) struct ProcessCryptoGuard {
-    root: std::path::PathBuf,
+/// The decision table records *what* the engine decided; this record says
+/// *why* — whether the "encrypt" verdict came from ciphertext already on
+/// disk (`mode == Encrypted`) or from a brand-new-database verdict. The
+/// backend needs the distinction in exactly one case: the registry is
+/// deleted between `resolve` and the backend open (TOCTOU). Then
+/// `decision == Some(Some)` alone cannot tell "brand new" from "registry
+/// lost mid-open" — minting a fresh registry would orphan the ciphertext
+/// that `resolve` just saw.
+pub(crate) fn encrypted_detected_for(root: &std::path::Path) -> Option<bool> {
+    process_crypto()
+        .lock()
+        .detected
+        .get(root)
+        .map(|entry| entry.encrypted)
 }
 
-impl ProcessCryptoGuard {
-    /// Increment the active handle count for `root`.
+/// The process-wide encryption registration of one open database (FIND-1107).
+///
+/// Typed owner of `root`'s entries in the process tables: it holds the
+/// resolved master key (`material`), the detection verdict that explains the
+/// decision (`detected`) and the `generation` that identifies its
+/// registration. Handles of the same root share a generation while at least
+/// one of them is open; [`Drop`] purges the entries **only when they still
+/// belong to its generation**, so a stale context can never evict a newer
+/// registration of the same root, and the ref-count keeps a failed
+/// contending open from evicting a live handle's entries.
+pub(crate) struct EncryptionContext {
+    root: std::path::PathBuf,
+    generation: u64,
+    material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
+    detected: Option<bool>,
+}
+
+impl EncryptionContext {
+    /// Take one handle of `root`, joining the generation of the live ones.
     pub(crate) fn acquire(root: &std::path::Path) -> Self {
-        let mut handles = active_crypto_handles().lock();
-        *handles.entry(root.to_path_buf()).or_insert(0) += 1;
+        let generation = process_crypto().lock().acquire(root);
         Self {
             root: root.to_path_buf(),
+            generation,
+            material: None,
+            detected: None,
         }
+    }
+
+    /// Adopt the master key this database resolved.
+    pub(crate) fn set_material(&mut self, material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>) {
+        self.material = material;
+    }
+
+    /// Publish the engine's decision for this database.
+    ///
+    /// `encrypt` decides the key entry: `true` records the material,
+    /// `false` records "plaintext" (the key is ignored, ADR-0057 D7).
+    /// `detected` says whether ciphertext was on disk at resolve time: it is
+    /// the reason behind the verdict, read by the TOCTOU guard.
+    pub(crate) fn register(&mut self, encrypt: bool, detected: bool) {
+        debug_assert!(
+            self.material.is_some() || !encrypt,
+            "an 'encrypted' decision needs the resolved material"
+        );
+        let mut state = process_crypto().lock();
+        let material = if encrypt { self.material.clone() } else { None };
+        state.register_key(&self.root, material, Some(self.generation));
+        state.register_detected(&self.root, detected, Some(self.generation));
+        self.detected = Some(detected);
+    }
+
+    /// Re-confirm the key decision after the backend open.
+    ///
+    /// The detection record is deliberately left untouched: it explains the
+    /// *resolve*-time detection, and the backend may have just created the
+    /// registry of a brand-new database (which must not turn into "ciphertext
+    /// was on disk" for the TOCTOU guard).
+    pub(crate) fn refresh(&mut self) {
+        let mut state = process_crypto().lock();
+        // Only re-confirm a registration this context still owns: a stale
+        // context must not overwrite a newer registration (the same bounded
+        // rule as the purge).
+        if state.keys.get(&self.root).map(|entry| entry.generation) != Some(self.generation) {
+            return;
+        }
+        state.register_key(&self.root, self.material.clone(), Some(self.generation));
+        debug_assert!(
+            state.detected.get(&self.root).is_none_or(|entry| {
+                entry.generation != self.generation || Some(entry.encrypted) == self.detected
+            }),
+            "this context's detection record and the table must agree"
+        );
+    }
+
+    /// The master key material, if one resolved.
+    pub(crate) fn material(&self) -> Option<&std::sync::Arc<Zeroizing<Vec<u8>>>> {
+        self.material.as_ref()
     }
 }
 
-impl Drop for ProcessCryptoGuard {
+impl Drop for EncryptionContext {
     fn drop(&mut self) {
-        let mut handles = active_crypto_handles().lock();
-        let should_purge = match handles.get_mut(&self.root) {
-            Some(count) if *count > 1 => {
-                *count -= 1;
-                false
-            }
-            Some(_) => {
-                handles.remove(&self.root);
-                true
-            }
-            None => false,
-        };
-        if should_purge {
-            // Fixed lock order: active_crypto_handles -> process_keys -> detected_modes.
-            // Neither inner table ever acquires active_crypto_handles.
-            process_keys().lock().remove(&self.root);
-            detected_modes().lock().remove(&self.root);
-        }
+        process_crypto().lock().release(&self.root, self.generation);
     }
 }
+
+/// The former name of [`EncryptionContext`].
+///
+/// Kept because the engine's field (`StorageEngine::_crypto_guard`) is typed
+/// with it and lives outside this module's zone.
+pub(crate) type ProcessCryptoGuard = EncryptionContext;
 
 /// The decision of the process, when it is unambiguous.
 ///
@@ -500,13 +698,17 @@ impl Drop for ProcessCryptoGuard {
 /// sources are used. `Some(None)` — the engine decided "plaintext".
 /// `Some(Some(material))` — the engine's material.
 fn process_decision() -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
-    let table = process_keys().lock();
-    if table.len() != 1 {
+    let state = process_crypto().lock();
+    if state.keys.len() != 1 {
         // No decision, or an ambiguous one (several databases in the
         // process): the sources decide.
         return None;
     }
-    table.values().next().cloned()
+    state
+        .keys
+        .values()
+        .next()
+        .map(|entry| entry.material.clone())
 }
 
 /// Read the textual master key from a file, enforcing the Unix permission rules
@@ -2140,17 +2342,14 @@ mod tests {
     }
 
     #[test]
-    fn process_crypto_guard_refcounts_concurrent_handles_per_root() {
+    fn encryption_context_refcounts_concurrent_handles_per_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
 
-        let g1 = ProcessCryptoGuard::acquire(root);
-        let g2 = ProcessCryptoGuard::acquire(root);
-        register_process_key(
-            root,
-            Some(std::sync::Arc::new(Zeroizing::new(vec![0x11; 32]))),
-        );
-        register_detected_mode(root, true);
+        let mut g1 = EncryptionContext::acquire(root);
+        let g2 = EncryptionContext::acquire(root);
+        g1.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x11; 32]))));
+        g1.register(true, true);
 
         // Dropping the first handle keeps entries alive for the second handle.
         drop(g1);
@@ -2159,6 +2358,109 @@ mod tests {
 
         // Dropping the last handle purges both tables.
         drop(g2);
+        assert!(encryption_decision_for(root).is_none());
+        assert!(encrypted_detected_for(root).is_none());
+    }
+
+    /// The bounded purge is by generation: a context whose generation was
+    /// superseded never evicts the newer registration (FIND-1107).
+    ///
+    /// White-box on purpose: the superseding registration is installed through
+    /// the private state. From the public API every handle joins the live
+    /// generation, so today the generation guard is defence-in-depth on top of
+    /// the refcount and the single lock; this test pins the purge rule itself.
+    /// nextest runs one process per test, so the global tables cannot
+    /// contaminate another test.
+    #[test]
+    fn a_stale_context_never_evicts_a_newer_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut stale = EncryptionContext::acquire(root);
+        let peer = EncryptionContext::acquire(root);
+        stale.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x11; 32]))));
+        stale.register(true, true);
+
+        // A newer registration superseded the one above: the tables are
+        // process-wide, and a fresh registration owns its own generation.
+        let newer_generation = {
+            let mut state = process_crypto().lock();
+            let generation = state.next_generation();
+            state.register_key(
+                root,
+                Some(std::sync::Arc::new(Zeroizing::new(vec![0x22; 32]))),
+                Some(generation),
+            );
+            state.register_detected(root, false, Some(generation));
+            generation
+        };
+
+        // The stale handles drop last: the entries belong to
+        // `newer_generation` and must survive.
+        drop(stale);
+        drop(peer);
+        assert!(
+            encryption_decision_for(root).is_some(),
+            "a stale context must not evict a newer key registration"
+        );
+        assert_eq!(
+            encrypted_detected_for(root),
+            Some(false),
+            "a stale context must not evict a newer detection record"
+        );
+
+        // The generation that owns the entries purges them.
+        process_crypto()
+            .lock()
+            .purge_generation(root, newer_generation);
+        assert!(encryption_decision_for(root).is_none());
+        assert!(encrypted_detected_for(root).is_none());
+    }
+
+    #[test]
+    fn a_plaintext_context_keeps_its_material_but_registers_no_key() {
+        // ADR-0057 D7: a plaintext database with a key configured records
+        // "plaintext" in the table while the context still holds the material
+        // (the engine warns about the ignored key).
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut context = EncryptionContext::acquire(root);
+        context.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x33; 32]))));
+        context.register(false, false);
+
+        assert!(matches!(encryption_decision_for(root), Some(None)));
+        assert!(
+            context.material().is_some(),
+            "the resolved key stays readable on the context"
+        );
+        assert_eq!(encrypted_detected_for(root), Some(false));
+
+        drop(context);
+        assert!(encryption_decision_for(root).is_none());
+        assert!(encrypted_detected_for(root).is_none());
+    }
+
+    #[test]
+    fn refresh_reconfirms_the_key_without_rewriting_the_detection_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut context = EncryptionContext::acquire(root);
+        context.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x44; 32]))));
+        // A brand-new database: encrypt, with no ciphertext detected on disk.
+        context.register(true, false);
+        assert_eq!(encrypted_detected_for(root), Some(false));
+
+        context.refresh();
+        assert_eq!(
+            encrypted_detected_for(root),
+            Some(false),
+            "refresh must not turn a brand-new verdict into a detected one"
+        );
+        assert!(encryption_decision_for(root).is_some());
+
+        drop(context);
         assert!(encryption_decision_for(root).is_none());
         assert!(encrypted_detected_for(root).is_none());
     }
