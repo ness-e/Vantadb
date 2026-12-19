@@ -71,7 +71,9 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
     // dev override (`--allow-insecure`) keeps the old open behavior and
     // surfaces it ONCE, not per request.
     // FIND-346: If jwt_secret IS configured, enforce Bearer auth even when api_key is None.
-    if auth.api_key.is_none() && auth.jwt_secret.is_none() {
+    // FIND-304: token_role_map entries are credentials too (N>2 provisioning),
+    // so a non-empty map also counts as "auth configured".
+    if auth.api_key.is_none() && auth.jwt_secret.is_none() && auth.token_role_map.is_empty() {
         if !auth.allow_insecure {
             audit_auth(
                 &auth,
@@ -89,7 +91,7 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
                 Json(serde_json::json!({
                     "success": false,
                     "error": "Unauthorized: no API key or JWT secret configured",
-                    "hint": "Set VANTADB_API_KEY (or VANTADB_JWT_SECRET), or pass --allow-insecure for local development."
+                    "hint": "Set VANTADB_API_KEY (or VANTADB_JWT_SECRET, or VANTADB_RBAC_FILE), or pass --allow-insecure for local development."
                 })),
             )
                 .into_response();
@@ -135,18 +137,27 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
         .and_then(|v| v.strip_prefix("Bearer "));
 
     // SRV-04: accept either primary or alt API key for zero-downtime rotation.
-    let key_ok = match (token, auth.api_key.as_deref()) {
-        (Some(token), Some(expected_key)) => {
+    // FIND-304: `token_role_map` keys are additional credentials (N>2), not
+    // only role assignments. Every candidate is compared in constant time and
+    // no comparison short-circuits (`|=` over `bool::from(ct_eq)`), so which
+    // source matched is not observable by timing; a token in none of them
+    // fails closed into the generic 401 below (same body for every reason).
+    let key_ok = match token {
+        Some(token) => {
             let token_bytes = token.as_bytes();
-            let primary_ok = expected_key.as_bytes().ct_eq(token_bytes).into();
-            let alt_ok = auth
-                .alt_api_key
-                .as_ref()
-                .map(|alt| alt.as_bytes().ct_eq(token_bytes).into())
-                .unwrap_or(false);
-            primary_ok || alt_ok
+            let candidates = auth
+                .api_key
+                .as_deref()
+                .into_iter()
+                .chain(auth.alt_api_key.as_deref())
+                .chain(auth.token_role_map.keys().map(String::as_str));
+            let mut matched = false;
+            for candidate in candidates {
+                matched |= bool::from(candidate.as_bytes().ct_eq(token_bytes));
+            }
+            matched
         }
-        _ => false,
+        None => false,
     };
 
     // SRV-06: HS256 JWT fallback (ADR-039) — offline verification, only when a

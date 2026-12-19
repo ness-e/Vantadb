@@ -912,3 +912,52 @@ async fn delete_only_scoped_role_can_delete_own_namespace_but_not_write() {
     let write = http_post(addr, "/api/v2/records?namespace=alpha", KEY, "{}").await;
     assert_eq!(write, 403, "a delete-only role must not write");
 }
+
+// ── FIND-304: N>2 credenciales autentican ──────────────────────────────────
+
+/// A third credential (neither `api_key` nor `alt_api_key`) declared only in
+/// `token_role_map` authenticates and is scoped by its role: own namespace is
+/// authorized, a sibling is 403 (not 401).
+#[tokio::test]
+async fn third_credential_from_token_role_map_is_namespace_scoped() {
+    const THIRD_KEY: &str = "sk-third-tenant-cccc";
+    let mut token_role_map = HashMap::new();
+    token_role_map.insert(THIRD_KEY.to_string(), "tenant_alpha".to_string());
+    let mut roles = HashMap::new();
+    roles.insert(
+        "tenant_alpha".to_string(),
+        RbacRoleCfg {
+            namespace_read: vec!["alpha".to_string()],
+            namespace_write: vec!["alpha".to_string()],
+            namespace_delete: Vec::new(),
+        },
+    );
+    let storage = in_memory_storage();
+    let db = Embedded::from_engine(storage.clone());
+    let state = Arc::new(ServerState {
+        storage,
+        db,
+        circuit_breaker: Arc::new(CircuitBreaker::new(100, Duration::from_secs(30))),
+        pool: Arc::new(ConnectionPool::new(4, Duration::from_millis(100))),
+        api_key: Some(Arc::from(KEY)),
+        alt_api_key: None,
+        jwt_secret: None,
+        rbac_config: RbacConfig {
+            token_role_map,
+            roles,
+        },
+        trusted_proxies: Vec::new(),
+        allow_insecure: true,
+        conversation_trigger: None,
+        activity_tracker: Arc::new(vantadb::cli_server::ActivityTracker::new()),
+    });
+    let addr = spawn(state).await;
+
+    let own = http_get(addr, "/api/v2/records/alpha/k1", THIRD_KEY).await;
+    assert!(
+        own != 401 && own != 403,
+        "third credential must authenticate and read its namespace (got {own})"
+    );
+    let cross = http_get(addr, "/api/v2/records/beta/k1", THIRD_KEY).await;
+    assert_eq!(cross, 403, "third credential must be scoped by its role");
+}

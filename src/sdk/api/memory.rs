@@ -1209,19 +1209,26 @@ impl Embedded {
     }
 
     /// MEMG-04 / TEC-14b: batch variant — checks records and bytes limits before writing.
+    ///
+    /// Returns the node ids that are **fresh** (not stored yet) at check time,
+    /// deduplicated within the batch. `put_batch` ignores the value (the
+    /// pre-check is all the enforcement it needs); the raw bulk-import path
+    /// uses it to keep the text namespace counter (`doc_count`) in step with
+    /// what it writes (FIND-304).
     fn check_batch_namespace_quota(
         &self,
         engine: &crate::storage::StorageEngine,
         inputs: &[MemoryInput],
-    ) -> Result<()> {
+    ) -> Result<HashSet<u128>> {
         let has_legacy = self.config.max_records_per_namespace.is_some();
         let has_records = self.config.max_namespace_records.is_some();
         let has_bytes = self.config.max_namespace_bytes.is_some();
         if !has_legacy && !has_records && !has_bytes {
-            return Ok(());
+            return Ok(HashSet::new());
         }
 
         let mut seen: HashSet<u128> = HashSet::with_capacity(inputs.len());
+        let mut fresh_ids: HashSet<u128> = HashSet::with_capacity(inputs.len());
         let mut fresh_per_ns: HashMap<&str, usize> = HashMap::new();
         let mut byte_delta_per_ns: HashMap<&str, i64> = HashMap::new();
 
@@ -1233,6 +1240,7 @@ impl Embedded {
             let existing_node = engine.get(node_id)?;
             let existing_record = existing_node.as_ref().and_then(record_from_node);
             if existing_record.is_none() {
+                fresh_ids.insert(node_id);
                 *fresh_per_ns.entry(input.namespace.as_str()).or_default() += 1;
             }
             if has_bytes {
@@ -1303,6 +1311,54 @@ impl Embedded {
             }
         }
 
+        Ok(fresh_ids)
+    }
+
+    /// FIND-304: keep the text-index namespace counter (`doc_count`) in step
+    /// with records the raw bulk path writes, so the per-namespace quotas keep
+    /// counting them. The bulk path indexes no text by design, so only the
+    /// document counter moves (`total_doc_len` is untouched) and nothing is
+    /// written when no quota is configured (`fresh_per_namespace` is empty).
+    ///
+    /// ponytail: the bulk path is already outside the text-index contract (its
+    /// records get no postings/doc_stats, so `ensure_text_index` wants a
+    /// rebuild after any bulk import); this counter adds the quota's view
+    /// without touching `total_doc_len` or the index state. A later text-index
+    /// rebuild recomputes everything from real postings and heals the drift.
+    fn bump_text_namespace_doc_counts(
+        &self,
+        engine: &crate::storage::StorageEngine,
+        fresh_per_namespace: &HashMap<&str, u64>,
+    ) -> Result<()> {
+        let mut ops = Vec::new();
+        for (namespace, fresh) in fresh_per_namespace {
+            if *fresh == 0 {
+                continue;
+            }
+            let existing = Self::load_text_namespace_stats(engine, namespace)?.unwrap_or(
+                crate::text_index::TextNamespaceStats {
+                    doc_count: 0,
+                    total_doc_len: 0,
+                },
+            );
+            let next = crate::text_index::TextNamespaceStats {
+                doc_count: Self::checked_stats_value(
+                    existing.doc_count as i128 + i128::from(*fresh),
+                    "doc_count",
+                )?,
+                total_doc_len: existing.total_doc_len,
+            };
+            ops.push(crate::text_index::namespace_stats_put_op(
+                engine.tag_key(),
+                namespace,
+                &next,
+            )?);
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        engine.write_backend_batch(ops.clone())?;
+        Self::apply_text_stats_cache_updates(engine, &ops);
         Ok(())
     }
 
@@ -4331,7 +4387,17 @@ impl Embedded {
             }
         }
 
+        // FIND-304: the raw path must honor the per-namespace quotas too.
+        // Pre-checked over the WHOLE payload before any chunk is written (same
+        // all-or-nothing discipline as the dimension validation above): a
+        // violation in chunk N must not leave chunks 1..N-1 imported. The
+        // returned fresh ids feed the text namespace counter below (empty when
+        // no quota is configured).
+        let mut fresh_ids = self.check_batch_namespace_quota(&engine, &records)?;
+
         for chunk in records.chunks(commit_interval) {
+            // FIND-304: fresh records written by this chunk, per namespace.
+            let mut fresh_per_namespace: HashMap<&str, u64> = HashMap::new();
             for input in chunk {
                 let node_id = memory_node_id(&input.namespace, &input.key);
                 let mut node = UnifiedNode::new(node_id);
@@ -4454,10 +4520,19 @@ impl Embedded {
                 let stale_lineage =
                     reconcile_lineage_edges(&engine, &mut node, &input.namespace, &[], None);
                 engine.insert(&node)?;
+                // FIND-304: a fresh key moves the namespace document counter
+                // (consumed once: an in-file duplicate is an overwrite, not a
+                // second document).
+                if fresh_ids.remove(&node_id) {
+                    *fresh_per_namespace
+                        .entry(input.namespace.as_str())
+                        .or_default() += 1;
+                }
                 for (target, label) in stale_lineage {
                     let _ = self.remove_edge(node.id, target, label);
                 }
             }
+            self.bump_text_namespace_doc_counts(&engine, &fresh_per_namespace)?;
             batches += 1;
         }
 

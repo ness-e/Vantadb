@@ -322,6 +322,149 @@ pub struct RbacRoleCfg {
 pub type RbacConfig = RbacCfg;
 pub type StorageConfig = StorageCfg;
 
+/// FIND-304: load [`RbacCfg`] from the TOML file named by
+/// `VANTADB_RBAC_FILE` (`None`/empty = no file, the default).
+///
+/// Accepted shape (the `[rbac_config.*]` spelling is what
+/// `docs/user/operations/hardening.md` documented before this loader existed;
+/// `[rbac]` is the canonical short form):
+///
+/// ```toml
+/// [rbac.token_role_map]
+/// "sk-tenant-a" = "tenant_alpha"
+///
+/// [rbac.roles.tenant_alpha]
+/// namespace_read = ["alpha"]
+/// namespace_write = ["alpha"]
+/// namespace_delete = []
+/// ```
+///
+/// A document whose top level is the RBAC table itself (`[token_role_map]` /
+/// `[roles.<name>]`) is also accepted. Every failure (unreadable file,
+/// malformed TOML, wrong types) warns and falls back to
+/// [`RbacCfg::default`] — fail closed: a broken file grants no credential,
+/// and tokens are never logged.
+fn rbac_config_from_path(path: Option<&str>) -> RbacCfg {
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return RbacCfg::default();
+    };
+    #[cfg(feature = "cli")]
+    {
+        match std::fs::read_to_string(path) {
+            Ok(content) => match rbac_config_from_toml(&content) {
+                Ok(cfg) => {
+                    debug!(
+                        tokens = cfg.token_role_map.len(),
+                        roles = cfg.roles.len(),
+                        "VANTADB_RBAC_FILE"
+                    );
+                    cfg
+                }
+                Err(error) => {
+                    warn!("Invalid VANTADB_RBAC_FILE={path:?} ({error}) - ignoring");
+                    RbacCfg::default()
+                }
+            },
+            Err(error) => {
+                warn!("Cannot read VANTADB_RBAC_FILE={path:?} ({error}) - ignoring");
+                RbacCfg::default()
+            }
+        }
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        // `toml` is an optional dependency of the `cli` feature: without it
+        // the file cannot be parsed. Fail closed loudly instead of silently.
+        warn!(
+            "VANTADB_RBAC_FILE={path:?} is set but TOML support is not compiled in \
+             (the `toml` dependency ships with the `cli` feature) - ignoring"
+        );
+        RbacCfg::default()
+    }
+}
+
+/// FIND-304: parse the RBAC TOML document (shape documented on
+/// [`rbac_config_from_path`]).
+#[cfg(feature = "cli")]
+fn rbac_config_from_toml(content: &str) -> Result<RbacCfg, String> {
+    // `Error::message()` only: its `Display` echoes the offending document line
+    // (a token lives there) and this error reaches a `warn!`.
+    let document: toml::Table = toml::from_str(content).map_err(|e| e.message().to_string())?;
+    match (document.get("rbac"), document.get("rbac_config")) {
+        (Some(_), Some(_)) => Err("declare either [rbac] or [rbac_config], not both".to_string()),
+        (Some(section), None) | (None, Some(section)) => rbac_section_from_toml(section),
+        // Bare document: the top level is the RBAC table itself.
+        (None, None) => {
+            let value = toml::Value::Table(document);
+            rbac_section_from_toml(&value)
+        }
+    }
+}
+
+/// FIND-304: one RBAC table (`token_role_map` + `roles`).
+#[cfg(feature = "cli")]
+fn rbac_section_from_toml(section: &toml::Value) -> Result<RbacCfg, String> {
+    let table = section
+        .as_table()
+        .ok_or("the `rbac` section must be a TOML table")?;
+    let mut cfg = RbacCfg::default();
+
+    if let Some(map) = table.get("token_role_map") {
+        for (token, role) in map
+            .as_table()
+            .ok_or("rbac.token_role_map must be a table")?
+        {
+            if token.is_empty() {
+                // An empty key would authenticate `Authorization: Bearer `
+                // (empty token) for whatever role it maps to.
+                return Err("rbac.token_role_map keys must be non-empty tokens".to_string());
+            }
+            let role = role
+                .as_str()
+                .ok_or("rbac.token_role_map values must be strings")?;
+            cfg.token_role_map.insert(token.clone(), role.to_string());
+        }
+    }
+
+    if let Some(roles) = table.get("roles") {
+        for (name, role) in roles.as_table().ok_or("rbac.roles must be a table")? {
+            cfg.roles
+                .insert(name.clone(), rbac_role_from_toml(name, role)?);
+        }
+    }
+
+    Ok(cfg)
+}
+
+/// FIND-304: one operator-declared role (`namespace_{read,write,delete}`).
+#[cfg(feature = "cli")]
+fn rbac_role_from_toml(name: &str, role: &toml::Value) -> Result<RbacRoleCfg, String> {
+    let role = role
+        .as_table()
+        .ok_or_else(|| format!("rbac.roles[{name:?}] must be a table"))?;
+    let mut cfg = RbacRoleCfg::default();
+    for (field, target) in [
+        ("namespace_read", &mut cfg.namespace_read),
+        ("namespace_write", &mut cfg.namespace_write),
+        ("namespace_delete", &mut cfg.namespace_delete),
+    ] {
+        let Some(list) = role.get(field) else {
+            continue;
+        };
+        for item in list
+            .as_array()
+            .ok_or_else(|| format!("rbac.roles[{name:?}].{field} must be an array"))?
+        {
+            target.push(
+                item.as_str()
+                    .ok_or_else(|| format!("rbac.roles[{name:?}].{field} entries must be strings"))?
+                    .to_string(),
+            );
+        }
+    }
+    Ok(cfg)
+}
+
 /// Storage domain view (F3C C2): organizacion interna; fuente unica sigue en [`Config`] plano.
 #[derive(Clone)]
 pub struct StorageCfg {
@@ -1354,9 +1497,10 @@ pub struct Config {
     /// updates and same-key rewrites never count). `None` (default) =
     /// unlimited. Configured via `VANTADB_MAX_RECORDS_PER_NAMESPACE`
     /// (`0` also means unlimited). Enforced on `put`/`put_batch`/
-    /// `put_record_exact` (the JSONL import path); the `.vdbdump` bulk-import
-    /// path is exempt in 0.9.0 — it bypasses both the check and the
-    /// text-index counter (FIND-304). Best-effort under concurrency — the
+    /// `put_record_exact` (the JSONL import path) and on the `.vdbdump`
+    /// bulk-import path (pre-checked over the whole payload before any chunk
+    /// is written; the text namespace counter is updated as it imports,
+    /// FIND-304). Best-effort under concurrency — the
     /// isolation barrier is namespace-scoped RBAC, this is a resource control.
     pub max_records_per_namespace: Option<u64>,
     /// Hard limit on records per namespace (TEC-14b). None = unlimited.
@@ -2379,7 +2523,7 @@ impl Default for Config {
                 debug!(?v, "VANTADB_DASHBOARD_DIR");
                 v
             },
-            rbac_config: RbacConfig::default(),
+            rbac_config: rbac_config_from_path(env::var("VANTADB_RBAC_FILE").ok().as_deref()),
             segment_optimizer: SegmentOptimizerConfig::default(),
             enable_json_shredding: {
                 match env::var("VANTADB_ENABLE_JSON_SHREDDING") {
@@ -3582,6 +3726,143 @@ mod tests {
         let with = Config::default().with_rbac_config(cfg);
         assert_eq!(with.rbac_config.token_role_map.get("tok").unwrap(), "admin");
         assert_eq!(with.rbac_cfg().token_role_map.get("tok").unwrap(), "admin");
+    }
+
+    // ── FIND-304: RBAC desde TOML (VANTADB_RBAC_FILE) ─────────
+
+    /// Write `content` to a temp `rbac.toml` and return (dir guard, path).
+    #[cfg(feature = "cli")]
+    fn rbac_toml_fixture(content: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rbac.toml");
+        std::fs::write(&path, content).expect("write rbac fixture");
+        (dir, path)
+    }
+
+    /// Canonical `[rbac]` section: N tokens + operator-declared roles.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_loads_token_role_map_and_roles() {
+        let (_dir, path) = rbac_toml_fixture(
+            r#"
+[rbac.token_role_map]
+"sk-tenant-a" = "tenant_alpha"
+
+[rbac.roles.tenant_alpha]
+namespace_read = ["alpha"]
+namespace_write = ["alpha", "beta"]
+namespace_delete = ["alpha"]
+"#,
+        );
+
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+
+        assert_eq!(
+            cfg.token_role_map.get("sk-tenant-a").map(String::as_str),
+            Some("tenant_alpha")
+        );
+        let role = cfg.roles.get("tenant_alpha").expect("role parsed");
+        assert_eq!(role.namespace_read, vec!["alpha"]);
+        assert_eq!(role.namespace_write, vec!["alpha", "beta"]);
+        assert_eq!(role.namespace_delete, vec!["alpha"]);
+    }
+
+    /// The `[rbac_config.*]` spelling documented in hardening.md keeps working.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_accepts_documented_rbac_config_section() {
+        let (_dir, path) = rbac_toml_fixture(
+            r#"
+[rbac_config.token_role_map]
+"sk-reader" = "reader"
+"#,
+        );
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert_eq!(
+            cfg.token_role_map.get("sk-reader").map(String::as_str),
+            Some("reader")
+        );
+    }
+
+    /// A bare document (no wrapper section) is the RBAC table itself.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_accepts_bare_document() {
+        let (_dir, path) = rbac_toml_fixture(
+            r#"
+[roles.tenant_beta]
+namespace_read = ["beta"]
+"#,
+        );
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert_eq!(
+            cfg.roles
+                .get("tenant_beta")
+                .map(|r| r.namespace_read.clone()),
+            Some(vec!["beta".to_string()])
+        );
+    }
+
+    /// Broken input fails closed: no credentials, no panic.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_invalid_input_falls_back_to_default() {
+        let missing = rbac_config_from_path(Some("no/such/rbac-file.toml"));
+        assert!(missing.token_role_map.is_empty() && missing.roles.is_empty());
+
+        let (_dir, path) = rbac_toml_fixture("this is [ not toml");
+        let malformed = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert!(malformed.token_role_map.is_empty() && malformed.roles.is_empty());
+    }
+
+    /// No env value (or an empty one) keeps the pre-FIND-304 default.
+    #[test]
+    fn rbac_toml_unset_is_default() {
+        assert!(rbac_config_from_path(None).token_role_map.is_empty());
+        assert!(rbac_config_from_path(Some("  ")).token_role_map.is_empty());
+    }
+
+    /// Wrong types are config mistakes, not credentials: fail closed.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_wrong_types_fail_closed() {
+        for content in [
+            "[rbac]\ntoken_role_map = \"not-a-table\"\n",
+            "[rbac.token_role_map]\n\"sk-x\" = 1\n",
+            "[rbac.roles.tenant]\nnamespace_read = \"alpha\"\n",
+            "[rbac.roles]\ntenant = \"not-a-table\"\n",
+        ] {
+            let (_dir, path) = rbac_toml_fixture(content);
+            let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+            assert!(
+                cfg.token_role_map.is_empty() && cfg.roles.is_empty(),
+                "malformed config must grant nothing: {content}"
+            );
+        }
+    }
+
+    /// Two wrapper sections for the same table is ambiguous: rejected whole.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_rejects_both_sections() {
+        let (_dir, path) = rbac_toml_fixture(
+            "[rbac.token_role_map]\n\"sk-a\" = \"admin\"\n\
+             [rbac_config.token_role_map]\n\"sk-b\" = \"admin\"\n",
+        );
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert!(
+            cfg.token_role_map.is_empty(),
+            "an ambiguous document must grant nothing"
+        );
+    }
+
+    /// An empty token key would authenticate an empty Bearer: rejected.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_rejects_empty_token_key() {
+        let (_dir, path) = rbac_toml_fixture("[rbac.token_role_map]\n\"\" = \"admin\"\n");
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert!(cfg.token_role_map.is_empty());
     }
 
     #[test]
