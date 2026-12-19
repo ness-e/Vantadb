@@ -55,8 +55,83 @@ pub fn resolve_weights(request: &MemorySearchRequest) -> (f32, f32, f32) {
 }
 
 /// Modo de búsqueda efectivo de un request (default `Hybrid`, MEM-01).
+///
+/// FIND-122: cuando el caller no pasa `search_profile` y el router opt-in
+/// (`VANTADB_SEARCH_ROUTER`) está activo, el modo sale de la tabla de features
+/// de [`crate::search_profile::route_search_mode`]. Con el flag apagado la
+/// expresión es la de siempre: `profile.mode` o `Hybrid`.
 pub fn search_mode(request: &MemorySearchRequest) -> SearchProfileMode {
-    request.search_profile.map(|p| p.mode).unwrap_or_default()
+    // Fast path: the caller already decided — do not even read the env.
+    if let Some(profile) = request.search_profile {
+        return profile.mode;
+    }
+    search_mode_with_router(request, router_enabled())
+}
+
+/// [`search_mode`] con el flag del router explícito (seam de test: el env es
+/// global al proceso y no se toca desde los tests).
+pub(crate) fn search_mode_with_router(
+    request: &MemorySearchRequest,
+    router: bool,
+) -> SearchProfileMode {
+    if let Some(profile) = request.search_profile {
+        return profile.mode;
+    }
+    if !router {
+        return SearchProfileMode::default();
+    }
+    let features = crate::search_profile::QueryFeatures::from_query(
+        trimmed_text_query(request),
+        !request.query_vector.is_empty(),
+    );
+    crate::search_profile::route_search_mode(features)
+}
+
+/// `true` when the opt-in router is enabled: `VANTADB_SEARCH_ROUTER` is one of
+/// `1`/`true`/`yes`/`on` (case-insensitive). Unset or off values leave it off;
+/// an unrecognised value warns and stays off (core-engine R-5: env prefix
+/// `VANTADB_*`, unknown value → warn + documented default, never panic).
+fn router_enabled() -> bool {
+    // Test builds never read the process env: it is global and would leak into
+    // every search test. Routing is exercised through `search_mode_with_router`.
+    if cfg!(test) {
+        return false;
+    }
+    let Some(raw) = std::env::var_os("VANTADB_SEARCH_ROUTER") else {
+        return false;
+    };
+    let Some(value) = raw.to_str() else {
+        tracing::warn!("VANTADB_SEARCH_ROUTER is not valid Unicode; the search router stays off");
+        return false;
+    };
+    let Some(enabled) = parse_router_flag(value) else {
+        tracing::warn!(
+            value,
+            "unrecognised VANTADB_SEARCH_ROUTER value; the search router stays off"
+        );
+        return false;
+    };
+    enabled
+}
+
+/// `Some(true)` for the documented on values (`1`, `true`, `yes`, `on`),
+/// `Some(false)` for the off ones (empty, `0`, `false`, `no`, `off`), `None`
+/// for anything else. Case-insensitive, trimmed; pure (tested without the env).
+pub(crate) fn parse_router_flag(value: &str) -> Option<bool> {
+    let value = value.trim();
+    if ["1", "true", "yes", "on"]
+        .iter()
+        .any(|on| value.eq_ignore_ascii_case(on))
+    {
+        Some(true)
+    } else if ["", "0", "false", "no", "off"]
+        .iter()
+        .any(|off| value.eq_ignore_ascii_case(off))
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 // ── Normalised request fields ─────────────────────────────────────────────
@@ -881,5 +956,134 @@ mod tests {
         assert!(position(&boosted, "x") < position(&boosted, "z"));
         assert!(position(&boosted, "y") < position(&boosted, "z"));
         assert_eq!(report.len(), 2);
+    }
+
+    // ── Retrieval router (FIND-122) ─────────────────────────────────────
+
+    fn request_with_text(text: &str) -> MemorySearchRequest {
+        MemorySearchRequest {
+            text_query: Some(text.into()),
+            range: None,
+            group_by: None,
+            mmr: None,
+            cursor: None,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn router_flag_parses_only_documented_values() {
+        for on in ["1", "true", "YES", " on "] {
+            assert_eq!(
+                parse_router_flag(on),
+                Some(true),
+                "{on:?} enables the router"
+            );
+        }
+        for off in ["", "0", "false", "No", " off "] {
+            assert_eq!(parse_router_flag(off), Some(false), "{off:?} disables it");
+        }
+        assert_eq!(
+            parse_router_flag("maybe"),
+            None,
+            "unknown values are reported, never guessed"
+        );
+    }
+
+    #[test]
+    fn search_mode_without_router_is_byte_identical_to_the_profile_or_default() {
+        let requests = [
+            MemorySearchRequest::default(),
+            request_with_text("hello world"),
+            MemorySearchRequest {
+                query_vector: vec![1.0, 0.0],
+                ..Default::default()
+            },
+            MemorySearchRequest {
+                text_query: Some("cat".into()),
+                query_vector: vec![1.0, 0.0],
+                ..Default::default()
+            },
+            MemorySearchRequest {
+                search_profile: Some(SearchProfileConfig {
+                    mode: SearchProfileMode::Keyword,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            MemorySearchRequest {
+                search_profile: Some(SearchProfileConfig {
+                    mode: SearchProfileMode::Vector,
+                    ..Default::default()
+                }),
+                text_query: Some("cat".into()),
+                ..Default::default()
+            },
+        ];
+        for request in requests {
+            let legacy = request
+                .search_profile
+                .map(|profile| profile.mode)
+                .unwrap_or_default();
+            assert_eq!(
+                search_mode_with_router(&request, false),
+                legacy,
+                "router off must be byte-identical to the pre-FIND-122 expression"
+            );
+            // Test builds never read the env (`router_enabled` is forced off),
+            // so the public entry is safe to assert against the same expression.
+            assert_eq!(
+                search_mode(&request),
+                legacy,
+                "search_mode under test must equal the legacy expression"
+            );
+        }
+    }
+
+    #[test]
+    fn cjk_routes_vector_through_the_seam() {
+        let request = MemorySearchRequest {
+            text_query: Some("数据库".into()),
+            query_vector: vec![1.0, 0.0],
+            ..Default::default()
+        };
+        assert_eq!(
+            search_mode_with_router(&request, true),
+            SearchProfileMode::Vector
+        );
+    }
+
+    #[test]
+    fn search_mode_router_never_overrides_an_explicit_profile() {
+        let request = MemorySearchRequest {
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Vector,
+                ..Default::default()
+            }),
+            text_query: Some("wal fsync".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            search_mode_with_router(&request, true),
+            SearchProfileMode::Vector,
+            "an explicit profile is the caller's decision: the router never rewrites it"
+        );
+    }
+
+    #[test]
+    fn search_mode_router_routes_only_when_the_caller_passes_no_profile() {
+        let short = request_with_text("wal fsync");
+        assert_eq!(
+            search_mode_with_router(&short, true),
+            SearchProfileMode::Keyword,
+            "a 2-token lookup routes lexical"
+        );
+
+        let natural = request_with_text("how does the storage engine handle concurrent writes");
+        assert_eq!(
+            search_mode_with_router(&natural, true),
+            SearchProfileMode::Hybrid,
+            "natural language keeps the default"
+        );
     }
 }
