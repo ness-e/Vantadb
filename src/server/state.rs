@@ -16,7 +16,7 @@ use crate::config::RbacConfig;
 use crate::connection_pool::ConnectionPool;
 use crate::entity::{EntityRepository, EntityStore};
 use crate::node::FieldValue;
-use crate::rbac::Rbac;
+use crate::rbac::{Permission, Rbac};
 use crate::sdk::Embedded;
 use crate::storage::StorageEngine;
 use axum::http::HeaderMap;
@@ -656,6 +656,124 @@ pub(crate) fn resolve_identity(
     Ok(AuthIdentity::Transport)
 }
 
+// ── FIND-305: sharing management DTOs + admin gate ─────────────────────────
+//
+// The management endpoints live in `router.rs` (route topology owner); the
+// wire shapes live here with the rest of the server DTOs. The SDK command
+// objects (`ShareAssetInput`, …) borrow `&str`, so the server needs its own
+// owned JSON bodies; the handlers translate them (and validate enums at the
+// boundary, never in the core).
+
+/// JSON body of `POST /api/v2/sharing/assets` (share or update an asset's
+/// sharing metadata; the record itself is untouched).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingAssetRequest {
+    /// Namespace (org/project scope) holding the asset.
+    pub namespace: String,
+    /// Asset id — the shared memory record key.
+    pub asset_id: String,
+    /// Owner principal; the owner always short-circuits the checker chain.
+    pub owner_user_id: String,
+    /// Team the asset belongs to (membership is checked against it).
+    pub team_id: String,
+    /// Asset visibility: `private` | `team` | `restricted` | `agent` | `task`.
+    pub visibility: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/members` (add or re-activate a team
+/// membership).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingMemberRequest {
+    /// Namespace holding the membership.
+    pub namespace: String,
+    /// Team id.
+    pub team_id: String,
+    /// User id.
+    pub user_id: String,
+    /// Role granted by the membership: `admin` | `member` | `reviewer`.
+    pub role: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/members/revoke`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingMemberRevokeRequest {
+    /// Namespace holding the membership.
+    pub namespace: String,
+    /// Team id.
+    pub team_id: String,
+    /// User id.
+    pub user_id: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/grants` and
+/// `POST /api/v2/sharing/grants/revoke`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingGrantRequest {
+    /// Namespace holding the ACL.
+    pub namespace: String,
+    /// Asset id the grant applies to.
+    pub asset_id: String,
+    /// Subject kind: `user` | `team_role` | `agent`.
+    pub subject_type: String,
+    /// Subject id (user id, role name or agent id).
+    pub subject_id: String,
+    /// Action: `read` | `write` | `assign` | `share` | `use`.
+    pub action: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/access` (evaluate the checker chain).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingAccessRequest {
+    /// Namespace holding the asset.
+    pub namespace: String,
+    /// Principal user id (membership is resolved for it).
+    pub user_id: String,
+    /// Asset id.
+    pub asset_id: String,
+    /// Action: `read` | `write` | `assign` | `share` | `use`.
+    pub action: String,
+    /// Optional agent id — only consulted for `agent` ACL subjects.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+}
+
+/// Whether the request principal may manage sharing (`/api/v2/sharing/*`).
+///
+/// Reuses the existing RBAC instead of inventing a second gate:
+/// - `User` (L3) → `is_system_admin` (the resolved principal's admin bit);
+/// - `Transport` (bare Bearer) → the `token_role_map` role must hold
+///   `Permission::Admin` (the same lookup `auth_middleware` performs);
+/// - the documented **dev-insecure** mode (no API key, no JWT secret, **no
+///   token role map** and `--allow-insecure` — exactly the fully
+///   credential-less condition under which `auth_middleware` serves the
+///   request unauthenticated) keeps the local console usable; in that mode the
+///   middleware returns before inserting an identity, so `None` is accepted
+///   only under the same condition;
+/// - `Service` (L2) is denied: it is registry-gated and reserved (FIND-1044).
+pub(crate) fn sharing_admin_allowed(
+    identity: Option<&AuthIdentity>,
+    auth: &AuthState,
+    bearer: Option<&str>,
+) -> bool {
+    let dev_insecure = auth.api_key.is_none()
+        && auth.jwt_secret.is_none()
+        && auth.token_role_map.is_empty()
+        && auth.allow_insecure;
+    match identity {
+        Some(AuthIdentity::User {
+            is_system_admin, ..
+        }) => *is_system_admin,
+        Some(AuthIdentity::Transport) => {
+            dev_insecure
+                || bearer
+                    .and_then(|token| auth.token_role_map.get(token))
+                    .is_some_and(|role| auth.rbac.has_permission(role, &Permission::Admin))
+        }
+        None => dev_insecure,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
@@ -776,5 +894,116 @@ mod tests {
         assert!(!is_body_namespace_route("/api/v2/threads", "POST"));
         assert!(!is_body_namespace_route("/api/v2/conversations", "POST"));
         assert!(!is_body_namespace_route("/api/v2/records/alpha/k1", "POST"));
+    }
+
+    // ── FIND-305: admin gate for the sharing management surface ──
+
+    /// Auth state with an optional Bearer→role mapping; `admin` and `reader`
+    /// are registered exactly like `router::app_with_extra` registers them.
+    fn auth_state(api_key: Option<&str>, allow_insecure: bool, role: Option<&str>) -> AuthState {
+        use crate::rbac::{Permission, Rbac};
+
+        let mut token_role_map = HashMap::new();
+        if let Some(role) = role {
+            token_role_map.insert("tok".to_string(), role.to_string());
+        }
+        let rbac = Arc::new(Rbac::new());
+        rbac.add_role("admin", vec![Permission::Admin]);
+        rbac.add_role("reader", vec![Permission::Read]);
+        AuthState::new(
+            api_key.map(str::to_string),
+            None,
+            None,
+            allow_insecure,
+            RbacConfig {
+                token_role_map,
+                ..RbacConfig::default()
+            },
+            rbac,
+            &[],
+            None,
+            None,
+        )
+    }
+
+    fn user(is_system_admin: bool) -> AuthIdentity {
+        AuthIdentity::User {
+            user_id: "usr-1".into(),
+            is_system_admin,
+        }
+    }
+
+    #[test]
+    fn sharing_admin_grants_system_admin_user_and_denies_plain_user() {
+        let auth = auth_state(Some("sk"), false, None);
+        assert!(sharing_admin_allowed(Some(&user(true)), &auth, Some("tok")));
+        assert!(!sharing_admin_allowed(
+            Some(&user(false)),
+            &auth,
+            Some("tok")
+        ));
+    }
+
+    #[test]
+    fn sharing_admin_grants_transport_only_with_the_admin_rbac_role() {
+        let admin = auth_state(Some("sk"), false, Some("admin"));
+        assert!(sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &admin,
+            Some("tok")
+        ));
+        let reader = auth_state(Some("sk"), false, Some("reader"));
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &reader,
+            Some("tok")
+        ));
+        // Unknown Bearer → no role → denied.
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &admin,
+            Some("other")
+        ));
+    }
+
+    #[test]
+    fn sharing_admin_follows_the_documented_dev_insecure_mode_only() {
+        // No credentials + allow_insecure: auth_middleware serves the request
+        // unauthenticated (identity is absent) and the gate stays usable.
+        let dev = auth_state(None, true, None);
+        assert!(sharing_admin_allowed(None, &dev, None));
+        assert!(sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &dev,
+            None
+        ));
+        // Credentials configured: a bare Transport without a role is denied.
+        let strict = auth_state(Some("sk"), true, None);
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &strict,
+            Some("tok")
+        ));
+        // No identity and no dev mode (should not happen behind the auth
+        // middleware) fails closed.
+        assert!(!sharing_admin_allowed(None, &strict, None));
+        // A role map means the server still authenticates: dev-insecure does
+        // not apply (the gate must never be laxer than auth_middleware).
+        let dev_with_roles = auth_state(None, true, Some("writer"));
+        assert!(!sharing_admin_allowed(None, &dev_with_roles, Some("tok")));
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &dev_with_roles,
+            Some("tok")
+        ));
+    }
+
+    #[test]
+    fn sharing_admin_denies_service_identity() {
+        let auth = auth_state(Some("sk"), false, Some("admin"));
+        let service = AuthIdentity::Service {
+            service_id: "svc-1".into(),
+        };
+        assert!(!sharing_admin_allowed(Some(&service), &auth, Some("tok")));
     }
 }

@@ -28,9 +28,23 @@
 //!
 //! The management methods (`share_asset`, `grant_access`, `revoke_access`,
 //! membership ops) carry the same trust level as the rest of the embedded SDK:
-//! the embedding application decides who may call them. Exposing them over
-//! HTTP/MCP requires the caller to gate them with its own principal/RBAC
-//! layer (server surface: FIND-305).
+//! the embedding application decides who may call them. The HTTP server
+//! surface (FIND-305) gates them behind its admin RBAC
+//! (`/api/v2/sharing/*`) and evaluates [`PermDecision`] on record reads,
+//! writes and searches for `AuthIdentity::User` callers (see
+//! [`PermDecision::permits_bulk_read`] for the bulk-read policy).
+//!
+//! # Surfaces (FIND-305)
+//!
+//! - **Server:** `POST /api/v2/sharing/{assets,members,members/revoke,grants,grants/revoke,access}`
+//!   behind the admin gate (`src/server/router.rs`); record get/put and search
+//!   enforce the checker decision per asset. `Transport`/`Service` identities
+//!   (no principal) keep the pre-existing contract.
+//! - **Recall:** opt-in via `RecallConfig::enforce_grants` (`vanta-memory`):
+//!   each cross-session record is checked with its own `user_id` principal.
+//! - **Multi-agent error cascade (EXE-07):** post-1.0. Containment today is
+//!   next-access revocation (ACL/membership) plus the declared boundary in
+//!   `docs/api/SHARING.md` §Containment.
 //!
 //! Full model, boundaries (MEMG-17 / SCH-05 / MEMG-10), containment and trust
 //! notes: `docs/api/SHARING.md`.
@@ -500,6 +514,67 @@ fn validate_entity_id(field: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+impl PermDecision {
+    /// Whether a bulk read surface (recall, record read/search) may keep the
+    /// record this decision is about.
+    ///
+    /// Only an **explicit deny on an available asset** hides a record. Two
+    /// outcomes mean "this record does not participate in sharing", not
+    /// "denied":
+    /// - `asset_not_available` — no `asset` entity exists (never shared) or it
+    ///   is archived; a bulk read keeps the record because it was never shared;
+    /// - boundary validation failures are surfaced as `Error::Validation` by
+    ///   [`Embedded::check_access`] (ids outside the sharing charset cannot be
+    ///   composed into a key, v1 limit) and callers treat them as "not shared".
+    ///
+    /// Checked shared operations ([`Embedded::get_shared`] /
+    /// [`Embedded::put_shared`]) stay strict (fail-closed); this predicate is
+    /// the tolerant policy of bulk surfaces, where an unshared record must not
+    /// vanish just because sharing metadata is absent.
+    ///
+    /// Lives here (not in `checker.rs`) so the two bulk consumers
+    /// (`src/server/router.rs`, `vanta-memory` recall) share one predicate
+    /// through the already re-exported [`PermDecision`].
+    pub fn permits_bulk_read(&self) -> bool {
+        self.allowed || self.reason == "asset_not_available"
+    }
+}
+
 #[cfg(test)]
 #[path = "sharing_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod recall_policy_tests {
+    use super::PermDecision;
+
+    fn decision(allowed: bool, reason: &str) -> PermDecision {
+        PermDecision {
+            allowed,
+            reason: reason.to_string(),
+        }
+    }
+
+    #[test]
+    fn allowed_decision_stays_visible() {
+        assert!(decision(true, "owner").permits_bulk_read());
+        assert!(decision(true, "acl").permits_bulk_read());
+    }
+
+    #[test]
+    fn missing_asset_is_not_shared_not_denied() {
+        // Never shared (or archived): no asset entity → the record is kept.
+        assert!(decision(false, "asset_not_available").permits_bulk_read());
+    }
+
+    #[test]
+    fn explicit_denials_hide_the_record() {
+        // The asset exists and the principal has no access: hidden.
+        for reason in ["not_team_member", "visibility_restricted", "no_permission"] {
+            assert!(
+                !decision(false, reason).permits_bulk_read(),
+                "{reason} must hide the record"
+            );
+        }
+    }
+}

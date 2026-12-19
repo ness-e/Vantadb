@@ -324,6 +324,21 @@ pub struct RecallConfig {
     /// Default `false`: the legacy path stays byte-identical (rollback =
     /// flip the flag back; dual-path migration).
     pub core_search: bool,
+    /// FIND-305: opt-in sharing gate for cross-session recall. When `true`,
+    /// every record read by the cross-session scan is checked against the
+    /// sharing ACL ([`vantadb::sdk::Embedded::check_access`]) before it can be
+    /// injected. Default `false`: the legacy path stays byte-identical
+    /// (same rollback shape as [`Self::core_search`]).
+    ///
+    /// The principal resolved per record is the record's own `user_id` stamp
+    /// (the L1 payload is the only place a principal exists on this path) plus
+    /// its optional `agent_id`; records without `user_id` are not checked.
+    /// Only an explicit deny on an available asset hides a record:
+    /// `asset_not_available` (never shared) and unshareable ids keep it
+    /// ([`vantadb::sdk::PermDecision::permits_bulk_read`]). The gate applies to
+    /// the legacy cross-session scan ([`read_scoped_records`]); the
+    /// `core_search` route is not gated (documented divergence).
+    pub enforce_grants: bool,
     /// FIND-286 / SCH-04: opt-in confidence gate. When `Some(t)`, only records
     /// whose stored `confidence >= t` are recalled (finite, within `[0, 1]` —
     /// validated by the core, never clamped here). `None` = no filter: the
@@ -367,6 +382,7 @@ impl Default for RecallConfig {
             max_chars_per_memory: None,
             max_total_recall_chars: None,
             core_search: false,
+            enforce_grants: false,
             min_confidence: None,
             as_of_ms: None,
             valid_window: None,
@@ -605,6 +621,7 @@ fn perform_auto_recall_inner(
                     policy,
                     &mut governance,
                     &list_filters,
+                    config.enforce_grants,
                 )?);
             }
             // PI-2 / MGR-23: Also include ADRs and conventions from dedicated namespaces
@@ -781,6 +798,7 @@ fn read_scoped_records(
     policy: &InjectionPolicy,
     governance: &mut RecallGovernance,
     filter: &vantadb::sdk::MemoryListOptions,
+    enforce_grants: bool,
 ) -> Result<Vec<MemoryRecord>, RecallError> {
     let current_ns = l1_namespace(current_session);
     let mut out = Vec::new();
@@ -803,16 +821,59 @@ fn read_scoped_records(
                 }
                 RecallScope::Team => record.team_id.as_deref() == Some(isolation.team_id.as_str()),
             };
-            if visible {
-                out.push(record);
-                contributed = true;
+            if !visible {
+                continue;
             }
+            // FIND-305: opt-in sharing gate (default off = byte-identical).
+            if enforce_grants && !grant_allows(db, &ns, &record)? {
+                governance.deny(&ns);
+                continue;
+            }
+            out.push(record);
+            contributed = true;
         }
         if contributed {
             governance.source(&ns);
         }
     }
     Ok(out)
+}
+
+/// FIND-305: sharing gate for one cross-session record.
+///
+/// The principal resolved is the record's own `user_id` stamp plus its
+/// optional `agent_id` subject: the L1 payload is the only place a principal
+/// exists on the recall path (no caller identity reaches it). A record without
+/// `user_id` is not checked — there is nothing to resolve.
+///
+/// Only an explicit deny on an available asset hides the record
+/// ([`vantadb::sdk::PermDecision::permits_bulk_read`]): never-shared records and
+/// ids outside the sharing charset (v1 boundary) stay recallable, and a
+/// boundary `Validation` error is "not shared", never a broken recall.
+fn grant_allows(
+    db: &Embedded,
+    namespace: &str,
+    record: &MemoryRecord,
+) -> Result<bool, RecallError> {
+    use vantadb::sdk::{AccessQuery, Action};
+
+    let Some(user_id) = record.user_id.as_deref() else {
+        return Ok(true);
+    };
+    // The addressable (and shareable) key is the sanitized storage key, not
+    // the raw payload id: `l1_writer` stores records under `sanitize_key`.
+    let asset_id = sanitize_key(&record.id);
+    match db.check_access(AccessQuery {
+        namespace,
+        user_id,
+        asset_id: &asset_id,
+        action: Action::Read,
+        agent_id: record.agent_id.as_deref(),
+    }) {
+        Ok(decision) => Ok(decision.permits_bulk_read()),
+        Err(vantadb::error::Error::Validation { .. }) => Ok(true),
+        Err(e) => Err(RecallError::Vanta(e)),
+    }
 }
 
 /// FIND-286: the opt-in record filters of [`RecallConfig`] in the shape the
@@ -2144,6 +2205,120 @@ mod tests {
         assert_eq!(
             outcome.abstention_reason,
             Some(vantadb::sdk::AbstentionReason::NoCandidatesAboveThreshold)
+        );
+    }
+
+    // ── FIND-305: opt-in sharing gate on cross-session recall ──
+
+    /// A cross-session L1 record: lives in `l1/other` (not the recall's own
+    /// `l1/sk`), stamped with the default agent so `Agent` scope sees it, and
+    /// optionally carrying the principal the sharing checker resolves.
+    fn cross_session_record(id: &str, user: Option<&str>) -> MemoryRecord {
+        let mut r = record(id, "deploy pipeline notes", "2026-08-20T10:00:00Z");
+        r.session_key = "other".into();
+        r.agent_id = Some("default".into());
+        r.user_id = user.map(str::to_string);
+        r
+    }
+
+    /// Share `asset` inside `l1/other` (the namespace the pool is read from).
+    fn share(db: &Embedded, asset: &str, owner: &str, visibility: vantadb::sdk::Visibility) {
+        use vantadb::sdk::ShareAssetInput;
+        db.share_asset(ShareAssetInput {
+            namespace: &l1_namespace("other"),
+            asset_id: asset,
+            owner_user_id: owner,
+            team_id: "core",
+            visibility,
+        })
+        .expect("share asset");
+    }
+
+    /// The pool the gate tests recall: one record per outcome of the checker.
+    fn seed_shared_pool(db: &Embedded) {
+        use vantadb::sdk::Visibility;
+
+        // Granted: the stamped principal owns the asset → allow.
+        put_l1(
+            db,
+            &cross_session_record("granted", Some("usr-owner")),
+            None,
+        );
+        share(db, "granted", "usr-owner", Visibility::Team);
+        // Denied: the asset exists, the stamped principal is not a member and
+        // `private` visibility restricts non-owners → explicit deny.
+        put_l1(db, &cross_session_record("denied", Some("usr-bob")), None);
+        share(db, "denied", "usr-owner", Visibility::Private);
+        // Unshared: no asset entity → "not shared", never a deny.
+        put_l1(db, &cross_session_record("unshared", Some("usr-bob")), None);
+        // Unshareable id (composite-key separator) → Validation → "not shared".
+        put_l1(
+            db,
+            &cross_session_record("legacy.key", Some("usr-bob")),
+            None,
+        );
+        // No principal stamped → nothing to resolve, record stays recallable.
+        put_l1(db, &cross_session_record("anonymous", None), None);
+        share(db, "anonymous", "usr-owner", Visibility::Private);
+    }
+
+    /// Recall the seeded pool with the gate on/off; returns the recalled source
+    /// keys and the namespaces the governance audit reports as denied.
+    fn recall_pool(enforce_grants: bool) -> (Vec<String>, Vec<String>) {
+        let db = Embedded::in_memory().expect("in-memory store");
+        seed_shared_pool(&db);
+        let params = AutoRecallParams {
+            user_text: "deploy pipeline",
+            session_key: "sk",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig {
+                scope: RecallScope::Agent,
+                enforce_grants,
+                ..RecallConfig::default()
+            },
+        };
+        let result = perform_auto_recall_governed(&db, params, None, &InjectionPolicy::allow_all())
+            .expect("recall")
+            .expect("pool yields content");
+        let ids = result
+            .recalled_memories
+            .iter()
+            .map(|m| m.source_key.clone())
+            .collect();
+        (ids, result.governance.denied)
+    }
+
+    #[test]
+    fn enforce_grants_defaults_off() {
+        // Byte-identical default: the opt-in flag mirrors `core_search` /
+        // `min_confidence`, never a silent behavior change.
+        assert!(!RecallConfig::default().enforce_grants);
+    }
+
+    #[test]
+    fn enforce_grants_off_recalls_every_record() {
+        let (ids, _) = recall_pool(false);
+        for expected in ["granted", "denied", "unshared", "legacy.key", "anonymous"] {
+            assert!(ids.iter().any(|id| id == expected), "{expected} in {ids:?}");
+        }
+    }
+
+    #[test]
+    fn enforce_grants_hides_only_the_explicitly_denied_record() {
+        let (ids, denied) = recall_pool(true);
+        assert!(
+            !ids.iter().any(|id| id == "denied"),
+            "explicit deny on an available asset must hide the record: {ids:?}"
+        );
+        for expected in ["granted", "unshared", "legacy.key", "anonymous"] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "{expected} must survive the gate: {ids:?}"
+            );
+        }
+        assert!(
+            denied.iter().any(|ns| ns == &l1_namespace("other")),
+            "a filtered record is audited as a denied source, never silent: {denied:?}"
         );
     }
 }
