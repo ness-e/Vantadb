@@ -1134,6 +1134,41 @@ Date: 2026-12-16. Between-run noise on pipeline cells is high (same path measure
 in different windows) — the attribution above uses the `b1_*` cells of one run, and the paired
 A/B for the batching ratio. Logs: `$env:TEMP\opencode\find1039_*.log` (not versioned).
 
+### FIND-1110 — HNSW insert wave 0: prefetch wiring, pools, clones (2026-12-19)
+
+> **Source of truth:** `benches/ingestion_concurrent.rs`, group `find1039_hold`, cell
+> `b1_full` (same instrument as FIND-1039 above). FIND-1110 was wave 0 of
+> [the 3-phase HNSW insert optimization plan](../../dev/plans/2026-12-19-hnsw-insert-optimization.md):
+> wire the existing mmap prefetch into the construction path, pool the `visited`
+> set and the candidate heap, and stop cloning the inline neighbor cache.
+> **Outcome: no gain beyond the declared ±10 % band → the phase was reverted
+> (Regla 9).**
+>
+> **Reproduce (Regla 11):** same command as FIND-1039; the A/B below alternates two
+> prebuilt binaries of this bench (HEAD vs the changed tree), 5 pairs, median per run.
+> Log: `target/find1110_ab/ab_log.txt` (not versioned).
+
+| Pair | before ops/s | after ops/s | Δ |
+|---:|---:|---:|---:|
+| 1 | 302 | 304 | +0.7 % |
+| 2 | 303 | 305 | +0.7 % |
+| 3 | 301 | 302 | +0.3 % |
+| 4 | 300 | 302 | +0.7 % |
+| 5 | 300 | 304 | +1.3 % |
+| **Median** | **301 (3.322 ms/op)** | **304 (3.289 ms/op)** | **+1.0 %** |
+
+**Reading:** the mechanical wins are together worth ~1 % of the hold (5/5 pairs positive,
+but far inside the ±10 % band and matching FIND-1105's <2 % ceiling for in-zone mechanics).
+`hnsw_recall_snapshot` stayed bit-identical (Recall@10 = 0.9950 both runs, across-scales
+1.0000 x3), so the changed tree preserved the graph exactly. The prefetch half was **not**
+wired: the construction path holds no vector store, `IndexPort::add_node_with_level`
+(`src/index_port.rs`, public trait) is the only way to thread one, and `PrefetchMode`
+defaults to `Disabled` (`src/config.rs:1134`) so the bench would not observe it either.
+The real lever stays the per-edge `DashMap` access (wave 1, FIND-1111).
+
+**Environment:** same box/session as FIND-1039 above; measured 2026-12-19, between-run
+spread on this session ±0.8 % (medians 300-305 ops/s).
+
 ## 14. IVF search hot path — optimización y baseline post-`b4ff157d`
 
 
