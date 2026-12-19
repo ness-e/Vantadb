@@ -28,7 +28,8 @@ use crate::context_engine::token_estimator::{
     build_units, emergency_truncate_with_spill, TokenEstimator,
 };
 use crate::context_engine::types::{
-    ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError,
+    ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError, DiscardReason,
+    DiscardedUnit,
 };
 
 /// Tunables of [`assemble`].
@@ -153,6 +154,7 @@ fn assemble_inner<S: SpillSink + ?Sized>(
             msgs_before,
             tokens_before,
             tokens_after: tokens_before,
+            discarded: Vec::new(),
         },
         boundary: None,
     };
@@ -167,7 +169,7 @@ fn assemble_inner<S: SpillSink + ?Sized>(
     }
 
     // 2. Mild cascade.
-    let mild = mild_cascade(
+    let (mild, mut discarded) = mild_cascade(
         msgs.clone(),
         token_budget_tokens,
         estimator,
@@ -184,6 +186,7 @@ fn assemble_inner<S: SpillSink + ?Sized>(
                 msgs_before,
                 tokens_before,
                 tokens_after: estimator.estimate_messages(&mild),
+                discarded,
             },
             messages: mild,
             boundary: None,
@@ -191,7 +194,7 @@ fn assemble_inner<S: SpillSink + ?Sized>(
     }
 
     // 3. Aggressive one-shot.
-    let (aggressive, boundary) = aggressive_one_shot(
+    let (aggressive, boundary, aggressive_discarded) = aggressive_one_shot(
         mild,
         token_budget_tokens,
         estimator,
@@ -199,6 +202,7 @@ fn assemble_inner<S: SpillSink + ?Sized>(
         cfg.min_keep,
         as_sink(&mut spill),
     );
+    discarded.extend(aggressive_discarded);
     if estimator.estimate_messages(&aggressive) <= token_budget_tokens {
         return Ok(AssembleOutput {
             report: CompactionReport {
@@ -207,6 +211,7 @@ fn assemble_inner<S: SpillSink + ?Sized>(
                 msgs_before,
                 tokens_before,
                 tokens_after: estimator.estimate_messages(&aggressive),
+                discarded,
             },
             messages: aggressive,
             boundary,
@@ -235,6 +240,9 @@ fn assemble_inner<S: SpillSink + ?Sized>(
     report.tokens_before = tokens_before;
     report.msgs_conserved = messages.len();
     report.tokens_after = estimator.estimate_messages(&messages);
+    let mut all_discarded = discarded;
+    all_discarded.append(&mut report.discarded);
+    report.discarded = all_discarded;
     Ok(AssembleOutput {
         boundary: None,
         messages,
@@ -451,7 +459,7 @@ fn mild_cascade<S: SpillSink + ?Sized>(
     min_keep: usize,
     memory_scores: Option<&MemoryScoreMap>,
     mut spill: Option<&mut S>,
-) -> Vec<ChatMessage> {
+) -> (Vec<ChatMessage>, Vec<DiscardedUnit>) {
     let total: usize = msgs.len();
     let units = build_units(msgs);
 
@@ -480,6 +488,7 @@ fn mild_cascade<S: SpillSink + ?Sized>(
     let mut current = units;
     let mut replaced = vec![false; current.len()];
     let mut replacements = 0usize;
+    let mut discarded = Vec::new();
     'thresholds: for threshold in (FLOOR_THRESHOLD..=INITIAL_THRESHOLD).rev() {
         for &ui in &candidates {
             if replacements >= MIN_REPLACEMENTS_PER_PASS {
@@ -495,8 +504,10 @@ fn mild_cascade<S: SpillSink + ?Sized>(
                 continue;
             }
             let mut changed = false;
+            let mut chars_lost = 0usize;
             for msg in &mut current[ui] {
                 if let Some(original) = stub_message(msg) {
+                    chars_lost += original.chars().count();
                     if let Some(sink) = as_sink(&mut spill) {
                         sink.spill(msg, &original);
                     }
@@ -504,6 +515,15 @@ fn mild_cascade<S: SpillSink + ?Sized>(
                 }
             }
             if changed {
+                if let Some(first) = current[ui].first() {
+                    discarded.push(DiscardedUnit {
+                        unit_start: starts[ui],
+                        unit_len: current[ui].len(),
+                        role: first.role,
+                        reason: DiscardReason::Stubbed,
+                        chars_lost,
+                    });
+                }
                 replaced[ui] = true;
                 replacements += 1;
                 let flat: Vec<ChatMessage> = current.concat();
@@ -514,7 +534,27 @@ fn mild_cascade<S: SpillSink + ?Sized>(
         }
     }
 
-    current.concat()
+    (current.concat(), discarded)
+}
+
+/// Discard entry for one atomic unit removed from the history (FIND-691).
+///
+/// `chars_lost` counts only payload not already reported as stubbed: a unit
+/// the mild cascade fully stubbed records 0 (its payload was lost there)
+/// while `unit_len` still keeps the deleted-units partition exact.
+pub(crate) fn deleted_unit_entry(unit: &[ChatMessage], unit_start: usize) -> Option<DiscardedUnit> {
+    let first = unit.first()?;
+    Some(DiscardedUnit {
+        unit_start,
+        unit_len: unit.len(),
+        role: first.role,
+        reason: DiscardReason::Deleted,
+        chars_lost: unit
+            .iter()
+            .filter(|m| !is_compaction_stub(&m.content))
+            .map(|m| m.content.chars().count())
+            .sum(),
+    })
 }
 
 /// Aggressive one-shot: delete leading whole units (single splice) until the
@@ -531,10 +571,14 @@ fn aggressive_one_shot<S: SpillSink + ?Sized>(
     protected_prefix: usize,
     min_keep: usize,
     mut spill: Option<&mut S>,
-) -> (Vec<ChatMessage>, Option<AggressiveBoundary>) {
+) -> (
+    Vec<ChatMessage>,
+    Option<AggressiveBoundary>,
+    Vec<DiscardedUnit>,
+) {
     let total = msgs.len();
     if total == 0 {
-        return (msgs, None);
+        return (msgs, None, Vec::new());
     }
     let last_user = msgs.iter().rposition(|m| m.role == ChatRole::User);
     let hard_end = total
@@ -574,7 +618,7 @@ fn aggressive_one_shot<S: SpillSink + ?Sized>(
     }
 
     if cut_unit == 0 {
-        return (units.concat(), None);
+        return (units.concat(), None, Vec::new());
     }
     // FIND-294: every message this pass deletes is reported to the sink with
     // its content, immediately before it is dropped. Messages the mild cascade
@@ -588,9 +632,16 @@ fn aggressive_one_shot<S: SpillSink + ?Sized>(
             sink.spill(msg, &msg.content);
         }
     }
+    // FIND-691: one entry per deleted unit, partitioning exactly the messages
+    // that leave the history (see `deleted_unit_entry`).
+    let discarded: Vec<DiscardedUnit> = units[..cut_unit]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, unit)| deleted_unit_entry(unit, starts[i]))
+        .collect();
     let kept: Vec<ChatMessage> = units[cut_unit..].concat();
     let boundary = AggressiveBoundary::new(starts[cut_unit], &kept);
-    (kept, boundary)
+    (kept, boundary, discarded)
 }
 
 #[cfg(test)]
@@ -774,5 +825,150 @@ mod tests {
                 .all(|(_, _, content)| !is_compaction_stub(content)),
             "the sink received a [compacted N chars] placeholder as content"
         );
+    }
+
+    /// FIND-691: every stub the mild cascade writes is reported with its
+    /// unit range and the exact payload lost.
+    #[test]
+    fn mild_pass_reports_stubbed_units() {
+        use crate::context_engine::types::DiscardReason;
+
+        let mut msgs = Vec::new();
+        for i in 0..3 {
+            msgs.push(
+                ChatMessage::new(ChatRole::ToolCall, format!("call{i} {}", "c".repeat(300)))
+                    .with_id(format!("call_{i}")),
+            );
+            msgs.push(ChatMessage::new(
+                ChatRole::ToolResult,
+                format!("res{i} {}", "r".repeat(300)),
+            ));
+        }
+        for i in 0..4 {
+            msgs.push(ChatMessage::new(
+                ChatRole::User,
+                format!("recent{i} {}", "u".repeat(300)),
+            ));
+        }
+        msgs.push(ChatMessage::new(ChatRole::User, "final question"));
+        let originals = msgs.clone();
+
+        let out = assemble(msgs, 400, &est(), 0, &cfg(), None).expect("valid budget");
+
+        assert_eq!(out.report.mode, CompactionMode::Mild);
+        assert!(
+            !out.report.discarded.is_empty(),
+            "mild must report the units it stubbed"
+        );
+        for d in &out.report.discarded {
+            assert_eq!(d.reason, DiscardReason::Stubbed);
+            assert!(d.unit_start + d.unit_len <= originals.len());
+            assert_eq!(out.messages[d.unit_start].role, d.role);
+            let lost: usize = (d.unit_start..d.unit_start + d.unit_len)
+                .filter(|&i| out.messages[i].content.starts_with("[compacted "))
+                .map(|i| originals[i].content.chars().count())
+                .sum();
+            assert!(lost > 0, "every event carries a real loss");
+            assert_eq!(d.chars_lost, lost);
+        }
+        let tool_event = out
+            .report
+            .discarded
+            .iter()
+            .find(|d| d.role == ChatRole::ToolCall)
+            .expect("the old tool-call units score highest");
+        assert_eq!(
+            tool_event.unit_len, 2,
+            "a tool-call unit includes its tool result"
+        );
+    }
+
+    /// FIND-691: the aggressive cut reports every unit it deletes, and the
+    /// reported ranges partition exactly the messages that left the history.
+    #[test]
+    fn aggressive_pass_reports_deleted_units() {
+        use crate::context_engine::types::DiscardReason;
+
+        let originals: Vec<ChatMessage> = (0..30)
+            .map(|i| ChatMessage::new(ChatRole::User, format!("m{i:02} {}", "y".repeat(90))))
+            .collect();
+        let out = assemble(originals.clone(), 150, &est(), 0, &cfg(), None).expect("valid budget");
+
+        assert_eq!(out.report.mode, CompactionMode::Aggressive);
+        let deleted_len: usize = out
+            .report
+            .discarded
+            .iter()
+            .filter(|d| d.reason == DiscardReason::Deleted)
+            .map(|d| d.unit_len)
+            .sum();
+        assert!(deleted_len > 0, "aggressive must report its deletions");
+        assert_eq!(
+            deleted_len,
+            out.report.msgs_before - out.report.msgs_conserved,
+            "deleted units partition exactly the messages that left the history"
+        );
+        for d in &out.report.discarded {
+            assert!(d.unit_start + d.unit_len <= originals.len());
+        }
+    }
+
+    /// FIND-691: a unit stubbed by mild and later deleted by aggressive must
+    /// not count its payload twice — the delete entry carries `chars_lost` 0
+    /// because the stub event already reported the original content.
+    #[test]
+    fn deleted_stub_units_do_not_double_count_payload() {
+        use crate::context_engine::types::DiscardReason;
+
+        let originals: Vec<ChatMessage> = (0..30)
+            .map(|i| ChatMessage::new(ChatRole::User, format!("m{i:02} {}", "y".repeat(90))))
+            .collect();
+        let out = assemble(originals, 150, &est(), 0, &cfg(), None).expect("valid budget");
+        assert_eq!(out.report.mode, CompactionMode::Aggressive);
+
+        let stubbed: Vec<usize> = out
+            .report
+            .discarded
+            .iter()
+            .filter(|d| d.reason == DiscardReason::Stubbed)
+            .map(|d| d.unit_start)
+            .collect();
+        let deleted_after_stub: Vec<_> = out
+            .report
+            .discarded
+            .iter()
+            .filter(|d| d.reason == DiscardReason::Deleted && stubbed.contains(&d.unit_start))
+            .collect();
+        assert!(
+            !deleted_after_stub.is_empty(),
+            "fixture must stub and then delete at least one unit"
+        );
+        for d in deleted_after_stub {
+            assert_eq!(
+                d.chars_lost, 0,
+                "payload already reported as stubbed must not be counted again"
+            );
+        }
+    }
+
+    /// FIND-691: nothing compacted (ratio gate) → no discard entries.
+    #[test]
+    fn noop_pass_reports_no_discards() {
+        let msgs = vec![ChatMessage::new(ChatRole::User, "short")];
+        let out = assemble(msgs, 10_000, &est(), 0, &cfg(), None).expect("valid budget");
+        assert_eq!(out.report.mode, CompactionMode::None);
+        assert!(out.report.discarded.is_empty());
+    }
+
+    /// FIND-691: the discard list is deterministic for identical input.
+    #[test]
+    fn discard_report_is_deterministic() {
+        let msgs: Vec<ChatMessage> = (0..12)
+            .map(|i| ChatMessage::new(ChatRole::User, format!("m{i} {}", "z".repeat(120))))
+            .collect();
+        let first = assemble(msgs.clone(), 200, &est(), 0, &cfg(), None).expect("valid budget");
+        let second = assemble(msgs, 200, &est(), 0, &cfg(), None).expect("valid budget");
+        assert!(!first.report.discarded.is_empty(), "fixture must discard");
+        assert_eq!(first.report, second.report);
     }
 }

@@ -38,4 +38,7 @@ pub use report_store::{
 };
 pub use spill::{DbSpillSink, SpillError, SpillReclaimStats, SpillStorage, SpilledMessage};
 pub use token_estimator::{emergency_truncate, truncate_content, TokenEstimator};
-pub use types::{ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError};
+pub use types::{
+    ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError, DiscardReason,
+    DiscardedUnit,
+};

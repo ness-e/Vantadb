@@ -10,9 +10,10 @@
 //! and code at the cost of ~2-6MB binary weight paid only by builds that
 //! enable it.
 
-use crate::context_engine::engine::{as_sink, is_compaction_stub, SpillSink};
+use crate::context_engine::engine::{as_sink, deleted_unit_entry, is_compaction_stub, SpillSink};
 use crate::context_engine::types::{
-    ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError,
+    ChatMessage, ChatRole, CompactionMode, CompactionReport, ContextError, DiscardReason,
+    DiscardedUnit,
 };
 
 /// Marker appended to content cut by [`truncate_content`].
@@ -147,6 +148,7 @@ pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
                 msgs_before,
                 tokens_before,
                 tokens_after: tokens_before,
+                discarded: Vec::new(),
             },
         );
     }
@@ -173,6 +175,17 @@ pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
     }
     let mut kept: Vec<ChatMessage> = units[idx..].concat();
 
+    // FIND-691: one entry per dropped unit, partitioning exactly the messages
+    // that leave the history (see `deleted_unit_entry`).
+    let mut discarded: Vec<DiscardedUnit> = Vec::new();
+    let mut unit_start = 0usize;
+    for unit in &units[..idx] {
+        if let Some(event) = deleted_unit_entry(unit, unit_start) {
+            discarded.push(event);
+        }
+        unit_start += unit.len();
+    }
+
     // FIND-294: report every payload the drop step discards, before it is
     // gone. Stubs were already reported by the mild cascade with their
     // original payload (see `is_compaction_stub`).
@@ -188,7 +201,11 @@ pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
     // Still over? Truncate the largest remaining message's content.
     let mut tokens_after = estimator.estimate_messages(&kept);
     if tokens_after > budget_tokens {
-        if let Some(largest) = kept.iter_mut().max_by_key(|m| m.content.chars().count()) {
+        if let Some((pos, largest)) = kept
+            .iter_mut()
+            .enumerate()
+            .max_by_key(|(_, m)| m.content.chars().count())
+        {
             let original = largest.content.clone();
             let truncated = truncate_content(&original, MAX_CONTENT_CHARS);
             if truncated != original {
@@ -197,6 +214,15 @@ pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
                         sink.spill(largest, &original);
                     }
                 }
+                discarded.push(DiscardedUnit {
+                    // Same reference as the `Deleted` entries: index in the
+                    // history the pass received, not in `kept`.
+                    unit_start: idx + pos,
+                    unit_len: 1,
+                    role: largest.role,
+                    reason: DiscardReason::Truncated,
+                    chars_lost: original.chars().count() - truncated.chars().count(),
+                });
                 largest.content = truncated;
             }
         }
@@ -211,6 +237,7 @@ pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
             msgs_before,
             tokens_before,
             tokens_after,
+            discarded,
         },
     )
 }
@@ -274,6 +301,50 @@ mod tests {
         assert_eq!(report.msgs_conserved, 1);
         assert_eq!(report.msgs_before, 1);
         assert_eq!(report.tokens_after, report.tokens_before);
+        assert!(report.discarded.is_empty());
+    }
+
+    /// FIND-691: the emergency pass reports both kinds of loss: dropped units
+    /// (partitioning exactly the removed messages) and the truncation of the
+    /// largest survivor with its exact char count.
+    #[test]
+    fn emergency_reports_deleted_units_and_truncation() {
+        use crate::context_engine::types::DiscardReason;
+
+        let originals: Vec<ChatMessage> = (0..6)
+            .map(|i| ChatMessage::new(ChatRole::User, format!("{i} {}", "y".repeat(600))))
+            .chain(std::iter::once(ChatMessage::new(
+                ChatRole::Assistant,
+                "z".repeat(10_000),
+            )))
+            .collect();
+        let (kept, report) = emergency_truncate(originals, 10, &est(), 1);
+
+        assert_eq!(report.mode, CompactionMode::Emergency);
+        let deleted: usize = report
+            .discarded
+            .iter()
+            .filter(|d| d.reason == DiscardReason::Deleted)
+            .map(|d| d.unit_len)
+            .sum();
+        assert!(deleted > 0, "fixture must drop messages");
+        assert_eq!(
+            deleted,
+            report.msgs_before - report.msgs_conserved,
+            "dropped units partition exactly the messages that left the history"
+        );
+        let trunc = report
+            .discarded
+            .iter()
+            .find(|d| d.reason == DiscardReason::Truncated)
+            .expect("largest survivor is truncated");
+        assert_eq!(trunc.unit_len, 1);
+        assert_eq!(trunc.role, ChatRole::Assistant);
+        // `unit_start` indexes the history the pass RECEIVED, like the
+        // `Deleted` entries: the truncated message was the last input message.
+        assert_eq!(trunc.unit_start, report.msgs_before - 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(trunc.chars_lost, 10_000 - kept[0].content.chars().count());
     }
 
     #[test]
