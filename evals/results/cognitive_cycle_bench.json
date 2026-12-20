@@ -1,7 +1,7 @@
 {
   "benchmark": "cognitive_cycle_bench",
   "finding": "FIND-676",
-  "timestamp": "2026-12-20T03:17:00-0400",
+  "timestamp": "2026-12-20T16:18:07-0400",
   "sdk_available": true,
   "environment": {
     "os": "Windows",
@@ -19,7 +19,11 @@
   },
   "stale_intrusion_assertion": "PASS",
   "namespace_isolation": {
-    "namespaces": ["agent-a", "agent-b", "agent-c"],
+    "namespaces": [
+      "agent-a",
+      "agent-b",
+      "agent-c"
+    ],
     "cross_namespace_hits": 0,
     "namespaces_returning_nothing": 0,
     "shared_namespace_hits": 1,
@@ -29,8 +33,8 @@
     "captured_bytes": 116,
     "recalled_bytes": 4,
     "recalled_contains_fact": false,
-    "capture_ms": 0.534,
-    "recall_ms": 0.101,
+    "capture_ms": 1.479,
+    "recall_ms": 0.296,
     "recall_attempts": 5,
     "verdict": "inconclusive (memory_capture returns cursor_ms: ingest may be asynchronous; report, do not assert)",
     "compression_ratio": 0.034
@@ -38,10 +42,10 @@
   "mcp_cycle": {
     "mode": "mcp_cycle",
     "server_cmd": "target\\debug\\vantadb-server.exe --mcp",
-    "server_version": "vantadb-server 0.10.0 (commit ad9d05f94, worktree dirty)",
-    "binary_commit": "ad9d05f94",
-    "head_commit": "ad9d05f94",
-    "binary_matches_head": true,
+    "server_version": "vantadb-server 0.10.0 (commit df0daf031, worktree dirty)",
+    "binary_commit": "df0daf031",
+    "head_commit": "00e868de7",
+    "binary_matches_head": false,
     "mcp_profile": "full",
     "scenarios": 30,
     "turns_per_pass": 5,
@@ -57,14 +61,15 @@
     },
     "tools_listed": 89,
     "missing_tools": [],
-    "thread_id": "129131177434506135833787893596058943294",
+    "thread_id": "265697460754235520965046999855284142892",
     "turns_sent": 30,
     "turns_queued": 30,
+    "turns_captured": 30,
     "drains": {
       "turns": 6,
-      "total_s": 9.757,
-      "avg_s": 1.626,
-      "max_s": 2.238
+      "total_s": 9.409,
+      "avg_s": 1.568,
+      "max_s": 2.138
     },
     "converged": true,
     "layers": {
@@ -77,23 +82,21 @@
         "bytes_total": 34050,
         "bytes_per_fact": 1135.0,
         "latency_ms": {
-          "p50": 1.243,
-          "p95": 2.106
+          "p50": 5.053,
+          "p95": 7.268
         },
         "errors": []
       },
       "l2_scene": {
-        "scene_count": 4,
-        "scene_list_bytes": 725,
+        "scene_count": 2,
+        "scene_list_bytes": 408,
         "scene_ids": [
-          "Facts-fact011-fact021",
-          "Facts-fact011-fact009",
-          "Facts-fact002-fact009",
-          "Facts-fact002-fact000"
+          "Facts-fact003-fact002",
+          "Facts-fact024-fact002"
         ],
         "coverage": {
-          "scenes_read": 4,
-          "bytes": 5921,
+          "scenes_read": 2,
+          "bytes": 4186,
           "facts_present": 30,
           "fact_coverage": 1.0,
           "note": "reads every scene once: stored in L2, independent of ranking"
@@ -103,11 +106,11 @@
         "facts_present": 30,
         "precision": 1.0,
         "missing_facts": [],
-        "bytes_total": 133980,
-        "bytes_per_fact": 4466.0,
+        "bytes_total": 117798,
+        "bytes_per_fact": 3926.6,
         "latency_ms": {
-          "p50": 2.135,
-          "p95": 3.634
+          "p50": 5.937,
+          "p95": 18.992
         },
         "errors": [],
         "bytes_note": "scene_list + per-fact scene_query + scene reads"
@@ -116,7 +119,7 @@
         "runs_before": 0,
         "runs_after": 1,
         "run_created": true,
-        "run_id": "924f9053085f5ab0",
+        "run_id": "951aaab3943a6823",
         "inputs_scanned": 30,
         "consolidated_records": 30,
         "facts_queried": 30,
@@ -127,8 +130,8 @@
         "bytes_total": 56955,
         "bytes_per_fact": 1898.5,
         "latency_ms": {
-          "consolidate": 7.732,
-          "load": 1.063
+          "consolidate": 51.193,
+          "load": 5.486
         },
         "errors": [],
         "bytes_note": "dream_list x2 + dream_consolidate + dream_load; one view serves every fact (amortized)"
@@ -147,7 +150,7 @@
     },
     "bytes_per_fact": {
       "l1": 1135.0,
-      "l2": 4466.0,
+      "l2": 3926.6,
       "l3": 1898.5
     },
     "scripted_llm_errors": []

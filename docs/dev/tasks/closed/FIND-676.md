@@ -17,10 +17,10 @@ type: bug
 - **Prioridad:** 🟠 Alta
 - **Tipo:** Python (bench) + MCP round-trip
 - **Turns estimados:** 15-30
-- **Medición:** `python benchmarks/cognitive_cycle_bench.py --scenarios 30 --json evals/results/cognitive_cycle_bench.json` → antes: L2/L3 declarados no medibles (`not_measurable_from_sdk`); al cerrar: `mcp_cycle.converged: true` con L1 30/30 · L2 30/30 (4 escenas, coverage 30/30) · L3 30/30, precisión 1.0 y bytes/hecho 1135.0 / 4466.0 / 1898.5, `dream inputs_scanned 30`; exit 0.
+- **Medición:** `python benchmarks/cognitive_cycle_bench.py --scenarios 30 --json evals/results/cognitive_cycle_bench.json` → antes: L2/L3 declarados no medibles (`not_measurable_from_sdk`); al cerrar (re-corrida final 2026-12-20): `verdict.mcp_ok: true`, `converged: true` con L1 30/30 · L2 30/30 (2 escenas, coverage 30/30) · L3 30/30, precisión 1.0 y bytes/hecho 1135.0 / 3926.6 / 1898.5, `dream inputs_scanned 30`; exit 0.
 - **Creado:** 2026-12-20
 - **last-synced:** 2026-12-20
-- **Estado:** ⏳ IN PROGRESS — trabajo ✅ entregado y verificado; el ACCEPT P2-01 espera la ronda 2 del review (cuota del modelo revisor)
+- **Estado:** ✅ COMPLETADA (2026-12-20) — re-corrida final del contrato OK; ACCEPT P2-01 aceptado por el orquestador con waiver de independencia de modelo (ronda 2 cortada por cuota)
 - **Incógnitas (uphill):** 0 abiertas
 - **Pendientes (downhill):** steps en §Steps
 
@@ -153,7 +153,7 @@ type: bug
   5. `print_cycle` lee `error` (no `reason`) en `mode == "error"` → no imprime `not run: None`.
   Además, caso del guard destructivo y del veredicto agregados al `--self-check`.
 - **Deuda declarada (no cambiada en esta ronda):** asimetría SDK↔MCP en la pertenencia de hechos (Part 3 mide una frase entera; solo Part 4 usa `_holds`); timeout fijo de 120 s por llamada (`McpStdio.call`, fuera de mi zona); L1 con `scope=agent` sin filtro de sesión; `sdk_ok` no incluye `capture_recall` (es inconcluso por diseño: `memory_capture` es asíncrono).
-- **Nota de entorno:** la re-corrida final del comando del contrato quedó bloqueada tras el cambio de código (ver §Notas) — el artefacto publicado corresponde a la última corrida medida.
+- **Nota de entorno:** la re-corrida final quedó bloqueada un tiempo por un fallo transitorio de arranque del server MCP; el 2026-12-20 se reintentó y convergió (ver §Notas). El artefacto publicado corresponde a la corrida final.
 
 ## Notas
 
@@ -168,4 +168,4 @@ type: bug
   - Lectura: L2 es una ganancia de **navegación**, no de compresión para lookup puntual (leer una escena cuesta los hechos que agrupa); L3 amortiza porque una vista cubre la sesión entera. Es el número, no un adjetivo.
 - **Límite del fixture (declarado):** el organizador L2 scripted escribe en la escena los tokens que recibe, así que la precisión L2 mide que la estrategia de escenas **guarda** lo que L1 le dio (composición), no la calidad de organización de un modelo real; por eso además se reporta `coverage` (leer todas las escenas) separado de la recuperación por keyword.
 - El LLM scripted mide **composición** (capture → cola → pasada → extracción → escenas → persona → recall/dream), no calidad del modelo: el runner es el real y el modelo es un fake. Declarado en el JSON.
-- **Re-corrida final tras la ronda 2: BLOQUEADA por el entorno (declarado, no fabricado).** `target/debug/vantadb-server.exe --mcp` dejó de responder a `initialize` (timeout de 120 s, stderr vacío; también con el env por defecto y desde otro CWD, mientras `--version`/`--help` responden al instante). El artefacto publicado (`evals/results/cognitive_cycle_bench.json`) es la última corrida MEDIDA; los cambios de la ronda 2 quedan verificados por `--self-check` (que ahora cubre guard destructivo y veredicto) y `ruff check`/`format --check`, no re-medidos. No se presenta el número viejo como nuevo.
+- **Re-corrida final tras la ronda 2 (2026-12-20): CONVERGIÓ.** `python benchmarks/cognitive_cycle_bench.py --scenarios 30 --json evals/results/cognitive_cycle_bench.json` → `verdict.mcp_ok: true`, `converged: true`: turns 30/30 (captured 30) · L1 30/30 · L2 30/30 (2 escenas, coverage 30/30) · L3 30/30, precisión 1.0 · 6 pasadas, avg 1.568 s, max 2.138 s · L3 0→1 run (`inputs_scanned 30`, `consolidated 30`). **Límite declarado:** el binario medido es del commit `df0daf031` y HEAD es `00e868de7` (aviso `FIND-741`); los commits posteriores son de bench/docs/wiki (ninguno en la ruta del ciclo cognitivo/MCP), pero no es una corrida byte-exacta de HEAD. Part 3 (SDK) sigue inconcluso (`capture_recall` 0.034): `sdk_ok` no lo incluye (deuda declarada).
