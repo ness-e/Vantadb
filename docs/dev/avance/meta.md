@@ -426,3 +426,10 @@ Plan `2026-09-10-fixes` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 
 - **Cerrada no-reproducida:** `FIND-727` (40 corridas / 0 fallos) → `historial/no-ops.md` · `tasks/closed/FIND-727.md`.
 - **Terreno preparado (read-only, 3 specs):** `FIND-180` (11 tareas, opción c: `$or` acotado aditivo), `FIND-672` (7 tareas, perfilador `samply`; corregido el fantasma `-2.2 pp`), `JS-01` (9 tareas; unificar = vendorear el `.wasm` + 7 `.node` en `vantadb`). `FIND-299` ya tenía análisis + 8 filas (`FIND-1025…1032`).
 - **Retrospectiva Start/Stop/Continue:** **Start** — medir con ejecución real (los 3 carriles refutaron la mitad de sus premisas). **Stop** — cerrar por recuento agregado sin re-verificar contra HEAD. **Continue** — un commit por ola con `git-commit-isolated` y gates de docs en verde. **Acción medible:** toda fila marcada ✅ lleva hash verificable (`git show`); las 3 specs quedan listas para lotes posteriores.
+
+
+## Archivo del plan `2026-12-20-backlog-codigo-workspace-8` (2026-12-20)
+
+- **Cierre:** 13 tareas → 12 completadas con commit + 1 failed por entorno (`FIND-676`: `vantadb-server --mcp` sin respuesta a `initialize`; la re-corrida posterior convergió y quedó medida, `61e2191fe`).
+- **Abiertas declaradas:** review r2 de `FIND-680` con waiver de modelo · advisory transitivo `ttf-parser` (RUSTSEC-2026-0192, sin pin alternativo disponible) · 3 fallas ajenas del perfil audit → `FIND-1113`.
+- **Retrospectiva Start/Stop/Continue:** **Start** - re-correr un bloqueo de entorno antes de declararlo fallido (esta vez convergió). **Stop** - escribir llamadas de herramienta como texto (3 intentos perdidos). **Continue** - un commit por tarea con `git-commit-isolated` y medición antes/después declarada. **Acción medible:** toda tarea cerrada lleva hash verificable (`git log --grep`); las abiertas llevan ID en Backlog.

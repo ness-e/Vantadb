@@ -3198,3 +3198,9 @@ podian curar con codigo y el resto no:
 - **Fecha:** 2026-12-19
 - **Resultado:** ✅
 - **Commit:** 637777939
+
+### FIND-680: p99 por petición en el bench concurrente del server
+- **Fecha:** 2026-12-20
+- **Objetivo:** recolectar latencias dentro de las tasks del test concurrente: p50 6,3 / p95 11,4 / p99 14,3-16,8 ms aislado (26,1 ms paralelo), 4.530-4.589 req/s; pieza wasm declarada bloqueada (playwright en el path del import).
+- **Resultado:** ✅
+- **Commit:** df0daf031 (+ b1f356d4d ronda 2)

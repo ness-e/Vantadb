@@ -1983,3 +1983,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** quitar `retries = 1` de `[profile.chaos]` (sin bloque junit no queda evidencia del intento fallido) y documentar por que `[profile.audit]` lo conserva (su `[profile.audit.junit]` registra el intento que fallo).
 - **Resultado:** ✅
 - **Commit:** este commit (config + docs)
+
+### FIND-1064: coste real del job MSRV medido una vez
+- **Fecha:** 2026-12-20
+- **Objetivo:** `cargo +1.95.0 check --locked` EXIT=0 en 89 s (0 propios / 0 externos); el job ya era required y `minimal-versions` queda advisory.
+- **Resultado:** ✅
+- **Commit:** 07d0839f0

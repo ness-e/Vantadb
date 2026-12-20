@@ -3001,3 +3001,39 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** prefetch cableado, pools de allocs y sin clones; gate: mejora fuera del ruido + recall intacto.
 - **Resultado:** ✅ (techo: +1,0% dentro de banda, revertido por Regla 9; prefetch bloqueado por API publica + modo Disabled)
 - **Commit:** cb9ddf15e
+
+### FIND-1109: scan_local_sources entrega HTML ya limpio al chunker
+- **Fecha:** 2026-12-20
+- **Objetivo:** enrutar el path por el registry (`Ingestor::render`) para que el worker no mande markup crudo al LLM ni gaste el budget de 28k.
+- **Resultado:** ✅
+- **Commit:** 07c5caaa1
+
+### FIND-648: read-only físico de fjall declarado upstream-blocked
+- **Fecha:** 2026-12-20
+- **Objetivo:** abrir la DB sin escritura; fjall 3.1.12 no expone modo read-only físico (lector-por-copia rechazado por rasgado/coste), con evidencia. 51/51.
+- **Resultado:** ✅ (bloqueado aguas arriba, declarado)
+- **Commit:** 3bd754793
+
+### FIND-672: la brecha de lectura publicada no se reproduce
+- **Fecha:** 2026-12-20
+- **Objetivo:** re-medir el bench BEIR: la brecha de lectura no se reproduce, la de escritura sí (7,7×); `candidate_k` explica ~49 % del p50; la calidad = fantasma.
+- **Resultado:** ✅
+- **Commit:** a410ab733
+
+### FIND-678: Support-Recall@k en graphrag_bench con soporte oro computable
+- **Fecha:** 2026-12-20
+- **Objetivo:** medir recall de soporte por hop con pins asserted: top-20 satura en hop 1 y la expansión en hop 2 (cap 100).
+- **Resultado:** ✅
+- **Commit:** 1ff9b8ad0
+
+### FIND-679: harness BEIR multi-dominio >10K con filtros y streaming
+- **Fecha:** 2026-12-20
+- **Objetivo:** dataset local mixto (18.732 docs) registrado y ACORN a N=20.000 con recall medido (0.6865 @10).
+- **Resultado:** ✅
+- **Commit:** 2e510b046
+
+### FIND-1108: ingestores pdf/docx sobre un seam ingest_bytes
+- **Fecha:** 2026-12-20
+- **Objetivo:** pdf-extract (META_PAGE real) y zip+quick-xml con caps anti-bomb; deps aprobadas por el owner en Gate D.
+- **Resultado:** ✅
+- **Commit:** 017d60165
