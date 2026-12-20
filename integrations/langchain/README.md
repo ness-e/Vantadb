@@ -59,7 +59,7 @@ for doc in results:
 
 Persistent [LangGraph](https://docs.langchain.com/oss/python/langgraph/stores)
 adapters — same embedded database, no server. Requires
-`langgraph-checkpoint>=2,<5` (pinned major: upstream API is unstable).
+`langgraph-checkpoint>=4.1.1,<5` (pinned major: upstream API is unstable).
 
 ```python
 from vantadb_langchain import VantaDBCheckpointer, VantaDBStore

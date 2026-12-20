@@ -91,65 +91,57 @@ not:
 
 ## Install
 
-**Alpha — not on PyPI yet.** The seven adapter names return 404 on the PyPI
-JSON API (re-verified 2026-10-06; re-check with `curl -s -o /dev/null -w "%{http_code}"
-https://pypi.org/pypi/vantadb-langchain/json`). They publish with the first
-`adapters-v*` tag via
-[release-adapters.yml](../../.github/workflows/release-adapters.yml) (the
-`vantadb-openai`/`vantadb-ollama` names belong to the Rust providers —
-`providers-v*` lane). Until then, install from a repo checkout:
-
-```bash
-python -m pip install ./integrations/langchain
-```
-
-Two pin notes for a source install:
-
-- `vantadb-py>=0.6.1,<0.9.0` (bumped 2026-10-06 — the old
-  `>=0.5.0,<0.7.0` excluded the live core and admitted 0.5.0, which lacks
-  the `Client` API);
-- `langchain-core>=0.3,<1` predates langchain-core 1.x, which LangGraph 1.x
-  requires — resolving pins normally conflicts with a current LangGraph.
-
-If you are on the current SDK and LangGraph majors, install the adapter with
-`--no-deps` and bring the SDK + framework dependencies yourself (this is
-exactly what the demo CI does):
-
-```bash
-python -m pip install vantadb-py
-python -m pip install "langgraph>=1,<2"
-python -m pip install --no-deps ./integrations/langchain
-```
-
-After the first adapters release, the install becomes the plain PyPI command:
+The seven adapter packages are on PyPI
+(`vantadb-{langchain,crewai,dspy,haystack,llamaindex,mem0,letta}`; verified live
+2026-10-20 — version 0.9.0 at the time — with the
+`GET https://pypi.org/pypi/<name>/json` probe recorded in
+[integrations/README.md](../../integrations/README.md); re-check with
+`curl -s -o /dev/null -w "%{http_code}" https://pypi.org/pypi/vantadb-langchain/json`).
+The `vantadb-openai`/`vantadb-ollama` names belong to the Rust providers
+(`providers-v*` lane), not to the source-only Python twins.
 
 ```bash
 pip install vantadb-langchain
 ```
 
+To run against the current tree instead of the published release, install from
+a repo checkout:
+
+```bash
+python -m pip install ./integrations/langchain
+```
+
+Pins declared in `integrations/langchain/pyproject.toml` for a source install:
+
+- `vantadb-py>=0.10.0,<0.11.0` — both bounds track the workspace version;
+- `langchain-core>=1.3.3,<2` and `langgraph-checkpoint>=4.1.1,<5`.
+
+The dev→prod demo CI installs the adapter with `--no-deps`
+([demo-acceptance.yml](../../.github/workflows/demo-acceptance.yml)); to
+replicate it, install the SDK you built (or a PyPI release that satisfies the
+pin above) and LangGraph first, then the adapter without dependency resolution:
+
+```bash
+python -m pip install "langgraph>=1,<2"
+python -m pip install --no-deps ./integrations/langchain
+```
+
 ## Adoption metric (installs per week)
 
-Once published, the adoption metric for this track is **downloads per week per
-adapter**, read from [pypistats](https://pypistats.org/):
+The adoption metric for this track is **downloads per week per adapter**, read
+from [pypistats](https://pypistats.org/):
 
 - API: `https://pypistats.org/api/packages/vantadb-langchain/recent` returns
   `{"data": {"last_day": N, "last_week": N, "last_month": N}, ...}`
 - CLI: `pip install pypistats && pypistats recent vantadb-langchain`
 
-Baseline today: **0 for the adapters** — they are not published (404), so
-there is nothing to measure here. Note what the 0 does not cover: the core
-distribution `vantadb-py` *is* live on PyPI and has its own pypistats series —
-read it separately for the engine's numbers, never as a stand-in for adapter
-adoption. This page reports a number only when it is real; no estimates, no
-projections.
+The adapter series are live now that the packages are published, so this page
+does not freeze a number: read it on demand. The core distribution
+`vantadb-py` has its own pypistats series — read it separately for the
+engine's numbers, never as a stand-in for adapter adoption.
 
 ## Honest limits
 
-- **Not on PyPI yet (Alpha).** See install above; the switch to PyPI is a
-  tracked follow-up after the first `adapters-v*` release.
-- **Pin lag.** The `langchain-core` range still predates langchain-core 1.x
-  / LangGraph 1.x (details in install); the core pin was refreshed
-  2026-10-06.
 - **Pre-1.0.** The adapters follow the core's versioning policy; expect API
   changes between minor releases ([VERSIONING.md](../api/VERSIONING.md)).
 - **What the demo covers, and what it does not.** It verifies checkpoint
