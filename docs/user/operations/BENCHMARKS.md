@@ -3911,7 +3911,8 @@ run in its own subprocess and temporary on-disk database.
 Python 3.11.9, `vantadb-py` 0.10.0, `sqlite-vec` 0.1.9 with SQLite 3.45.1. The host
 was shared with concurrent development work, so absolute percentiles drift by up
 to ~3× between runs of the same arm; **only paired comparisons are used for
-attribution**. Each value is the median of 3–5 runs with `[min,max]`. LanceDB did
+attribution**. Each value is the median of 3–5 runs with `[min,max]` (the `FULL`
+yardstick below is a single run). LanceDB did
 not run in this environment: `lancedb` 0.33.0 rejects the harness's
 `create_index(config=…)` call (pre-existing API mismatch, unrelated to the knobs;
 the target reports `skipped`).
@@ -3931,8 +3932,9 @@ python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vanta
 | SQLite WAL / `synchronous=FULL` (fsync-per-commit yardstick) | 1 | 1.4120 | 2.2951 | 4.4916 |
 | VantaDB, default acknowledgement | 5 | 1.9330 [1.7901, 3.8935] | 3.3203 [3.1986, 7.6550] | 4.2797 [4.1666, 14.4648] |
 
-- `NORMAL → OFF` changes write p50 by −0.0138 ms (median), and the sign flips
-  between paired rounds: the SQLite durability setting is inside the noise and is
+- `OFF − NORMAL` changes write p50 by **+0.0138 ms** (median: 0.5193 − 0.5055, so
+  `OFF` was *not* faster; 4 and 3 unpaired runs, inside the run-to-run spread): the
+  SQLite durability setting is inside the noise and is
   worth **≈0 % of the VantaDB–SQLite write gap** (1.3–3.6 ms depending on the run).
   This is expected: in WAL mode with `NORMAL`, SQLite performs no sync during most
   transactions (the WAL is synced before a checkpoint), so `OFF` only removes
@@ -3962,8 +3964,9 @@ python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vanta
   1.6201 ms per round (49 / 37 / 61 % of read p50): **the candidate budget is about
   half of VantaDB's hybrid-read cost at the default budget**.
 - At `candidate_k=5` (equal to sqlite-vec's five per branch) VantaDB reads in
-  1.31 ms, below SQLite's same-session median (5.83) and below the 1.83 ms
-  published for SQLite in §24.3.
+  1.31 ms, below SQLite's same-session median (5.83 ms = median of the four
+  SQLite WAL/`NORMAL` runs in the M1 table above; the same-invocation canonical
+  run measured 2.591 ms) and below the 1.83 ms published for SQLite in §24.3.
 - The single-search path measured slower and noisier than the batch path at the
   same budget (2.65 vs 2.57 median, ranges overlapping). That is an API-surface
   difference, not a retrieval-plan difference, and is not attributed here.

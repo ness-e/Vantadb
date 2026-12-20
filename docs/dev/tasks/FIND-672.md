@@ -128,7 +128,7 @@ description: "Mide M1 (sqlite synchronous FULL/NORMAL/OFF vs el ack de VantaDB) 
 - **Archivos:** ninguno (salida a temp).
 - **Acción:** 3 corridas sqlite `NORMAL`, 3 `OFF`, 1 `FULL` (cota), 3 Vanta default, `--turns 2000 --seed 23`; agregar write p50/p95/p99 e híbrida p50/p95 (mediana de corridas, rango).
 - **Verify:** JSON por corrida con `status: ok` y `attempted_operations == 2000`.
-- **Resultado:** ✅ 4+3+1+5 corridas ok, `attempted_operations=2000` y el mismo `workload_sha256` (`f39b93e3…`) en todas. write p50 mediana: sqlite NORMAL 0.5055 · OFF 0.5193 · FULL 1.4120 · VantaDB 1.9330 ms. `NORMAL→OFF` = −0.0138 ms (≈0 % del gap); toda corrida Vanta (mín 1.7901) supera al yardstick fsync-por-commit (FULL 1.4120).
+- **Resultado:** ✅ 4+3+1+5 corridas ok, `attempted_operations=2000` y el mismo `workload_sha256` (`f39b93e3…`) en todas. write p50 mediana: sqlite NORMAL 0.5055 · OFF 0.5193 · FULL 1.4120 · VantaDB 1.9330 ms. `OFF−NORMAL` = +0.0138 ms (≈0 % del gap; OFF no fue más rápido); toda corrida Vanta (mín 1.7901) supera al yardstick fsync-por-commit (FULL 1.4120).
 - **Estado:** ✅ COMPLETED
 
 ### Step 3: M4 — candidate_k pin
@@ -186,7 +186,11 @@ description: "Mide M1 (sqlite synchronous FULL/NORMAL/OFF vs el ack de VantaDB) 
   - [x] No degradar chequeos: sin cambios en paths de dinero/seguridad.
   - [x] Paradas explícitas: M2/M3 fuera del appetite.
   - [x] Cobertura SDP: performance-optimization + observability mapping + TDD/incremental.
-- **Veredicto:** ⏳ pendiente del agente distinto (degradado: auto-check sin hallazgos que bloqueen el commit).
+- **Veredicto:** ❌ **CHANGES-REQUIRED (ronda 1, agente distinto vía orquestador, 2026-12-20)** → cambios aplicados en commit de seguimiento; ronda 2 pendiente:
+  - **Required:** `docs/index.md` en `a410ab733` borraba la fila de FIND-791 (el hook regeneró el índice viendo el move a `complete/` que otro carril tiene sin commitear). **Aplicado:** fila restaurada tal cual estaba en HEAD (path `dev/tasks/FIND-791.md`, que es el que existe en el commit y el que CI regenera); la retirada viajará con el commit del move de su task file. `complete/FIND-791.md` queda untracked y se indexará cuando ese move se commitee.
+  - **Optional (a):** `BENCHMARKS.md` §24.5 tenía el signo invertido (`OFF − NORMAL = +0.0138 ms`) y afirmaba un "flip entre rondas pareadas" que no existe (4 vs 3 corridas sin pareo) → corregido el signo y el texto.
+  - **Optional (b):** el `5.83` no estaba en ninguna tabla de §24.5 → etiquetado como mediana de las 4 corridas SQLite WAL/NORMAL de M1 (el run canónico da 2.591).
+  - **Optional (c):** "median of 3–5 runs" no aplica al brazo `FULL` (1 corrida) → aclarado en el texto.
 
 ## Notas
 - No se toca `src/**` ni `vantadb-python/**`: si M1/M4 no cierran el delta, se crea la fila `FIND` para M2/M3 (perfilado samply) y se cierra igual.
