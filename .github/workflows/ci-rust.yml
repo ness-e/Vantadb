@@ -1637,6 +1637,17 @@ jobs:
           install-nextest: false
           install-llvm-cov: false
 
+      # FIND-1064 (measured 2026-12-20): `cargo +1.95.0 check --locked` -> EXIT 0,
+      # 89 s warm (Windows), 0 failures (0 own / 0 external). The lock's max declared
+      # rust_version is 1.95.0 across 511 packages: 9 workspace crates + croaring
+      # 2.8.0 + sysinfo 0.39.6. Zero headroom: a dep bump above 1.95 fails HERE first
+      # and is classified EXTERNAL (owner: the dep pin), while our own code failing
+      # is PROPIO (owner: us). This job is already a REQUIRED check
+      # (ci-gate.yml:52) and the measurement supports keeping it required: an 89 s
+      # canary against a 15 min timeout that can only go red for those two reasons.
+      # It has no `continue-on-error` - the advisory one is `minimal-versions`.
+      # What would change the decision: sustained red runs with no own-code fix and
+      # no dep pin available -> bump `rust-version` deliberately (never silence it).
       - name: cargo check (MSRV, core)
         run: cargo check --locked
 
@@ -1658,6 +1669,13 @@ jobs:
           install-nextest: false
           install-llvm-cov: false
 
+      # FIND-1064 (measured 2026-12-20, isolated worktree): resolution
+      # `cargo +nightly update -Z minimal-versions --dry-run` -> EXIT 0 (11 s) and the
+      # full `cargo +nightly check -Z minimal-versions` -> EXIT 0 (197 s cold),
+      # 0 failures (0 own / 0 external). It is green today; it stays advisory because
+      # -Zminimal-versions is nightly-only and unstable (CI_POLICY.md:72), not because
+      # it currently fails. What would make it required: the flag stabilising AND N
+      # consecutive green runs - until then a red here is a signal, not a regression.
       - name: cargo check (minimal-versions, core)
         run: cargo +nightly check -Zminimal-versions
 
