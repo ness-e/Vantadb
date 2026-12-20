@@ -65,6 +65,7 @@ fn make_insert_body(counter: &AtomicU64) -> String {
 }
 
 fn percentiles(mut d: Vec<f64>) -> (f64, f64, f64, f64, f64) {
+    assert!(!d.is_empty(), "percentiles() needs at least one sample");
     d.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
     let len = d.len();
     let min = d[0];

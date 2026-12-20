@@ -15,7 +15,7 @@ description: "Una pieza headless medida: p99 por peticion bajo concurrencia en e
 - **Prioridad:** 🟡 Media
 - **Tipo:** Rust (test de integración del server) + WASM/e2e declarado
 - **Turns estimados:** 6
-- **Medición:** `rg -ln playwright vantadb/wasm` → 3 matches (todos en `e2e/e2e-persistence.mjs`); `npm ls playwright` en `vantadb/wasm` → ausente. Al cierre: sin cambio (no se tocó wasm/e2e).
+- **Medición:** `rg -ln playwright vantadb/wasm` → 1 archivo (`e2e/e2e-persistence.mjs`); `npm ls playwright` en `vantadb/wasm` → resuelve `playwright@1.63.0` desde `C:\Users\Eros` (no hay `package.json` en `vantadb/wasm`, el probe no mide el e2e). Bloqueo real re-medido: `feature-freez/desktop/node_modules/playwright` ausente (`e2e-persistence.mjs:27` es el import) · `wasm-pack 0.15.0` disponible (`C:\Users\Eros\.cargo\bin`) y target `wasm32-unknown-unknown` instalado.
 - **Creado:** 2026-12-20T05:25
 - **last-synced:** 2026-12-20T05:33
 - **Estado (task status):** ✅ COMPLETED
@@ -92,7 +92,7 @@ description: "Una pieza headless medida: p99 por peticion bajo concurrencia en e
 - El harness `vantadb-server/tests/benchmarks.rs` mide insert serial (p50/p95/p99), throughput concurrente 32×32 y health 64×50 **sin percentiles**, health serial y auth serial. `BENCHMARKS.md:4251` documenta el gap: "Curated percentile tables under concurrent load + TLS remain pending dedicated publication."
 - `percentiles()` (`benchmarks.rs:67`) ya existe y está probado por 3 usos: reusarlo es el camino lazy (no inventar nearest-rank nuevo).
 - `benches/crash_recovery.rs` mide open+WAL replay tras cierre limpio (`BENCHMARKS.md:4100` lo dice explícito: "it does not measure `kill -9` or the undo pass ⇒ not a durability gate"). El kill de hijo en Windows es `TerminateProcess` (no señales POSIX): una implementación B mediría otra cosa que el Crash-Kill9 que el bench dice simular.
-- El e2e wasm (`vantadb/wasm/e2e/e2e-persistence.mjs:26-27`) importa playwright desde `feature-freez/desktop/node_modules` y exige `wasm-pack build` previo (`:4-5`): sin esas dos piezas no corre. Playwright ausente en `vantadb/wasm` (Paso 0 medido).
+- El e2e wasm (`vantadb/wasm/e2e/e2e-persistence.mjs:26-27`) importa playwright desde `feature-freez/desktop/node_modules` y exige `wasm-pack build` previo (`:4-5`). Medido 2026-12-20 (ronda 2): `wasm-pack 0.15.0` SÍ existe (`C:\Users\Eros\.cargo\bin\wasm-pack.exe`) y `wasm32-unknown-unknown` está instalado; playwright@1.63.0 está en `C:\Users\Eros\node_modules`, pero **no** en el path que importa el e2e (`feature-freez/desktop/node_modules/playwright` → False). El build es posible; sin el playwright del path el e2e no corre.
 
 ## Incógnitas (uphill) vs Pendientes (downhill) — P2-03
 
@@ -134,7 +134,7 @@ No aplica: no es un bug (`fix:`), es una medición faltante.
 ### Step 4: Declarar el navegador y cerrar
 - **Archivos:** `docs/dev/tasks/FIND-680.md`
 - **Acción:** declarar la pieza de navegador bloqueada por infra (wasm-pack build + playwright), registrar medición real en Notas, review P2-01 degradado, commit local.
-- **Verify:** `rg -ln playwright vantadb/wasm` → 1 archivo (`e2e/e2e-persistence.mjs`) · `npm ls playwright` en `vantadb/wasm` → resuelve `playwright@1.63.0` desde `C:\Users\Eros` (no hay `package.json` en `vantadb/wasm`) · bloqueo real re-medido: `Test-Path feature-freez/desktop/node_modules/playwright` → False · `wasm-pack` → absent. Ver `## Notas`.
+- **Verify:** `rg -ln playwright vantadb/wasm` → 1 archivo (`e2e/e2e-persistence.mjs`) · `npm ls playwright` en `vantadb/wasm` → resuelve `playwright@1.63.0` desde `C:\Users\Eros` (no hay `package.json` en `vantadb/wasm`) · bloqueo real re-medido: `Test-Path feature-freez/desktop/node_modules/playwright` → False · `wasm-pack --version` → 0.15.0 (disponible). Ver `## Notas`.
 - **Estado:** ✅ COMPLETED
 
 ## Dependencias
@@ -143,7 +143,7 @@ No aplica: no es un bug (`fix:`), es una medición faltante.
 ## Review (GATE — agente distinto, P2-01)
 
 - **Revisor:** `vanta-review` (sub-agente distinto) — el implementador es `vanta-tuner`; en esta invocación no hay sub-agente disponible (leaf), así que se ejecutó el fallback **doubt-driven-development degradado** (auto-revisión adversarial) y **se escala al orquestador** para una ronda fresca antes de dar el ACCEPT final.
-- **Premisa (H-07):** confirmada en el fondo (navegador bloqueado) con el probe de la fila **refutado como medición**: `npm ls playwright` en `vantadb/wasm` no puede medir nada (no hay `package.json` ahí) y hoy resuelve `playwright@1.63.0` desde `C:\Users\Eros`; el bloqueo real es `feature-freez/desktop/node_modules/playwright` ausente (destino real del import, `e2e-persistence.mjs:27`) + `wasm-pack` ausente. `rg -ln playwright vantadb/wasm` → 1 archivo (la fila decía "3 matches": eran 3 líneas del mismo archivo).
+- **Premisa (H-07):** confirmada en el fondo (navegador bloqueado) con el probe de la fila **refutado como medición**: `npm ls playwright` en `vantadb/wasm` no puede medir nada (no hay `package.json` ahí) y hoy resuelve `playwright@1.63.0` desde `C:\Users\Eros`; el bloqueo real es `feature-freez/desktop/node_modules/playwright` ausente (destino real del import, `e2e-persistence.mjs:27`) y el límite OPFS de chromium. `wasm-pack 0.15.0` SÍ está disponible (corregido en ronda 2). `rg -ln playwright vantadb/wasm` → 1 archivo (la fila decía "3 matches": eran 3 líneas del mismo archivo).
 - **Enfoque:** A (p99 por petición en el test concurrente) sobre B (crash-kill): B en Windows mide `TerminateProcess`, no Crash-Kill9; A cierra un gap documentado (`BENCHMARKS.md:4251`) sin límite de plataforma y reusa `percentiles()`. Alternativa evaluada y descartada: leer el histograma server-side (`vanta_query_latency_ms`) — exige feature `prometheus` y otro harness; queda como deuda.
 - **Cómo se probó:** mecánico, no auto-reporte: 1 test aislado ×2 (p99 14.289 / 16.800 ms), archivo completo 5/5 verdes, fmt exit 0, clippy exit 0. Sin asserts de umbral (bench, no pass/fail), el assert es de integridad de muestras (`len == TOTAL`).
 - **Checklist anti-hábitos tóxicos:**
@@ -158,15 +158,17 @@ No aplica: no es un bug (`fix:`), es una medición faltante.
   - [x] No degradar chequeo de errores: el bench mantiene `assert_eq!(status, 200)` y agrega el assert de conteo de muestras.
   - [x] Presupuesto: una corrida full + una aislada.
   - [x] Cobertura SDP: pins cargados (test-driven-development, systematic-debugging, performance-optimization, security-and-hardening) + base.
-- **Veredicto:** ✅ approve **DEGRADADO** (mismo contexto; el orquestador debe correr la ronda fresca de `vanta-review` sobre el commit antes de dar por cerrado el ACCEPT).
+- **Ronda 1 (`vanta-review` fresco sobre `df0daf031`):** ❌ **cambios requeridos** — 2 Required: (1) «wasm-pack ausente» era FALSO (`wasm-pack 0.15.0` en `C:\Users\Eros\.cargo\bin`, target `wasm32-unknown-unknown` instalado; bloqueo real = playwright en el path del import); (2) dos versiones contradictorias del probe `npm ls playwright` (Metadata vs Review). Optional: `assert!(!d.is_empty())` en `percentiles()`.
+- **Ronda 2 (correcciones de este commit):** (1) declaración corregida en Metadata/Investigation Notes/Step 4/Notas: wasm-pack disponible, build posible, bloqueo = playwright en `feature-freez/desktop/node_modules` + OPFS de chromium; (2) una sola versión del probe (`npm ls` → `playwright@1.63.0` desde `C:\Users\Eros`, probe inválido para el e2e); (3) assert agregado.
+- **Veredicto:** 🟡 ronda 1 ❌ cambios requeridos → corregidos; **approve pendiente de la ronda 2 fresca** de `vanta-review` sobre el commit de correcciones (no me auto-apruebo).
 
 ## Notas
 - **Medición entregada (real, 2026-12-20, debug profile, Fjall en tempdir, HTTP plano sin handshake TLS aunque el binario compile con `tls`):**
   - Corrida aislada (2×): `1024 samples` · min 1.369/0.540 · **p50 6.268/5.765** · **p95 11.408/12.868** · **p99 14.289/16.800** · max 15.665/17.975 ms · 4530/4589 req/s.
   - Corrida del archivo completo (5 tests en paralelo): p50 9.188 · p95 17.337 · **p99 26.121** · max 29.297 ms · 2917 req/s.
   - **Lectura honesta:** el p99 es sensible a la carga concurrente de los otros benches (26.1 vs 14.3-16.8 ms): para una tabla estable correr el test aislado o `--test-threads=1`. Es latencia client-observed (incluye scheduling de reqwest + cola del server), no un SLA ni comparable con `canonical_p99` (engine in-process).
-  - **Repetibilidad:** 2 corridas aisladas → p99 14.3-16.8 ms (±17%); declarar la varianza es parte de la medición.
-- **Probe de la fila inválido (declarado):** `npm ls playwright` en `vantadb/wasm` resuelve desde `C:\Users\Eros` porque `vantadb/wasm` no tiene `package.json`; el import real del e2e es `feature-freez/desktop/node_modules/playwright` (ausente). `wasm-pack` también ausente. El bloqueo del navegador se sostiene por medición directa, no por ese probe.
+  - **Repetibilidad:** 3 corridas aisladas → p99 14.3 / 16.8 / 17.9 ms (spread ~25%); declarar la varianza es parte de la medición.
+- **Probe de la fila inválido (declarado):** `npm ls playwright` en `vantadb/wasm` resuelve desde `C:\Users\Eros` porque `vantadb/wasm` no tiene `package.json`; el import real del e2e es `feature-freez/desktop/node_modules/playwright` (ausente). `wasm-pack 0.15.0` sí está disponible (`C:\Users\Eros\.cargo\bin`) y `wasm32-unknown-unknown` instalado: el build no es el bloqueo. El bloqueo del navegador se sostiene por medición directa, no por ese probe.
 - **Límite declarado (opción B no elegida):** un kill de hijo en Windows es `TerminateProcess`, no `SIGKILL` POSIX; el WAL pueda quedar a medio escribir y el reopen dependería del undo pass. `crash_recovery.rs` sigue siendo el bench de open+replay tras cierre limpio (`BENCHMARKS.md:4100`), NO un gate de durabilidad. Si el owner quiere la pieza B, hacerla en Linux/WSL.
-- **Pieza de navegador (declarada bloqueada por infra):** el e2e existente (`vantadb/wasm/e2e/e2e-persistence.mjs`) solo compara OPFS e IDB con 10 records y reload; un bench memory/idb/opfs-worker con 10K vectores y p50/p99 requiere (a) `wasm-pack build vantadb-wasm --target no-modules --out-dir e2e/pkg-nomodules`, (b) playwright en `feature-freez/desktop/node_modules` (hoy ausente; no en `vantadb/wasm`, que no tiene `package.json`), y (c) un navegador real con OPFS (el chromium de Playwright no expone `navigator.storage.getDirectory`, `:9-11`). Además los números wasm no son comparables entre builds: cualquier tabla exigiría un manifiesto de build.
+- **Pieza de navegador (declarada bloqueada por infra):** el e2e existente (`vantadb/wasm/e2e/e2e-persistence.mjs`) solo compara OPFS e IDB con 10 records y reload; un bench memory/idb/opfs-worker con 10K vectores y p50/p99 requiere (a) `wasm-pack build vantadb-wasm --target no-modules --out-dir e2e/pkg-nomodules` — **posible**: wasm-pack 0.15.0 + target wasm32-unknown-unknown instalados (medido 2026-12-20); (b) playwright en `feature-freez/desktop/node_modules` — **bloqueado**: el path del import no existe (playwright@1.63.0 vive en `C:\Users\Eros\node_modules`, no en el path que usa el e2e; `vantadb/wasm` no tiene `package.json`); y (c) un navegador real con OPFS (el chromium de Playwright no expone `navigator.storage.getDirectory`, `:9-11`). Además los números wasm no son comparables entre builds: cualquier tabla exigiría un manifiesto de build. El build no se ejecutó: sin (b) el e2e no corre y reescribiría `pkg-nomodules/` sin poder verificar nada.
 - Sin CHANGELOG: no es un cambio user-visible (bench de test).
