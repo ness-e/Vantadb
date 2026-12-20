@@ -143,6 +143,10 @@ Every `put`/`put_batch` snapshots the new record into a `Versions` partition key
 
 Bulk import operations bypass per-record validation for maximum throughput. Records are committed in batches sized by `Config::bulk_commit_interval` (default 10,000). The binary format (`.vdbdump`) uses magic `VDBJSON\n`, version `0x01`, LE record count, then JSON-serialized `Vec<MemoryInput>`.
 
+### Sharing and bulk reads
+
+`Embedded::check_access(namespace, key)` returns `PermDecision { allowed, reason }`. `PermDecision::permits_bulk_read()` is the tolerant policy of bulk surfaces (the server router and `vanta-memory` recall share it): only an **explicit deny on an available asset** hides a record. `asset_not_available` (never shared, or archived) still permits the read, and boundary validation failures surface as `Error::Validation`; checked shared operations (`get_shared`/`put_shared`) stay strict (fail-closed).
+
 ### `MemoryInput`
 
 ```rust
@@ -1060,6 +1064,7 @@ which can change without a major bump. The HTTP error envelopes in
 - `Error::NotInitialized` — engine not open
 - `Error::ResourceLimit(String)` — resource limit exceeded (backpressure)
 - `Error::QuotaExceeded { namespace, limit_bytes, current_bytes }` — namespace storage quota exceeded (TEC-14)
+- `Error::AdmissionRejected { code: RejectionCode, field: Option<String>, detail: String }` — memory-governance (proof-of-write) policy rejected the write; `code` is the stable machine-readable code (`payload_too_large`, `namespace_denied`, `governance_unavailable`), `field` names the offending input when there is one. See `docs/user/operations/CONFIGURATION.md` § `memory_governance`
 - `Error::VectorLenOverflow { id, len, limit }` — serialized vector length exceeds the u32 on-disk header field (ERR-CORE-01)
 - `Error::EdgeCountOverflow { id, count, limit }` — edge count exceeds the u16 `DiskNodeHeader` field (ERR-CORE-01, hardens ERR-029)
 - `Error::NodeIdCollision(u128)` — two nodes have colliding IDs
