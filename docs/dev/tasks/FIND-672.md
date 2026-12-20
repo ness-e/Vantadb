@@ -135,7 +135,7 @@ description: "Mide M1 (sqlite synchronous FULL/NORMAL/OFF vs el ack de VantaDB) 
 - **Archivos:** ninguno (salida a temp).
 - **Acción:** 3 corridas Vanta `--vanta-candidate-k 32` y 3 con `5`; agregar híbrida p50/p95 y write p50.
 - **Verify:** mismo `workload_sha256` en los brazos; `configuration.candidate_k` grabado.
-- **Resultado:** ✅ lectura híbrida p50: `ck=32` 2.5690 [2.5346,2.6665] · `ck=5` 1.3086 [1.0464,1.5983] · single default 2.6518 [2.5210,5.8826]. Delta pareado 32→5 = 1.2604 / 0.9357 / 1.6201 ms (49/37/61 %): el presupuesto de candidatos explica ~la mitad de la lectura al default.
+- **Resultado:** ✅ lectura híbrida p50: `ck=32` 2.5690 [2.5346,2.6665] · `ck=5` 1.3086 [1.0464,1.5983] · single default 2.6518 [2.5210,5.8826]. Delta pareado 32→5 = 1.2604 / 0.9363 / 1.6201 ms (49/37/61 %): el presupuesto de candidatos explica ~la mitad de la lectura al default.
 - **Estado:** ✅ COMPLETED
 
 ### Step 4: Sanity de calidad

@@ -3933,7 +3933,7 @@ python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vanta
 
 - `NORMAL → OFF` changes write p50 by −0.0138 ms (median), and the sign flips
   between paired rounds: the SQLite durability setting is inside the noise and is
-  worth **≈0 % of the VantaDB–SQLite write gap** (1.4–3.4 ms depending on the run).
+  worth **≈0 % of the VantaDB–SQLite write gap** (1.3–3.6 ms depending on the run).
   This is expected: in WAL mode with `NORMAL`, SQLite performs no sync during most
   transactions (the WAL is synced before a checkpoint), so `OFF` only removes
   checkpoint syncs (SQLite docs, PRAGMA synchronous).
@@ -3958,7 +3958,7 @@ python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vanta
 | `search_batch_requests`, `candidate_k=5` | 3 | 1.3086 [1.0464, 1.5983] | 2.8868 [2.3401, 3.8739] |
 
 - `candidate_k=32` is exactly the engine default (`clamp(5×4, 32, 256)`), so the two
-  batch arms differ only in the budget. The paired 32→5 delta is 1.2604 / 0.9357 /
+  batch arms differ only in the budget. The paired 32→5 delta is 1.2604 / 0.9363 /
   1.6201 ms per round (49 / 37 / 61 % of read p50): **the candidate budget is about
   half of VantaDB's hybrid-read cost at the default budget**.
 - At `candidate_k=5` (equal to sqlite-vec's five per branch) VantaDB reads in
