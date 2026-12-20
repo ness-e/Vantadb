@@ -3812,6 +3812,12 @@ The process exits nonzero if no target completes or a runtime error occurs.
   their default write-acknowledgement behavior. These boundaries are **not certified
   as durability-equivalent**. The worker clears only the ambient
   `VANTADB_BACKEND` override so VantaDB uses its default Fjall backend.
+- Two opt-in knobs exist only to attribute the native differences above:
+  `--sqlite-synchronous {FULL,NORMAL,OFF}` (default `NORMAL`) and
+  `--vanta-candidate-k N` (pins VantaDB's per-branch candidate budget through
+  `search_profile`, which routes reads through `search_batch_requests`). The
+  defaults reproduce every number in §24.3; the attribution runs that use them
+  are in §24.5.
 
 ### 24.3 Local measurements
 
@@ -3893,6 +3899,88 @@ delta. A claim about isolated engine memory needs a different measurement bounda
 One local pass, fixed target order, small corpus, native-plan differences and
 uncontrolled OS caches limit generalization; repeat on the deployment hardware
 and report variability before making production or marketing comparisons.
+
+### 24.5 Attribution runs (FIND-672, 2026-12-20)
+
+Two asymmetries listed in §24.2 were isolated with the opt-in knobs: the SQLite
+durability setting (M1) and VantaDB's candidate budget (M4). Same frozen trace as
+§24.3 (`workload_sha256 f39b93e3…`), `--turns 2000 --seed 23`, one serial worker per
+run in its own subprocess and temporary on-disk database.
+
+**Host:** Intel Core i5-1235U (10c/12t), 31.78 GiB OS-visible RAM, Windows 11,
+Python 3.11.9, `vantadb-py` 0.10.0, `sqlite-vec` 0.1.9 with SQLite 3.45.1. The host
+was shared with concurrent development work, so absolute percentiles drift by up
+to ~3× between runs of the same arm; **only paired comparisons are used for
+attribution**. Each value is the median of 3–5 runs with `[min,max]`. LanceDB did
+not run in this environment: `lancedb` 0.33.0 rejects the harness's
+`create_index(config=…)` call (pre-existing API mismatch, unrelated to the knobs;
+the target reports `skipped`).
+
+```bash
+python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets sqlite-vec --seed 23 --sqlite-synchronous NORMAL --output <tmp>.json   # also OFF, FULL
+python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vantadb --seed 23 --output <tmp>.json                                    # default read path
+python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vantadb --seed 23 --vanta-candidate-k 32 --output <tmp>.json            # also 5
+```
+
+**M1 — SQLite durability vs VantaDB write acknowledgement** (write latency, ms):
+
+| Arm | Runs | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| SQLite WAL / `synchronous=NORMAL` | 4 | 0.5055 [0.2472, 0.5345] | 1.5498 [0.6674, 1.8984] | 8.9634 [4.8474, 11.0853] |
+| SQLite WAL / `synchronous=OFF` | 3 | 0.5193 [0.3114, 0.5728] | 1.2157 [0.7733, 3.4652] | 3.0187 [1.5166, 16.0696] |
+| SQLite WAL / `synchronous=FULL` (fsync-per-commit yardstick) | 1 | 1.4120 | 2.2951 | 4.4916 |
+| VantaDB, default acknowledgement | 5 | 1.9330 [1.7901, 3.8935] | 3.3203 [3.1986, 7.6550] | 4.2797 [4.1666, 14.4648] |
+
+- `NORMAL → OFF` changes write p50 by −0.0138 ms (median), and the sign flips
+  between paired rounds: the SQLite durability setting is inside the noise and is
+  worth **≈0 % of the VantaDB–SQLite write gap** (1.4–3.4 ms depending on the run).
+  This is expected: in WAL mode with `NORMAL`, SQLite performs no sync during most
+  transactions (the WAL is synced before a checkpoint), so `OFF` only removes
+  checkpoint syncs (SQLite docs, PRAGMA synchronous).
+- Every VantaDB run (min p50 1.7901) is above even the single `FULL`
+  fsync-per-commit run (1.4120): aligning durability policies would not put
+  VantaDB at the SQLite level.
+- Code side (v0.10.0): the default is `SyncMode::Periodic` (`src/config.rs:654`),
+  which fsyncs every 128 records per WAL shard (`src/wal.rs:1137-1153`), and the
+  Fjall backend's `put` does not persist (its `flush()` is
+  `PersistMode::SyncAll`, `src/backends/fjall_backend.rs:421,496-500`). With 400
+  measured writes, only a handful pay an fsync.
+- **Verdict:** write durability does not explain the write gap. The residual is
+  per-`put` engine work (storage journal write, vector-index insert, text index,
+  metadata) and needs CPU/off-CPU profiling (M2).
+
+**M4 — VantaDB candidate budget** (hybrid-read latency, ms):
+
+| Arm | Runs | p50 | p95 |
+|---|---:|---:|---:|
+| `search` (engine default budget, 32/branch) | 5 | 2.6518 [2.5210, 5.8826] | 4.8450 [4.3886, 11.3001] |
+| `search_batch_requests`, `candidate_k=32` | 3 | 2.5690 [2.5346, 2.6665] | 4.3414 [4.3161, 4.9671] |
+| `search_batch_requests`, `candidate_k=5` | 3 | 1.3086 [1.0464, 1.5983] | 2.8868 [2.3401, 3.8739] |
+
+- `candidate_k=32` is exactly the engine default (`clamp(5×4, 32, 256)`), so the two
+  batch arms differ only in the budget. The paired 32→5 delta is 1.2604 / 0.9357 /
+  1.6201 ms per round (49 / 37 / 61 % of read p50): **the candidate budget is about
+  half of VantaDB's hybrid-read cost at the default budget**.
+- At `candidate_k=5` (equal to sqlite-vec's five per branch) VantaDB reads in
+  1.31 ms, below SQLite's same-session median (5.83) and below the 1.83 ms
+  published for SQLite in §24.3.
+- The single-search path measured slower and noisier than the batch path at the
+  same budget (2.65 vs 2.57 median, ranges overlapping). That is an API-surface
+  difference, not a retrieval-plan difference, and is not attributed here.
+
+**Cross-engine reproduction (same invocation, 2026-12-20):** VantaDB write 2.038
+vs SQLite 0.266 ms; hybrid read 2.861 vs 2.591 ms. Published §24.3: 2.979 vs
+0.2055; 7.053 vs 1.833. The **write** direction reproduces; the **read** direction
+does not (VantaDB is 1.1× slower here, 3.8× slower in §24.3). The difference cannot
+be separated from the binding version (0.9.0 → 0.10.0) and host load in this
+environment; it is declared as not reproduced, not explained.
+
+**What remains:** M2 (single-record `put` profile) and M3 (hybrid-read stage
+breakdown) with `samply` are tracked as a `FIND` row. **Quality half:** closed as
+an attribution phantom — §21 is vector-only (exact `vec0` vs flat exact scan) and
+reports a digit-for-digit tie (nDCG@10 0.6451); a tokenizer delta cannot appear in
+a benchmark that does not use the text arm. `beir_recall_bench.py --self-test`
+passes 20/20.
 
 ---
 

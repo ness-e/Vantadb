@@ -7,6 +7,13 @@ Setup, corpus generation, validation and final close are outside timed calls.
 Native retrieval plans, candidate budgets and durability acknowledgements differ.
 An additional four-writer probe measures observed contention failures separately.
 This is neither a semantic-quality evaluation nor a crash test.
+
+Two opt-in knobs exist only to attribute those differences; their defaults
+reproduce the published methodology: ``--sqlite-synchronous`` sets SQLite's
+synchronous pragma (default NORMAL, as published) and ``--vanta-candidate-k``
+pins VantaDB's per-branch candidate budget through ``search_profile`` (which
+routes reads through ``search_batch_requests``, the only Python entry point
+that carries it).
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ RRF_K = 60
 CONTENTION_WORKERS = 4
 CONTENTION_WRITES_PER_WORKER = 25
 SQLITE_BUSY_TIMEOUT_SECONDS = 5.0
+SQLITE_SYNCHRONOUS_MODES = ("FULL", "NORMAL", "OFF")
 TARGETS = ("vantadb", "sqlite-vec", "lancedb")
 TOPICS = (
     "formatting",
@@ -171,9 +179,12 @@ def reciprocal_rank_fusion(rankings: list[list[int]], limit: int = TOP_K) -> lis
 class VantaAdapter:
     """Native in-process BM25/vector search through the Python SDK."""
 
-    def __init__(self, path: str, records: list[dict]) -> None:
+    def __init__(
+        self, path: str, records: list[dict], candidate_k: int | None = None
+    ) -> None:
         module = require_module("vantadb", "vantadb-py")
         self.db = module.Client(path)
+        self.candidate_k = candidate_k
         self.config = {
             "distribution": "vantadb-py",
             "version": importlib.metadata.version("vantadb-py"),
@@ -181,6 +192,12 @@ class VantaAdapter:
             "fusion": "native engine defaults",
             "requested_distance": "cosine",
             "durability": "SDK defaults; API acknowledgement, not a per-write fsync claim",
+            "read_path": "search_batch_requests"
+            if candidate_k is not None
+            else "search",
+            "candidates_per_branch": candidate_k
+            if candidate_k is not None
+            else "engine default (top_k*4 clamped [32,256])",
         }
         for record in records:
             self.write(record)
@@ -195,14 +212,32 @@ class VantaAdapter:
         )
 
     def search(self, row: dict, text: str) -> list[dict]:
-        hits = self.db.memory.search(
-            "agent/benchmark",
-            query_vector=row["vector"],
-            text_query=text,
-            filters={"session_id": row["session_id"]},
-            distance_metric="cosine",
-            top_k=TOP_K,
-        )
+        if self.candidate_k is None:
+            hits = self.db.memory.search(
+                "agent/benchmark",
+                query_vector=row["vector"],
+                text_query=text,
+                filters={"session_id": row["session_id"]},
+                distance_metric="cosine",
+                top_k=TOP_K,
+            )
+        else:
+            # Client.search() fixes search_profile to None in the binding; the
+            # batch-request path is the only Python entry point that carries
+            # it. One request per call keeps this measurement serial.
+            hits = self.db.search_batch_requests(
+                [
+                    {
+                        "namespace": "agent/benchmark",
+                        "query_vector": row["vector"],
+                        "text_query": text,
+                        "filters": {"session_id": row["session_id"]},
+                        "distance_metric": "cosine",
+                        "top_k": TOP_K,
+                        "search_profile": {"candidate_k": self.candidate_k},
+                    }
+                ]
+            )[0]
         return [
             {"id": int(hit.key), "session_id": hit.metadata["session_id"]}
             for hit in hits
@@ -215,9 +250,14 @@ class VantaAdapter:
 class SqliteVecAdapter:
     """vec0 cosine KNN plus FTS5 BM25, with application-side RRF."""
 
-    def __init__(self, path: str, records: list[dict] | None) -> None:
+    def __init__(
+        self, path: str, records: list[dict] | None, synchronous: str = "NORMAL"
+    ) -> None:
+        if synchronous not in SQLITE_SYNCHRONOUS_MODES:
+            raise ValueError(f"unknown SQLite synchronous mode: {synchronous!r}")
         self.vec = require_module("sqlite_vec", "sqlite-vec")
         self.directory = path
+        self.synchronous = synchronous
         self.db = sqlite3.connect(
             str(Path(path) / "memory.sqlite"), timeout=SQLITE_BUSY_TIMEOUT_SECONDS
         )
@@ -229,9 +269,9 @@ class SqliteVecAdapter:
                 self.db.enable_load_extension(False)
             if records is not None:
                 self.db.executescript(
-                    """
+                    f"""
                 PRAGMA journal_mode=WAL;
-                PRAGMA synchronous=NORMAL;
+                PRAGMA synchronous={self.synchronous};
                 CREATE TABLE memories (
                     id INTEGER PRIMARY KEY,
                     session_id INTEGER NOT NULL,
@@ -254,7 +294,7 @@ class SqliteVecAdapter:
                     for record in records:
                         self._insert(record)
             else:
-                self.db.execute("PRAGMA synchronous=NORMAL")
+                self.db.execute(f"PRAGMA synchronous={self.synchronous}")
         except Exception:
             self.db.close()
             raise
@@ -263,7 +303,7 @@ class SqliteVecAdapter:
             "version": importlib.metadata.version("sqlite-vec"),
             "sqlite_version": sqlite3.sqlite_version,
             "journal_mode": "WAL",
-            "synchronous": "NORMAL",
+            "synchronous": self.synchronous,
             "busy_timeout_seconds": SQLITE_BUSY_TIMEOUT_SECONDS,
             "distance": "cosine",
             "vector_search": "exact vec0",
@@ -431,7 +471,13 @@ def is_lock_error(error: Exception) -> bool:
     )
 
 
-def run_worker(target: str, workload_path: Path) -> dict:
+def run_worker(
+    target: str,
+    workload_path: Path,
+    *,
+    sqlite_synchronous: str = "NORMAL",
+    vanta_candidate_k: int | None = None,
+) -> dict:
     psutil = require_module("psutil", "psutil")
     process = psutil.Process()
     raw = workload_path.read_bytes()
@@ -454,7 +500,12 @@ def run_worker(target: str, workload_path: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix=f"vanta-agent-{target}-") as directory:
         try:
             initial = workload["records"][: workload["initial_records"]]
-            adapter = ADAPTERS[target](directory, initial)
+            adapter_options = {}
+            if target == "sqlite-vec":
+                adapter_options["synchronous"] = sqlite_synchronous
+            elif target == "vantadb":
+                adapter_options["candidate_k"] = vanta_candidate_k
+            adapter = ADAPTERS[target](directory, initial, **adapter_options)
             result["configuration"] = adapter.config
             result["setup_ms"] = (time.perf_counter_ns() - started) / 1e6
             result["rss_after_seed_bytes"] = process.memory_info().rss
@@ -569,7 +620,7 @@ def run_contention_probe(adapter: Any, specification: dict) -> dict:
         result = {"attempted": 0, "successful": 0, "errors": [], "lifecycle_errors": []}
         try:
             if isinstance(adapter, SqliteVecAdapter):
-                view = SqliteVecAdapter(adapter.directory, None)
+                view = SqliteVecAdapter(adapter.directory, None, adapter.synchronous)
                 owns_view = True
             gate.wait(timeout=30)
             for row in rows[index::workers]:
@@ -645,6 +696,13 @@ def turns_argument(value: str) -> int:
     return turns
 
 
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--turns", type=turns_argument, default=2000)
@@ -653,6 +711,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--targets", nargs="+", choices=TARGETS, default=list(TARGETS))
     parser.add_argument("--seed", type=int, default=23)
+    parser.add_argument(
+        "--sqlite-synchronous",
+        choices=SQLITE_SYNCHRONOUS_MODES,
+        default="NORMAL",
+        help="SQLite synchronous pragma for sqlite-vec (default: NORMAL, as published)",
+    )
+    parser.add_argument(
+        "--vanta-candidate-k",
+        type=positive_int,
+        default=None,
+        help="Pin VantaDB per-branch candidates via search_profile "
+        "(routes reads through search_batch_requests)",
+    )
     parser.add_argument("--_worker", choices=TARGETS, help=argparse.SUPPRESS)
     parser.add_argument("--_workload", type=Path, help=argparse.SUPPRESS)
     return parser.parse_args(argv)
@@ -661,7 +732,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args._worker:
-        report = run_worker(args._worker, args._workload)
+        report = run_worker(
+            args._worker,
+            args._workload,
+            sqlite_synchronous=args.sqlite_synchronous,
+            vanta_candidate_k=args.vanta_candidate_k,
+        )
         args.output.write_text(
             json.dumps(report, indent=2, allow_nan=False) + "\n", "utf-8"
         )
@@ -693,6 +769,8 @@ def main(argv: list[str] | None = None) -> int:
             "dimensions": DIMENSIONS,
             "sessions": SESSIONS,
             "top_k": TOP_K,
+            "sqlite_synchronous": args.sqlite_synchronous,
+            "vanta_candidate_k": args.vanta_candidate_k,
             "percentile_method": "nearest-rank, successful API calls only",
             "workload_sha256": hashlib.sha256(raw).hexdigest(),
             "process_isolation": "fresh subprocess and temporary on-disk database per target",
@@ -730,7 +808,11 @@ def main(argv: list[str] | None = None) -> int:
                 str(trace_path),
                 "--output",
                 str(output),
+                "--sqlite-synchronous",
+                args.sqlite_synchronous,
             ]
+            if args.vanta_candidate_k is not None:
+                command += ["--vanta-candidate-k", str(args.vanta_candidate_k)]
             try:
                 environment = os.environ.copy()
                 environment.pop("VANTADB_BACKEND", None)
