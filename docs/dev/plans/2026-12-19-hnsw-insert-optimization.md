@@ -168,10 +168,10 @@ Próxima tarea si completa:
 === RECITATION FIND-1111 ===
 Campaign ID: 887fa903-c40b-4845-9593-146b83b13b85
 Objetivo activo: FIND-1111: acceso por slot bajo insert_lock (wave 1)
-Estado: in-progress (pendiente review + commit)
-Última acción: Especialización const-generic del insert medida: b1_full 1.333 s -> 360 ms (3.70x, ~299->~1110 ops/s), recall 0.9950 intacto. La vista por slot sin locks quedó refutada por soundness (nodes es API pública; readers concurrentes + &mut posterior = UB).
+Estado: completed (commit e4f32b98c)
+Última acción: Especialización const-generic del insert medida: b1_full 1.336 s -> 360 ms (3.72x, ~299->~1112 ops/s), recall 0.9950 intacto. La vista por slot sin locks quedó refutada por soundness (nodes es API pública; readers concurrentes + &mut posterior = UB).
 Resultado: OK (gate de velocidad y precisión superados)
-Próxima acción: review P2-01 (vanta-review) y commit local
+Próxima acción: FIND-1112 (wave 2, SoA en memoria)
 Contrato: verificacion: A/B 4 pares alternados 1.333 s -> 360 ms; recall snapshot 0.9950/0.9950; across-scales 1.0000 x3; lib 454/454; storage 3/3; quiesce 8/8
 evidencia: target/find1111_ab/ab_log2.txt, ab_log3.txt; bisectriz variant_x (INSERT=false) = HEAD
 artefactos: docs/dev/tasks/FIND-1111.md, src/index/search/layer.rs, src/index/graph/core.rs
@@ -180,3 +180,5 @@ deuda: atribución fina del branch que aporta el 3.7x (mecanismo documentado a n
 Próxima tarea si completa: FIND-1112
 === END RECITATION ===
 ~~~
+
+

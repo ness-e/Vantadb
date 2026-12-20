@@ -2983,3 +2983,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Fecha:** 2026-12-19
 - **Resultado:** ✅
 - **Commit:** ca635065a
+
+### FIND-1111: HNSW insert wave 1 - especializacion const-generic del insert (3.72x, recall 0.9950)
+- **Fecha:** 2026-12-19
+- **Objetivo:** Bajar el hold de insert_lock en HNSW: la vista por slot sin locks no es sound in-zone (nodes pub, readers concurrentes, shards() tras raw-api); se implemento search_layer_impl<const INSERT> que monomorfiza vstore/mascara/acorn como constantes en el insert.
+- **Resultado:** ✅ Gate de velocidad superado (A/B b1_full 1.336 s -> 360 ms, 3.72x) con recall snapshot 0.9950 idéntico y determinismo 1.0000x3.
+- **Commit:** e4f32b98c
