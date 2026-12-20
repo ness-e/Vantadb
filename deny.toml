@@ -24,7 +24,9 @@ ignore = [
     # Transitive via pdf-extract 0.12 -> lopdf 0.42 -> ttf-parser (font parsing for
     # pdf text extraction; pdf-extract approved at Gate D by the owner 2026-12-20,
     # FIND-1108). Not reachable in the default build beyond the pdf ingestor.
-    # Owner: @ness-e (vanta-lead) — ratification of this transitive advisory pending.
+    # Owner: @ness-e (vanta-lead) - RATIFIED 2026-12-20: keep pdf-extract; no
+    # alternative pin exists (pdf-extract and lopdf are already at their newest
+    # compatible versions and ttf-parser only enters through lopdf).
     # Expiry / mandatory review: 2027-06-20.
     # Tracked: re-evaluate when lopdf drops ttf-parser or pdf-extract bumps it.
     "RUSTSEC-2026-0192",
