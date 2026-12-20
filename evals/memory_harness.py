@@ -198,12 +198,12 @@ def has_fastembed() -> bool:
 def embed_batch(texts: list[str]) -> list[list[float] | None]:
     """Batch embed multiple texts with in-memory hash cache.
 
-    If fastembed is unavailable, returns [None] * len(texts) without raising.
+    Cache hits are served even when fastembed is unavailable (a precomputed
+    .npz can replay offline); uncached texts get None without raising.
     Uncached texts are embedded in a single batch ONNX call for maximum throughput.
     """
-    embedder = _get_embedder()
-    if embedder is None or not texts:
-        return [None] * len(texts)
+    if not texts:
+        return []
 
     results: list[list[float] | None] = [None] * len(texts)
     missing_indices: list[int] = []
@@ -219,6 +219,9 @@ def embed_batch(texts: list[str]) -> list[list[float] | None]:
             missing_texts.append(text)
 
     if missing_texts:
+        embedder = _get_embedder()
+        if embedder is None:
+            return results
         try:
             raw_embeddings = list(embedder.embed(missing_texts))
             for midx, text, emb in zip(missing_indices, missing_texts, raw_embeddings):
@@ -477,8 +480,22 @@ def run_harness(
     top_k: int = TOP_K,
     namespace_prefix: str = "eval",
     measure_write_quality: bool = True,
+    ingest_once: bool = False,
 ) -> dict:
-    """Core run: ingest per-question namespaces, search, compute metrics."""
+    """Core run: ingest per-question namespaces, search, compute metrics.
+
+    ``ingest_once=True`` ingests the haystack ONCE into a single shared
+    namespace (``namespace_prefix``) instead of one namespace per question, so
+    a benchmark whose questions share one conversation (BEAM: 20 probing
+    questions in chats/1M/1) does not re-ingest the same documents for every
+    question (the O(n^2) path). Search and metrics still run per question;
+    repeated ``(namespace, session)`` puts are skipped and counted as
+    ``reused_docs`` (a repeated key with different content is also counted in
+    ``sid_text_conflicts`` and keeps the first content). One canary document is
+    written to ``<namespace_prefix>/canary`` so the isolation check can still
+    observe a cross-namespace leak. The default path is unchanged: one
+    namespace per question and no extra report keys.
+    """
     ingest_latencies_ms: list[float] = []
     query_latencies_ms: list[float] = []
     wq_checked = wq_recovered = wq_chunked = wq_chunked_ok = 0
@@ -486,51 +503,76 @@ def run_harness(
     hits_by_q: list[dict] = []
     session_ids_by_q: dict[str, set] = {}
 
+    # Ingest streaming (no buffering: the default path keeps HEAD's memory shape
+    # and its exact per-doc timing, serialization included). With ingest_once
+    # the same session is written once no matter how many questions share it.
+    seen_docs: dict[tuple[str, str], list] = {}
+    n_reused = n_conflicts = 0
     t_ingest0 = time.perf_counter()
     n_docs = 0
     for q in questions:
         qid = q["question_id"]
-        ns = f"{namespace_prefix}/{qid}"
+        ns = namespace_prefix if ingest_once else f"{namespace_prefix}/{qid}"
         ids = list(q.get("haystack_session_ids", []))
         sessions = list(q.get("haystack_sessions", []))
         session_ids_by_q[qid] = set(ids)
         for sid, sess in zip(ids, sessions):
+            if ingest_once:
+                prev = seen_docs.get((ns, sid))
+                if prev is not None:
+                    n_reused += 1
+                    if prev is not sess and prev != sess:  # identity fast path
+                        n_conflicts += 1
+                    continue
+                seen_docs[(ns, sid)] = sess
             s = time.perf_counter()
             store.put(ns, sid, f"Session {sid}:\n{session_text(sess)}")
             ingest_latencies_ms.append((time.perf_counter() - s) * 1000.0)
             n_docs += 1
     ingest_s = time.perf_counter() - t_ingest0
 
+    # Canary for the shared-namespace mode: the isolation check below can only
+    # catch a leak if there is something to leak. One doc in a foreign
+    # namespace is enough (a correct search never returns it). Untimed and
+    # reported apart (canary_docs) so `ingest.docs` stays document puts.
+    canary_docs = 0
+    if ingest_once:
+        store.put(f"{namespace_prefix}/canary", "canary", "isolation canary: must never be returned")
+        canary_docs = 1
+
     # write-quality: write→read fidelity — exact-key get must return the
     # byte-identical payload that was written, from the DB (not from the
     # harness's own mirror).
     if measure_write_quality:
-        for q in questions:
-            qid = q["question_id"]
-            ns = f"{namespace_prefix}/{qid}"
-            ids = list(q.get("haystack_session_ids", []))
-            sessions = list(q.get("haystack_sessions", []))
-            for sid, sess in zip(ids, sessions):
-                expected = f"Session {sid}:\n{session_text(sess)}"
-                if len(expected.split()) > 300:
-                    # Stored as chunks (key#cNNN): no exact-key record exists, so
-                    # it cannot be scored as fidelity. The mirror fallback is
-                    # still exercised and reported as a weaker, declared check.
-                    wq_chunked += 1
-                    rec = store.get(ns, sid)
-                    if rec is not None and rec.get("source") == "raw-fallback" and rec["payload"] == expected:
-                        wq_chunked_ok += 1
-                    continue
+        if ingest_once:
+            wq_docs = [(ns, sid, sess) for (ns, sid), sess in seen_docs.items()]
+        else:  # same per-question order as the ingest loop
+            wq_docs = [
+                (f"{namespace_prefix}/{q['question_id']}", sid, sess)
+                for q in questions
+                for sid, sess in zip(q.get("haystack_session_ids", []), q.get("haystack_sessions", []))
+            ]
+        for ns, sid, sess in wq_docs:
+            expected = f"Session {sid}:\n{session_text(sess)}"
+            if len(expected.split()) > 300:
+                # Stored as chunks (key#cNNN): no exact-key record exists, so
+                # it cannot be scored as fidelity. The mirror fallback is
+                # still exercised and reported as a weaker, declared check.
+                wq_chunked += 1
                 rec = store.get(ns, sid)
-                wq_checked += 1
-                if rec is not None and rec.get("source") == "db" and rec["payload"] == expected:
-                    wq_recovered += 1
+                if rec is not None and rec.get("source") == "raw-fallback" and rec["payload"] == expected:
+                    wq_chunked_ok += 1
+                continue
+            rec = store.get(ns, sid)
+            wq_checked += 1
+            if rec is not None and rec.get("source") == "db" and rec["payload"] == expected:
+                wq_recovered += 1
 
     # queries + isolation + calibration pairs
     calibration_pairs: list[list] = []
     for q in questions:
         qid = q["question_id"]
-        ns = f"{namespace_prefix}/{qid}"
+        ns = namespace_prefix if ingest_once else f"{namespace_prefix}/{qid}"
         s = time.perf_counter()
         hits = store.search(ns, q["question"], top_k)
         query_latencies_ms.append((time.perf_counter() - s) * 1000.0)
@@ -634,6 +676,23 @@ def run_harness(
     if len(calibration_pairs) >= 2:
         cal = calibration_report(calibration_pairs)
 
+    ingest_report = {
+        "docs": n_docs,
+        "seconds": round(ingest_s, 3),
+        "qps": round(n_docs / ingest_s, 1) if ingest_s else None,
+        "p50_ms": round(statistics.median(ingest_latencies_ms), 4) if ingest_latencies_ms else None,
+        "p99_ms": round(percentile(ingest_latencies_ms, 0.99), 4) if ingest_latencies_ms else None,
+    }
+    if ingest_once:  # only the shared-namespace path adds keys (default report unchanged)
+        ingest_report["ingest_once"] = True
+        ingest_report["reused_docs"] = n_reused
+        ingest_report["sid_text_conflicts"] = n_conflicts
+        ingest_report["canary_docs"] = canary_docs
+        ingest_report["isolation_note"] = (
+            "key-membership isolation is vacuous when every question carries the whole "
+            "haystack; the namespace canary covers cross-namespace leaks only"
+        )
+
     return {
         "meta": {
             "dataset": "longmemeval-schema",
@@ -648,13 +707,7 @@ def run_harness(
             "llm_calls": 0,
             "est_cost_usd": 0.0,
         },
-        "ingest": {
-            "docs": n_docs,
-            "seconds": round(ingest_s, 3),
-            "qps": round(n_docs / ingest_s, 1) if ingest_s else None,
-            "p50_ms": round(statistics.median(ingest_latencies_ms), 4) if ingest_latencies_ms else None,
-            "p99_ms": round(percentile(ingest_latencies_ms, 0.99), 4) if ingest_latencies_ms else None,
-        },
+        "ingest": ingest_report,
         "search": {
             "queries": len(query_latencies_ms),
             "p50_ms": round(statistics.median(query_latencies_ms), 4) if query_latencies_ms else None,
@@ -807,6 +860,51 @@ def _selftest() -> int:
     rep2 = run_harness(FakeStore(), bad, top_k=2)
     assert rep2["recall_at_k"]["any"] == 0.0, rep2["recall_at_k"]
     assert rep2["recall_at_k"]["all"] == 0.0, rep2["recall_at_k"]
+
+    # ingest_once (BEAM): N questions sharing one haystack ingest it ONCE.
+    puts: list = []
+
+    class _CountingStore(FakeStore):
+        def put(self, ns, key, text):
+            puts.append((ns, key))
+            super().put(ns, key, text)
+
+    shared = [dict(questions[0], question_id=f"shared{i}") for i in range(3)]
+    rep_once = run_harness(_CountingStore(), shared, top_k=2, ingest_once=True)
+    doc_puts = [p for p in puts if p[0] != "eval/canary"]
+    assert len(doc_puts) == 2, puts  # 2 unique sessions, not 3 questions x 2
+    assert ("eval/canary", "canary") in puts  # isolation canary: the check is not vacuous
+    assert rep_once["ingest"]["docs"] == 2 and rep_once["ingest"]["reused_docs"] == 4, rep_once["ingest"]
+    puts.clear()
+    rep_default = run_harness(_CountingStore(), shared, top_k=2)
+    assert len(puts) == 6, puts  # default path unchanged: one namespace per question
+    assert "reused_docs" not in rep_default["ingest"], rep_default["ingest"]
+
+    # The ingest metrics keep their meaning: text serialization stays INSIDE
+    # the timed put (HEAD semantics) and runs once per unique session with
+    # ingest_once (not once per question).
+    import time as _time
+
+    calls: list = []
+    real_session_text = session_text
+
+    def _slow_session_text(sess):
+        calls.append(1)
+        _time.sleep(0.02)
+        return real_session_text(sess)
+
+    try:
+        globals()["session_text"] = _slow_session_text
+        slow_default = run_harness(FakeStore(), [questions[0]], top_k=2, measure_write_quality=False)
+        assert slow_default["ingest"]["p50_ms"] >= 15, slow_default["ingest"]
+        calls.clear()
+        slow_once = run_harness(
+            FakeStore(), shared, top_k=2, measure_write_quality=False, ingest_once=True
+        )
+        assert len(calls) == 2, calls  # 2 unique sessions, not 3 questions x 2
+        assert slow_once["ingest"]["docs"] == 2, slow_once["ingest"]
+    finally:
+        globals()["session_text"] = real_session_text
     assert abs(f1_overlap("a b c", "a b d") - 2 / 3) < 1e-9, f1_overlap("a b c", "a b d")
     assert f1_overlap("", "x") == 0.0 and f1_overlap("x", "") == 0.0
     assert abs(bleu1("a b c", "a b d") - 2 / 3) < 1e-9, bleu1("a b c", "a b d")

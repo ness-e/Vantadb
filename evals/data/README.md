@@ -30,15 +30,29 @@ dentro de un repo de producto comercial → **no se commitea, no corre en CI**.
 Si se necesita el smoke: descarga local del usuario aceptando la licencia,
 fuera del repo. Fila `FIND` propuesta para VER-09 (dueño: vanta-tuner).
 
-### BEAM — licencia MIT verificada; commit descartado por tamaño (disposición)
+### BEAM — dataset **CC BY-SA 4.0**; no commiteable (licencia + tamaño)
 
-`mohammadtavakoli78/BEAM` (ICLR 2026, arXiv 2510.27246) = **MIT** (`LICENSE`,
-GitHub `spdx_id: MIT`). El track 1M vive en el repo como `chats/1M/<n>/`
-(`chat.json` ≈ 4.6 MB + `chat.pickle` ≈ 4.3 MB por conversación) → commitear
-aunque sea 1 conversación excede el tamaño de los artefactos mayores del repo
-(≤2.4 MB) y el evaluador upstream usa pickle/torch (peso y frágilidad).
-Disposición: runner opcional con descarga local (documentado); nunca 10M en CI
-(MGR-19 §3). Fila `FIND` propuesta (dueño: vanta-tuner, consumidor VER-09).
+`mohammadtavakoli78/BEAM` (ICLR 2026, arXiv 2510.27246): el **código** es MIT,
+pero el **dataset BEAM** es **CC BY-SA 4.0** (README upstream §License:
+"BEAM Benchmark ... Creative Commons Attribution–ShareAlike 4.0";
+verificado 2026-12-20). ShareAlike no es compatible con redistribuir los datos
+dentro de un repo de producto → **no se commitea**, igual que por tamaño.
+Splits: **128K / 500K / 1M / 10M** (20/35/35/10 conversaciones) — la etiqueta
+del paper es 128K aunque la carpeta upstream se llame `chats/100K/`. Tamaño
+por conversación (track 1M): `chat.json` ≈ 4.6 MB + `chat.pickle` ≈ 4.3 MB
+(más `probing_questions.json`) → 1 conversación ya excede el artefacto mayor
+del repo (≤2.4 MB); el track 10M son GB. El evaluador upstream usa
+pickle/torch (peso y fragilidad).
+
+Disposición: **runner opt-in** `evals/eval_beam.py --data <ruta>`
+(`--self-test` funciona sin dataset; `--embed-cache` guarda un `.npz`
+gitignoreado). Descarga local del usuario:
+
+- 100K/500K/1M: <https://huggingface.co/datasets/Mohammadta/BEAM> (el paper etiqueta 128K el split `100K`)
+- 10M: <https://huggingface.co/datasets/Mohammadta/BEAM-10M>
+- copia en el repo upstream: <https://github.com/mohammadtavakoli78/BEAM> (`chats/`)
+
+Nunca en CI ni en `evals/data/` (MGR-19 §3).
 
 ## Protocolo pinneado (aplica a todas las corridas del harness)
 
