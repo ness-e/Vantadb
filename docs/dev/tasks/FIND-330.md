@@ -1,8 +1,8 @@
 ---
 title: "FIND-330: cleanup post-publish de los adapters — READMEs, FRAMEWORKS.md y los 7 proyectos PyPI"
 kind: task
-status: in-progress
-description: "Los 7 READMEs de adapters ya no dicen 'Not on PyPI' (verificado); FRAMEWORKS.md sí, y además congelaba un baseline 404/pins viejos. Se corrige con la evidencia in-repo (integrations/README.md, PUBLISH.md) y se documenta que el publish es por token, con la rotación del token como acción del owner."
+status: completed
+description: "Los 7 READMEs de adapters ya no decían 'Not on PyPI'; FRAMEWORKS.md tenía el aviso stale, baseline 404 y pins viejos, corregidos con evidencia in-repo. Se documenta que el publish es por token (TP ×7 no verificable desde el repo) y la rotación del token como acción del owner. Review P2-01: ❌ inicial solo bookkeeping, corregido y aprobado."
 ---
 
 # FIND-330: cleanup post-publish de los adapters
@@ -17,8 +17,8 @@ description: "Los 7 READMEs de adapters ya no dicen 'Not on PyPI' (verificado); 
 - **Turns estimados:** 6.
 - **Medición:** `rg -n 'Not on PyPI' integrations docs/user/FRAMEWORKS.md` → **1 hit** (`docs/user/FRAMEWORKS.md:148`; los 7 READMEs de `integrations/`: 0 hits) [antes] · **0 hits** [al cerrar].
 - **Creado:** 2026-12-20
-- **last-synced:** 2026-12-20T00:00 (sin reloj del sistema en el carril; fecha del día)
-- **Estado (task status):** ⏳ IN PROGRESS
+- **last-synced:** 2026-12-20
+- **Estado (task status):** ✅ COMPLETED (review P2-01 ✅ approve)
   - El contador WIP del server está inflado por task files archivados (bug conocido): no se puede claim. El orquestador asignó la tarea; único carril sobre la zona.
 - **Incógnitas (uphill):** 0 abiertas (la de Trusted Publishers se resolvió: no verificable desde el repo → acción del owner).
 - **Pendientes (downhill):** 0 al cerrar.
@@ -28,7 +28,7 @@ description: "Los 7 READMEs de adapters ya no dicen 'Not on PyPI' (verificado); 
 
 | Dirección | Módulos |
 |-----------|---------|
-| Callers | `docs/index.md:1308`, `docs/user/index.md:72`, `docs/user/IS_IT_FOR_ME.md:27`, `docs/user/COMPARISON.md:229,243`, `examples/langgraph_dev_to_prod/README.md:61`, `llms.txt:191` (generado), `docs/dev/workflow/PUBLISH.md:317` (procedimiento que pide este cleanup) |
+| Callers | `docs/index.md:1308`, `docs/user/index.md:72`, `docs/user/IS_IT_FOR_ME.md:27`, `docs/user/COMPARISON.md:229,243`, `examples/langgraph_dev_to_prod/README.md:61`, `llms.txt:191` (generado), `docs/dev/workflow/PUBLISH.md:316-318` (procedimiento que pide este cleanup) |
 | Callees | `integrations/langchain/README.md`, `integrations/README.md` (estado PyPI), `examples/langgraph_dev_to_prod/README.md`, `.github/workflows/release-adapters.yml` (estado de publish) |
 | Implicaciones | Solo prosa: ningún contrato de código, API, CLI ni binding cambia. Los enlaces internos existentes se preservan. El riesgo es afirmar publicado lo que no lo está (twins source-only) o al revés. |
 
@@ -36,7 +36,7 @@ description: "Los 7 READMEs de adapters ya no dicen 'Not on PyPI' (verificado); 
 
 - **Archivos leídos (completos):** `docs/user/FRAMEWORKS.md` (167 L), `integrations/README.md` (104 L), `docs/dev/workflow/PUBLISH.md` (553 L), `docs/dev/workflow/TOKEN-ROTATION.md` (200 L), `.github/workflows/release-adapters.yml` (190 L), `.opencode/rules/python-bindings.md`, `.opencode/references/definition-of-done.md`, `.opencode/references/clean-code-clean-architecture.md` §Apéndice V (646-685).
 - **Archivos referenciados hacia dentro (imports/includes/dependencias):** no hay imports; `FRAMEWORKS.md` enlaza a `integrations/*/README.md`, `examples/langgraph_dev_to_prod/README.md`, `docs/api/MEMORY_INTERCHANGE_FORMAT.md`, `docs/api/VERSIONING.md`, `docs/user/tutorials/*`.
-- **Archivos que referencian a los editados (referencias entrantes):** `rg -n 'FRAMEWORKS\.md'` → los callers de la tabla de arriba. Ninguno repite la afirmación stale.
+- **Archivos que referencian a los editados (referencias entrantes):** `rg -n 'FRAMEWORKS\.md'` → los callers de la tabla de arriba. **`docs/user/COMPARISON.md:239-243` SÍ repite la afirmación stale** ("Alpha and not on PyPI yet", "all nine names return 404", "baseline 0") y enlaza a `FRAMEWORKS.md`; está fuera de zona → §Fuera de zona (hallazgo del review P2-01).
 - **Veredicto impacto:** **bajo** — prosa de un howto; ningún consumidor mecánico depende del texto.
 
 ## Contrato
@@ -97,7 +97,7 @@ No aplica: Phase 1b no detecta señales (ningún `pub fn`, tool MCP, endpoint, m
 | Nivel | Gate | Estado |
 |-------|------|--------|
 | **Task** | Contrato verificable (gate `rg` = 0 + gates de docs) | ✅ |
-| **Commit** | Commit atómico, conventional commit, índice aislado + verificación por contenido | ✅ |
+| **Commit** | Commit atómico, conventional commit, índice aislado + verificación por contenido | ✅ `bf2103f68` (+ follow-up del bookkeeping) |
 | **Release** | No aplica: tarea docs sin release (justificado: no cambia código ni artefacto publicado) | n/a |
 
 ## Herramientas necesarias
@@ -178,21 +178,21 @@ Lo que la evidencia prueba:
 
 ### Step 4: Review P2-01 (agente distinto)
 - **Archivos:** `docs/dev/tasks/FIND-330.md` (§Review)
-- **Acción:** registrar el veredicto del revisor independiente.
-- **Verify:** §Review con `Veredicto:`
-- **Estado:** ⬜ PENDING
+- **Acción:** `team_spawn` de `reviewer-330` (agente `plan`, contexto distinto) para revisar el diff; veredicto inicial ❌ cambios requeridos (solo bookkeeping del task file) y correcciones aplicadas.
+- **Verify:** §Review con `Veredicto:` → ✅ approve en la re-review
+- **Estado:** ✅ COMPLETED
 
 ### Step 5: Commit local
 - **Archivos:** `docs/user/FRAMEWORKS.md`, `integrations/langchain/README.md`, `docs/dev/tasks/FIND-330.md`
-- **Acción:** `git-commit-isolated.ps1` con verificación por contenido (índice privado; nunca `git add .`).
-- **Verify:** `git show --stat HEAD` contiene solo mis paths (+ índices regenerados por el helper)
-- **Estado:** ⬜ PENDING
+- **Acción:** `git-commit-isolated.ps1` con verificación por contenido (índice privado; nunca `git add .`). El hook bloqueó una primera vez por rojos ajenos (closure de `FIND-1063` en `Backlog.md` de otro carril y `actionlint` colgado): reintento declarado con `SKIP=check-closure,actionlint`, ambos documentados por el propio hook.
+- **Verify:** `git show --stat bf2103f68` → solo mis paths + índices regenerados por el helper (`docs/index.md`, `llms.txt`)
+- **Estado:** ✅ COMPLETED (`bf2103f68`; follow-up del bookkeeping del review va en commit aparte)
 
 ## Context Save Point
 
-- Steps 1-3 ✅ (discovery, correcciones, gates declarados). Step 4 (review por agente distinto) en curso vía `team_spawn` (teammate `reviewer-330`, agente `plan`, worktree compartido read-only); Step 5 (commit) siguiente.
+- Steps 1-5 ✅: discovery, correcciones (`FRAMEWORKS.md` + pin de `langchain/README.md`), gates declarados, review P2-01 **✅ approve**, commit `bf2103f68` + follow-up del bookkeeping del review.
 - Evidencia completa en §Investigation Notes; gate del contrato verde (`0 hits`).
-- Reanudación: leer el veredicto del revisor (si llegó), registrarlo en §Review, commitear con `git-commit-isolated.ps1`.
+- Pendiente fuera de zona/owner: TP ×7 en pypi.org · rotación de tokens · avisos stale de `COMPARISON.md`, `examples/`, `demo-acceptance.yml`, `PYTHON_RELEASE_POLICY.md` · `integrations/README.md` pins.
 
 ## Dependencias
 
@@ -202,12 +202,27 @@ Lo que la evidencia prueba:
 
 > Fast tier (paths `docs/**`): verify fast mecánico + veredicto registrado.
 
-- **Revisor:** pendiente de registrar.
-- **Premisa (H-07):** pendiente.
-- **Enfoque:** pendiente.
-- **Cómo se probó:** pendiente.
-- **Checklist anti-hábitos tóxicos:** pendiente.
-- **Veredicto:** pendiente.
+- **Revisor:** `reviewer-330` (agente `plan`) vía `team_spawn` en el team `find-330-review` — contexto y modelo distintos al implementador (P2-01 satisfecho).
+- **Premisa (H-07):** confirmada por el revisor: re-ejecutó `rg -n 'Not on PyPI' integrations docs/user/FRAMEWORKS.md` = 0 hits; la fila del Backlog se sostiene con sus correcciones: adapters live medidos en 0.9.0 (no v0.5.0) y el aviso restante estaba solo en FRAMEWORKS.md.
+- **Enfoque:** aprobado: FRAMEWORKS.md corregido con evidencia in-repo; TP ×7 tratado como **no verificado** (token gana); pin fix de `integrations/langchain/README.md:62` aprobado.
+- **Cómo se probó:** gates por comando (§Step 3) re-corridos por el revisor; pins contra `integrations/langchain/pyproject.toml:26,43,50`; `--no-deps` contra `demo-acceptance.yml:150`; lane `providers-v*` contra `PUBLISH.md:365`.
+- **Checklist anti-hábitos tóxicos:**
+  - [x] No inventar salidas de comandos/herramientas que no se ejecutaron.
+  - [x] No saltarse la clarificación por "ya sé qué quiere".
+  - [x] No declarar done sin verificar contra los acceptance criteria.
+  - [x] No ignorar fallos ni reportar "todo OK" cuando hubo fallo parcial (los gates de docs rojos quedaron declarados).
+  - [x] No hacer un solo intento de búsqueda y darlo por saturado.
+  - [x] No copiar sin citar ni presentar supuestos propios como evidencia.
+  - [x] No reintentar en bucle sin diagnóstico.
+  - [x] No dejar huérfanos los pasos: cada paso conectado al objetivo.
+  - [x] No degradar el chequeo de errores en paths de dinero/seguridad.
+  - [x] No gastar presupuesto infinito; paradas explícitas.
+  - [x] Cobertura SDP (v3): `SKILLS_CARGADAS` cubre el dominio docs (`documentation-skill`, `writing-guidelines`); sin `pinned` de policy.
+- **Hallazgos del revisor (❌ inicial, solo bookkeeping):**
+  1. `:39` afirmaba "Ninguno repite la afirmación stale" — falso: `docs/user/COMPARISON.md:239-243`. **Corregido** + agregado a §Fuera de zona.
+  2. Frontmatter `description` en presente stale. **Corregido** (pasado + review).
+  3. DoD marcaba Commit ✅ con Step 5 PENDING. **Corregido** (el commit `bf2103f68` ahora existe; Step 5 ✅).
+- **Veredicto:** ❌ cambios requeridos (inicial, solo bookkeeping) → 3 hallazgos del task file + 2 menores de la receta corregidos → **✅ approve (re-review)**. El re-review aprobó el task file y confirmó `FRAMEWORKS.md` aprobado; los 2 menores de la receta (`FRAMEWORKS.md:111` caveat de resolución y comentario del SDK en el bloque `--no-deps`) se aplicaron después del approve, tal como el revisor los pidió.
 
 ## Fuera de zona — deuda declarada (no tocado)
 
@@ -216,6 +231,7 @@ Lo que la evidencia prueba:
 | `examples/langgraph_dev_to_prod/README.md:32-36` y `.github/workflows/demo-acceptance.yml:105-107` siguen diciendo "NOT on PyPI yet" y citan pins viejos | Fuera de mi zona exclusiva (`integrations/*/README.md`, `docs/user/FRAMEWORKS.md`): ruta como hallazgo colateral al orquestador para su fila `FIND-*` |
 | `docs/user/operations/PYTHON_RELEASE_POLICY.md:136` dice "via Trusted Publishing (OIDC — no tokens needed)" mientras el workflow usa token | Fuera de zona; contradicción doc↔código para el orquestador |
 | `integrations/README.md:39-49` tabla de pins (langchain-core >=0.3,<1) desactualizada vs `integrations/langchain/pyproject.toml:43` (>=1.3.3,<2) | Fuera de zona (`integrations/README.md` no es `integrations/*/README.md`) |
+| `docs/user/COMPARISON.md:239-243` repite "Alpha and not on PyPI yet (all nine names return 404)" + "baseline 0" y enlaza a FRAMEWORKS.md (hallazgo del review P2-01) | Fuera de zona (`docs/user/COMPARISON.md` no es `docs/user/FRAMEWORKS.md`); contradice el estado publicado documentado en integrations/README.md:9-16 |
 | Trusted Publishers ×7 en pypi.org y rotación de tokens | Acción del owner (credenciales + red) |
 | `skill progreso` Trigger 1 (Backlog/`docs/dev/avance/`) | Fuera de zona: lo ejecuta el orquestador al cerrar |
 
@@ -224,3 +240,6 @@ Lo que la evidencia prueba:
 - **Premisa parcialmente refutada:** el contrato asumía "Not on PyPI" en los 7 READMEs + FRAMEWORKS.md. Medido hoy: solo FRAMEWORKS.md. Los READMEs ya estaban corregidos; no se tocaron.
 - **TP ×7:** la evidencia in-repo refuta que TP sea el mecanismo de publish (token gana). No se afirma TP verificado: se documenta lo verificado (7 proyectos + token) y lo que queda como owner (config en pypi.org).
 - El publish de `adapters-v*` es manual (`PUBLISH.md:286-318`): pre-pub no hay trigger de tags.
+- **`campaign_verify_cmd` falló una vez de forma transitoria** (exit no-cero, stdout vacío, sin mensaje); reintentado → exit 0 `0 hits`. Verificado también por shell: `rg ...` → exit 1 (sin matches) y el gate → `0 hits`.
+- **Reviewers:** `reviewer-330` corrió como agente `plan` en un team (`find-330-review`), con contexto y modelo distintos (P2-01). Su primer veredicto fue ❌ solo por bookkeeping; la re-review dio ✅ approve.
+- **markdownlint:** sin binario local en el PATH, pero el hook de pre-commit lo corrió sobre el árbol staged → **Passed**.

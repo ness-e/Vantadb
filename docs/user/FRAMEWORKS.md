@@ -105,7 +105,9 @@ pip install vantadb-langchain
 ```
 
 To run against the current tree instead of the published release, install from
-a repo checkout:
+a repo checkout (this resolves `vantadb-py>=0.10.0` from PyPI: if that release
+is not there yet, install the SDK from this repo first, or use the `--no-deps`
+recipe below):
 
 ```bash
 python -m pip install ./integrations/langchain
@@ -122,6 +124,7 @@ replicate it, install the SDK you built (or a PyPI release that satisfies the
 pin above) and LangGraph first, then the adapter without dependency resolution:
 
 ```bash
+# SDK first: the wheel you built, or a PyPI release that satisfies the pin above
 python -m pip install "langgraph>=1,<2"
 python -m pip install --no-deps ./integrations/langchain
 ```
