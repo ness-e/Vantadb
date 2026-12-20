@@ -51,7 +51,7 @@ Status: ⬆️ uphill = 0 incógnitas abiertas (la atribución está medida) · 
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-1110 | 0 | `src/index/graph/core.rs` · `src/index/search/layer.rs` · `src/storage/engine/insert.rs` | — | `find1039_hold` mejora fuera del ruido con recall ≥ 0.9950 (prefetch cableado, pools, sin clones) | `docs/dev/tasks/FIND-1110.md` | 1d | 🟢 4-8h | 🟡 Media | 🟨 | ✅ COMPLETED |
 | FIND-1111 | 1 | `src/index/graph/core.rs` · `src/index/search/layer.rs` | FIND-1110 en wave 0 (mismos ficheros) | el acceso por slot bajo `insert_lock` elimina locks/hash por arista: `find1039_hold` mejora > ruido y recall ≥ 0.9950 · **Cierre 2026-12-19:** el mecanismo literal quedó **refutado por soundness** (nodes es `pub`; readers concurrentes + `&mut` posterior = UB; `shards()` requiere `raw-api` no habilitada). Gate cumplido con la especialización const-generic del insert (`search_layer_impl<INSERT>`): A/B mediana **1.336 s → 360 ms (3.72×, ~299 → ~1112 ops/s)**, recall **0.9950** idéntico | `docs/dev/tasks/FIND-1111.md` | 3d | 🟠 1-3d | 🟡 Media | 🟧 | ✅ COMPLETED |
-| FIND-1112 | 2 | `src/index/graph/core.rs` · `src/index/graph/types.rs` | FIND-1111 en wave 1 (mismos ficheros) | vecinos `[u32; M]` fijos + vectores contiguos EN MEMORIA (formato v9 intacto): `find1039_hold` y `hnsw_pure` mejoran con recall ≥ 0.9950 | `docs/dev/tasks/FIND-1112.md` | 3d | 🟠 3-5d | 🟢 Baja | 🟧 | ⬜ PENDING |
+| FIND-1112 | 2 | `src/index/graph/core.rs` · `src/index/graph/types.rs` | FIND-1111 en wave 1 (mismos ficheros) | vecinos `[u32; M]` fijos + vectores contiguos EN MEMORIA (formato v9 intacto): `find1039_hold` y `hnsw_pure` mejoran con recall ≥ 0.9950 · **Cierre 2026-12-19:** el SoA persistente quedó **bloqueado por la superficie pública** (`CPIndex` se construye con struct literal en `serialize/bytes.rs`; `HnswNode`/`NeighborVec` son API pública usada fuera de zona; rebuild paralelo sobre el mismo índice). Se implementó y midió la variante local por insert (`InsertNodeCache`): `find1039_hold` **+11-15 %** (A/B intercalado, mediana 1.11-1.13×) pero `hnsw_pure/insert_10k` **−15 %** (3.61/3.66 s → 4.07/4.27 s) ⇒ **revert por Regla 9**; recall 0.9950 intacto. | `docs/dev/tasks/FIND-1112.md` | 3d | 🟠 3-5d | 🟢 Baja | 🟧 | ✅ COMPLETED (medido y revertido) |
 
 ### Task 1: FIND-1110 - prefetch cableado + pools + clones
 
@@ -167,17 +167,34 @@ Próxima tarea si completa:
 ~~~text
 === RECITATION FIND-1111 ===
 Campaign ID: 887fa903-c40b-4845-9593-146b83b13b85
-Objetivo activo: FIND-1111: acceso por slot bajo insert_lock (wave 1)
-Estado: completed (commit e4f32b98c)
-Última acción: Especialización const-generic del insert medida: b1_full 1.336 s -> 360 ms (3.72x, ~299->~1112 ops/s), recall 0.9950 intacto. La vista por slot sin locks quedó refutada por soundness (nodes es API pública; readers concurrentes + &mut posterior = UB).
-Resultado: OK (gate de velocidad y precisión superados)
-Próxima acción: FIND-1112 (wave 2, SoA en memoria)
-Contrato: verificacion: A/B 4 pares alternados 1.333 s -> 360 ms; recall snapshot 0.9950/0.9950; across-scales 1.0000 x3; lib 454/454; storage 3/3; quiesce 8/8
-evidencia: target/find1111_ab/ab_log2.txt, ab_log3.txt; bisectriz variant_x (INSERT=false) = HEAD
-artefactos: docs/dev/tasks/FIND-1111.md, src/index/search/layer.rs, src/index/graph/core.rs
-invariantes: topología idéntica (seed 42), recall >= 0.9950, formato v8/v9 intacto, orden de locks sin cambio, nodes conserva su tipo público
-deuda: atribución fina del branch que aporta el 3.7x (mecanismo documentado a nivel de monomorfización)
-Próxima tarea si completa: FIND-1112
+Objetivo activo: FIND-1111: acceso por slot / monomorfizacion del search de insert
+Estado: completed
+Última acción: Gate superado 3.72x (297 -> 1112 ops/s), recall 0.9950 identico, determinismo 1.0000x3. Commit e4f32b98c + a8f70c440. Mecanismo literal refutado por soundness; ganancia = monomorfizacion de search_layer_impl<const INSERT>.
+Resultado: OK
+Próxima acción: Decidir FIND-1112 (SoA) con el owner: fase 2 ya rindio
+Contrato: verificacion: A/B 5 pares intercalados 1.336 s -> 360 ms; recall snapshot 0.9950; suites 454+3+8
+evidencia: bisectriz atribuye la ganancia a la monomorfizacion, no al refactor
+artefactos: src/index/graph/core.rs, src/index/search/layer.rs, docs/dev/tasks/FIND-1111.md
+invariantes: semantica de readers sin cambios; determinismo 1.0000 x3
+deuda: vista por slot literal bloqueada (nodes pub, readers, raw-api) documentada
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1112 ===
+Campaign ID: 887fa903-c40b-4845-9593-146b83b13b85
+Objetivo activo: FIND-1112: layout SoA en memoria del insert HNSW (wave 2)
+Estado: completed (medido y revertido; commit de cierre solo docs)
+Última acción: SoA persistente bloqueado por la superficie pública (CPIndex struct literal en serialize/bytes.rs; HnswNode/NeighborVec publicos fuera de zona; rebuild paralelo). Variante local InsertNodeCache implementada y medida: find1039_hold +11-15% A/B (mediana 1.11-1.13x), hnsw_pure/insert_10k -15% (2 pares, ambos ordenes) => revert por Regla 9. Recall 0.9950 x2 y determinismo 1.0000 x3 con el cambio; suites 456/456 lib, 3/3 storage, 8/8 quiesce, 9/9 compat_v090.
+Resultado: OK (fase cerrada con el numero; la fase 2 ya cumplio el objetivo)
+Próxima acción: ninguna
+Contrato: verificacion: find1039_hold A/B mediana 1.11-1.13x; hnsw_pure insert_10k 3.61/3.66 s -> 4.07/4.27 s (regresion); recall snapshot 0.9950; suites verdes
+evidencia: target/find1112_ab/ab_log1.txt, hnsw_insert_ab.txt
+artefactos: docs/dev/tasks/FIND-1112.md
+invariantes: formato v8/v9 intacto (compat_v090 9/9); arbol final identico a HEAD en src/
+deuda: SoA persistente requiere editar fuera de zona (CPIndex/HnswNode/NeighborVec) o cambiar el modelo de concurrencia; documentado
+Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
 

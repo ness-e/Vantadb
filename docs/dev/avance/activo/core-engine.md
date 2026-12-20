@@ -2989,3 +2989,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** Bajar el hold de insert_lock en HNSW: la vista por slot sin locks no es sound in-zone (nodes pub, readers concurrentes, shards() tras raw-api); se implemento search_layer_impl<const INSERT> que monomorfiza vstore/mascara/acorn como constantes en el insert.
 - **Resultado:** ✅ Gate de velocidad superado (A/B b1_full 1.336 s -> 360 ms, 3.72x) con recall snapshot 0.9950 idéntico y determinismo 1.0000x3.
 - **Commit:** e4f32b98c
+
+### FIND-1112: HNSW insert wave 2 - SoA en memoria medido y revertido (SoA persistente bloqueado por API publica)
+- **Fecha:** 2026-12-19
+- **Objetivo:** Migrar el camino de insert a SoA en memoria (vecinos `[u32; M]` fijos + vectores contiguos) sin tocar el formato serializado v8/v9, con gate de velocidad (find1039_hold + hnsw_pure) y recall >= 0.9950.
+- **Resultado:** ? SoA persistente no implementable en la zona exclusiva (CPIndex struct literal en serialize/bytes.rs; HnswNode/NeighborVec publicos; rebuild paralelo). La variante local InsertNodeCache dio +13-15 % en find1039_hold pero -15 % en hnsw_pure/insert_10k => revert por Regla 9; recall 0.9950 x2 y determinismo 1.0000 x3 intactos; suites 454/454 lib, 3/3 storage, 8/8 quiesce, 9/9 compat_v090.
+- **Commit:** docs-only (este commit)
