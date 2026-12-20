@@ -117,8 +117,62 @@ Consequences, now encoded in `FjallBackend` (FIND-632):
    blobs, `encryption.registry`, VantaFile/WAL/index) are never in the
    allowlist.
 
-Follow-up: physical read-only on Fjall is tracked as **FIND-648**
-(`v0.11.0`), contingent on upstream `fjall#313`.
+Follow-up: physical read-only on Fjall was tracked as **FIND-648**; it is
+upstream-blocked and remains contingent on upstream `fjall#313` (see the
+2026-12-20 amendment below).
 
 Note: the MCP secondary reader (MCP-35) does not depend on this — ADR-0036
 rejected read-only replicas for that design.
+
+## Amendment 2026-12-20 — FIND-648 resolved: physical read-only is upstream-blocked
+
+`FIND-648` asked whether the Fjall backend can offer a *physical* read-only
+open (or a reader-by-copy). Both options were evaluated against
+`fjall` 3.1.12 / `lsm-tree` 3.1.10 on 2026-12-20; the outcome for this cycle
+is **upstream-blocked, and no copy reader**.
+
+### Evidence (re-measured 2026-12-20)
+
+- `rg -n 'read_only|ReadOnly'` over the whole `fjall-3.1.12/src` tree returns
+  **0 matches** (exit 1): the crate exposes no read-only open mode.
+- `src/locked_file.rs:37,58` opens `.lock` with
+  `OpenOptions::new().read(true).write(true)` and `try_lock()`s it
+  exclusively (`:42,:61`); `src/db.rs:585` acquires that guard on every
+  `Database::recover`. `src/db.rs:599` then persists the replayed journal
+  with `PersistMode::SyncAll`, and `src/db.rs:844-859` `create_new`s the
+  lock, journal and version marker. (The 2026-11-09 text cites `:597` for
+  the persist; re-measured, it is `:599`.)
+- RocksDB is the backend that does implement it:
+  `DB::open_cf_descriptors_read_only` (`src/backends/rocksdb_backend.rs:222-223`).
+
+### Why not a reader-by-copy
+
+Copying the database directory to a temp path and opening it read-write
+there was considered and rejected for this cycle:
+
+1. **No consistent on-disk snapshot.** Fjall exposes no point-in-time
+   snapshot-to-disk API — `FjallBackend` already declares
+   `supports_checkpoint == false` (`src/backends/fjall_backend.rs:25-27, 515`).
+   It does offer an in-memory `Database::snapshot()` MVCC view
+   (`fjall-3.1.12 src/db.rs:150`), but reaching it still requires the
+   read-write open with the exclusive lock, and dumping it logically is
+   O(database size). The only way to quiesce a live database on disk is to
+   hold its exclusive open, and even then the copy races Fjall's background
+   compaction. A copy without a snapshot is torn.
+2. **Unbounded cost.** Database size is not bounded (vectors live in
+   `VantaFile`, but the keyspaces can still be gigabytes): a full copy per
+   open exceeds the one-day appetite and doubles disk usage.
+3. **Silent semantic change.** A reader would serve a stale copy, not the
+   live database, and would need its own lifecycle and cleanup.
+
+The contract that ships instead is pinned by the existing tests:
+`fjall_read_only_open_never_mutates_files`,
+`fjall_read_only_open_without_hnsw_image_does_not_write`,
+`fjall_read_only_reports_database_busy_when_locked`,
+`fjall_read_only_reports_typed_error_on_unwritable_dir` and
+`fjall_read_only_rejects_backend_writes_typed`
+(`src/storage/engine/tests/read_only.rs`).
+
+Reopen signal: upstream `fjall#313` lands a read-only open (or a snapshot
+API). Then the barrier can become physical and the metadata allowlist can
+shrink to empty.

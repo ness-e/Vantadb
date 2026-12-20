@@ -16,6 +16,12 @@
 //!
 //! ## Limitations vs RocksDB
 //!
+//! - **No physical read-only open** (FIND-648, upstream-blocked): fjall 3.1.12
+//!   has no read-only mode (fjall#313; 0 occurrences of `read_only` in its
+//!   source), so `config.read_only` is a *logical* barrier here (see
+//!   [`FjallBackend`]). A reader-by-copy was evaluated and rejected: without a
+//!   snapshot API the copy can tear, and its cost is unbounded. Physical
+//!   read-only is served by the RocksDB backend.
 //! - **No checkpoint**: Fjall does not expose a point-in-time snapshot-to-disk
 //!   API, so it does NOT implement the `Snapshotable` role
 //!   (`as_snapshotable() == None`, `supports_checkpoint == false`).
@@ -178,7 +184,10 @@ pub(crate) struct FjallBackend {
     /// the barrier here is *logical* — the engine's metadata, registry and
     /// data are never written, while Fjall's own open-time metadata (the
     /// allowlist pinned by `fjall_read_only_open_never_mutates_files`) may
-    /// still change on disk.
+    /// still change on disk. FIND-648 resolved the physical-open question as
+    /// upstream-blocked: a reader-by-copy was rejected (no snapshot API →
+    /// torn copy; unbounded copy cost), so this logical barrier is the
+    /// shipped contract until fjall#313 lands.
     read_only: bool,
     /// Guarded handles. Every read-path operation takes `RwLock::read()`.
     /// `compact()` takes `RwLock::write()` for the full atomic rewrite.
@@ -225,7 +234,7 @@ impl FjallBackend {
     /// - `Io(PermissionDenied | ReadOnlyFilesystem)` on a `read_only` open →
     ///   [`Error::Io`] with an actionable message: Fjall writes its lock and
     ///   journal even on read-only opens (fjall-3.1.12 `src/db.rs:585` opens
-    ///   `.lock` with `write(true)`; `src/db.rs:597` persists the journal
+    ///   `.lock` with `write(true)`; `src/db.rs:599` persists the journal
     ///   with `SyncAll`), so it cannot run on a non-writable filesystem.
     ///   Physical read-only requires the RocksDB backend.
     fn map_open_error(error: fjall::Error, path: &str, read_only: bool) -> Error {
@@ -250,7 +259,7 @@ impl FjallBackend {
                         "the Fjall backend cannot open '{path}' on a non-writable \
                          filesystem: Fjall needs write access for its `.lock` file and \
                          journal recovery even on a read_only open (fjall-3.1.12 \
-                         src/db.rs:585 opens `.lock` with write(true); src/db.rs:597 \
+                         src/db.rs:585 opens `.lock` with write(true); src/db.rs:599 \
                          persists the journal with SyncAll). A physical read-only open \
                          requires the RocksDB backend (backend_kind = \"rocksdb\"). \
                          Cause: {inner}"
