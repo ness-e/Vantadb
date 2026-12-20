@@ -21,11 +21,14 @@
 //! fit and the scan stops — declared truncation (plan pre-mortem 3).
 //!
 //! Declared format order (cost/benefit, plan Task 52): **txt/json/csv/md**
-//! (this module) → **html** (this module, native tag stripper — no parser
-//! dependency) → pdf → docx (FIND-1108: the latter two need parser
-//! dependencies that a Gate D must sanction first). Source-code files
-//! (rs/py/ts) are out of scope by MGR-22 — they belong to the code graph, not
-//! to document ingestion.
+//! (this module) → **html** (this module, native tag stripper) → **docx**
+//! (`zip` + `quick-xml`) → **pdf** (`pdf-extract`; host only, not compiled for
+//! wasm32). Source-code files (rs/py/ts) are out of scope by MGR-22 — they
+//! belong to the code graph, not to document ingestion.
+//!
+//! Binary formats receive bytes through [`Ingestor::ingest_bytes`]
+//! (`FIND-1108`): the default decodes UTF-8 and delegates to
+//! [`Ingestor::ingest`], so text formats keep exactly one path.
 
 use std::path::Path;
 
@@ -38,7 +41,7 @@ use crate::wiki::sources::{collect_text_files, SOURCE_CHAR_BUDGET};
 /// (forward-slash separated, stable across OS).
 pub const META_SOURCE: &str = "source";
 /// Provenance metadata key: page number (`0` for formats without pagination;
-/// a pdf ingestor will emit real page numbers).
+/// [`PdfIngestor`] emits the real 1-based page number).
 pub const META_PAGE: &str = "page";
 /// Provenance metadata key: 0-based chunk index within the file.
 pub const META_CHUNK: &str = "chunk";
@@ -47,7 +50,8 @@ pub const META_CHUNK: &str = "chunk";
 ///
 /// Implementors declare the file extensions they handle and (optionally)
 /// override [`Ingestor::ingest`] when the format is not already plain text
-/// (html strips markup; pdf/docx later, `FIND-1108`).
+/// (html strips markup) or [`Ingestor::ingest_bytes`] when it is binary
+/// (docx, pdf).
 pub trait Ingestor: Send + Sync {
     /// Lowercase file extensions handled by this ingestor (no leading dot).
     /// Matching is **exact-case**: a `NOTES.TXT` file is not matched by `txt`.
@@ -82,6 +86,21 @@ pub trait Ingestor: Send + Sync {
             inputs.push(input);
         }
         Ok(inputs)
+    }
+
+    /// Bytes → chunks (`FIND-1108`). Binary formats ([`DocxIngestor`],
+    /// [`PdfIngestor`]) override this; the default decodes UTF-8 and delegates
+    /// to [`Ingestor::ingest`], so text formats keep exactly one path.
+    ///
+    /// Non-UTF-8 input with a text-only ingestor is a per-file `Err` (the
+    /// caller skips it with a trace log), never a panic.
+    fn ingest_bytes(&self, namespace: &str, file: &str, bytes: &[u8]) -> Result<Vec<MemoryInput>> {
+        match std::str::from_utf8(bytes) {
+            Ok(content) => self.ingest(namespace, file, content),
+            Err(_) => Err(Error::InvalidInput(format!(
+                "ingest: `{file}` is not UTF-8 text and its format has no binary ingestor"
+            ))),
+        }
     }
 
     /// Plain-text rendering of one source file, for text-only consumers.
@@ -133,6 +152,39 @@ pub struct MdIngestor;
 /// parse runs under `catch_unwind`, so malformed or hostile markup cannot
 /// abort the scan: a per-file `Err` is skipped by the caller.
 pub struct HtmlIngestor;
+
+/// DOCX ingestor (`.docx`) — reads `word/document.xml` out of the OOXML zip
+/// and keeps the text of its paragraphs (`FIND-1108`).
+///
+/// Pure Rust (`zip` with the deflate codec + `quick-xml`), so it compiles for
+/// wasm32 too. Hostile archives are bounded *before* any decompression: every
+/// entry's declared uncompressed size is checked against
+/// [`DOCX_MAX_ENTRY_BYTES`] and their sum against [`DOCX_MAX_TOTAL_BYTES`]
+/// (a zip header can lie, so the read itself is capped with `take` as well).
+/// The XML is read as data with no DTD/entity expansion, and the parse runs
+/// under `catch_unwind` (a no-op under `panic = "abort"`): a malformed file is
+/// a per-file `Err`/empty text, never an aborted scan.
+pub struct DocxIngestor;
+
+/// PDF ingestor (`.pdf`) — real page-aware text extraction (`FIND-1108`).
+///
+/// Backed by `pdf-extract` (MIT, pulls `lopdf`), which is **host only**: the
+/// dependency is declared under `cfg(not(target_arch = "wasm32"))` because
+/// the wiki module is unconditional in wasm and a pdf parser there would be
+/// dead weight (wasm builds simply do not accept `.pdf`). Each page is
+/// chunked separately so `metadata.page` is the real 1-based page number
+/// (the same convention as `examples/rag_pdf_chat`). The input is capped at
+/// [`PDF_MAX_INPUT_BYTES`], the extracted text at [`PDF_MAX_TEXT_CHARS`], and
+/// the parse runs under `catch_unwind` (no-op under `panic = "abort"`).
+///
+/// Declared residual: the input cap bounds what the parser is handed, but
+/// `pdf-extract`/`lopdf` decompress streams internally with no size limit of
+/// their own, so a small pdf with inflated streams can still exhaust memory
+/// before the text cap applies (an OOM is not catchable). The refusal to add
+/// a pdf parser that runs in a bounded worker is a design limit, not an
+/// oversight: the ingest path is offline and single-file.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PdfIngestor;
 
 impl Ingestor for TxtIngestor {
     fn extensions(&self) -> &'static [&'static str] {
@@ -352,6 +404,270 @@ impl Ingestor for HtmlIngestor {
             None => String::new(),
         }
     }
+}
+
+/// Cap on any single docx zip entry, in bytes, checked from the central
+/// directory *before* decompressing. A real `word/document.xml` for a document
+/// worth scanning is orders of magnitude below it (the scan budget is 28k
+/// chars of payload); the cap bounds memory, it is not a target.
+const DOCX_MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Cap on the sum of every docx zip entry's declared uncompressed size.
+const DOCX_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Cap on the number of docx zip entries: per-entry metadata is cheap but not
+/// free, and a real OOXML package has tens of entries.
+const DOCX_MAX_ENTRIES: usize = 4096;
+
+/// The one entry a docx body lives in (Office Open XML word processing part).
+const DOCX_DOCUMENT_XML: &str = "word/document.xml";
+
+impl Ingestor for DocxIngestor {
+    fn extensions(&self) -> &'static [&'static str] {
+        &["docx"]
+    }
+
+    fn ingest_bytes(&self, namespace: &str, file: &str, bytes: &[u8]) -> Result<Vec<MemoryInput>> {
+        // A parser bug on adversarial input is a per-file skip, never an
+        // aborted scan (no-op under `panic = "abort"`).
+        let text =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract_docx_text(bytes)))
+                .map_err(|_| {
+                Error::InvalidInput(format!("docx ingest: parser panicked on `{file}`"))
+            })??;
+        self.ingest(namespace, file, &text)
+    }
+}
+
+/// Zip caps of [`extract_docx_text`], parameterized so the bomb guard is
+/// testable with small numbers instead of a 16 MiB fixture.
+#[derive(Clone, Copy)]
+struct DocxCaps {
+    max_entry: u64,
+    max_total: u64,
+    max_entries: usize,
+}
+
+impl DocxCaps {
+    const DEFAULT: Self = Self {
+        max_entry: DOCX_MAX_ENTRY_BYTES,
+        max_total: DOCX_MAX_TOTAL_BYTES,
+        max_entries: DOCX_MAX_ENTRIES,
+    };
+}
+
+/// Paragraph text of `word/document.xml` inside a docx, with the default caps.
+fn extract_docx_text(bytes: &[u8]) -> Result<String> {
+    extract_docx_text_capped(bytes, DocxCaps::DEFAULT)
+}
+
+/// [`extract_docx_text`] with explicit caps.
+///
+/// Order matters: the central directory is walked with `by_index_raw` (no
+/// decompression) and every declared size is checked before the one entry we
+/// read is decompressed.
+fn extract_docx_text_capped(bytes: &[u8], caps: DocxCaps) -> Result<String> {
+    use std::io::Read;
+
+    let bad = |msg: String| Error::InvalidInput(format!("docx ingest: {msg}"));
+    // Bounded before the central directory is parsed: entries are per-entry
+    // metadata and the archive itself is already in memory.
+    if bytes.len() as u64 > caps.max_total {
+        return Err(bad(format!(
+            "archive is {} bytes, over the {} byte cap",
+            bytes.len(),
+            caps.max_total
+        )));
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| bad(format!("not a zip archive: {e}")))?;
+    if archive.len() > caps.max_entries {
+        return Err(bad(format!(
+            "archive has {} entries, over the {} cap",
+            archive.len(),
+            caps.max_entries
+        )));
+    }
+    let mut total: u64 = 0;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index_raw(index)
+            .map_err(|e| bad(format!("entry {index} unreadable: {e}")))?;
+        let size = entry.size();
+        total = total.saturating_add(size);
+        if size > caps.max_entry || total > caps.max_total {
+            return Err(bad(format!(
+                "decompression bomb guard: entry {index} declares {size} bytes \
+                 (running total {total}), over the caps {}/{}",
+                caps.max_entry, caps.max_total
+            )));
+        }
+    }
+    let mut entry = archive
+        .by_name(DOCX_DOCUMENT_XML)
+        .map_err(|e| bad(format!("missing `{DOCX_DOCUMENT_XML}`: {e}")))?;
+    // The declared size was checked above, but a header can lie: cap the read.
+    let mut xml = Vec::new();
+    entry
+        .by_ref()
+        .take(caps.max_entry.saturating_add(1))
+        .read_to_end(&mut xml)
+        .map_err(|e| bad(format!("reading `{DOCX_DOCUMENT_XML}`: {e}")))?;
+    if xml.len() as u64 > caps.max_entry {
+        return Err(bad(format!(
+            "`{DOCX_DOCUMENT_XML}` decompressed past the {} byte cap",
+            caps.max_entry
+        )));
+    }
+    Ok(parse_docx_xml(&xml))
+}
+
+/// Text of a `word/document.xml`: paragraph breaks on `w:p`, text on `w:t`,
+/// tabs/line breaks on `w:tab`/`w:br`.
+///
+/// Element names match on the *local* name (prefix-insensitive: `w:t` is
+/// `t`). XML entity references arrive as separate `GeneralRef` events in
+/// quick-xml 0.42; predefined entities and character references are resolved,
+/// anything else stays literal. Malformed XML yields the text parsed so far:
+/// this is best-effort extraction over an untrusted file, not validation.
+fn parse_docx_xml(xml: &[u8]) -> String {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    reader.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut out = String::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                "t" => in_text = true,
+                "tab" => out.push('\t'),
+                "br" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                "p" => out.push_str("\n\n"),
+                "tab" => out.push('\t'),
+                "br" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                "p" => out.push_str("\n\n"),
+                "t" => in_text = false,
+                _ => {}
+            },
+            Ok(Event::Text(t)) if in_text => out.push_str(&t.into_inner()),
+            Ok(Event::CData(c)) if in_text => out.push_str(&c.into_inner()),
+            Ok(Event::GeneralRef(r)) if in_text => {
+                push_xml_reference(&mut out, &r.into_inner());
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Resolve one XML reference body (`amp`, `#65`, `#x41`) into `out`; unknown
+/// named entities stay literal (`&name;`).
+fn push_xml_reference(out: &mut String, reference: &str) {
+    if let Some(digits) = reference.strip_prefix('#') {
+        let (digits, radix) = match digits.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 16),
+            None => (digits, 10),
+        };
+        if let Ok(code) = u32::from_str_radix(digits, radix) {
+            if let Some(c) = char::from_u32(code) {
+                out.push(c);
+            }
+        }
+        return;
+    }
+    match quick_xml::escape::resolve_predefined_entity(reference) {
+        Some(value) => out.push_str(value),
+        None => {
+            out.push('&');
+            out.push_str(reference);
+            out.push(';');
+        }
+    }
+}
+
+/// Cap on the bytes handed to the pdf parser, checked before parsing: the
+/// walker already read the file into memory, so this bounds what the parser
+/// (and its internal stream decompression) is asked to chew on.
+#[cfg(not(target_arch = "wasm32"))]
+const PDF_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Cap on the total extracted pdf text, in characters (the same 8x-budget
+/// multiple as [`HTML_MAX_INPUT_CHARS`]): text past it is dropped, declared.
+#[cfg(not(target_arch = "wasm32"))]
+const PDF_MAX_TEXT_CHARS: usize = SOURCE_CHAR_BUDGET * 8;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Ingestor for PdfIngestor {
+    fn extensions(&self) -> &'static [&'static str] {
+        &["pdf"]
+    }
+
+    fn ingest_bytes(&self, namespace: &str, file: &str, bytes: &[u8]) -> Result<Vec<MemoryInput>> {
+        if bytes.len() as u64 > PDF_MAX_INPUT_BYTES {
+            return Err(Error::InvalidInput(format!(
+                "pdf ingest: `{file}` is {} bytes, over the {PDF_MAX_INPUT_BYTES}-byte cap",
+                bytes.len()
+            )));
+        }
+        // A parser bug on adversarial input is a per-file skip, never an
+        // aborted scan (no-op under `panic = "abort"`).
+        let pages = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+            .map_err(|_| Error::InvalidInput(format!("pdf ingest: parser panicked on `{file}`")))?
+            .map_err(|e| Error::InvalidInput(format!("pdf ingest: `{file}`: {e}")))?;
+        Ok(chunks_from_pages(
+            namespace,
+            file,
+            &pages,
+            PDF_MAX_TEXT_CHARS,
+        ))
+    }
+}
+
+/// Chunk extracted pdf pages keeping the real 1-based page number on every
+/// chunk ([`META_PAGE`]) and capping the total text at `max_chars` (declared
+/// truncation: text past the cap is dropped, later pages included). The chunk
+/// index is global across pages, so keys stay `{file}#{n}` and a re-scan is
+/// idempotent.
+///
+/// Lives outside the [`PdfIngestor`] impl so the page/cap accounting is
+/// testable without going through a parser.
+#[cfg(not(target_arch = "wasm32"))]
+fn chunks_from_pages(
+    namespace: &str,
+    file: &str,
+    pages: &[String],
+    max_chars: usize,
+) -> Vec<MemoryInput> {
+    let mut inputs = Vec::new();
+    let mut remaining = max_chars;
+    let mut chunk_index = 0usize;
+    for (page_index, page) in pages.iter().enumerate() {
+        if remaining == 0 {
+            break;
+        }
+        let text: String = page.chars().take(remaining).collect();
+        remaining -= text.chars().count();
+        for chunk in chunk_text(&text, DEFAULT_TARGET_CHARS, DEFAULT_OVERLAP_CHARS) {
+            let mut input = MemoryInput::new(namespace, chunk_key(file, chunk_index), chunk);
+            stamp_provenance(&mut input, file, chunk_index);
+            input
+                .metadata
+                .insert(META_PAGE.to_string(), Value::Int(page_index as i64 + 1));
+            inputs.push(input);
+            chunk_index += 1;
+        }
+    }
+    inputs
 }
 
 /// Cap on the html input handed to the state machine, in characters.
@@ -1004,19 +1320,30 @@ fn extract_md_code_langs(body: &str) -> Vec<String> {
     langs
 }
 
-/// Built-in registry in the declared cost order: txt → json → csv → md → html.
+/// Built-in registry in the declared cost order: txt → json → csv → md →
+/// html → docx (+ pdf on non-wasm targets).
 ///
 /// A scan accepts a file when ANY ingestor in the registry declares its
-/// extension; extend this list as formats land (pdf → docx still need parser
-/// dependencies, `FIND-1108`).
+/// extension; extend this list as formats land.
 pub fn default_ingestors() -> Vec<Box<dyn Ingestor>> {
-    vec![
+    let registry: Vec<Box<dyn Ingestor>> = vec![
         Box::new(TxtIngestor),
         Box::new(JsonIngestor),
         Box::new(CsvIngestor),
         Box::new(MdIngestor),
         Box::new(HtmlIngestor),
-    ]
+        Box::new(DocxIngestor),
+    ];
+    // `pdf-extract` is host-only (declared under `cfg(not(wasm32))` in
+    // Cargo.toml): wasm builds do not accept `.pdf` instead of shipping a
+    // parser that cannot run there.
+    #[cfg(not(target_arch = "wasm32"))]
+    let registry = {
+        let mut registry = registry;
+        registry.push(Box::new(PdfIngestor));
+        registry
+    };
+    registry
 }
 
 /// Scan `root` for files handled by `ingestors` and produce memory chunks with
@@ -1043,12 +1370,12 @@ pub fn scan_ingestable_sources(
     collect_text_files(
         root,
         &|ext| ingestors.iter().any(|i| i.extensions().contains(&ext)),
-        &mut |file, content| {
+        &mut |file, bytes| {
             let ext = extension_of(&file);
             let Some(ingestor) = ingestors.iter().find(|i| i.extensions().contains(&ext)) else {
                 return true; // accept() already filtered; defensive only
             };
-            match ingestor.ingest(namespace, &file, &content) {
+            match ingestor.ingest_bytes(namespace, &file, &bytes) {
                 Ok(chunks) => {
                     for chunk in chunks {
                         let len = chunk.payload.chars().count();
@@ -1136,6 +1463,23 @@ mod tests {
         assert_eq!(inputs[0].payload, "hello world");
         assert_eq!(inputs[0].key, "notes/a.txt#0");
         assert_eq!(provenance(&inputs[0]), ("notes/a.txt".to_string(), 0, 0));
+    }
+
+    #[test]
+    fn ingest_bytes_default_decodes_utf8_and_rejects_binary() {
+        // FIND-1108 RED-before-fix: `ingest_bytes` did not exist, so this test
+        // could not compile against the old trait (the seam is the fix).
+        let inputs = TxtIngestor
+            .ingest_bytes("docs", "a.txt", b"hello bytes")
+            .expect("utf-8 bytes");
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].payload, "hello bytes");
+        assert_eq!(provenance(&inputs[0]), ("a.txt".to_string(), 0, 0));
+
+        let err = TxtIngestor
+            .ingest_bytes("docs", "bin.txt", &[0xFF, 0xFE, 0xFD])
+            .expect_err("non-UTF-8 with a text-only ingestor is a per-file error");
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
     }
 
     #[test]
@@ -1723,25 +2067,248 @@ Fast streaming ingestion.
     }
 
     #[test]
-    fn default_registry_dispatches_html_and_rejects_pdf_docx() {
-        assert!(HtmlIngestor.extensions().contains(&"html"));
-        assert!(HtmlIngestor.extensions().contains(&"htm"));
-
-        let root = temp_root();
-        write(root.path(), "page.html", "<p>from html</p>");
-        write(root.path(), "page.htm", "<p>from htm</p>");
-        write(root.path(), "report.pdf", "%PDF-1.7 text-ish");
-        write(root.path(), "report.docx", "PK zip-ish");
-
-        let inputs =
-            scan_ingestable_sources(root.path(), "docs", &default_ingestors()).expect("scan");
-
-        let keys: Vec<&str> = inputs.iter().map(|i| i.key.as_str()).collect();
-        assert!(keys.contains(&"page.html#0"), "{keys:?}");
-        assert!(keys.contains(&"page.htm#0"), "{keys:?}");
+    fn default_registry_declares_text_html_and_binary_formats() {
+        let extensions: Vec<&str> = default_ingestors()
+            .iter()
+            .flat_map(|i| i.extensions().iter().copied())
+            .collect();
+        for ext in [
+            "txt", "json", "jsonl", "csv", "md", "markdown", "html", "htm", "docx",
+        ] {
+            assert!(extensions.contains(&ext), "missing {ext}: {extensions:?}");
+        }
+        // pdf-extract is host-only: wasm builds must not advertise `.pdf`.
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(extensions.contains(&"pdf"), "{extensions:?}");
+        #[cfg(target_arch = "wasm32")]
         assert!(
-            !keys.iter().any(|k| k.contains("report.")),
-            "pdf/docx stay unaccepted until a parser dep is approved: {keys:?}"
+            !extensions.contains(&"pdf"),
+            "pdf is host-only: {extensions:?}"
         );
+    }
+
+    // ── FIND-1108: ingest_bytes + docx ──
+
+    /// Build a minimal OOXML package in memory: the one entry the docx
+    /// ingestor reads plus a filler entry, deflated like a real docx.
+    fn build_docx(document_xml: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("[Content_Types].xml", options)
+                .expect("start filler");
+            zip.write_all(b"<Types/>").expect("write filler");
+            zip.start_file(DOCX_DOCUMENT_XML, options)
+                .expect("start document");
+            zip.write_all(document_xml.as_bytes())
+                .expect("write document");
+            zip.finish().expect("finish zip");
+        }
+        buf
+    }
+
+    #[test]
+    fn docx_ingestor_extracts_paragraph_text_with_provenance() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><w:document xmlns:w="x"><w:body>"#,
+            "<w:p><w:r><w:t>First &amp; second</w:t></w:r></w:p>",
+            "<w:p><w:r><w:t>A&#66;C</w:t></w:r><w:r><w:t> tail</w:t></w:r></w:p>",
+            "</w:body></w:document>",
+        );
+        let inputs = DocxIngestor
+            .ingest_bytes("docs", "report.docx", &build_docx(xml))
+            .expect("docx ingest");
+        assert_eq!(inputs.len(), 1);
+        assert!(
+            inputs[0].payload.contains("First & second"),
+            "entities resolved, runs concatenated: {}",
+            inputs[0].payload
+        );
+        assert!(
+            inputs[0].payload.contains("ABC tail"),
+            "character references resolved across runs: {}",
+            inputs[0].payload
+        );
+        assert_eq!(provenance(&inputs[0]), ("report.docx".to_string(), 0, 0));
+    }
+
+    #[test]
+    fn docx_zip_bomb_is_rejected_before_decompression() {
+        // 1 KiB of repeated text deflates to a handful of bytes; a 512-byte
+        // entry cap must reject it from the central directory, never inflating.
+        let docx = build_docx(&format!("<w:p><w:t>{}</w:t></w:p>", "a".repeat(1024)));
+        let caps = DocxCaps {
+            max_entry: 512,
+            max_total: 4_096,
+            max_entries: 16,
+        };
+        let err = extract_docx_text_capped(&docx, caps).expect_err("entry over the cap");
+        assert!(
+            err.to_string().contains("decompression bomb guard"),
+            "{err}"
+        );
+
+        // The total cap fires the same guard even when every entry fits.
+        let caps = DocxCaps {
+            max_entry: 4_096,
+            max_total: 600,
+            max_entries: 16,
+        };
+        let err = extract_docx_text_capped(&docx, caps).expect_err("total over the cap");
+        assert!(
+            err.to_string().contains("decompression bomb guard"),
+            "{err}"
+        );
+
+        // The archive itself is capped before the central directory is parsed.
+        let caps = DocxCaps {
+            max_entry: 4_096,
+            max_total: 8,
+            max_entries: 16,
+        };
+        let err = extract_docx_text_capped(&docx, caps).expect_err("input over the cap");
+        assert!(err.to_string().contains("byte cap"), "{err}");
+    }
+
+    #[test]
+    fn docx_missing_document_xml_is_a_per_file_error() {
+        use std::io::Write;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file("other.txt", zip::write::SimpleFileOptions::default())
+                .expect("start");
+            zip.write_all(b"x").expect("write");
+            zip.finish().expect("finish");
+        }
+        let err = DocxIngestor
+            .ingest_bytes("docs", "bad.docx", &buf)
+            .expect_err("no document.xml");
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+        assert!(err.to_string().contains(DOCX_DOCUMENT_XML), "{err}");
+    }
+
+    #[test]
+    fn docx_malformed_archive_or_xml_never_panics() {
+        let err = DocxIngestor
+            .ingest_bytes("docs", "fake.docx", b"PK not really a zip")
+            .expect_err("not a zip");
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+
+        let inputs = DocxIngestor
+            .ingest_bytes(
+                "docs",
+                "broken.docx",
+                &build_docx("<w:p><w:t>kept</w:t></w:r><broken"),
+            )
+            .expect("best-effort text");
+        assert!(
+            inputs[0].payload.contains("kept"),
+            "the text parsed before the malformed tail survives: {}",
+            inputs[0].payload
+        );
+    }
+
+    // ── FIND-1108: pdf ──
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pdf_page_chunks_keep_real_page_numbers_and_cap_text() {
+        let pages = vec!["page one".to_string(), "page two".to_string()];
+        let inputs = chunks_from_pages("docs", "a.pdf", &pages, 1_000);
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(provenance(&inputs[0]), ("a.pdf".to_string(), 1, 0));
+        assert_eq!(inputs[0].key, "a.pdf#0");
+        assert_eq!(provenance(&inputs[1]), ("a.pdf".to_string(), 2, 1));
+        assert_eq!(inputs[1].key, "a.pdf#1");
+
+        // The cap drops text (and later pages) once exhausted, declared.
+        let capped = chunks_from_pages("docs", "a.pdf", &pages, 5);
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].payload, "page", "the chunker trims the cut");
+        assert_eq!(provenance(&capped[0]).1, 1);
+    }
+
+    /// Minimal valid multi-page PDF (uncompressed content streams, Helvetica),
+    /// with a correct xref table computed from the actual byte offsets.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn build_pdf(pages: &[&str]) -> Vec<u8> {
+        // Object 1 = catalog, 2 = pages, 3 = font, then per page: page, content.
+        let page_ids: Vec<usize> = (0..pages.len()).map(|i| 4 + i * 2).collect();
+        let kids = page_ids
+            .iter()
+            .map(|id| format!("{id} 0 R"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        for (i, text) in pages.iter().enumerate() {
+            let content = format!("BT /F1 24 Tf 72 700 Td ({text}) Tj ET");
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                page_ids[i] + 1
+            ));
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, obj) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{obj}\nendobj\n", i + 1));
+        }
+        let xref_start = out.len();
+        out.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            out.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_start}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        out.into_bytes()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pdf_ingestor_extracts_text_with_real_page_numbers() {
+        let pdf = build_pdf(&["Hello page one", "Hello page two"]);
+        let inputs = PdfIngestor
+            .ingest_bytes("docs", "report.pdf", &pdf)
+            .expect("pdf ingest");
+        assert_eq!(inputs.len(), 2, "one chunk per tiny page: {inputs:?}");
+        assert!(
+            inputs[0].payload.contains("Hello page one"),
+            "{}",
+            inputs[0].payload
+        );
+        assert_eq!(provenance(&inputs[0]), ("report.pdf".to_string(), 1, 0));
+        assert!(
+            inputs[1].payload.contains("Hello page two"),
+            "{}",
+            inputs[1].payload
+        );
+        assert_eq!(provenance(&inputs[1]), ("report.pdf".to_string(), 2, 1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pdf_malformed_input_is_a_per_file_error_not_a_panic() {
+        let err = PdfIngestor
+            .ingest_bytes("docs", "broken.pdf", b"%PDF-1.4 not really a pdf")
+            .expect_err("unparseable pdf");
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
     }
 }

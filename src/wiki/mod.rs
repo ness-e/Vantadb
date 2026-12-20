@@ -24,9 +24,11 @@ pub mod state;
 pub mod store;
 
 pub use chunker::{chunk_text, DEFAULT_OVERLAP_CHARS, DEFAULT_TARGET_CHARS};
+#[cfg(not(target_arch = "wasm32"))]
+pub use ingestors::PdfIngestor;
 pub use ingestors::{
-    default_ingestors, scan_ingestable_sources, CsvIngestor, HtmlIngestor, Ingestor, JsonIngestor,
-    MdIngestor, TxtIngestor, META_CHUNK, META_PAGE, META_SOURCE,
+    default_ingestors, scan_ingestable_sources, CsvIngestor, DocxIngestor, HtmlIngestor, Ingestor,
+    JsonIngestor, MdIngestor, TxtIngestor, META_CHUNK, META_PAGE, META_SOURCE,
 };
 pub use sources::{scan_local_sources, SourceFile, SOURCE_CHAR_BUDGET};
 pub use state::WikiState;

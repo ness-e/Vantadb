@@ -12,11 +12,12 @@
 //! - `scan_local_sources` hands the chunker plain text: the registry renders
 //!   each format (html stripped) before the budget (`FIND-1109`)
 //! - deterministic keys `{rel_path}#{chunk}` → re-scan is idempotent
-//! - html is accepted natively (no parser dep); pdf/docx are not accepted until
-//!   a Gate D approves their parser dependencies (`FIND-1108`)
+//! - html is accepted natively (no parser dep); pdf (`pdf-extract`, host only)
+//!   and docx (`zip` + `quick-xml`) ingest through `ingest_bytes` (`FIND-1108`)
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 use tempfile::tempdir;
@@ -28,6 +29,14 @@ use vantadb::wiki::{
 use vantadb::{Embedded, MemoryInput, MemorySearchRequest, Value};
 
 fn write(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("mkdir parent");
+    }
+    fs::write(path, content).expect("write source");
+}
+
+fn write_bytes(root: &Path, rel: &str, content: &[u8]) {
     let path = root.join(rel);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("mkdir parent");
@@ -218,7 +227,7 @@ fn scan_respects_source_char_budget_and_declares_truncation() {
 }
 
 #[test]
-fn html_sources_are_scanned_and_pdf_docx_are_not() {
+fn html_and_binary_sources_are_scanned_with_their_own_provenance() {
     let root = tempdir().expect("tempdir");
     write(
         root.path(),
@@ -226,18 +235,29 @@ fn html_sources_are_scanned_and_pdf_docx_are_not() {
         "<html><head><title>Index</title></head><body><p>needle-topic &amp; more</p></body></html>",
     );
     write(root.path(), "pages/legacy.htm", "<p>htm is html too</p>");
-    write(root.path(), "docs/report.pdf", "%PDF-1.7 text-ish");
-    write(root.path(), "docs/report.docx", "PK zip-ish");
+    write_bytes(
+        root.path(),
+        "docs/report.pdf",
+        &build_pdf(&["First page body", "Second page body"]),
+    );
+    write_bytes(
+        root.path(),
+        "docs/report.docx",
+        &build_docx(&["Docx paragraph one", "Docx paragraph two"]),
+    );
 
     let inputs = scan_ingestable_sources(root.path(), "docs", &default_ingestors()).expect("scan");
 
     let keys: BTreeSet<&str> = inputs.iter().map(|i| i.key.as_str()).collect();
     assert!(keys.contains("pages/index.html#0"), "{keys:?}");
     assert!(keys.contains("pages/legacy.htm#0"), "{keys:?}");
+    assert!(keys.contains("docs/report.pdf#0"), "{keys:?}");
     assert!(
-        !keys.iter().any(|k| k.contains("report.")),
-        "pdf/docx stay unaccepted until a parser dep is approved: {keys:?}"
+        keys.contains("docs/report.pdf#1"),
+        "each pdf page is its own chunk: {keys:?}"
     );
+    assert!(keys.contains("docs/report.docx#0"), "{keys:?}");
+
     let index = inputs
         .iter()
         .find(|i| i.key == "pages/index.html#0")
@@ -248,6 +268,113 @@ fn html_sources_are_scanned_and_pdf_docx_are_not() {
         index.payload
     );
     assert_eq!(meta_str(index, "title").as_deref(), Some("Index"));
+
+    // Real, 1-based page numbers, not the 0 of pageless formats.
+    let pdf_pages: Vec<i64> = inputs
+        .iter()
+        .filter(|i| i.key.starts_with("docs/report.pdf"))
+        .map(|i| meta_int(i, "page").expect("pdf page metadata"))
+        .collect();
+    assert_eq!(pdf_pages, vec![1, 2]);
+
+    let docx = inputs
+        .iter()
+        .find(|i| i.key == "docs/report.docx#0")
+        .expect("docx chunk");
+    assert!(
+        docx.payload.contains("Docx paragraph one"),
+        "{}",
+        docx.payload
+    );
+    assert_eq!(meta_int(docx, "page"), Some(0), "docx has no pagination");
+}
+
+#[test]
+fn malformed_binary_sources_are_skipped_not_fatal() {
+    let root = tempdir().expect("tempdir");
+    write(root.path(), "keep.txt", "real content");
+    write_bytes(
+        root.path(),
+        "docs/broken.pdf",
+        b"%PDF-1.4 definitely not a pdf",
+    );
+    write_bytes(root.path(), "docs/broken.docx", b"PK not really a zip");
+
+    let inputs = scan_ingestable_sources(root.path(), "docs", &default_ingestors()).expect("scan");
+
+    let keys: BTreeSet<&str> = inputs.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(keys.into_iter().collect::<Vec<_>>(), vec!["keep.txt#0"]);
+}
+
+/// Minimal valid multi-page PDF (uncompressed content streams, Helvetica),
+/// with a correct xref table computed from the actual byte offsets. Carries
+/// the conventional binary comment after the header so it is not UTF-8 text
+/// (a real pdf is binary; `scan_local_sources` decodes UTF-8 and must skip it).
+fn build_pdf(pages: &[&str]) -> Vec<u8> {
+    // Object 1 = catalog, 2 = pages, 3 = font, then per page: page, content.
+    let page_ids: Vec<usize> = (0..pages.len()).map(|i| 4 + i * 2).collect();
+    let kids = page_ids
+        .iter()
+        .map(|id| format!("{id} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    for (i, text) in pages.iter().enumerate() {
+        let content = format!("BT /F1 24 Tf 72 700 Td ({text}) Tj ET");
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            page_ids[i] + 1
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    // `%` + high bytes: a valid pdf comment, invalid UTF-8 (the Adobe convention).
+    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, obj) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{obj}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref_start = out.len();
+    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for offset in offsets {
+        tail.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    tail.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_start}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    out.extend_from_slice(tail.as_bytes());
+    out
+}
+
+/// Minimal OOXML package: the entry the docx ingestor reads, deflated.
+fn build_docx(paragraphs: &[&str]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("word/document.xml", options)
+            .expect("start document");
+        let body: String = paragraphs
+            .iter()
+            .map(|p| format!("<w:p><w:r><w:t>{p}</w:t></w:r></w:p>"))
+            .collect();
+        zip.write_all(
+            format!("<w:document xmlns:w=\"x\"><w:body>{body}</w:body></w:document>").as_bytes(),
+        )
+        .expect("write document");
+        zip.finish().expect("finish zip");
+    }
+    buf
 }
 
 /// FIND-1109: `scan_local_sources` is the wiki worker's entry point
@@ -285,6 +412,26 @@ fn scan_local_sources_hands_plain_text_to_the_chunker() {
         !content.contains("gone"),
         "comment must not reach the chunker: {content}"
     );
+}
+
+/// FIND-1108: the text-only scan keeps its contract even now that the registry
+/// accepts binary document formats: a pdf/docx is not UTF-8, so it is skipped
+/// here (the byte path is `scan_ingestable_sources`).
+#[test]
+fn scan_local_sources_skips_binary_pdf_docx() {
+    let root = tempdir().expect("tempdir");
+    write(root.path(), "keep.md", "text");
+    write_bytes(root.path(), "docs/a.pdf", &build_pdf(&["hidden pdf body"]));
+    write_bytes(
+        root.path(),
+        "docs/b.docx",
+        &build_docx(&["hidden docx body"]),
+    );
+
+    let files = scan_local_sources(root.path()).expect("scan");
+
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].rel_path, "keep.md");
 }
 
 #[test]

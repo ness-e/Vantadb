@@ -156,6 +156,8 @@ ring = { version = "0.17", optional = true }
 bip39 = { version = "3.0.0", optional = true, features = ["zeroize"] }
 ahash = "0.8.12"
 croaring = { version = "2.6.0", optional = true }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+quick-xml = "0.42.0"
 
 [features]
 default = ["cli", "fjall", "memmap2", "fs2", "roaring"]
@@ -248,6 +250,9 @@ mach2 = "0.7"
 # unification) → listed under `[package.metadata.cargo-machete]` below.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pdf-extract = "0.12.1"
 [dev-dependencies]
 fs2 = { workspace = true }
 tokio = { workspace = true, features = [
