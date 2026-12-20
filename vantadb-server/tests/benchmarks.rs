@@ -156,8 +156,12 @@ async fn bench_throughput_concurrent_inserts() {
         let url = format!("{}/api/v2/query", ctx.base);
         let counter = ctx.counter.clone();
         handles.push(tokio::spawn(async move {
+            // Per-request latencies collected inside the task: the p99 is of
+            // the requests themselves, not of the task wall-time.
+            let mut latencies = Vec::with_capacity(REQS_PER_TASK);
             for _ in 0..REQS_PER_TASK {
                 let body = make_insert_body(&counter);
+                let req_start = Instant::now();
                 let resp = c
                     .post(&url)
                     .header("content-type", "application/json")
@@ -165,15 +169,20 @@ async fn bench_throughput_concurrent_inserts() {
                     .send()
                     .await
                     .unwrap();
+                latencies.push(req_start.elapsed().as_secs_f64() * 1000.0);
                 assert_eq!(resp.status(), 200);
             }
+            latencies
         }));
     }
+    let mut latencies = Vec::with_capacity(TOTAL);
     for h in handles {
-        h.await.unwrap();
+        latencies.extend(h.await.unwrap());
     }
     let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(latencies.len(), TOTAL, "one latency sample per request");
 
+    let (min, max, p50, p95, p99) = percentiles(latencies);
     print_separator();
     println!(
         "  BENCH: Throughput ({} concurrent × {} req)",
@@ -183,6 +192,15 @@ async fn bench_throughput_concurrent_inserts() {
     println!("  total:     {} requests", TOTAL);
     println!("  elapsed:   {:.3} s", elapsed);
     println!("  throughput: {:.0} req/s", TOTAL as f64 / elapsed);
+    println!(
+        "  per-request latency (client-observed, {} samples):",
+        TOTAL
+    );
+    println!("  min:  {:.3} ms", min);
+    println!("  p50:  {:.3} ms", p50);
+    println!("  p95:  {:.3} ms", p95);
+    println!("  p99:  {:.3} ms", p99);
+    println!("  max:  {:.3} ms", max);
     println!();
 }
 
