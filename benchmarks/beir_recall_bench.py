@@ -16,10 +16,29 @@ index fidelity + speed on vector datasets (its `recall_at_k` compares
 approximate search against exact kNN). This harness measures retrieval quality
 vs qrels and ALSO reports index fidelity vs exact kNN as a secondary number.
 
+FIND-679 adds two profiles on top of the SciFact comparison:
+  - `--dataset local-mixed`: a LOCAL composite corpus >10K docs, multi-domain
+    (scientific claims from SciFact + conversational-memory chunks from
+    `evals/data/longmemeval_s_subset.json`). qrels exist for SciFact only and
+    that is declared in the report: the extra docs are unjudged, never
+    "assumed irrelevant" for an MTEB score. This is NOT a BEIR/MTEB dataset
+    and its numbers are not comparable with the MTEB leaderboard.
+  - metadata filtering: every doc carries nested equality buckets
+    (`bucket`=1 %, `bucket5`=5 %, `bucket10`=10 %, `bucket50`=50 %) and the
+    VantaDB engine is profiled at each selectivity with QPS, p50/p99 and
+    recall@k (qrels restricted to the filtered set) + index-recall vs exact
+    filtered kNN.
+  - `--streaming`: `put_batch_raw` interleaved with filtered queries, so QPS
+    under a growing index is measured (recall is NOT computed there: the
+    corpus is partial by construction).
+
 Reproduce (Regla 11):
   .venv/Scripts/python benchmarks/beir_recall_bench.py \
       --dataset scifact --split test --model all-MiniLM-L6-v2 \
       --k 10 --engines vanta,sqlite-vec --seed 42
+  .venv/Scripts/python benchmarks/beir_recall_bench.py \
+      --dataset local-mixed --engines vanta --streaming \
+      --json-output metricas/benchmarks/beir_local_mixed_report.json
 
 Self-test (offline — no network, no models, no engine):
   .venv/Scripts/python benchmarks/beir_recall_bench.py --self-test
@@ -98,7 +117,32 @@ DATASETS = {
         "license": "cc-by-nc-4.0",
         "reference": "https://github.com/allenai/scifact",
     },
+    # FIND-679: LOCAL composite corpus (>10K docs, multi-domain). The corpus is
+    # SciFact's plus chunks of the committed LongMemEval subset; queries and
+    # qrels stay SciFact's (the only judged data we have). No extra download:
+    # both sources are already in the repo / cache.
+    "local-mixed": {
+        "base": "scifact",
+        "extra_corpus": os.path.join("evals", "data", "longmemeval_s_subset.json"),
+        "chunk_chars": 200,
+        "license": "mixed: scifact cc-by-nc-4.0 + longmemeval CC-BY-SA-4.0",
+        "reference": "local composite (NOT a BEIR/MTEB dataset)",
+        "qrels_source": "scifact/test only (extra corpus docs are unjudged)",
+    },
 }
+
+# FIND-679: nested equality buckets. `search(filters=...)` in the Python SDK
+# goes through py_dict_to_metadata (vantadb-python/src/convert.rs:745) which is
+# an equality map field->value, so each selectivity level needs its own field.
+BUCKET_LEVELS = (
+    ("1pct", "bucket", 100),
+    ("5pct", "bucket5", 20),
+    ("10pct", "bucket10", 10),
+    ("50pct", "bucket50", 2),
+)
+FILTER_LEVELS = tuple(name for name, _, _ in BUCKET_LEVELS) + ("100pct",)
+# Streaming profile: queries interleaved with ingest use this filter.
+STREAM_FILTER = {"bucket10": "b0"}
 
 MODELS = {
     "all-MiniLM-L6-v2": {
@@ -132,6 +176,14 @@ def _download(url, path):
 
 def ensure_dataset(dataset, split, dataset_dir):
     spec = DATASETS[dataset]
+    if "base" in spec:
+        # Composite local dataset: the base dataset's cached files + one local
+        # extra-corpus file. Nothing else is downloaded.
+        paths = ensure_dataset(spec["base"], split, dataset_dir)
+        extra = spec["extra_corpus"]
+        if not os.path.exists(extra):
+            raise SystemExit(f"ERROR: local corpus source not found: {extra}")
+        return {**paths, "extra_corpus": extra}
     if split not in spec["qrels"]:
         raise SystemExit(f"ERROR: split '{split}' not available for '{dataset}' (have: {list(spec['qrels'])})")
     base = os.path.join(dataset_dir, dataset)
@@ -161,10 +213,39 @@ def load_jsonl(path):
     return rows
 
 
+def longmemeval_docs(path, chunk_chars):
+    """Extra corpus docs from the committed LongMemEval subset (FIND-679).
+
+    Each message content is split into fixed-size chunks (deterministic, no
+    overlap) so the composite corpus crosses 10K docs; ids are stable
+    (`lme-<entry>-<session>-<message>-<chunk>`) and carry no qrels.
+    """
+    with open(path, encoding="utf-8") as fh:
+        entries = json.load(fh)
+    docs = []
+    for e_i, entry in enumerate(entries):
+        for s_i, session in enumerate(entry.get("haystack_sessions") or []):
+            for m_i, msg in enumerate(session):
+                text = (msg.get("content") or "").strip()
+                for c_i, start in enumerate(range(0, len(text), chunk_chars)):
+                    chunk = text[start : start + chunk_chars].strip()
+                    if chunk:
+                        docs.append({
+                            "_id": f"lme-{e_i}-{s_i}-{m_i}-{c_i}",
+                            "title": "",
+                            "text": chunk,
+                        })
+    return docs
+
+
 def load_beir(dataset, split, dataset_dir):
     """Returns corpus (list of dicts), queries (list), qrels {qid: set(cids)}, sha256 per file."""
     paths = ensure_dataset(dataset, split, dataset_dir)
     corpus = load_jsonl(paths["corpus"])
+    if "extra_corpus" in paths:
+        extra = longmemeval_docs(paths["extra_corpus"], DATASETS[dataset]["chunk_chars"])
+        corpus = corpus + extra
+        print(f"Local composite corpus: {len(corpus) - len(extra)} base + {len(extra)} local docs")
     queries = load_jsonl(paths["queries"])
     qrels_rows = load_jsonl(paths["qrels"])
     qrels = {}
@@ -194,6 +275,73 @@ def sample_queries(queries, limit, seed):
     rng = random.Random(seed)
     idx = sorted(rng.sample(range(len(queries)), limit))
     return [queries[i] for i in idx], limit
+
+
+# ---------------------------------------------------------------------------
+# 2b. Filtered-search profile (FIND-679) — pure helpers, self-tested offline
+# ---------------------------------------------------------------------------
+
+def bucket_metadata(i):
+    """Per-doc metadata carrying every selectivity bucket (nested by modulus)."""
+    meta = {"idx": i}
+    for _, field, modulus in BUCKET_LEVELS:
+        meta[field] = f"b{i % modulus}"
+    return meta
+
+
+def filter_spec(level):
+    """Equality filter for a level name (`100pct` -> None = no filter)."""
+    for name, field, _ in BUCKET_LEVELS:
+        if name == level:
+            return {field: "b0"}
+    return None
+
+
+def matched_indices(level, n):
+    """Corpus indices passing the level's equality filter (the filter's truth)."""
+    spec = filter_spec(level)
+    if spec is None:
+        return list(range(n))
+    modulus = next(m for name, _, m in BUCKET_LEVELS if name == level)
+    ((field, value),) = spec.items()
+    return [i for i in range(n) if f"b{i % modulus}" == value]
+
+
+def qps_from_ms(latencies_ms):
+    """Serial queries per second from a latency sample (1 / mean latency)."""
+    return 1000.0 / statistics.mean(latencies_ms) if latencies_ms else 0.0
+
+
+def summary_bench_id(dataset):
+    """Stable id of a dataset's cells in the versioned summary artifact."""
+    return f"beir_{dataset}"
+
+
+
+def latency_cells(latencies_ms):
+    """The latency block shared by the filtered and streaming profiles."""
+    return {
+        "query_n": len(latencies_ms),
+        "query_mean_ms": round(statistics.mean(latencies_ms), 3),
+        "query_p50_ms": round(statistics.median(latencies_ms), 3),
+        "query_p99_ms": round(float(np.percentile(latencies_ms, 99)), 3),
+        "qps": round(qps_from_ms(latencies_ms), 1),
+    }
+
+
+def exact_filtered_knn(corpus_vecs, query_vecs, allowed_idx, top_k):
+    """Exact cosine kNN restricted to `allowed_idx` (the filtered ceiling)."""
+    if not allowed_idx:
+        return [[] for _ in query_vecs]
+    sub = corpus_vecs[allowed_idx]
+    k_eff = min(top_k, len(sub))
+    preds = []
+    for q in query_vecs:
+        sims = sub @ q
+        idx = np.argpartition(-sims, k_eff - 1)[:k_eff]
+        preds.append([allowed_idx[j] for j in idx[np.argsort(-sims[idx])].tolist()])
+    return preds
+
 
 
 # ---------------------------------------------------------------------------
@@ -269,8 +417,68 @@ def exact_knn(corpus_vecs, query_vecs, top_k):
     return preds, query_ms, 0.0
 
 
-def bench_vanta(corpus_vecs, query_vecs, top_k, workdir, batch_size=999):
-    """VantaDB via Python SDK. Keys are doc-<corpus_index>."""
+def _hit_indices(hits):
+    """Corpus indices from SearchHits whose keys are `doc-<index>`."""
+    row = []
+    for hit in hits:
+        try:
+            key = hit.key if hasattr(hit, "key") else hit.get("key", "")
+            row.append(int(str(key).split("-")[1]))
+        except (ValueError, IndexError, AttributeError):
+            continue
+    return row
+
+
+def filtered_profile(db, namespace, corpus_vecs, query_vecs, relevant_idx, top_k, k=10):
+    """QPS + recall under metadata-equality filters at 1/5/10/50/100 % (FIND-679).
+
+    Per level:
+      - `matched_docs` from the bucket scheme itself (the filter's truth);
+      - serial query latency block (mean/p50/p99 + QPS);
+      - recall@k vs qrels RESTRICTED to relevant docs passing the filter
+        (queries left with no judged doc are skipped and counted);
+      - index-recall@k vs exact filtered kNN (the filter's own ceiling).
+    """
+    out = {}
+    k = min(k, top_k)
+    for level in FILTER_LEVELS:
+        allowed = matched_indices(level, len(corpus_vecs))
+        flt = filter_spec(level)
+        latencies, preds = [], []
+        for q in query_vecs:
+            t1 = time.perf_counter()
+            hits = db.search(
+                namespace=namespace,
+                query_vector=q.tolist(),
+                top_k=top_k,
+                distance_metric="cosine",
+                filters=flt,
+            )
+            latencies.append((time.perf_counter() - t1) * 1000.0)
+            preds.append(_hit_indices(hits))
+        exact = exact_filtered_knn(corpus_vecs, query_vecs, allowed, top_k)
+        relevant = [rel & set(allowed) for rel in relevant_idx]
+        out[level] = {
+            "filter": flt or {},
+            "matched_docs": len(allowed),
+            "matched_pct": round(100.0 * len(allowed) / len(corpus_vecs), 2),
+            **latency_cells(latencies),
+            "recall_at_k_qrels": round(recall_at_k(preds, relevant, k), 4),
+            "judged_queries": sum(1 for rel in relevant if rel),
+            "index_recall_at_k": round(index_recall_at_k(preds, exact, k), 4),
+            "retrieved_per_query": round(float(np.mean([len(p) for p in preds])), 1),
+        }
+    return out
+
+
+def bench_vanta(corpus_vecs, query_vecs, top_k, workdir, relevant_idx, filter_levels=True,
+                streaming=False, batch_size=999):
+    """VantaDB via Python SDK. Keys are doc-<corpus_index>.
+
+    Returns (predictions, query_ms, ingest_s, filtered, stream). `filtered` is
+    the metadata-filter profile (FIND-679) and `stream` the ingest/query
+    interleave profile (None unless streaming).
+    """
     import vantadb
 
     db_path = os.path.join(workdir, "vanta_db")
@@ -279,39 +487,63 @@ def bench_vanta(corpus_vecs, query_vecs, top_k, workdir, batch_size=999):
     namespace = "beir-bench"
     keys = [f"doc-{i}" for i in range(len(corpus_vecs))]
     payloads = [""] * len(corpus_vecs)
-    metadatas = [{"idx": i} for i in range(len(corpus_vecs))]
+    metadatas = [bucket_metadata(i) for i in range(len(corpus_vecs))]
 
     t0 = time.perf_counter()
     db = vantadb.Client(db_path)
     chunk = max(1, min(batch_size, 999))  # < 1000: InsertMode::Auto incremental threshold
-    for i in range(0, len(corpus_vecs), chunk):
+    # Streaming: smaller insert chunks so enough queries interleave with ingest.
+    step = max(1, min(chunk, 256)) if streaming else chunk
+    stream_ms = []
+    for i in range(0, len(corpus_vecs), step):
         db.put_batch_raw(
-            vectors=corpus_vecs[i : i + chunk],
-            keys=keys[i : i + chunk],
-            payloads=payloads[i : i + chunk],
-            metadatas=metadatas[i : i + chunk],
-            namespaces=[namespace] * len(keys[i : i + chunk]),
+            vectors=corpus_vecs[i : i + step],
+            keys=keys[i : i + step],
+            payloads=payloads[i : i + step],
+            metadatas=metadatas[i : i + step],
+            namespaces=[namespace] * len(keys[i : i + step]),
         )
+        if streaming:
+            q = query_vecs[(i // step) % len(query_vecs)]
+            t1 = time.perf_counter()
+            db.search(
+                namespace=namespace,
+                query_vector=q.tolist(),
+                top_k=top_k,
+                distance_metric="cosine",
+                filters=STREAM_FILTER,
+            )
+            stream_ms.append((time.perf_counter() - t1) * 1000.0)
+    ingest_s = time.perf_counter() - t0
     db.flush()
     db.rebuild_index()
-    ingest_s = time.perf_counter() - t0
 
     query_ms, preds = [], []
     for q in query_vecs:
         t1 = time.perf_counter()
         hits = db.search(namespace=namespace, query_vector=q.tolist(), top_k=top_k, distance_metric="cosine")
         query_ms.append((time.perf_counter() - t1) * 1000.0)
-        row = []
-        for hit in hits:
-            try:
-                key = hit.key if hasattr(hit, "key") else hit.get("key", "")
-                row.append(int(str(key).split("-")[1]))
-            except (ValueError, IndexError, AttributeError):
-                continue
-        preds.append(row)
+        preds.append(_hit_indices(hits))
+
+    filtered = (
+        filtered_profile(db, namespace, corpus_vecs, query_vecs, relevant_idx, top_k)
+        if filter_levels
+        else None
+    )
+    stream = None
+    if streaming:
+        stream = {
+            "filter": STREAM_FILTER,
+            "insert_chunk": step,
+            "wall_ingest_s": round(ingest_s, 3),
+            "note": "queries interleaved with put_batch_raw on a growing index; "
+                    "wall_ingest_s includes the query time; recall is not computed (partial corpus)",
+            **latency_cells(stream_ms),
+        }
     db.close()
     shutil.rmtree(db_path, ignore_errors=True)
-    return preds, query_ms, ingest_s
+    return preds, query_ms, ingest_s, filtered, stream
+
 
 
 def bench_sqlite_vec(corpus_vecs, query_vecs, top_k, workdir):
@@ -392,8 +624,8 @@ def ndcg_at_k(preds, relevant_per_query, k):
     return float(np.mean(vals)) if vals else 0.0
 
 
-def summarize(name, preds, query_ms, ingest_s, relevant, exact_preds, k_values, top_k):
-    return {
+def summarize(name, preds, query_ms, ingest_s, relevant, exact_preds, k_values, top_k, extra=None):
+    row = {
         "engine": name,
         "ingest_s": round(ingest_s, 3),
         "query_p50_ms": round(statistics.median(query_ms), 3),
@@ -403,6 +635,10 @@ def summarize(name, preds, query_ms, ingest_s, relevant, exact_preds, k_values, 
         "index_recall_at_k": {str(k): round(index_recall_at_k(preds, exact_preds, k), 4) for k in k_values if k <= top_k},
         "retrieved_per_query": round(float(np.mean([len(p) for p in preds])), 1),
     }
+    if extra:
+        row.update({key: value for key, value in extra.items() if value is not None})
+    return row
+
 
 
 # ---------------------------------------------------------------------------
@@ -497,6 +733,13 @@ def run_self_test():
           and cells["engines"]["e1"]["ndcg@10"] == 0.4)
     blob = json.dumps(cells)
     check("summary drops latencies/ingest", not any(k in blob for k in ("ingest", "p50", "p99")))
+    fake_report["results"][0]["filtered"] = {
+        "10pct": {"filter": {"bucket10": "b0"}, "matched_pct": 10.0,
+                  "recall_at_k_qrels": 0.25, "index_recall_at_k": 0.5, "qps": 999.0},
+    }
+    cells_filtered = summary_cells(fake_report)
+    check("summary keeps filtered recall", cells_filtered["filtered"]["e1"]["10pct"]["recall"] == 0.25)
+    check("summary drops filtered qps", "qps" not in json.dumps(cells_filtered["filtered"]))
     tmp_summary = tempfile.mkdtemp(prefix="beir_summary_")
     try:
         sp = os.path.join(tmp_summary, "summary.json")
@@ -517,6 +760,67 @@ def run_self_test():
         sys.argv = old_argv
     check("command line redacts absolute paths", abs_out not in cmd and "out.json" in cmd)
 
+    # 6. LongMemEval chunking (FIND-679): deterministic, stable ids, text kept
+    lme = [
+        {"haystack_sessions": [[{"role": "user", "content": "a" * 45}],
+                               [{"role": "assistant", "content": "short"}]]},
+        {"haystack_sessions": [[]]},
+    ]
+    tmp_lme = tempfile.mkdtemp(prefix="beir_lme_")
+    try:
+        lme_p = os.path.join(tmp_lme, "lme.json")
+        with open(lme_p, "w", encoding="utf-8") as fh:
+            json.dump(lme, fh)
+        docs = longmemeval_docs(lme_p, chunk_chars=20)
+        check("lme chunking: deterministic", docs == longmemeval_docs(lme_p, chunk_chars=20))
+        check("lme chunking: ids unique", len({d["_id"] for d in docs}) == len(docs))
+        check("lme chunking: stable ids", [d["_id"] for d in docs] ==
+              ["lme-0-0-0-0", "lme-0-0-0-1", "lme-0-0-0-2", "lme-0-1-0-0"])
+        check("lme chunking: text covered", "".join(d["text"] for d in docs) == "a" * 45 + "short")
+        check("lme chunking: chunk size respected", all(len(d["text"]) <= 20 for d in docs))
+    finally:
+        shutil.rmtree(tmp_lme, ignore_errors=True)
+
+    # 7. bucket metadata: exact selectivity per declared level
+    n_docs = 1000
+    meta = [bucket_metadata(i) for i in range(n_docs)]
+    for level, field, modulus in BUCKET_LEVELS:
+        got = sum(1 for m in meta if m[field] == "b0")
+        check(f"bucket {level}: {got} docs == {n_docs // modulus}", got == n_docs // modulus)
+    check("filter 1pct matches 1%", len(matched_indices("1pct", n_docs)) == 10)
+    check("filter 50pct matches 50%", len(matched_indices("50pct", n_docs)) == 500)
+    check("filter 100pct matches all", len(matched_indices("100pct", n_docs)) == n_docs)
+    check("filter 100pct has no spec", filter_spec("100pct") is None)
+
+    # 8. exact filtered kNN respects the filter (the level's ceiling)
+    rng = np.random.default_rng(7)
+    cvecs = rng.normal(size=(50, 8)).astype(np.float32)
+    cvecs /= np.linalg.norm(cvecs, axis=1, keepdims=True)
+    qvecs = rng.normal(size=(3, 8)).astype(np.float32)
+    qvecs /= np.linalg.norm(qvecs, axis=1, keepdims=True)
+    allowed = [i for i in range(50) if i % 4 == 0]
+    filtered_preds = exact_filtered_knn(cvecs, qvecs, allowed, 5)
+    check("filtered exact kNN respects the filter",
+          all(set(p) <= set(allowed) for p in filtered_preds))
+    check("filtered exact kNN returns k", all(len(p) == 5 for p in filtered_preds))
+    check("filtered exact kNN empty allowed",
+          exact_filtered_knn(cvecs, qvecs, [], 5) == [[] for _ in qvecs])
+
+    # 9. filtered qrels: excluded judged docs leave the denominator
+    restricted = [r & {1, 2} for r in [{1, 2, 3}, {7}]]
+    check("filtered relevant: fully-excluded query skipped",
+          abs(recall_at_k([[1, 2], [7]], restricted, 2) - 1.0) < 1e-9)
+
+    # 10. latency block: QPS from the mean, percentiles present
+    latency = latency_cells([1.0, 2.0, 3.0, 4.0])
+    check("qps = 1000/mean", abs(latency["qps"] - 400.0) < 1e-9)
+    check("latency p50/p99", latency["query_p50_ms"] == 2.5 and latency["query_p99_ms"] > 3.9)
+    check("qps empty sample", qps_from_ms([]) == 0.0)
+    check("summary bench id per dataset",
+          summary_bench_id("scifact") == "beir_scifact"
+          and summary_bench_id("local-mixed") == "beir_local-mixed")
+
+
     print(f"\nSelf-test: {total - len(failures)}/{total} PASS")
     return 0 if not failures else 1
 
@@ -528,10 +832,11 @@ def run_self_test():
 def summary_cells(report):
     """Deterministic cells of a BEIR report: recall/nDCG/index-recall + dataset digests.
 
-    Latencies and ingest time are run-dependent (single machine, machine load)
-    and stay in the full report under metricas/ (gitignored).
+    Latencies, ingest time, QPS and the streaming profile are run-dependent
+    (single machine, machine load) and stay in the full report under
+    metricas/ (gitignored).
     """
-    return {
+    cells = {
         "dataset": {
             "name": report["dataset"]["name"],
             "split": report["dataset"]["split"],
@@ -558,6 +863,23 @@ def summary_cells(report):
             for r in report["results"]
         },
     }
+    # Filtered recall is deterministic; its QPS/latency are not and are dropped.
+    filtered = {
+        r["engine"]: {
+            level: {
+                "matched_pct": v["matched_pct"],
+                "recall": v["recall_at_k_qrels"],
+                "index_recall": v["index_recall_at_k"],
+            }
+            for level, v in r["filtered"].items()
+        }
+        for r in report["results"]
+        if r.get("filtered")
+    }
+    if filtered:
+        cells["filtered"] = filtered
+    return cells
+
 
 
 def _command_line():
@@ -615,7 +937,8 @@ def write_summary(path, bench_id, command, machine, cells):
 
 def main():
     parser = argparse.ArgumentParser(description="BEIR/MTEB recall@k vs sqlite-vec (BENCH-02)")
-    parser.add_argument("--dataset", type=str, default="scifact", help="BEIR dataset (available: scifact)")
+    parser.add_argument("--dataset", type=str, default="scifact",
+                        help=f"Dataset (available: {', '.join(DATASETS)})")
     parser.add_argument("--split", type=str, default="test", help="Dataset split (scifact: test)")
     parser.add_argument("--model", type=str, default="all-MiniLM-L6-v2", help="Embedding model (local ONNX)")
     parser.add_argument("--k", type=int, default=10, help="Headline k for the summary table (recall@k always reports 1/10/100)")
@@ -629,6 +952,10 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
     parser.add_argument("--summary-out", type=str, default=None,
                         help="Versioned summary artifact (deterministic cells only; merged into an existing JSON)")
     parser.add_argument("--batch-size", type=int, default=64, help="Embedding batch size")
+    parser.add_argument("--streaming", action="store_true",
+                        help="Interleave put_batch_raw with filtered queries (QPS under a growing index)")
+    parser.add_argument("--no-filter-profile", action="store_true",
+                        help="Skip the 1/5/10/50/100%% metadata-filter profile (VantaDB)")
     parser.add_argument("--self-test", action="store_true", help="Offline self-test (recall math + parser + sampler) and exit")
     args = parser.parse_args()
 
@@ -698,11 +1025,16 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         for name in engines:
             if name == "vanta":
                 print("\nVantaDB...")
-                preds, qms, ing = bench_vanta(corpus_vecs, query_vecs, args.top_k, workdir)
+                preds, qms, ing, filtered, stream = bench_vanta(
+                    corpus_vecs, query_vecs, args.top_k, workdir, relevant_idx,
+                    filter_levels=not args.no_filter_profile, streaming=args.streaming,
+                )
+                extra = {"filtered": filtered, "streaming": stream}
             else:
                 print("\nsqlite-vec...")
                 preds, qms, ing = bench_sqlite_vec(corpus_vecs, query_vecs, args.top_k, workdir)
-            results.append(summarize(name, preds, qms, ing, relevant_idx, exact_preds, k_values, args.top_k))
+                extra = None
+            results.append(summarize(name, preds, qms, ing, relevant_idx, exact_preds, k_values, args.top_k, extra))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
         gc.collect()
@@ -720,6 +1052,21 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         idx = " | ".join(f"{r['index_recall_at_k'].get(str(k), float('nan')):.4f}" for k in kcols)
         print(f"| {r['engine']} | {rec} | {r['ndcg_at_10']:.4f} | {idx} | "
               f"{r['ingest_s']:.2f} | {r['query_p50_ms']:.3f} | {r['query_p99_ms']:.3f} |")
+
+    # --- filtered/streaming profile table (FIND-679) ---
+    for r in results:
+        if r.get("filtered"):
+            print(f"\n| {r['engine']} filter | matched | QPS | p50 (ms) | p99 (ms) | recall@10 (qrels) | index-recall@10 |")
+            print("|---|---|---|---|---|---|---|")
+            for level, v in r["filtered"].items():
+                print(f"| {level} {v['filter'] or '(none)'} | {v['matched_docs']} ({v['matched_pct']}%) | "
+                      f"{v['qps']:.1f} | {v['query_p50_ms']:.3f} | {v['query_p99_ms']:.3f} | "
+                      f"{v['recall_at_k_qrels']:.4f} ({v['judged_queries']} q) | {v['index_recall_at_k']:.4f} |")
+        if r.get("streaming"):
+            s = r["streaming"]
+            print(f"\n[{r['engine']}] streaming {s['filter']}: {s['query_n']} queries interleaved "
+                  f"(chunk {s['insert_chunk']}) -> QPS {s['qps']:.1f} | p50 {s['query_p50_ms']:.3f} ms | "
+                  f"p99 {s['query_p99_ms']:.3f} ms | wall ingest {s['wall_ingest_s']:.2f} s")
 
     # --- JSON report ---
     try:
@@ -754,10 +1101,12 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         "task": "BENCH-02",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "dataset": {
-            "name": f"mteb/{args.dataset}",
+            "name": (f"mteb/{args.dataset}" if "base" not in DATASETS[args.dataset] else args.dataset),
+            "kind": ("beir" if "base" not in DATASETS[args.dataset] else "local-composite"),
             "split": args.split,
             "reference": DATASETS[args.dataset]["reference"],
             "license": DATASETS[args.dataset]["license"],
+            "qrels_source": DATASETS[args.dataset].get("qrels_source", f"{args.dataset}/{args.split}"),
             "corpus_size": len(corpus),
             "eval_queries": len(queries),
             "files_sha256": digests,
@@ -771,7 +1120,9 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
             "normalized": True,
         },
         "protocol": {"seed": args.seed, "top_k": args.top_k, "k_values": kcols,
-                     "metric": "recall@k vs qrels (MTEB/TREC: |top-k ∩ relevant| / |relevant|)"},
+                     "metric": "recall@k vs qrels (MTEB/TREC: |top-k ∩ relevant| / |relevant|)",
+                     "filtered_levels": [] if args.no_filter_profile else list(FILTER_LEVELS),
+                     "streaming": bool(args.streaming)},
         "environment": {
             "os": platform.platform(),
             "cpu": platform.processor(),
@@ -799,7 +1150,7 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
     if args.summary_out:
         write_summary(
             args.summary_out,
-            "beir_scifact",
+            summary_bench_id(args.dataset),
             _command_line(),
             report["environment"],
             summary_cells(report),
