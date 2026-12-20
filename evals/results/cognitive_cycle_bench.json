@@ -1,12 +1,13 @@
 {
   "benchmark": "cognitive_cycle_bench",
   "finding": "FIND-676",
-  "timestamp": "2026-11-27T17:15:19-0400",
+  "timestamp": "2026-12-20T03:17:00-0400",
+  "sdk_available": true,
   "environment": {
     "os": "Windows",
     "arch": "AMD64",
     "dims": 64,
-    "vantadb_version": "0.9.0"
+    "vantadb_version": "0.10.0"
   },
   "stale_intrusion": {
     "scenarios": 30,
@@ -28,11 +29,132 @@
     "captured_bytes": 116,
     "recalled_bytes": 4,
     "recalled_contains_fact": false,
-    "capture_ms": 13.385,
-    "recall_ms": 0.204,
+    "capture_ms": 0.534,
+    "recall_ms": 0.101,
     "recall_attempts": 5,
     "verdict": "inconclusive (memory_capture returns cursor_ms: ingest may be asynchronous; report, do not assert)",
     "compression_ratio": 0.034
+  },
+  "mcp_cycle": {
+    "mode": "mcp_cycle",
+    "server_cmd": "target\\debug\\vantadb-server.exe --mcp",
+    "server_version": "vantadb-server 0.10.0 (commit ad9d05f94, worktree dirty)",
+    "binary_commit": "ad9d05f94",
+    "head_commit": "ad9d05f94",
+    "binary_matches_head": true,
+    "mcp_profile": "full",
+    "scenarios": 30,
+    "turns_per_pass": 5,
+    "temporary_storage": true,
+    "scripted_llm": "measures COMPOSITION of the L0->L3 pipeline, not model quality: the shipped runner talks HTTP to a fake model",
+    "not_measured": [
+      "cross-session supersession (scope agent/team) at L2",
+      "model quality: the LLM is scripted"
+    ],
+    "server_info": {
+      "name": "vantadb",
+      "version": "0.10.0"
+    },
+    "tools_listed": 89,
+    "missing_tools": [],
+    "thread_id": "129131177434506135833787893596058943294",
+    "turns_sent": 30,
+    "turns_queued": 30,
+    "drains": {
+      "turns": 6,
+      "total_s": 9.757,
+      "avg_s": 1.626,
+      "max_s": 2.238
+    },
+    "converged": true,
+    "layers": {
+      "l1_recall": {
+        "facts_queried": 30,
+        "facts_measured": 30,
+        "facts_present": 30,
+        "precision": 1.0,
+        "missing_facts": [],
+        "bytes_total": 34050,
+        "bytes_per_fact": 1135.0,
+        "latency_ms": {
+          "p50": 1.243,
+          "p95": 2.106
+        },
+        "errors": []
+      },
+      "l2_scene": {
+        "scene_count": 4,
+        "scene_list_bytes": 725,
+        "scene_ids": [
+          "Facts-fact011-fact021",
+          "Facts-fact011-fact009",
+          "Facts-fact002-fact009",
+          "Facts-fact002-fact000"
+        ],
+        "coverage": {
+          "scenes_read": 4,
+          "bytes": 5921,
+          "facts_present": 30,
+          "fact_coverage": 1.0,
+          "note": "reads every scene once: stored in L2, independent of ranking"
+        },
+        "facts_queried": 30,
+        "facts_measured": 30,
+        "facts_present": 30,
+        "precision": 1.0,
+        "missing_facts": [],
+        "bytes_total": 133980,
+        "bytes_per_fact": 4466.0,
+        "latency_ms": {
+          "p50": 2.135,
+          "p95": 3.634
+        },
+        "errors": [],
+        "bytes_note": "scene_list + per-fact scene_query + scene reads"
+      },
+      "l3_dream": {
+        "runs_before": 0,
+        "runs_after": 1,
+        "run_created": true,
+        "run_id": "924f9053085f5ab0",
+        "inputs_scanned": 30,
+        "consolidated_records": 30,
+        "facts_queried": 30,
+        "facts_measured": 30,
+        "facts_present": 30,
+        "precision": 1.0,
+        "missing_facts": [],
+        "bytes_total": 56955,
+        "bytes_per_fact": 1898.5,
+        "latency_ms": {
+          "consolidate": 7.732,
+          "load": 1.063
+        },
+        "errors": [],
+        "bytes_note": "dream_list x2 + dream_consolidate + dream_load; one view serves every fact (amortized)"
+      },
+      "l3_persona": {
+        "present": true,
+        "bytes": 4141,
+        "facts_present": 2,
+        "note": "a persona is a summary: carrying no fact token is the expected shape, not a failure"
+      }
+    },
+    "fact_precision": {
+      "l1": 1.0,
+      "l2": 1.0,
+      "l3": 1.0
+    },
+    "bytes_per_fact": {
+      "l1": 1135.0,
+      "l2": 4466.0,
+      "l3": 1898.5
+    },
+    "scripted_llm_errors": []
+  },
+  "verdict": {
+    "sdk_ok": true,
+    "mcp_ok": true
   },
   "not_measurable_from_sdk": [
     "context_assemble",
@@ -40,5 +162,5 @@
     "vanta_dream (L3)",
     "thread_send"
   ],
-  "not_measurable_reason": "measured 2026-11-27: not exported by the installed Python `Client`; they are MCP tools (vantadb-mcp). Chrome: pending a binding or an MCP round-trip harness."
+  "not_measurable_reason": "not exported by the installed Python `Client` (SDK gap); Part 4 reaches the L0 turn and L2/L3 over MCP instead"
 }
