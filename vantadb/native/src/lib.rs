@@ -1639,7 +1639,8 @@ impl VantaDB {
             Some(value) if !value.is_null() => Some(parse_filter_items(value)?),
             _ => None,
         };
-        let out = spawn_blocking(move || engine.export_namespace(&path, &namespace, filter)).await?;
+        let out =
+            spawn_blocking(move || engine.export_namespace(&path, &namespace, filter)).await?;
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 
@@ -1714,7 +1715,8 @@ impl VantaDB {
     pub async fn audit_text_index_deep(&self, namespace: Option<String>) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
-        let out = spawn_blocking(move || engine.audit_text_index_deep(namespace.as_deref())).await?;
+        let out =
+            spawn_blocking(move || engine.audit_text_index_deep(namespace.as_deref())).await?;
         serde_json::to_value(&out).map_err(serde_map_err)
     }
 
