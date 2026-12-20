@@ -291,6 +291,11 @@ def _fact_tokens(text: str) -> list[str]:
     return re.findall(r"fact\d{3,}", text)
 
 
+def _holds(text: str, fact: str) -> bool:
+    """Whole-token membership: `fact100` must not match inside `fact1000`."""
+    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(fact)}(?![0-9])", text))
+
+
 def _new_messages(user_prompt: str) -> str:
     """The NEW MESSAGES section of the extraction prompt (`l1_extraction.rs:29-50`).
 
@@ -324,6 +329,10 @@ def _dedup_decisions(user: str) -> list[dict[str, str]]:
         new = json.loads(new_text)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"dedup prompt shape not recognised: {exc}") from exc
+    if not isinstance(pool, list) or not isinstance(new, list):
+        raise TypeError("dedup prompt JSON is not a pair of arrays")
+    if not all(isinstance(record, dict) for record in new):
+        raise TypeError("dedup prompt has a non-object new memory")
     stored = set(
         _fact_tokens(
             " ".join(str(candidate.get("content") or "") for candidate in pool)
@@ -425,11 +434,11 @@ class _ScriptedLlmHandler(BaseHTTPRequestHandler):
         status = 200
         try:
             content = scripted_response(text_of("system"), text_of("user"))
-        except RuntimeError as exc:
+        except Exception as exc:  # noqa: BLE001 - any stage failure is a recorded 500
             # A 500 fails the pass loudly instead of hanging the bench on an
             # unmodelled stage. The error is also kept on the server object so
             # the report shows WHY a run degraded.
-            content, status = str(exc), 500
+            content, status = f"{type(exc).__name__}: {exc}", 500
             self.server.scripted_errors.append(content)  # type: ignore[attr-defined]
         payload = json.dumps({"choices": [{"message": {"content": content}}]}).encode(
             "utf-8"
@@ -612,7 +621,7 @@ def _measure_l1(client: Any, facts: list[str]) -> dict[str, Any]:
             {
                 "fact": fact,
                 "measured": "_error" not in payload,
-                "fact_present": fact in text,
+                "fact_present": _holds(text, fact),
                 "hits": len(recalled) if isinstance(recalled, list) else 0,
                 "l1_hits": len(l1_hits),
                 "bytes_wire": payload.get("_raw_bytes"),
@@ -651,7 +660,7 @@ def _measure_l2(client: Any, session_key: str, facts: list[str]) -> dict[str, An
             {
                 "fact": fact,
                 "measured": "_error" not in query and not errors,
-                "fact_present": fact in text,
+                "fact_present": _holds(text, fact),
                 "query_hits": len(hits),
                 "bytes_wire": (query.get("_raw_bytes") or 0)
                 + sum(read.get("_raw_bytes") or 0 for read in reads),
@@ -678,7 +687,7 @@ def _measure_l2(client: Any, session_key: str, facts: list[str]) -> dict[str, An
         for scene in scenes
     ]
     coverage_text = json.dumps([read.get("scene") for read in coverage_reads])
-    coverage_present = [fact for fact in facts if fact in coverage_text]
+    coverage_present = [fact for fact in facts if _holds(coverage_text, fact)]
     listing_bytes = listing.get("_raw_bytes") or 0
     bytes_total = (stats["bytes_total"] or 0) + listing_bytes
     return {
@@ -742,7 +751,7 @@ def _measure_l3(
         {
             "fact": fact,
             "measured": measured,
-            "fact_present": fact in text,
+            "fact_present": _holds(text, fact),
             "bytes_wire": 0,
             "latency_ms": None,
             "error": loaded.get("_error") or consolidate.get("_error"),
@@ -971,6 +980,7 @@ def mcp_cycle_bench(
                 return report
         report["turns_sent"] = len(sent)
         report["turns_queued"] = sum(1 for row in sent if row["queued"])
+        report["turns_captured"] = sum(1 for row in sent if row["captured"])
         report["drains"] = {
             "turns": len(drain_seconds),
             "total_s": round(sum(drain_seconds), 3),
@@ -1002,7 +1012,7 @@ def mcp_cycle_bench(
                     [
                         fact
                         for fact in facts
-                        if fact in str(persona.get("payload") or "")
+                        if _holds(str(persona.get("payload") or ""), fact)
                     ]
                 ),
                 "note": (
@@ -1022,6 +1032,12 @@ def mcp_cycle_bench(
             "l3": l3["bytes_per_fact"],
         }
         return report
+    except Exception as exc:  # noqa: BLE001 - keep whatever was already measured
+        # A raise after convergence would discard the measured report and
+        # publish `{"mode":"error"}`: keep the partial evidence, declared.
+        report["error"] = f"{type(exc).__name__}: {exc}"
+        report["measurement_complete"] = False
+        return report
     finally:
         report["scripted_llm_errors"] = llm.errors
         if client is not None:
@@ -1040,7 +1056,7 @@ def print_cycle(report: dict[str, Any]) -> None:
     print()
     print("Part 4 — MCP cycle: L1 control, L2 scenes, L3 dream")
     if report.get("mode") != "mcp_cycle":
-        print(f"  not run: {report.get('reason')}")
+        print(f"  not run: {report.get('reason') or report.get('error')}")
         return
     print(
         f"  server: {report.get('server_version') or report.get('server_cmd')} "
@@ -1056,6 +1072,8 @@ def print_cycle(report: dict[str, Any]) -> None:
         print(f"  missing tools: {report['missing_tools']}")
     if report.get("scripted_llm_errors"):
         print(f"  scripted LLM errors: {report['scripted_llm_errors'][:3]}")
+    if report.get("error"):
+        print(f"  ERROR: {report['error']} (partial report kept)")
     drain = report.get("drain") or {}
     if not report.get("converged"):
         print(
@@ -1067,7 +1085,8 @@ def print_cycle(report: dict[str, Any]) -> None:
     drains = report.get("drains") or {}
     print(
         f"  turns queued: {report.get('turns_queued')}/"
-        f"{report.get('turns_sent')} | {drains.get('turns')} passes, "
+        f"{report.get('turns_sent')} (captured {report.get('turns_captured')}) "
+        f"| {drains.get('turns')} passes, "
         f"avg {drains.get('avg_s')} s, max {drains.get('max_s')} s"
     )
     print("  layer    | facts  | precision | bytes/fact | p50 ms")
@@ -1194,6 +1213,38 @@ def self_check() -> int:
     assert empty["precision"] is None, empty
     assert empty["bytes_per_fact"] is None, empty
 
+    assert _holds("fact100 is here", "fact100"), "exact token must match"
+    assert not _holds("fact1000 is here", "fact100"), "fact100 != fact1000"
+    assert not _holds("xfact100", "fact100")
+
+    # The destructive leg's guard must refuse a storage outside its temp dir
+    # (path check only: nothing is created).
+    try:
+        _assert_temporary_storage(
+            pathlib.Path(tempfile.gettempdir()) / "db",
+            pathlib.Path(tempfile.gettempdir()) / "vanta_guard_probe",
+        )
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("the L3 leg must refuse a non-temporary storage")
+
+    good = {
+        "converged": True,
+        "turns_sent": 10,
+        "turns_captured": 10,
+        "fact_precision": {"l1": 1.0, "l2": 1.0, "l3": 1.0},
+    }
+    assert mcp_verdict(good) is True, mcp_verdict(good)
+    assert (
+        mcp_verdict({**good, "fact_precision": {"l1": 1.0, "l2": 0.0, "l3": 1.0}})
+        is False
+    )
+    assert mcp_verdict({**good, "turns_captured": 1}) is False
+    assert mcp_verdict({**good, "converged": False}) is None
+    assert mcp_verdict({**good, "error": "boom"}) is False
+    assert mcp_verdict(None) is None
+
     print("self-check OK")
     return 0
 
@@ -1279,16 +1330,27 @@ def mcp_verdict(cycle: dict[str, Any] | None) -> bool | None:
     Inconclusive is a declared outcome, not a pass: the scheduler tick is the
     flaky part (`l0_l3_cycle_e2e.rs` is `#[ignore]` for the same reason), so a
     non-converged run exits 0 but publishes `converged: false` and no numbers.
+    A converged run that returned nothing usable is a failure, not a pass.
     """
     if cycle is None:
         return None
-    if cycle.get("mode") in ("not_run", "error"):
+    if cycle.get("mode") in ("not_run", "error") or cycle.get("error"):
         return False
     if not cycle.get("converged"):
         return None
     precision = cycle.get("fact_precision") or {}
     measured = all(precision.get(name) is not None for name in ("l1", "l2", "l3"))
-    return measured and (precision.get("l1") or 0) > 0
+    if not measured:
+        return False
+    # Every layer must return something: L1 is the control, L2/L3 are the
+    # measurement the row exists for. A 0.0 in any of them is not a result.
+    if any((precision.get(name) or 0) <= 0 for name in ("l1", "l2", "l3")):
+        return False
+    sent = cycle.get("turns_sent") or 0
+    captured = cycle.get("turns_captured") or 0
+    # Most turns never reached L0: the pipeline was not fed, so nothing
+    # downstream can be certified.
+    return not sent or captured * 2 > sent
 
 
 def main() -> int:

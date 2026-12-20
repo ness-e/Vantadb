@@ -145,6 +145,15 @@ type: bug
 - **Cómo se probó:** no auto-reporte — corrida real del comando del contrato (exit 0, JSON adjunto), `--self-check` offline, lane `dev-tools/e2e-memory-cycle.ps1` verde (MEM-73 e2e L0→L3 in 1.371s) y `ruff` limpio.
 - **Checklist anti-hábitos tóxicos:** todas OK — ningún número del JSON es inventado (cada uno sale de una tool call), `converged:false` en vez de números cuando no converge, sin reintentos en bucle, fallos parciales declarados.
 - **Veredicto:** ❌ cambios requeridos (ronda 1) → **aplicados 21/24**. Clasificados sin aplicar: fixture L2 self-fulfilling (declarado + métrica `coverage`), sobrescritura del artefacto en fallo (mitigada con `verdict` en el JSON; git conserva el anterior) y `SEED` muerta (pre-existente, fuera de scope). **Approve final pendiente** de la ronda 2 (no concluida por cuota) — lo cierra el orquestador/owner.
+- **Ronda 2 (10 hallazgos, una sola ronda por límite del plan) — aplicados:**
+  1. `mcp_verdict` exige L2>0 y L3>0 (no solo L1) y gatea `turns_captured` (si la mayoría de los turns no llegó a L0, no certifica).
+  2. Una excepción posterior a `converged=True` ya no descarta la medición: `mcp_cycle_bench` la captura y devuelve el reporte parcial con `error` + `measurement_complete: false`.
+  3. Pertenencia por token completo (`_holds`: `fact100` ya no matchea dentro de `fact1000`) en L1/L2/L3/coverage/persona.
+  4. El handler del LLM scripted captura cualquier excepción (no solo `RuntimeError`) → 500 + `scripted_llm_errors`; `_dedup_decisions` valida la forma del JSON y lanza `TypeError` en vez de devolver `[]`.
+  5. `print_cycle` lee `error` (no `reason`) en `mode == "error"` → no imprime `not run: None`.
+  Además, caso del guard destructivo y del veredicto agregados al `--self-check`.
+- **Deuda declarada (no cambiada en esta ronda):** asimetría SDK↔MCP en la pertenencia de hechos (Part 3 mide una frase entera; solo Part 4 usa `_holds`); timeout fijo de 120 s por llamada (`McpStdio.call`, fuera de mi zona); L1 con `scope=agent` sin filtro de sesión; `sdk_ok` no incluye `capture_recall` (es inconcluso por diseño: `memory_capture` es asíncrono).
+- **Nota de entorno:** la re-corrida final del comando del contrato quedó bloqueada tras el cambio de código (ver §Notas) — el artefacto publicado corresponde a la última corrida medida.
 
 ## Notas
 
@@ -159,3 +168,4 @@ type: bug
   - Lectura: L2 es una ganancia de **navegación**, no de compresión para lookup puntual (leer una escena cuesta los hechos que agrupa); L3 amortiza porque una vista cubre la sesión entera. Es el número, no un adjetivo.
 - **Límite del fixture (declarado):** el organizador L2 scripted escribe en la escena los tokens que recibe, así que la precisión L2 mide que la estrategia de escenas **guarda** lo que L1 le dio (composición), no la calidad de organización de un modelo real; por eso además se reporta `coverage` (leer todas las escenas) separado de la recuperación por keyword.
 - El LLM scripted mide **composición** (capture → cola → pasada → extracción → escenas → persona → recall/dream), no calidad del modelo: el runner es el real y el modelo es un fake. Declarado en el JSON.
+- **Re-corrida final tras la ronda 2: BLOQUEADA por el entorno (declarado, no fabricado).** `target/debug/vantadb-server.exe --mcp` dejó de responder a `initialize` (timeout de 120 s, stderr vacío; también con el env por defecto y desde otro CWD, mientras `--version`/`--help` responden al instante). El artefacto publicado (`evals/results/cognitive_cycle_bench.json`) es la última corrida MEDIDA; los cambios de la ronda 2 quedan verificados por `--self-check` (que ahora cubre guard destructivo y veredicto) y `ruff check`/`format --check`, no re-medidos. No se presenta el número viejo como nuevo.
