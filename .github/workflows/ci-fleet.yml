@@ -320,6 +320,18 @@ jobs:
           path: target/bindings-parity/
           if-no-files-found: warn
   compat-matrix:
+    # FIND-791 - NEVER a required check while this stays schedule/dispatch-only.
+    # On a pull request the `if:` below is false, the job never starts, and
+    # GitHub publishes its check as `skipped` under the LITERAL, unexpanded name
+    # `Adapter compat (${{ matrix.adapter }}/${{ matrix.framework_version }})`
+    # (measured on 43e41f055) - a matrix name is only expanded for jobs that
+    # actually start. Requiring the literal name would be satisfied by that
+    # skipped job (a required check accepts `skipped`: a green that never ran,
+    # FIND-787); requiring a per-combination name is impossible, those contexts
+    # only exist on schedule/dispatch runs (Pending forever, FIND-765). Do not
+    # add it to ruleset 23692587/16844590. If it must ever be required, the
+    # shape is an aggregator job with a literal name (no matrix) that `needs:`
+    # this one and decides explicitly when the matrix was skipped.
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
 
     name: Adapter compat (${{ matrix.adapter }}/${{ matrix.framework_version }})
