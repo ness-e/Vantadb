@@ -1,6 +1,6 @@
 ---
 title: Review unificado de VantaDB (2026-12-18)
-kind: report
+kind: review
 status: active
 description: "Síntesis única de los 69 reviews de docs/dev/reviews: 1.338 afirmaciones validadas contra el código actual (HEAD 58ce7c2d3, workspace 0.10.0). Consolida duplicados y deja solo lo que sigue aplicando."
 tags: [vantadb, review, audit, unificado]
