@@ -2241,6 +2241,7 @@ impl core::marker::UnsafeUnpin for vantadb::config::RbacCfg
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::RbacCfg
 impl core::panic::unwind_safe::UnwindSafe for vantadb::config::RbacCfg
 pub struct vantadb::config::RbacRoleCfg
+pub vantadb::config::RbacRoleCfg::namespace_delete: alloc::vec::Vec<alloc::string::String>
 pub vantadb::config::RbacRoleCfg::namespace_read: alloc::vec::Vec<alloc::string::String>
 pub vantadb::config::RbacRoleCfg::namespace_write: alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for vantadb::config::RbacRoleCfg
@@ -2466,6 +2467,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::entity::checker::Visibili
 pub struct vantadb::entity::checker::PermDecision
 pub vantadb::entity::checker::PermDecision::allowed: bool
 pub vantadb::entity::checker::PermDecision::reason: alloc::string::String
+impl vantadb::entity::checker::PermDecision
+pub fn vantadb::entity::checker::PermDecision::permits_bulk_read(&self) -> bool
 impl core::clone::Clone for vantadb::entity::checker::PermDecision
 pub fn vantadb::entity::checker::PermDecision::clone(&self) -> Self
 impl core::cmp::Eq for vantadb::entity::checker::PermDecision
@@ -7694,6 +7697,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::OperationalMetrics
 pub struct vantadb::sdk::PermDecision
 pub vantadb::sdk::PermDecision::allowed: bool
 pub vantadb::sdk::PermDecision::reason: alloc::string::String
+impl vantadb::entity::checker::PermDecision
+pub fn vantadb::entity::checker::PermDecision::permits_bulk_read(&self) -> bool
 impl core::clone::Clone for vantadb::entity::checker::PermDecision
 pub fn vantadb::entity::checker::PermDecision::clone(&self) -> Self
 impl core::cmp::Eq for vantadb::entity::checker::PermDecision
@@ -9334,6 +9339,7 @@ pub struct vantadb::wiki::ingestors::CsvIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::CsvIngestor
@@ -9345,6 +9351,7 @@ pub struct vantadb::wiki::ingestors::HtmlIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
 pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::HtmlIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::HtmlIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::HtmlIngestor
@@ -9356,6 +9363,7 @@ pub struct vantadb::wiki::ingestors::JsonIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::JsonIngestor
@@ -9367,6 +9375,7 @@ pub struct vantadb::wiki::ingestors::MdIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::MdIngestor
@@ -9378,6 +9387,7 @@ pub struct vantadb::wiki::ingestors::TxtIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::TxtIngestor
@@ -9391,21 +9401,27 @@ pub const vantadb::wiki::ingestors::META_SOURCE: &str
 pub trait vantadb::wiki::ingestors::Ingestor: core::marker::Send + core::marker::Sync
 pub fn vantadb::wiki::ingestors::Ingestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::Ingestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::Ingestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
 pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 pub fn vantadb::wiki::ingestors::default_ingestors() -> alloc::vec::Vec<alloc::boxed::Box<dyn vantadb::wiki::ingestors::Ingestor>>
 pub fn vantadb::wiki::ingestors::scan_ingestable_sources(&std::path::Path, &str, &[alloc::boxed::Box<dyn vantadb::wiki::ingestors::Ingestor>]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
 pub mod vantadb::wiki::sources
@@ -9572,6 +9588,7 @@ pub struct vantadb::wiki::CsvIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::CsvIngestor
@@ -9583,6 +9600,7 @@ pub struct vantadb::wiki::HtmlIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
 pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::HtmlIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::HtmlIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::HtmlIngestor
@@ -9594,6 +9612,7 @@ pub struct vantadb::wiki::JsonIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::JsonIngestor
@@ -9605,6 +9624,7 @@ pub struct vantadb::wiki::MdIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::MdIngestor
@@ -9633,6 +9653,7 @@ pub struct vantadb::wiki::TxtIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::TxtIngestor
@@ -9726,21 +9747,27 @@ pub const vantadb::wiki::SOURCE_CHAR_BUDGET: usize
 pub trait vantadb::wiki::Ingestor: core::marker::Send + core::marker::Sync
 pub fn vantadb::wiki::Ingestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::Ingestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::Ingestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
 pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 pub fn vantadb::wiki::canonical_path(&str, &str) -> alloc::string::String
 pub fn vantadb::wiki::chunk_text(&str, usize, usize) -> alloc::vec::Vec<alloc::string::String>
 pub fn vantadb::wiki::default_ingestors() -> alloc::vec::Vec<alloc::boxed::Box<dyn vantadb::wiki::ingestors::Ingestor>>

@@ -83,6 +83,19 @@ pub trait Ingestor: Send + Sync {
         }
         Ok(inputs)
     }
+
+    /// Plain-text rendering of one source file, for text-only consumers.
+    ///
+    /// [`super::sources::scan_local_sources`] returns
+    /// [`super::sources::SourceFile`] values, which carry no metadata and feed
+    /// the chunker (and an LLM) directly: a format that carries markup must
+    /// strip it here instead of paying for it as tokens or as scan budget.
+    /// Default: identity — the file is already text. [`HtmlIngestor`] overrides
+    /// it with the same bounded, panic-guarded parse as [`Ingestor::ingest`]
+    /// (minus the `<title>`, which has nowhere to go without metadata).
+    fn render(&self, content: &str) -> String {
+        content.to_string()
+    }
 }
 
 /// Deterministic chunk key: `{file}#{chunk_index}`.
@@ -313,14 +326,7 @@ impl Ingestor for HtmlIngestor {
     }
 
     fn ingest(&self, namespace: &str, file: &str, content: &str) -> Result<Vec<MemoryInput>> {
-        // Bound the working set BEFORE parsing: markup inflates over the text it
-        // carries and the machine's buffers are input-sized. Declared
-        // truncation, same contract as the scan budget.
-        let bounded = truncate_chars(content, HTML_MAX_INPUT_CHARS);
-        // A parser bug must skip one file, not abort the scan (per-file `Err`
-        // is the documented contract). Under `panic = "abort"` this is a no-op.
-        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_html(bounded)));
-        let Ok((raw_text, title)) = parsed else {
+        let Some((raw_text, title)) = parse_html_guarded(content) else {
             return Err(Error::InvalidInput(format!(
                 "html ingest: parser panicked on `{file}`"
             )));
@@ -334,6 +340,17 @@ impl Ingestor for HtmlIngestor {
             }
         }
         Ok(inputs)
+    }
+
+    /// FIND-1109: text-only path (no metadata to carry the `<title>`). Same
+    /// bound and panic guard as [`Ingestor::ingest`] (a no-op under
+    /// `panic = "abort"`): a parser bug skips this file (empty render), it
+    /// never aborts the scan.
+    fn render(&self, content: &str) -> String {
+        match parse_html_guarded(content) {
+            Some((raw_text, _title)) => normalize_html_text(&raw_text),
+            None => String::new(),
+        }
     }
 }
 
@@ -351,6 +368,18 @@ fn truncate_chars(text: &str, max: usize) -> &str {
         Some((byte, _)) => &text[..byte],
         None => text,
     }
+}
+
+/// Parse `content` as html, bounded to [`HTML_MAX_INPUT_CHARS`] and guarded
+/// against parser panics. `None` is a parser panic: callers turn it into a
+/// per-file `Err` ([`Ingestor::ingest`]) or an empty render
+/// ([`Ingestor::render`]) so one file is skipped, never the whole scan. Under
+/// `panic = "abort"` the guard is a no-op.
+///
+/// Shared by both paths so the bound and the guard cannot drift apart.
+fn parse_html_guarded(content: &str) -> Option<(String, Option<String>)> {
+    let bounded = truncate_chars(content, HTML_MAX_INPUT_CHARS);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_html(bounded))).ok()
 }
 
 /// State of the html stripper ([`parse_html`]).
@@ -1057,7 +1086,7 @@ pub fn scan_ingestable_sources(
 }
 
 /// File extension of a forward-slash relative path (no dot; `""` when none).
-fn extension_of(file: &str) -> &str {
+pub(crate) fn extension_of(file: &str) -> &str {
     Path::new(file)
         .extension()
         .and_then(|e| e.to_str())

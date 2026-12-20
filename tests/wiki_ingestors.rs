@@ -9,6 +9,8 @@
 //! - `metadata.source={file,page,chunk}` on every chunk (flat keys — `Value`
 //!   has no object variant; the MCP metadata parser rejects nested objects)
 //! - `SOURCE_CHAR_BUDGET` (28k) counted on emitted payload, truncated declared
+//! - `scan_local_sources` hands the chunker plain text: the registry renders
+//!   each format (html stripped) before the budget (`FIND-1109`)
 //! - deterministic keys `{rel_path}#{chunk}` → re-scan is idempotent
 //! - html is accepted natively (no parser dep); pdf/docx are not accepted until
 //!   a Gate D approves their parser dependencies (`FIND-1108`)
@@ -20,7 +22,9 @@ use std::path::Path;
 use tempfile::tempdir;
 use vantadb::config::Config;
 use vantadb::storage::BackendKind;
-use vantadb::wiki::{default_ingestors, scan_ingestable_sources, SOURCE_CHAR_BUDGET};
+use vantadb::wiki::{
+    default_ingestors, scan_ingestable_sources, scan_local_sources, SOURCE_CHAR_BUDGET,
+};
 use vantadb::{Embedded, MemoryInput, MemorySearchRequest, Value};
 
 fn write(root: &Path, rel: &str, content: &str) {
@@ -244,6 +248,43 @@ fn html_sources_are_scanned_and_pdf_docx_are_not() {
         index.payload
     );
     assert_eq!(meta_str(index, "title").as_deref(), Some("Index"));
+}
+
+/// FIND-1109: `scan_local_sources` is the wiki worker's entry point
+/// (`vanta-memory/src/ingest/worker.rs`) and feeds the chunker directly, so the
+/// registry must render each format to plain text: html without tags,
+/// script/style bodies or comments, entities decoded.
+#[test]
+fn scan_local_sources_hands_plain_text_to_the_chunker() {
+    let root = tempdir().expect("tempdir");
+    write(
+        root.path(),
+        "pages/index.html",
+        concat!(
+            "<html><head><title>Index</title><style>p { color: red; }</style></head>",
+            "<body><p>needle-topic &amp; more</p>",
+            "<script>leak()</script><!-- gone --></body></html>",
+        ),
+    );
+
+    let files = scan_local_sources(root.path()).expect("scan");
+
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].rel_path, "pages/index.html");
+    let content = &files[0].content;
+    assert!(content.contains("needle-topic & more"), "{content}");
+    assert!(
+        !content.contains("leak"),
+        "script body must not reach the chunker: {content}"
+    );
+    assert!(
+        !content.contains("color: red"),
+        "style body must not reach the chunker: {content}"
+    );
+    assert!(
+        !content.contains("gone"),
+        "comment must not reach the chunker: {content}"
+    );
 }
 
 #[test]

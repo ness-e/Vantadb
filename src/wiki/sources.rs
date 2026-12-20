@@ -14,7 +14,7 @@
 //!   `*.min.json` is honored (`FIND-120`). The supported subset and the measured
 //!   losses live in the private `wiki::gitignore` module.
 //! - **SOURCE_CHAR_BUDGET**: at most [`SOURCE_CHAR_BUDGET`] characters of
-//!   source content are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
+//!   rendered text are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
 //!   file that crosses the budget is truncated to fit.
 //! - Unreadable or non-UTF-8 files are skipped with a trace log (pre-mortem:
 //!   binary files mixed into the tree).
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 
 use super::gitignore;
-use super::ingestors::default_ingestors;
+use super::ingestors::{default_ingestors, extension_of};
 
 /// Total character budget for scanned sources (Vanta memory engine ingest-v2/index.ts:78).
 pub const SOURCE_CHAR_BUDGET: usize = 28_000;
@@ -74,13 +74,19 @@ const SKIP_FILES: &[&str] = &[
 pub struct SourceFile {
     /// Path relative to the scan root, forward-slash separated (stable across OS).
     pub rel_path: String,
-    /// File content (possibly truncated to respect [`SOURCE_CHAR_BUDGET`]).
+    /// Plain-text content (markup rendered away by the registry's ingestor,
+    /// possibly truncated to respect [`SOURCE_CHAR_BUDGET`]).
     pub content: String,
 }
 
 /// Recursively collect the sources the ingestor registry accepts under `root`,
 /// oldest-budget-first in lexicographic path order. Errors with
 /// [`Error::InvalidInput`] when the root does not exist / is not a directory.
+///
+/// The registry's ingestor for each extension renders the file to plain text
+/// before it is handed over ([`super::ingestors::Ingestor::render`]): html
+/// arrives without markup, and [`SOURCE_CHAR_BUDGET`] counts the rendered
+/// text, not the markup that produced it.
 pub fn scan_local_sources(root: &Path) -> Result<Vec<SourceFile>> {
     let mut files = Vec::new();
     let mut budget = SOURCE_CHAR_BUDGET;
@@ -89,18 +95,42 @@ pub fn scan_local_sources(root: &Path) -> Result<Vec<SourceFile>> {
         root,
         &|ext| registry.iter().any(|i| i.extensions().contains(&ext)),
         &mut |rel_path, content| {
-            let char_count = content.chars().count();
+            // FIND-1109: deliver plain text to the chunker/LLM. The ingestor
+            // that accepts the extension decides how (html strips tags and
+            // script/style/comment bodies); the identity default leaves
+            // already-plain formats untouched.
+            let ext = extension_of(&rel_path);
+            let rendered = match registry.iter().find(|i| i.extensions().contains(&ext)) {
+                Some(ingestor) => ingestor.render(&content),
+                // `accept` above already filtered by the registry; defensive only.
+                None => content,
+            };
+            if rendered.is_empty() {
+                // Pure markup (e.g. an html page with only script/style)
+                // renders to nothing, and a parser panic renders to nothing
+                // too: skip it like an empty file, but say so — every other
+                // skip in this walk logs.
+                tracing::warn!(
+                    path = %rel_path,
+                    "wiki scan: source rendered empty (pure markup or parser failure), skipped"
+                );
+                return true;
+            }
+            let char_count = rendered.chars().count();
             if char_count >= budget {
                 // Budget exhausted: include the truncation that fits, then stop.
                 files.push(SourceFile {
                     rel_path,
-                    content: content.chars().take(budget).collect(),
+                    content: rendered.chars().take(budget).collect(),
                 });
                 budget = 0;
                 return false;
             }
             budget -= char_count;
-            files.push(SourceFile { rel_path, content });
+            files.push(SourceFile {
+                rel_path,
+                content: rendered,
+            });
             true
         },
     )?;
@@ -504,6 +534,106 @@ mod tests {
         assert_eq!(files.len(), 5);
         let total: usize = files.iter().map(|f| f.content.chars().count()).sum();
         assert_eq!(total, 500);
+    }
+
+    // ── FIND-1109: el scan entrega texto plano al chunker ──
+
+    /// The registry's ingestor renders each accepted format to plain text:
+    /// html drops tags, script/style bodies and comments, and decodes entities.
+    /// `SourceFile` carries no metadata, so the `<title>` does not travel here.
+    #[test]
+    fn scanner_renders_html_to_plain_text() {
+        let root = temp_root();
+        write(
+            root.path(),
+            "page.html",
+            concat!(
+                "<!DOCTYPE html><html><head><title>T</title>",
+                "<style>body { color: red; }</style></head><body>",
+                "<h1>Visible heading</h1>",
+                "<script>var hidden = 'script-body';</script>",
+                "<!-- comment-body -->",
+                "<p>Visible &amp; paragraph</p></body></html>",
+            ),
+        );
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        assert_eq!(files.len(), 1);
+        let content = &files[0].content;
+        assert!(content.contains("Visible heading"), "{content}");
+        assert!(content.contains("Visible & paragraph"), "{content}");
+        assert!(
+            !content.contains("script-body"),
+            "script bodies are stripped: {content}"
+        );
+        assert!(
+            !content.contains("color: red"),
+            "style bodies are stripped: {content}"
+        );
+        assert!(
+            !content.contains("comment-body"),
+            "comments are stripped: {content}"
+        );
+        assert!(!content.contains('<'), "no markup survives: {content}");
+    }
+
+    /// The budget counts the rendered text, not the markup that produced it:
+    /// a file whose markup alone would exhaust it is delivered whole.
+    #[test]
+    fn html_markup_does_not_consume_the_budget() {
+        let root = temp_root();
+        let html = format!(
+            "<script>{}</script><p>tiny</p>",
+            "x".repeat(SOURCE_CHAR_BUDGET * 2)
+        );
+        write(root.path(), "big.html", &html);
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].content, "tiny",
+            "markup is not charged to the budget"
+        );
+    }
+
+    /// ... and the other half of the contract: the rendered text IS charged.
+    /// A `.md` file fills the budget minus ten; an html whose markup is 2x the
+    /// budget but whose text is exactly ten chars fits whole, and one more char
+    /// is truncated to the remaining budget. The total never exceeds 28k.
+    #[test]
+    fn html_text_is_charged_to_the_budget() {
+        let fill = "a".repeat(SOURCE_CHAR_BUDGET - 10);
+        let html = |text_chars: usize| {
+            format!(
+                "<style>{}</style><p>{}</p>",
+                "x".repeat(SOURCE_CHAR_BUDGET * 2),
+                "y".repeat(text_chars)
+            )
+        };
+
+        let fits = temp_root();
+        write(fits.path(), "a.md", &fill);
+        write(fits.path(), "b.html", &html(10));
+        let files = scan_local_sources(fits.path()).expect("scan");
+        assert_eq!(files.len(), 2, "both files delivered");
+        assert_eq!(files[1].content, "y".repeat(10), "rendered text fits whole");
+        let total: usize = files.iter().map(|f| f.content.chars().count()).sum();
+        assert_eq!(total, SOURCE_CHAR_BUDGET, "budget consumed exactly");
+
+        let overflows = temp_root();
+        write(overflows.path(), "a.md", &fill);
+        write(overflows.path(), "b.html", &html(11));
+        let files = scan_local_sources(overflows.path()).expect("scan");
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            files[1].content,
+            "y".repeat(10),
+            "one char over the remaining budget is truncated to fit"
+        );
+        let total: usize = files.iter().map(|f| f.content.chars().count()).sum();
+        assert_eq!(total, SOURCE_CHAR_BUDGET, "the 28k ceiling holds");
     }
 
     // ── (e) path traversal guard ──
