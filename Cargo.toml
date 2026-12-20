@@ -760,7 +760,7 @@ vantadb = { path = ".", version = "0.10.0", default-features = false }
 vanta-memory = { path = "vanta-memory", version = "0.10.0", default-features = false }
 vantadb-ffi-core = { path = "vantadb-ffi-core" }
 vantadb-mcp = { path = "vantadb-mcp" }
-vantadb-code = { path = "vantadb-code" }
+vantadb-code = { path = "vantadb-code", version = "0.10.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", default-features = false }
