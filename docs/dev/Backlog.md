@@ -119,7 +119,6 @@ verified_by: "Historial de verificación: docs/dev/avance/historial/backlog-hist
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-1110` | 🟡 Media | **HNSW insert fase 1: prefetch cableado + pools de allocs + clones** | `src/index/graph/core.rs` · `src/index/search/layer.rs` · `src/storage/engine/insert.rs` | 🟢 4-8h | 🟡 Media | 🆕 Pendiente | Wins baratos sin tocar el algoritmo: `layer.rs:173` implementa prefetch pero `insert` pasa `vector_store=None` (nunca corre); `visited`/heaps sin pool (`take_nl` ya existe `layer.rs:6`); `inline_cache.clone()` por insert (`core.rs:597`). Gate: `find1039_hold` superando el ruido (±10 %) y recall snapshot sin bajar. **Medición:** `cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- find1039_hold` → b1_full ~1.92 ms/op vs b1_no_hnsw 0.053 (98,3 % HNSW; 2026-12-19) | Origen: FIND-1105 | - |
 | `FIND-324` | — | **Poda documental: eras históricas y retención en `docs/` (~1900 archivos)** | `docs/` | 🟡 3-5d | 🔵 Futuro | 🔮 Futuro: post-1.0 (ventana de consolidación) | `docs/` (25 MiB vs 4.3 MiB de `src/`) acumula planes archivados, research, snapshots y auditorías sin regla de retención. Acción cuando dispare el trigger: regla de retención por tipo + poda/archivo mecánico. No ejecutar antes del release (riesgo sin retorno inmediato). | Origen: análisis repo-health 2026-10-08 §11 | — |
 
 ---

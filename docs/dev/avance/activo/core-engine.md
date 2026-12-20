@@ -2995,3 +2995,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** Migrar el camino de insert a SoA en memoria (vecinos `[u32; M]` fijos + vectores contiguos) sin tocar el formato serializado v8/v9, con gate de velocidad (find1039_hold + hnsw_pure) y recall >= 0.9950.
 - **Resultado:** ? SoA persistente no implementable en la zona exclusiva (CPIndex struct literal en serialize/bytes.rs; HnswNode/NeighborVec publicos; rebuild paralelo). La variante local InsertNodeCache dio +13-15 % en find1039_hold pero -15 % en hnsw_pure/insert_10k => revert por Regla 9; recall 0.9950 x2 y determinismo 1.0000 x3 intactos; suites 454/454 lib, 3/3 storage, 8/8 quiesce, 9/9 compat_v090.
 - **Commit:** docs-only (este commit)
+
+### FIND-1110: wins baratos de HNSW insert medidos y revertidos
+- **Fecha:** 2026-12-19
+- **Objetivo:** prefetch cableado, pools de allocs y sin clones; gate: mejora fuera del ruido + recall intacto.
+- **Resultado:** ✅ (techo: +1,0% dentro de banda, revertido por Regla 9; prefetch bloqueado por API publica + modo Disabled)
+- **Commit:** cb9ddf15e

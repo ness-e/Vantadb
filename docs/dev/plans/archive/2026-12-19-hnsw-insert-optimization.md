@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: optimización de HNSW insert (3 fases con gates de precisión y velocidad)"
 kind: plan
-status: active
+status: completed
 description: "Tres fases secuenciales para bajar el hold de insert_lock en HNSW: wins baratos, acceso por slot sin lock por arista y layout SoA en memoria. Cada fase exige mejora medida en find1039_hold y recall sin bajar."
 ---
 
@@ -184,16 +184,16 @@ Próxima tarea si completa:
 ~~~text
 === RECITATION FIND-1112 ===
 Campaign ID: 887fa903-c40b-4845-9593-146b83b13b85
-Objetivo activo: FIND-1112: layout SoA en memoria del insert HNSW (wave 2)
-Estado: completed (medido y revertido; commit de cierre solo docs)
-Última acción: SoA persistente bloqueado por la superficie pública (CPIndex struct literal en serialize/bytes.rs; HnswNode/NeighborVec publicos fuera de zona; rebuild paralelo). Variante local InsertNodeCache implementada y medida: find1039_hold +11-15% A/B (mediana 1.11-1.13x), hnsw_pure/insert_10k -15% (2 pares, ambos ordenes) => revert por Regla 9. Recall 0.9950 x2 y determinismo 1.0000 x3 con el cambio; suites 456/456 lib, 3/3 storage, 8/8 quiesce, 9/9 compat_v090.
-Resultado: OK (fase cerrada con el numero; la fase 2 ya cumplio el objetivo)
-Próxima acción: ninguna
-Contrato: verificacion: find1039_hold A/B mediana 1.11-1.13x; hnsw_pure insert_10k 3.61/3.66 s -> 4.07/4.27 s (regresion); recall snapshot 0.9950; suites verdes
-evidencia: target/find1112_ab/ab_log1.txt, hnsw_insert_ab.txt
-artefactos: docs/dev/tasks/FIND-1112.md
-invariantes: formato v8/v9 intacto (compat_v090 9/9); arbol final identico a HEAD en src/
-deuda: SoA persistente requiere editar fuera de zona (CPIndex/HnswNode/NeighborVec) o cambiar el modelo de concurrencia; documentado
+Objetivo activo: FIND-1112: layout SoA en memoria para HNSW
+Estado: completed
+Última acción: Medido y revertido: find1039_hold +11-15% pero hnsw_pure/insert_10k -15% (2 pares, ambos ordenes) -> Regla 9. Commit 954ed92c7 (docs). SoA persistente bloqueado en zona.
+Resultado: OK (techo documentado)
+Próxima acción: Archivar el plan HNSW: fase 2 logro el objetivo (3.72x)
+Contrato: verificacion: A/B intercalado; suites 454/454, 3/3, 8/8, 9/9 sobre el arbol revertido; recall 0.9950x2; determinismo 1.0000x3
+evidencia: CPIndex se construye con struct literal (serialize/bytes.rs:674-694); HnswNode/NeighborVec es API publica usada fuera de zona
+artefactos: docs/dev/tasks/FIND-1112.md, plan file, Backlog, avance core-engine
+invariantes: src/ identico a HEAD; formato v9 intacto
+deuda: SoA persistente requiere cambio de API fuera de zona (registrado)
 Próxima tarea si completa: 
 === END RECITATION ===
 ~~~
