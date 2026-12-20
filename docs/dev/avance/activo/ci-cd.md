@@ -1976,3 +1976,10 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Fecha:** 2026-12-19
 - **Resultado:** ✅
 - **Commit:** 3fcf292
+
+
+### FIND-1063: chaos sin retries (una carrera no se esconde en un reintento); audit conserva retries trazables por junit
+- **Fecha:** 2026-12-20
+- **Objetivo:** quitar `retries = 1` de `[profile.chaos]` (sin bloque junit no queda evidencia del intento fallido) y documentar por que `[profile.audit]` lo conserva (su `[profile.audit.junit]` registra el intento que fallo).
+- **Resultado:** ✅
+- **Commit:** este commit (config + docs)
