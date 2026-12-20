@@ -2564,7 +2564,7 @@ el propio SDK ya usa— los arregla a los tres.
 - **Medicion:** soak 300 turnos, **3 pares intercalados** con el mismo .pyd por lado → factor **10,34/9,06/9,46 → 4,29/4,77/4,72**; p50 en el ultimo checkpoint **3,61/3,26/3,78 → 1,65/1,71/1,76 ms**; µs/clave **0,0115 → 0,0052**. Recall **identico**: sha256 `09029e78e3467e6d` antes y despues, y `910a83e19f35d36b` en `--keys 100`.
 - **La vara ≤2× sigue sin alcanzarse, y no se fuerza:** queda **~1,5× por clave** (casi lineal). Pero el residuo ya no es una incognita: el ensamblado **lexico+RRF** es **0,80 ms de los 1,74 ms** de la consulta a 315 claves (**46 %**) y vive en `src/sdk/search/{mod,hybrid,lexical}.rs`, fuera de la zona. Nace `FIND-929`.
 - **Lo que NO se hizo, y es la decision correcta:** no se bajo el margen 4× "para que pase". Ese margen existe porque la puerta se salta el sondeo cuando las stats miden **esa** poblacion; bajarlo habria abierto la puerta donde nadie midio el daño.
-- **Task file:** [FIND-917](../../tasks/FIND-917.md) · **Nueva:** [FIND-929](../../tasks/FIND-929.md)
+- **Task file:** [FIND-917](../../tasks/complete/FIND-917.md) · **Nueva:** [FIND-929](../../tasks/FIND-929.md)
 
 ### Los flaky de imagen no compartian fichero: compartian el entorno del proceso (`FIND-924`)
 

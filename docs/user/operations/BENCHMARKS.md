@@ -1138,7 +1138,7 @@ A/B for the batching ratio. Logs: `$env:TEMP\opencode\find1039_*.log` (not versi
 
 > **Source of truth:** `benches/ingestion_concurrent.rs`, group `find1039_hold`, cell
 > `b1_full` (same instrument as FIND-1039 above). FIND-1110 was wave 0 of
-> [the 3-phase HNSW insert optimization plan](../../dev/plans/2026-12-19-hnsw-insert-optimization.md):
+> [the 3-phase HNSW insert optimization plan](../../dev/plans/archive/2026-12-19-hnsw-insert-optimization.md):
 > wire the existing mmap prefetch into the construction path, pool the `visited`
 > set and the candidate heap, and stop cloning the inline neighbor cache.
 > **Outcome: no gain beyond the declared ±10 % band → the phase was reverted

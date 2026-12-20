@@ -2832,7 +2832,7 @@ tags: [vantadb, avance, ops, api, docs, backup, enterprise]
   antes y sin fixtures viejos) + contador hits/misses/bytes + re-medir con la máquina en calma. Cero
   cambios en `src/**` desde este carril.
 - **Artefacto:** `evals/results/encrypted_p99_2026-11-28.json`.
-- **Task file:** [FIND-670](../../tasks/FIND-670.md)
+- **Task file:** [FIND-670](../../tasks/complete/FIND-670.md)
 
 ## FIND-908 - un solo numero de tools, derivado del registro (2026-11-29)
 

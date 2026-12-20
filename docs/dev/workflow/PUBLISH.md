@@ -18,7 +18,7 @@ Publishing requires the crate to exist).
 > ⚠️ The state of this doc changed with the 0.9.0 release. It previously described publishing as
 > "tokenless (OIDC Trusted Publishing, no PATs)" and a set of tag namespaces (`node-v*`,
 > `adapters-v*`, `providers-v*`) that the fan-out does not use. See
-> [`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/2026-10-20-release-v0.9.0-postmortem.md).
+> [`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/REVIEW-UNIFICADO-2026-12-18.md).
 
 Rollback policy per plan: `git revert` per commit + re-run.
 
@@ -26,7 +26,7 @@ Rollback policy per plan: `git revert` per commit + re-run.
 
 El release de v0.9.0 fallo **3 veces** por motivos distintos y **ninguno lo cazo un gate**.
 Post-mortem completo (cronologia, causas, arreglos y lo que falta):
-[`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/2026-10-20-release-v0.9.0-postmortem.md).
+[`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/REVIEW-UNIFICADO-2026-12-18.md).
 
 1. **Los secrets existen y no estan vacios.** `gh secret list`. En `cargo publish` la _presencia_ de
    `CARGO_REGISTRY_TOKEN` **desactiva** el Trusted Publishing aunque este vacia →
@@ -176,7 +176,7 @@ del índice git) - un token "validado" así puede seguir dando 403 al publicar. 
 verificado si un publish real lo acepta.
 
 Otros métodos de verificación que mienten (tabla del
-[post-mortem 0.9.0 §3](../reviews/2026-10-20-release-v0.9.0-postmortem.md), tres filas incorporadas por FIND-465):
+[post-mortem 0.9.0 §3](../reviews/REVIEW-UNIFICADO-2026-12-18.md), tres filas incorporadas por FIND-465):
 
 | Método | Por qué miente | Método correcto |
 | ------ | -------------- | --------------- |

@@ -14,8 +14,8 @@ tags: [research, crypto, bip39, master-key, gate-d]
 `deny.toml`. Implementado: `decode_key_material` acepta hex o mnemonic de 24 palabras
 (decodificado a **entropía**), rechaza passphrase y word counts ≠ 24, con los vectores
 oficiales Trezor en tests. La passphrase BIP-39 sigue sin soportarse por diseño.
-**Fila viva:** `FIND-647` en el plan [2026-12-17-backlog-codigo-workspace-6](../plans/2026-12-17-backlog-codigo-workspace-6.md) (Task 30, wave 8).
-**Task file:** [FIND-647](../tasks/FIND-647.md).
+**Fila viva:** `FIND-647` en el plan [2026-12-17-backlog-codigo-workspace-6](../plans/archive/2026-12-17-backlog-codigo-workspace-6.md) (Task 30, wave 8).
+**Task file:** [FIND-647](../tasks/complete/FIND-647.md).
 **Contrato de vínculo:** [KEY_RUNBOOK](../../user/operations/security/KEY_RUNBOOK.md) (líneas 60-75: fuentes y reglas de higiene) y
 [CONFIGURATION](../../user/operations/CONFIGURATION.md) (líneas 83-85: `encryption_key`/`_file`/`_cmd`, hoy "hex 32-byte" — su actualización a "hex o mnemonic" queda fuera de la zona de esta tarea).
 
