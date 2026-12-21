@@ -19,6 +19,15 @@ fn db_snapshot(path: &std::path::Path) -> std::collections::BTreeMap<std::path::
             if path.is_dir() {
                 visit(root, &path, out);
             } else if let Ok(metadata) = entry.metadata() {
+                // The compliance journal is not DB state: a read-only handle
+                // may still audit operations (FIND-1034), so its growth does
+                // not count as a mutation of the database files.
+                if path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("audit.jsonl"))
+                {
+                    continue;
+                }
                 let key = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
                 out.insert(key, metadata.len());
             }
