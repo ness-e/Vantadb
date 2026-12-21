@@ -62,8 +62,28 @@ id = "RUSTSEC-2026-0192"
 ignoreUntil = "2027-06-20T00:00:00Z"
 reason = "ttf-parser unmaintained (informational, no patched version); transitive via pdf-extract -> lopdf for pdf text extraction. Owner ratified 2026-12-20 (keep pdf-extract; no alternative pin). Re-evaluate when lopdf drops ttf-parser or pdf-extract bumps it. Owner: @ness-e (vanta-lead)."
 
-# GHSA-c6wh-w8c3-cv3g - REMOVED 2026-12-20: OSV-Scanner reported this as an
-# UNUSED ignore (the advisory no longer matches any scanned lockfile). Same
-# stale-ignore signal this file's header warns about. Re-add only if the
-# advisory matches a lockfile again (the original triage lives in git history
-# and AUDIT-2026-12-06-deps).
+# GHSA-c6wh-w8c3-cv3g: glob (absolute `ignore` pattern silently bypassed when
+# root/cwd contains braces), MODERATE, npm - only reachable from the npm
+# lockfiles, devDependency (electron-builder packaging). RESTORED 2026-12-21:
+# it was removed after an unused-ignore warning, but the npm scan still matches
+# it (the root Cargo scan does not - the warning is expected).
+# The patched line is glob 14.x, which drops the v7 CJS default export that
+# @electron/asar and rimraf call as a function; there is no 7.x patch, so the
+# only real remediation is upstream (app-builder-lib moving @electron/asar).
+# Risk acceptance, not a remediation: the pattern only takes effect against a
+# build-time path an attacker would have to control on the build machine.
+# Owner: @ness-e (vanta-lead) | Mandatory review: 2027-03-06 and before any
+# release that republishes vantadb-node | Tracked: AUDIT-2026-12-06-deps.
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = "2027-06-06T00:00:00Z"
+reason = "npm dev-only (electron-builder -> @electron/asar / rimraf -> glob 7.x). No 7.x patch exists; glob 14 removes the CJS default export those two call, so an override would break `electron-builder --dir` (smoke), which is exactly the packaging step this dependency serves. Remediation is upstream. Owner: @ness-e (vanta-lead). Tracked: AUDIT-2026-12-06-deps."
+
+# GHSA-rfgr-cjwv-66j6: semver ReDoS in range parsing (MODERATE, npm dev).
+# Transitive dev-only via the electron-builder packaging chain. No runtime
+# exposure (devDependencies only). RATIFICATION PENDING from the owner.
+# Owner: @ness-e (vanta-lead) | Mandatory review: 2027-06-21.
+[[IgnoredVulns]]
+id = "GHSA-rfgr-cjwv-66j6"
+ignoreUntil = "2027-06-21T00:00:00Z"
+reason = "npm dev-only ReDoS (electron-builder packaging chain). No runtime exposure. Owner ratification pending (added 2026-12-21). Tracked: AUDIT-2026-12-06-deps."
