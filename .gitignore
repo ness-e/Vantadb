@@ -305,3 +305,6 @@ llama-index-vector-stores-vantadb/
 # tras el trabajo del 2026-11-24 - asi entraron tambien docs/.obsidian (16,5 MB)
 # y las bases de datos de test de 64 MB que hoy pesan en la historia.
 /web/
+
+# Graphify: cache AST y salidas del grafo (generadas; el escaneo de UA las tomaba como codigo)
+graphify-out/
