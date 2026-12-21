@@ -1,0 +1,387 @@
+---
+title: "Plan de ejecución: Batch 2/6 — media prioridad, harness y gobernanza"
+kind: plan
+status: active
+description: "Segundo lote (17 tareas) del plan-batch de las pendientes del Backlog: harness H3-02/05/08, gobernanza MGR-07/08/09/11/14/17, memoria NOT-04/MEMG, docs EGO-08/EGO-10/FIND-1113/GOV-05/DIST-07/SCH-09/RES-16. Paso 0 verificado por subagente read-only por tarea."
+---
+
+# Plan de Ejecución: Batch 2/6 — media prioridad, harness y gobernanza
+
+> **Inicio:** 2026-12-21
+> **Estado:** ⏳ EN PROGRESO
+> **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
+> **Regla del lote:** `todas se ejecutan` (sobre las seleccionadas) — **Fuente del lote:** `usuario`
+> **Exclusiones del usuario (2026-12-21):** «excluir las bloqueadas y las que no sean de codigo» → fuera del batch: `NOT-06`, `MKT-19`, `FIND-334`, `FIND-654`, `OLD-01`, `FIND-272` (requiere VM limpia del owner), `FIND-333` (requiere tokens del owner y depende de FIND-1171/FIND-273).
+> **Paso 0:** 17/17 verificadas por subagente read-only (tandas de 5, 2026-12-21).
+> **Autonomous:** false
+> **SDP:** `campaign_discover_skills_v2` no disponible en esta sesión → skills inferidas del catálogo por tarea y declaradas en `SKILLS_CARGADAS` de cada bloque.
+
+## Resumen
+
+| Resultado | Count |
+|-----------|-------|
+| ✅ DO | 17 |
+| 🟡 DEFER | 0 |
+| ❌ SKIP | 0 |
+| 🔴 BLOQUEADO | 0 |
+
+Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
+
+> **Premisas re-definidas por el Paso 0:** `MGR-09` (research-doc ya existe), `NOT-04` (la poda ya está implementada; falta spec + benchmark), `SCH-09` (ADR-0046 ya decidió no diseñar edges en SCH-01), `EGO-10` (path `vantadb/native/src/sdk/types.rs` no existe; el tipo es `Value`), `MGR-17` (líneas de la fila obsoletas), `MGR-08` (no existe `consolidate(ns)`; el dream opera L1, no L2→L3), `RES-16` («+20%» sin fuente: el blog dice NOT measured).
+
+## Tasks
+
+> **Nota de waves:** `docs/dev/Backlog.md` es artefacto de cierre serializado por el pipeline y no cuenta como conflicto de wave. Los conflictos se evalúan sobre ficheros de implementación.
+
+| ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
+|----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
+| H3-02 | 0 | `.opencode/task-system/prompts/spec-template.md`, `question-gates.md` | — | `node dev-tools/check-harness-contract.mjs --root .` + `git -C .opencode diff` | `docs/dev/tasks/H3-02.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
+| DIST-07 | 0 | `scripts/git-backup.ps1` | — | corrida a `$env:TEMP` + `git bundle verify` + destino interno → exit 1 | `docs/dev/tasks/DIST-07.md` | 2h | 🟢 | 🟡 P2 | 🟩 | ⬜ PENDING |
+| EGO-08 | 0 | `docs/dev/plans/` (baseline EGO) | contrato Ego↔VantaDB estabilizado | `(Get-ChildItem docs/dev/plans -Filter *.md).Count` + grep cruzado de IDs de la matriz en `Backlog.md` | `docs/dev/tasks/EGO-08.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
+| FIND-1113 | 0 | `docs/dev/avance/activo/docs.md` (decisión-doc) | — | `graphify god-nodes --top 20` + `graphify cycles` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/FIND-1113.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| GOV-05 | 0 | `docs/dev/strategy/`, `docs/business/` | campaña docs-consolidation | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/GOV-05.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
+| MGR-17 | 0 | `src/graphrag/`, `docs/dev/research/mgr-17-graphrag-multihop.md` | MGR-01, MGR-05 (Plan 1) | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo nextest run --profile audit -p vantadb --lib graphrag` | `docs/dev/tasks/MGR-17.md` | 5d | 🟠 | 🟠 Media | 🟨 | ⬜ PENDING |
+| H3-05 | 1 | `.opencode/task-system/prompts/*`, `commands/*` | H3-02 | `node dev-tools/check-harness-contract.mjs --root .` + `rg -n "campaign_diagnose_pipeline|workflows" .opencode/task-system/mcp/campaign-server.mjs` | `docs/dev/tasks/H3-05.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| H3-08 | 1 | `dev-tools/check-closure.ps1`, `dev-tools/readiness.ps1`, `.opencode/task-system/config/state-tools.mjs` | H3-02 | `pwsh dev-tools/check-closure.ps1 -SelfTest` + `pwsh dev-tools/check-closure.ps1 -Diff` + `node dev-tools/check-harness-contract.mjs --root .` | `docs/dev/tasks/H3-08.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| NOT-04 | 1 | `vanta-memory/src/core/conversation/l0_recorder.rs`, `docs/dev/research/not-04-pruning.md` | FIND-745 (cerrada) | `cargo nextest run -p vanta-memory -E 'test(trivial_noise)'` + benchmark retención/calidad L0→L1 | `docs/dev/tasks/NOT-04.md` | 2d | 🟡 | 🟡 P2 | 🟥 | ⬜ PENDING |
+| MGR-07 | 1 | `src/skills.rs`, `docs/dev/research/mgr-07-skill-curation.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `-p vantadb --test skills_smoke` | `docs/dev/tasks/MGR-07.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| RES-16 | 2 | `src/graphrag/`, `tests/graphrag_test.rs` | MGR-17 | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo run --release --example graphrag_bench -- 3000 100` | `docs/dev/tasks/RES-16.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
+| EGO-10 | 2 | `src/sdk/types.rs`, `vantadb/native/index.d.ts` | EGO-05 (cerrada) | `cargo nextest run --profile audit -p vantadb --test sdk_serialization` + `-E 'test(value_)'` + `cd vantadb/native && npx vitest run tests/api.test.ts` | `docs/dev/tasks/EGO-10.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
+| MGR-08 | 3 | `vanta-memory/src/core/dream/mod.rs`, `docs/dev/research/mgr-08-consolidation.md` | MGR-01 (Plan 1), MGR-14 | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests` | `docs/dev/tasks/MGR-08.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
+
+### Task 1: H3-02 — Spec referenciada (ref + delta), no copiada
+
+- **Verificación real:** ✅ CÓDIGO-REAL parcial — no existe `## Spec` en ningún plan file (0 hits); `spec-template.md:49-50` manda pegar la spec (copia), lo contrario de `ref + delta`; `question-gates.md:56-75` define el `## Spec` válido; el gate mecánico no la chequea.
+- **Medición:** `Select-String -Path "docs\dev\plans\*.md" -Pattern "^## Spec"` → 0 matches.
+- **Gate Justificación:** hay 3 definiciones divergentes del gate de spec (SSOT violado) y auto-skip con 0 decisiones solo existe en `commands/spec.md:40`.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. romper los markers H-02/H-07 al editar cerca de ellos (`check-harness-contract.mjs:1357-1383`) · 2. dos flujos de spec divergentes (`/spec` vs Gate P) · 3. `task.md` es un stub de 7 líneas que redirige a `pipeline-full.md`.
+- **Pre-mortem:** editar el stub en vez del real; dejar la copia en un sitio y `ref+delta` en otro; sin gate, deriva.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (qué flujo es canónico) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | markers roto | correr el contrato tras cada edición | pre-commit |
+  | 🟡×🟠 | SSOT duplicado | declarar `question-gates.md` como dueño | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | unificar definiciones | pendiente | check-harness |
+- **Notas:** H3-01 cerrada (`backlog-history.md:324`); comparte ficheros con H3-05/H3-08. **SKILLS_CARGADAS:** `spec-driven-development`, `writing-plans`, `campaign-executor`.
+
+### Task 2: DIST-07 — Backup a unidad externa
+
+- **Verificación real:** ✅ CÓDIGO-REAL — el script ya soporta `-Dest` (`git-backup.ps1:22`) y advierte same-volume (`:64-66`), pero el default sigue en `$HOME\VantaDB-Backups` (C:, `:14,27`). El roadmap citado (`master-roadmap.md:1457`) fue borrado en `4e831d3e1` → puntero stale.
+- **Medición:** `rg -n 'VantaDB-Backups' scripts/git-backup.ps1` → `:14,27`.
+- **Gate Justificación:** gap residual = fijar destino externo/sincronizado como política; no hay test propio del script (los Pester de `dev-tools/tests/` no lo cubren).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. escribir el backup en el mismo volumen (falso seguro) · 2. no validar el bundle · 3. romper el default de otros scripts que lo llaman.
+- **Pre-mortem:** política que apunta a una ruta que no existe; bundle corrupto aceptado; silencio si el destino es C:.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ 2 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟡×🔴 | backup en el mismo volumen | `git bundle verify` + exit 1 si destino interno | corrida de test |
+  | 🟢×🟡 | ruta inexistente | crear/validar destino antes | corrida |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | fix default + test mínimo | pendiente | pwsh |
+- **Notas:** Pester existe en `dev-tools/tests/git-commit-isolated.tests.ps1` (case-sensitive: `.tests.ps1`). **SKILLS_CARGADAS:** `git-workflow-and-versioning`, `test-driven-development`.
+
+### Task 3: EGO-08 — Baseline de plan EGO
+
+- **Verificación real:** ✅ CÓDIGO-REAL — no existe baseline EGO en `docs/dev/plans/`; las mediciones git siguen ciertas (`4b8f72cd:docs/dev/plans/` → 0 entradas; `docs/` → 9). La cifra «3 planes hoy» está caduca: son 5.
+- **Medición:** `(Get-ChildItem docs/dev/plans -Filter *.md).Count` → 5; `git ls-tree --name-only 4b8f72cd -- docs/dev/plans/` → 0 líneas.
+- **Gate Justificación:** el análisis origen (§24/§27) vive en el repo Ego (dependencia externa); el baseline ordena filas EGO/MEMG/FIND.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. `Backlog.md` es fichero caliente (conflicto) · 2. mezclar el contrato de 0.8.0 con develop · 3. matriz con IDs que no existen en el Backlog.
+- **Pre-mortem:** baseline antes de estabilizar el contrato; plan que duplica filas; IDs fantasma.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (contrato estabilizado) · ⬇️ 2 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | conflicto en Backlog | fila como cierre serial | commit |
+  | 🟡×🟠 | IDs fantasma | grep cruzado obligatorio | cierre |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | escribir baseline | pendiente | docs |
+- **Notas:** template de plan: `2026-12-21-batch-01-prioridad-alta.md`; task file de referencia `complete/EGO-15.md`. **SKILLS_CARGADAS:** `documentation-skill`, `writing-plans`, `source-driven-development`.
+
+### Task 4: FIND-1113 — Decisión sobre adopción del grafo UA
+
+- **Verificación real:** ✅ CÓDIGO-REAL con cifras mixtas — task file existe (`docs/dev/tasks/FIND-1113.md`, commit `08784536d`); exactas: UA 11.865 nodos/17.842 aristas/9 capas, Graphify 28.071/72.205/911 comunidades, aislados 1.983 de 3.978, `tested_by=80`. Refutadas: `memory.rs` 6873 líneas (fila: 7285), `tools.rs` 6305 (fila: 6616), «33 archivos >2.000» (hoy 54 con otro filtro).
+- **Medición:** `graphify god-nodes --top 20`; `graphify cycles`; `git show 1ff9b8ad:src/sdk/api/memory.rs | Measure-Object -Line` → 6873.
+- **Gate Justificación:** grafo UA adoptado sin gate de publicación; `docs/.obsidian/` no está ignorado y contamina el corpus.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. decidir sobre cifras congeladas a `1ff9b8ad` · 2. `FIND-1159` depende de esta · 3. task file sin `status` en frontmatter.
+- **Pre-mortem:** adoptar Graphify/UA sin excluir `.obsidian`; cifras sin filtro declarado; decisión sin documento en avance.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (qué grafo, con qué gate) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | corpus contaminado | `.understandignore` excluye `.obsidian` | decisión |
+  | 🟡×🟠 | cifras stale | re-medir antes de decidir | kickoff |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | re-medir y decidir | pendiente | graphify |
+- **Notas:** CLI instalado tiene `god-nodes` y `cycles`; análisis en `graphify-out/.graphify_analysis.json`. **SKILLS_CARGADAS:** `documentation-skill`, `brainstorming`, `doubt-driven-development`, `understand`.
+
+### Task 5: GOV-05 — Split estratégico del manual (F2)
+
+- **Verificación real:** ✅ CÓDIGO-REAL — el manual existe (164 241 B) con Anexo VI técnico; `docs/business/` no existe hoy (11 ficheros borrados en `167a8d4c3`); F2 solo consta resumida (`2026-09-02-alta-prioridad-paralelo.md:1195-1202`) y el informe de auditoría no está en el repo.
+- **Medición:** `(Get-Item docs/dev/strategy/VantaDB_Manual_Estrategico_Unificado.md).Length` → 164241; `git ls-tree -r 167a8d4c3^ -- docs/business/` → 11 ficheros.
+- **Gate Justificación:** monolito negocio+técnico con cita a un research inexistente; el Anexo VI es estado técnico que debería salir.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. recrear `docs/business/` sin regenerar `docs/index.md` · 2. perder matices históricos · 3. chocar con la campaña docs-consolidation.
+- **Pre-mortem:** split que reescribe el análisis histórico; banner de deprecación que contradice frontmatter; índice roto.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (qué queda en strategy) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | índice desincronizado | `gen-index.mjs --write` | cierre |
+  | 🟡×🟠 | pérdida de matices | archivar sin reescribir | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | split + banner | pendiente | docs |
+- **Notas:** convención de banner: `ADR-0000-adoptamos-adrs.md:171-180`; archivo: `ROADMAP-2026-07-archive.md`. **SKILLS_CARGADAS:** `documentation-skill`, `documentation-and-adrs`, `spec-driven-development`.
+
+### Task 6: MGR-17 — Evaluación multi-hop de GraphRAG + capa causal-LLM
+
+- **Verificación real:** ✅ CÓDIGO-REAL — la query existe (`pipeline.rs:120`, `builder.rs:364`); las líneas de la fila están obsoletas (`pipeline.rs:55` es una línea en blanco); el residual (evaluación multi-hop + capa causal) sigue abierto; no hay task file.
+- **Medición:** `rg -n "pub fn search" src/graphrag/pipeline.rs` → 120; `rg -n "pub fn graphrag_search" src/sdk/builder.rs` → 364; `rg -c "personaliz" src/graphrag` → 0.
+- **Gate Justificación:** pipeline seed→expand→retrieve→context ya existe; falta evaluación y capa causal; `api-contract.md:13` dice que ningún binding expone GraphRAG, pero Py/Node/WASM ya lo hacen (drift).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. la capa causal toca `src/llm.rs` (gated `remote-inference`/`embed-local`) · 2. no hay harness de evaluación multi-hop propio · 3. `GraphRagResult` es contrato de paridad en 4 bindings.
+- **Pre-mortem:** spec sin evaluación; pesos mágicos `0.6/0.3/0.1` sin justificar; romper paridad.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (métrica multi-hop, causal) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | paridad 4 bindings | tests de contrato | CI |
+  | 🟡×🔴 | LLM gated | declarar feature flag | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | medir y escribir spec | pendiente | bench |
+- **Notas:** `tests/graphrag_test.rs` 12 tests; bench `benchmarks/graphrag_bench.rs`; wiki reutilizable `vantadb-mcp/src/wiki.rs:120,253`. **SKILLS_CARGADAS:** `brainstorming`, `writing-plans`, `spec-driven-development`, `documentation-and-adrs`.
+
+### Task 7: H3-05 — Workflows JSON legacy en campaign-server
+
+- **Verificación real:** ✅ CÓDIGO-REAL con cita podrida — `campaign_diagnose_pipeline` está en `campaign-server.mjs:1974` (fila: `:1838`); existen 5 refs de validate/run/get; el server ya marca `workflows/*.json` como legacy (`:1914,:1994`; canónico `C0-unified.mjs:91`).
+- **Medición:** `rg -n "campaign_diagnose_pipeline" .opencode/task-system/mcp/campaign-server.mjs` → 1 hit en `:1974`.
+- **Gate Justificación:** doble fuente workflow JSON vs `TYPE_PROFILES`; los prompts citan conteos stale (6 skills vs 8 reales).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. borrar workflows sin tocar `loadWorkflow` (`:1828`) · 2. debilitar gates obligatorios (`campaign_validate_scope/output`) · 3. `.opencode` es repo aparte (Gate H).
+- **Pre-mortem:** deprecación que rompe dispatch; conteos hardcodeados que vuelven a derivar; doble fuente.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (qué workflows quedan) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🔴 | romper dispatch | migración aditiva con flag `unified` | tests MCP |
+  | 🟡×🟠 | conteos stale | eliminar números hardcodeados | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | deprecación aditiva | pendiente | node --test |
+- **Notas:** tests MCP: `node --test .opencode/task-system/mcp/*.test.mjs` (5 archivos, 60/60 en `operaciones.md:2420`); gate `--self-test` 89/89. **SKILLS_CARGADAS:** `campaign-executor`, `plan-batch`, `writing-plans`, `documentation-skill`.
+
+### Task 8: H3-08 — Comando único de cierre
+
+- **Verificación real:** ✅ CÓDIGO-REAL — el comando único no existe: `pipeline-full.md:145-208` es una secuencia en prosa (verify, review, commit, learnings, state, progreso); `readiness.ps1:249-284` solo encadena gates baratos.
+- **Medición:** `rg -n "function validateReviewAccept" .opencode/task-system/config/state-tools.mjs` → `:124`; `git ls-files dev-tools/check-closure.ps1` → tracked.
+- **Gate Justificación:** cinco pasos manuales en prosa = cierre no reproducible; `readiness.ps1` es el punto de composición natural.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. la regla (b) de `check-closure.ps1` corre siempre y da rojo cruzado por el Backlog compartido (FIND-792) · 2. depende de HARD-07 · 3. retrospectiva sin dueño claro (`pipeline-run.md:293`).
+- **Pre-mortem:** comando que corre de más y bloquea; comando parcial que da falsa seguridad; romper `-Diff` en pre-push.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (qué pasos entran) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | falso rojo cruzado | `-Paths` acotado (FIND-792) | primer run |
+  | 🟡×🟠 | cierre incompleto | checklist contra `pipeline-full.md` | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | componer en readiness.ps1 | pendiente | pwsh |
+- **Notas:** `check-closure.ps1` 463 líneas con `-SelfTest` (`:189-303`); `$ErrorActionPreference="Continue"` (`:70`) traga errores. **SKILLS_CARGADAS:** `writing-plans`, `test-driven-development`, `doubt-driven-development`, `campaign-executor`.
+
+### Task 9: NOT-04 — Poda dinámica por entropía: spec + benchmark
+
+- **Verificación real:** ✅ CÓDIGO-REAL con estado refutado — la poda ya existe y está cableada: `calculate_entropy`/`has_entities`/`is_trivial_noise` (`l0_recorder.rs:180-272`), aplicada al capturar (`:403`) y filtrando L0→L1 (`:538-544`). Lo que falta es spec de poda + benchmark retención/calidad.
+- **Medición:** `rg -n "2\.5|< 15" vanta-memory/src/core/conversation/l0_recorder.rs` → umbrales mágicos; `rg -c "trivial|entropy" vanta-memory/tests` → 0 tests de integración.
+- **Gate Justificación:** sin benchmark el claim de calidad no está medido (Reglas 9/11); y hay bug real: `trimmed.len()` es bytes, no chars (`:234,271`) → el texto CJK/acentuado nunca se poda.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. podar contenido útil sin métrica · 2. dos puertas de ruido solapadas (`should_extract_l1`) · 3. umbrales sin calibrar.
+- **Pre-mortem:** benchmark que solo mide retención; spec que ignora el bug de bytes; romper FIND-745 (consolidación depende de la semántica).
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (métrica de calidad, umbral) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | podar útil | benchmark retención+calidad | bench |
+  | 🟡×🔴 | romper consolidación | test e2e L0→L3 (`l0_l3_cycle_e2e.rs`) | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | benchmark + fix chars | pendiente | nextest |
+- **Notas:** `is_trivial_noise` ~41 líneas con 25 fillers hardcodeados (V.4 🟡); unit test en `l0_recorder.rs:733-750`; TEC-18 es el e2e relacionado. **SKILLS_CARGADAS:** `brainstorming`, `writing-plans`, `test-driven-development`, `documentation-skill`.
+
+### Task 10: MGR-07 — Curación de skills (spec + slice)
+
+- **Verificación real:** ✅ CÓDIGO-REAL con matiz — `SkillStore` existe (`src/skills.rs:72`), extractor y sink existen; la spec histórica se borró del árbol (`HEAD:...` → exit 128, `29d1eefbe^:` → exit 0); `use_skill` y `extract_skills` público → 0 hits.
+- **Medición:** `git cat-file -e 29d1eefbe^:docs/dev/research/<spec>; echo $?` → 0; contra HEAD → 128.
+- **Gate Justificación:** dos modelos paralelos (entidades core vs JSON `skills_extract/_versions`), `StoredSkill` duplica `SkillRecord`, y la única defensa anti-drift es el prompt `existing_skills`.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. duplicar DTO entre capas · 2. curación sin competición ni métrica · 3. `src/skills.rs` compartido con MGR-15/MGR-23.
+- **Pre-mortem:** spec que reimplementa el sink; romper idempotencia (`skill_extract.rs:179`); funciones ya gigantes que crecen.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (modelo único, curación) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | dos modelos | ADR de unificación antes del slice | review |
+  | 🟡×🔴 | drift de skills | test de idempotencia | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | spec + slice | pendiente | nextest |
+- **Notas:** `vanta-memory/tests/skill_extract.rs` 10 tests; tool MCP `skill_extract` (`vantadb-mcp/src/skills.rs:881`); V.4: `list`, `create`, `commit_new_head` >20 líneas. **SKILLS_CARGADAS:** `brainstorming`, `spec-driven-development`, `writing-plans`, `documentation-and-adrs`.
+
+### Task 11: MGR-09 — Vigencia auditable (audit_vigency)
+
+- **Verificación real:** ✅ CÓDIGO-REAL parcial con research ya hecho — `docs/dev/research/MGR-09-retention-policy.md` existe (2026-12-06, origen FIND-279 cerrado); `audit_vigency` → 0 hits; falta task file y Cierre MGR.
+- **Medición:** `rg -n "audit_vigency" src vanta-memory` → 0; `expires_at_ms` (`record.rs:473`), `purge_expired` (`memory.rs:3941`) existen.
+- **Gate Justificación:** piezas listas: `DecayPolicy` por `MemoryType` (`lifecycle.rs:146-164`), TTL de namespace (`config.rs:1104`), sweep (`bootstrap.rs:452-462`), stats (`record.rs:712-729`).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. solape con MGR-11 (decay en ranking) y MGR-08 (consolidación) · 2. borrar por tipo choca con linaje (`superseded_by` → fantasma) · 3. cuarentena sticky (ADR-046 §D5).
+- **Pre-mortem:** spec duplicada con MGR-11; purga que rompe linaje; política que ignora el TTL del operador.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (partición con MGR-11) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | solape MGR-11 | tabla de ownership | kickoff |
+  | 🟡×🔴 | linaje roto | test de fantasma tras purge | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | audit_vigency + Cierre | pendiente | nextest |
+- **Notas:** harness `memory.rs:5296,5366,5570,5790`, `tests/quarantine_containment.rs:756,798`, `src/server/ttl_tests.rs`. **SKILLS_CARGADAS:** `spec-driven-development`, `documentation-and-adrs`, `source-driven-development`.
+
+### Task 12: MGR-11 — Decay temporal en el ranking
+
+- **Verificación real:** ✅ CÓDIGO-REAL con referencia incompleta — `fusion.rs` existe y rankea (`sort_hits` `:521`) pero no tiene señal temporal; el tiempo es post-filtro en `page.rs:469-475`; el decay por tipo vive en `vanta-memory/src/core/record/lifecycle.rs:142-164` y `scoring.rs:92-132`.
+- **Medición:** `rg -n "is_valid_at" src/sdk/search` → solo `page.rs:471`; `rg -n "beta" src/sdk/search` → 0.
+- **Gate Justificación:** ADR-0028 rechazó decaimiento automático en core → la spec debe declararlo; N-09 (fórmula canónica) y N-08 siguen abiertos.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. reabrir ADR-0028 sin declararlo · 2. romper paginación (re-fetch, `page.rs:413-441`) · 3. solape con MGR-09/SCH-04.
+- **Pre-mortem:** fórmula sin canónica; pesos mágicos; cambio de ranking sin re-correr pins del bench.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (fórmula, scope del filtro) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | paginación rota | tests temporales `search/tests.rs:2621+` | CI |
+  | 🟡×🔴 | decisión ADR-0028 | declarar en la spec | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | spec + slice | pendiente | nextest |
+- **Notas:** callers de fusión `hybrid.rs:49-56`, `debug_ops.rs:222-351`, `planner.rs:539-545`; `benches/hybrid_queries.rs` escribe `hybrid_recall.json`. **SKILLS_CARGADAS:** `brainstorming`, `spec-driven-development`, `writing-plans`, `web-research`.
+
+### Task 13: MGR-14 — Versionado de resúmenes del context engine
+
+- **Verificación real:** ✅ CÓDIGO-REAL parcial — el guard `summary>original` existe (`engine.rs:403-413`, test `:679-687`); el versionado de resúmenes **no** existe (grep sin campo de versión); el quality gate de sueños existe (`dream/mod.rs:948-989`).
+- **Medición:** `rg -n "summary.*version|version.*summary" vanta-memory/src` → 0 campos de versión.
+- **Gate Justificación:** los stubs son irreversibles salvo spill (`engine.rs:65-96`) y la deriva acumulativa no está cubierta por ningún test; el guard solo mide longitud, no fidelidad.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. deriva acumulativa no medida · 2. solape con MGR-08 (dream) · 3. `MGR-01` pendiente.
+- **Pre-mortem:** versión que no se usa al recomprimir; romper spill; duplicar `millis_to_iso8601`.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (modelo de versión) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | deriva sin métrica | test de fidelidad por versión | CI |
+  | 🟡×🟠 | spill roto | tests existentes `context_engine.rs` | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | spec + versión mínima | pendiente | nextest |
+- **Notas:** `compressor.rs` re-exportado en `context_engine/mod.rs:22`; rama `System` duplicada (`compressor.rs:103-117`); MGR-08 depende de MGR-14. **SKILLS_CARGADAS:** `spec-driven-development`, `writing-plans`, `context-engineering`.
+
+### Task 14: SCH-09 — Propiedades y ventana temporal en edges
+
+- **Verificación real:** ✅ CÓDIGO-REAL con parte refutada — `Edge` tiene 5 campos (`edge.rs:9-23`), 0 hits de `properties|valid_at|invalid_at`; el «OS» está refutado: ADR-0046 §D1c delegó a envelope v2 o FIND, nunca v3 (`ADR-0046:86-96`), y SCH-01/SCH-03 ya cerraron.
+- **Medición:** `rg -n "pub struct Edge" src/node/edge.rs` → `:9`; `rg -n "properties|valid_at|invalid_at" src/node/edge.rs src/graph.rs` → 0.
+- **Gate Justificación:** deserializer manual fija la forma de 5 campos (`edge.rs:98-102`): cada campo nuevo exige lockstep; el par directo+reverse duplica datos (`graph.rs:518-530`).
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. segundo breaking (prohibido por ADR-0046) · 2. ventana no copiada a reverse · 3. ampliar el lock de `graph_edge_concurrency.rs`.
+- **Pre-mortem:** v3 accidental; deserializer desincronizado; colisión semántica de `in_time_range` (`graph.rs:49`) con la ventana de validez.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (semántica de la ventana) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟡×🔴 | breaking de wire | campos dentro de envelope v2 + test legacy | CI |
+  | 🟠×🟠 | reverse desincronizado | test directo+reverse | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | campos + deserializer | pendiente | nextest |
+- **Notas:** test legacy `edge.rs:210-225`, `tests/core/temporal_edges.rs:36`; precedente Zep `src/sdk/importers/zep.rs:219-233`. **SKILLS_CARGADAS:** `deprecation-and-migration`, `api-and-interface-design`, `test-driven-development`, `incremental-implementation`.
+
+### Task 15: RES-16 — Personalización query-aware del GraphRAG
+
+- **Verificación real:** ✅ CÓDIGO-REAL parcial con cifra refutada — `rg 'personaliz|query-aware|hippo|pagerank.*seed' src/` → 0; PageRank solo analítico (`src/gds.rs:38-138`, teleport uniforme); GraphRAG rankea `0.6·seed+0.3·hop+0.1·degree` (`retrieve.rs:83`). «+20%» **sin fuente**: `graphrag-benchmark.md:25,128` dice «+15-20%: NOT measured».
+- **Medición:** `cargo run --release --example graphrag_bench -- 3000 100` → recall 0.2500/0.3025/0.3025/0.3025 (hops 0-3), reach 0.2500/0.5050/0.7550/0.7550 (2026-12-20).
+- **Gate Justificación:** PageRank existe pero con teleport uniforme y `contains` O(n²) (`gds.rs:56,157`) → no reusarlo tal cual sobre el subgrafo; Regla 9: medir antes/después.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. claim de mejora sin medir · 2. romper paridad de `GraphRagResult` (4 bindings) · 3. pins del bench desactualizados.
+- **Pre-mortem:** personalización sin benchmark; O(n²) escondido; cambiar ranking sin re-correr pins.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (señal query-aware) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🟠 | sin mejora medible | bench antes/después obligatorio | bench |
+  | 🟡×🔴 | paridad rota | tests de contrato | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | medir baseline + slice | pendiente | bench |
+- **Notas:** `expand_nodes_capped` 6 args (`expand.rs:37-44`, V.4 🟡); `GraphRagPipeline` con 8 campos `pub` (`pipeline.rs:7-24`). **SKILLS_CARGADAS:** `brainstorming`, `writing-plans`, `ponytail`, `campaign-executor`.
+
+### Task 16: EGO-10 — `Value` con Map/Array anidados
+
+- **Verificación real:** ✅ CÓDIGO-REAL con correcciones — `Value` tiene 11 variantes (`src/sdk/types.rs:124`), sin `Map`/`Array` recursivo; el path `vantadb/native/src/sdk/types.rs` **no existe**; el fallo subyacente es real: `visit_map` rechaza tags desconocidos (`types.rs:345-362`) y los arrays de mapas caen en «mixed-type arrays» (`:316-320`).
+- **Medición:** `sed -n '124,153p' src/sdk/types.rs | rg -c '^    [A-Z]'` → 11; `rg -l "Value::Null|Value::ListString" src providers vantadb-python vantadb-mcp | Measure-Object` → 47 ficheros.
+- **Gate Justificación:** metadata es `BTreeMap<String, Value>` (`record.rs:287`, `types.rs:507,510`); el índice postcard direcciona variantes por posición → variantes nuevas solo al final.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. `#[derive(PartialOrd)]` (`:123`) se rompe con `HashMap` · 2. el `10` mágico repetido (`:441,:465,:471,:478`) · 3. `to_index_values` tiene catch-all que indexaría el mapa como escalar (`:501`).
+- **Pre-mortem:** variante insertada en medio → wire roto; `estimated_bytes` no exhaustivo; `#[non_exhaustive]` ausente (api-contract.md:42).
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 1 incógnita (Map con qué contenedor) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟡×🔴 | wire roto | variante al final + postcard test | CI |
+  | 🟠×🟠 | 47 consumidores | blast radius declarado en el task file | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | variante + conversiones | pendiente | nextest |
+- **Notas:** patrón EGO-05 (`types.rs:374-385`: tolerancia solo human-readable); mirror TS `vantadb/native/index.d.ts:26-38` con naming obsoleto (`VantaValue`). **SKILLS_CARGADAS:** `test-driven-development`, `writing-plans`, `spec-driven-development`, `code-review-and-quality`.
+
+### Task 17: MGR-08 — Consolidación automática y grafo de reemplazo
+
+- **Verificación real:** ✅ CÓDIGO-REAL parcial con parte refutada — existen `consolidate_session` (`dream/mod.rs:1309`, cableado `pipeline_worker.rs:637,945`), auto-promoción TEC-18 (`:1435-1447`), quality gate (`:948-989`), `supersede` (`memory.rs:3466-3524`) y arista MEMG-03 (`memory.rs:3563-3569`). **Refutado:** no existe `consolidate(ns)` público y el dream opera L1, no L2→L3 (L2=escenas, L3=persona: `pipeline_worker.rs:101,730`).
+- **Medición:** `rg "pub fn consolidate\(" vanta-memory/src src` → exit 1; `rg -c "" vanta-memory/src/core/dream/mod.rs` → 2061 líneas.
+- **Gate Justificación:** la premisa «L2→L3» hay que re-definirla contra lo que el dream hace hoy (L1) antes de diseñar.
+- **Gate Result:** ✅ DO
+- **Top 3 riesgos:** 1. apply no transaccional (`:1134-1136`) · 2. `avg_confidence` es media de `priority/100`, no confianza (`:1438-1443`) · 3. `dream/mod.rs` 2061 líneas compartido con MGR-14/15/09.
+- **Pre-mortem:** consolidar L2→L3 a mano cuando el dream es L1; romper supersede idempotente; sin test de rollback.
+- **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
+- **Uphill/Downhill:** ⬆️ 2 incógnitas (qué es L2→L3, transaccionalidad) · ⬇️ 3 steps.
+- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Risk Register:**
+  | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
+  |---|---|---|---|
+  | 🟠×🔴 | apply parcial | rollback/plan de recuperación | review |
+  | 🟡×🟠 | confianza falsa | renombrar `avg_confidence` | review |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | re-definir alcance + spec | pendiente | nextest |
+- **Notas:** `vantaMemory/tests/dreaming.rs` 18 tests, unit 25, `vantadb-mcp/tests/dream_tests.rs` 12; MGR-09 ya fijó retention de runs (`:648-650`). **SKILLS_CARGADAS:** `writing-plans`, `spec-driven-development`, `documentation-and-adrs`, `source-driven-development`.
+
+---
+
+## Notas del run
+
+- **Criterio de selección:** mismo lote de 108 que el Plan 1; este plan toma las 17 siguientes por prioridad tras mover `FIND-1114` al Plan 1 y subir `MGR-17` antes de `RES-16`. Fuera del batch por respuesta del usuario («excluir las bloqueadas y las que no sean de codigo»): `FIND-272` (VM limpia del owner) y `FIND-333` (tokens del owner + depende de FIND-1171/FIND-273).
+- **Reordenamiento por Paso 0:** `MGR-17` antes de `RES-16`; `MGR-14` antes de `MGR-08`; `H3-02` antes de `H3-05/H3-08` (mismo `pipeline-full.md`).
+- **Premisas re-definidas:** `MGR-09`, `NOT-04`, `SCH-09`, `EGO-10`, `MGR-17`, `MGR-08`, `RES-16` (ver Resumen).
+- **plan-adjust:** `FIND-1116` (Plan 1) se cierra con evidencia; `PROXY-01` skip por decisión owner de publicar en 0.10.0.
+- **Plan 2/6** de la serie `2026-12-21-batch-0N-*`.
