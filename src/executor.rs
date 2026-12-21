@@ -398,7 +398,9 @@ impl<'a> Executor<'a> {
     /// used to record it; embedded/MCP deployments were blind.
     #[tracing::instrument(skip(self), err)]
     pub fn execute_hybrid(&self, query_string: &str) -> Result<ExecutionResult> {
-        let started = std::time::Instant::now();
+        // `web_time` (not `std::time`) because this funnel is shared with the
+        // wasm32 build, where `std::time::Instant::now()` panics (unsupported).
+        let started = web_time::Instant::now();
         let trimmed = query_string.trim_start();
         let result = if trimmed.starts_with('(') {
             Err(Error::Iql(ChainedError::msg(
