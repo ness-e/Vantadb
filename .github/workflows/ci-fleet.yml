@@ -153,9 +153,10 @@ jobs:
           cache: pip
 
       - name: Install maturin (prebuilt binary, same route everywhere)
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: maturin
+        # pip wheel instead of install-action: its bash startup fails on the
+        # Windows runner image (actions/partner-runner-images#169); pip is the
+        # same prebuilt-wheel route on every OS.
+        run: python -m pip install maturin
 
       - name: Build vantadb_py wheel (maturin)
         run: maturin build --release --out dist --manifest-path ./vantadb-python/Cargo.toml
@@ -282,9 +283,10 @@ jobs:
           python-version: "3.11"
 
       - name: Build Python extension (maturin)
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: maturin
+        # pip wheel instead of install-action: its bash startup fails on the
+        # Windows runner image (actions/partner-runner-images#169); pip is the
+        # same prebuilt-wheel route on every OS.
+        run: python -m pip install maturin
 
       - name: Build wheel + install
         run: |
@@ -557,9 +559,10 @@ jobs:
           cargo clippy --manifest-path providers/litellm/Cargo.toml --locked -- -D warnings
 
       - name: Install maturin (prebuilt binary, same route everywhere)
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: maturin
+        # pip wheel instead of install-action: its bash startup fails on the
+        # Windows runner image (actions/partner-runner-images#169); pip is the
+        # same prebuilt-wheel route on every OS.
+        run: python -m pip install maturin
 
       # maturin develop refuses to run outside a virtualenv/conda env
       # (was failing all 3 matrix jobs with "Couldn't find a virtualenv").
