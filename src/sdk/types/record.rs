@@ -328,7 +328,7 @@ pub struct MemoryInput {
     /// actually enters quarantine (the flag above or an admission decision);
     /// ``None`` keeps the historical default (``explicit_write`` for the
     /// flag). An admission decision always wins over a caller-declared value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub quarantine_reason: Option<String>,
     /// Principal that applied the quarantine, paired with
     /// [`Self::quarantine_reason`] (e.g. ``system:dream_promote``). Like a
@@ -336,7 +336,7 @@ pub struct MemoryInput {
     /// (proof-of-write D1/D3). ``None`` keeps the historical default
     /// (``system:put`` / ``system:put_batch``); a declared value must be a
     /// non-empty, control-character-free principal of at most 128 bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub quarantine_by: Option<String>,
     /// Optional merge policy for multi-writer / update resolution.
     #[serde(default)]

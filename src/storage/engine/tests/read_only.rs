@@ -205,6 +205,8 @@ fn fjall_read_only_reports_database_busy_when_locked() {
 fn fjall_read_only_reports_typed_error_on_unwritable_dir() {
     use std::os::unix::fs::PermissionsExt;
 
+    // SAFETY: `geteuid` takes no arguments, has no preconditions, and only
+    // reads the process effective uid.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("skipping: running as root, permission bits are not enforced");
         return;

@@ -2081,8 +2081,8 @@ jobs:
 
       - name: Unused dependency check (workspace + standalone crates)
         run:
-          cargo machete --with-metadata . vantadb-python vantadb-server vantadb-mcp vantadb-wasm
-          vanta-memory vanta-proxy vantadb-node
+          cargo machete --with-metadata . vantadb-python vantadb-server vantadb-mcp vantadb/wasm
+          vanta-memory vanta-proxy vantadb/native
 
   miri:
     name: Miri (UB Detection)

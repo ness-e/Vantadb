@@ -49,18 +49,21 @@ reason = "Renewed 2026-11-24: the direct-dependency migration already landed (FI
 # bump already ships zstd 0.14.3 / zstd-safe 8.2.0 (patched), so the advisory no
 # longer matches the lock. Re-add only if a downgrade reappears.
 
-# GHSA-c6wh-w8c3-cv3g: glob (absolute `ignore` pattern silently bypassed when
-# root/cwd contains braces), MODERATE, npm — only reachable from
-# vantadb/native/package-lock.json, devDependency (electron-builder packaging).
-# The patched line is glob 14.x, which drops the v7 CJS default export that
-# @electron/asar@3.4.1 and rimraf@2.6.3 call as a function; there is no 7.x
-# patch, so the only real remediation is an upstream @electron/asar 4 bump
-# inside app-builder-lib (AUDIT-2026-12-06-deps §Riesgo residual). Risk
-# acceptance, not a remediation: the pattern only takes effect against a
-# build-time path an attacker would have to control on the build machine.
-# Owner: @ness-e (vanta-lead) | Mandatory review: 2027-03-06 and before any
-# release that republishes vantadb-node | Tracked: AUDIT-2026-12-06-deps.
+# RUSTSEC-2026-0192: ttf-parser unmaintained (informational; no patched version).
+# Transitive via pdf-extract 0.12 -> lopdf 0.42 -> ttf-parser (font parsing for
+# pdf text extraction). Mirror of the deny.toml waiver RATIFIED by the owner on
+# 2026-12-20: keep pdf-extract, no alternative pin exists (pdf-extract and lopdf
+# are already at their newest compatible versions).
+# Owner: @ness-e (vanta-lead) | Mandatory review: 2027-06-20 and before any
+# release that ships the pdf ingestor | Tracked: re-evaluate when lopdf drops
+# ttf-parser or pdf-extract bumps it.
 [[IgnoredVulns]]
-id = "GHSA-c6wh-w8c3-cv3g"
-ignoreUntil = "2027-06-06T00:00:00Z"
-reason = "npm dev-only (electron-builder -> @electron/asar 3.4.1 / rimraf 2.6.3 -> glob 7.2.3). No 7.x patch exists; glob 14 removes the CJS default export those two call, so an override would break `electron-builder --dir` (smoke), which is exactly the packaging step this dependency serves. Remediation is upstream: app-builder-lib moving @electron/asar to 4.x. Owner: @ness-e (vanta-lead). Tracked: AUDIT-2026-12-06-deps."
+id = "RUSTSEC-2026-0192"
+ignoreUntil = "2027-06-20T00:00:00Z"
+reason = "ttf-parser unmaintained (informational, no patched version); transitive via pdf-extract -> lopdf for pdf text extraction. Owner ratified 2026-12-20 (keep pdf-extract; no alternative pin). Re-evaluate when lopdf drops ttf-parser or pdf-extract bumps it. Owner: @ness-e (vanta-lead)."
+
+# GHSA-c6wh-w8c3-cv3g - REMOVED 2026-12-20: OSV-Scanner reported this as an
+# UNUSED ignore (the advisory no longer matches any scanned lockfile). Same
+# stale-ignore signal this file's header warns about. Re-add only if the
+# advisory matches a lockfile again (the original triage lives in git history
+# and AUDIT-2026-12-06-deps).

@@ -1542,8 +1542,10 @@ mod tests {
     fn f283_content_is_indexed_decoded() {
         let payload = r#"{"content":"caf\u00e9 \"x\"","session_key":"s1"}"#;
         let terms = record_terms(payload);
+        // The decoded value is "café"; the tokenizer folds diacritics, so the
+        // indexed term is "cafe" (same folding documented at the unicode test).
         assert!(
-            terms.token_counts.contains_key("café"),
+            terms.token_counts.contains_key("cafe"),
             "got: {:?}",
             terms.token_counts.keys().collect::<Vec<_>>()
         );

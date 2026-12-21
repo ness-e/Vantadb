@@ -1874,6 +1874,7 @@ mod wire08_rrf_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn rrf_cbo_fuses_arms_when_profile_is_present() {
         use crate::config::Config;
         use crate::node::{FieldValue, UnifiedNode};
@@ -1966,6 +1967,7 @@ mod wire08_rrf_tests {
     /// per failed arm plus the `rrf_arm_failure_stats` counter (a silent
     /// degrade would be the "0 hits" lie FIND-413 removed).
     #[test]
+    #[serial_test::serial]
     fn f490_vector_arm_failure_degrades_to_the_lexical_arm() {
         use crate::config::Config;
         use crate::node::{FieldValue, UnifiedNode};
@@ -2034,6 +2036,7 @@ mod wire08_rrf_tests {
     /// FIND-490: with NO surviving arm the query must fail loudly. Degrading
     /// to an empty fusion would be the silent "0 hits" lie the finding bans.
     #[test]
+    #[serial_test::serial]
     fn f490_all_arms_failing_stays_an_error() {
         reset_rrf_arm_failure_stats();
         let a: Box<dyn crate::query::PhysicalOperator> = Box::new(FailingRrfArm);

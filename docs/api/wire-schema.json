@@ -52,6 +52,15 @@
         "quarantine": {
           "type": "boolean"
         },
+        "quarantine_reason": {
+          "type": ["string", "null"]
+        },
+        "quarantine_by": {
+          "type": ["string", "null"]
+        },
+        "expected_version": {
+          "type": ["integer", "null"]
+        },
         "merge_policy": {
           "type": ["string", "null"],
           "enum": ["last_write_wins", "supersede", null],
