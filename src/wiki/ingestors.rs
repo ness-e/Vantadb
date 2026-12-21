@@ -159,7 +159,7 @@ pub struct HtmlIngestor;
 /// Pure Rust (`zip` with the deflate codec + `quick-xml`), so it compiles for
 /// wasm32 too. Hostile archives are bounded *before* any decompression: every
 /// entry's declared uncompressed size is checked against
-/// [`DOCX_MAX_ENTRY_BYTES`] and their sum against [`DOCX_MAX_TOTAL_BYTES`]
+/// `DOCX_MAX_ENTRY_BYTES` and their sum against `DOCX_MAX_TOTAL_BYTES`
 /// (a zip header can lie, so the read itself is capped with `take` as well).
 /// The XML is read as data with no DTD/entity expansion, and the parse runs
 /// under `catch_unwind` (a no-op under `panic = "abort"`): a malformed file is
@@ -174,7 +174,7 @@ pub struct DocxIngestor;
 /// dead weight (wasm builds simply do not accept `.pdf`). Each page is
 /// chunked separately so `metadata.page` is the real 1-based page number
 /// (the same convention as `examples/rag_pdf_chat`). The input is capped at
-/// [`PDF_MAX_INPUT_BYTES`], the extracted text at [`PDF_MAX_TEXT_CHARS`], and
+/// `PDF_MAX_INPUT_BYTES`, the extracted text at `PDF_MAX_TEXT_CHARS`, and
 /// the parse runs under `catch_unwind` (no-op under `panic = "abort"`).
 ///
 /// Declared residual: the input cap bounds what the parser is handed, but

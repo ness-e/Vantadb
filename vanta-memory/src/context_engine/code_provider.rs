@@ -59,7 +59,7 @@ impl HitOrigin {
 
 /// One context hit: source identity (`key`, the dedupe key), the text to
 /// inject and its score (raw when it enters the provider, fused RRF after
-/// [`fuse_hits`]).
+/// `fuse_hits`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextHit {
     /// Source of the hit.

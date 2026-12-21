@@ -1,18 +1,18 @@
 //! Write-admission policy for the memory surface (proof-of-write).
 //!
-//! A pure, deterministic, I/O-free decision over a [`WriteIntent`]: a write is
+//! A pure, deterministic, I/O-free decision over a [`crate::admission::WriteIntent`]: a write is
 //! either **admitted**, **quarantined** (written, but held for review), or
 //! **rejected** (not written at all). The policy is evaluated *before* any
 //! mutation, embedding, or purge, and it never reads the store.
 //!
-//! [`evaluate`] takes the intent plus an [`AdmissionPolicy`] and returns an
-//! [`Admission`] verdict. The governed write surface (`put`, `put_batch`,
+//! [`crate::admission::evaluate`] takes the intent plus an [`crate::admission::AdmissionPolicy`] and returns an
+//! [`crate::admission::Admission`] verdict. The governed write surface (`put`, `put_batch`,
 //! `merge`, `supersede`, `import`) translates that verdict into a mutation, a
 //! quarantine, or an `Error::AdmissionRejected`.
 //!
 //! # Honest limits (deliberate, not pending work)
 //!
-//! - **Provenance is a declaration, not an identity.** [`Provenance`] is what
+//! - **Provenance is a declaration, not an identity.** [`crate::admission::Provenance`] is what
 //!   the writer claims; nothing here authenticates who wrote it. The allowlist
 //!   blocks *accidental* ingestion of instructions from data sources; it does
 //!   not stop a local, malicious writer.
@@ -100,7 +100,7 @@ pub struct WriteIntent<'a> {
 }
 
 /// Deterministic admission policy. Owned so it is cheap to clone and thread;
-/// [`evaluate`] borrows it.
+/// [`crate::admission::evaluate`] borrows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionPolicy {
     /// External instruction origins that **extend** the immutable
@@ -205,7 +205,7 @@ pub fn origin_is_authorized(origin: &str, configured: &[String]) -> bool {
 /// The pure admission decision over `intent` under `policy`.
 ///
 /// Deterministic and side-effect free: the same `(intent, policy)` always
-/// yields the same [`Admission`]. Hard refusals (payload limit, denied
+/// yields the same [`crate::admission::Admission`]. Hard refusals (payload limit, denied
 /// namespace, unavailable audit) are checked before the quarantine decision,
 /// because a `Reject` persists nothing while a `Quarantine` does.
 pub fn evaluate(intent: &WriteIntent<'_>, policy: &AdmissionPolicy) -> Admission {

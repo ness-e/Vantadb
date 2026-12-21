@@ -45,7 +45,7 @@
 //! variable (or the key file / key command sources) as textual material: a
 //! hex-encoded 32-byte (64 hex char) value, or a 24-word BIP-39 mnemonic
 //! decoded to its 256-bit entropy (the same 32 bytes — never the BIP-39 seed
-//! nor a passphrase). See [`decode_key_material`].
+//! nor a passphrase). See `decode_key_material`.
 //!
 //! * A value that decodes to exactly 32 bytes is used directly as the AES-256
 //! key. This is the recommended form (a real random key, no derivation
@@ -242,7 +242,7 @@ pub enum KeySource {
 impl KeySource {
     /// Read the raw key material from this source.
     ///
-    /// The material is decoded from its textual form ([`decode_key_material`]:
+    /// The material is decoded from its textual form (`decode_key_material`:
     /// hex, or a BIP-39 mnemonic decoded to its entropy) and
     /// returned in a zeroizing holder. It is never logged and never included
     /// in an error message.
@@ -289,7 +289,7 @@ pub fn resolve_master_key(
 /// Resolve the master key **material** from the three sources, in the fixed
 /// precedence **environment → key file → key command** (ADR-0057 D2).
 ///
-/// Unlike [`resolve_master_key`], this returns the **raw material** ([`decode_key_material`]:
+/// Unlike [`resolve_master_key`], this returns the **raw material** (`decode_key_material`:
 /// hex, or a BIP-39 mnemonic decoded to its entropy) instead of a [`Cipher`]. The at-rest registry needs the material
 /// itself: it stretches a passphrase **once** with the database salt
 /// (ADR-0057 C-4), and a `Cipher` built from a passphrase has no recoverable
@@ -534,7 +534,7 @@ fn process_crypto() -> &'static parking_lot::Mutex<ProcessCrypto> {
 /// resolve **no** key, whatever the environment holds (ADR-0057 D7 — a
 /// plaintext database is never migrated implicitly).
 ///
-/// This is the standalone form, without an [`EncryptionContext`] handle: the
+/// This is the standalone form, without an `EncryptionContext` handle: the
 /// registration joins the live handle's generation when one is open, and
 /// gets a fresh generation otherwise.
 pub fn register_process_key(
@@ -571,7 +571,7 @@ pub(crate) fn encryption_decision_for(
 /// at `resolve` time.
 ///
 /// Test-only since FIND-1107: the engine registers through
-/// [`EncryptionContext`], and the remaining standalone callers are the
+/// `EncryptionContext`, and the remaining standalone callers are the
 /// backend tests that simulate an engine verdict.
 #[cfg(test)]
 pub(crate) fn register_detected_mode(root: &std::path::Path, encrypted_detected: bool) {
@@ -686,7 +686,7 @@ impl Drop for EncryptionContext {
     }
 }
 
-/// The former name of [`EncryptionContext`].
+/// The former name of `EncryptionContext`.
 ///
 /// Kept because the engine's field (`StorageEngine::_crypto_guard`) is typed
 /// with it and lives outside this module's zone.
@@ -714,7 +714,7 @@ fn process_decision() -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
 /// Read the textual master key from a file, enforcing the Unix permission rules
 /// (ADR-0057 D2): regular file, never a symlink, `0600`-equivalent mode.
 ///
-/// The file holds hex, or a 24-word BIP-39 mnemonic ([`decode_key_material`]).
+/// The file holds hex, or a 24-word BIP-39 mnemonic (`decode_key_material`).
 /// The material is returned in a zeroizing holder.
 ///
 /// `pub(crate)` so `vanta-cli encryption rotate --new-key-file` applies the
@@ -781,7 +781,7 @@ pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>
 /// expected execution context (`aws kms decrypt --key-id ...`). Its stdout is
 /// captured into a zeroizing buffer and **never logged**; a failing command
 /// reports only its exit status. The output is hex or a 24-word BIP-39
-/// mnemonic ([`decode_key_material`]).
+/// mnemonic (`decode_key_material`).
 fn run_key_command(cmd: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let output = run_shell(cmd)
         .map_err(|e| CryptoError::KeySourceFailed(format!("key command could not run: {e}")))?;
@@ -965,7 +965,7 @@ impl Cipher {
     /// Load the key from the `VANTADB_ENCRYPTION_KEY` environment variable.
     ///
     /// Accepts the same textual forms as every other key source
-    /// ([`decode_key_material`]): a hex-encoded key, or a 24-word BIP-39
+    /// (`decode_key_material`): a hex-encoded key, or a 24-word BIP-39
     /// mnemonic decoded to its entropy.
     pub fn from_env() -> Result<Self, CryptoError> {
         let encoded = Config::default()

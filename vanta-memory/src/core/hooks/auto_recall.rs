@@ -336,7 +336,7 @@ pub struct RecallConfig {
     /// Only an explicit deny on an available asset hides a record:
     /// `asset_not_available` (never shared) and unshareable ids keep it
     /// ([`vantadb::sdk::PermDecision::permits_bulk_read`]). The gate applies to
-    /// the legacy cross-session scan ([`read_scoped_records`]); the
+    /// the legacy cross-session scan (`read_scoped_records`); the
     /// `core_search` route is not gated (documented divergence).
     pub enforce_grants: bool,
     /// FIND-286 / SCH-04: opt-in confidence gate. When `Some(t)`, only records

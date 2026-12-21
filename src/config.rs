@@ -808,7 +808,7 @@ fn discovery_model_dirs() -> Vec<PathBuf> {
 ///    configured (the user owns absolute paths; whether it loads is the
 ///    loader's business);
 /// 3. a relative path → the first existing candidate under
-///    [`local_model_bases`] (cwd → executable dir → `~/.vantadb`);
+///    `local_model_bases` (cwd → executable dir → `~/.vantadb`);
 /// 4. nothing exists → [`ConfiguredMissing`](ModelLocation::ConfiguredMissing),
 ///    preserving the configured value and, for diagnosis only, the first
 ///    discovery default present on disk.

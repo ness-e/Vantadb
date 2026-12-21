@@ -57,7 +57,7 @@ use crate::{IndexError, CHUNKER_VERSION, EDGE_REFERENCES, KEY_SYMBOL_PREFIX};
 pub const SCIP_INDEX_ENV: &str = "VANTADB_SCIP_INDEX";
 
 /// Weight of a SCIP-resolved edge: compiler-grade resolution, the only
-/// producer allowed to declare full confidence (see [`crate::CALL_CONFIDENCE`]).
+/// producer allowed to declare full confidence (see `CALL_CONFIDENCE`).
 pub const SCIP_CONFIDENCE: f32 = 1.0;
 
 /// Evidence strategy of a SCIP-resolved edge ([`EdgeEvidence::strategy`] is

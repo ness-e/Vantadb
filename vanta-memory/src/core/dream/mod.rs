@@ -539,7 +539,7 @@ fn millis_to_iso8601(ms: u64) -> String {
 ///
 /// Returns a clone of every record from the recall view (quarantined records
 /// excluded, SCH-05). This is the consolidation input set; promotion planning
-/// uses [`scan_session_records_for_promotion`], which sees quarantined
+/// uses `scan_session_records_for_promotion`, which sees quarantined
 /// records too.
 pub fn scan_session_records(
     db: &vantadb::sdk::Embedded,

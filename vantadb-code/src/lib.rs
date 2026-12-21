@@ -29,7 +29,7 @@
 //! resolution cannot reach (dynamic dispatch, macros): a symbol's text is
 //! tokenized into identifiers and each token is looked up in a namespace-wide
 //! name index that holds **names and ids only**, never the text of every
-//! symbol. Each edge carries [`REFERENCE_CONFIDENCE`] as its weight — the
+//! symbol. Each edge carries `REFERENCE_CONFIDENCE` as its weight — the
 //! confidence of the heuristic, **not** a calibrated probability: `1.0` is
 //! reserved for a compiler-grade resolution. A file owns its outgoing edges:
 //! they are dropped and rebuilt on every re-index, so a vanished call leaves no
@@ -41,7 +41,7 @@
 //! invocation is never one (FIND-1076). The callee is resolved deterministically
 //! against the same name indexes (`self.m()` inside `impl T` → `T::m`, a type
 //! receiver → `Type::m`, otherwise the bare name); only a UNIQUE candidate
-//! becomes an edge, with weight [`CALL_CONFIDENCE`], and every `calls` edge
+//! becomes an edge, with weight `CALL_CONFIDENCE`, and every `calls` edge
 //! declares its resolution in the evidence sidecar of the engine
 //! (`put_edge_evidence`). Several candidates leave no edge: the ambiguity is
 //! kept as evidence on the existing `references` edges instead of collapsing
@@ -206,7 +206,7 @@ const EDGE_IMPORTS: &str = "imports";
 const IMPORT_CONFIDENCE: f32 = 1.0;
 /// Weight of a heuristic `references` edge: the confidence of an identifier
 /// match, NOT a calibrated probability. `1.0` would claim a compiler-grade
-/// resolution; even the AST-based `calls` pass declares [`CALL_CONFIDENCE`]
+/// resolution; even the AST-based `calls` pass declares `CALL_CONFIDENCE`
 /// (name resolution, no type information), never full confidence.
 const REFERENCE_CONFIDENCE: f32 = 0.5;
 /// Weight of a `calls` edge resolved from a call site by a UNIQUE name match:
@@ -216,7 +216,7 @@ const REFERENCE_CONFIDENCE: f32 = 0.5;
 /// FIND-1090) could declare.
 const CALL_CONFIDENCE: f32 = 0.8;
 /// Weight of a `tested_by` edge: it inherits the `calls` resolution
-/// ([`CALL_CONFIDENCE`]) because the link is exactly a resolved call seen from
+/// (`CALL_CONFIDENCE`) because the link is exactly a resolved call seen from
 /// the test side; detecting the test adds no uncertainty of its own.
 const TESTED_BY_CONFIDENCE: f32 = CALL_CONFIDENCE;
 /// Weight of a `handles` edge resolved from a literal route registration by a
@@ -2195,7 +2195,7 @@ fn find_definition(
 /// 2. receiver that names a type (`Foo::m`, `Type.method`) → `{receiver}::{callee}`;
 /// 3. the bare callee name in the namespace name index.
 ///
-/// One candidate → a `calls` edge of weight [`CALL_CONFIDENCE`]. Several → NO
+/// One candidate → a `calls` edge of weight `CALL_CONFIDENCE`. Several → NO
 /// edge: the ambiguity is preserved as evidence on the `references` edges,
 /// never collapsed into a guess. None → nothing.
 fn resolve_calls(
@@ -2225,7 +2225,7 @@ fn resolve_calls(
     Ok(())
 }
 
-/// One `calls` edge of weight [`CALL_CONFIDENCE`] plus its evidence per target.
+/// One `calls` edge of weight `CALL_CONFIDENCE` plus its evidence per target.
 fn write_calls(
     embedded: &Embedded,
     caller_id: u128,

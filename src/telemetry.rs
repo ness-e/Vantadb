@@ -12,7 +12,7 @@
 //!   engine version, storage backend type, and process uptime).
 //!
 //! # Local install-loop event log (DEF-08, `DISTRIBUTION.md` §6)
-//! - **Local only**: [`TelemetryEvent`] lines are appended to
+//! - **Local only**: [`crate::telemetry::TelemetryEvent`] lines are appended to
 //!   `~/.vantadb/telemetry-events.jsonl`; nothing is transmitted and this
 //!   module contains no network client.
 //! - **On from install, opt-out**: the local log is written by default (rule 2,
@@ -20,7 +20,7 @@
 //!   transmission keeps its own opt-in above.
 //! - **Deletable**: `rm ~/.vantadb/telemetry-events.jsonl` (POSIX) or
 //!   `Remove-Item "$HOME\.vantadb\telemetry-events.jsonl"` (PowerShell).
-//! - **Capped**: the log stops growing at [`MAX_TELEMETRY_EVENTS_BYTES`].
+//! - **Capped**: the log stops growing at [`crate::telemetry::MAX_TELEMETRY_EVENTS_BYTES`].
 //! - **Not implemented here** (tracked as FINDs): consent/revocation surface and
 //!   receiver-side retention (O3), server-side correlation (O2), and the
 //!   `first_recall` call site (the recall path lives in `vanta-memory`).
@@ -265,7 +265,7 @@ fn try_record_event_at(
 
 /// Append one JSONL line for `event` under `base_dir`, creating it if needed.
 ///
-/// Skips the write when the log would exceed [`MAX_TELEMETRY_EVENTS_BYTES`]
+/// Skips the write when the log would exceed [`crate::telemetry::MAX_TELEMETRY_EVENTS_BYTES`]
 /// (best effort: two concurrent writers can still overshoot by one line
 /// between the check and the append). The line goes out in a single
 /// `write_all` on an `O_APPEND` handle, so concurrent writers interleave at

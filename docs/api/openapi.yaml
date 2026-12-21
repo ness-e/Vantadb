@@ -55,6 +55,8 @@ tags:
     description: Versioned agent skills (create/update, optimistic lock)
   - name: Code
     description: Source-tree indexing into memory namespaces
+  - name: Sharing
+    description: Asset sharing, team membership and ACL management (admin-gated)
 
 paths:
   /health:
@@ -2096,6 +2098,234 @@ paths:
                 type: object
                 additionalProperties: true
 
+  /api/v2/sharing/assets:
+    post:
+      summary: Share or update an asset's metadata
+      description: >-
+        Admin-gated sharing management (FIND-305): shares (or updates) an asset's metadata
+        (owner, team, visibility). The shared memory record itself is untouched. Visibility is
+        validated at the boundary (`private` | `team` | `restricted` | `agent` | `task`); an
+        unknown value answers 400. Denials of the admin gate are audited (metadata only) and
+        answered with a generic 403.
+      operationId: shareAsset
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingAssetInput"
+      responses:
+        "200":
+          description: The stored sharing entity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/members:
+    post:
+      summary: Add or re-activate a team membership
+      description: >-
+        Admin-gated. Adds (or re-activates) a team membership. The role is validated at the
+        boundary (`admin` | `member` | `reviewer`); an unknown value answers 400.
+      operationId: addTeamMember
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingMemberInput"
+      responses:
+        "200":
+          description: The stored membership entity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/members/revoke:
+    post:
+      summary: Revoke a team membership
+      description: Admin-gated. Revokes a team membership and reports whether a membership was removed.
+      operationId: revokeTeamMember
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingMemberRevokeInput"
+      responses:
+        "200":
+          description: Whether a membership was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                required: [revoked]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/grants:
+    post:
+      summary: Grant an action on an asset to a subject
+      description: >-
+        Admin-gated. Grants an action on an asset to a subject. Subject kind
+        (`user` | `team_role` | `agent`) and action (`read` | `write` | `assign` | `share` | `use`)
+        are validated at the boundary; unknown values answer 400.
+      operationId: grantAccess
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingGrantInput"
+      responses:
+        "200":
+          description: The stored grant entity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/grants/revoke:
+    post:
+      summary: Revoke a grant
+      description: >-
+        Admin-gated. Revokes a grant; future access only (the returned flag says whether a grant was removed).
+      operationId: revokeAccess
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingGrantInput"
+      responses:
+        "200":
+          description: Whether a grant was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                required: [revoked]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/access:
+    post:
+      summary: Evaluate access for one principal/asset/action
+      description: >-
+        Admin-gated. Runs the checker chain for one principal/asset/action and returns the
+        decision as data (`allowed` + `reason`). `agent_id` is only consulted for `agent` ACL subjects.
+      operationId: checkAccess
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingAccessInput"
+      responses:
+        "200":
+          description: The checker-chain decision as data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allowed:
+                    type: boolean
+                  reason:
+                    type: string
+                required: [allowed, reason]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3226,6 +3456,96 @@ components:
                 description: Cap on the returned node count
 
   # ── Reusable responses ──
+
+    SharingAssetInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/assets`.
+      required: [namespace, asset_id, owner_user_id, team_id, visibility]
+      properties:
+        namespace:
+          type: string
+          description: Namespace (org/project scope) holding the asset
+        asset_id:
+          type: string
+          description: Asset id - the shared memory record key
+        owner_user_id:
+          type: string
+          description: Owner principal; the owner short-circuits the checker chain
+        team_id:
+          type: string
+          description: Team the asset belongs to (membership is checked against it)
+        visibility:
+          type: string
+          enum: [private, team, restricted, agent, task]
+
+    SharingMemberInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/members`.
+      required: [namespace, team_id, user_id, role]
+      properties:
+        namespace:
+          type: string
+          description: Namespace holding the membership
+        team_id:
+          type: string
+        user_id:
+          type: string
+        role:
+          type: string
+          enum: [admin, member, reviewer]
+
+    SharingMemberRevokeInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/members/revoke`.
+      required: [namespace, team_id, user_id]
+      properties:
+        namespace:
+          type: string
+        team_id:
+          type: string
+        user_id:
+          type: string
+
+    SharingGrantInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/grants` and `/grants/revoke`.
+      required: [namespace, asset_id, subject_type, subject_id, action]
+      properties:
+        namespace:
+          type: string
+          description: Namespace holding the ACL
+        asset_id:
+          type: string
+          description: Asset id the grant applies to
+        subject_type:
+          type: string
+          enum: [user, team_role, agent]
+        subject_id:
+          type: string
+          description: Subject id (user id, role name or agent id)
+        action:
+          type: string
+          enum: [read, write, assign, share, use]
+
+    SharingAccessInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/access`.
+      required: [namespace, user_id, asset_id, action]
+      properties:
+        namespace:
+          type: string
+          description: Namespace holding the asset
+        user_id:
+          type: string
+          description: Principal user id (membership is resolved for it)
+        asset_id:
+          type: string
+        action:
+          type: string
+          enum: [read, write, assign, share, use]
+        agent_id:
+          type: string
+          description: Optional agent id - only consulted for `agent` ACL subjects
 
   responses:
     BadRequest:

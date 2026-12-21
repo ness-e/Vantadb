@@ -1128,7 +1128,7 @@ impl Embedded {
 /// round-trips through every export/import path. Mirrored by `vanta-memory`'s
 /// L0 capture; drift is caught by its capture test (it links through this API).
 pub(crate) const META_CODE_PATH: &str = "code_path";
-/// Metadata key declaring the symbol name (inside [`META_CODE_PATH`]) a memory
+/// Metadata key declaring the symbol name (inside `META_CODE_PATH`) a memory
 /// record is about. Absent ⇒ the link targets the file record itself.
 pub(crate) const META_CODE_SYMBOL: &str = "code_symbol";
 
@@ -1194,7 +1194,7 @@ impl Embedded {
     /// Link a memory record to the code record it is about (FIND-1087).
     ///
     /// The declaration lives in the memory record's metadata
-    /// ([`META_CODE_PATH`], optional [`META_CODE_SYMBOL`]); this method
+    /// (`META_CODE_PATH`, optional `META_CODE_SYMBOL`); this method
     /// resolves it against `code_namespace` (the namespace indexed by
     /// `vantadb-code`) and ensures ONE forward `about` edge memory → code
     /// record, whose reverse half makes the navigation bidirectional

@@ -1211,8 +1211,8 @@ pub struct NamespaceLineage {
 /// (FIND-772).
 ///
 /// Counts every record of every namespace. A record is `declared` when
-/// [`declared_parents`] is non-empty; each parent is resolved with the same
-/// addressing the write sites use ([`ParentResolver`]) and the edges are read
+/// `declared_parents` is non-empty; each parent is resolved with the same
+/// addressing the write sites use (`ParentResolver`) and the edges are read
 /// from the graph (`get_node`), never from the write log.
 /// `declared = with_derived + partial + without + unlinkable`, and
 /// `unlinkable`/`unresolved_parents` separate the by-design cases from the

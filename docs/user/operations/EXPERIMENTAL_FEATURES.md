@@ -48,6 +48,8 @@ Every surface spends one of two budgets. **core-promise** surfaces spend the bud
 | LLM providers (`remote-inference`: Ollama/OpenAI/litellm) | **labs** | Freeze — external optional integration, alternative to `embed-local` | Experimental section below ("not core dependency") |
 | `vantadb-ffi-core` (FFI support leaf) | **core-promise** | Accelerate — dependency-only leaf (OpGate + ERR-022 clamp policy) shared by node/python/wasm transports; not a standalone surface | `vantadb-ffi-core/` (WIRE-07) |
 
+> Workspace member paths: `vantadb-code` (code-indexing library crate: symbol chunking, file-per-node records, graph edges; dependency-only leaf consumed by `vantadb-mcp` and `vantadb-python`) is **core-promise**/Accelerate with the MCP row; `vantadb/wasm` is the member directory of the `vantadb-wasm` package classified as **labs** above (ADR-0031).
+
 ### Inversion rule (admission → promotion → freeze)
 
 1. **Admission.** New surfaces (crate, binding, app, integration) enter as **labs by default**. "It might be useful" is not an admission criterion; a surface that cannot cite its evidence starts frozen. Every admitted surface must appear in this document — the CI frontier gate (`scripts/validate-frontier.ps1`) enforces the doc↔repo coupling for Cargo features and workspace members.
