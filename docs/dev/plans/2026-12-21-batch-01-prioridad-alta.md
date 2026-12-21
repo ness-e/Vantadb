@@ -7,6 +7,7 @@ description: "Primer lote (19 tareas) del plan-batch de las 113 pendientes del B
 
 # Plan de Ejecución: Batch 1/6 — prioridad alta
 
+> **Campaign ID:** ad303c02-6225-47dc-8ddb-8fb95c995f15
 > **Inicio:** 2026-12-21
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
@@ -35,8 +36,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1114 | 0 | `docs/dev/avance/activo/core-engine.md`, `docs/dev/Backlog.md` | — | `cargo nextest run --profile audit -p vantadb --test sdk_serialization --test proptest_serialization_roundtrip` | `docs/dev/tasks/FIND-1114.md` | 4h | 🟢 | 🟠 P2 | 🟩 | ⬜ PENDING |
-| FIND-1115 | 0 | `.github/workflows/release.yml`, `.github/workflows/ci-gate.yml` | FIND-1114 | `gh api "repos/ness-e/Vantadb/commits/<tag-sha>/check-runs?per_page=100&filter=latest"` evaluado contra REQUIRED de `ci-gate.yml` (política EST-03) → exit 0 | `docs/dev/tasks/FIND-1115.md` | 2d | 🟡 | 🟠 Alta | 🟨 | ⬜ PENDING |
+| FIND-1114 | 0 | `docs/dev/avance/activo/core-engine.md`, `docs/dev/Backlog.md` | — | `cargo nextest run --profile audit -p vantadb --test sdk_serialization --test proptest_serialization_roundtrip` | `docs/dev/tasks/FIND-1114.md` | 4h | 🟢 | 🟠 P2 | 🟩 | ✅ COMPLETED |
+| FIND-1115 | 0 | `.github/workflows/release.yml`, `.github/workflows/ci-gate.yml` | FIND-1114 | `gh api "repos/ness-e/Vantadb/commits/<tag-sha>/check-runs?per_page=100&filter=latest"` evaluado contra REQUIRED de `ci-gate.yml` (política EST-03) → exit 0 | `docs/dev/tasks/FIND-1115.md` | 2d | 🟡 | 🟠 Alta | 🟨 | ✅ COMPLETED |
 | FIND-1118 | 0 | `src/storage/engine/maintenance.rs` | — | `cargo nextest run --profile audit -p vantadb --features failpoints -E 'test(durability_recovery) or test(chaos_integrity) or test(wal_resilience)'` | `docs/dev/tasks/FIND-1118.md` | 2d | 🟡 | 🟠 Alta | 🟥 | ⬜ PENDING |
 | FIND-1119 | 0 | `docs/user/guide/getting-started.md` | — | `node scripts/docs/check-doc-examples.mjs --max-missing=0` | `docs/dev/tasks/FIND-1119.md` | 1d | 🟢 | 🟠 Alta | 🟩 | ⬜ PENDING |
 | MGR-01 | 0 | `docs/dev/architecture/adr/ADR-0070-governance-placement.md` | — | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-01.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ⬜ PENDING |
@@ -76,6 +77,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 ### Task 2: FIND-1115 — CI verde en el commit del tag de release
 
+- **Task file:** [FIND-1115](../tasks/FIND-1115.md)
 - **Verificación real:** ✅ CÓDIGO-REAL con matiz — no existe gate: `release.yml:6-8` dispara en `push: main` y `:49-53` deja que release-plz cree el tag sin mirar CI; el único gate reutilizable (`ci-gate.yml`) solo lo llaman `nightly.yml:101` y `certification.yml:96`, y mide HEAD de main (`ci-gate.yml:44`).
 - **Medición:** `gh run list --branch develop --limit 25` → rojos residuales hoy: `CI: Fleet` (run 50864848188), `CI: Rust` (50856764134, 51m44s).
 - **Gate Justificación:** el mecanismo exacto ya existe (`ci-gate.yml:46-67`, 19 contextos REQUIRED + EST-03); solo falta invocarlo sobre el SHA taggeado.
@@ -90,7 +92,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟠×🔴 | falsos rojos por EST-03 | reusar política `success|skipped|neutral` | primer run |
   | 🟡×🔴 | tag sin gate | gate antes de `release-plz release` | revisión del workflow |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | reusar ci-gate sobre SHA del tag | pendiente | gh api |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | reusar ci-gate sobre SHA del tag | hecho: `resolve-release-target` espeja `should_release` + `ci-gate` reusable con `sha`/`wait`; actionlint 0, fixtures 29/29, review P2-01 ✅ | gh api / bash |
 - **Notas:** comparte `.github/workflows/` con FIND-1147 (perf gate) y FIND-1117 (depende de esta). **SKILLS_CARGADAS:** `ci-cd-and-automation`, `systematic-debugging`, `git-workflow-and-versioning`, `pr-feedback-quality-gate`.
 
 ### Task 3: FIND-1118 — fsync real en `flush()` del engine (checkpoint)
@@ -430,3 +432,29 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   - `Autonomous: false` confirmado por el owner (todos los gates).
   - `FIND-1175`: el alcance del agente es el kit; la ejecución del Stranger Test es humana.
 - **Plan 1/6** de la serie `2026-12-21-batch-0N-*`.
+
+~~~text
+=== RECITATION FIND-1114 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: FIND-1114
+Estado: completed
+Última acción: Contrato re-verificado 46/46 + evidencia en core-engine.md + fila eliminada
+Resultado: ✅
+Próxima acción: Ejecutar FIND-1115 (depende de esta)
+Contrato: cargo nextest run --profile audit -p vantadb --test sdk_serialization --test proptest_serialization_roundtrip ✅ (exit 0, 105.6s)
+Próxima tarea si completa: FIND-1115
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1115 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: FIND-1115
+Estado: completed
+Última acción: release.yml invoca ci-gate.yml sobre el commit que release-plz tagea (resolve-release-target espeja should_release) + ci-gate reusable con inputs sha/wait, settle con deadline y no-vacuidad
+Resultado: ✅
+Próxima acción: FIND-1118 (siguiente de la wave 0)
+Contrato: actionlint release.yml ci-gate.yml → exit 0 · fixtures bash → PASS=29 FAIL=0 · shellcheck → 0 hallazgos · check-links/check-docs → exit 0
+Próxima tarea si completa: FIND-1118
+=== END RECITATION ===
+~~~

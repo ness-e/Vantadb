@@ -8,8 +8,73 @@ on:
     branches: [main]
 
 jobs:
+  # FIND-1115: la puerta mide el commit que release-plz va a TAGGEAR, que no
+  # siempre es `github.sha`. `release-plz release` (release-plz_core
+  # command/release.rs, `should_release`): HEAD -> PRs asociados -> el primero
+  # cuya rama empieza por `release-plz-` -> ULTIMO commit de ese PR, y hace
+  # checkout de el para tagear SOLO si es ancestro de HEAD. Con
+  # `release_always = false` (release-plz.toml:11) y sin PR de release asociado,
+  # release-plz no publica nada. Este job replica esa decision con las mismas
+  # llamadas de API para que el gate mida exactamente lo que se publica.
+  resolve-release-target:
+    name: Resolve the commit release-plz will tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # `GET /commits/{sha}/pulls` y `GET /pulls/{n}/commits` son "Pull requests" read.
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      wait: ${{ steps.resolve.outputs.wait }}
+    steps:
+      - name: Mirror release-plz's target resolution
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          PR=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" \
+                 --jq '[.[] | select(.head.ref | startswith("release-plz-"))] | first | .number // empty')
+          SHA="${HEAD_SHA}"
+          WAIT=false
+          if [ -n "${PR}" ]; then
+            # Hay release pendiente: el gate espera veredicto (ci-gate.yml).
+            WAIT=true
+            # per_page=100: superset of release-plz's unpaginated GET (default 30);
+            # the LAST commit of the PR is the one it checks out to tag.
+            PR_LAST=$(gh api "repos/${REPO}/pulls/${PR}/commits?per_page=100" --jq 'last.sha')
+            if [ -n "${PR_LAST}" ] && [ "${PR_LAST}" != "${HEAD_SHA}" ]; then
+              STATUS=$(gh api "repos/${REPO}/compare/${PR_LAST}...${HEAD_SHA}" --jq .status)
+              case "${STATUS}" in
+                ahead|identical) SHA="${PR_LAST}" ;;
+                *) echo "::warning::release PR #${PR} last commit ${PR_LAST} is not an ancestor of ${HEAD_SHA} (compare: ${STATUS}); release-plz will tag HEAD" ;;
+              esac
+            fi
+            echo "Release pending (PR #${PR}): gating ${SHA}"
+          else
+            echo "No release-plz PR associated with ${HEAD_SHA}: release-plz skips with release_always=false. Gating HEAD without waiting."
+          fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "wait=${WAIT}" >> "$GITHUB_OUTPUT"
+
+  ci-gate:
+    name: Release commit is green
+    needs: [resolve-release-target]
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+    with:
+      sha: ${{ needs.resolve-release-target.outputs.sha }}
+      wait: ${{ needs.resolve-release-target.outputs.wait == 'true' }}
+
   release-plz-release:
     name: Release-plz release
+    # FIND-1115: no se tagea ni publica sin veredicto de CI sobre el commit del tag.
+    needs: [ci-gate]
     runs-on: ubuntu-latest
     # 45 min, same rationale as release-plz-pr: `cargo publish --verify`
     # compiles the crate (ONNX Runtime, arrow, simsimd) on the same 7GB
