@@ -202,3 +202,18 @@ reason = "tar 7.5.24 dev-only (electron-builder -> @electron/rebuild -> node-gyp
 id = "GHSA-xm6h-2993-3ch9"
 ignoreUntil = "2027-06-21T00:00:00Z"
 reason = "tar 7.5.24 dev-only (electron-builder -> @electron/rebuild -> node-gyp -> tar): it is the newest version inside the parents' declared ranges (node-gyp 12 requires tar ^7.5; node-gyp 13, which allows tar 8, is outside @electron/rebuild 4.2.1's range), so no in-range fix exists. tar only extracts trusted node header tarballs during electron packaging. Owner: @ness-e (vanta-lead). Ratification pending (2026-12-21). Tracked: AUDIT-2026-12-06-deps."
+
+# minimatch 9.x/10.x (dev-only): 2 advisories triaged together 2026-12-21.
+# Reached via the electron-builder chain and test tooling; the fix is 11.x,
+# outside the parents' declared ranges (test-exclude ^10.2.2). No in-range fix.
+# Owner: @ness-e (vanta-lead) | Mandatory review: 2027-06-21
+# | Tracked: AUDIT-2026-12-06-deps.
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = "2027-06-21T00:00:00Z"
+reason = "npm dev-only minimatch 9.x/10.x (electron-builder chain + test tooling). Fix is 11.x, outside parents' declared ranges; no in-range fix exists. Owner: @ness-e (vanta-lead). Ratification pending (2026-12-21). Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = "2027-06-21T00:00:00Z"
+reason = "npm dev-only minimatch 9.x/10.x (electron-builder chain + test tooling). Fix is 11.x, outside parents' declared ranges; no in-range fix exists. Owner: @ness-e (vanta-lead). Ratification pending (2026-12-21). Tracked: AUDIT-2026-12-06-deps."
