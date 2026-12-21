@@ -421,3 +421,39 @@ Mapa de grupos usados en esta síntesis:
 | D2 | `2026-12-05-auditoria-embeddings-y-wizard.md`, `2026-12-06-dependabot-vs-cargo-deny.md`, `2026-12-07-analisis-profundo-6-agentes.md`, `2026-12-08-locomo-benchmark-vantadb.md`, `2026-12-11-auditoria-completa-9-agentes.md` |
 | E | `2026-10-18-full-system-audit.md`, `2026-11-03-forensic-verification-external-claims.md`, `2026-11-26-harness-hardening.md`, `analisis-externo-2026-10-01.md`, `audit-full-20261017-multiagent.md`, `audit-quick-20260916-061609.md`, `review-certify-20261123-154221.md`, `review-full-multiagente-20261126.md`, `validacion-v0100-20261120.md`, `PLAN-ACCION-UNIFICADO.md` |
 | F | `modulos/{benches,benchmarks,core,cross-modulos,integrations,providers,vanta-memory,vanta-proxy,vantadb-mcp,vantadb-node,vantadb-python,vantadb-server,vantadb-ts,vantadb-wasm}.md` |
+
+---
+
+## Verificación 2026-12-21 contra HEAD `5923ee35b`
+
+> Verificación **estática** (sin suites ni gates) de los 201 ítems `U-01..U-201` contra HEAD, 79 commits después del `58ce7c2d3` que revisó el documento. Resultado: **25 ya no son tareas** (abajo), **13 son decisiones de owner** (`Backlog-negocio.md`), y **163 se consolidaron en 57 tareas técnicas** `FIND-1118..FIND-1174` (`Backlog.md`). Los ítems que dependen de ejecución quedan marcados "verificar al tomar la tarea" en cada fila.
+
+### Descartados (25) — no entran al backlog
+
+| ID | Motivo verificado |
+|---|---|
+| U-19 | Ya corregido: SAFETY añadido en `read_only.rs` (commit `7611c14a0`); `confidence_metrics.rs` no tiene `unsafe`; `vfile.rs` ya documenta `unsafe impl`. |
+| U-36 | Techo documentado en `bitset.rs` con `debug_assert`; sin acción. |
+| U-37 | Stack overflow resuelto (nota en `benchmarks/graphrag_bench.rs:38-39`); ya registrado como `[[example]]`. |
+| U-62 | Cubierto por `BINDINGS_PARITY.md`, gate `check-bindings-parity.mjs` y `FIND-1095`; la matriz ya tiene columna native. |
+| U-72 | `opfs_bridge.js:179-185` auto-registra `globalThis.spawnOpfsWorker`; la inyección manual es backwards-compat. |
+| U-81 | `vantadb-ffi-core/src/lib.rs:358+` ya tiene test de `OpGate::try_enter/drain`. |
+| U-90 | `validate-docs-coverage.ps1:243-267` ya recorre `tools.extend()` de módulos extendidos (commit `58ea3ab39`). Verificar ejecutándolo, no es tarea nueva. |
+| U-98 | Sin SSE en el server: YAGNI aceptado para local. |
+| U-99 | El test ya exige `>=1` respuesta 429 (`vantadb-server/tests/e2e.rs:310-315`). |
+| U-101 | `skills/vantadb-mcp/SKILL.md:482` ya documenta primera página + `next_cursor` de `namespace://`. |
+| U-102 | Riesgo LLM06 aceptado y documentado en `SKILL.md:660+`. |
+| U-103 | Techo documentado en `memory_tools.rs:270-280` (warn + drop en turnos mixtos). |
+| U-113 | Test de contrato ya existe en `vanta-proxy/tests/pipeline.rs:244-255` (assert `x-vanta-user-key` ausente upstream). |
+| U-145 | El reporte ya enlaza `metricas/benchmarks/wasm_benchmark_results.json` (línea 7). |
+| U-151 | `FIND-475` resuelto: dispatch manual con `--ref <tag>` documentado en `release-wheels.yml:238-242`. |
+| U-152 | `release.yml:56-71` ya explica OIDC + token bootstrap de `vanta-memory`; no hay contradicción. |
+| U-155 | Dependabot Actions en solo-alertas es decisión documentada (`open-pull-requests-limit: 0`). |
+| U-158 | Plan `backlog-release-v0.10.0.md` está `status: superseded`; histórico. |
+| U-161 | La tabla "métodos de verificación que mienten" YA está en `PUBLISH.md:178-179` (`FIND-465`). |
+| U-168 | Commit `57a4bf705` barrió nombres viejos; la única mención restante aclara que `gate-docs.yml` no existe. |
+| U-169 | El ledger fue migrado a Notion y eliminado del repo (`Test-Path = False`). |
+| U-182 | `llms.txt` existe y `check-api-docs.mjs` lo genera/verifica contra drift. |
+| U-186 | `paste` sigue en `Cargo.lock:3596`; el ignore está justificado y fechado en `.cargo/audit.toml` / `deny.toml`. |
+| U-192 | Corregido después del review en commit `637777939` (enlaces `../docs/...` en `.github/SECURITY.md`). |
+| U-193 | El test `#[ignore]` de API pública corre en el job `public-api-snapshot` con `--run-ignored ignored-only` (`ci-rust.yml:518`). |

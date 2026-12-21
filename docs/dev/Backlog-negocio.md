@@ -138,3 +138,23 @@ verified_by: Split ejecutado 2026-09-03 por RES-15-C desde docs/dev/Backlog.md (
 ---
 
 > **Revisión 2026-11-03 (Consolidación Bloques 1 al 7):** Integrados los rieles exclusivos para Venezuela (Ko-fi, Patreon, Binance USDT), descartados GitHub Sponsors/Polar/Lemon Squeezy, añadida sección GTM & Stealth Discovery (`GTM-06..08`), y resuelta `STRAT-01` ("SQLite for agents").
+
+## DECISIONES DEL REVIEW UNIFICADO (2026-12-18) — pendientes del owner (2026-12-21)
+
+> Origen: [`docs/dev/reviews/REVIEW-UNIFICADO-2026-12-18.md`](reviews/REVIEW-UNIFICADO-2026-12-18.md), verificado estáticamente contra HEAD `5923ee35b`. **No son tareas técnicas ejecutables:** cada fila es una decisión del owner (regla del split, Gate P). Las 57 tareas técnicas derivadas del mismo review están en [`Backlog.md`](Backlog.md) como `FIND-1118..FIND-1174`.
+
+| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
+|---|---|---|---|---|---|---|---|---|---|
+| `U-11` | — | **Recovery todo-o-nada: revisar si se mantiene** | `src/wal.rs` | — | 🟢 Nice-to-have | 🆕 Pendiente (owner) | Ya decidido en código (`FIND-1052`, salvage opt-in): solo confirmar si se mantiene. **Medición:** revisión firmada por el owner. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1052 |
+| `U-44` | — | **`AS OF` en subqueries** | `src/parser/` | — | 🟠 Media | 🆕 Pendiente (owner) | Soportarlo o dejar rechazo explícito documentado. **Medición:** decisión escrita + test del comportamiento elegido. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1133 |
+| `U-45` | — | **Semántica de `ROLE` sin `_owner_role`** | — | — | 🟠 Media | 🆕 Pendiente (owner) | A podar / B pasar / C error. **Medición:** decisión escrita + test del comportamiento elegido. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1133 |
+| `U-52` | — | **Cifrado: páginas de 64 KiB o aceptar el coste** | `src/crypto.rs` | — | 🟠 Media | 🆕 Pendiente (owner) | Implementar páginas de 64 KiB o aceptar coste (+43,2 % p99) documentado. **Medición:** decisión + número publicado en BENCHMARKS/DOCS si se acepta. | Origen: REVIEW-UNIFICADO-2026-12-18 | BIZ-09 |
+| `U-54` | — | **Clave destino del WAL shipping cifrado** | `wal-shipping` | — | 🟠 Media | 🆕 Pendiente (owner) | Diseñar la clave destino o mantener el rechazo. **Medición:** decisión escrita + test. | Origen: REVIEW-UNIFICADO-2026-12-18 | PRO-03 |
+| `U-55` | — | **Firma de `PurgeCertificate` / raíces Merkle** | `src/` | — | 🟠 Media | 🆕 Pendiente (owner) | Firmar y fail-closed en el motor, o mantener verificación manual. **Medición:** decisión + test del veredicto. | Origen: REVIEW-UNIFICADO-2026-12-18 | BIZ-17 |
+| `U-56` | — | **Alcance GDPR/backups/WAL archivado** | `docs/` | — | 🟠 Media | 🆕 Pendiente (owner) | Aceptar límite lógico o plan de backup. **Medición:** decisión documentada con el límite escrito. | Origen: REVIEW-UNIFICADO-2026-12-18 | BIZ-14 |
+| `U-59` | — | **`mark_contradiction` y `invalid_at_ms`** | `src/sdk/` | — | 🟡 Media | 🆕 Pendiente (owner) | Cerrar `invalid_at_ms` o dejarlo así (documentado). **Medición:** decisión + test. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1127 |
+| `U-112` | — | **`vanta-proxy` congelado en el path crítico L0→L3** | `vanta-proxy/` | — | 🟠 Media | 🆕 Pendiente (owner) | Descongelar o aislar (es labs por DEF-02 pero sirve el path de memoria). **Medición:** decisión en EXPERIMENTAL_FEATURES o aislamiento implementado. | Origen: REVIEW-UNIFICADO-2026-12-18 | EXPF-43 |
+| `U-164` | — | **Winget: publicar o retirar el manifiesto** | `packaging/winget/` | — | 🟢 Nice-to-have | 🆕 Pendiente (owner) | El manifiesto existe pero no está publicado en winget-pkgs. **Medición:** `winget install VantaDB` funciona o el directorio se retira. | Origen: REVIEW-UNIFICADO-2026-12-18 | BIZ-16 |
+| `U-170` | — | **Rewrite de historia git (pack 447 MiB)** | `.git` | 🔴 ventana de freeze | 🟠 Media | 🆕 Pendiente (owner) | Rewrite con ventana de freeze coordinada (afecta a todos los clones). **Medición:** pack final < tamaño objetivo + clones re-clonados. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-689 |
+| `U-172` | — | **`docs/wiki/` como tercera capa** | `docs/wiki/` | — | 🟡 Media | 🆕 Pendiente (owner) | Decidir dueño o eliminar. **Medición:** decisión escrita + árbol coherente. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1157 |
+| `U-197` | — | **`AGENTS.md` raíz gitignored** | `AGENTS.md` | — | 🟡 Media | 🆕 Pendiente (owner) | Trackear el shim o dejar la decisión documentada. **Medición:** `git ls-files AGENTS.md` (o nota en meta.md). | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1173 |
