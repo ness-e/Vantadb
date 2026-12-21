@@ -449,12 +449,12 @@ Próxima tarea si completa: FIND-1115
 ~~~text
 === RECITATION FIND-1115 ===
 Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
-Objetivo activo: FIND-1115
+Objetivo activo: FIND-1115: CI verde en el commit del tag de release (gate antes de taggear)
 Estado: completed
-Última acción: release.yml invoca ci-gate.yml sobre el commit que release-plz tagea (resolve-release-target espeja should_release) + ci-gate reusable con inputs sha/wait, settle con deadline y no-vacuidad
+Última acción: release.yml invoca ci-gate.yml sobre el commit que release-plz tagea (resolve-release-target espeja should_release) + ci-gate reusable con sha/wait, settle con deadline y no-vacuidad; actionlint 0, fixtures 29/29, review P2-01 approve
 Resultado: ✅
 Próxima acción: FIND-1118 (siguiente de la wave 0)
-Contrato: actionlint release.yml ci-gate.yml → exit 0 · fixtures bash → PASS=29 FAIL=0 · shellcheck → 0 hallazgos · check-links/check-docs → exit 0
+Contrato: gh api commits/<tag-sha>/check-runs vs REQUIRED (EST-03) -> exit 0 · actionlint release.yml ci-gate.yml -> exit 0 · fixtures bash PASS=29 FAIL=0 · shellcheck 0 · check-links/check-docs -> exit 0
 Próxima tarea si completa: FIND-1118
 === END RECITATION ===
 ~~~
