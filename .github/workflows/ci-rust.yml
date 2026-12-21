@@ -1873,7 +1873,7 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
 
       - name: Run browser tests (Chrome)
-        working-directory: vantadb-wasm
+        working-directory: vantadb/wasm
         run: wasm-pack test --chrome --headless
 
   experimental-check:

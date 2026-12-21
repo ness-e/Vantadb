@@ -235,7 +235,7 @@ jobs:
             vantadb/native/package-lock.json
 
       - name: Build WASM package
-        working-directory: vantadb-wasm
+        working-directory: vantadb/wasm
         run: wasm-pack build --release
 
       # JS-01: the wasm output is vendored inside the unified package; the
@@ -251,13 +251,13 @@ jobs:
         run: node dev-tools/build-wasm-types.mjs
 
       - name: Build Node binding (napi)
-        working-directory: vantadb-node
+        working-directory: vantadb/native
         run: |
           npm ci
           npm run build
 
       - name: Install TS dependencies
-        working-directory: vantadb-ts
+        working-directory: vantadb/ts
         run: npm ci
 
       # JS-01C: the native loader and .node are vendored inside the package;
@@ -273,7 +273,7 @@ jobs:
       # Precondiciones ya resueltas arriba en este job: el pkg del wasm esta
       # construido y el .d.ts a mano ya inyectado (WSM-05). Coste: ~3 s.
       - name: Typecheck TypeScript (FIND-1023)
-        working-directory: vantadb-ts
+        working-directory: vantadb/ts
         run: npx --no-install tsc --noEmit
 
       - name: Set up Python
@@ -302,11 +302,11 @@ jobs:
         run: python -m pytest vantadb-python/tests/test_cross_language_parity.py -q
 
       - name: WASM producer — canonical scenario
-        working-directory: vantadb-ts
+        working-directory: vantadb/ts
         run: npx vitest run src/__tests__/parity.test.ts
 
       - name: Node producer — canonical scenario
-        working-directory: vantadb-node
+        working-directory: vantadb/native
         run: npx vitest run tests/parity.test.ts
 
       - name: Compare canonical outputs (hash + diff)
