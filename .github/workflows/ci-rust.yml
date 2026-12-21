@@ -1102,7 +1102,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux
-          path: junit.xml
+          path: target/nextest/audit/junit.xml
           if-no-files-found: warn
 
   test-windows:
@@ -1146,7 +1146,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-windows
-          path: junit.xml
+          path: target/nextest/audit/junit.xml
           if-no-files-found: warn
 
   test-macos:
@@ -1197,7 +1197,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-macos
-          path: junit.xml
+          path: target/nextest/audit/junit.xml
           if-no-files-found: warn
 
   tests-guard:
