@@ -976,4 +976,3 @@ Filas creadas al cerrar el run de gates v0.10.0 (commits `51c038efd`, `d0df55c2b
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `FIND-1113` | 🟡 Media | **Revisión, validación y decisión a fondo de los 8 hallazgos del análisis crítico UA+Graphify** | `docs/dev/tasks/FIND-1113.md` | 🟡 1d | 🟡 Media | ⏳ Pendiente | Cada hallazgo (god nodes, modularidad débil, 50% islas, tests sin vincular, docs desbordadas, monolitos, corpus contaminado, identidad ambigua) recibe veredicto documentado (real / artefacto / intencional) con medición reproducible y acción aceptada → tareas hijas. Caveat: grafo UA 2026-12-20 adoptado sin gate de publicación. | Origen: análisis crítico de grafos 2026-12-21 (UA + Graphify) | - |

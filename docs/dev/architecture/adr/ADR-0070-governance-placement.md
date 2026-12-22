@@ -209,7 +209,7 @@ cargo tree -p vantadb --no-default-features --depth 1   # no vanta-memory
 ## References
 
 - Research con toda la evidencia y comandos: [docs/dev/research/mgr-01-governance-placement.md](../../research/mgr-01-governance-placement.md)
-- Task file: [docs/dev/tasks/MGR-01.md](../../tasks/MGR-01.md)
+- Task file: [docs/dev/tasks/MGR-01.md](../../tasks/complete/MGR-01.md)
 - [ADR-0063](./ADR-0063-host-wiring-home-vanta-memory.md) — precedente de mover superficie de host a memoria y el ciclo documentado (`:98-100`).
 - [ADR-0054](./ADR-0054-scheduler-host-vantadb-server.md) — constraint 3: el core no aloja el pipeline (`:53-56`).
 - [ADR-0057](./ADR-0057-encryption-at-rest.md) — registry de claves en el core, «One hierarchy, not two» (`:229`).

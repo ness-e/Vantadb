@@ -184,3 +184,90 @@ tags: [vantadb, avance, docs]
 - **Fecha:** 2026-12-17
 - **Objetivo:** Cerrar los 6 hallazgos W8 del audit profundo v0.9.0 con veredicto medido (stale/verificado/refutado), sin fijar números de inventario que envejecen, y corregir las citas a `benchmarks/update_markdown.py` (borrado en `4b39c1d25`).
 - **Resultado:** ✅ W8-05 STALE · W8-06 VERIFICADO (excepción `fuzz/Cargo.lock` arreglada por FIND-404) · W8-07 VERIFICADO · W8-08 STALE PARCIAL (3 pares sh/ps1) · W8-09 VERIFICADO (0 `uses:` externos sin SHA) · W8-10 REFUTADA (`update_markdown.py` no existe). Citas muertas corregidas en `docs/dev/workflow/perf-bench-40.md:23,34` y `metricas/README.md:14`.
+
+### Grafos de ingeniería (UA + Graphify): adopción condicionada y gate de publicación (`FIND-1113`)
+- **Fecha:** 2026-12-22
+- **Objetivo:** El grafo de Understand Anything se adoptó manualmente (`knowledge-graph.json`) **sin gate**: la corrida cambió de snapshot a mitad de camino y el árbol tenía cambios sin commitear. `docs/.obsidian/` entra al corpus porque no está excluido (`.understandignore:94` comentado), y las cifras del análisis (nodos, líneas, archivos) circulaban sin filtro declarado. Decidir si UA y/o Graphify se adoptan como grafo de ingeniería, con qué gate, y qué se excluye. Re-medido todo el 2026-12-22 sobre `HEAD 19c390c52`.
+- **Decisión:** **Graphify se adopta** como índice estructural local (no-actual: commit declarado) y **UA no se adopta** hasta que pase el gate. Ninguno de los dos es gate de CI, artefacto commiteado ni fuente de verdad de una cifra:
+  | Grafo | Alcance medido | Se adopta | Uso |
+  |---|---|---|---|
+  | **Graphify** | código-only: 1.251 archivos fuente distintos en nodos (manifest: 1.360), 28.071 nodos/72.205 aristas | ✅ sí, como **índice estructural no-actual**: su snapshot es viejo (PG-1), así que se cita con commit y toda existencia se re-verifica (PG-6) | estructura de código: god nodes, ciclos, comunidades, blast radius; `graphify update .` lo mantiene sin costo de API |
+  | **UA (Understand Anything)** | código + docs + config + CI: 11.865 nodos/17.842 aristas/9 capas/tour 15 | ❌ **no adoptado todavía**: corrida sobre árbol sucio documentada (PG-1) + falla PG-2 → ninguna cifra suya se cita hasta regenerarlo con excludes y árbol limpio | narrativa arquitectónica, capas, onboarding, preguntas cross-artifact (cuando pase el gate) |
+  | **CodeGraph / codebase-memory** | símbolos exactos | sin cambio | primera herramienta para navegación precisa (ya lo dice `.opencode/references/understand-anything.md:22`) |
+
+- **Gate de publicación de un snapshot (PG-1..PG-6)** — mecánico, se verifica antes de usar el grafo en una decisión o de compartirlo:
+  1. **PG-1 snapshot pinneado:** `git status --porcelain` vacío antes y después de la corrida, y el commit registrado por el grafo (UA `project.gitCommitHash`, Graphify `built_at_commit`) es prefijo de `git rev-parse HEAD`. Si el árbol estaba sucio o cambió durante la corrida, el snapshot **se descarta** (se re-corre): no representa ningún árbol único. Si el commit no coincide con HEAD, el snapshot **no es "actual"**: se usa solo como índice estructural citando su commit, y toda afirmación de existencia o de número se re-verifica con la herramienta directa (PG-6). Hoy: UA registra `2e510b04`, Graphify `711b759f`, HEAD `19c390c52` → ninguno es actual; UA además corrió sobre árbol sucio (descartado), Graphify queda como índice no-actual.
+  2. **PG-2 corpus declarado y limpio:** 0 nodos bajo los paths excluidos de ese grafo (`graphify-out/`, `.understand-anything/`, `docs/.obsidian/`, `docs/archive/`, `node_modules/`, `target/`), y todo path con nodos está declarado en el corpus declarado (los directorios mixtos como `evals/results/` se declaran con su conteo: UA 95 archivos, Graphify 4 scripts / 20 nodos). Medición por nodo (`filePath`/`source_file` prefijo). Hoy: UA **falla** (1.228 nodos de `graphify-out/` + 24 de `docs/.obsidian/`), Graphify **pasa** (0 + 0).
+  3. **PG-3 filtro declarado por cifra:** todo número se cita con su filtro y su fecha ("30 de 795 `*.rs` > 2.000 líneas totales", no "33 archivos"; "1.983 de 11.865", no "50%").
+  4. **PG-4 query reproducible:** se cita el comando (`graphify god-nodes --top 20`, `graphify cycles`, script de conteo), nunca la prosa del reporte.
+  5. **PG-5 el artefacto sigue siendo scratch local:** `.understand-anything/` está en `.gitignore:222` y `graphify-out/` en `:310` (`git ls-files .understand-anything` = 0). Adoptar un grafo no es commitearlo; si alguna vez se commitea (11,3 MB UA / 30 MB Graphify) es otra decisión.
+  6. **PG-6 sin gate no hay adopción:** un grafo que falla PG-1..PG-4 puede usarse como pista, pero el hallazgo se re-mide con la herramienta directa (CodeGraph/`rg`/lectura) antes de cualquier decisión.
+
+  **Quién corre el gate:** el carril que adopta o comparte un snapshot, antes de citarlo, y registra pass/fail por PG en su task file. No hay step de CI porque los artefactos no se commitean (PG-5). Chequeo ejecutable de PG-1 + PG-2 (PowerShell, raíz del repo):
+
+  ```powershell
+  @'
+  const fs = require('fs'), cp = require('child_process');
+  const head = cp.execSync('git rev-parse HEAD').toString().trim();
+  const ua = JSON.parse(fs.readFileSync('.understand-anything/knowledge-graph.json'));
+  const gf = JSON.parse(fs.readFileSync('graphify-out/graph.json'));
+  const ok = (c) => head.startsWith(c) ? '==' : '!=';
+  console.log(`HEAD ${head.slice(0,9)} · UA ${ua.project.gitCommitHash.slice(0,9)} ${ok(ua.project.gitCommitHash)} · Graphify ${gf.built_at_commit.slice(0,9)} ${ok(gf.built_at_commit)}`);
+  const bad = ['graphify-out/', '.understand-anything/', 'docs/.obsidian/', 'docs/archive/', 'node_modules/', 'target/'];
+  const count = (nodes, pathOf) => bad.map(b => `${b}=${nodes.filter(n => (pathOf(n) || '').replace(/\\/g, '/').startsWith(b)).length}`).join(' ');
+  console.log('UA excluidos:', count(ua.nodes, n => n.filePath));
+  console.log('Graphify excluidos:', count(gf.nodes, n => n.source_file));
+  '@ | node -
+  # hoy: HEAD 19c390c52 · UA 2e510b046 != · Graphify 711b759fb !=
+  # UA excluidos: graphify-out/=1228 .understand-anything/=0 docs/.obsidian/=24 docs/archive/=0 node_modules/=0 target/=0
+  # Graphify excluidos: graphify-out/=0 .understand-anything/=0 docs/.obsidian/=0 docs/archive/=0 node_modules/=0 target/=0
+  ```
+
+- **Cifras re-medidas (2026-12-22, con filtro):**
+
+  | Dato | Valor | Filtro / comando |
+  |---|---|---|
+  | UA nodos/aristas/capas/tour | 11.865 / 17.842 / 9 / 15 | JSON completo; commit registrado `2e510b04` (analizado 2026-12-20T12:20Z) |
+  | UA tipos de nodo | function 6.844 · document 1.434 · config 1.408 · file 1.116 · class 1.043 · pipeline 20 | idem |
+  | UA tipos de arista | contains 7.892 · exports 3.404 · calls 3.060 · imports 1.710 · related 640 · depends_on 519 · documents 502 · **tested_by 80** · configures 21 · implements 8 · triggers 4 · inherits 2 | idem |
+  | UA aislados | **1.983 de 11.865 (16,7%)**; **49,8%** solo sobre la capa no-símbolo (1.983 de 3.978 = config 1.408 + document 1.434 + file 1.116 + pipeline 20) | grado 0 sobre aristas |
+  | UA aislados por tipo | config 1.274/1.408 (90,5%) · document 626/1.434 (43,7%) · file 83/1.116 (7,4%) | idem |
+  | UA contaminación | `graphify-out/` 1.228 (10,3%) · `docs/.obsidian/` 24 | prefijo de `filePath` |
+  | UA degree top | `file:src/error.rs` 181 · `src/server/handlers.rs` 161 · `vantadb-mcp/tests/mcp_tests.rs` 130 | grado sobre aristas |
+  | Graphify nodos/aristas/comunidades | 28.071 / 72.205 / 911 | `graph.json` + `.graphify_analysis.json`; commit `711b759f`, informe 2026-12-20 |
+  | Graphify extracción | 93% EXTRACTED · 7% INFERRED (5.256 aristas, confianza media 0,81) | `GRAPH_REPORT.md` |
+  | Graphify god nodes | `Embedded` 706 · `StorageEngine` 611 · `UnifiedNode` 331 · `in_memory_engine()` 272 · `handle_tools_call()` 222 | `graphify god-nodes --top 20` |
+  | Graphify ciclos | 20 → **18 de longitud 1** (self-loop) + 2 de longitud 2 (`src/backend.rs` ↔ `src/lib.rs`; `src/node/flags.rs` ↔ `src/node/mod.rs`) | `graphify cycles` |
+  | Graphify contaminación | `graphify-out/` 0 · `docs/.obsidian/` 0 · `docs/` 0 · `evals/results/` 20 | prefijo de `source_file` |
+  | Repo | 3.054 trackeados · 795 `*.rs` · 1.468 `*.md` · `docs/dev/tasks` 756 (475 `complete/` + 164 `closed/` + 117 raíz) | `git ls-files` |
+  | Monolitos | **30 de 795 `*.rs` > 2.000 líneas totales** (23 con líneas no vacías): `mcp_tests.rs` 7.633 · `src/sdk/api/memory.rs` 7.285 · `tools.rs` 6.616 · `vantadb-code/src/lib.rs` 6.548 · `src/wal.rs` 4.910 | `(Get-Content <f>).Count` por archivo trackeado. La fila decía `memory.rs` 7.285 y `tools.rs` 6.616: **reproducidas**; `Measure-Object -Line` da 6.873 / 6.305 porque cuenta líneas **no vacías** (412 / 311 en blanco) |
+
+- **Refutadas (fila/task file → medido):**
+
+  | Afirmación | Medido | Por qué |
+  |---|---|---|
+  | «ambos grafos sobre `1ff9b8ad`» | UA registra `2e510b04`; Graphify `711b759f` | `1ff9b8ad` es ancestro de `2e510b04` pero **no** de `711b759f`: el commit asumido no es el registrado por ninguno |
+  | «33 archivos >2.000 líneas» | **30** (líneas totales) / **23** (no vacías) | ningún filtro declarado da 33; un filtro «todo archivo trackeado» da decenas más y cuenta «líneas» de `Cargo.lock` y de un `.gif` (sin sentido) |
+  | «1.355 archivos de código» (task file) | **1.360** (manifest) · 1.251 (archivos con nodos) | el corpus se declara por su manifest; 1.406 es el corpus de **docs** que escanea `check-links`, no el del grafo |
+  | «1.228 nodos (31%) bajo `graphify-out/`» | UA: 1.228 de 11.865 (**10,3%**); Graphify: **0** | el 1.228 es del grafo **UA**, no de Graphify; el 31% no se reproduce |
+  | «`StorageEngine` → 11 nodos en 11 archivos» | **25 nodos**: 10 archivos con path + 15 sin `source_file` (`Embedded`: 32 nodos en 24 archivos + 8 sin `source_file`) | el conteo no se reproduce; el fenómeno (identidad por nombre) sí |
+  | «1.983/3.978 (50%)» | 16,7% del total; 49,8% solo con denominador = capa no-símbolo | denominador sin declarar |
+
+- **`.obsidian`: se excluye del grafo, se queda en git.** `docs/.obsidian/` es configuración del vault Obsidian y está trackeado (27 archivos; entró en la historia con 16,5 MB, `.gitignore:305`). Decisión: no se saca del repo (es el workflow de docs), pero **no es corpus de ingeniería** → se activaron los excludes locales en `.understand-anything/.understandignore` (`graphify-out/`, `.obsidian/`; antes `:94` estaba comentado y `graphify-out/` ni figuraba). Ese archivo vive dentro de `.understand-anything/` (gitignored), así que el exclude es **config local**: por eso PG-2 verifica el **grafo** (0 nodos bajo paths excluidos), no el archivo de config. Evidencia de que la contaminación es real y no teórica: UA tiene 1.228 nodos de `graphify-out/` y 24 de `.obsidian/`; Graphify tiene 0 y 0 (0 también en su manifest de 1.360 archivos escaneados).
+- **Relación con `FIND-1159`:** `FIND-1159` (Backlog:210, censo de Backlog/task files) declara `Origen: … | FIND-1113` y depende de esta decisión. Lo decidido acá que lo afecta: (a) el historial de tasks se archiva **en FIND-1159**, no acá; (b) todo move de `docs/dev/tasks/*` o de plans debe correr `node scripts/docs/check-links.mjs` en el mismo cambio — hoy hay **5 links rotos** causados por moves previos (2× `MEMG-26.md`, `MGR-01.md`, `MGR-06.md` a `complete/`, y el plan batch-01 a `plans/archive/`), reparados como colateral de este contrato; (c) el task file `FIND-1113.md` sigue **sin `status` en frontmatter** (uno de los 30 que cuenta `FIND-1159`): no se toca para no cambiarle el censo.
+- **Los 8 hallazgos del task file — veredicto con la medición de arriba:**
+
+  | # | Hallazgo | Veredicto | Acción aceptada |
+  |---|---|---|---|
+  | 1 | God nodes | **real (medida) / intencional (diseño)** | `Embedded` es la fachada del builder del SDK y `StorageEngine` el trait de storage con impl por módulo: documentar límites, **no partir** |
+  | 2 | Modularidad débil | **artefacto de la métrica (densidad ∝ 1/n)** | la membresía sí resuelve por `node.community` (332 y 249 nodos) y la densidad interna recomputada da exactamente la cohesión reportada (0,01463 / 0,02202) = grado interno medio 4,8 / 5,5: con 332 nodos la cohesión es baja por tamaño, no por mal corte. Informativa, nunca input de decisión |
+  | 3 | Mitad aislada | **real (utilidad), con filtro** | configs y docs son hojas legítimas; no inventar aristas; si se necesita, reglas deterministas (hoy 21 `configures`) |
+  | 4 | Tests sin vincular | **real (límite de la herramienta)** | 80 `tested_by`: aceptado; el grafo no se usa para elegir tests (eso lo hacen nextest/CodeGraph) |
+  | 5 | Documentación desbordada | **real** | dueño: `FIND-1159`; todo move con gate de links |
+  | 6 | Monolitos | **real con filtro** | 30 `*.rs` >2.000 líneas totales (23 no vacías); partir es trabajo de código, fuera de este carril |
+  | 7 | Corpus contaminado | **real en UA / limpio en Graphify** | excludes locales + regenerar UA; PG-2 |
+  | 8 | Identidad ambigua | **real** | convención: toda query cita `path::Symbol`, nunca el label suelto (medido: `StorageEngine` 25 nodos, `Embedded` 32 nodos en 24 archivos + 8 sin `source_file`) |
+
+- **Verificación:** `graphify god-nodes --top 20` (706/611, igual que la fila) · `graphify cycles` (20, igual) · `(Get-Content src/sdk/api/memory.rs).Count` → 7.285 totales / `Measure-Object -Line` → 6.873 no vacías (filtro declarado) · `node scripts/docs/check-links.mjs` 0 roto tras reparar los 5 colaterales · `node scripts/docs/check-docs.mjs` `GATING: all clear` · `node scripts/docs/gen-index.mjs --check` exit 0 · `pwsh dev-tools/verify_changed.ps1` ALL 4 PASS.
+- **Commit:** este commit (`docs(FIND-1113)`).
+- **Notas:** cifras siempre "grafo @ commit": el informe de Graphify dice `711b759f` y el JSON de UA `2e510b04`, ninguno es HEAD; un número de grafo sin commit es una foto sin fecha.

@@ -16,7 +16,7 @@ tags: [vantadb, memory, event-log, provenance, gdpr, boundary]
 > se fija su semántica operativa y se decide qué parte se implementa ya.
 >
 > **Fila origen:** `MEMG-26` en `docs/dev/Backlog.md:108`. **Task file:**
-> [MEMG-26](../tasks/MEMG-26.md). **Placement heredado:**
+> [MEMG-26](../tasks/complete/MEMG-26.md). **Placement heredado:**
 > [ADR-0070](../architecture/adr/ADR-0070-governance-placement.md) O3
 > (`accepted`): la política y el ciclo de vida de memoria viven en
 > `vanta-memory`, no en el core ni en MCP.
@@ -257,5 +257,5 @@ cargo nextest run --profile audit -p vanta-memory --test semantic_event_log --bu
 
 - [docs/api/memory-events.md](../../api/memory-events.md) — envelope del spec previo (`proposed`).
 - [ADR-0070](../architecture/adr/ADR-0070-governance-placement.md) — placement: política → `vanta-memory`.
-- [MEMG-26 task file](../tasks/MEMG-26.md).
+- [MEMG-26 task file](../tasks/complete/MEMG-26.md).
 - `vanta-memory/src/core/memory_generation_log/` (MEM-41) · `src/audit.rs` · `vanta-memory/src/core/ontology/mod.rs` · `docs/dev/tasks/complete/FIND-303.md`
