@@ -4,7 +4,7 @@ kind: runbook
 status: active
 description:
   "Publishing per registry: crates.io via Trusted Publishing (OIDC); PyPI and npm via repo tokens.
-  Traps and pre-flight in the 0.9.0 post-mortem."
+  Pre-flight checklist (single source, verifiable) and the 0.9.0 traps."
 tags: [vantadb, ci, workflows, publish, release]
 ---
 
@@ -17,8 +17,9 @@ Publishing requires the crate to exist).
 
 > ⚠️ The state of this doc changed with the 0.9.0 release. It previously described publishing as
 > "tokenless (OIDC Trusted Publishing, no PATs)" and a set of tag namespaces (`node-v*`,
-> `adapters-v*`, `providers-v*`) that the fan-out does not use. See
-> [`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/REVIEW-UNIFICADO-2026-12-18.md).
+> `adapters-v*`, `providers-v*`) that the fan-out does not use. See the
+> [unified review](../reviews/REVIEW-UNIFICADO-2026-12-18.md) (the standalone 0.9.0 post-mortem was
+> consolidated there; its originals were migrated to Notion, commit `a92ff22f1`).
 
 Rollback policy per plan: `git revert` per commit + re-run.
 
@@ -26,41 +27,80 @@ Rollback policy per plan: `git revert` per commit + re-run.
 
 El release de v0.9.0 fallo **3 veces** por motivos distintos y **ninguno lo cazo un gate**.
 Post-mortem completo (cronologia, causas, arreglos y lo que falta):
-[`2026-10-20-release-v0.9.0-postmortem.md`](../reviews/REVIEW-UNIFICADO-2026-12-18.md).
+[`REVIEW-UNIFICADO-2026-12-18.md`](../reviews/REVIEW-UNIFICADO-2026-12-18.md) §4.11 (U-161/U-162
+son el origen de este checklist).
+
+**Este checklist es la fuente única.** `.opencode/AGENTS.md` y el `AGENTS.md` de la raiz solo
+apuntan aca; no copiar items en otros documentos (la copia triple divergio: 12 vs 7 items).
+Cada item declara su **Verify** (comando → resultado esperado) y va marcado **`owner`** si depende
+de algo que solo el owner puede hacer (secrets, publish real, 2FA). Un item no esta hecho por
+leerse: pega la salida del comando en el PR de release o en el task file del release.
 
 1. **Los secrets existen y no estan vacios.** `gh secret list`. En `cargo publish` la _presencia_ de
    `CARGO_REGISTRY_TOKEN` **desactiva** el Trusted Publishing aunque este vacia →
    `"please provide a non-empty token"`. Para crates.io: **OIDC** (la variable **no** debe estar en
    el `env` del step) o un token con scope de publish. Nunca las dos.
+   **Verify:** `gh secret list` → cada secret que un workflow referencia figura con fecha; si el
+   canal es OIDC, `rg -n 'CARGO_REGISTRY_TOKEN' .github/workflows/release.yml` → solo comentarios,
+   ninguna asignacion en `env:`. **`owner`** (el valor no es legible: solo se prueba su existencia).
 2. **Un token solo esta verificado si un publish real lo acepta.** `cargo owner --list` **no
    autentica** (lee el fichero estatico de owners del indice git) y `npm whoami` autentica pero no
    prueba el scope de publish.
+   **Verify:** el ultimo publish de cada canal termino en success, con el run id pegado como
+   evidencia: `gh run list --workflow release.yml --limit 1` ·
+   `gh run list --workflow release-wheels.yml --limit 1` ·
+   `gh run list --workflow release-npm.yml --limit 1` → `completed success`. **`owner`**.
 3. **Un canal que publica un paquete nuevo** necesita token _direct-capable_: el staging de npm no
    crea paquetes (`E_STAGE_REQUIRED`) y el Trusted Publishing de crates.io exige que el crate ya
    exista.
+   **Verify:** el nombre ya existe antes del tag: `npm view <paquete> version` ·
+   `(Invoke-WebRequest -Method Head https://pypi.org/pypi/<paquete>/json).StatusCode` → `200`; si es
+   el primer publish del nombre, `gh secret list` muestra el token. **`owner`**.
 4. **`rust-toolchain.toml` vs `dtolnay/rust-toolchain`:** si el workflow usa un canal distinto del
    pin del repo, el fichero gana al invocar `cargo`/`pip` y puede colisionar con el binario del
    toolchain por defecto → `"clippy-preview … detected conflict: 'bin/cargo-clippy'"`. Fijar
    `RUSTUP_TOOLCHAIN` en el step.
+   **Verify:** `Get-Content rust-toolchain.toml` (canal) vs
+   `rg -n 'toolchain:' -g 'release*.yml' .github/workflows` y
+   `rg -n 'toolchain:' .github/actions/rust-setup/action.yml` → mismo canal, o el step fija
+   `RUSTUP_TOOLCHAIN`.
 5. **Un smoke test no debe resolver una version recien publicada** en el mismo run (carrera de
    propagacion del registry → `ETARGET`). Backoff, no fallo.
+   **Verify:** `rg -n 'retry|sleep|backoff' .github/workflows/release-wheels.yml .github/workflows/release-npm.yml`
+   → wheels `:366-374` tiene el loop de reintento en el step que instala del registry;
+   `release-npm.yml` no lo necesita (su smoke prueba el tarball local, no resuelve del registry).
 6. **`gh workflow run` sin checkout → `-R "${{ github.repository }}"`.**
+   **Verify:** `rg -n 'gh workflow run' -g '*.yml' .github/workflows` → toda linea activa lleva `-R`.
 7. **La rama del PR de release empieza por `release-plz-`** si el PR debe disparar la publicacion:
    `release-plz` solo publica si el ultimo commit de `main` pertenece a un PR cuya rama empieza por
    `release-plz-`. Mergear desde `develop` deja el release sin disparar.
+   **Verify:** `gh pr list --base main --state open --json headRefName --jq '.[].headRefName'` → la
+   rama del release PR empieza por `release-plz-` (o `gh pr view <n> --json headRefName`). Desde
+   FIND-1115 `release.yml` espera el veredicto de CI sobre ese commit antes de taggear.
 8. **Verificacion final:** `pwsh scripts/verify-release.ps1 -Tag v<version> -Smoke` (assets +
    registries + sha256 + `vanta-cli --version`).
+   **Verify:** el comando anterior → exit 0 (`ALL GREEN`). Remoto:
+   `gh workflow run release-verify.yml -f tag=v<version>`.
 9. **Higiene post-release:** sincronizar `develop` con `main` (ff-only) para que un `develop → main`
    futuro no revierta fixes que solo estan en `main`.
-10. **`Formula/vantadb.rb` al dia con el tag.** El bump es **manual** (version + 4 SHA256) y ningun
-    gate lo comprueba: en v0.9.0 el release salio y la formula se quedo en 0.8.0, asi que
-    `brew install vantadb` servia la version anterior. Verificar que `version` del `.rb` == tag y
-    que los 4 SHA256 coinciden con los sidecars `vantadb-<target>.tar.gz.sha256` del release:
-    `grep -E 'version "|sha256 "' Formula/vantadb.rb`.
+   **Verify:** `git fetch origin; git log --oneline develop..origin/main` → vacio; si no,
+   `git merge --ff-only origin/main` en `develop` (el push, solo con el owner).
+10. **`Formula/vantadb.rb` al dia con el tag.** El bump es **manual** (version + 4 SHA256);
+    `check-packaging-versions` compara los manifiestos entre si (`exit 1` si dos del mismo grupo
+    discrepan; `note:` si no coinciden con el ultimo tag) pero no valida los SHA256 contra los
+    sidecars: en v0.9.0 el release salio y la formula se quedo en 0.8.0, asi que
+    `brew install vantadb` servia la version anterior.
+    **Verify:** `node scripts/docs/check-packaging-versions.mjs` → exit 0; un `note:` del tipo
+    "dev declares X, latest tag Y" es esperado entre el bump de release-plz y el tag; `exit 1` solo
+    si los manifiestos de un mismo grupo discrepan. Ademas:
+    `Select-String -Path Formula/vantadb.rb -Pattern 'version "|sha256 "'` → `version` == tag y los
+    4 sha256 == sidecars `vantadb-<target>.tar.gz.sha256` del release. **`owner`** (bump manual).
 11. **`release-manifest.json` al dia con el tag.** Es la fuente que lee `scripts/verify-release.ps1`
     (paso 8): si `version`/`tag` no coinciden con el release, la verificacion post-release falla o
     valida artefactos viejos. El bump tambien es **manual** — hacerlo en el mismo commit del bump de
     version, antes de pushear el tag.
+    **Verify:** `Select-String -Path release-manifest.json -Pattern '"(version|tag)"'` → coinciden
+    con el tag; lo consume el item 8. **`owner`** (bump manual).
 12. **Lockfile de `vantadb-node`: verificar `npm ci` con el npm mas reciente.** El lockfile puede
     quedar internamente inconsistente (peer opcional `@emnapi/runtime` sin entrada hoisted) aunque
     `npm ci` pase con el npm local: npm 10 lo rechazo pidiendo `2.0.0-alpha.3` y npm 11.21 pidiendo
@@ -68,6 +108,7 @@ Post-mortem completo (cronologia, causas, arreglos y lo que falta):
     `package.json`+`package-lock.json` a un directorio limpio y ejecutar `npx -y npm@latest-11 ci`
     (y `npm@10 ci` si algun job usa npm 10). Si falla, regenerar el lockfile con
     `npx -y npm@latest-11 install --package-lock-only` — no subir la version de npm como parche.
+    **Verify:** `npx -y npm@latest-11 ci` (y `npx -y npm@10 ci`) en ese directorio limpio → exit 0.
 
 ## Chain overview
 
