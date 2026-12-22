@@ -3050,3 +3050,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Resultado:** ✅
 - **Commit:** 8e3165286
 
+### CORE-03: evaluación de partición del core + ADR-0071 (solo evaluación)
+- **Fecha:** 2026-12-22
+- **Objetivo:** medir el core antes de decidir si partirlo: 298 ficheros / 195.090 L / 7,5 MB, 74 mods de primer nivel, 27 features, 6 clusters Leiden en el grafo repo-wide (0.6151-0.7445), gate acyclic rojo con primer ciclo NO estable (artefactos item-level), matriz de acoplamiento léxico y `cargo tree` (único dep de workspace: `vantadb-code`).
+- **Resultado:** ✅ ADR-0071 `proposed` con criterios C1-C7, 6 opciones preciadas y recomendación O1 (una crate hasta 1.0; orden post-1.0 si dispara un trigger medido: O5 adapters → O3 storage tras hoja `vfile` → O4 index → O2 kernel). Nunca: mover el registry de claves del core (ADR-0057:229), invertir `vantadb → vanta-memory` (ADR-0070:142), cortar por clusters, partir el contrato público sin paridad de re-export. Cero cambios de código (`git diff -- src` vacío). Review P2-01 por `vanta-review`: ronda 1 CHANGES (9 findings) → ronda 2 APPROVE. El owner decide.
+- **Commit:** este registro (retiro de la fila del Backlog)
+

@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-576 documentation pages; it deliberately omits the 743 task files,
+577 documentation pages; it deliberately omits the 744 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -87,6 +87,7 @@ is in docs/index.md in the repository.
 - [ADR-0068: One npm package `vantadb` with two internal backends (WASM + native)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0068-unified-js-package.md): El área web publica hoy tres paquetes npm: vantadb (la fachada TS en vantadb-ts/),
 - [ADR-0069: One async JS runtime contract for both `vantadb` backends](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0069-js-runtime-contract.md): Tras JS-01 (ADR-0068), el paquete vantadb contiene dos backends con dos APIs: Client (WASM,
 - [ADR-0070: Placement de la gobernanza de memoria — qué vive en el core, en vanta-memory y en MCP/server](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0070-governance-placement.md): Las 8 dimensiones de gobernanza tienen lógica fuera del core (D1-D6 en tres crates): este ADR mide la duplicación y fija la regla de tres capas aprobada por el owner (persistencia→core, política→vanta-memory, transporte→MCP/server)
+- [ADR-0071: Core partition evaluation — cut criteria, measured coupling, and options](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0071-core-partition.md): Evaluates a future partition of the vantadb core into crates: measures the 298-file src/ (one crate, one workspace edge, scope-dependent graph clusters, a red acyclic gate whose first reported cycle varies), fixes seven cut criteria, prices six options, and recommends keeping one crate through 1.0 with an ordered post-1.0 re-evaluation. No code moves; the owner decides.
 - [Decisiones No Tomadas — Registro de descartes](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/DECISIONS-NOT-TAKEN.md): Registro consolidado de features/decisiones evaluadas y rechazadas o diferidas, con razón y fuente — evita re-litigar descartes sin evidencia nueva.
 - [Review Guide: ADR-0029 articulation + decisions D24-D37](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0053-adr-029-review-guide.md): Evidence notation: file:line verified against the working tree on 2026-08-22
 - [ADR-0011: Native sparse vectors — representation, metric, and coexistence with BM25](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/ADR-0011-sparse-vectors-native.md): Superseded by ADR-0058, which restates the same decision with the code references verified against the 0.9.0 tree (SparseVector lives in src/node/vector_data.rs:30; sparse vectors are native, not dense-only)
