@@ -372,6 +372,15 @@ fn log_and_mark(
         ),
     );
 
+    // MEMG-26: semantic counterpart of the generation log above — one
+    // `MemoryCaptured` per persisted L1 write, best-effort from the same
+    // post-commit seam (never blocks the write). Boundary:
+    // docs/dev/research/memg-26-event-log.md.
+    crate::core::memory_event_log::record_best_effort(
+        db,
+        &crate::core::memory_event_log::MemoryEvent::captured(session_key, ns, &planned.record.id),
+    );
+
     if !planned.contradicts.is_empty() {
         mark_contradicted_targets(
             db,

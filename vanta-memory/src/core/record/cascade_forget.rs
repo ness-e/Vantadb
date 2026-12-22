@@ -81,6 +81,20 @@ pub enum CascadeForgetError {
     InvalidSession(String),
 }
 
+// MEMG-26: the event-log purge inside the cascade reuses these variants
+// instead of adding a public one (the enum is not `#[non_exhaustive]`: a new
+// variant would be a breaking change for downstream matches).
+impl From<crate::core::memory_event_log::EventLogError> for CascadeForgetError {
+    fn from(err: crate::core::memory_event_log::EventLogError) -> Self {
+        use crate::core::memory_event_log::EventLogError;
+        match err {
+            EventLogError::Vanta(e) => Self::Vanta(e),
+            EventLogError::Serde(e) => Self::Serde(e),
+            other => Self::InvalidSession(format!("event log: {other}")),
+        }
+    }
+}
+
 /// Detailed record of a memory item erased or invalidated in cascade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CascadedItemDetail {
@@ -555,6 +569,38 @@ pub fn forget(
             ForgetMode::Certified => {
                 certified_targets.push((triplets_ns.clone(), trip_key.clone()));
             }
+        }
+    }
+
+    // G. Semantic event log (MEMG-26): an event that cites an erased id must
+    // not survive the erasure of the data it points at (GDPR Art. 17). `Soft`
+    // keeps them (the records still exist as invalidated tombstones); `Hard`
+    // deletes them; `Certified` folds them into the single byte rewrite of F.
+    if mode != ForgetMode::Soft {
+        let mut erased: Vec<String> = primary_records.clone();
+        erased.extend(cascaded_ids.iter().cloned());
+        erased.sort();
+        erased.dedup();
+        let ev_ns = crate::core::memory_event_log::event_namespace(session_id);
+        let ev_keys = crate::core::memory_event_log::event_keys_for_ids(db, session_id, &erased)?;
+        for key in ev_keys {
+            match mode {
+                ForgetMode::Certified => certified_targets.push((ev_ns.clone(), key.clone())),
+                _ => {
+                    db.delete(&ev_ns, &key)?;
+                }
+            }
+            details.push(CascadedItemDetail {
+                layer: "EVLOG".into(),
+                namespace: ev_ns.clone(),
+                id: key,
+                action: if mode == ForgetMode::Certified {
+                    "certified_purged"
+                } else {
+                    "deleted"
+                }
+                .into(),
+            });
         }
     }
 
