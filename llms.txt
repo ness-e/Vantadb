@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-585 documentation pages; it deliberately omits the 756 task files,
+586 documentation pages; it deliberately omits the 757 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -444,6 +444,7 @@ is in docs/index.md in the repository.
 - [MGR-05 - Entity resolution automática: spec final (determinista + juez opcional)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/mgr-05-entity-resolution.md): Spec final de entity resolution: determinista en el core, LLM-juez opcional solo sobre la banda de review y fuera del core (ADR-0070), O(n²) declarado, decisiones de producto al owner
 - [MGR-06 - Resolución de conflictos entre axiomas: modelo AGM/TMS (spec)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/mgr-06-conflict-resolution.md): Modelo formal de conflicto entre axiomas: belief base + TMS (justificaciones IN/OUT, nogoods, retirada) + entrenchment AGM como selection function; mapeo a las piezas existentes (superseded_by, mark_contradiction, dream, merge), slice mínimo y fasing
 - [MGR-09 — Retención por tipo y capa: sin horizonte de borrado por tipo, y es deliberado](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/MGR-09-retention-policy.md): El pipeline L0→L3 no fija TTL por escritura (32 sitios con ttl_ms None, 0 con Some) y no hay horizonte de borrado por tipo. La retención es estructural (cursor de captura, consolidación, upsert por key) más decaimiento por tipo ya aprobado (DecayPolicy); el TTL semántico por tipo queda diferido a decisión del owner
+- [MGR-17 - GraphRAG multi-hop: evaluación medida y capa causal-LLM (spec)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/mgr-17-graphrag-multihop.md): Spec de la parte residual de MGR-17: métricas y harness de evaluación multi-hop del GraphRAG (medidas en nextest + bench), contrato de los pesos de ranking 0.6/0.3/0.1, y especificación de la capa causal-LLM (qué es, dónde vive según ADR-0070, gating remote-inference/embed-local) con la decisión razonada de no meter LLM en el core
 - [MGR-22 — Repo-map + indexación incremental: spec (chunker, watcher, API code_index/code_watch) + slice v0](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/mgr-22-repo-map.md): Spec de MGR-22 con la industria validada (budgets Claude Code, ranking Aider, hooks OpenHands) y el slice v0 entregado por MEMG-09: chunker por símbolo Rust + tool code_index (file-per-node + defines, idempotente por content-hash); watcher/tree-sitter/scene → FIND-299
 - [MGR-23/24 — Memoria de proyecto e ingeniería (spec + cierre)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/mgr-23-24-memoria-proyecto.md): — specs + diseño verificable)
 - [Meilisearch: tareas visibles, filtros y explicación híbrida](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/meilisearch/MEILISEARCH.md): Contraste estático de contratos de ingesta y ranking sin proponer cambios al repositorio upstream

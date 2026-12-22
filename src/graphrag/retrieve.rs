@@ -24,6 +24,26 @@ fn extract_content(node: &crate::node::UnifiedNode) -> String {
     String::new()
 }
 
+/// Ranking score of one GraphRAG candidate: `0.6·seed + 0.3·hop + 0.1·degree`.
+///
+/// The weights are a contract, not a tuning knob (MEM0-02):
+/// - `seed` (0.6) is the only query-dependent term; [`retrieve_and_rank`]
+///   min-max calibrates it so raw RRF scores (~0.016) are not crushed by the
+///   hop term.
+/// - `hop` (0.3) decays as `1/(1+hop)`: at equal seed score the seed itself
+///   (hop 0 → 1.0) outranks a 1-hop neighbor (0.5) and a 3-hop node (0.25).
+/// - `degree` (0.1) saturates as `deg/(deg+10)`: a hub can reorder its
+///   neighbors but can never outrank a matching seed (≤ 0.1 vs 0.6).
+///
+/// The degree term is below 0.1 for any real graph (it rounds to exactly 1.0
+/// only at extreme `f32` degrees), so the score lies in `[0, 1]`.
+fn combined_score(norm_seed: f32, hop_dist: u32, degree: usize) -> f32 {
+    let hop_boost = 1.0 / (1.0 + hop_dist as f32);
+    let degree = degree as f32;
+    let degree_factor = degree / (degree + 10.0);
+    0.6 * norm_seed + 0.3 * hop_boost + 0.1 * degree_factor
+}
+
 pub fn retrieve_and_rank(
     engine: &StorageEngine,
     seed_scores: &[(u128, f32)],
@@ -75,12 +95,8 @@ pub fn retrieve_and_rank(
             .get(&node.id)
             .copied()
             .unwrap_or(u32::MAX);
-        let hop_boost = 1.0 / (1.0 + hop_dist as f32);
         // GR-01: node is already loaded via get_many, read edge count directly to eliminate N+1 engine.get calls.
-        let degree = node.edges.len() as f32;
-        let degree_factor = degree / (degree + 10.0);
-
-        let combined = 0.6 * norm_seed + 0.3 * hop_boost + 0.1 * degree_factor;
+        let combined = combined_score(norm_seed, hop_dist, node.edges.len());
 
         candidates.push(GraphRagNode {
             id: node.id,
@@ -166,4 +182,49 @@ pub fn collect_edges(
     });
 
     Ok(edges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::combined_score;
+
+    /// Each weight is pinned by its own assertion, so a query-aware ranking
+    /// change (RES-16) must re-pin this contract consciously instead of
+    /// silently inverting seed dominance or hop decay.
+    #[test]
+    fn combined_score_pins_seed_dominance_hop_decay_and_degree_saturation() {
+        // Exact decomposition at the corners: seed-only (0.6), hop-only (0.3),
+        // full seed at hop 0 with no degree (0.9).
+        assert!((combined_score(0.0, 4, 0) - 0.3 / 5.0).abs() < 1e-6);
+        assert!((combined_score(1.0, 0, 0) - 0.9).abs() < 1e-6);
+
+        // Hop decay 1/(1+h), strictly decreasing.
+        let hops: Vec<f32> = [0u32, 1, 2, 3, u32::MAX]
+            .into_iter()
+            .map(|h| combined_score(0.5, h, 0))
+            .collect();
+        assert!(hops.windows(2).all(|w| w[0] > w[1]), "{hops:?}");
+        assert!(hops.last().is_some_and(|s| s.is_finite()));
+
+        // Degree saturates: 10 edges buys half the degree budget, 1000 barely more.
+        let degree_contribution =
+            |degree: usize| combined_score(0.0, 100, degree) - combined_score(0.0, 100, 0);
+        let deg10 = degree_contribution(10);
+        let deg1000 = degree_contribution(1000);
+        assert!((deg10 - 0.05).abs() < 1e-6, "{deg10}");
+        assert!(deg1000 > deg10 && deg1000 < 0.1);
+
+        // Seed dominance is the guarantee min-max calibration exists for: a
+        // matching seed 10 hops away still beats a hop-0 hub of 1M edges.
+        assert!(combined_score(1.0, 10, 0) > combined_score(0.0, 0, 1_000_000));
+
+        // Bounded: the three disjoint weights sum to at most 1.0 (the degree
+        // term rounds to 1.0 only at extreme f32 degrees).
+        for seed in [0.0, 0.5, 1.0] {
+            for hop in [0u32, 1, u32::MAX] {
+                let s = combined_score(seed, hop, usize::MAX);
+                assert!((0.0..=1.0).contains(&s), "{s}");
+            }
+        }
+    }
 }
