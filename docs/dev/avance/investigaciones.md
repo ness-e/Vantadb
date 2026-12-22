@@ -249,3 +249,11 @@ tags: [vantadb, avance, investigacion, research]
 - **Resultado:** ✅ `docs/dev/research/mgr-01-governance-placement.md` (evidencia medida: el core no tiene arista a `vanta-memory`; D1-D6 con lógica en tres crates; D4 = tres implementaciones de skills, ~3.700 L; `MemoryRecord` definido dos veces, 23 vs 20 campos) + `docs/dev/architecture/adr/ADR-0070-governance-placement.md` con **`status: proposed`** — la decisión de placement la articula el owner (6 preguntas en §7 del research). La «regla core/server» heredada de INV-011 no existe como norma vigente (0 hits en `.opencode/rules/`) y su research citado (`docs/dev/research/INV-011-core-server-separation.md`) no está en el árbol aunque `investigaciones.md:54` lo enlace.
 - **Commit:** `docs: MGR-01` (local, sin push)
 - **Dominio:** investigaciones
+
+### MGR-03: Interacción de las 8 dimensiones en una operación (precedencia + fallo parcial)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** definir orden, precedencia y fallo parcial cuando D1-D8 intervienen en una misma operación (put/search): tabla de precedencia y modos degradados, con evidencia de código por dimensión.
+- **Resultado:** ✅ `docs/dev/research/mgr-03-governance-dimensions.md` (306 L): las 8 dimensiones medidas en las tres casas (implementa hoy por archivo:línea, qué falta, dueño, solapes MGR, preguntas); precedencia transcrita del código (`src/sdk/search/page.rs:443-495` lectura, `src/sdk/api/memory.rs:1514-1927` escritura, `vanta-memory/src/context_engine/engine.rs:285-357` ensamblado, `src/sdk/search/multi.rs:60-132` multi-namespace); fallo parcial: pre-commit todo-o-nada y post-commit con 4 clases (Err propagado, `let _`, contador, audit) incluyendo `:1914` (Err con el record ya durable). Cierre MGR: 7 preguntas al owner (§6) y plan de 8 tareas (§7). Review P2-01: ronda 1 cambios requeridos → ronda 2 APPROVE (vanta-review, contexto fresco; modelo igual al autor por fallback declarado).
+- **Commit:** `docs(MGR-03)` (local, sin push)
+- **Dominio:** investigaciones

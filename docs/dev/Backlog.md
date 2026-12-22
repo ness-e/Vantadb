@@ -269,7 +269,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `MGR-03` | — | **Interacción entre las 8 dimensiones en una operación** | `docs/` (nuevo research-doc) | 🟡 2-3d | 🔴 Alta | 🆕 Pendiente | 🎯 OP: definir orden, precedencia y fallo parcial (qué pasa si una dimensión falla dentro de un put/search). OS: tabla de precedencia; modos degradados. Tipo: análisis + diseño. Cobertura: hub Dimensiones ("Cómo cooperan"); D1-D8. Refs Notion: hub + 8 hijas. DoD: diagrama + tabla + Cierre MGR. | Origen: P49 (Notion+auditoría 2026-09-14) | Dep: MGR-01 |
 
 ### Track A — Gobernanza automática (v0.7 manual → v1.0 auto)
 
