@@ -15,9 +15,9 @@ description: "Sección en .github/CONTRIBUTING.md con las 3 marcas, criterios de
 - **Turns estimados:** 10-20
 - **Medición (baseline):** `rg -c 'REAL|PARCIAL|PROPUESTA' .github/CONTRIBUTING.md` → sin salida, exit 1 (0 líneas con marca; `-c` cuenta líneas, no marcas). Contrato hoy solo en Notion: Propuesta Anexo A
 - **Creado:** 2026-12-21 (MODO DEFINICIÓN: el task file no existía al claim)
-- **Estado:** ⏳ IN PROGRESS
+- **Estado:** ✅ COMPLETED
 - **Incógnitas (uphill):** 0 abiertas (las 3 marcas ya están definidas en `ROADMAP-v0.7.md:40-42`; no hay decisión de diseño pendiente)
-- **Pendientes (downhill):** 4 steps (sección → gates → review → cierre MGR)
+- **Pendientes (downhill):** 0 steps
 
 ## Blast Radius
 
@@ -118,3 +118,12 @@ SDP: `campaign_discover_skills_v2` (fase BUILD, taskType "CI/CD / DevOps", 23 ke
 ## Incógnitas
 
 - Ninguna abierta: solo `[REAL]` tiene definición explícita in-repo (`ROADMAP-v0.7.md:42`); `[PARCIAL]` y `[PROPUESTA]` se usan sin criterio escrito. Esta tarea formaliza las tres como contrato de contribución con checklist.
+
+## Cierre
+
+- **Commits:** `5a712ffc3` (trabajo: sección + task file + índice) · commit de cierre: bookkeeping (move a `complete/`, fila del Backlog eliminada, plan, avance `meta.md`)
+- **Gates:** check-docs · check-links · gen-index --check · markdownlint · check-structure · attribute-structure · check-secrets · check-encryption-claim · check-doc-examples · check-cli-commands → todos exit 0
+- **Medición:** `rg -c 'REAL|PARCIAL|PROPUESTA' .github/CONTRIBUTING.md` → baseline sin salida/exit 1 (0 líneas) → 11 líneas (20 ocurrencias de marca)
+- **Review P2-01:** agente distinto (`p2-review-mgr02`, explore, contexto fresco) → 0 P0/P1 · 3 P2 + 9 P3 → los 12 corregidos
+- **OCR review:** N/A — 0 archivos revisables (solo código, no Markdown)
+- **DoD:** Task ✅ · Commit ✅ (local, sin push) · Release N/A (docs-only, sin bump)

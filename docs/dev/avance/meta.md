@@ -433,3 +433,10 @@ Plan `2026-09-10-fixes` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 
 - **Cierre:** 13 tareas → 12 completadas con commit + 1 failed por entorno (`FIND-676`: `vantadb-server --mcp` sin respuesta a `initialize`; la re-corrida posterior convergió y quedó medida, `61e2191fe`).
 - **Abiertas declaradas:** review r2 de `FIND-680` con waiver de modelo · advisory transitivo `ttf-parser` (RUSTSEC-2026-0192, sin pin alternativo disponible) · 3 fallas ajenas del perfil audit → `FIND-1113`.
 - **Retrospectiva Start/Stop/Continue:** **Start** - re-correr un bloqueo de entorno antes de declararlo fallido (esta vez convergió). **Stop** - escribir llamadas de herramienta como texto (3 intentos perdidos). **Continue** - un commit por tarea con `git-commit-isolated` y medición antes/después declarada. **Acción medible:** toda tarea cerrada lleva hash verificable (`git log --grep`); las abiertas llevan ID en Backlog.
+
+## MGR-02: contrato de marcas REAL/PARCIAL/PROPUESTA formalizado in-repo (2026-12-22)
+
+- **Objetivo:** formalizar in-repo el contrato de marcas que vivía solo en Notion (Propuesta Anexo A): qué exige cada marca para publicarse.
+- **Resultado:** ✅ sección `Documentation Claims` en `.github/CONTRIBUTING.md` (definiciones, criterios de evidencia por marca, frontera `[PARCIAL]`/`[PROPUESTA]`, checklist de release) · commit `5a712ffc3`.
+- **Antes/después:** `[REAL]` era la única marca definida in-repo (`ROADMAP-v0.7.md:42`); `[PARCIAL]` y `[PROPUESTA]` se usaban sin criterio. Ahora las tres tienen definición, evidencia exigida y checklist. Medición: `rg -c 'REAL|PARCIAL|PROPUESTA' .github/CONTRIBUTING.md` → 0 (baseline) → 11 líneas.
+- **Review P2-01:** agente distinto → 0 P0/P1; 3 P2 + 9 P3 corregidos.

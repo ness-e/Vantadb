@@ -40,9 +40,9 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1115 | 0 | `.github/workflows/release.yml`, `.github/workflows/ci-gate.yml` | FIND-1114 | `gh api "repos/ness-e/Vantadb/commits/<tag-sha>/check-runs?per_page=100&filter=latest"` evaluado contra REQUIRED de `ci-gate.yml` (política EST-03) → exit 0 | `docs/dev/tasks/FIND-1115.md` | 2d | 🟡 | 🟠 Alta | 🟨 | ✅ COMPLETED |
 | FIND-1118 | 0 | `src/storage/engine/maintenance.rs` | — | `cargo nextest run --profile audit -p vantadb --features failpoints --ignore-default-filter -E 'binary(durability_recovery) or binary(chaos_integrity) or binary(wal_resilience)'` (corregido 2026-12-21: el `-E 'test(durability_recovery) or …'` original no selecciona los binarios — 0 tests, exit 4; ver Task 3 Notas) | `docs/dev/tasks/FIND-1118.md` | 2d | 🟡 | 🟠 Alta | 🟥 | ✅ COMPLETED |
 | FIND-1119 | 0 | `docs/user/guide/getting-started.md` | — | `node scripts/docs/check-doc-examples.mjs --max-missing=0` | `docs/dev/tasks/FIND-1119.md` | 1d | 🟢 | 🟠 Alta | 🟩 | ✅ COMPLETED |
-| MGR-01 | 0 | `docs/dev/architecture/adr/ADR-0070-governance-placement.md` | — | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-01.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ⬜ PENDING |
-| FIND-1117 | 1 | `docs/dev/workflow/PUBLISH.md`, `.opencode/AGENTS.md`, `AGENTS.md` | FIND-1115 | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `markdownlint-cli2 "docs/**/*.md"` | `docs/dev/tasks/FIND-1117.md` | 2d | 🟡 | 🟠 P1 | 🟩 | ⬜ PENDING |
-| MGR-02 | 1 | `.github/CONTRIBUTING.md`, `docs/dev/Backlog.md` | MGR-01 | `node scripts/docs/check-docs.mjs` (+ si se añade gate de marcas: script con `--self-test`) | `docs/dev/tasks/MGR-02.md` | 1d | 🟡 | 🔴 Alta | 🟩 | ⬜ PENDING |
+| MGR-01 | 0 | `docs/dev/architecture/adr/ADR-0070-governance-placement.md` | — | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-01.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ✅ COMPLETED |
+| FIND-1117 | 1 | `docs/dev/workflow/PUBLISH.md`, `.opencode/AGENTS.md`, `AGENTS.md` | FIND-1115 | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `markdownlint-cli2 "docs/**/*.md"` | `docs/dev/tasks/FIND-1117.md` | 2d | 🟡 | 🟠 P1 | 🟩 | ✅ COMPLETED |
+| MGR-02 | 1 | `.github/CONTRIBUTING.md`, `docs/dev/Backlog.md` | MGR-01 | `node scripts/docs/check-docs.mjs` (+ si se añade gate de marcas: script con `--self-test`) | `docs/dev/tasks/MGR-02.md` | 1d | 🟡 | 🔴 Alta | 🟩 | ✅ COMPLETED |
 | MGR-03 | 1 | `docs/dev/research/mgr-03-governance-dimensions.md` | MGR-01 | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-03.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ⬜ PENDING |
 | MGR-05 | 1 | `src/entity/linking.rs`, `docs/dev/research/mgr-05-entity-resolution.md` | MGR-01 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(entity) or test(linking)'` + `cargo test -p vantadb --test public_api` si cambia superficie | `docs/dev/tasks/MGR-05.md` | 4d | 🟠 | 🔴 Alta | 🟨 | ⬜ PENDING |
 | MGR-06 | 1 | `docs/dev/research/mgr-06-conflict-resolution.md`, `src/sdk/merge.rs` | MGR-01 | `cargo nextest run --profile audit -p vanta-memory --test l1_contradiction` | `docs/dev/tasks/MGR-06.md` | 3d | 🟠 | 🔴 Alta | 🟨 | ⬜ PENDING |
@@ -187,7 +187,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟠×🟡 | path deriva | citar `.github/CONTRIBUTING.md` | review |
   | 🟡×🟠 | sin gate | script con `--self-test` (precedente `stamp-frontmatter.mjs:125`) | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | redactar contrato | pendiente | docs |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | redactar contrato | ✅ sección Documentation Claims + checklist en .github/CONTRIBUTING.md | docs | · | 2 | review P2-01 | 12 hallazgos (0 P0/P1) → 12 corregidos | vanta-review |
 - **Notas:** `dev-tools/check-closure.ps1` es la invariante mecánica de cierre (`.githooks/pre-commit:165`, `pre-push:245`). **SKILLS_CARGADAS:** `documentation-skill`, `writing-plans`, `constraint-driven-development`.
 
 ### Task 8: MGR-03 — Research-doc de las 8 dimensiones de gobernanza
@@ -478,5 +478,44 @@ invariantes: checkpoint_seq nunca avanza sobre datos no durables (WAL+vstore+ind
 deuda: test de power-loss real -> FIND-1123 (Plan 3); vector_index.bin mmap no se fsynca aqui (artefacto derivable, fuera de scope)
 queda_pendiente: nada del task; el contrato literal del plan quedo corregido en la fila
 Próxima tarea si completa: FIND-1119
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-01 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MGR-01
+Estado: completed
+Última acción: ADR-0070 proposed + research mgr-01; gates links/docs/coverage a 0
+Resultado: ✅
+Próxima acción: Ejecutar MGR-02 (Dep: MGR-01 satisfecha por ADR-0070)
+Contrato: node scripts/docs/check-links.mjs; check-docs.mjs; validate-docs-coverage.ps1 → 0/0/0
+Próxima tarea si completa: MGR-02
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1117 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: FIND-1117: checklist pre-flight del release verificable (fuente unica PUBLISH.md, ruta del post-mortem corregida)
+Estado: completed
+Última acción: PUBLISH.md = fuente unica con 12 items + Verify por item (5 owner); punteros en .opencode/AGENTS.md y AGENTS.md raiz (local-only); 2 citas muertas + la de AGENTS.md raiz -> REVIEW-UNIFICADO-2026-12-18.md; gates de docs exit 0; review P2-01 approve (3 rondas)
+Resultado: OK
+Próxima acción: Commit local en el repo padre (PUBLISH.md + task file) y en .opencode (AGENTS.md con SKIP=harness-contract por H-08 ajeno)
+Contrato: node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs -> exit 0; markdownlint-cli2 --config .github/markdownlint-cli2.yaml 'docs/**/*.md' -> exit 0; 12 items conservados; ruta muerta 0 citas en PUBLISH.md/AGENTS.md
+Próxima tarea si completa: wave 1: siguiente tarea del plan
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-02 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MGR-02: contrato de marcas REAL/PARCIAL/PROPUESTA formalizado in-repo
+Estado: completed
+Última acción: sección 'Documentation Claims' en .github/CONTRIBUTING.md (3 marcas + criterios de evidencia + frontera PARCIAL/PROPUESTA + checklist de release); review P2-01 (0 P0/P1, 12 hallazgos corregidos); commit 5a712ffc3
+Resultado: ✅
+Próxima acción: MGR-03 (siguiente de la wave 1)
+Contrato: node scripts/docs/check-docs.mjs → exit 0 · check-links.mjs → exit 0 · gen-index.mjs --check → exit 0 · markdownlint-cli2 --config .github/markdownlint-cli2.yaml → exit 0 · medición rg -c → 0 líneas (baseline) → 11 líneas
+Próxima tarea si completa: MGR-03
 === END RECITATION ===
 ~~~
