@@ -60,14 +60,14 @@ flowchart LR
 
 #### Brechas Críticas y Tareas de Cierre (P0–P1)
 
-> **Estado al 2026-11-19 (cierre de la campaña de consolidación pre-`v0.10.0`):** todos los ítems de este bloque están **implementados en `develop`** (Backlog §Phase 62, verificados `2026-11-06/07`), salvo la corrida oficial LongMemEval 500q (`ACT-02`, gate de validación pre-anuncio) y el Stranger Test humano `FASE-A` (gate humano, anclado al release `v0.10.0` — ventana objetivo `2026-12-01`).
+> **Estado al 2026-11-19 (cierre de la campaña de consolidación pre-`v0.10.0`):** todos los ítems de este bloque están **implementados en `develop`** (Backlog §Phase 62, verificados `2026-11-06/07`), salvo la corrida oficial LongMemEval 500q (`ACT-02`, gate de validación pre-anuncio) y el Stranger Test humano `FASE-A` (gate humano, anclado al release `v0.10.0` — ventana objetivo `2026-12-01`). **Actualización 2026-12-22 (`FIND-1116`):** `ACT-02` quedó certificado el 2026-11-22 (`hybrid_rrf` `recall_all@5 = 0.8872 >= 0.85`, `BENCHMARKS.md` §23.3) y ya no está pendiente.
 
 - ✅ **`ACT-01` + `MEM0-01` + `TEC-06` (`FastGate` Pre-LLM `< 0.1 ms` y Auto-Deduplicación Semántica en Ingest) — implementado:**
   - Cablear `DuplicatePreventionFilter` (filtro Bloom en memoria con hash dual XxHash64) + similitud Jaccard léxica en `src/sdk/api/memory.rs` para verificar colisiones y evitar I/O innecesario.
   - Implementar búsqueda top-5 vectorial previa en HNSW clasificando por bandas de similitud coseno (`>= 0.92` `NOOP`/refuerzo; `0.78..0.92` `MergePolicy::Supersede` bitemporal creando `supersedes_edge`; `< 0.78` `ADD` directo).
-- ⏸️ **`ACT-02` + `MEM0-05` Re-medición Oficial LongMemEval (500q) y LOCOMO — re-corrida en curso (`n=500`):**
-  - Ejecutar el arnés `evals/eval_longmemeval.py` sobre el dataset completo de 500 preguntas de LongMemEval y el arnés `evals/eval_locomo.py` con embeddings densos locales reales (`BAAI/bge-small-en-v1.5`, 384d, `--strict-embeddings`).
-  - Certificar y publicar **`recall_all@5 >= 0.85`** (criterio bloqueante `D2`) en `docs/user/operations/BENCHMARKS.md`.
+- ✅ **`ACT-02` Re-medición Oficial LongMemEval (500q) — CERTIFICADO 2026-11-22 (`FIND-655`, cierre `FIND-1116`):**
+  - `hybrid_rrf` (motor nativo HNSW + BM25 + RRF, embeddings reales `BAAI/bge-small-en-v1.5` 384d, `--strict-embeddings`): **`recall_all@5 = 0.8872`** / `recall_any@5 = 0.9787` → **PASS** del criterio bloqueante **`D2`** (`recall_all@5 >= 0.85`), publicado en `docs/user/operations/BENCHMARKS.md` §23.3 (artefacto `evals/results/longmemeval_ablation_all_fixed.json`, 500 preguntas).
+- ⏸️ **`MEM0-05` Benchmark LOCOMO real — pendiente:** el arnés `evals/eval_locomo.py` está entregado y documentado (§23.4 de `BENCHMARKS.md`); las celdas de VantaDB siguen `NOT MEASURED` hasta una corrida real sobre el corpus completo.
 - ✅ **`MEM0-02` + `MEM0-03` Calibración Matemática de GraphRAG y Guarda Anti-Hub (`EGO-15`) — implementado:**
   - Normalizar `seed_score` de RRF a `[0.0, 1.0]` mediante Min-Max scaling antes de aplicar `0.60 * norm_seed + 0.30 * hop_boost + 0.10 * degree_boost`, y activar `max_degree_per_node = 128` por defecto.
 - ✅ **`ACT-03` Group-Commit Productizado en `StorageEngine` — implementado:**

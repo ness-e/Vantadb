@@ -3204,3 +3204,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** recolectar latencias dentro de las tasks del test concurrente: p50 6,3 / p95 11,4 / p99 14,3-16,8 ms aislado (26,1 ms paralelo), 4.530-4.589 req/s; pieza wasm declarada bloqueada (playwright en el path del import).
 - **Resultado:** ✅
 - **Commit:** df0daf031 (+ b1f356d4d ronda 2)
+
+### FIND-1116: cierre del gate D2 de LongMemEval con la evidencia certificada (sin re-corrida)
+- **Fecha:** 2026-12-22
+- **Objetivo:** Cerrar la fila de certificación LongMemEval 500q (gate D2) con la evidencia de la corrida oficial ya certificada el 2026-11-22, sin lanzar una re-corrida completa (decisión del owner).
+- **Resultado:** ✅ `hybrid_rrf` `recall_all@5 = 0.8872` / `recall_any@5 = 0.9787` (PASS ≥ 0.85) re-leído del artefacto `evals/results/longmemeval_ablation_all_fixed.json` (500 preguntas, `timestamp 2026-11-22T19:53:19-0400`); `python evals/eval_longmemeval.py --self-test` → OK. `ROADMAP.md` H1 actualizado (`ACT-02` certificado; LOCOMO/`MEM0-05` sigue pendiente de corrida real, `NOT MEASURED`) y fila del Backlog retirada. Se distingue de una re-certificación en HEAD (1334 commits después del artefacto): esa sería una tarea nueva de re-corrida.
+- **Commit:** `4b8f72cd5` (certificación 500q) · cierre documental en el commit local `docs(FIND-1116)`
