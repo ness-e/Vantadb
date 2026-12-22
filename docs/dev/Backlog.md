@@ -265,7 +265,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
 | `MGR-08` | — | **Consolidación automática L2→L3 + grafo de reemplazo (C4)** | `vanta-memory/src/core/dream/`, `src/sdk/api/memory.rs` | 🟡 3d | 🟠 Media | 🆕 Pendiente | 🎯 OP: diseñar `consolidate(ns)` automático con puerta de calidad y grafo de reemplazo de obsoletos. OS: evaluar SCD Tipo 2, invalidación row-level, dream/promote como base. Tipo: investigación + spec. Cobertura: Propuesta §4; C4/D3/AM5. Refs código: `vanta-memory/src/core/dream/`, `supersede`; Notion: Evolución + Vigencia. DoD: spec + Cierre MGR. | Origen: P49 (Notion+auditoría 2026-09-14) | Dep: MGR-01, MGR-14 (política resúmenes) |
-| `MGR-09` | — | **Auditoría de vigencia + retention policies (AM5)** | `src/sdk/types/record.rs` | 🟢 2d | 🟠 Media | 🆕 Pendiente | 🎯 OP: diseñar `audit_vigency`, TTL semántico, decaimiento por tipo, freshness en selección. OS: evaluar predicción de duración, auditoría programada. Tipo: investigación + spec. Cobertura: Propuesta §4; AM5/D5/C4. Refs código: `expires_at_ms`, `purge_expired`; Notion: ámbito 5. DoD: spec + Cierre MGR. | Origen: P49 (Notion+auditoría 2026-09-14) | Dep: MGR-01 |
 
 ### Track B — Temporal (D5, AM3/AM4/AM5)
 
