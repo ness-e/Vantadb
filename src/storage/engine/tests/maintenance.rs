@@ -1560,6 +1560,63 @@ fn flush_syncs_wal_before_advancing_checkpoint() {
     );
 }
 
+/// FIND-1118: `flush()` must fsync the vector store **before** the checkpoint
+/// advances. `File::flush` is msync/write-back only (`vfile_mmap.rs:155-157`):
+/// it stops at the OS page cache, so a power loss after `checkpoint_seq` is
+/// written makes WAL replay skip records whose vstore pages never reached
+/// disk. `vstore_sync_fail` fires right after the fsync, so `flush` must
+/// surface it and `checkpoint_seq` must stay put.
+#[cfg(all(feature = "failpoints", any(feature = "fjall", feature = "rocksdb")))]
+#[test]
+fn flush_syncs_vector_store_before_advancing_checkpoint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = StorageEngine::open_with_config(
+        dir.path().to_str().expect("utf8"),
+        Some(Config::default()),
+    )
+    .expect("open disk engine");
+
+    engine.insert(&sample_node(1)).expect("insert");
+
+    let before = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("read checkpoint before");
+    assert_eq!(before, 0, "a fresh engine has no checkpoint");
+
+    fail::cfg("vstore_sync_fail", "return").expect("arm vstore_sync_fail");
+    let flushed = engine.flush();
+    fail::cfg("vstore_sync_fail", "off").expect("disarm vstore_sync_fail");
+
+    assert!(
+        flushed.is_err(),
+        "flush must surface the failed vector-store fsync, not succeed"
+    );
+    let after = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("read checkpoint after");
+    assert_eq!(
+        after, before,
+        "checkpoint_seq must NOT advance when the vector-store fsync failed"
+    );
+
+    // Positive control: the same engine, once the failpoint is off, must
+    // advance the checkpoint. Without it the two asserts above would also
+    // hold if the checkpoint were never written at all.
+    engine
+        .flush()
+        .expect("clean flush after the injected failure");
+    let after_clean = engine
+        .wal_coordinator()
+        .read_checkpoint_seq(&*engine.backend)
+        .expect("read checkpoint after clean flush");
+    assert!(
+        after_clean > 0,
+        "a successful flush must advance checkpoint_seq"
+    );
+}
+
 // ─── Flush pending HNSW ───────────────────────────────────────
 
 #[test]

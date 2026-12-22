@@ -59,7 +59,27 @@ impl StorageEngine {
         self.drain_hnsw_batch_locked()?;
         self.backend.flush()?;
         for vs in &self.persistence.vector_store {
-            vs.read().flush()?;
+            let vstore = vs.read();
+            vstore.flush()?;
+            // FIND-1118: `flush` is msync/write-back only — it stops at the OS
+            // page cache (`vfile_mmap.rs:155-157`). The checkpoint written
+            // below makes WAL replay skip every record it counts, so the
+            // vector bytes those records produced must be on stable storage
+            // first: otherwise a power loss after the checkpoint write loses
+            // them for good (replay no longer re-applies them). `sync_data`
+            // is the fsync of the file's data.
+            if let Some(file) = vstore.file.as_ref() {
+                file.sync_data().map_err(Error::Io)?;
+                // After the fsync on purpose (same as `wal_sync_fail`): a
+                // failpoint before it would only prove that the call happens,
+                // not that the data reached the disk.
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("vstore_sync_fail", |_| {
+                    Err(crate::error::Error::Io(std::io::Error::other(
+                        "Simulated vector store fsync failure",
+                    )))
+                });
+            }
         }
 
         #[cfg(feature = "failpoints")]

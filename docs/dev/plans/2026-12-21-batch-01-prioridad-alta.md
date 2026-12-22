@@ -38,7 +38,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | FIND-1114 | 0 | `docs/dev/avance/activo/core-engine.md`, `docs/dev/Backlog.md` | — | `cargo nextest run --profile audit -p vantadb --test sdk_serialization --test proptest_serialization_roundtrip` | `docs/dev/tasks/FIND-1114.md` | 4h | 🟢 | 🟠 P2 | 🟩 | ✅ COMPLETED |
 | FIND-1115 | 0 | `.github/workflows/release.yml`, `.github/workflows/ci-gate.yml` | FIND-1114 | `gh api "repos/ness-e/Vantadb/commits/<tag-sha>/check-runs?per_page=100&filter=latest"` evaluado contra REQUIRED de `ci-gate.yml` (política EST-03) → exit 0 | `docs/dev/tasks/FIND-1115.md` | 2d | 🟡 | 🟠 Alta | 🟨 | ✅ COMPLETED |
-| FIND-1118 | 0 | `src/storage/engine/maintenance.rs` | — | `cargo nextest run --profile audit -p vantadb --features failpoints -E 'test(durability_recovery) or test(chaos_integrity) or test(wal_resilience)'` | `docs/dev/tasks/FIND-1118.md` | 2d | 🟡 | 🟠 Alta | 🟥 | ⬜ PENDING |
+| FIND-1118 | 0 | `src/storage/engine/maintenance.rs` | — | `cargo nextest run --profile audit -p vantadb --features failpoints --ignore-default-filter -E 'binary(durability_recovery) or binary(chaos_integrity) or binary(wal_resilience)'` (corregido 2026-12-21: el `-E 'test(durability_recovery) or …'` original no selecciona los binarios — 0 tests, exit 4; ver Task 3 Notas) | `docs/dev/tasks/FIND-1118.md` | 2d | 🟡 | 🟠 Alta | 🟥 | ✅ COMPLETED |
 | FIND-1119 | 0 | `docs/user/guide/getting-started.md` | — | `node scripts/docs/check-doc-examples.mjs --max-missing=0` | `docs/dev/tasks/FIND-1119.md` | 1d | 🟢 | 🟠 Alta | 🟩 | ⬜ PENDING |
 | MGR-01 | 0 | `docs/dev/architecture/adr/ADR-0070-governance-placement.md` | — | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-01.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ⬜ PENDING |
 | FIND-1117 | 1 | `docs/dev/workflow/PUBLISH.md`, `.opencode/AGENTS.md`, `AGENTS.md` | FIND-1115 | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `markdownlint-cli2 "docs/**/*.md"` | `docs/dev/tasks/FIND-1117.md` | 2d | 🟡 | 🟠 P1 | 🟩 | ⬜ PENDING |
@@ -111,8 +111,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟡×🔴 | crash entre msync y checkpoint | fsync vstore antes de escribir checkpoint_seq | test de recovery |
   | 🟡×🟠 | latencia de flush | medir con bench antes/después | bench |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | añadir sync_data + test | pendiente | nextest failpoints |
-- **Notas:** reusar `sync_parent_dir` (`src/utils/fs.rs:102-120`) y el patrón `sync_data` de `src/wal.rs:1169,1242`; antecedentes FIND-1035 y FIND-246. Zona compartida con FIND-903/904/905 (tiers vectoriales). **SKILLS_CARGADAS:** `systematic-debugging`, `rust-write-tests`, `code-review-and-quality`.
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | test RED (`vstore_sync_fail` aún inexistente) | 1 failed — «flush must surface the failed vector-store fsync» | nextest --features failpoints · 2 | `sync_data` del vstore tras msync + failpoint | 4/4 tests de flush/checkpoint verdes; módulo maintenance 103/103 | nextest --features failpoints · 3 | contrato del plan | literal → 0 tests (exit 1, default-filter); corregido `--ignore-default-filter -E 'binary(…)'` → 21/21 passed | campaign_verify_cmd |
+- **Notas:** reusado el patrón `sync_data` de `src/wal.rs:1169`; no hizo falta tocar `vfile.rs`/`vfile_mmap.rs` (el campo `pub(crate) file` es accesible desde el mismo crate, ya usado por `archive.rs:39`). No hay rename en este paso ⇒ `sync_parent_dir` no aplica (además es no-op en Windows). Antecedentes FIND-1035 y FIND-246. **Defecto del contrato del plan:** `-E 'test(durability_recovery) or …'` matchea nombres de test (no de binario) y el `default-filter` del perfil audit excluye los 3 binarios pesados → 0 tests; la intención se verifica con `--ignore-default-filter -E 'binary(durability_recovery) or binary(chaos_integrity) or binary(wal_resilience)'` (21/21). Corregir la fila del plan en la próxima pasada del orquestador. Zona compartida con FIND-903/904/905 (tiers vectoriales). **SKILLS_CARGADAS:** `systematic-debugging`, `rust-write-tests`, `code-review-and-quality`.
 
 ### Task 4: FIND-1119 — Corregir ejemplos del getting-started contra el SDK real
 
@@ -456,5 +456,18 @@ Resultado: ✅
 Próxima acción: FIND-1118 (siguiente de la wave 0)
 Contrato: gh api commits/<tag-sha>/check-runs vs REQUIRED (EST-03) -> exit 0 · actionlint release.yml ci-gate.yml -> exit 0 · fixtures bash PASS=29 FAIL=0 · shellcheck 0 · check-links/check-docs -> exit 0
 Próxima tarea si completa: FIND-1118
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1118 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: FIND-1118: fsync real en flush() del engine (checkpoint)
+Estado: completed
+Última acción: flush_locked fsynca cada segmento del vstore (sync_data) tras el msync y antes de escribir checkpoint_seq; failpoint vstore_sync_fail; test RED→GREEN; review P2-01 APPROVE
+Resultado: ✅
+Próxima acción: FIND-1119 (siguiente de la wave 0)
+Contrato: literal 'test(durability_recovery) or …' → 0 tests (exit 4) · corregido '--ignore-default-filter -E binary(...)' → 21/21 passed · lib flush/checkpoint 4/4 · módulo maintenance 103/103 · fmt 0 · clippy 0
+Próxima tarea si completa: FIND-1119
 === END RECITATION ===
 ~~~
