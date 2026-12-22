@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-586 documentation pages; it deliberately omits the 759 task files,
+587 documentation pages; it deliberately omits the 759 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -454,6 +454,7 @@ is in docs/index.md in the repository.
 - [Microsoft GraphRAG: comunidades jerárquicas y recuperación global, local y DRIFT](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/graphrag/GRAPHRAG.md): Análisis estático de extracción, comunidades, contexto y actualización de GraphRAG con deltas acotados para VantaDB
 - [Milvus: ciclo de segmentos, consistencia y preparación de ingesta](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/milvus/MILVUS.md): Contraste estático de readiness e índices de Milvus con el motor embebido existente de VantaDB
 - [Modelo Operativo del Sistema VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/OPERATING-MODEL.md): Modelo operativo y marco de gobernabilidad técnica de VantaDB: posicionamiento STRAT-01 ('SQLite para agentes'), arquitectura y ciclo de vida
+- [NOT-04 — Poda por entropía L0→L1: criterio, métricas y calibración](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/research/not-04-pruning.md): Spec de la poda por entropía semántica en el gate L0→L1, benchmark medido sobre corpus etiquetado (precisión/retención) que justifica los umbrales 15/2.5, y el bug bytes→chars corregido (el texto CJK/emoji corto nunca se podaba).
 - [Notas de verificacion metodologica de benchmarks de memoria](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/agent-memory-2026-11-07/BENCHMARK-NOTES.md): Contraste de las definiciones de metricas en VantaDB, MemPalace y el submodulo de evaluacion fijado por mem0
 - [OpenAI Agents Python: propiedad del historial y reemplazo recuperable](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/openai-agents-python/OPENAI-AGENTS-PYTHON.md): Análisis estático de sesiones, cancelación y compactación con contratos mínimos independientes para VantaDB
 - [PageIndex: intervalos documentales y publicación local de artefactos](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/PageIndex/PAGEINDEX.md): Lectura estática de PageIndex local, jerarquías de páginas y un runner documental sin extrapolar resultados externos

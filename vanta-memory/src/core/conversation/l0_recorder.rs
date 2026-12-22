@@ -224,14 +224,35 @@ pub fn has_entities(text: &str) -> bool {
     false
 }
 
+/// Minimum significant length, in characters, for a message to stay
+/// indexable (NOT-04). Shorter messages are still kept in L0; this only gates
+/// what L1 extraction and vector indexing see.
+const MIN_SIGNIFICANT_CHARS: usize = 15;
+
+/// Shannon entropy (bits per character) under which a short message counts as
+/// conversational noise (NOT-04). Calibrated against the labeled corpus of the
+/// pruning benchmark: raising it starts pruning useful short instructions.
+/// See `docs/dev/research/not-04-pruning.md`.
+const ENTROPY_THRESHOLD: f64 = 2.5;
+
 /// Evaluate whether an L0 message is trivial noise that should be kept in volatile L0 buffer
 /// without being indexed into HNSW L1 (NOT-04).
 ///
-/// If message length is < 15 chars and has no entities (e.g. "ok", "gracias", "vale", "bien", "thanks"),
-/// it returns `true`.
+/// If message length is < [`MIN_SIGNIFICANT_CHARS`] characters and has no entities
+/// (e.g. "ok", "gracias", "vale", "bien", "thanks"), it returns `true`.
 pub fn is_trivial_noise(text: &str) -> bool {
+    is_trivial_noise_with(text, MIN_SIGNIFICANT_CHARS, ENTROPY_THRESHOLD)
+}
+
+/// Parameterized core of [`is_trivial_noise`]: the pruning benchmark sweeps
+/// `min_chars`/`max_entropy` to justify the shipped constants. The length gate
+/// returns early, so the entropy check only ever sees text shorter than `min_chars`.
+fn is_trivial_noise_with(text: &str, min_chars: usize, max_entropy: f64) -> bool {
     let trimmed = text.trim();
-    if trimmed.len() >= 15 {
+    // Count characters, not `len()` (UTF-8 bytes): with bytes, CJK/emoji/
+    // accented noise crosses the threshold with a handful of characters and is
+    // never pruned (NOT-04 bug).
+    if trimmed.chars().count() >= min_chars {
         return false;
     }
     if has_entities(trimmed) {
@@ -268,7 +289,7 @@ pub fn is_trivial_noise(text: &str) -> bool {
             | "bye"
             | "adiós"
             | "adios"
-    ) || (trimmed.len() < 15 && calculate_entropy(trimmed) < 2.5)
+    ) || calculate_entropy(trimmed) < max_entropy
 }
 
 /// Cursor record key and namespace prefix.
@@ -747,6 +768,174 @@ mod tests {
         assert!(!is_trivial_noise("user is Alice")); // proper noun entity
         assert!(!is_trivial_noise("port 8080")); // digits
         assert!(!is_trivial_noise("I prefer dark mode in UI settings")); // len >= 15
+    }
+
+    /// NOT-04 regression: the length gate counts characters, not UTF-8 bytes.
+    /// Short multi-byte noise (CJK/emoji) used to survive because its byte
+    /// length crossed 15 with a handful of characters.
+    #[test]
+    fn test_trivial_noise_multibyte_counts_chars() {
+        // 6 chars / 18 bytes, one distinct char: noise by any reading.
+        assert!(is_trivial_noise("谢谢谢谢谢谢"));
+        // 6 chars / 18 bytes, two distinct chars.
+        assert!(is_trivial_noise("嗯嗯嗯嗯嗯嗯"));
+        // 6 chars / 24 bytes, zero entropy.
+        assert!(is_trivial_noise("👍👍👍👍👍👍"));
+        // Boundary: exactly 15 CJK characters is significant, never pruned.
+        assert!(!is_trivial_noise("请帮我把这个文件部署到生产环境"));
+        // Accented short ack keeps working (filler list is char-based).
+        assert!(is_trivial_noise("sí"));
+    }
+
+    /// Labeled corpus for the NOT-04 pruning benchmark: `(message, useful)`.
+    /// Labels are intent-based (would a human want this promoted to L1?) and
+    /// were fixed before running the classifier, so the metric is not fitted to
+    /// the outcome. `useful` entries target the false-negative risks: short
+    /// imperatives, accented Spanish, CJK at the length boundary and entity text.
+    const PRUNING_CORPUS: &[(&str, bool)] = &[
+        // noise: acks, fillers, punctuation, short multi-byte chatter
+        ("ok", false),
+        ("okay", false),
+        ("gracias", false),
+        ("vale", false),
+        ("sí", false),
+        ("no", false),
+        ("thanks!", false),
+        ("perfecto", false),
+        ("entendido", false),
+        ("de nada", false),
+        ("jaja", false),
+        ("...", false),
+        ("👍", false),
+        ("👍👍👍", false),
+        ("好的", false),
+        ("谢谢谢谢谢谢", false),
+        ("嗯嗯嗯嗯嗯嗯", false),
+        ("hmm ok", false),
+        ("ok then", false),
+        // useful: instructions, entities, code refs, CJK/accents that carry memory
+        ("ok, let's deploy v2 to production", true),
+        ("call me at 555-1234", true),
+        ("user is Alice", true),
+        ("port 8080", true),
+        ("I prefer dark mode in UI settings", true),
+        ("deploy it", true),
+        ("fix the bug", true),
+        ("run tests", true),
+        ("el bug está en l0_recorder.rs", true),
+        ("请帮我把这个文件部署到生产环境", true),
+        ("¿por qué falla?", true),
+        ("HNSW recall dropped 3%", true),
+        ("revisá el PR #42", true),
+        ("usa el lock del scheduler", true),
+        ("把 cursor 改成 chars", true),
+        ("why does the cursor skip?", true),
+        ("cargo nextest run -p vanta-memory", true),
+        ("despliega el servicio a producción", true),
+    ];
+
+    /// `(precision, retention)` of the pruning predicate for one threshold
+    /// pair: precision = noise pruned / noise total; retention = useful kept /
+    /// useful total.
+    fn pruning_metrics(min_chars: usize, max_entropy: f64) -> (f64, f64) {
+        let (mut noise_total, mut noise_pruned) = (0usize, 0usize);
+        let (mut useful_total, mut useful_kept) = (0usize, 0usize);
+        for (text, useful) in PRUNING_CORPUS {
+            let pruned = is_trivial_noise_with(text, min_chars, max_entropy);
+            if *useful {
+                useful_total += 1;
+                useful_kept += usize::from(!pruned);
+            } else {
+                noise_total += 1;
+                noise_pruned += usize::from(pruned);
+            }
+        }
+        (
+            noise_pruned as f64 / noise_total as f64,
+            useful_kept as f64 / useful_total as f64,
+        )
+    }
+
+    /// NOT-04 benchmark: retention/quality of the L0→L1 pruning gate over the
+    /// labeled corpus, plus the calibration sweep that justifies `15`/`2.5`.
+    /// Run with `--no-capture` to see the table
+    /// (`cargo nextest run -p vanta-memory --lib -E 'test(trivial_noise)' --no-capture`).
+    #[test]
+    fn test_trivial_noise_pruning_benchmark_retention_and_quality() {
+        println!("[NOT-04] min_chars entropy precision retention");
+        for &min_chars in &[10usize, 15, 20] {
+            for &entropy in &[2.0f64, 2.5, 3.0] {
+                let (precision, retention) = pruning_metrics(min_chars, entropy);
+                println!(
+                    "[NOT-04] {min_chars:>9} {entropy:>7.1} {precision:>9.3} {retention:>9.3}"
+                );
+            }
+        }
+        let (precision, retention) = pruning_metrics(MIN_SIGNIFICANT_CHARS, ENTROPY_THRESHOLD);
+        assert_eq!(
+            retention, 1.0,
+            "a useful message was pruned (retention {retention})"
+        );
+        assert!(
+            precision >= 0.85,
+            "noise pruning precision below 0.85 ({precision})"
+        );
+    }
+
+    /// NOT-04 wiring: the L0→L1 view (`read_indexable_messages`, consumed by
+    /// the pipeline worker and FIND-745's consolidation backfill) prunes noise
+    /// while L0 keeps every message durable.
+    #[test]
+    fn test_trivial_noise_filters_l0_to_l1_indexable_messages() {
+        let (db, _dir) = open_embedded();
+        let recorder = L0Recorder::new(db);
+        recorder
+            .record_turn(
+                &L0Capture {
+                    session_id: "sess-prune".into(),
+                    messages: vec![
+                        L0Message {
+                            id: None,
+                            role: L0Role::User,
+                            content: "ok".into(),
+                            timestamp_ms: 1_000,
+                        },
+                        L0Message {
+                            id: None,
+                            role: L0Role::User,
+                            content: "谢谢谢谢谢谢".into(),
+                            timestamp_ms: 1_001,
+                        },
+                        L0Message {
+                            id: None,
+                            role: L0Role::User,
+                            content: "port 8080".into(),
+                            timestamp_ms: 1_002,
+                        },
+                        L0Message {
+                            id: None,
+                            role: L0Role::User,
+                            content: "I prefer dark mode in UI settings".into(),
+                            timestamp_ms: 1_003,
+                        },
+                    ],
+                },
+                None,
+            )
+            .expect("capture");
+        // L0 is the durable buffer: nothing is deleted.
+        assert_eq!(recorder.read_messages("sess-prune").expect("l0").len(), 4);
+        // Only indexable content reaches L1 extraction.
+        let indexable: Vec<String> = recorder
+            .read_indexable_messages("sess-prune")
+            .expect("l1 view")
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(
+            indexable,
+            ["port 8080", "I prefer dark mode in UI settings"]
+        );
     }
 
     // ── code references (FIND-1087) ──
