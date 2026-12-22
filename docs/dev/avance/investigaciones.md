@@ -241,3 +241,11 @@ tags: [vantadb, avance, investigacion, research]
 - **Resultado:** ✅ — `LICENSES.md`, `AUDIT-REPO.md` y `AUDIT-REPORT.md` generados; 0 links rotos; índices regenerados. La matriz legal es el gate previo declarado para las épicas diferidas `FIND-691` (`v0.11.0+`).
 - **Commit:** `600650381`
 - **Dominio:** investigaciones
+
+### MGR-01: Placement de la gobernanza (dónde vive cada dimensión D1-D8)
+
+- **Fecha:** 2026-12-21
+- **Objetivo:** decidir qué vive en core (`vantadb`), qué en `vanta-memory` y qué en server/MCP (la «regla core/server»): medir la duplicación por dimensión D1-D8 y dejar la decisión escrita como ADR.
+- **Resultado:** ✅ `docs/dev/research/mgr-01-governance-placement.md` (evidencia medida: el core no tiene arista a `vanta-memory`; D1-D6 con lógica en tres crates; D4 = tres implementaciones de skills, ~3.700 L; `MemoryRecord` definido dos veces, 23 vs 20 campos) + `docs/dev/architecture/adr/ADR-0070-governance-placement.md` con **`status: proposed`** — la decisión de placement la articula el owner (6 preguntas en §7 del research). La «regla core/server» heredada de INV-011 no existe como norma vigente (0 hits en `.opencode/rules/`) y su research citado (`docs/dev/research/INV-011-core-server-separation.md`) no está en el árbol aunque `investigaciones.md:54` lo enlace.
+- **Commit:** `docs: MGR-01` (local, sin push)
+- **Dominio:** investigaciones
