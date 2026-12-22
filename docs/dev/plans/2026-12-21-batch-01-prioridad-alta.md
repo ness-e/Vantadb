@@ -462,12 +462,21 @@ Próxima tarea si completa: FIND-1118
 ~~~text
 === RECITATION FIND-1118 ===
 Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
-Objetivo activo: FIND-1118: fsync real en flush() del engine (checkpoint)
+Objetivo activo: FIND-1118: fsync real del vstore antes de persistir checkpoint_seq
 Estado: completed
-Última acción: flush_locked fsynca cada segmento del vstore (sync_data) tras el msync y antes de escribir checkpoint_seq; failpoint vstore_sync_fail; test RED→GREEN; review P2-01 APPROVE
-Resultado: ✅
+Última acción: flush_locked fsynca cada segmento del vstore (sync_data) tras el msync y antes de escribir checkpoint_seq; failpoint vstore_sync_fail; test RED->GREEN; review P2-01 APPROVE; commit 8e3165286
+Resultado: OK
 Próxima acción: FIND-1119 (siguiente de la wave 0)
-Contrato: literal 'test(durability_recovery) or …' → 0 tests (exit 4) · corregido '--ignore-default-filter -E binary(...)' → 21/21 passed · lib flush/checkpoint 4/4 · módulo maintenance 103/103 · fmt 0 · clippy 0
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --features failpoints --ignore-default-filter -E 'binary(durability_recovery) or binary(chaos_integrity) or binary(wal_resilience)' -> 21/21 passed; lib flush/checkpoint 4/4; maintenance 103/103; cargo fmt --check 0; clippy -p vantadb --all-targets --features failpoints -- -D warnings 0
+evidencia:
+- claim: File::flush es solo msync (no fsync) | evidencia: src/storage/vfile.rs:815-821,1514-1522 + src/storage/vfile_mmap.rs:155-157 | confianza: alta
+- claim: El fsync del vstore ocurre antes del checkpoint | evidencia: src/storage/engine/maintenance.rs:72 (sync_data) antes de :127 (checkpoint_seq); failpoint vstore_sync_fail :77 dispara solo tras el fsync | confianza: alta
+- claim: El contrato literal del plan no selecciona tests | evidencia: campaign_verify_cmd literal -> exit 1 '0 tests run'; corregido -> exit 0 21/21 | confianza: alta
+- claim: Review P2-01 por agente distinto | evidencia: vanta-review ses_d649736f2ffe5FLa99Th6DDm1a: veredicto final APPROVE | confianza: alta
+artefactos: docs/dev/tasks/FIND-1118.md, target/ocr-find1118.json
+invariantes: checkpoint_seq nunca avanza sobre datos no durables (WAL+vstore+indice); ERR-010 no se invierte; compact_wal deja checkpoint_seq=0 tras rotate_all
+deuda: test de power-loss real -> FIND-1123 (Plan 3); vector_index.bin mmap no se fsynca aqui (artefacto derivable, fuera de scope)
+queda_pendiente: nada del task; el contrato literal del plan quedo corregido en la fila
 Próxima tarea si completa: FIND-1119
 === END RECITATION ===
 ~~~
