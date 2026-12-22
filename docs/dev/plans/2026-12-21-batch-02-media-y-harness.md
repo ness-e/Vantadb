@@ -37,7 +37,7 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | H3-02 | 0 | `.opencode/task-system/prompts/spec-template.md`, `question-gates.md` | — | `node dev-tools/check-harness-contract.mjs --root .` + `git -C .opencode diff` | `docs/dev/tasks/H3-02.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| DIST-07 | 0 | `scripts/git-backup.ps1` | — | corrida a `$env:TEMP` + `git bundle verify` + destino interno → exit 1 | `docs/dev/tasks/DIST-07.md` | 2h | 🟢 | 🟡 P2 | 🟩 | ⬜ PENDING |
+| DIST-07 | 0 | `scripts/git-backup.ps1` | — | corrida a `$env:TEMP` + `git bundle verify` + destino interno → exit 1 | `docs/dev/tasks/DIST-07.md` | 2h | 🟢 | 🟡 P2 | 🟩 | ✅ COMPLETED |
 | EGO-08 | 0 | `docs/dev/plans/` (baseline EGO) | contrato Ego↔VantaDB estabilizado | `(Get-ChildItem docs/dev/plans -Filter *.md).Count` + grep cruzado de IDs de la matriz en `Backlog.md` | `docs/dev/tasks/EGO-08.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
 | FIND-1113 | 0 | `docs/dev/avance/activo/docs.md` (decisión-doc) | — | `graphify god-nodes --top 20` + `graphify cycles` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/FIND-1113.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | GOV-05 | 0 | `docs/dev/strategy/`, `docs/business/` | campaña docs-consolidation | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/GOV-05.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
@@ -397,5 +397,18 @@ Resultado: OK
 Próxima acción: ninguna — tarea cerrada; H3-05/H3-08 dependen de esta
 Contrato: verificacion: node dev-tools/check-harness-contract.mjs --root . → mismos 3 rojos ajenos, 0 nuevos; pwsh dev-tools/check-closure.ps1 -Diff → CLOSURE OK; git -C .opencode log -1 → a66eb80 | evidencia: claim: question-gates.md es la única definición → evidencia: .opencode/task-system/prompts/question-gates.md:58-102 (rg 'Contenido válido de' → 9 hits, 1 heading canónico) · confianza: alta | evidencia: claim: spec = ref+delta, no copia → evidencia: question-gates.md:65-73 + pipeline-full.md:606-608 ('se pega' → 0 hits) · confianza: alta | evidencia: claim: auto-skip declarado en el canónico → evidencia: question-gates.md:89-93 y :16-18 · confianza: alta | artefactos: docs/dev/tasks/H3-02.md | invariantes: markers H-02/H-07 del contrato (Medición 4, MEDICION: 4, PREMISA: 2, re-medición 1); question-gates.md sigue dueño de los gates P/D/V/C | deuda: task-definition.md:48 (template campaign-executor) repite la frase N/A vieja; check mecánico del SSOT de spec no commiteado (dev-tools vive en el repo padre) | queda_pendiente: nada
 Próxima tarea si completa: H3-05
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION DIST-07 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: DIST-07: política de destino externo verificable para git-backup.ps1
+Estado: completed
+Última acción: Commit 279e93db3 (índice aislado, 6 expectativas verificadas contra blobs): política same-volume + harness 11/11 + RULES §8 sincronizado
+Resultado: OK
+Próxima acción: ninguna — tarea cerrada; bookkeeping (Backlog/avance) vía progreso
+Contrato: verificacion: pwsh -NoProfile -File dev-tools/tests/git-backup.tests.ps1 → exit 0, 11/11 PASS · evidencia: contrato real -Dest $env:TEMP exit 0 + git bundle verify is okay + interno exit 1 + default exit 1 · invariantes: -Dest/-Keep intactos, verify fail-closed, nunca overwrite, nunca push · deuda: ninguna
+Próxima tarea si completa: EGO-08
 === END RECITATION ===
 ~~~

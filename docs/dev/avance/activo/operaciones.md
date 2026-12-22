@@ -3210,3 +3210,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** Cerrar la fila de certificación LongMemEval 500q (gate D2) con la evidencia de la corrida oficial ya certificada el 2026-11-22, sin lanzar una re-corrida completa (decisión del owner).
 - **Resultado:** ✅ `hybrid_rrf` `recall_all@5 = 0.8872` / `recall_any@5 = 0.9787` (PASS ≥ 0.85) re-leído del artefacto `evals/results/longmemeval_ablation_all_fixed.json` (500 preguntas, `timestamp 2026-11-22T19:53:19-0400`); `python evals/eval_longmemeval.py --self-test` → OK. `ROADMAP.md` H1 actualizado (`ACT-02` certificado; LOCOMO/`MEM0-05` sigue pendiente de corrida real, `NOT MEASURED`) y fila del Backlog retirada. Se distingue de una re-certificación en HEAD (1334 commits después del artefacto): esa sería una tarea nueva de re-corrida.
 - **Commit:** `4b8f72cd5` (certificación 500q) · cierre documental en el commit local `docs(FIND-1116)`
+
+### DIST-07: Backup a unidad externa - destino por defecto verificable
+- **Fecha:** 2026-12-22
+- **Objetivo:** Política de destino externo/sincronizado en `scripts/git-backup.ps1`: el default mismo-volumen se rechaza (exit 1, mensaje accionable), `-Dest` explícito se mantiene (solo advierte) y el bundle sigue verificado fail-closed con `git bundle verify`; harness `dev-tools/tests/git-backup.tests.ps1` (11 aserciones, RED contra HEAD).
+- **Resultado:** ✅ `RULES.md` §8 sincronizado; contrato ejecutado en el repo real (corrida a `C:\Users\Eros\AppData\Local\Temp` exit 0 + bundle verify «is okay» · destino interno exit 1 · sin `-Dest` exit 1); review P2-01 `vanta-review` ✅ approve.
+- **Commit:** 279e93db3
