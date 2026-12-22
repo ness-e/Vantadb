@@ -709,3 +709,10 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Resultado:** ✅ `vanta-memory/src/core/memory_event_log/` (envelope con rechazo en parse de `event_type`/`actor`, `event_id` sha256 estable sobre campos canónicos, store `memevt/<sesión>` cap 100 keep-recent, query ordenada/filtrada, purga GDPR fail-closed). Emisor único en `log_and_mark` (write individual y batch, best-effort, nunca bloquea). `forget`: Soft conserva, Hard borra, Certified suma las claves al rewrite único y las certifica + detalle `EVLOG` en el receipt. Frontera y decisión de slice en `docs/dev/research/memg-26-event-log.md` (5 decisiones + diferidos con triggers). `vanta-memory`: 858 tests verdes; contrato `generation_log` 4/4; clippy/fmt/rustdoc/wasm/docs gates 0; review P2-01 ✅ approve (sin Critical/High; M1/L4/L8a aplicados).
 - **Commit:** `feat(MEMG-26): event log semántico de memoria (frontera + slice mínimo)` (local, sin push)
 - **Dominio:** vanta-memory
+
+### MEMG-09: Track PI (memoria de proyecto/ingeniería) — spec medida + Cierre MGR
+- **Fecha:** 2026-12-22
+- **Objetivo:** Cerrar el Track PI (taxonomía de lo memorable + grafo decisión→código→test) sin reimplementar lo ya hecho: re-medir la fila, actualizar la taxonomía §1 contra HEAD y dejar el Cierre MGR con preguntas al owner.
+- **Resultado:** ✅ §9 añadido a `docs/dev/research/mgr-23-24-memoria-proyecto.md` (64 líneas; §8 y §2 intactos): 8 premisas re-medidas (5 refutadas: la spec está en el árbol desde `0c5b0dd74`, `code_files` implementado en `code.rs:189,415` por `d3738ec63`/`68d920898`, `code_index.rs` 9888 B con la tool en `:23`, indexador en `vantadb-code` desde `bb47e4a6c`, y 9 tests en `code_tests.rs` no 23), taxonomía por categoría con evidencia, gaps con fila dueña y 5 preguntas al owner. MGR-23 sigue abierta (su cierre va en el Plan 3). Verificación: contrato `cargo nextest run --profile audit -p vantadb-mcp` → 383 passed/1 skipped; clippy/fmt 0; gates de docs 0/0/0 gaps.
+- **Commit:** este mismo commit, `docs(MEMG-09): Track PI - spec medida y cierre MGR` (local, sin push)
+- **Dominio:** vanta-memory

@@ -240,3 +240,67 @@ feature.
 MGR-24 (PI-3) queda **cerrada como investigación + spec**: la spec (§3) está en el árbol, la
 evaluación de opciones (§8.2) fija el orden (8.3), y la implementación sigue el patrón del repo
 (spec → plan propio). Nada de §3 se implementa en este cierre.
+
+## §9. Cierre del Track PI (MEMG-09, 2026-12-22) — estado medido, gaps y preguntas al owner
+
+> Alcance: este cierre es del **track** (taxonomía §1 y estado medido). **No reabre §8** (cierre de
+> MGR-24) y **no cierra MGR-23**: PI-2 corre en su propia tarea
+> (`docs/dev/plans/2026-12-21-batch-03-storage-e-indices.md:38,57`) y §2 sigue siendo su spec.
+> El cierre operativo de esta fila está en [MEMG-09](../tasks/complete/MEMG-09.md).
+
+### 9.1 Re-medición de las premisas de la fila MEMG-09 (HEAD 2026-12-22)
+
+| # | Afirmación de la fila / del plan | Medición | Salida | Veredicto |
+| - | -------------------------------- | -------- | ------ | --------- |
+| 1 | «La spec citada ya no está en el árbol» (fila, 2026-11-27) | `git log --oneline --all -- docs/dev/research/mgr-23-24-memoria-proyecto.md` | `0c5b0dd74` la restaura · `15d78da93` añade §8 · `7114ec20f` la había borrado | ❌ REFUTADA — está en el árbol desde `0c5b0dd74` |
+| 2 | «`code_files` sigue sin soporte» (`:19`, `:327`) | `rg -n "not supported" vantadb-mcp/src/code.rs` | 0 hits (exit 1) | ❌ REFUTADA |
+| 3 | `code_files` tiene schema y dispatch | `rg -n -e '"name": "code_files"' -e '"code_files" =>' vantadb-mcp/src/code.rs` | `:189` (schema) · `:415` (dispatch) | ✅ CONFIRMADA |
+| 4 | Lo implementaron FIND-1030/FIND-1072 | `git log --oneline -1 d3738ec63` · `68d920898` | `feat(code): R6 - code_files lista los archivos indexados de un namespace (FIND-1030)` · `feat: FIND-1072 - seleccion de tests por diff en code_files` | ✅ CONFIRMADA |
+| 5 | Tiene tests | `rg -n "code_files" vantadb-mcp/tests/code_tests.rs` | `:118` (dispatch-only), `:309` (exige namespace) | ✅ CONFIRMADA |
+| 6 | «`code_index.rs` 60 KB; tool `code_index` en `:69`» | `(Get-Item vantadb-mcp/src/code_index.rs).Length` · `rg -n '"name": "code_index"' vantadb-mcp/src/code_index.rs` | `9888` (211 líneas) · `:23` | ❌ REFUTADA la cifra |
+| 7 | El indexador vive en el MCP | `git log --oneline -1 bb47e4a6c` + `vantadb-mcp/src/code_index.rs:3-7` | `refactor(code): extrae el indexador a un crate propio vantadb-code (publish=false)` | ❌ REFUTADA — vive en `vantadb-code` |
+| 8 | «`code_tests.rs` 23 tests» (dato del dispatch de la tarea) | `(rg -n -e "#\[test\]" -e "#\[tokio::test\]" vantadb-mcp/tests/code_tests.rs | Measure-Object).Count` | 9 (`code_index_tests.rs`: 43) | ❌ REFUTADA la cifra |
+
+Drift menor del propio módulo: `vantadb-mcp/src/code.rs:3` dice «Nine query-only tools» y su tabla
+`:10-20` no lista `code_implementations`, pero `code_tool_definitions` define **10** tools
+(`:60,79,97,115,133,153,171,189,211,229`). Estructura del fichero (1522 L): schemas (~190 L,
+`:57-247`) + dispatch (~250 L, `:254-500`) + 4 áreas (`code_files`/affected `:502-747`, freshness
+`:1016-1133`, implementations `:1189-1240`, cycles `:1241-1389`) + helpers compartidos + 6 unit tests
+(`:1391+`).
+
+### 9.2 Taxonomía de lo memorable (§1) re-medida
+
+| # | Categoría | Estado declarado (2026-10-05) | Estado medido (2026-12-22) | Evidencia | Gap y dueño |
+| - | --------- | ----------------------------- | ------------------------- | --------- | ----------- |
+| 1 | **Mapa** | slice v0 ✅ (`code_index`); scene → FIND-299 | ✅ slice v0 + watcher + scene `repo-map` | `vantadb-mcp/src/code_index.rs:23` (`code_index`), `:51` (`code_watch`); scene en `vantadb-mcp/src/scenes.rs:136` (`code_repo_map_scene`); FIND-299 cerrada con los 4 slices de MGR-22 §3.7 | ninguno abierto |
+| 2 | **Convenciones** | spec ✅ · impl pendiente | igual: sin store `conventions` ni detector de deriva | `rg -ln conventions vantadb-mcp/src vanta-memory/src` → solo `auto_recall.rs`, `context_engine/types.rs`, prompts de skill | §2.4 · dueño MGR-23 |
+| 3 | **ADRs** | spec ✅ · impl pendiente | igual: `adr_propose`/`adr_approve` no existen | `rg --stats -e adr_propose -e adr_approve src vantadb-mcp vanta-memory` → 0 matches (11.097.403 bytes searched) | §2.1-2.3 · dueño MGR-23 |
+| 4 | **Historia** | spec ✅ · impl pendiente | parcial: `tested_by` existe en dirección inversa (FIND-1077); linker issue↔commit↔test no | §8.1 de este doc | §3.1 · filas nuevas post-MGR-24 |
+| 5 | **Dependencias** | parcial · v1 pendiente | ✅ edges `imports` y `calls` entregados | `vantadb-code` (FIND-1075/1076/1079, MGR-22 §3.7 v1) | manifests al grafo · v2 |
+| 6 | **Deuda** | parcial (texto) · wiring v2 | igual | `../Backlog.md` (FIND-*), comentarios `ponytail:`, skill `ponytail-debt` | proyección deuda→archivo→símbolo |
+| 7 | **Patrones de fallo** | spec ✅ · impl pendiente | parcial: `bugfix_record`/`bugfix_query` existen | `vantadb-mcp/src/skills.rs:203,230` (defs), `:277,322` (handlers); post-mortem estructurado §3.3 no | edges `fixes`/`guards` · filas nuevas |
+
+### 9.3 Gaps ordenados por evidencia disponible
+
+1. **Convenciones + ADR tools** (§2): sin código; el sustrato existe (`dream` approve/reject,
+   `SkillStore`). Dueño: MGR-23.
+2. **Linker `history` offline, reglas 1–2** (§8.3 orden 1–2): sin código; el grafo de código ya
+   existe. Dueño: fila nueva.
+3. **Post-mortem estructurado** (§8.3 orden 3): parcial vía `bugfix_*`. Dueño: fila nueva.
+4. **Dependencias (manifests) y Deuda (wiring)**: sin fila dueña explícita hoy; la implementación
+   abre su FIND al arrancar.
+5. **Regla 4 asistida** (§8.3 orden 4): solo si (2) mide recall insuficiente.
+
+Nada de esta lista se implementa en este cierre: la spec fija el estado y el dueño de cada gap.
+
+### 9.4 Cierre MGR del Track PI — preguntas al owner
+
+| # | Pregunta | Default recomendado | Qué desbloquea / qué cambia |
+| - | -------- | ------------------- | --------------------------- |
+| Q1 | ¿El Track PI se implementa antes de 1.0 o se congela? | implementar solo lo offline y sin LLM (linker reglas 1–2); ADR tools y convenciones, post-1.0 | si se congela, todos los gaps quedan `deferred` con esta pregunta como registro |
+| Q2 | ¿MGR-23 se cierra como investigación+spec (patrón MGR-24) o se ejecuta su implementación? | cerrarla como research+spec; la implementación va en filas nuevas | su tarea del Plan 3 decide el cierre con esta respuesta |
+| Q3 | ¿`history`/`conventions` viven en el engine principal como namespaces dedicados? | sí, sin core nuevo (§3.2) | si no, hace falta un ADR de placement (MGR-01) |
+| Q4 | ¿Quién aprueba los ADRs propuestos? | el owner (humano), con `adr_propose` read-only (patrón `dream`) | define si `adr_approve` es tool del MCP o flujo del repo |
+| Q5 | ¿Se parte `code.rs` (1522 L, 10 tools, header desactualizado)? | sí, follow-up con FIND propio; no en este batch | si se parte ahora, entra como tarea de refactor con su propio contrato |
+
+Ninguna respuesta es prerequisito de este cierre: el estado medido no cambia con ellas.
