@@ -68,9 +68,10 @@ transporte necesitará (FIND del resto).
 4. **Nunca silencioso:** cada merge devuelve `MergeResult` (`Inserted` | `Updated` |
    `StaleRejected` | `AlreadyCurrent` + `conflict` + `winner_updated_at_ms`). El perdedor de un
    empate queda señalado, no descartado en silencio.
-5. **Atomicidad:** un `merge_lock` (patrón REVIEW-13, el mismo rationale del `supersede_lock`)
-   serializa resolve→decide→write; sin él, dos merges concurrentes podrían decidir contra el
-   mismo `existing` y persistir el perdedor (no-determinismo por scheduling).
+5. **Atomicidad:** un `merge_lock` (patrón REVIEW-13, el mismo rationale del `supersede_lock`;
+   engine-owned desde `FIND-661`) serializa resolve→decide→write; sin él, dos merges
+   concurrentes podrían decidir contra el mismo `existing` y persistir el perdedor
+   (no-determinismo por scheduling).
 6. **Upgrade path declarado:** vector clocks (identidad de réplica + reloj por registro, para
    detectar concurrencia causal real y no solo empates de reloj) → CRDT-lite field-level sobre
    update operations (la dirección de `strategy:412`).
@@ -124,15 +125,22 @@ transporte necesitará (FIND del resto).
      clave; el merge lock serializa merge-vs-merge, no merge-vs-put).
   5. **Detección acotada:** solo el empate temporal es detectable sin vector clock; una escritura
      "vieja pero con timestamp mayor" se comporta como update LWW declarado.
-  6. **Sin transporte:** el event-log/sync entre dispositivos y los bindings (Python/WASM/MCP/
-     HTTP) de `merge_record` quedan como FIND (siguiente iteración de federación).
+  6. **Sin transporte (y sin dueño activo):** el event-log/sync entre dispositivos y el
+     upgrade a vector clocks siguen sin implementarse y sin tarea activa que los posea
+     (post-1.0; dueño de diseño: `vanta-arch`). Los bindings HTTP
+     (`POST /api/v2/records/merge`) y MCP (`memory_merge`) de `merge_record` se entregaron en
+     `FIND-303` (`af0928aa1`); Python/WASM/TS no lo exponen.
   7. **Alcance de campos:** el fingerprint de conflicto es solo `payload + metadata`; diferencias
      en los demás campos no se reconcilian a tiempo igual (un merge `Unchanged` no escribe nada),
      y en un merge que escribe el registro entrante completo reemplaza al almacenado (campos
      derivados incluidos).
-  8. **Lock por handle:** `merge_lock` es por instancia `Embedded` (mismo alcance conocido de
-     `supersede_lock`, REVIEW-13); dos handles sobre el mismo `StorageEngine` (p.ej. vía
-     `from_engine`) no comparten la serialización — una ruta por handle.
+  8. **Lock por engine (errata 2026-12-22, MEMG-05):** `merge_lock` y `supersede_lock` son
+     locks SDK **propiedad del engine** desde `FIND-661` (`sdk_supersede_lock` en
+     `src/storage/engine/mod.rs:456` y `sdk_merge_lock` en `:461`; cada wrapper `Embedded` los
+     clona en `src/sdk/builder.rs:108-109,238-239`), así que dos handles sobre el mismo
+     `StorageEngine` (p.ej. vía `from_engine`) SÍ comparten la serialización. El alcance
+     conocido es por engine, no por handle: una ruta por engine. La redacción previa de esta
+     consecuencia (lock por handle, REVIEW-13) quedó superada por `FIND-661`.
 - **Relaciones:** WSM-15 (exclusión OPFS) es complementario, no solapado; wal-shipping sigue
   siendo replicación unidireccional sin merge (sin cambios); `MEMORY_INTERCHANGE_FORMAT.md`
   documenta la ruta de merge como la política multi-escritor declarada.

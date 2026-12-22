@@ -25,6 +25,10 @@
 //! complete records: a missing derived field (e.g. `vector = None`) replaces
 //! the stored one, same as the import path.
 //!
+//! Note: [`MergePolicy`] is NOT the policy of this path: it is a
+//! [`MemoryInput`](crate::sdk::MemoryInput) field consumed by the put/FastGate
+//! path (see its docs); `merge_record` always applies the LWW order above.
+//!
 //! Declared limits (see ADR-0055): wall-clock skew between writers can invert
 //! the true causal order (upgrade path: vector clocks / CRDT-lite over
 //! update operations); the equal-time tie-break is an arbitrary-but-convergent
@@ -50,13 +54,27 @@ use crate::sdk::types::MemoryRecord;
 use serde::{Deserialize, Serialize};
 
 /// Policy for resolving conflicting or concurrent writes.
+///
+/// Scope (measured 2026-12-22, MEMG-05): this is a [`MemoryInput`] field
+/// consumed only by the single-record put/FastGate path (`put_one_with_frame`,
+/// `src/sdk/api/memory.rs:1668-1688`; `put_batch` does not route through it) —
+/// NOT by [`Embedded::merge_record`](crate::sdk::Embedded::merge_record), whose
+/// policy is fixed LWW over `(updated_at_ms, content bytes)` per ADR-0055.
+/// Wire tokens: `last_write_wins` | `supersede`.
+///
+/// [`MemoryInput`]: crate::sdk::MemoryInput
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MergePolicy {
-    /// Default Last-Write-Wins based on timestamp and canonical content.
+    /// Opts out of the FastGate supersede branch: when semantic dedup lands
+    /// in the supersede band, the near-duplicate is left in place and the new
+    /// record is simply added.
     #[default]
     LastWriteWins,
-    /// Supersede existing record by marking it with `superseded_by` and creating a directed lineage edge.
+    /// Requests the FastGate supersede branch (the same behavior as the
+    /// default `None` field value): when semantic dedup lands in the supersede
+    /// band and the key differs, the near-duplicate is marked with
+    /// `superseded_by` pointing at the new record (a directed lineage edge).
     Supersede,
 }
 
