@@ -285,7 +285,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `MGR-17` | — | **GraphRAG query (AM2/D3)** | `src/graphrag/`, `tests/graphrag_test.rs` | 🔴 4d | 🟠 Media | 🆕 Pendiente | 🎯 OP: diseñar el query sobre el pipeline existente (tests + `wiki_graph`), multi-hop evaluado, capa causal-LLM. OS: evaluar ActMem/MAGMA, DRIFT. Tipo: investigación + spec. Cobertura: Propuesta Anexo A (query ya existe: `src/graphrag/pipeline.rs:55`, `src/sdk/builder.rs:156` — residual = evaluación multi-hop + capa causal-LLM; verificación HEAD 2026-10-01); AM2/D3. Refs código: `src/graphrag/pipeline.rs`, `tests/graphrag_test.rs`; Notion: ámbito 2. DoD: spec + Cierre MGR. | Origen: P49 (Notion+auditoría 2026-09-14) | Dep: MGR-01, MGR-05 (entidades) |
 
 ### Track F — Meta-memoria (D8)
 
