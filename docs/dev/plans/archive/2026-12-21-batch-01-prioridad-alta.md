@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: Batch 1/6 — prioridad alta (P0/P1 y cola P2 inmediata)"
 kind: plan
-status: active
+status: completed
 description: "Primer lote (19 tareas) del plan-batch de las 113 pendientes del Backlog: MGR-01..06/05, MEMG-25/26/05/03/09, FIND-1114/15/16/17/18/19, CORE-03, FIND-1175 y PROXY-01 (bloqueada). Paso 0 verificado por subagente read-only por tarea."
 ---
 
@@ -43,17 +43,17 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | MGR-01 | 0 | `docs/dev/architecture/adr/ADR-0070-governance-placement.md` | — | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-01.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ✅ COMPLETED |
 | FIND-1117 | 1 | `docs/dev/workflow/PUBLISH.md`, `.opencode/AGENTS.md`, `AGENTS.md` | FIND-1115 | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `markdownlint-cli2 "docs/**/*.md"` | `docs/dev/tasks/FIND-1117.md` | 2d | 🟡 | 🟠 P1 | 🟩 | ✅ COMPLETED |
 | MGR-02 | 1 | `.github/CONTRIBUTING.md`, `docs/dev/Backlog.md` | MGR-01 | `node scripts/docs/check-docs.mjs` (+ si se añade gate de marcas: script con `--self-test`) | `docs/dev/tasks/MGR-02.md` | 1d | 🟡 | 🔴 Alta | 🟩 | ✅ COMPLETED |
-| MGR-03 | 1 | `docs/dev/research/mgr-03-governance-dimensions.md` | MGR-01 | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-03.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ⬜ PENDING |
-| MGR-05 | 1 | `src/entity/linking.rs`, `docs/dev/research/mgr-05-entity-resolution.md` | MGR-01 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(entity) or test(linking)'` + `cargo test -p vantadb --test public_api` si cambia superficie | `docs/dev/tasks/MGR-05.md` | 4d | 🟠 | 🔴 Alta | 🟨 | ⬜ PENDING |
-| MGR-06 | 1 | `docs/dev/research/mgr-06-conflict-resolution.md`, `src/sdk/merge.rs` | MGR-01 | `cargo nextest run --profile audit -p vanta-memory --test l1_contradiction` | `docs/dev/tasks/MGR-06.md` | 3d | 🟠 | 🔴 Alta | 🟨 | ⬜ PENDING |
-| MEMG-25 | 2 | `src/sdk/types/record.rs`, `docs/api/memory-scopes.md` | MEMG-04 (cerrada) | `cargo nextest run --profile audit -p vantadb --build-jobs 2` + `cargo clippy -p vantadb --all-targets --all-features -- -D warnings` + `cargo fmt -p vantadb -- --check` | `docs/dev/tasks/MEMG-25.md` | 5d | 🟠 | 🟠 P1 | 🟨 | ⬜ PENDING |
-| MEMG-26 | 2 | `vanta-memory/src/core/`, `docs/dev/research/memg-26-event-log.md` | MEMG-05 (frontera ADR) | `cargo nextest run --profile audit -p vanta-memory --test generation_log --build-jobs 2` | `docs/dev/tasks/MEMG-26.md` | 2sem | 🔴 | 🟠 P1 | 🟥 | ⬜ PENDING |
-| MEMG-09 | 2 | `vantadb-mcp/src/code.rs`, `vantadb-mcp/src/code_index.rs`, `docs/dev/research/mgr-23-24-memoria-proyecto.md` | MGR-24 (cerrada); coordinar con MGR-23 | `cargo nextest run --profile audit -p vantadb-mcp` | `docs/dev/tasks/MEMG-09.md` | 4sem | 🔴 | 🟠 P1 | 🟥 | ⬜ PENDING |
-| CORE-03 | 2 | `docs/dev/architecture/adr/ADR-0071-core-partition.md` | post-1.0 (solo evaluación, no mover código) | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs` | `docs/dev/tasks/CORE-03.md` | 5d | 🟠 | 🟠 P1 | 🟨 | ⬜ PENDING |
-| FIND-1175 | 2 | `docs/dev/FASE-A.md` (kit y fichas) | artefactos públicos instalables (post-release) | `(Get-ChildItem -Recurse -File -Filter 'usuario-0*').Count` + `node scripts/docs/check-links.mjs` | `docs/dev/tasks/FIND-1175.md` | 5d | 🔴 | 🔴 P0 | 🟨 | ⬜ PENDING |
-| FIND-1116 | 2 | `docs/user/operations/BENCHMARKS.md`, `docs/dev/Backlog.md`, `docs/dev/strategy/ROADMAP.md` | — | `python evals/eval_longmemeval.py --self-test` + re-lectura del JSON (`hybrid_rrf` recall all = 0.8872) | `docs/dev/tasks/FIND-1116.md` | 1d | 🟡 | 🟠 Alta | 🟩 | ⬜ PENDING |
-| MEMG-05 | 3 | `src/sdk/api/memory.rs`, `src/sdk/merge.rs`, `docs/dev/architecture/adr/ADR-0055-multi-writer-merge-lww.md` | MEMG-03 no; independiente (FIND-303 cerrada) | `cargo nextest run --profile audit -p vantadb --test memory_multi_writer` + `cargo nextest run --profile audit -p vantadb --lib -E 'test(merge)'` | `docs/dev/tasks/MEMG-05.md` | 3sem | 🔴 | 🟠 P1 | 🟥 | ⬜ PENDING |
-| MEMG-03 | 4 | `src/sdk/api/memory.rs`, `vanta-memory/src/core/ontology/mod.rs`, `vanta-memory/src/core/hooks/l1_writer.rs` | MEMG-05 | `cargo nextest run --profile audit -p vantadb --test memory_graph_lineage` + `cargo nextest run --profile audit -p vanta-memory` | `docs/dev/tasks/MEMG-03.md` | 2sem | 🔴 | 🟠 P1 | 🟥 | ⬜ PENDING |
+| MGR-03 | 1 | `docs/dev/research/mgr-03-governance-dimensions.md` | MGR-01 | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-03.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ✅ COMPLETED |
+| MGR-05 | 1 | `src/entity/linking.rs`, `docs/dev/research/mgr-05-entity-resolution.md` | MGR-01 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(entity) or test(linking)'` + `cargo test -p vantadb --test public_api` si cambia superficie | `docs/dev/tasks/MGR-05.md` | 4d | 🟠 | 🔴 Alta | 🟨 | ✅ COMPLETED |
+| MGR-06 | 1 | `docs/dev/research/mgr-06-conflict-resolution.md`, `src/sdk/merge.rs` | MGR-01 | `cargo nextest run --profile audit -p vanta-memory --test l1_contradiction` | `docs/dev/tasks/MGR-06.md` | 3d | 🟠 | 🔴 Alta | 🟨 | ✅ COMPLETED |
+| MEMG-25 | 2 | `src/sdk/types/record.rs`, `docs/api/memory-scopes.md` | MEMG-04 (cerrada) | `cargo nextest run --profile audit -p vantadb --build-jobs 2` + `cargo clippy -p vantadb --all-targets --all-features -- -D warnings` + `cargo fmt -p vantadb -- --check` | `docs/dev/tasks/MEMG-25.md` | 5d | 🟠 | 🟠 P1 | 🟨 | ✅ COMPLETED |
+| MEMG-26 | 2 | `vanta-memory/src/core/`, `docs/dev/research/memg-26-event-log.md` | MEMG-05 (frontera ADR) | `cargo nextest run --profile audit -p vanta-memory --test generation_log --build-jobs 2` | `docs/dev/tasks/MEMG-26.md` | 2sem | 🔴 | 🟠 P1 | 🟥 | ✅ COMPLETED |
+| MEMG-09 | 2 | `vantadb-mcp/src/code.rs`, `vantadb-mcp/src/code_index.rs`, `docs/dev/research/mgr-23-24-memoria-proyecto.md` | MGR-24 (cerrada); coordinar con MGR-23 | `cargo nextest run --profile audit -p vantadb-mcp` | `docs/dev/tasks/MEMG-09.md` | 4sem | 🔴 | 🟠 P1 | 🟥 | ✅ COMPLETED |
+| CORE-03 | 2 | `docs/dev/architecture/adr/ADR-0071-core-partition.md` | post-1.0 (solo evaluación, no mover código) | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs` | `docs/dev/tasks/CORE-03.md` | 5d | 🟠 | 🟠 P1 | 🟨 | ✅ COMPLETED |
+| FIND-1175 | 2 | `docs/dev/FASE-A.md` (kit y fichas) | artefactos públicos instalables (post-release) | `(Get-ChildItem -Recurse -File -Filter 'usuario-0*').Count` + `node scripts/docs/check-links.mjs` | `docs/dev/tasks/FIND-1175.md` | 5d | 🔴 | 🔴 P0 | 🟨 | ✅ COMPLETED |
+| FIND-1116 | 2 | `docs/user/operations/BENCHMARKS.md`, `docs/dev/Backlog.md`, `docs/dev/strategy/ROADMAP.md` | — | `python evals/eval_longmemeval.py --self-test` + re-lectura del JSON (`hybrid_rrf` recall all = 0.8872) | `docs/dev/tasks/FIND-1116.md` | 1d | 🟡 | 🟠 Alta | 🟩 | ✅ COMPLETED |
+| MEMG-05 | 3 | `src/sdk/api/memory.rs`, `src/sdk/merge.rs`, `docs/dev/architecture/adr/ADR-0055-multi-writer-merge-lww.md` | MEMG-03 no; independiente (FIND-303 cerrada) | `cargo nextest run --profile audit -p vantadb --test memory_multi_writer` + `cargo nextest run --profile audit -p vantadb --lib -E 'test(merge)'` | `docs/dev/tasks/MEMG-05.md` | 3sem | 🔴 | 🟠 P1 | 🟥 | ✅ COMPLETED |
+| MEMG-03 | 4 | `src/sdk/api/memory.rs`, `vanta-memory/src/core/ontology/mod.rs`, `vanta-memory/src/core/hooks/l1_writer.rs` | MEMG-05 | `cargo nextest run --profile audit -p vantadb --test memory_graph_lineage` + `cargo nextest run --profile audit -p vanta-memory` | `docs/dev/tasks/MEMG-03.md` | 2sem | 🔴 | 🟠 P1 | 🟥 | ✅ COMPLETED |
 | PROXY-01 | 5 | `Cargo.toml`, `.github/workflows/*`, `docs/index.md`, `attic/vanta-proxy/` | Decisión owner DIST-18: publicar en 0.10.0 | `cargo nextest run --profile audit -p vanta-proxy` + gate `rg -n 'vanta-proxy' Cargo.toml .github/workflows docs/index.md` = 0 (si se mueve a `attic/`) | `docs/dev/tasks/PROXY-01.md` | 2d | 🟡 | 🟠 P1 | 🟨 | ❌ SKIP (Pregunta: «PROXY-01 y DIST-18 se contradicen (congelar hasta 1.0 vs publicar en 0.10.0). ¿Qué hago con vanta-proxy?» Respuesta: «Publicar en 0.10.0») |
 
 ### Task 1: FIND-1114 — Cerrar fila de tests de serialización con evidencia (ya verde)
@@ -363,9 +363,9 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 ### Task 17: MEMG-05 — Residual multi-escritor + ADR-0055 stale
 
-- **Verificación real:** ✅ CÓDIGO-REAL en el núcleo (merge_record `memory.rs:3348`, resolve_merge `merge.rs:115`, ADR-0055 accepted) con punteros refutados (`:2319` → `:3348`); FIND-303 **cerrada** (`docs/dev/tasks/complete/FIND-303.md`, `9f2484ce9`), así que «el pendiente se ejecuta vía FIND-303» está refutado.
-- **Medición:** `rg -n "fn merge_record" src/sdk/api/memory.rs` → 3348, 3364; `rg -c "fn merge_record" tests/memory_multi_writer.rs` → 11.
-- **Gate Justificación:** residual real = ADR stale (consecuencia 8 describe lock por handle, superado por FIND-661), `MergePolicy::Supersede` sin consumidor y transporte/vector clocks sin dueño vivo.
+- **Verificación real:** ✅ CÓDIGO-REAL en el núcleo (merge_record `memory.rs:3348`, `merge_record_inner` `:3364`, `resolve_merge` `src/sdk/merge.rs`, ADR-0055 accepted) con punteros refutados (`:2319` → `:3348`; el `merge.rs:115` previo apuntaba a `content_bytes`, no a `resolve_merge`); FIND-303 **cerrada** (`docs/dev/tasks/complete/FIND-303.md`, `9f2484ce9`), así que «el pendiente se ejecuta vía FIND-303» está refutado.
+- **Medición:** `rg -n "fn merge_record" src/sdk/api/memory.rs` → 3348, 3364 (prod; + 5103, 5813 nombres de test); `rg -c "fn merge_record" tests/memory_multi_writer.rs` → 11.
+- **Gate Justificación:** residual real = ADR stale (consecuencia 8 describía lock por handle, superado por FIND-661) y transporte/vector clocks sin dueño vivo; `MergePolicy::Supersede` SÍ tiene consumidor parcial (`src/sdk/api/memory.rs:1670`, banda Supersede del FastGate) → se documenta la semántica, no se retira (retirarla sería breaking público, Gate D).
 - **Gate Result:** ✅ DO
 - **Top 3 riesgos:** 1. `put` concurrente vs merge en la misma clave fuera de v1 (`merge.rs:32-36`) · 2. skew de relojes de pared · 3. tocar `memory.rs` (7285 líneas) chocando con MEMG-03.
 - **Pre-mortem:** implementar vector clocks sin dueño; romper convergencia 11/11; ADR editado sin decisión.
@@ -377,7 +377,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟡×🔴 | pérdida de escritura concurrente | tests de convergencia | CI |
   | 🟠×🟠 | conflicto con MEMG-03 | wave separada | wave gate |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | residual + ADR | pendiente | nextest |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | re-medir premisa + corregir ADR-0055 (Decision 5; consecuencias 6/8) | ADR sin claims stale; contrato 11/11 + 26/26 | rg / nextest | · | 2 | documentar `MergePolicy` | consumidor medido (`memory.rs:1668-1688`); `memory.rs` sin tocar; golden intacto | rustdoc | · | 3 | review P2-01 adversarial | ✅ approve por `vanta-review` (contexto fresco); 2 Medium + 4 Low aplicados | vanta-review | · | 4 | cierre | fila del Backlog retirada; avance registrado; commit local `docs(MEMG-05)` | progreso |
 - **Notas:** `merge_record_inner` 92 líneas (`memory.rs:3364-3455`, V.4); 11 unit en `src/sdk/merge_tests.rs`; callers HTTP `src/server/handlers.rs:254-264` y MCP `memory_merge`. **SKILLS_CARGADAS:** `progreso`, `writing-plans`, `test-driven-development`, `documentation-skill`.
 
 ### Task 18: MEMG-03 — Linaje L1–L3: residual real
@@ -430,7 +430,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   - `PROXY-01`: ❌ SKIP por decisión owner (2026-12-21): vanta-proxy se **publica en 0.10.0** → la publicación la cubre `DIST-18` (Plan 6) y no se mueve a `attic/`.
   - `FIND-1116`: ✅ DO con alcance de cierre: self-test + ROADMAP actualizado + fila cerrada con la evidencia del JSON certificado (el owner eligió «cerrar con evidencia» el 2026-12-21).
   - `Autonomous: false` confirmado por el owner (todos los gates).
-  - `FIND-1175`: el alcance del agente es el kit; la ejecución del Stranger Test es humana.
+  - `FIND-1175`: ✅ DO con alcance de kit; según decisión del owner (2026-12-22) el **Stranger Test se ejecuta cuando 0.10.0 esté publicado** (los testers instalan de registros públicos; con 0.9.0 probarían otro artefacto). Una corrida con 0.9.0 solo valdría como ensayo interno, nunca como gate.
+  - `DIST-18`: fuera del batch (publicación con tokens del owner); el owner decidió publicar vanta-proxy en 0.10.0.
 - **Plan 1/6** de la serie `2026-12-21-batch-0N-*`.
 
 ~~~text
@@ -517,5 +518,130 @@ Resultado: ✅
 Próxima acción: MGR-03 (siguiente de la wave 1)
 Contrato: node scripts/docs/check-docs.mjs → exit 0 · check-links.mjs → exit 0 · gen-index.mjs --check → exit 0 · markdownlint-cli2 --config .github/markdownlint-cli2.yaml → exit 0 · medición rg -c → 0 líneas (baseline) → 11 líneas
 Próxima tarea si completa: MGR-03
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-03 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MGR-03
+Estado: completed
+Última acción: research-doc 378L + fila retirada; gates docs 0/0/0
+Resultado: ✅
+Próxima acción: Ejecutar MGR-05
+Contrato: check-links 0 · check-docs 0 · validate-docs-coverage 0 gaps
+Próxima tarea si completa: MGR-05
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-05 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MGR-05
+Estado: completed
+Última acción: spec mgr-05 + slice linking.rs; 80/80 lib tests, public-api PASS, clippy/fmt 0, docs clear
+Resultado: ✅
+Próxima acción: Ejecutar MGR-06
+Contrato: cargo nextest run --profile audit -p vantadb --lib -E 'test(entity) or test(linking)' → 80/80
+Próxima tarea si completa: MGR-06
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-06 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MGR-06: Resolución de conflictos entre axiomas (AGM/TMS): spec + slice mínimo
+Estado: completed
+Última acción: Spec AGM/TMS en docs/dev/research/mgr-06-conflict-resolution.md + entrenchment en src/sdk/merge.rs; commit local e613959a4; fila del Backlog retirada; avance actualizado
+Resultado: OK
+Próxima acción: Ejecutar MEMG-25 (siguiente tarea de la wave 2)
+Contrato: cargo nextest run --profile audit -p vanta-memory --test l1_contradiction -> 15/15 + cargo nextest run --profile audit -p vantadb --lib -E 'test(merge)' -> 26/26 + cargo nextest run --profile audit -p vantadb --build-jobs 2 -> 3523 passed, 4 skipped + clippy/fmt 0 + docs gates clear; evidencia: e613959a4 verificado contra blobs
+Próxima tarea si completa: MEMG-25
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MEMG-25 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MEMG-25: Tipos SDK MemoryScope (spec ya escrita)
+Estado: completed
+Última acción: MemoryScope + tipos anidados + 4 enums wire lowercase implementados en src/sdk/types/record.rs y re-exportados en la cadena SDK; spec docs/api/memory-scopes.md actualizado (tipos implementados, mapeo a RecallScope/ProfileIsolation/InjectionPolicy, refs corregidas, límite de metadata); golden de API pública regenerado (+428/0); commit local 76f89841b
+Resultado: OK
+Próxima acción: siguiente tarea de la wave 2 (MEMG-26)
+Contrato: cargo nextest run --profile audit -p vantadb --build-jobs 2 -> 3528 passed, 4 skipped | cargo clippy -p vantadb --all-targets --all-features -- -D warnings -> exit 0 | cargo fmt -p vantadb -- --check -> exit 0 | review P2-01 vanta-review APPROVE | commit 76f89841b verificado por blobs
+Próxima tarea si completa: MEMG-26
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MEMG-26 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MEMG-26: Event log semántico de memoria (spec-first + slice mínimo)
+Estado: completed
+Última acción: Frontera (5 decisiones) + slice mínimo implementados y verificados; review P2-01 approve; commit local 38d410ba6
+Resultado: ✅
+Próxima acción: Ninguna: tarea completa. El orquestador commitea el plan; MEMG-09 sigue en wave 2
+Contrato: verificacion: cargo nextest run --profile audit -p vanta-memory --test generation_log --build-jobs 2 → 4/4 ✅ (campaign_verify_cmd exit 0); suite -p vanta-memory → 858 passed / 2 skipped; clippy/fmt/rustdoc/wasm/docs gates → 0
+evidencia:
+  - claim: frontera del log semántico con eventos, IDs estables, actor/sesión, retención/GC y GDPR | evidencia: docs/dev/research/memg-26-event-log.md | confianza: alta
+  - claim: write L1 emite MemoryCaptured consultable con event_id content-addressed estable | evidencia: vanta-memory/tests/semantic_event_log.rs (4/4) | confianza: alta
+  - claim: erasure purga el log (Hard borra, Certified certifica, Soft conserva) | evidencia: vanta-memory/src/core/record/cascade_forget.rs + tests | confianza: alta
+artefactos: vanta-memory/src/core/memory_event_log/mod.rs · vanta-memory/tests/semantic_event_log.rs · docs/dev/research/memg-26-event-log.md · docs/dev/tasks/MEMG-26.md
+invariantes: el WAL sigue siendo la durabilidad; el log nunca bloquea un write; payload sin contenido de memoria; MemoryRecord/MemoryInput intactos
+deuda: emisores restantes (Derived/Superseded/Validated/Quarantined/Promoted), tool MCP/transporte (FIND-303), TTL configurable, purga GDPR del genlog (trigger en la frontera §7)
+queda_pendiente: el orquestador commitea el plan file; push solo con instrucción del owner
+Próxima tarea si completa: MEMG-09
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MEMG-09 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MEMG-09: Track PI (memoria de proyecto/ingeniería) — spec medida + Cierre MGR
+Estado: completed
+Última acción: §9 en el research doc (64 líneas, §8/§2 intactos): 8 premisas re-medidas (5 refutadas), taxonomía por categoría, gaps con dueño y 5 preguntas al owner; fila del Backlog retirada, avance registrado; review P2-01 vanta-review 3 rondas → approve
+Resultado: OK
+Próxima acción: Ninguna: commit local de cierre (sin push)
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb-mcp → 383 passed / 1 skipped (campaign_verify_cmd exit 0, 239.4 s); clippy -p vantadb-mcp --all-targets -D warnings → 0; cargo fmt --check → 0; check-links/check-docs → 0; validate-docs-coverage → 0 gaps
+Próxima tarea si completa: MEMG-05 (siguiente pendiente de wave 3 en el plan)
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1175 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: FIND-1175: kit FASE-A coherente (fichas usuario-01..05, versión objetivo, quickstart, DX-10) + handoff; prueba humana diferida
+Estado: completed
+Última acción: FASE-A.md reconciliado y 5 fichas materializadas en docs/dev/fase-a/; gates de docs verdes; commit local 0435b204a
+Resultado: OK
+Próxima acción: Owner: ejecutar el Stranger Test cuando v0.10.0 esté publicado y registrar GO/NO-GO en FASE-A/R-05
+Contrato: verificacion: (Get-ChildItem -Recurse -File -Filter 'usuario-0*').Count -> 5; node scripts/docs/check-links.mjs -> exit 0; node scripts/docs/check-docs.mjs -> gating clear; gen-index --check (tracked) -> exit 0 | evidencia: [kit sin contradiccion 5 vs 3: rg 'usuario-01..03' FASE-A.md -> 0 hits | prerequisito v0.10.0: docs/dev/FASE-A.md:15 | fichas: docs/dev/fase-a/usuario-01..05.md] | artefactos: docs/dev/FASE-A.md, docs/dev/fase-a/usuario-01..05.md, docs/dev/tasks/FIND-1175.md | invariantes: no se ejecuta el test ni se inventan resultados; version evaluada = 0.10.0 publicada; DX-10 != instalacion publica | deuda: ejecucion humana; pins de version en QUICKSTART.md/README.md al publicar 0.10.0 | queda_pendiente: el owner ejecuta post-0.10.0 y cierra FASE-A/R-05
+Próxima tarea si completa: FIND-1116
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MEMG-05 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MEMG-05: Residual multi-escritor real + ADR-0055 stale + MergePolicy sin consumidor
+Estado: completed
+Última acción: ADR-0055 (Decision 5; consecuencias 6 y 8) corregidas; MergePolicy documentado en merge.rs; contrato 11/11 + 26/26 (+ lib completa 3078/3078, public_api 8/8); review P2-01 approve por vanta-review (contexto fresco) con 2 Medium + 4 Low aplicados
+Resultado: OK
+Próxima acción: ninguno (MEMG-03 continúa en wave 4, independiente: esta tarea no toca memory.rs)
+Contrato: cargo nextest run --profile audit -p vantadb --test memory_multi_writer -> 11 passed; cargo nextest run --profile audit -p vantadb --lib -E 'test(merge)' -> 26 passed. Invariantes: convergencia 11/11, orden total (updated_at_ms, content bytes), MergePolicy wire intacto, memory.rs sin tocar. Deuda: ninguna nueva.
+Próxima tarea si completa: MEMG-03
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MEMG-03 ===
+Campaign ID: ad303c02-6225-47dc-8ddb-8fb95c995f15
+Objetivo activo: MEMG-03: Linaje L1-L3 - query con scope de persona + procedencia a nivel mensaje (residual)
+Estado: completed
+Última acción: (a) query scoped redefinida como composicion de API publica y pineada por tests (core 13/13, vanta-memory 15/15): Forward no cruza scopes, Both demuestra la fuga; (b) procedencia a nivel mensaje diferida con techo + upgrade path documentados en provenance_ids; techo del ParentResolver (homonimo global sin sesion) documentado; addendum de evidencia en ADR-0066; fila del Backlog retirada; commit ba71458e0
+Resultado: OK
+Próxima acción: ninguna: ultima tarea de la wave 4 (el orquestador commitea el plan file)
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test memory_graph_lineage -> 13 passed; cargo nextest run --profile audit -p vanta-memory -> 859 passed / 2 skipped; clippy -p vantadb -p vanta-memory --all-targets -D warnings -> 0; fmt -> 0; check-links/check-docs/validate-docs-coverage -> 0/0/0 gaps | evidencia: [claim: premisa re-medida | evidencia: rg fn reconcile_lineage_edges -> 390, fn ensure_lineage_edge -> 274, fn l0_namespace -> 667 | confianza: alta; claim: D1b ya implementado, no reimplementado | evidencia: l1_writer.rs Phase 3b + 5a206d93f | confianza: alta; claim: review P2-01 por agente distinto | evidencia: vanta-review ses_d62566c0bffeJA4adJCYgOWmV6 approve | confianza: alta] | artefactos: docs/dev/tasks/MEMG-03.md, tests/memory_graph_lineage.rs, vanta-memory/tests/lineage_graph.rs, vanta-memory/src/core/record/l1_writer.rs, docs/dev/architecture/adr/ADR-0066-lineage-endpoints-are-memory-record-nodes.md, docs/dev/avance/activo/vanta-memory.md | invariantes: la query scoped nunca devuelve otra persona (Forward filtra reverse halves); memory_node_id intacto; ensure_lineage_edge conserva precondicion/debug!/false y su techo check-then-act declarado; sync_persona_to_scope idempotente; ningun read de recall escribe | deuda: procedencia a nivel mensaje (techo declarado); ParentResolver resuelve profile/* por homonimo global (techo documentado) | queda_pendiente: el orquestador commitea el plan file; push solo con instruccion del owner
+Próxima tarea si completa: ninguna (PROXY-01 es SKIP por decision owner)
 === END RECITATION ===
 ~~~

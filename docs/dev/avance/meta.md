@@ -440,3 +440,10 @@ Plan `2026-09-10-fixes` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 
 - **Resultado:** ✅ sección `Documentation Claims` en `.github/CONTRIBUTING.md` (definiciones, criterios de evidencia por marca, frontera `[PARCIAL]`/`[PROPUESTA]`, checklist de release) · commit `5a712ffc3`.
 - **Antes/después:** `[REAL]` era la única marca definida in-repo (`ROADMAP-v0.7.md:42`); `[PARCIAL]` y `[PROPUESTA]` se usaban sin criterio. Ahora las tres tienen definición, evidencia exigida y checklist. Medición: `rg -c 'REAL|PARCIAL|PROPUESTA' .github/CONTRIBUTING.md` → 0 (baseline) → 11 líneas.
 - **Review P2-01:** agente distinto → 0 P0/P1; 3 P2 + 9 P3 corregidos.
+
+## Archivo del plan `2026-12-21-batch-01-prioridad-alta` (2026-12-22)
+
+- **Cierre:** 19 filas -> 18 completadas con commit + 1 skip por decision del owner (PROXY-01: se publica vanta-proxy en 0.10.0, la cubre DIST-18).
+- **Premisas re-definidas por el Paso 0:** 15 filas con cifras o estado stale (FIND-1114/16, MEMG-03/05/09, MGR-01/05/09, SCH-09, EGO-10/13, FIND-1129/33/35/60/61/62/63/64/67/69 y otras). Ninguna se descarto (H-05).
+- **Decisiones del owner (2026-12-22):** ADR-0070 -> accepted (regla de tres capas, D4 dueno unico, prohibicion core->vanta-memory) · MGR-05 merge policy = alias por defecto · FIND-1175 Stranger Test al publicar 0.10.0 · FIND-1116 cierre con evidencia · reviews con el mismo modelo permitidos mientras no haya alternativo (waiver registrado).
+- **Retrospectiva Start/Stop/Continue:** **Start** - Paso 0 por subagente antes de escribir cada tarea (evito ejecutar 15 premisas stale). **Stop** - citar cifras del Backlog sin re-medirlas. **Continue** - un commit local por tarea con git-commit-isolated y PREMISA/MEDICION en cada RESULTADO. **Accion medible:** reintentos de verify/commit por tarea -> este plan: 3 (verify MCP roto 2x + 1 rollback de expectativa) / 19 tareas ≈ 0,16; objetivo <= 0,1 corrigiendo el verify MCP del server y usando ExpectPresent en renames.

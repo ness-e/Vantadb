@@ -13,9 +13,9 @@ tags: [vantadb, vanta-memory, graph, lineage, scope, persona]
 - **Esfuerzo:** 🔴 2sem appetite · **Prioridad:** 🟠 P1 · **Tipo:** Rust (core test + vanta-memory test + docs)
 - **Dependencias:** `MEMG-05` ✅ (cerrada; esta tarea no toca `memory.rs` en código) · `FIND-756` ✅ (`5a206d93f`) · `FIND-772` ✅
 - **Medición:** `rg -n "fn reconcile_lineage_edges" src/sdk/api/memory.rs` → `390` · `rg -n "fn ensure_lineage_edge" vanta-memory/src/core/ontology/mod.rs` → `274` · `rg -n "fn l0_namespace" vanta-memory/src/core/conversation/l0_recorder.rs` → `667` (re-ejecutada al cierre: sin cambio)
-- **Estado (task status):** ⏳ IN PROGRESS
+- **Estado (task status):** ✅ COMPLETED
 - **Incógnitas (uphill):** 0 abiertas (resueltas en DISCOVERY: ver §Incógnitas)
-- **Pendientes (downhill):** 1 step (Step 5: commit tras el review)
+- **Pendientes (downhill):** 0 steps
 
 ## Blast Radius
 
@@ -103,8 +103,8 @@ tags: [vantadb, vanta-memory, graph, lineage, scope, persona]
 | Eje | Contador |
 |-----|----------|
 | Incógnitas abiertas (uphill) | 0 — resueltas: D1b hecho; query con scope = composición; (b) = diferido con techo |
-| Pendientes de ejecución (downhill) | 1 step (commit tras el review) |
-| % completado | 80% (4/5) |
+| Pendientes de ejecución (downhill) | 0 steps |
+| % completado | 100% (5/5) |
 
 ## Fases explícitas — SECURITY | PERFORMANCE
 
@@ -141,7 +141,7 @@ tags: [vantadb, vanta-memory, graph, lineage, scope, persona]
 - **Archivos:** todos los tocados
 - **Acción:** contrato del plan completo, `fmt`, `clippy` de los 2 crates, OCR delegation, review por `vanta-review` (agente distinto), commit con `dev-tools/git-commit-isolated.ps1`, `skill progreso`.
 - **Verify:** contrato §Contrato + DoD.
-- **Estado:** ⏳ IN PROGRESS — contrato ✅ (13/13 · 859/2 · clippy/fmt 0 · OCR 0 Critical/High · docs gates 0/0/0); review P2-01 lanzado a `vanta-review` (`ses_d62566c0bffeJA4adJCYgOWmV6`, contexto fresco ≠ autor `ses_d62692fe2ffeVYArMj8Kxx8gso`); falta aplicar hallazgos + commit.
+- **Estado:** ✅ COMPLETED — contrato ✅ (13/13 · 859/2 · clippy/fmt 0 · OCR 0 Critical/High · docs gates 0/0/0); review P2-01 ✅ approve (anta-review ses_d62566c0bffeJA4adJCYgOWmV6 ≠ autor ses_d62692fe2ffeVYArMj8Kxx8gso) con M-1/L-1..L-5/N-1..N-2 aplicados; commit local a71458e0 verificado por blobs
 
 ## Verificación
 
