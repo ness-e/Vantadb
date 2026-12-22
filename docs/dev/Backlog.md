@@ -237,7 +237,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `GOV-05` | — | **Split Manual Estratégico según recomendación F2** | `docs/dev/strategy/` | 🟡 1d | 🟠 Media | 🆕 Pendiente | Negocio→`docs/business/` con banner snapshot; estado técnico fuera; archivar monolito. | Origen: campaña GOV · F2/D-decisión · renombrado de `GOV-TK5` 2026-10-01 (compatibilidad con el buscador de tareas) | — |
 
 ---
 

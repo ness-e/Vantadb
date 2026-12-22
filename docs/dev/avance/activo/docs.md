@@ -271,3 +271,10 @@ tags: [vantadb, avance, docs]
 - **Verificación:** `graphify god-nodes --top 20` (706/611, igual que la fila) · `graphify cycles` (20, igual) · `(Get-Content src/sdk/api/memory.rs).Count` → 7.285 totales / `Measure-Object -Line` → 6.873 no vacías (filtro declarado) · `node scripts/docs/check-links.mjs` 0 roto tras reparar los 5 colaterales · `node scripts/docs/check-docs.mjs` `GATING: all clear` · `node scripts/docs/gen-index.mjs --check` exit 0 · `pwsh dev-tools/verify_changed.ps1` ALL 4 PASS.
 - **Commit:** este commit (`docs(FIND-1113)`).
 - **Notas:** cifras siempre "grafo @ commit": el informe de Graphify dice `711b759f` y el JSON de UA `2e510b04`, ninguno es HEAD; un número de grafo sin commit es una foto sin fecha.
+
+### GOV-05: split del Manual Estratégico (negocio → `docs/business/`, técnico → Anexo VI)
+- **Fecha:** 2026-12-22
+- **Objetivo:** El manual de 164 KB mezclaba negocio y estado técnico (Anexo VI), citaba un research inexistente (`docs/dev/research/manual-estrategico-validacion-2026-09-14.md`) y vivía fuera de `docs/business/`. Separar sin reescribir el análisis (recomendación F2, `Backlog.md` ex GOV-TK5).
+- **Resultado:** ✅ `docs/business/manual-estrategico.md` (negocio verbatim + banner snapshot) · `docs/dev/strategy/VantaDB_Estado_Tecnico.md` (Anexo VI verbatim) · stub `status: deprecated` en la ruta original (preserva las referencias entrantes) · el árbol histórico `docs/business/` de `167a8d4c3^` NO se restaura (contenido de la era ConnectomeDB, superseded; recuperable por git) · la cita al research inexistente se marca, no se borra.
+- **Verificación:** reconstrucción mecánica byte a byte contra el blob de HEAD (153 302 + 7 659 chars) · `check-links` 0 roto · `check-docs` GATING all clear · `gen-index --check` exit 0 · `validate-docs-coverage` 0 gaps.
+- **Commit:** este commit (`docs(GOV-05)`, local).

@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-582 documentation pages; it deliberately omits the 755 task files,
+585 documentation pages; it deliberately omits the 756 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -14,6 +14,7 @@ is in docs/index.md in the repository.
 
 - [VantaDB Documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/README.md): Welcome to the VantaDB documentation vault
 - [API reference](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/index.md): Section index.
+- [business](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/business/index.md): Section index.
 - [VantaDB Documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/index.md): Canonical index of the VantaDB documentation corpus.
 - [specs](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/specs/index.md): Section index.
 - [End-user documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/index.md): Section index.
@@ -99,6 +100,7 @@ is in docs/index.md in the repository.
 
 - [ADR-0057: Formal Architectural Exception to INV-012 for DecryptCache](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/decisions/ADR-0057-decrypt-cache-inv012-exception.md): Formal architectural exception to INV-012 for post-I/O DecryptCache under FIND-617
 - [Advanced Tokenizer](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/ADVANCED_TOKENIZER.md): The advanced tokenizer provides multilingual text processing with stemming, stopwords removal, and Unicode folding for improved text search quality across multiple languages. It is built on top of Tantivy. The feature is enabled by...
+- [Anexo VI — Análisis del Estado Real del Proyecto](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/VantaDB_Estado_Tecnico.md): Diagnóstico técnico del repositorio al 2026-07-31, extraído verbatim del Manual Estratégico Unificado (Anexo VI)
 - [Arquitectura de VantaDB — visión general](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/architecture/overview.md): Qué es VantaDB, cómo se divide el workspace y qué problema resuelve cada crate, con enlaces a las fuentes reales.
 - [Blog Series Completion Plan](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/BLOG_SERIES_PLAN.md): The blog series is 4 of 5 posts complete as drafts in docs/user/blog/, but the production site exposes 4 posts (one of them, introducing-vantadb, has no source draft in docs/user/blog/). Every live post has metadata drift between the...
 - [Cargo Feature Registry — per-feature status](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/FEATURES.md): Inventario honesto de las features declaradas en Cargo.toml [features]
@@ -147,11 +149,12 @@ is in docs/index.md in the repository.
 - [VantaDB Go-to-Market Strategy](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/GO_TO_MARKET.md): Status: ✅ Active
 - [VantaDB Internal Architecture](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/ARCHITECTURE.md): This document reflects the current repo truth for v0.8.0 (verified 2026-10-15: WAL layout, record variants incl. WAL v2 transactions, HTTP ownership). It describes the embedded core, the durability path, the current retrieval model, and the limits that still...
 - [VantaDB Launch Playbook & Posts Kit](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/LAUNCH_PLAYBOOK_AND_POSTS_KIT.md): Kit maestro de lanzamiento público (Semana 8 / Post-Gate P0): posts listos para publicar en Reddit, Hacker News, X, LinkedIn, PRs en registros MCP y backlog GTM-01 a GTM-15
+- [VantaDB Manual Estratégico Unificado (deprecado)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/VantaDB_Manual_Estrategico_Unificado.md): Monolito deprecado: su contenido se dividió en docs/business/ (negocio) y Anexo VI (estado técnico), sin reescribir el análisis
 - [VantaDB Module Boundaries](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/BOUNDARIES.md): Every top-level module in src/ has exactly one owner. The owner approves
 - [VantaDB OEM & Enterprise One-Pager](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/OEM_ONE_PAGER.md): Modern multi-agent systems and LLM workflows face critical bottlenecks: Docker infrastructure bloat, escalating vector database cloud costs, high latency on memory read/write cycles, and acute compliance liability under GDPR Article 17...
 - [VantaDB Pro — Delivery & Distribution](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/VANTADB-PRO-DELIVERY.md)
 - [VantaDB Pro — Feature Inventory (Open Core boundary)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/VANTADB-PRO-FEATURES.md): Norma del modelo Open Core
-- [VantaDB — De Código a Empresa](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/VantaDB_Manual_Estrategico_Unificado.md): Cómo transformar VantaDB en un negocio rentable
+- [VantaDB — De Código a Empresa](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/business/manual-estrategico.md): Contenido de negocio del Manual Estratégico Unificado (Partes A–E, Anexos I–V, VII y Cierre) como snapshot del 2026-07-31
 - [VantaDB — Master Execution Roadmap: Agent Memory Local-First (SQLite for Agents)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/ROADMAP.md): Strategic execution roadmap structured in 4 Horizons for VantaDB: from v0.10.0 Feature-Complete Public Release to v1.0.0 GA LTS, VantaDB Studio Pro, and E2EE Team Memory Sync.
 - [VantaDB — Roadmap de Ejecución](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/strategy/ROADMAP-2026-07-archive.md): Estos riesgos no tienen item dedicado en el backlog o están subestimados. Son condiciones necesarias para cualquier release
 - [Verificación y pruebas](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/developer/verification.md): Cómo se verifica el repo: suites de test registradas, snapshots, paridad, fuzz y gates de CI — inventario, no ejecución.
@@ -229,6 +232,7 @@ is in docs/index.md in the repository.
 - [Zep Cloud / Konig - extracción docs-only](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/ZepCloud-Konig/README.md): Índice del dossier Zep Cloud/Konig: informe de análisis y backlog de candidatas para VantaDB
 - [agentmemory - extracción de captura, leases e invalidación](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/agentmemory/README.md): Índice del dossier agentmemory: informe completo y backlog de candidatas para VantaDB
 - [agno-agi/agno - dossier de extracción](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/agno/README.md): Candidatas del informe agno: consolidación versionada, scope tipado, aprobaciones verificables, directorio de entidades y capacidades negociadas con recibo
+- [business](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/business/index.md): Section index.
 - [chroma-core/chroma - dossier de extracción](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/chroma/README.md): Candidatas del informe chroma: recibo de mutación por dominios, materialización ordenada, dominio efectivo de filtros, publicación/retención de generaciones, auditoría offline y contrato de backend
 - [colbymchenry/codegraph - dossier de extracción](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/codegraph/README.md): Candidatas del informe CodeGraph: frescura revisionada de la evidencia entregada, publicación por generación de fuente, referencias pendientes, límite dinámico y puerto visual
 - [crewAIInc/crewAI - dossier de extracción](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/crewAI/README.md): Candidatas del informe CrewAI: conformidad del adapter existente, consolidación con invariantes de propiedad, recibo durable de saves, recall autorizado y capability de herramientas
