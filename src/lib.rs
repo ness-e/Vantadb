@@ -225,12 +225,14 @@ pub use sdk::{
     Capabilities, ConfidenceClass, ContentKind, DedupPolicy, EdgeRecord, Embedded, ExportReport,
     Fields, FilterAny, FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig,
     HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
-    MemoryInput, MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit,
+    MemoryInput, MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemoryScope,
+    MemoryScopeProvenance, MemoryScopeRetention, MemoryScopeValidity, MemorySearchHit,
     MemorySearchPage, MemorySearchRequest, MergeOutcome, MergeResult, MmrConfig, NamespaceStats,
     NamespaceStatsMap, NodeInput, NodeRecord, OperationalMetrics, QueryResult, RangeFilter,
-    ReinforceOutcome, RuntimeProfile, SearchExplanation, SearchExplanationHit, SearchHit,
-    StorageTier, TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value,
-    DERIVATION_DISCOUNT, MAX_DERIVATION_DEPTH, MAX_FILTER_ANY_BRANCHES,
+    ReinforceOutcome, RuntimeProfile, ScopeAuthority, ScopeRetentionPolicy, ScopeTrust,
+    ScopeVisibility, SearchExplanation, SearchExplanationHit, SearchHit, StorageTier,
+    TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value, DERIVATION_DISCOUNT,
+    MAX_DERIVATION_DEPTH, MAX_FILTER_ANY_BRANCHES,
 };
 pub use sdk::{
     SkillCreateInput, SkillListOptions, SkillListPage, SkillPatchInput, SkillRecord,

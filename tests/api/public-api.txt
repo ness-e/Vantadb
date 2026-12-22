@@ -6320,6 +6320,111 @@ impl core::marker::Unpin for vantadb::RuntimeProfile
 impl core::marker::UnsafeUnpin for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::UnwindSafe for vantadb::RuntimeProfile
+#[non_exhaustive] pub enum vantadb::sdk::ScopeAuthority
+pub vantadb::sdk::ScopeAuthority::Owner
+pub vantadb::sdk::ScopeAuthority::Reader
+pub vantadb::sdk::ScopeAuthority::Writer
+impl core::clone::Clone for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeAuthority
+impl core::cmp::PartialEq for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeAuthority
+impl core::marker::StructuralPartialEq for vantadb::ScopeAuthority
+impl serde_core::ser::Serialize for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeAuthority
+impl core::marker::Send for vantadb::ScopeAuthority
+impl core::marker::Sync for vantadb::ScopeAuthority
+impl core::marker::Unpin for vantadb::ScopeAuthority
+impl core::marker::UnsafeUnpin for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeAuthority
+#[non_exhaustive] pub enum vantadb::sdk::ScopeRetentionPolicy
+pub vantadb::sdk::ScopeRetentionPolicy::Archive
+pub vantadb::sdk::ScopeRetentionPolicy::Expire
+pub vantadb::sdk::ScopeRetentionPolicy::Keep
+impl core::clone::Clone for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeRetentionPolicy
+impl core::cmp::PartialEq for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeRetentionPolicy
+impl core::marker::StructuralPartialEq for vantadb::ScopeRetentionPolicy
+impl serde_core::ser::Serialize for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeRetentionPolicy
+impl core::marker::Send for vantadb::ScopeRetentionPolicy
+impl core::marker::Sync for vantadb::ScopeRetentionPolicy
+impl core::marker::Unpin for vantadb::ScopeRetentionPolicy
+impl core::marker::UnsafeUnpin for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeRetentionPolicy
+#[non_exhaustive] pub enum vantadb::sdk::ScopeTrust
+pub vantadb::sdk::ScopeTrust::Authoritative
+pub vantadb::sdk::ScopeTrust::Unverified
+pub vantadb::sdk::ScopeTrust::Verified
+impl core::clone::Clone for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeTrust
+impl core::cmp::PartialEq for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeTrust
+impl core::marker::StructuralPartialEq for vantadb::ScopeTrust
+impl serde_core::ser::Serialize for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeTrust
+impl core::marker::Send for vantadb::ScopeTrust
+impl core::marker::Sync for vantadb::ScopeTrust
+impl core::marker::Unpin for vantadb::ScopeTrust
+impl core::marker::UnsafeUnpin for vantadb::ScopeTrust
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeTrust
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeTrust
+#[non_exhaustive] pub enum vantadb::sdk::ScopeVisibility
+pub vantadb::sdk::ScopeVisibility::Org
+pub vantadb::sdk::ScopeVisibility::Private
+pub vantadb::sdk::ScopeVisibility::Public
+pub vantadb::sdk::ScopeVisibility::Team
+impl core::clone::Clone for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeVisibility
+impl core::cmp::PartialEq for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeVisibility
+impl core::marker::StructuralPartialEq for vantadb::ScopeVisibility
+impl serde_core::ser::Serialize for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeVisibility
+impl core::marker::Send for vantadb::ScopeVisibility
+impl core::marker::Sync for vantadb::ScopeVisibility
+impl core::marker::Unpin for vantadb::ScopeVisibility
+impl core::marker::UnsafeUnpin for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeVisibility
 pub enum vantadb::sdk::SearchProfileMode
 pub vantadb::sdk::SearchProfileMode::Hybrid
 pub vantadb::sdk::SearchProfileMode::Keyword
@@ -7405,6 +7510,115 @@ impl core::marker::Unpin for vantadb::MemoryRecord
 impl core::marker::UnsafeUnpin for vantadb::MemoryRecord
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryRecord
 impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryRecord
+pub struct vantadb::sdk::MemoryScope
+pub vantadb::sdk::MemoryScope::agent: alloc::string::String
+pub vantadb::sdk::MemoryScope::authority: vantadb::ScopeAuthority
+pub vantadb::sdk::MemoryScope::org: alloc::string::String
+pub vantadb::sdk::MemoryScope::owner: alloc::string::String
+pub vantadb::sdk::MemoryScope::principal: alloc::string::String
+pub vantadb::sdk::MemoryScope::project: alloc::string::String
+pub vantadb::sdk::MemoryScope::provenance: vantadb::MemoryScopeProvenance
+pub vantadb::sdk::MemoryScope::retention: vantadb::MemoryScopeRetention
+pub vantadb::sdk::MemoryScope::session: alloc::string::String
+pub vantadb::sdk::MemoryScope::task: alloc::string::String
+pub vantadb::sdk::MemoryScope::tenant: alloc::string::String
+pub vantadb::sdk::MemoryScope::trust: vantadb::ScopeTrust
+pub vantadb::sdk::MemoryScope::validity: vantadb::MemoryScopeValidity
+pub vantadb::sdk::MemoryScope::visibility: vantadb::ScopeVisibility
+pub vantadb::sdk::MemoryScope::writer: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScope
+impl core::cmp::PartialEq for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScope
+impl serde_core::ser::Serialize for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScope where vantadb::MemoryScope: core::default::Default
+pub fn vantadb::MemoryScope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScope
+impl core::marker::Send for vantadb::MemoryScope
+impl core::marker::Sync for vantadb::MemoryScope
+impl core::marker::Unpin for vantadb::MemoryScope
+impl core::marker::UnsafeUnpin for vantadb::MemoryScope
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScope
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScope
+pub struct vantadb::sdk::MemoryScopeProvenance
+pub vantadb::sdk::MemoryScopeProvenance::derived_from: alloc::vec::Vec<alloc::string::String>
+pub vantadb::sdk::MemoryScopeProvenance::source: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeProvenance
+impl core::cmp::PartialEq for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeProvenance
+impl serde_core::ser::Serialize for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeProvenance where vantadb::MemoryScopeProvenance: core::default::Default
+pub fn vantadb::MemoryScopeProvenance::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeProvenance
+impl core::marker::Send for vantadb::MemoryScopeProvenance
+impl core::marker::Sync for vantadb::MemoryScopeProvenance
+impl core::marker::Unpin for vantadb::MemoryScopeProvenance
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeProvenance
+pub struct vantadb::sdk::MemoryScopeRetention
+pub vantadb::sdk::MemoryScopeRetention::policy: vantadb::ScopeRetentionPolicy
+pub vantadb::sdk::MemoryScopeRetention::ttl_ms: core::option::Option<u64>
+impl core::clone::Clone for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeRetention
+impl core::cmp::PartialEq for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeRetention
+impl serde_core::ser::Serialize for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeRetention where vantadb::MemoryScopeRetention: core::default::Default
+pub fn vantadb::MemoryScopeRetention::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeRetention
+impl core::marker::Send for vantadb::MemoryScopeRetention
+impl core::marker::Sync for vantadb::MemoryScopeRetention
+impl core::marker::Unpin for vantadb::MemoryScopeRetention
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeRetention
+pub struct vantadb::sdk::MemoryScopeValidity
+pub vantadb::sdk::MemoryScopeValidity::invalid_at_ms: core::option::Option<u64>
+pub vantadb::sdk::MemoryScopeValidity::valid_at_ms: u64
+impl core::clone::Clone for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeValidity
+impl core::cmp::PartialEq for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeValidity
+impl serde_core::ser::Serialize for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeValidity where vantadb::MemoryScopeValidity: core::default::Default
+pub fn vantadb::MemoryScopeValidity::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeValidity
+impl core::marker::Send for vantadb::MemoryScopeValidity
+impl core::marker::Sync for vantadb::MemoryScopeValidity
+impl core::marker::Unpin for vantadb::MemoryScopeValidity
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeValidity
 pub struct vantadb::sdk::MemorySearchHit
 pub vantadb::sdk::MemorySearchHit::explanation: core::option::Option<vantadb::SearchExplanationHit>
 pub vantadb::sdk::MemorySearchHit::record: vantadb::MemoryRecord
@@ -10388,6 +10602,111 @@ impl core::marker::Unpin for vantadb::RuntimeProfile
 impl core::marker::UnsafeUnpin for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::UnwindSafe for vantadb::RuntimeProfile
+#[non_exhaustive] pub enum vantadb::ScopeAuthority
+pub vantadb::ScopeAuthority::Owner
+pub vantadb::ScopeAuthority::Reader
+pub vantadb::ScopeAuthority::Writer
+impl core::clone::Clone for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeAuthority
+impl core::cmp::PartialEq for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeAuthority
+impl core::marker::StructuralPartialEq for vantadb::ScopeAuthority
+impl serde_core::ser::Serialize for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeAuthority
+impl core::marker::Send for vantadb::ScopeAuthority
+impl core::marker::Sync for vantadb::ScopeAuthority
+impl core::marker::Unpin for vantadb::ScopeAuthority
+impl core::marker::UnsafeUnpin for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeAuthority
+#[non_exhaustive] pub enum vantadb::ScopeRetentionPolicy
+pub vantadb::ScopeRetentionPolicy::Archive
+pub vantadb::ScopeRetentionPolicy::Expire
+pub vantadb::ScopeRetentionPolicy::Keep
+impl core::clone::Clone for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeRetentionPolicy
+impl core::cmp::PartialEq for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeRetentionPolicy
+impl core::marker::StructuralPartialEq for vantadb::ScopeRetentionPolicy
+impl serde_core::ser::Serialize for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeRetentionPolicy
+impl core::marker::Send for vantadb::ScopeRetentionPolicy
+impl core::marker::Sync for vantadb::ScopeRetentionPolicy
+impl core::marker::Unpin for vantadb::ScopeRetentionPolicy
+impl core::marker::UnsafeUnpin for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeRetentionPolicy
+#[non_exhaustive] pub enum vantadb::ScopeTrust
+pub vantadb::ScopeTrust::Authoritative
+pub vantadb::ScopeTrust::Unverified
+pub vantadb::ScopeTrust::Verified
+impl core::clone::Clone for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeTrust
+impl core::cmp::PartialEq for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeTrust
+impl core::marker::StructuralPartialEq for vantadb::ScopeTrust
+impl serde_core::ser::Serialize for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeTrust
+impl core::marker::Send for vantadb::ScopeTrust
+impl core::marker::Sync for vantadb::ScopeTrust
+impl core::marker::Unpin for vantadb::ScopeTrust
+impl core::marker::UnsafeUnpin for vantadb::ScopeTrust
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeTrust
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeTrust
+#[non_exhaustive] pub enum vantadb::ScopeVisibility
+pub vantadb::ScopeVisibility::Org
+pub vantadb::ScopeVisibility::Private
+pub vantadb::ScopeVisibility::Public
+pub vantadb::ScopeVisibility::Team
+impl core::clone::Clone for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeVisibility
+impl core::cmp::PartialEq for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeVisibility
+impl core::marker::StructuralPartialEq for vantadb::ScopeVisibility
+impl serde_core::ser::Serialize for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeVisibility
+impl core::marker::Send for vantadb::ScopeVisibility
+impl core::marker::Sync for vantadb::ScopeVisibility
+impl core::marker::Unpin for vantadb::ScopeVisibility
+impl core::marker::UnsafeUnpin for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeVisibility
 pub enum vantadb::StorageTier
 pub vantadb::StorageTier::Cold
 pub vantadb::StorageTier::Hot
@@ -11288,6 +11607,115 @@ impl core::marker::Unpin for vantadb::MemoryRecord
 impl core::marker::UnsafeUnpin for vantadb::MemoryRecord
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryRecord
 impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryRecord
+pub struct vantadb::MemoryScope
+pub vantadb::MemoryScope::agent: alloc::string::String
+pub vantadb::MemoryScope::authority: vantadb::ScopeAuthority
+pub vantadb::MemoryScope::org: alloc::string::String
+pub vantadb::MemoryScope::owner: alloc::string::String
+pub vantadb::MemoryScope::principal: alloc::string::String
+pub vantadb::MemoryScope::project: alloc::string::String
+pub vantadb::MemoryScope::provenance: vantadb::MemoryScopeProvenance
+pub vantadb::MemoryScope::retention: vantadb::MemoryScopeRetention
+pub vantadb::MemoryScope::session: alloc::string::String
+pub vantadb::MemoryScope::task: alloc::string::String
+pub vantadb::MemoryScope::tenant: alloc::string::String
+pub vantadb::MemoryScope::trust: vantadb::ScopeTrust
+pub vantadb::MemoryScope::validity: vantadb::MemoryScopeValidity
+pub vantadb::MemoryScope::visibility: vantadb::ScopeVisibility
+pub vantadb::MemoryScope::writer: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScope
+impl core::cmp::PartialEq for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScope
+impl serde_core::ser::Serialize for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScope where vantadb::MemoryScope: core::default::Default
+pub fn vantadb::MemoryScope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScope
+impl core::marker::Send for vantadb::MemoryScope
+impl core::marker::Sync for vantadb::MemoryScope
+impl core::marker::Unpin for vantadb::MemoryScope
+impl core::marker::UnsafeUnpin for vantadb::MemoryScope
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScope
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScope
+pub struct vantadb::MemoryScopeProvenance
+pub vantadb::MemoryScopeProvenance::derived_from: alloc::vec::Vec<alloc::string::String>
+pub vantadb::MemoryScopeProvenance::source: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeProvenance
+impl core::cmp::PartialEq for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeProvenance
+impl serde_core::ser::Serialize for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeProvenance where vantadb::MemoryScopeProvenance: core::default::Default
+pub fn vantadb::MemoryScopeProvenance::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeProvenance
+impl core::marker::Send for vantadb::MemoryScopeProvenance
+impl core::marker::Sync for vantadb::MemoryScopeProvenance
+impl core::marker::Unpin for vantadb::MemoryScopeProvenance
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeProvenance
+pub struct vantadb::MemoryScopeRetention
+pub vantadb::MemoryScopeRetention::policy: vantadb::ScopeRetentionPolicy
+pub vantadb::MemoryScopeRetention::ttl_ms: core::option::Option<u64>
+impl core::clone::Clone for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeRetention
+impl core::cmp::PartialEq for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeRetention
+impl serde_core::ser::Serialize for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeRetention where vantadb::MemoryScopeRetention: core::default::Default
+pub fn vantadb::MemoryScopeRetention::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeRetention
+impl core::marker::Send for vantadb::MemoryScopeRetention
+impl core::marker::Sync for vantadb::MemoryScopeRetention
+impl core::marker::Unpin for vantadb::MemoryScopeRetention
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeRetention
+pub struct vantadb::MemoryScopeValidity
+pub vantadb::MemoryScopeValidity::invalid_at_ms: core::option::Option<u64>
+pub vantadb::MemoryScopeValidity::valid_at_ms: u64
+impl core::clone::Clone for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeValidity
+impl core::cmp::PartialEq for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeValidity
+impl serde_core::ser::Serialize for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeValidity where vantadb::MemoryScopeValidity: core::default::Default
+pub fn vantadb::MemoryScopeValidity::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeValidity
+impl core::marker::Send for vantadb::MemoryScopeValidity
+impl core::marker::Sync for vantadb::MemoryScopeValidity
+impl core::marker::Unpin for vantadb::MemoryScopeValidity
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeValidity
 pub struct vantadb::MemorySearchHit
 pub vantadb::MemorySearchHit::explanation: core::option::Option<vantadb::SearchExplanationHit>
 pub vantadb::MemorySearchHit::record: vantadb::MemoryRecord

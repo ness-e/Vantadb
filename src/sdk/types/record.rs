@@ -921,6 +921,214 @@ impl Default for MemoryExportLine {
     }
 }
 
+// ---------------------------------------------------------------------------
+// MEMG-25: multi-level memory scope (spec: docs/api/memory-scopes.md)
+// ---------------------------------------------------------------------------
+
+/// Default `agent` coordinate of a [`MemoryScope`]: matches the
+/// `ProfileIsolation.agent_id` default (`"default"`) used by vanta-memory.
+fn default_scope_agent() -> String {
+    "default".to_string()
+}
+
+/// Multi-level scope descriptor for memory records and queries (MEMG-25,
+/// spec: `docs/api/memory-scopes.md`).
+///
+/// A **pure descriptor**: it says where a record belongs (tenant → org →
+/// project → principal → agent → session → task) and carries advisory
+/// visibility/trust/authority/provenance/validity/retention/owner/writer
+/// coordinates. The engine stores and echoes it; it does **not** gate reads or
+/// writes on it until MGR-04 / FIND-301. It never alters identity: a record is
+/// still addressed by `memory_node_id(namespace, key)`.
+///
+/// It complements, and does not replace, the isolation types it maps onto
+/// (all in vanta-memory):
+/// - `RecallScope` (`Session`/`Agent`/`Team`) is the cross-session *reach* of
+///   the L1 recall pool that a host derives from [`Self::session`] /
+///   [`Self::agent`].
+/// - `ProfileIsolation` (`team_id`, `agent_id`) is the L2/L3 tenancy;
+///   [`Self::agent`] shares its `"default"` default.
+/// - `InjectionPolicy` + `RecallGovernance` are the real injection ACL;
+///   [`Self::visibility`] / [`Self::trust`] are advisory inputs, never a
+///   permission.
+///
+/// Wire: a flat JSON object under the `scope` key (unknown keys ignored,
+/// missing keys take the defaults below). Every field is additive and
+/// defaulted, so a legacy record reads as an all-defaults scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScope {
+    /// Top isolation root. Empty = unset. Maps to the namespace root by
+    /// convention (`{tenant}/...`).
+    pub tenant: String,
+    /// One level below tenant. Empty = tenant scope.
+    pub org: String,
+    /// One level below org. Empty = org scope.
+    pub project: String,
+    /// `user:{id}` / `service:{id}`. Empty = unattributed (legacy records).
+    pub principal: String,
+    /// Agent within the principal. Defaults to `"default"` (the
+    /// `ProfileIsolation.agent_id` default).
+    pub agent: String,
+    /// Session key (L1 `l1/<session>` semantics). Empty = none.
+    pub session: String,
+    /// Host task id. Empty = outside any task.
+    pub task: String,
+    /// Advisory reach. Never a permission: the ACL is `InjectionPolicy`.
+    pub visibility: ScopeVisibility,
+    /// Advisory trust of the content. Feeds future ranking (FIND-320),
+    /// never gates injection.
+    pub trust: ScopeTrust,
+    /// The writer's declared standing, not a permission.
+    pub authority: ScopeAuthority,
+    /// Lineage coordinates (mirrors the MEMG-03 edges).
+    pub provenance: MemoryScopeProvenance,
+    /// Valid-time window (mirrors the v2 record fields, ADR-046 §D3).
+    pub validity: MemoryScopeValidity,
+    /// Advisory retention. No sweeper reads it yet.
+    pub retention: MemoryScopeRetention,
+    /// Owning principal. Empty = unowned.
+    pub owner: String,
+    /// Last writer. Empty = unknown (legacy).
+    pub writer: String,
+}
+
+impl Default for MemoryScope {
+    fn default() -> Self {
+        Self {
+            tenant: String::new(),
+            org: String::new(),
+            project: String::new(),
+            principal: String::new(),
+            agent: default_scope_agent(),
+            session: String::new(),
+            task: String::new(),
+            visibility: ScopeVisibility::default(),
+            trust: ScopeTrust::default(),
+            authority: ScopeAuthority::default(),
+            provenance: MemoryScopeProvenance::default(),
+            validity: MemoryScopeValidity::default(),
+            retention: MemoryScopeRetention::default(),
+            owner: String::new(),
+            writer: String::new(),
+        }
+    }
+}
+
+/// Lineage coordinates of a [`MemoryScope`] (MEMG-25): the serialized mirror
+/// of the MEMG-03 lineage edges.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScopeProvenance {
+    /// Namespace (or URI) the content came from. Empty = unknown.
+    pub source: String,
+    /// Parent keys this record derives from (same shape as
+    /// [`MemoryRecord::derived_from`]).
+    pub derived_from: Vec<String>,
+}
+
+/// Valid-time window of a [`MemoryScope`] (MEMG-25): mirrors the v2 record
+/// [`MemoryRecord::valid_at_ms`] / [`MemoryRecord::invalid_at_ms`] fields
+/// (ADR-046 §D3). `invalid_at_ms = None` is open-ended; `valid_at_ms = 0` is
+/// the "unset" sentinel of the v1 boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScopeValidity {
+    /// Start of the window, inclusive (unix ms).
+    pub valid_at_ms: u64,
+    /// End of the window, exclusive (unix ms); `None` = open.
+    pub invalid_at_ms: Option<u64>,
+}
+
+/// Advisory retention of a [`MemoryScope`] (MEMG-25): no sweeper reads it yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScopeRetention {
+    /// Declared time-to-live in ms; `None` = no expiry declared.
+    pub ttl_ms: Option<u64>,
+    /// What the host intends to do when the TTL elapses.
+    pub policy: ScopeRetentionPolicy,
+}
+
+impl Default for MemoryScopeRetention {
+    fn default() -> Self {
+        Self {
+            ttl_ms: None,
+            policy: ScopeRetentionPolicy::Keep,
+        }
+    }
+}
+
+/// Advisory visibility of a [`MemoryScope`] (MEMG-25). Never a permission: the
+/// injection ACL is `InjectionPolicy` in vanta-memory.
+///
+/// `#[non_exhaustive]`: the vocabulary may grow without a breaking change
+/// (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeVisibility {
+    /// Only the writer's own scope (default).
+    #[default]
+    Private,
+    /// The writer's team.
+    Team,
+    /// The whole organization.
+    Org,
+    /// Anyone who can read the namespace.
+    Public,
+}
+
+/// Advisory trust class of a [`MemoryScope`] (MEMG-25): feeds future ranking
+/// (FIND-320), never gates injection (`InjectionPolicy` decides that).
+///
+/// `#[non_exhaustive]`: the vocabulary may grow (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeTrust {
+    /// Declared but not verified (default).
+    #[default]
+    Unverified,
+    /// Verified by the host.
+    Verified,
+    /// Authoritative source for its subject.
+    Authoritative,
+}
+
+/// The writer's declared standing in a [`MemoryScope`] (MEMG-25): a
+/// declaration, not a permission.
+///
+/// `#[non_exhaustive]`: the vocabulary may grow (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeAuthority {
+    /// Owns the scoped data.
+    Owner,
+    /// Writes into the scope (default).
+    #[default]
+    Writer,
+    /// Reads only.
+    Reader,
+}
+
+/// Advisory retention policy of a [`MemoryScope`] (MEMG-25).
+///
+/// `#[non_exhaustive]`: the vocabulary may grow (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeRetentionPolicy {
+    /// Keep until explicitly removed (default).
+    #[default]
+    Keep,
+    /// Expire when the TTL elapses.
+    Expire,
+    /// Archive instead of deleting.
+    Archive,
+}
+
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
@@ -1565,5 +1773,167 @@ mod tests {
             err,
             crate::error::Error::Validation { ref field, .. } if field == "filter_any"
         ));
+    }
+
+    // ---- MEMG-25: MemoryScope (spec: docs/api/memory-scopes.md) ----
+
+    /// Every field set, mirroring the spec's example object.
+    fn full_scope() -> MemoryScope {
+        MemoryScope {
+            tenant: "acme".into(),
+            org: "atlas".into(),
+            project: "ego-desktop".into(),
+            principal: "user:ada".into(),
+            agent: "sub-ego-3".into(),
+            session: "sess-9f2".into(),
+            task: "task-51".into(),
+            visibility: ScopeVisibility::Team,
+            trust: ScopeTrust::Verified,
+            authority: ScopeAuthority::Owner,
+            provenance: MemoryScopeProvenance {
+                source: "l1/sess-9f2".into(),
+                derived_from: vec!["ns:parent".into()],
+            },
+            validity: MemoryScopeValidity {
+                valid_at_ms: 1_760_572_800_000,
+                invalid_at_ms: None,
+            },
+            retention: MemoryScopeRetention {
+                ttl_ms: Some(86_400_000),
+                policy: ScopeRetentionPolicy::Expire,
+            },
+            owner: "user:ada".into(),
+            writer: "sub-ego-3".into(),
+        }
+    }
+
+    #[test]
+    fn memory_scope_defaults_match_the_spec_table() {
+        let scope = MemoryScope::default();
+        assert_eq!(scope.tenant, "");
+        assert_eq!(scope.org, "");
+        assert_eq!(scope.project, "");
+        assert_eq!(scope.principal, "");
+        assert_eq!(
+            scope.agent, "default",
+            "matches the ProfileIsolation.agent_id default"
+        );
+        assert_eq!(scope.session, "");
+        assert_eq!(scope.task, "");
+        assert_eq!(scope.visibility, ScopeVisibility::Private);
+        assert_eq!(scope.trust, ScopeTrust::Unverified);
+        assert_eq!(scope.authority, ScopeAuthority::Writer);
+        assert_eq!(scope.provenance, MemoryScopeProvenance::default());
+        assert_eq!(scope.validity.valid_at_ms, 0);
+        assert_eq!(scope.validity.invalid_at_ms, None);
+        assert_eq!(scope.retention.ttl_ms, None);
+        assert_eq!(scope.retention.policy, ScopeRetentionPolicy::Keep);
+        assert_eq!(scope.owner, "");
+        assert_eq!(scope.writer, "");
+    }
+
+    #[test]
+    fn memory_scope_json_roundtrips_every_field() {
+        let scope = full_scope();
+        let json = serde_json::to_string(&scope).expect("scope serializes");
+        let back: MemoryScope = serde_json::from_str(&json).expect("scope parses");
+        assert_eq!(back, scope);
+    }
+
+    #[test]
+    fn memory_scope_missing_keys_take_defaults_and_unknown_keys_are_ignored() {
+        // Wire rule: missing keys take the defaults (no sparse-map special
+        // cases); unknown keys are ignored (forward compatibility).
+        let back: MemoryScope = serde_json::from_str("{}").expect("empty scope parses");
+        assert_eq!(back, MemoryScope::default());
+
+        let partial: MemoryScope =
+            serde_json::from_str(r#"{"tenant":"acme","future_field":{"nested":1}}"#)
+                .expect("partial scope parses");
+        assert_eq!(partial.tenant, "acme");
+        assert_eq!(partial.agent, "default");
+        assert_eq!(partial.visibility, ScopeVisibility::Private);
+        assert_eq!(partial.retention.policy, ScopeRetentionPolicy::Keep);
+    }
+
+    #[test]
+    fn memory_scope_wire_is_a_flat_object_with_the_spec_fields() {
+        // The scope itself is flat: only provenance/validity/retention nest.
+        // No identity field ever appears here (identity stays
+        // memory_node_id(namespace, key)).
+        let json = serde_json::to_value(full_scope()).expect("scope to json");
+        let object = json.as_object().expect("scope is a JSON object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "agent",
+                "authority",
+                "org",
+                "owner",
+                "principal",
+                "project",
+                "provenance",
+                "retention",
+                "session",
+                "task",
+                "tenant",
+                "trust",
+                "validity",
+                "visibility",
+                "writer",
+            ]
+        );
+        assert!(!object.contains_key("node_id"));
+        assert!(!object.contains_key("memory_node_id"));
+    }
+
+    /// Asserts the wire string and the parse roundtrip of one enum value.
+    fn assert_wire_roundtrip<T>(value: T, wire: &str)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(serde_json::to_string(&value).expect("serialize enum"), wire);
+        let back: T = serde_json::from_str(wire).expect("parse wire back");
+        assert_eq!(back, value);
+    }
+
+    #[test]
+    fn memory_scope_enums_use_lowercase_wire_and_reject_unknown_tokens() {
+        assert_wire_roundtrip(ScopeVisibility::Private, "\"private\"");
+        assert_wire_roundtrip(ScopeVisibility::Team, "\"team\"");
+        assert_wire_roundtrip(ScopeVisibility::Org, "\"org\"");
+        assert_wire_roundtrip(ScopeVisibility::Public, "\"public\"");
+        assert_wire_roundtrip(ScopeTrust::Unverified, "\"unverified\"");
+        assert_wire_roundtrip(ScopeTrust::Verified, "\"verified\"");
+        assert_wire_roundtrip(ScopeTrust::Authoritative, "\"authoritative\"");
+        assert_wire_roundtrip(ScopeAuthority::Owner, "\"owner\"");
+        assert_wire_roundtrip(ScopeAuthority::Writer, "\"writer\"");
+        assert_wire_roundtrip(ScopeAuthority::Reader, "\"reader\"");
+        assert_wire_roundtrip(ScopeRetentionPolicy::Keep, "\"keep\"");
+        assert_wire_roundtrip(ScopeRetentionPolicy::Expire, "\"expire\"");
+        assert_wire_roundtrip(ScopeRetentionPolicy::Archive, "\"archive\"");
+
+        // Unknown tokens and non-lowercase casing are rejected at parse time,
+        // never inferred (spec §Wire rules).
+        assert!(serde_json::from_str::<ScopeVisibility>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeTrust>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeAuthority>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeRetentionPolicy>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeVisibility>("\"Team\"").is_err());
+        assert!(serde_json::from_str::<ScopeTrust>("\"Verified\"").is_err());
+        assert!(serde_json::from_str::<ScopeAuthority>("\"Owner\"").is_err());
+        assert!(serde_json::from_str::<ScopeRetentionPolicy>("\"Keep\"").is_err());
+
+        // Nested objects are defaulted field by field too.
+        let nested: MemoryScope = serde_json::from_str(
+            r#"{"retention":{"policy":"expire"},"validity":{"valid_at_ms":5}}"#,
+        )
+        .expect("partial nested scope parses");
+        assert_eq!(nested.retention.ttl_ms, None);
+        assert_eq!(nested.retention.policy, ScopeRetentionPolicy::Expire);
+        assert_eq!(nested.validity.valid_at_ms, 5);
+        assert_eq!(nested.validity.invalid_at_ms, None);
     }
 }
