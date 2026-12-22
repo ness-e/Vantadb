@@ -10,7 +10,7 @@ tags: [vantadb, memory, pruning, entropy, benchmark]
 
 > **Origen:** `NOT-04` del Backlog (Bloque 4 §3.2; inspirado en REMem ICLR 2026 y
 > MemGPT). Ejecutado en el plan `2026-12-21-batch-02-media-y-harness.md`, Task 9.
-> Task file: [NOT-04](../tasks/NOT-04.md).
+> Task file: [NOT-04](../tasks/complete/NOT-04.md).
 
 ## Qué existe hoy (verificado contra el código, no contra la fila)
 
