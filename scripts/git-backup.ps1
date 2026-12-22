@@ -12,8 +12,10 @@
     git fetch <bundle> develop:refs/heads/develop
 .PARAMETER Dest
   Destination directory. Default: $HOME\VantaDB-Backups (outside the repo).
-  Prefer an external or synced private folder: a backup on the same disk as the
-  repo shares its single point of failure (plan HARD-03 pre-mortem F1).
+  The DEFAULT is refused when it lands on the repo's own volume — pass -Dest
+  to an external or synced private folder; an explicit -Dest on the same
+  volume only warns. A backup on the same disk as the repo shares its single
+  point of failure (DIST-07, plan HARD-03 pre-mortem F1).
 .PARAMETER Keep
   Number of bundles to keep in Dest (newest first). Default: 7.
 .EXAMPLE
@@ -60,8 +62,13 @@ if (($destFull + $sep).StartsWith($root + $sep, [System.StringComparison]::Ordin
   Write-Warning "Destination is inside the repo tree (git-ignored): $destFull"
 }
 
-# Pre-mortem F1: same volume as the repo = single point of failure (non-blocking).
+# Pre-mortem F1: same volume as the repo = single point of failure. The DEFAULT
+# destination is refused there (DIST-07 policy); an explicit -Dest only warns.
+# $PSBoundParameters: an explicit -Dest is a deliberate choice, the default is not.
 if ([System.IO.Path]::GetPathRoot($destFull) -eq [System.IO.Path]::GetPathRoot($root)) {
+  if (-not $PSBoundParameters.ContainsKey('Dest')) {
+    Stop-Backup "Default destination is on the repo's own volume: $destFull — pass -Dest <external or synced folder> (a same-volume backup shares the repo's single point of failure)."
+  }
   Write-Warning "Same volume as the repo — a disk failure loses both. Prefer an external or synced private folder."
 }
 
