@@ -386,6 +386,11 @@ assert_eq!(report.clusters[0].canonical, "usr-1");
 Entity fields can be mapped to signals with `signals_from_fields(&fields, &map)`
 (`FieldValue::String` for text kinds, `FieldValue::ListFloat` for embeddings).
 
+The report is the resolved view: `LinkReport::canonical_of(member)` returns the
+cluster's canonical id for a resolved member (the canonical maps to itself), or
+`None` for unresolved ids (singletons, review-band-only pairs, unknown ids) —
+the primitive for canonicalizing mentions (`.unwrap_or(member)` for identity).
+
 ### Opt-in RRF entity boost
 
 `EntityBoost` maps fused-record identities `(namespace, key)` to a cluster label

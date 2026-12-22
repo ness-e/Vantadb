@@ -2676,6 +2676,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::entity::linking::LinkEnti
 pub struct vantadb::entity::linking::LinkReport
 pub vantadb::entity::linking::LinkReport::clusters: alloc::vec::Vec<vantadb::entity::linking::LinkCluster>
 pub vantadb::entity::linking::LinkReport::decisions: alloc::vec::Vec<vantadb::entity::linking::LinkDecision>
+impl vantadb::entity::linking::LinkReport
+pub fn vantadb::entity::linking::LinkReport::canonical_of(&self, &str) -> core::option::Option<&str>
 impl core::clone::Clone for vantadb::entity::linking::LinkReport
 pub fn vantadb::entity::linking::LinkReport::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::entity::linking::LinkReport

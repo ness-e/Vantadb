@@ -356,6 +356,24 @@ pub struct LinkReport {
     pub clusters: Vec<LinkCluster>,
 }
 
+impl LinkReport {
+    /// Canonical id of `member`: the [`LinkCluster::canonical`] of the cluster
+    /// that contains it, or `None` when the id was not resolved into a cluster
+    /// (singleton, review-band-only, or unknown id).
+    ///
+    /// For reports produced by [`link_entities`] the canonical is always a
+    /// cluster member, so the mapping is idempotent:
+    /// `canonical_of(canonical_of(x).unwrap()) == canonical_of(x)`.
+    /// Callers wanting identity for unresolved ids use `.unwrap_or(member)`.
+    /// Deterministic and allocation-free (linear scan over sorted clusters).
+    pub fn canonical_of(&self, member: &str) -> Option<&str> {
+        self.clusters
+            .iter()
+            .find(|cluster| cluster.members.iter().any(|m| m == member))
+            .map(|cluster| cluster.canonical.as_str())
+    }
+}
+
 // ── Scoring ──
 
 /// Compare one candidate pair and return `(bits, contributions)`.
@@ -546,6 +564,10 @@ fn verdict_for(bits: f32, config: &LinkConfig) -> LinkVerdict {
 
 // ── Linking + clustering ──
 
+// ponytail: link_entities compares all pairs, O(n^2), no blocking/top-K. OK to
+// ~1k entities (cost table in the spec, section 6); upgrade path = exact-key
+// blocking or vector-first top-K behind LinkConfig, which needs a before/after
+// bench (Regla 9). See docs/dev/research/mgr-05-entity-resolution.md section 6.
 /// Link every candidate pair with the given configuration and manual marks.
 ///
 /// Pairs scoring at or above `auto_link_bits` merge their endpoints; pairs in
