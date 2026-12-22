@@ -39,7 +39,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1114 | 0 | `docs/dev/avance/activo/core-engine.md`, `docs/dev/Backlog.md` | — | `cargo nextest run --profile audit -p vantadb --test sdk_serialization --test proptest_serialization_roundtrip` | `docs/dev/tasks/FIND-1114.md` | 4h | 🟢 | 🟠 P2 | 🟩 | ✅ COMPLETED |
 | FIND-1115 | 0 | `.github/workflows/release.yml`, `.github/workflows/ci-gate.yml` | FIND-1114 | `gh api "repos/ness-e/Vantadb/commits/<tag-sha>/check-runs?per_page=100&filter=latest"` evaluado contra REQUIRED de `ci-gate.yml` (política EST-03) → exit 0 | `docs/dev/tasks/FIND-1115.md` | 2d | 🟡 | 🟠 Alta | 🟨 | ✅ COMPLETED |
 | FIND-1118 | 0 | `src/storage/engine/maintenance.rs` | — | `cargo nextest run --profile audit -p vantadb --features failpoints --ignore-default-filter -E 'binary(durability_recovery) or binary(chaos_integrity) or binary(wal_resilience)'` (corregido 2026-12-21: el `-E 'test(durability_recovery) or …'` original no selecciona los binarios — 0 tests, exit 4; ver Task 3 Notas) | `docs/dev/tasks/FIND-1118.md` | 2d | 🟡 | 🟠 Alta | 🟥 | ✅ COMPLETED |
-| FIND-1119 | 0 | `docs/user/guide/getting-started.md` | — | `node scripts/docs/check-doc-examples.mjs --max-missing=0` | `docs/dev/tasks/FIND-1119.md` | 1d | 🟢 | 🟠 Alta | 🟩 | ⬜ PENDING |
+| FIND-1119 | 0 | `docs/user/guide/getting-started.md` | — | `node scripts/docs/check-doc-examples.mjs --max-missing=0` | `docs/dev/tasks/FIND-1119.md` | 1d | 🟢 | 🟠 Alta | 🟩 | ✅ COMPLETED |
 | MGR-01 | 0 | `docs/dev/architecture/adr/ADR-0070-governance-placement.md` | — | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-01.md` | 3d | 🟡 | 🔴 Alta | 🟨 | ⬜ PENDING |
 | FIND-1117 | 1 | `docs/dev/workflow/PUBLISH.md`, `.opencode/AGENTS.md`, `AGENTS.md` | FIND-1115 | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `markdownlint-cli2 "docs/**/*.md"` | `docs/dev/tasks/FIND-1117.md` | 2d | 🟡 | 🟠 P1 | 🟩 | ⬜ PENDING |
 | MGR-02 | 1 | `.github/CONTRIBUTING.md`, `docs/dev/Backlog.md` | MGR-01 | `node scripts/docs/check-docs.mjs` (+ si se añade gate de marcas: script con `--self-test`) | `docs/dev/tasks/MGR-02.md` | 1d | 🟡 | 🔴 Alta | 🟩 | ⬜ PENDING |
@@ -77,7 +77,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 ### Task 2: FIND-1115 — CI verde en el commit del tag de release
 
-- **Task file:** [FIND-1115](../tasks/FIND-1115.md)
+- **Task file:** [FIND-1115](../tasks/complete/FIND-1115.md)
 - **Verificación real:** ✅ CÓDIGO-REAL con matiz — no existe gate: `release.yml:6-8` dispara en `push: main` y `:49-53` deja que release-plz cree el tag sin mirar CI; el único gate reutilizable (`ci-gate.yml`) solo lo llaman `nightly.yml:101` y `certification.yml:96`, y mide HEAD de main (`ci-gate.yml:44`).
 - **Medición:** `gh run list --branch develop --limit 25` → rojos residuales hoy: `CI: Fleet` (run 50864848188), `CI: Rust` (50856764134, 51m44s).
 - **Gate Justificación:** el mecanismo exacto ya existe (`ci-gate.yml:46-67`, 19 contextos REQUIRED + EST-03); solo falta invocarlo sobre el SHA taggeado.
@@ -130,8 +130,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟠×🟡 | drift spec↔doc | copiar de `docs/api/PYTHON_SDK.md` (canónico) | revisión |
   | 🟢×🔴 | doc equivocado | ruta exacta `docs/user/guide/getting-started.md` | pre-commit |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | corregir ejemplos | pendiente | check-doc-examples |
-- **Notas:** PYTHON_SDK.md ya es correcto (`:37,:104,:341,:654`); gate compartido con FIND-263 (cerrada). **SKILLS_CARGADAS:** `documentation-skill`, `source-driven-development`, `writing-guidelines`.
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | baseline (pre-fix) | 1 missing `:42`, 4/4 grupos fallan en runtime | check-doc-examples + sondas | · | 2 | corregir 5 zonas + versión `:29` | formas viejas → 0 hits | edición + PYTHON_SDK.md canónico | · | 3 | checker + sonda de bloques del doc | EXIT=0; 3/3 blocks OK (antes EXIT=1) | check-doc-examples + find1119-run-doc.py | · | 4 | fix `text_query` sin stemming (`theme preference` → 0 hits → `dark monochrome theme` → 1 hit) | búsqueda real con resultado | sonda probe4 | · | 5 | docs gates (2 fixes propios: frontmatter task file + link plan → `complete/`) | LINKS/DOCS/GENINDEX = 0/0/0 | check-links, check-docs, gen-index | · | 6 | review P2-01 agente distinto (3 rondas) | CHANGES→CHANGES→**APPROVE**, premisa confirmada, 5 findings aplicados | vanta-review-find1119 (deepseek, modelo distinto) | · | 7 | OCR | 0 reviewable (docs-only), 0 Critical/High | ocr-review.ps1 |
+- **Notas:** PYTHON_SDK.md ya es correcto (`:37,:104,:341,:654`); gate compartido con FIND-263 (cerrada). Deuda registrada: `PYTHON_SDK.md:657-672` (forget con `key=`/`filters=`/`reason=`) tiene drift → FIND futuro, fuera de zona. Review halló prosa falsa post-fix (soft-forget «instantly hiding» — refutado por sonda: sigue visible por default, `exclude_superseded=True` lo oculta) y terminología imprecisa («tombstone» vs `invalid_at_ms`, `src/sdk/api/memory.rs:3021`). **SKILLS_CARGADAS:** `documentation-skill`, `source-driven-development`, `writing-guidelines`.
 
 ### Task 5: MGR-01 — ADR de placement de gobernanza (dónde vive cada dimensión)
 
