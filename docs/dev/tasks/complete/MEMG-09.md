@@ -144,8 +144,8 @@ MGR (preguntas al owner), sin reimplementar `code_files` (FIND-1030/1072) ni rea
 
 ### Step 6: Cierre
 - **Archivos:** `docs/dev/Backlog.md` (fila retirada), `docs/dev/avance/activo/vanta-memory.md` (registro), task file → `complete/`
-- **Acción:** `skill progreso` + commit local con `dev-tools/git-commit-isolated.ps1`
-- **Verify:** `git show --stat HEAD` solo con rutas de esta tarea
+- **Acción:** `skill progreso` + commit local con el patrón de índice privado (`GIT_INDEX_FILE` temporal → `git read-tree HEAD` → `git add <rutas>` → `git commit`): el helper `git-commit-isolated.ps1` regenera `docs/index.md` desde el worktree (hornea los movimientos no commiteados de otros carriles) y su hook `actionlint` colgó (`SKIP=actionlint`, documentado en el hook)
+- **Verify:** `git show --stat HEAD` solo con rutas de esta tarea ✅ (`97d28ec9a`, 4 archivos)
 - **Estado:** ✅ DONE (fila retirada, avance registrado, commit en este cierre)
 
 ## Dependencias
@@ -172,4 +172,5 @@ MGR (preguntas al owner), sin reimplementar `code_files` (FIND-1030/1072) ni rea
 - OCR delegation: `pwsh dev-tools/ocr-review.ps1` → 0 reviewable / 12 total (`.md` = `unsupported_ext`); 0 Critical/High.
 - La fila del plan cita `docs/dev/tasks/MEMG-09.md`; el archivo vive en `complete/` porque la tarea cerró. Es la resolución documentada de AGENTS.md (`tasks/<ID>.md` → `docs/dev/tasks/<ID>.md`, si no existe `complete/<ID>.md` → `closed/<ID>.md`), no un path roto: el plan file no se edita desde acá (zona compartida, WIP de otros carriles).
 - Release N/A: la fila es investigación/spec; no cambia artefactos publicables.
+- Commit `97d28ec9a` creado con el patrón manual de índice privado (`pipeline-full.md` §Cierre lo manda cuando el helper no sirve): el helper regeneraba `docs/index.md` desde el worktree y horneaba los movimientos no commiteados de otros carriles (FIND-921 cubre untracked-nuevos, no tracked-borrados); `docs/index.md` y `llms.txt` quedaron sin cambios.
 - **Context Save Point:** todo el trabajo está en `docs/dev/research/mgr-23-24-memoria-proyecto.md` §9, este task file, la fila retirada del Backlog y la entrada de avance. Nada pendiente.
