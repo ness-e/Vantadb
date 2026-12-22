@@ -18,10 +18,10 @@ id: MGR-07
 - **Turns estimados:** 20
 - **Medición:** `git cat-file -e 29d1eefbe^:docs/dev/research/archive/Investigacion-plan.md` → exit 0 · `git cat-file -e HEAD:docs/dev/research/archive/Investigacion-plan.md` → exit 128
 - **Creado:** 2026-12-22T18:00
-- **last-synced:** 2026-12-22T18:40
-- **Estado (task status):** ⏳ IN PROGRESS
+- **last-synced:** 2026-12-22T19:10
+- **Estado (task status):** ✅ COMPLETED
 - **Incógnitas (uphill):** 0 abiertas (modelo único y las 4 patas de curación resueltos en la spec)
-- **Pendientes (downhill):** 1 step (verify full + review + cierre)
+- **Pendientes (downhill):** 0 steps
 
 ## Blast Radius
 
@@ -72,9 +72,9 @@ id: MGR-07
 | Campo recitation (MCP) | ← fuente en este task file |
 |------------------------|----------------------------|
 | `activeGoal` | Encabezado + Contrato |
-| `lastAction` | Step 4 ✅ |
+| `lastAction` | Step 4 ✅: verify full (contrato 10/10 + 5/5, lib 500/500, fmt/clippy 0, docs coverage 0 gaps) + review P2-01 approve + commit `818f67d0c` |
 | `result` | `OK` |
-| `nextAction` | ninguna — tarea cerrada; la fila del Backlog se retira en el cierre |
+| `nextAction` | ninguna — tarea cerrada; MGR-09 (wave 1) no depende de esta |
 | `contract` | `## Contrato` + `## Invariantes de dominio` |
 | `nextTask` | MGR-09 |
 
@@ -87,7 +87,7 @@ id: MGR-07
 | Nivel | Gate | Estado |
 |-------|------|--------|
 | **Task** | Contrato (dos nextest) + spec de curación con las 4 patas decididas + tests del slice | ✅ |
-| **Commit** | Local, atómico, conventional con ID, índice aislado + `-ExpectPresent` | ✅ commit local de cierre (hash en el RESULTADO) |
+| **Commit** | Local, atómico, conventional con ID, índice aislado + `-ExpectPresent` | ✅ `818f67d0c` (verificado por contenido: 3 expectativas contra los blobs) |
 | **Release** | N/A — sin cambio de wire ni de API pública | N/A |
 
 ## Herramientas necesarias
@@ -147,8 +147,12 @@ id: MGR-07
 ### Step 4: Verify full + review + cierre
 - **Archivos:** contrato + Backlog/plan (bookkeeping)
 - **Acción:** correr el contrato (dos suites), fmt/clippy, docs gates, re-medición de la premisa, review P2-01 con `vanta-review`, commit local aislado y recitation.
-- **Verify:** `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `cargo nextest run --profile audit -p vantadb --test skills_smoke`
-- **Estado:** ⬜ PENDING
+- **Verify:** `cargo nextest run --profile audit -p vanta-memory --test skill_extract` → 10/10 · `cargo nextest run --profile audit -p vantadb --test skills_smoke` → 5/5 · `cargo nextest run --profile audit -p vanta-memory --lib` → 500/500 · fmt/clippy 0 · `validate-docs-coverage.ps1` → 0 gaps · premisa re-medida: 0 / 128 sin cambio
+- **Estado:** ✅ COMPLETED
+
+## Context Save Point
+
+Todo el trabajo está commiteado en `818f67d0c` (local). El bookkeeping compartido (avance, Backlog, plan) va en el commit de cierre; el plan file queda en el worktree porque tiene hunks ajenos sin commit (FIND-792/FIND-753).
 
 ## Dependencias
 
