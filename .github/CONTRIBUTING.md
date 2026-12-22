@@ -71,6 +71,34 @@ Use `feat!:` or `BREAKING CHANGE:` in the commit body to denote breaking changes
    - Ensure `just verify` passes cleanly with no warnings or formatting diffs.
    - Keep pull requests focused on a single concern.
 
+## Documentation Claims: `REAL` / `PARCIAL` / `PROPUESTA`
+
+Every capability claim in documentation carries one of three marks. The marks are the repository's honesty contract: they let a reader tell what runs today from what is only designed. Marks written before this contract are re-checked when their document is next touched — no retroactive rewrite.
+
+| Mark | Meaning | Evidence required to publish |
+|------|---------|------------------------------|
+| `[REAL]` | Runs today | The code path exists in this repository and is cited by `file:line` (a test, example, or command demonstrating it is the strongest evidence; add one when you touch the claim). |
+| `[PARCIAL]` | Partially true | Say exactly what works and what does not. The working side needs `[REAL]`-level evidence; the gap needs a reproducible demonstration (failing test, command) or a tracked finding ID. The headline must not imply the whole. |
+| `[PROPUESTA]` | Designed, not built | Cite the design (ADR, spec, backlog item). No code evidence for the capability exists by definition. |
+
+Boundary `[PARCIAL]` vs `[PROPUESTA]`: if any part of the capability is wired and reachable, it is `[PARCIAL]` and the gap is named; `[PROPUESTA]` only when nothing is wired.
+
+Rules:
+
+1. **Never present `[PROPUESTA]` as `[REAL]`.** Hard rule — it breaks Regla 11 (every claim verified against code or a cited external source).
+2. A mark without evidence is a review blocker: `[REAL]` with no cited code path, `[PARCIAL]` without the gap spelled out, or `[PROPUESTA]` without a cited design does not merge.
+3. Marks go stale. When behavior changes, update the mark in the same PR; a capability that stopped working keeps no `[REAL]`.
+4. The marked document owns its marks. Capability matrices (for example `docs/specs/SPEC.md`), roadmaps, and status sections carry them; do not copy a marked table into a second document — single source.
+
+Release checklist (documentation marks) — run before opening a release PR:
+
+- [ ] Every `[REAL]` in the docs touched by the release still has its cited code path present on the release commit (run the cited test or command where one exists).
+- [ ] Confirm each capability that started or stopped working since the last release already has its mark updated in the merged PRs; if not, fix it before tagging.
+- [ ] No `[PROPUESTA]` appears inside a section presented as current state.
+- [ ] Every `[PARCIAL]` in the docs touched by the release states its gap in text, not only in the mark.
+
+Origin: Propuesta Anexo A (Notion, 2026-09-14) · rule text: `docs/dev/strategy/ROADMAP-v0.7.md` §Regla de marcas · `docs/dev/strategy/NOTION-SYNC-2026-09-24.md` (Regla 11, marks always).
+
 ## AI-Generated Contributions Policy
 
 AI-assisted contributions are welcome under these rules:
