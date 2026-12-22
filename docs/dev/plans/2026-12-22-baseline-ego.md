@@ -10,6 +10,7 @@ description: "Baseline EGO v1: matriz Ego↔VantaDB por fases A–G con filas re
 > **ID:** `EGO-08` · **Inicio:** 2026-12-22 · **Estado:** ✅ COMPLETADO (baseline v1)
 > **Fuente:** `docs/dev/Backlog.md` fila `EGO-08` (Origen: análisis Ego-readiness 2026-10-08 §24/§27)
 > **Prerequisito declarado:** contrato Ego↔VantaDB estabilizado (repo Ego externo → no verificable localmente)
+> **Regla del lote:** `triage libre` — **Fuente del lote:** `orquestador (backlog)`
 > **Appetite:** 1d · **Cynefin:** 🟩 claro · **Wave:** 0
 
 ## 1. Qué es y qué no es
