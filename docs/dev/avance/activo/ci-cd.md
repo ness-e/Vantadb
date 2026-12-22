@@ -1989,3 +1989,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** `cargo +1.95.0 check --locked` EXIT=0 en 89 s (0 propios / 0 externos); el job ya era required y `minimal-versions` queda advisory.
 - **Resultado:** ✅
 - **Commit:** 07d0839f0
+
+### H3-02: SSOT del gate de spec (ref + delta, auto-skip)
+- **Fecha:** 2026-12-22
+- **Objetivo:** una sola definicion del gate de spec en `question-gates.md`; el `## Spec` del task file REFERENCIA la mini-spec (`ref` + delta) en vez de copiarla; auto-skip con 0 decisiones abiertas; `spec-template.md`/`pipeline-full.md`/`commands/spec.md` como punteros.
+- **Resultado:** ✅ contrato sin rojos nuevos; review P2-01 `vanta-review` ✅ approve; commit `.opencode` `a66eb80` (4 archivos, +65/−24).
+- **Commit:** a66eb80 (repo `.opencode`)

@@ -7,6 +7,7 @@ description: "Segundo lote (17 tareas) del plan-batch de las pendientes del Back
 
 # Plan de Ejecución: Batch 2/6 — media prioridad, harness y gobernanza
 
+> **Campaign ID:** dc28dd6b-9618-47b4-9edd-ee2560baba0f
 > **Inicio:** 2026-12-21
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
@@ -35,13 +36,13 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| H3-02 | 0 | `.opencode/task-system/prompts/spec-template.md`, `question-gates.md` | — | `node dev-tools/check-harness-contract.mjs --root .` + `git -C .opencode diff` | `docs/dev/tasks/H3-02.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
+| H3-02 | 0 | `.opencode/task-system/prompts/spec-template.md`, `question-gates.md` | — | `node dev-tools/check-harness-contract.mjs --root .` + `git -C .opencode diff` | `docs/dev/tasks/H3-02.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | DIST-07 | 0 | `scripts/git-backup.ps1` | — | corrida a `$env:TEMP` + `git bundle verify` + destino interno → exit 1 | `docs/dev/tasks/DIST-07.md` | 2h | 🟢 | 🟡 P2 | 🟩 | ⬜ PENDING |
 | EGO-08 | 0 | `docs/dev/plans/` (baseline EGO) | contrato Ego↔VantaDB estabilizado | `(Get-ChildItem docs/dev/plans -Filter *.md).Count` + grep cruzado de IDs de la matriz en `Backlog.md` | `docs/dev/tasks/EGO-08.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
 | FIND-1113 | 0 | `docs/dev/avance/activo/docs.md` (decisión-doc) | — | `graphify god-nodes --top 20` + `graphify cycles` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/FIND-1113.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | GOV-05 | 0 | `docs/dev/strategy/`, `docs/business/` | campaña docs-consolidation | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/GOV-05.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
 | MGR-17 | 0 | `src/graphrag/`, `docs/dev/research/mgr-17-graphrag-multihop.md` | MGR-01, MGR-05 (Plan 1) | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo nextest run --profile audit -p vantadb --lib graphrag` | `docs/dev/tasks/MGR-17.md` | 5d | 🟠 | 🟠 Media | 🟨 | ⬜ PENDING |
-| H3-05 | 1 | `.opencode/task-system/prompts/*`, `commands/*` | H3-02 | `node dev-tools/check-harness-contract.mjs --root .` + `rg -n "campaign_diagnose_pipeline|workflows" .opencode/task-system/mcp/campaign-server.mjs` | `docs/dev/tasks/H3-05.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| H3-05 | 1 | `.opencode/task-system/prompts/*`, `commands/*` | H3-02 | `node dev-tools/check-harness-contract.mjs --root .` + `rg -n -e campaign_diagnose_pipeline -e workflows .opencode/task-system/mcp/campaign-server.mjs` | `docs/dev/tasks/H3-05.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | H3-08 | 1 | `dev-tools/check-closure.ps1`, `dev-tools/readiness.ps1`, `.opencode/task-system/config/state-tools.mjs` | H3-02 | `pwsh dev-tools/check-closure.ps1 -SelfTest` + `pwsh dev-tools/check-closure.ps1 -Diff` + `node dev-tools/check-harness-contract.mjs --root .` | `docs/dev/tasks/H3-08.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | NOT-04 | 1 | `vanta-memory/src/core/conversation/l0_recorder.rs`, `docs/dev/research/not-04-pruning.md` | FIND-745 (cerrada) | `cargo nextest run -p vanta-memory -E 'test(trivial_noise)'` + benchmark retención/calidad L0→L1 | `docs/dev/tasks/NOT-04.md` | 2d | 🟡 | 🟡 P2 | 🟥 | ⬜ PENDING |
 | MGR-07 | 1 | `src/skills.rs`, `docs/dev/research/mgr-07-skill-curation.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `-p vantadb --test skills_smoke` | `docs/dev/tasks/MGR-07.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -62,14 +63,14 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Top 3 riesgos:** 1. romper los markers H-02/H-07 al editar cerca de ellos (`check-harness-contract.mjs:1357-1383`) · 2. dos flujos de spec divergentes (`/spec` vs Gate P) · 3. `task.md` es un stub de 7 líneas que redirige a `pipeline-full.md`.
 - **Pre-mortem:** editar el stub en vez del real; dejar la copia en un sitio y `ref+delta` en otro; sin gate, deriva.
 - **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
-- **Uphill/Downhill:** ⬆️ 1 incógnita (qué flujo es canónico) · ⬇️ 3 steps.
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ 0 (cerrada: commit `a66eb80`, review P2-01 ✅).
 - **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
 - **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |---|---|---|---|
   | 🟠×🟠 | markers roto | correr el contrato tras cada edición | pre-commit |
   | 🟡×🟠 | SSOT duplicado | declarar `question-gates.md` como dueño | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | unificar definiciones | pendiente | check-harness |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | unificar definiciones | ✅ SSOT en question-gates (ref+delta+auto-skip) | check-harness |
 - **Notas:** H3-01 cerrada (`backlog-history.md:324`); comparte ficheros con H3-05/H3-08. **SKILLS_CARGADAS:** `spec-driven-development`, `writing-plans`, `campaign-executor`.
 
 ### Task 2: DIST-07 — Backup a unidad externa
@@ -385,3 +386,16 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Premisas re-definidas:** `MGR-09`, `NOT-04`, `SCH-09`, `EGO-10`, `MGR-17`, `MGR-08`, `RES-16` (ver Resumen).
 - **plan-adjust:** `FIND-1116` (Plan 1) se cierra con evidencia; `PROXY-01` skip por decisión owner de publicar en 0.10.0.
 - **Plan 2/6** de la serie `2026-12-21-batch-0N-*`.
+
+~~~text
+=== RECITATION H3-02 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: H3-02 — Spec referenciada (ref + delta), no copiada; SSOT del gate de spec en question-gates.md
+Estado: completed
+Última acción: SSOT consolidado: question-gates.md dueño único (ref+delta, auto-skip, N/A inválido), spec-template/pipeline-full/commands-spec como punteros; review P2-01 vanta-review 2 rondas → approve; commit .opencode a66eb80
+Resultado: OK
+Próxima acción: ninguna — tarea cerrada; H3-05/H3-08 dependen de esta
+Contrato: verificacion: node dev-tools/check-harness-contract.mjs --root . → mismos 3 rojos ajenos, 0 nuevos; pwsh dev-tools/check-closure.ps1 -Diff → CLOSURE OK; git -C .opencode log -1 → a66eb80 | evidencia: claim: question-gates.md es la única definición → evidencia: .opencode/task-system/prompts/question-gates.md:58-102 (rg 'Contenido válido de' → 9 hits, 1 heading canónico) · confianza: alta | evidencia: claim: spec = ref+delta, no copia → evidencia: question-gates.md:65-73 + pipeline-full.md:606-608 ('se pega' → 0 hits) · confianza: alta | evidencia: claim: auto-skip declarado en el canónico → evidencia: question-gates.md:89-93 y :16-18 · confianza: alta | artefactos: docs/dev/tasks/H3-02.md | invariantes: markers H-02/H-07 del contrato (Medición 4, MEDICION: 4, PREMISA: 2, re-medición 1); question-gates.md sigue dueño de los gates P/D/V/C | deuda: task-definition.md:48 (template campaign-executor) repite la frase N/A vieja; check mecánico del SSOT de spec no commiteado (dev-tools vive en el repo padre) | queda_pendiente: nada
+Próxima tarea si completa: H3-05
+=== END RECITATION ===
+~~~
