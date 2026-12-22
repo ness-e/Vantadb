@@ -935,8 +935,22 @@ pub(crate) fn put_record_with_options(
 ///
 /// The two fields are **not** disjoint — `put_l3_axiom` sets
 /// `source_message_ids = source_episode_ids` (`cascade_forget.rs`) — so they
-/// must be projected by the same rule and never branched on. Ids that are not
-/// records (raw conversation turns) are dropped by the lineage guard.
+/// must be projected by the same rule and never branched on.
+///
+/// **Message-level parents are deliberately out of the union (MEMG-03,
+/// ADR-0066 §Relation).** An L0 turn is a record too, but it lives in
+/// `l0/<session>` (the private `l0_namespace`) while both write sites address
+/// every id here as `l1_namespace(session)` (`:603`, `:917-920`), so the guard
+/// skips it. Linking every turn would multiply edges per record and flip the
+/// measured zero on purpose (A11b). Ceiling: the ids stay canonical in
+/// `source_message_ids`/payload; only graph navigability is missing. Upgrade
+/// path: export `l0_namespace`, address it at both write sites
+/// (`memory_node_id(&l0_namespace(session), sanitize_key(id))`), add an L0 arm
+/// to `ParentResolver::resolve` (the census already reads
+/// `source_message_ids` from the payload), run `backfill_lineage`
+/// (idempotent), and update the pinned counts deliberately. Note that a turn
+/// id colliding with an L1 record key would link the wrong record unless the
+/// addressing changes first.
 fn provenance_ids(record: &MemoryRecord) -> Vec<String> {
     let mut sources: Vec<String> = Vec::new();
     if let Some(arr) = record
@@ -1162,6 +1176,14 @@ impl ParentResolver<'_> {
     /// persona), an L1 parent resolves through the unique homonym of the
     /// `l1/*` index only — linking to every namesake would cross sessions; a
     /// scene parent cannot be addressed and stays unresolved.
+    ///
+    /// **Ceiling (MEMG-03):** the scoped persona record stores no session
+    /// (`ScopedPersonaRecord` carries content, timestamp and source ids), so
+    /// the homonym is global: a unique namesake may belong to a different
+    /// session than the one the persona was synced from. The edge is
+    /// navigability only (the declared ids are canonical); the scope-isolated
+    /// lineage query never needs this resolution because it reads the forward
+    /// edges `sync_persona_to_scope` already materialized.
     fn resolve(
         &mut self,
         session: Option<&str>,

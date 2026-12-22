@@ -21,6 +21,7 @@ use vanta_memory::core::record::l1_writer::{audit_lineage, backfill_lineage};
 use vanta_memory::core::record::{apply_dedup_batch, l1_reader::l1_namespace, put_record};
 use vanta_memory::core::scene::{scene_namespace, upsert_scene_with_sources};
 use vantadb::config::Config;
+use vantadb::graph::TraversalDirection;
 use vantadb::sdk::{
     memory_node_id, EdgeRecord, Embedded, ForgetMode, ForgetTarget, MemoryInput, MemoryMetadata,
     Value,
@@ -103,6 +104,28 @@ fn derived_forward(db: &Embedded, id: u128) -> usize {
         .iter()
         .filter(|e| e.label == "derived_from" && !e.reverse)
         .count()
+}
+
+/// MEMG-03 residual (a) - the scoped parents query as a host composes it
+/// today: the forward `derived_from` parents of `profile/{scope}/persona`
+/// (the `superseded_by` successor is reached by the same forward walk; the
+/// scope property is per direction, not per label).
+///
+/// No new public symbol (ADR-0066 §Relation closes it with the existing API,
+/// as the session-layer query did in MEMG-03). Forward-only is the scope
+/// boundary, not a style choice: the reverse halves on the episodes point at
+/// every scope that derives from them, so a direction-less walk would answer
+/// with another scope's persona.
+fn scoped_derived_parents(db: &Embedded, isolation: &ProfileIsolation) -> Vec<u128> {
+    let ns = vanta_memory::core::profile::profile_namespace(
+        &vanta_memory::core::profile::build_profile_isolation_scope(isolation),
+    );
+    let persona = memory_node_id(&ns, "persona");
+    edges_of(db, persona)
+        .into_iter()
+        .filter(|e| !e.reverse && e.label == "derived_from")
+        .map(|e| e.target)
+        .collect()
 }
 
 /// A1/A2/A3/A5 — an L2 scene pass creates one forward edge per source episode,
@@ -453,6 +476,84 @@ fn scoped_persona_links_to_episodes() {
         forward(&db, scoped, l1_node("m_a"), "derived_from"),
         1,
         "scoped persona → episode"
+    );
+}
+
+/// MEMG-03 residual (a) - the scoped layer's lineage query, with its scope
+/// boundary pinned. Both scopes derive from the same episodes, so the forward
+/// halves are identical and only the reverse ones distinguish them: that is
+/// exactly why the query is forward-only.
+#[test]
+fn scoped_persona_lineage_query_stays_inside_its_scope() {
+    let db = open_db();
+    write_l1(&db, "m_a", &[]);
+    upsert_scene_with_sources(
+        &db,
+        SESSION,
+        "alpha",
+        "summary",
+        "content",
+        vec!["m_a".into()],
+    )
+    .expect("scene");
+    generate_persona_for(&db);
+
+    let iso_a = ProfileIsolation {
+        team_id: "team-a".into(),
+        agent_id: "agent-1".into(),
+    };
+    let iso_b = ProfileIsolation {
+        team_id: "team-b".into(),
+        agent_id: "agent-1".into(),
+    };
+    for iso in [&iso_a, &iso_b] {
+        let outcome = sync_persona_to_scope(&db, SESSION, iso).expect("sync");
+        assert!(outcome.updated, "fresh scope must be written");
+    }
+
+    let persona_a = memory_node_id(
+        &vanta_memory::core::profile::profile_namespace(
+            &vanta_memory::core::profile::build_profile_isolation_scope(&iso_a),
+        ),
+        "persona",
+    );
+    let persona_b = memory_node_id(
+        &vanta_memory::core::profile::profile_namespace(
+            &vanta_memory::core::profile::build_profile_isolation_scope(&iso_b),
+        ),
+        "persona",
+    );
+
+    let parents = scoped_derived_parents(&db, &iso_a);
+    assert_eq!(
+        parents,
+        vec![l1_node("m_a")],
+        "scope A answers with its own parent"
+    );
+    assert!(
+        !parents.contains(&persona_b),
+        "scope B's persona is never a parent of scope A"
+    );
+
+    // Non-vacuous: B's persona is one reverse hop from the shared episode.
+    assert_eq!(
+        reverse(&db, l1_node("m_a"), persona_b, "derived_from"),
+        1,
+        "the leak surface exists on the episode"
+    );
+    let both = db
+        .graph_bfs(&[persona_a], 2, TraversalDirection::Both)
+        .expect("bfs both");
+    assert!(
+        both.contains(&persona_b),
+        "a direction-less query would cross scopes: {both:?}"
+    );
+    let forward_walk = db
+        .graph_bfs(&[persona_a], 2, TraversalDirection::Forward)
+        .expect("bfs forward");
+    assert!(
+        !forward_walk.contains(&persona_b),
+        "forward walk cannot cross scopes: {forward_walk:?}"
     );
 }
 

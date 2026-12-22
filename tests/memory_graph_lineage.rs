@@ -474,6 +474,61 @@ fn bulk_import_overwrite_preserves_existing_edges() {
     );
 }
 
+/// MEMG-03 residual (a): the lineage query of a persona with scope is a
+/// forward-only walk. Two persona scopes derive from the same episode, so the
+/// reverse half on that episode points at both personas: a direction-less
+/// query would answer with the other scope's persona (persona data leaking
+/// across scopes), while `Forward` cannot. The `Both` half keeps the test
+/// non-vacuous: it proves the leak exists and that the direction is the
+/// property being pinned, not an accident of the fixture.
+#[test]
+fn scoped_lineage_query_does_not_cross_persona_scopes() {
+    let (_dir, db) = open();
+    let ep = db
+        .put(MemoryInput::new("l1/s1", "m_a", "episode"))
+        .expect("put episode");
+    let persona_a = db
+        .put(MemoryInput::new(
+            "profile/team_a_agent_1",
+            "persona",
+            "body",
+        ))
+        .expect("put persona a");
+    let persona_b = db
+        .put(MemoryInput::new(
+            "profile/team_b_agent_1",
+            "persona",
+            "body",
+        ))
+        .expect("put persona b");
+    db.add_edge(persona_a.node_id, ep.node_id, "derived_from", None, Some(1))
+        .expect("edge a");
+    db.add_edge(persona_b.node_id, ep.node_id, "derived_from", None, Some(2))
+        .expect("edge b");
+
+    // The scoped query: forward `derived_from` from this scope's persona.
+    let forward = db
+        .graph_bfs(&[persona_a.node_id], 2, TraversalDirection::Forward)
+        .expect("bfs forward");
+    assert!(
+        forward.contains(&ep.node_id),
+        "scope A must reach its own parent: {forward:?}"
+    );
+    assert!(
+        !forward.contains(&persona_b.node_id),
+        "scope B's persona must never appear in scope A's lineage: {forward:?}"
+    );
+
+    // Non-vacuous: the reverse half on the shared episode is the leak.
+    let both = db
+        .graph_bfs(&[persona_a.node_id], 2, TraversalDirection::Both)
+        .expect("bfs both");
+    assert!(
+        both.contains(&persona_b.node_id),
+        "the reverse half is what a direction-less query leaks: {both:?}"
+    );
+}
+
 /// MEMG-03 (review P2-01 F1): the bulk path declares no lineage fields, so a
 /// bulk overwrite of a superseded key must drop the stale lineage edge (and
 /// its reverse half) — field = canonical, edge = derived navigability.

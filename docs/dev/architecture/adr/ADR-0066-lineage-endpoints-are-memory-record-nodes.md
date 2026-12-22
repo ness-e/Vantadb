@@ -458,7 +458,28 @@ gaps remain outside its statement:
   `l0_namespace` is private (`:556`), so wiring it means exporting it first.
   Deferred for scope and volume, not for lack of an address.
 - **`sync_persona_to_scope`'s scoped persona** is linked by D5, but the
-  *scoped* layer has no lineage query of its own yet.
+  *scoped* layer has no lineage query of its own yet. → **Annotated 2026-12-22:
+  answered by composition, see the update below.**
+
+**Update 2026-12-22 (evidence only, no decision change):** the three residuals
+above were re-measured while closing `MEMG-03`.
+
+- **D1b is implemented** (`5a206d93f`): the batch path creates its
+  `derived_from` edges after the commit and the prune (`l1_writer.rs`, Phase 3b).
+- **Message-level provenance stays deferred by decision.** `l0_namespace` is
+  still private (`l0_recorder.rs:667`); linking every L0 turn multiplies edges
+  per record, needs a backfill plus per-namespace addressing at the write sites,
+  and flips the measured zero of A11b on purpose. Ceiling and upgrade path are
+  documented on `provenance_ids` (`l1_writer.rs`).
+- **The scoped lineage query is answered by the existing public API**,
+  forward-only from `profile/<scope>/persona` (`profile_namespace` →
+  `memory_node_id` → `get_node` / `graph_bfs(Forward)`), and pinned by tests in
+  `tests/memory_graph_lineage.rs` and `vanta-memory/tests/lineage_graph.rs`.
+  No symbol was added: a query helper with no external caller would add public
+  semver surface for nothing (Gate D; `core-engine.md` R-2 requires internal
+  helpers to be `#[doc(hidden)]` or `pub(crate)`, which the integration tests
+  cannot reach). Forward is the scope boundary, measured by the tests: the
+  reverse halves on the episodes point at every scope that derives from them.
 
 Whoever closes the row must cite the graph assertions above, not the absence of
 `Node not found` in a log: the log was already silent, by design, since
