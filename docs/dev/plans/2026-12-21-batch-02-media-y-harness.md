@@ -42,8 +42,8 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1113 | 0 | `docs/dev/avance/activo/docs.md` (decisión-doc) | — | `graphify god-nodes --top 20` + `graphify cycles` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/FIND-1113.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | GOV-05 | 0 | `docs/dev/strategy/`, `docs/business/` | campaña docs-consolidation | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/GOV-05.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⏳ EN PROGRESO |
 | MGR-17 | 0 | `src/graphrag/`, `docs/dev/research/mgr-17-graphrag-multihop.md` | MGR-01, MGR-05 (Plan 1) | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo nextest run --profile audit -p vantadb --lib graphrag` | `docs/dev/tasks/MGR-17.md` | 5d | 🟠 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| H3-05 | 1 | `.opencode/task-system/prompts/*`, `commands/*` | H3-02 | `node dev-tools/check-harness-contract.mjs --root .` + `rg -n -e campaign_diagnose_pipeline -e workflows .opencode/task-system/mcp/campaign-server.mjs` | `docs/dev/tasks/H3-05.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| H3-08 | 1 | `dev-tools/check-closure.ps1`, `dev-tools/readiness.ps1`, `.opencode/task-system/config/state-tools.mjs` | H3-02 | `pwsh dev-tools/check-closure.ps1 -SelfTest` + `pwsh dev-tools/check-closure.ps1 -Diff` + `node dev-tools/check-harness-contract.mjs --root .` | `docs/dev/tasks/H3-08.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| H3-05 | 1 | `.opencode/task-system/prompts/*`, `commands/*` | H3-02 | `node dev-tools/check-harness-contract.mjs --root .` + `rg -n -e campaign_diagnose_pipeline -e workflows .opencode/task-system/mcp/campaign-server.mjs` | `docs/dev/tasks/H3-05.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| H3-08 | 1 | `dev-tools/check-closure.ps1`, `dev-tools/readiness.ps1`, `.opencode/task-system/config/state-tools.mjs` | H3-02 | `pwsh dev-tools/check-closure.ps1 -SelfTest` + `pwsh dev-tools/check-closure.ps1 -Diff` + `node dev-tools/check-harness-contract.mjs --root .` | `docs/dev/tasks/H3-08.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | NOT-04 | 1 | `vanta-memory/src/core/conversation/l0_recorder.rs`, `docs/dev/research/not-04-pruning.md` | FIND-745 (cerrada) | `cargo nextest run -p vanta-memory -E 'test(trivial_noise)'` + benchmark retención/calidad L0→L1 | `docs/dev/tasks/NOT-04.md` | 2d | 🟡 | 🟡 P2 | 🟥 | ⬜ PENDING |
 | MGR-07 | 1 | `src/skills.rs`, `docs/dev/research/mgr-07-skill-curation.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `-p vantadb --test skills_smoke` | `docs/dev/tasks/MGR-07.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -410,5 +410,31 @@ Resultado: OK
 Próxima acción: ninguna — tarea cerrada; bookkeeping (Backlog/avance) vía progreso
 Contrato: verificacion: pwsh -NoProfile -File dev-tools/tests/git-backup.tests.ps1 → exit 0, 11/11 PASS · evidencia: contrato real -Dest $env:TEMP exit 0 + git bundle verify is okay + interno exit 1 + default exit 1 · invariantes: -Dest/-Keep intactos, verify fail-closed, nunca overwrite, nunca push · deuda: ninguna
 Próxima tarea si completa: EGO-08
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION H3-05 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: H3-05: Workflows JSON legacy en campaign-server: deprecación aditiva documentada
+Estado: completed
+Última acción: Deprecación `unified` documentada en iter-loop-tools.md:21,54 y pipeline-full.md:24; conteo de skills corregido al medido (8) en 5 archivos; commit .opencode cdc3c40
+Resultado: OK
+Próxima acción: ninguna — tarea cerrada; H3-08 (wave 1) comparte pipeline-full.md y corre después
+Contrato: node dev-tools/check-harness-contract.mjs --root . → 3 ajenas, 0 nuevas; node --test .opencode/task-system/mcp/*.test.mjs → 121/119/2 baseline; rg -n -e campaign_diagnose_pipeline -e workflows campaign-server.mjs → :1804,:1807,:1914,:1974,:1994 sin cambio; rg -n '6 skills' prompts commands → 0
+Próxima tarea si completa: H3-08
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION H3-08 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: H3-08: Comando único de cierre (verify → review → commit → learnings → state → progreso)
+Estado: completed
+Última acción: check-closure -Close: secuencia por paso con dueño único por regla, parser de filas unificado, CLI --validate-review del guard HARD-07, readiness con rango, docs y 22/22 e2e; commits cbf039f (.opencode) y 4552e5cfe (padre)
+Resultado: OK
+Próxima acción: ninguna - tarea cerrada; bookkeeping compartido (fila del Backlog, plan) a cargo del orquestador
+Contrato: verificacion: pwsh dev-tools/check-closure.ps1 -SelfTest -> 16/16 + 22/22 · pwsh dev-tools/check-closure.ps1 -Diff -> CLOSURE OK · node dev-tools/check-harness-contract.mjs --root . -> 1 ajena (FASE-A), 0 nuevas | evidencia: claim: el comando unico no existia -> evidencia: rg -n '\[switch\]\$Close' dev-tools/check-closure.ps1 -> 1 (antes 0) · confianza: alta | evidencia: claim: el guard de review se reusa sin duplicar reglas -> evidencia: node .opencode/task-system/config/state-tools.mjs --validate-review (fresh 0 / degraded 1) + rg -n 'function validateReviewAccept' -> :124 · confianza: alta | evidencia: claim: readiness lo usa acotado -> evidencia: pwsh dev-tools/readiness.ps1 ... -ClosurePaths docs/dev/tasks/H3-08.md -> [6/7] check-closure ok · confianza: alta | artefactos: dev-tools/check-closure.ps1, dev-tools/readiness.ps1, .opencode/task-system/config/state-tools.mjs, .opencode/task-system/prompts/pipeline-full.md, docs/dev/tasks/H3-08.md | invariantes: -Diff conserva su veredicto; validateReviewAccept en :124 sin cambios; NUNCA push | deuda: la fila H3-08 del Backlog se retiro en el worktree pero NO se commiteo (el hunk ajeno de H3-05 vive en el mismo fichero y el helper aborta con exit 9): la commitea el orquestador en el bookkeeping | queda_pendiente: ninguna
+Próxima tarea si completa: GOV-05
 === END RECITATION ===
 ~~~

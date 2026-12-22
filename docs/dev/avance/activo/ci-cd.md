@@ -1995,3 +1995,14 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** una sola definicion del gate de spec en `question-gates.md`; el `## Spec` del task file REFERENCIA la mini-spec (`ref` + delta) en vez de copiarla; auto-skip con 0 decisiones abiertas; `spec-template.md`/`pipeline-full.md`/`commands/spec.md` como punteros.
 - **Resultado:** ✅ contrato sin rojos nuevos; review P2-01 `vanta-review` ✅ approve; commit `.opencode` `a66eb80` (4 archivos, +65/−24).
 - **Commit:** a66eb80 (repo `.opencode`)
+
+### H3-05: Workflows JSON legacy: deprecacion aditiva documentada
+- **Fecha:** 2026-12-22
+- **Objetivo:** documentar en los prompts que citan workflows JSON la deprecacion aditiva del flag `unified` (`workflows/*.json` legacy, canonico `C0-unified.mjs` `TYPE_PROFILES`; sin flag la respuesta legacy es identica), corregir el conteo stale de skills al medido (8) y NO borrar workflows.
+- **Resultado:** ✅ contrato harness sin rojos nuevos (3 ajenas); tests MCP 119/121 igual que baseline; review P2-01 `vanta-review` ✅ approve; commit `.opencode` `cdc3c40` (5 archivos).
+- **Commit:** cdc3c40 (repo `.opencode`)
+### H3-08: comando unico de cierre (verify -> review -> commit -> learnings -> state -> progreso)
+- **Fecha:** 2026-12-22
+- **Objetivo:** el cierre de una tarea vivia como secuencia en prosa (`pipeline-full.md` §Cierre) y sus pasos se saltaban sin veredicto. `check-closure.ps1 -Close` los juzga EN ORDEN por su artefacto durable (verify, review, commit, learnings, state, progreso, retrospectiva), con `-Skip`/`-ReviewJson`, fixtures e2e por paso (cada uno debe poder fallar) y un solo parser de filas del Backlog; `readiness.ps1` lo usa en pre-push cuando hay rango (standalone conserva `-Diff`) y `state-tools.mjs` gana el CLI `--validate-review` que reusa el guard HARD-07 (`validateReviewAccept` sigue en `:124`).
+- **Resultado:** ✅ `-SelfTest` 16/16 + 22/22 · `-Diff` CLOSURE OK · harness contract 0 nuevas (1 ajena FASE-A) · parity OK · review P2-01 `vanta-review` ✅ approve (3 rondas; ronda 1: 3 high / 7 medium, todas aplicadas y medidas) · commit `.opencode` `cbf039f` · commit padre `4552e5cfe`.
+- **Commit:** cbf039f (repo `.opencode`) · 4552e5cfe (padre)
