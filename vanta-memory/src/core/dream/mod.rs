@@ -51,6 +51,7 @@ use crate::core::record::l1_writer::{
 };
 use crate::core::record::lifecycle::mark_contradiction;
 use crate::core::record::{l1_namespace, read_session_records, L1Error};
+use crate::core::skill::conversation_add::{SkillArchiveError, SkillVersion, StoredSkill};
 use vantadb::sdk::{ConfidenceClass, DedupPolicy};
 
 // Re-export the canonical contradiction provenance type so dream consumers
@@ -1429,6 +1430,24 @@ pub fn consolidate_session(
     };
     write_dream_run(db, &run)?;
 
+    // MGR-07 D5: keep the staging skill history bounded with the core's own
+    // retention constant and record the curation counters. Curation is
+    // maintenance, not a run outcome: it never fails the dream.
+    match curate_staged_skills(db, session_id, vantadb::skills::KEEP_RECENT) {
+        Ok(report) => tracing::debug!(
+            session = %session_id,
+            skills = report.skills_scanned,
+            pruned = report.pruned_versions,
+            duplicates = report.duplicate_names,
+            "staged skill curation"
+        ),
+        Err(err) => tracing::debug!(
+            session = %session_id,
+            error = %err,
+            "staged skill curation skipped"
+        ),
+    }
+
     // TEC-18: Continuous autonomous cascade (Dream -> Skill)
     // When auto_promote_safe is enabled, 0 contradictions, and confidence >= 0.85,
     // automatically promote the dream run and trigger skill extraction.
@@ -1471,6 +1490,93 @@ fn trigger_skill_extraction_cascade(db: &vantadb::sdk::Embedded, session_id: &st
             );
         }
     }
+}
+
+/// Counters of one staging-skill curation pass (MGR-07 §3).
+///
+/// Curates the `skills_extract/{scope}` buffer the `SkillCoreSink` writes:
+/// prunes each name's `_versions` chain past the retention window and measures
+/// name-level duplicates by content hash. It never deletes a head, never
+/// writes a skill (the sink stays the only writer) and never touches `l1/`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StagedSkillCuration {
+    /// Head records scanned in the scope.
+    skills_scanned: usize,
+    /// Version snapshots deleted beyond the retention window.
+    pruned_versions: usize,
+    /// Extra names whose head shares its content hash with another name
+    /// (library drift: reported, never deleted).
+    duplicate_names: usize,
+}
+
+/// Prune the staging skill history and measure name-level duplicates.
+///
+/// The buffer is a projection of the core registry, not a second model
+/// (MGR-07 D1): it applies the SAME retention constant the core applies to
+/// its version rows (`vantadb::skills::KEEP_RECENT`) with the SAME shape --
+/// the head-equivalent snapshot (the newest one duplicates the head record
+/// written by the sink) plus `keep_recent` historical snapshots. The head
+/// record (`skills_extract/{scope}/{name}`) is never deleted; a second pass
+/// over the same scope prunes 0.
+///
+/// Declared ceilings (MGR-07 D5): pruning bounds the history, so the oldest
+/// retained snapshot's `prev_version_seq` may point at a pruned snapshot (the
+/// "reconstruct every state" promise of `SkillVersion` becomes best-effort
+/// after a prune); no snapshot cited by a pending promotion is protected yet
+/// (vacuous until the promotion bridge exists); cursor entries are not pruned
+/// here. The namespace shape mirrors `SkillCoreSink::versions_ns` -- the sink
+/// stays the single writer, and a change there must be mirrored here.
+///
+/// ponytail: one page of 10 000 per namespace (same ceiling as the sink);
+/// past it `skills_scanned`/`duplicate_names` are lower bounds. Add cursor
+/// paging if a scope ever holds more.
+fn curate_staged_skills(
+    db: &vantadb::sdk::Embedded,
+    scope: &str,
+    keep_recent: usize,
+) -> Result<StagedSkillCuration, SkillArchiveError> {
+    debug_assert!(keep_recent > 0, "a zero window would erase the history");
+    let skills_ns = format!("skills_extract/{}", sanitize_component(scope, 64, false));
+    let page = db.list(
+        &skills_ns,
+        vantadb::sdk::MemoryListOptions {
+            limit: 10_000,
+            ..Default::default()
+        },
+    )?;
+    let mut report = StagedSkillCuration::default();
+    let mut names_by_hash: HashMap<u64, usize> = HashMap::new();
+    for entry in page.records {
+        let stored: StoredSkill = serde_json::from_str(&entry.payload)?;
+        *names_by_hash.entry(stored.content_hash).or_default() += 1;
+        report.skills_scanned += 1;
+
+        let versions_ns = format!("{skills_ns}/_versions/{}", entry.key);
+        let versions_page = db.list(
+            &versions_ns,
+            vantadb::sdk::MemoryListOptions {
+                limit: 10_000,
+                ..Default::default()
+            },
+        )?;
+        let mut versions: Vec<(String, u64)> = versions_page
+            .records
+            .iter()
+            .map(|v| {
+                let version: SkillVersion = serde_json::from_str(&v.payload)?;
+                Ok((v.key.clone(), version.version_seq))
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        versions.sort_by_key(|v| std::cmp::Reverse(v.1));
+        // The newest snapshot duplicates the head record: keep it plus
+        // `keep_recent` historical ones (the core's head + KEEP_RECENT shape).
+        for (key, _) in versions.into_iter().skip(keep_recent + 1) {
+            db.delete(&versions_ns, &key)?;
+            report.pruned_versions += 1;
+        }
+    }
+    report.duplicate_names = names_by_hash.values().map(|n| n.saturating_sub(1)).sum();
+    Ok(report)
 }
 
 fn apply_normalized_meta(meta: &serde_json::Value, absolute: &str) -> serde_json::Value {
@@ -2057,5 +2163,114 @@ mod tests {
             .get(&l1_namespace(session), "m_drop")
             .expect("get")
             .is_some());
+    }
+
+    // ── MGR-07: staged skill curation ──
+
+    fn cand(
+        name: &str,
+        content: &str,
+    ) -> crate::core::skill::skill_extractor::ExtractedSkillCandidate {
+        crate::core::skill::skill_extractor::ExtractedSkillCandidate {
+            action: "create".into(),
+            name: name.into(),
+            description: format!("desc {name}"),
+            content: content.into(),
+        }
+    }
+
+    /// Write `count` distinct versions of `(scope, name)` through the real sink.
+    fn seed_skill_versions(db: &vantadb::sdk::Embedded, scope: &str, name: &str, count: usize) {
+        let sink = crate::core::skill::conversation_add::SkillCoreSink::new(db);
+        for i in 0..count {
+            sink.apply_candidates(
+                scope,
+                &format!("task-{name}-{i}"),
+                &[cand(name, &format!("body {i}"))],
+                (i as u64 + 1) * 100,
+            )
+            .expect("apply candidate");
+        }
+    }
+
+    #[test]
+    fn curation_prunes_versions_past_the_window_and_preserves_the_head() {
+        let db = open_db();
+        let scope = "agent-curate";
+        seed_skill_versions(&db, scope, "alpha", 6);
+
+        let report = curate_staged_skills(&db, scope, 3).expect("curate");
+        assert_eq!(report.skills_scanned, 1);
+        assert_eq!(report.pruned_versions, 2);
+        assert_eq!(report.duplicate_names, 0);
+
+        let sink = crate::core::skill::conversation_add::SkillCoreSink::new(&db);
+        let versions = sink.list_skill_versions(scope, "alpha").expect("versions");
+        assert_eq!(
+            versions.len(),
+            4,
+            "head-equivalent + KEEP_RECENT history survives"
+        );
+        assert_eq!(versions.first().expect("oldest").version_seq, 3);
+        assert_eq!(versions.last().expect("latest").version_seq, 6);
+        let head = sink
+            .read_skill(scope, "alpha")
+            .expect("head")
+            .expect("exists");
+        assert_eq!(head.content, "body 5", "the head is never pruned");
+
+        let again = curate_staged_skills(&db, scope, 3).expect("curate again");
+        assert_eq!(again.pruned_versions, 0, "idempotent");
+    }
+
+    #[test]
+    fn curation_reports_duplicate_names_without_deleting_them() {
+        let db = open_db();
+        let scope = "agent-dups";
+        seed_skill_versions(&db, scope, "alpha", 1);
+        seed_skill_versions(&db, scope, "beta", 1); // same body => same hash
+
+        let report = curate_staged_skills(&db, scope, 3).expect("curate");
+        assert_eq!(report.skills_scanned, 2);
+        assert_eq!(
+            report.duplicate_names, 1,
+            "beta is an extra name for alpha's content"
+        );
+        assert_eq!(report.pruned_versions, 0);
+
+        let sink = crate::core::skill::conversation_add::SkillCoreSink::new(&db);
+        assert!(sink.read_skill(scope, "alpha").expect("read a").is_some());
+        assert!(
+            sink.read_skill(scope, "beta").expect("read b").is_some(),
+            "competition measures, never deletes"
+        );
+    }
+
+    #[test]
+    fn curation_of_an_empty_scope_reports_zeros() {
+        let db = open_db();
+        assert_eq!(
+            curate_staged_skills(&db, "nobody", 3).expect("curate"),
+            StagedSkillCuration::default()
+        );
+    }
+
+    #[test]
+    fn consolidate_session_curates_the_staging_history() {
+        let db = open_db();
+        let session = "sess-mgr07";
+        seed_skill_versions(&db, session, "gamma", 6);
+
+        consolidate_session(&db, session, 1_000_000, 0, &DreamConfig::default())
+            .expect("consolidate");
+
+        let sink = crate::core::skill::conversation_add::SkillCoreSink::new(&db);
+        assert_eq!(
+            sink.list_skill_versions(session, "gamma")
+                .expect("versions")
+                .len(),
+            4,
+            "the dream pass applies the retention window"
+        );
     }
 }
