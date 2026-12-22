@@ -1,18 +1,14 @@
 ---
 title: "ADR-0070: Placement de la gobernanza de memoria — qué vive en el core, en vanta-memory y en MCP/server"
 kind: adr
-status: proposed
-description: "Las 8 dimensiones de gobernanza tienen lógica fuera del core (D1-D6 en tres crates) y no hay norma escrita de placement: este ADR mide la duplicación y deja la decisión al owner, con las opciones preciadas"
+status: accepted
+description: "Las 8 dimensiones de gobernanza tienen lógica fuera del core (D1-D6 en tres crates): este ADR mide la duplicación y fija la regla de tres capas aprobada por el owner (persistencia→core, política→vanta-memory, transporte→MCP/server)"
 tags: [vantadb, architecture, adr, governance, vanta-memory, mcp, crate-boundary]
 ---
 
 # ADR-0070: Placement de la gobernanza de memoria
 
-> **BORRADOR TÉCNICO — `status: proposed`, pendiente de articulación del owner.**
-> Regla 5 (`AGENTS.md`): el ADR lo articula el autor humano con sus palabras; la
-> IA aporta datos, comparativas y riesgos. Este documento hace exactamente eso:
-> mide (§Context), precia las opciones (§Considered options) y deja la
-> §Decision outcome **entre corchetes**. No decide.
+> **DECISIÓN TOMADA POR EL OWNER (2026-12-22) — O3.** Regla 5 (`AGENTS.md`): el ADR lo articula el autor humano; la IA aportó la medición (§Context, §Considered options) y el owner eligió entre las opciones. Ver §Decision outcome.
 >
 > Evidencia completa y comandos reproducibles:
 > [docs/dev/research/mgr-01-governance-placement.md](../../research/mgr-01-governance-placement.md).
@@ -133,28 +129,34 @@ Cada opción se precia con lo medido. Los pros/cons son hechos, no preferencias.
 ## Decision outcome
 
 ```
-[PENDIENTE DE ARTICULACIÓN DEL OWNER]
+Se adopta O3 con dos añadidos explícitos.
+
+Regla de tres capas:
+  1. Persistencia y contrato de datos  -> core (vantadb)
+  2. Política y ciclo de vida          -> vanta-memory
+  3. Transporte (tools, recursos)      -> MCP / server
+
+Añadidos:
+  - D4 (skills) tiene dueño único: política en vanta-memory/core/skill/,
+    tipo en src/skills.rs, tool en vantadb-mcp/skills.rs.
+  - La arista vantadb -> vanta-memory queda PROHIBIDA de forma permanente.
+
+Decidido por el owner (Eros) el 2026-12-22, sobre la recomendación del
+análisis de evidencia (§7 del research).
 ```
 
-**Ninguna opción está elegida.** La fila `MGR-01` la define como *«🎯 OP: decidir
-qué vive en core (`vantadb`), qué en `vanta-memory`, qué en server/MCP (regla
-core/server)»*: la decisión es del owner (Regla 5).
+**Respuestas a las 6 preguntas de articulación:**
 
-Para articularla, el owner necesita responder (las mismas preguntas, con la
-recomendación basada en evidencia, están en §7 del research):
-
-| # | Pregunta | Lo que la evidencia sostiene |
+| # | Pregunta | Decisión (owner, 2026-12-22) |
 |---|---|---|
-| 1 | ¿Se adopta el criterio de tres capas de O3 (persistencia→core, política→memoria, transporte→MCP/server)? | es el que ya siguen ADR-0054 y ADR-0063 |
-| 2 | D4 (skills, 3 implementaciones): ¿cuál es el dueño único? | la política en `vanta-memory/core/skill/`, el tipo en `src/skills.rs`, la tool en `vantadb-mcp/skills.rs` |
-| 3 | ¿La arista `vantadb → vanta-memory` es alguna vez admisible? | hoy no existe; crearla invierte la cadena |
-| 4 | ¿Se admite `vantadb-mcp → vantadb-server`? | cerraría el ciclo que ADR-0063 evitó |
-| 5 | D7: ¿identidad de nodos en el core y persona en memoria? | `Persona`: core 3 ficheros (tipos/parser/métricas) vs memoria 25 |
-| 6 | ¿Este ADR reemplaza la «regla core/server» de INV-011 o la revive? | INV-011 medía features; su research no existe |
+| 1 | ¿Se adopta el criterio de tres capas de O3? | **Sí** |
+| 2 | D4: ¿dueño único? | Política en `vanta-memory/core/skill/`, tipo en `src/skills.rs`, tool en `vantadb-mcp/skills.rs` |
+| 3 | ¿La arista `vantadb → vanta-memory` es admisible? | **No, nunca** (prohibición permanente) |
+| 4 | ¿Se admite `vantadb-mcp → vantadb-server`? | No (se mantiene la dirección actual server → mcp) |
+| 5 | D7: ¿identidad de nodos en el core y persona en memoria? | Sí (core: tipos/parser/métricas; persona en memoria) |
+| 6 | ¿Este ADR reemplaza la «regla core/server» de INV-011 o la revive? | La reemplaza como regla de tres capas |
 
-**Qué pasa cuando el owner responda:** se reemplaza este bloque por la decisión
-articulada (y `status: proposed` → `accepted`), y se abren las tareas de §8 del
-research. Hasta entonces este ADR **no obliga a nadie**: es evidencia.
+**Qué pasa ahora:** las tareas de §8 del research (unificación de D4, `MemoryRecord` canónico con vistas derivadas) se abren como filas MGR y las 10 filas MGR dependientes dejan de re-litigar la frontera. Caveat de O3 declarado en §Considered options: la regla no borra las copias por sí sola.
 
 ### Lo que este ADR sí fija aunque no haya decisión
 

@@ -148,6 +148,12 @@ qué bits causaron cada merge) y congelado el policy en un ADR corto del owner.
 
 **Pregunta al owner:** ¿A, B o C para v1? (la spec no lo decide sola)
 
+**Decisión del owner (2026-12-22): A — Alias por defecto**, con B admitido solo
+como paso opcional posterior de ocultamiento y nunca C sin backup. Razón
+registrada: reversibilidad total (separar = borrar la entrada de alias) y no
+contaminar la semántica bitemporal (`valid_at`/`superseded_by` significan
+«versión anterior del mismo registro», no «dos ids del mismo ente»).
+
 ## 8. Canonicalización de menciones (slice de esta tarea)
 
 `LinkReport::canonical_of(member) -> Option<&str>`:
@@ -194,7 +200,7 @@ El contrato actual (`linking.rs:22-25`) prohíbe orden de `HashMap`, reordenamie
 
 ## 12. Preguntas al owner (Cierre MGR)
 
-1. **Merge policy (v1):** ¿alias (A), supersede (B) o delete (C)? (§7)
+1. **Merge policy (v1):** ¿alias (A), supersede (B) o delete (C)? (§7) → **RESUELTA 2026-12-22: A (alias), B opt-in posterior, nunca C sin backup.**
 2. **Juez LLM:** ¿off por default con opt-in por config? (recomendado: sí) (§4)
 3. **Apply:** ¿MCP tool o API del SDK? (§3, §7)
 4. **Blocking:** ¿opt-in por `LinkConfig` o automático por tamaño? (§6)

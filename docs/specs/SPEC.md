@@ -156,6 +156,19 @@ Consulta: `memory_list` (`vantadb-mcp`, read-only — `handlers/tools.rs:200-218
 
 **Frontera:** este SPEC gobierna el MVP de memoria automática; la frontera de superficies (core-promise vs labs) vive en `EXPERIMENTAL_FEATURES.md` §Scope Budget (DEF-02/03/07): clasificación por superficie + regla de inversión — admisión labs por defecto, promoción solo con evidencia North Star, congelamiento de labs — y la jerarquía de producto en `VISION.md` — **un núcleo (motor de memoria embebido gobernado) + tres puertas de entrada** (ICP-01 AI-IDEs vía MCP · ICP-02 local-LLM/privacidad · ICP-03 frameworks), decidida por el owner 2026-09-27 (DEF-01; RAG = capacidad del núcleo, no target). Los success criteria de campaña de abajo siguen vigentes para el MVP; los de **producto** son la North Star de DEF-05.
 
+## Marco de gobernanza (vistas de producto, 2026-12-22)
+
+Las listas de la propuesta (Notion `Problema` / `Propuesta`) y su detalle técnico en el repo:
+
+| Vista | Qué es | Documento |
+|---|---|---|
+| **8 dimensiones** | trabajo, episódica, semántica, procedimental, temporal, confianza, identidad, meta-memoria | [gobernanza-8-dimensiones](../dev/research/gobernanza-8-dimensiones.md) |
+| **Fallos críticos** | autoenvenenamiento, recuperación obsoleta, deriva por resúmenes, inyección indirecta | [gobernanza-fallos-criticos](../dev/research/gobernanza-fallos-criticos.md) |
+| **10 ámbitos afectados** | hechos, relaciones, tiempo, sistema-vs-realidad, vigencia, identidad, procedencia, conflictos, aprendizaje, ataque | [gobernanza-10-ambitos](../dev/research/gobernanza-10-ambitos.md) |
+| **6 áreas del ciclo de vida** | persistencia, recuperación, selección, evolución, gobernanza, seguridad | [gobernanza-6-areas-ciclo-vida](../dev/research/gobernanza-6-areas-ciclo-vida.md) |
+
+La implementación medida por dimensión vive en [mgr-03-governance-dimensions](../dev/research/mgr-03-governance-dimensions.md) y el placement en [ADR-0070](../dev/architecture/adr/ADR-0070-governance-placement.md).
+
 ## Open Questions
 
 Ninguna bloqueante del MVP original (FIND-100/106/107 cerradas en campaña — ver avance). Abiertas del cierre-mvp, para DISCOVERY por tarea: fricción del trait en S1 (decide S2, Gate V); semántica TUI (handle de escritura vs límite documentado, FIND-117); productor `submit` S4 y dueño backend S6b (specs 110/113).
