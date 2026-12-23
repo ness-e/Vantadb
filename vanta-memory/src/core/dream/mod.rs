@@ -1298,6 +1298,45 @@ pub fn promote_dream_run_with_config(
     Ok(plan)
 }
 
+// ── TEC-18 autonomous gate ───────────────────────────────────────────
+
+/// Priority bar of the autonomous promotion cascade (TEC-18).
+///
+/// A bar on [`mean_priority_score`], **not** on a calibrated confidence: a
+/// record's `priority` is a host-declared 0..=100 weight, while the engine's
+/// `confidence` lives on the stored node and never enters a [`DreamRun`].
+/// Clearing the bar is necessary but not sufficient (see
+/// [`auto_promotion_eligible`]).
+const AUTO_PROMOTION_PRIORITY_BAR: f64 = 0.85;
+
+/// Mean of `priority / 100` over a consolidated view.
+///
+/// Declared semantics (MGR-08): this is a **priority score**, not a
+/// confidence. `metadata.confidence_score` is *written* by
+/// [`consolidate_session`] from this same value (only when absent,
+/// `or_insert`) and is never read back here. An empty view scores `1.0` by
+/// choice ("nothing can be below the bar"); the `inputs_scanned > 0` guard in
+/// [`auto_promotion_eligible`] is what stops an empty run.
+fn mean_priority_score(records: &[MemoryRecord]) -> f64 {
+    if records.is_empty() {
+        return 1.0;
+    }
+    let sum_priority: i64 = records.iter().map(|r| r.priority as i64).sum();
+    (sum_priority as f64) / (records.len() as f64 * 100.0)
+}
+
+/// TEC-18: whether a run may promote itself and cascade into skill extraction
+/// without a human review.
+///
+/// Three conditions, all necessary: the run scanned at least one record, it
+/// contradicted nothing (a supersede needs review), and its priority score
+/// clears [`AUTO_PROMOTION_PRIORITY_BAR`].
+fn auto_promotion_eligible(run: &DreamRun) -> bool {
+    run.inputs_scanned > 0
+        && run.contradicted_ids.is_empty()
+        && mean_priority_score(&run.consolidated) >= AUTO_PROMOTION_PRIORITY_BAR
+}
+
 /// One-shot consolidation: scan → dedupe → resolve → normalize → (optional
 /// LLM pass via runner) → persist to `dream/<s>/<run_id>`. Returns the
 /// persisted [`DreamRun`].
@@ -1449,21 +1488,15 @@ pub fn consolidate_session(
     }
 
     // TEC-18: Continuous autonomous cascade (Dream -> Skill)
-    // When auto_promote_safe is enabled, 0 contradictions, and confidence >= 0.85,
-    // automatically promote the dream run and trigger skill extraction.
-    if config.auto_promote_safe && run.contradicted_ids.is_empty() && inputs_scanned > 0 {
-        let avg_confidence = if run.consolidated.is_empty() {
-            1.0
-        } else {
-            let sum_priority: i64 = run.consolidated.iter().map(|r| r.priority as i64).sum();
-            (sum_priority as f64) / (run.consolidated.len() as f64 * 100.0)
-        };
-
-        if avg_confidence >= 0.85
-            && promote_dream_run_with_config(db, session_id, &run.run_id, config).is_ok()
-        {
-            trigger_skill_extraction_cascade(db, session_id);
-        }
+    // When auto_promote_safe is enabled and the run clears the gate (inputs
+    // scanned, no contradictions, priority score >= 0.85), automatically
+    // promote the dream run and trigger skill extraction. The gate is a
+    // priority score, not a confidence (MGR-08, mean_priority_score).
+    if config.auto_promote_safe
+        && auto_promotion_eligible(&run)
+        && promote_dream_run_with_config(db, session_id, &run.run_id, config).is_ok()
+    {
+        trigger_skill_extraction_cascade(db, session_id);
     }
 
     Ok(run)
@@ -2271,6 +2304,132 @@ mod tests {
                 .len(),
             4,
             "the dream pass applies the retention window"
+        );
+    }
+
+    // ── MGR-08: the TEC-18 gate is a priority score, not confidence ──
+
+    /// One run over `records`, optionally carrying a contradiction.
+    fn run_fixture(records: Vec<MemoryRecord>, contradicted: bool) -> DreamRun {
+        DreamRun {
+            run_id: "mgr08-run".into(),
+            session_id: "s".into(),
+            started_at_ms: 0,
+            ended_at_ms: 0,
+            inputs_scanned: records.len(),
+            input_ids: records.iter().map(|r| r.id.clone()).collect(),
+            merged_ids: vec![],
+            contradicted_ids: if contradicted {
+                vec![ContradictionProvenance {
+                    namespace: "l1/s".into(),
+                    old_key: "a".into(),
+                    new_key: "b".into(),
+                    recorded_at_ms: 0,
+                }]
+            } else {
+                vec![]
+            },
+            normalized_count: 0,
+            runner_label: "none".into(),
+            consolidated: records,
+        }
+    }
+
+    #[test]
+    fn mean_priority_score_averages_priority_and_ignores_metadata_confidence() {
+        let mut high = rec("m_hi", "ui", "a", 90, "2026-08-20T10:00:00.000Z");
+        high.metadata = json!({ "confidence_score": 0.0 });
+        let mut low = rec("m_lo", "ui", "b", 40, "2026-08-20T10:00:00.000Z");
+        low.metadata = json!({ "confidence_score": 1.0 });
+
+        let score = mean_priority_score(&[high, low]);
+        assert!(
+            (score - 0.65).abs() < 1e-9,
+            "mean of priority/100 (0.90, 0.40), never metadata.confidence_score: {score}"
+        );
+    }
+
+    #[test]
+    fn mean_priority_score_of_an_empty_view_is_one() {
+        // Declared choice: an empty view cannot sit below the bar. What stops
+        // a promotion of an empty run is the `inputs_scanned > 0` guard.
+        assert_eq!(mean_priority_score(&[]), 1.0);
+    }
+
+    #[test]
+    fn auto_promotion_requires_inputs_no_contradictions_and_the_priority_bar() {
+        let at = |p: i32| rec("m", "ui", "x", p, "2026-08-20T10:00:00.000Z");
+
+        assert!(
+            auto_promotion_eligible(&run_fixture(vec![at(85)], false)),
+            "0.85 clears the bar (inclusive)"
+        );
+        assert!(
+            !auto_promotion_eligible(&run_fixture(vec![at(84)], false)),
+            "0.84 is below the bar"
+        );
+        assert!(
+            !auto_promotion_eligible(&run_fixture(vec![at(90)], true)),
+            "a contradiction blocks the autonomous cascade"
+        );
+        assert!(
+            !auto_promotion_eligible(&run_fixture(vec![], false)),
+            "an empty run never promotes"
+        );
+    }
+
+    /// The call site, not just the predicate: with `auto_promote_safe`, a run
+    /// that clears the gate is promoted (the normalized date lands in L1);
+    /// without it the identical run leaves L1 untouched.
+    #[test]
+    fn auto_promote_safe_applies_the_run_only_when_the_gate_clears() {
+        let session = "sess-mgr08-auto";
+        let seed_dated = |db: &vantadb::sdk::Embedded| {
+            let mut dated = rec("m1", "ui", "wake-up signal", 90, "2026-08-20T10:00:00.000Z");
+            dated.metadata = json!({ "activity_start_time": "ayer" });
+            db.put(vantadb::sdk::MemoryInput {
+                namespace: l1_namespace(session),
+                key: "m1".into(),
+                payload: serde_json::to_string(&dated).expect("serialize"),
+                ..Default::default()
+            })
+            .expect("seed");
+        };
+        let stored_date = |db: &vantadb::sdk::Embedded| -> String {
+            let stored = db
+                .get(&l1_namespace(session), "m1")
+                .expect("get")
+                .expect("m1");
+            let payload: MemoryRecord = serde_json::from_str(&stored.payload).expect("l1 payload");
+            payload
+                .metadata
+                .as_object()
+                .and_then(|o| o.get("activity_start_time"))
+                .and_then(|v| v.as_str())
+                .expect("date")
+                .to_string()
+        };
+
+        // Gate ON: priority 90 => 0.90 >= 0.85, no contradictions, inputs > 0.
+        let db = open_db();
+        seed_dated(&db);
+        let config = DreamConfig::default()
+            .with_run_id_salt("mgr08-auto-on")
+            .with_auto_promote_safe(true);
+        consolidate_session(&db, session, 1_700_000_000_000, 0, &config).expect("consolidate");
+        let promoted = stored_date(&db);
+        assert_ne!(promoted, "ayer", "the run was promoted into l1");
+        assert_eq!(promoted.len(), 24, "absolute ISO-8601: {promoted}");
+
+        // Control, gate OFF: the identical run is written but not applied.
+        let db = open_db();
+        seed_dated(&db);
+        let config = DreamConfig::default().with_run_id_salt("mgr08-auto-off");
+        consolidate_session(&db, session, 1_700_000_000_000, 0, &config).expect("consolidate");
+        assert_eq!(
+            stored_date(&db),
+            "ayer",
+            "no auto-promotion without the flag"
         );
     }
 }

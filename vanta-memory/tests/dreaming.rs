@@ -1144,3 +1144,94 @@ fn dream_promotion_failed_update_put_leaves_old_record() {
         "write-first: a failed update put must leave the pre-promotion record intact"
     );
 }
+
+/// MGR-08: the replacement graph has two planes. The canonical one is the L1
+/// payload (`MemoryRecord.superseded_by`); the engine node field and the
+/// `superseded_by`/`supersedes_edge` graph edges are derived navigability that
+/// only the `supersede` SDK op (and full-record puts) maintain. Dream promotion
+/// writes through `MemoryInput`, so it updates the payload plane only.
+///
+/// This pins the measured gap (documented in
+/// `docs/dev/research/mgr-08-consolidation.md`); closing it needs a core API
+/// (MGR-08 Cierre MGR, Gate D question). If promotion ever starts writing the
+/// graph plane, this test fails on purpose so the spec is updated with it.
+#[test]
+fn dream_promotion_writes_supersession_into_the_payload_not_the_engine_graph() {
+    let db = open_db();
+    let session_id = "sess-mgr08-planes";
+    let now_ms = 1_700_000_000_000;
+
+    put_record(&db, session_id, &fixture("m_new", "ui", "winner", 90));
+    put_record(&db, session_id, &fixture("m_old", "ui", "old fact", 50));
+
+    let mut loser = fixture("m_old", "ui", "old fact", 50);
+    loser.superseded_by = Some("m_new".into());
+    let run = DreamRun {
+        run_id: "planes-run".into(),
+        session_id: session_id.into(),
+        started_at_ms: now_ms,
+        ended_at_ms: now_ms,
+        inputs_scanned: 2,
+        input_ids: vec!["m_new".into(), "m_old".into()],
+        merged_ids: vec![],
+        contradicted_ids: vec![],
+        normalized_count: 0,
+        runner_label: "none".into(),
+        consolidated: vec![fixture("m_new", "ui", "winner", 90), loser],
+    };
+    write_dream_run(&db, &run).unwrap();
+
+    promote_dream_run(&db, session_id, &run.run_id).unwrap();
+
+    let stored = db
+        .get(&format!("l1/{session_id}"), "m_old")
+        .expect("get")
+        .expect("m_old");
+    assert!(
+        stored.superseded_by.is_none(),
+        "engine node field is not written by promotion (only `supersede`/full puts ensure it)"
+    );
+    assert!(
+        stored.invalid_at_ms.is_none(),
+        "promotion does not close the validity window"
+    );
+    let payload: MemoryRecord = serde_json::from_str(&stored.payload).expect("l1 payload");
+    assert_eq!(
+        payload.superseded_by.as_deref(),
+        Some("m_new"),
+        "the canonical payload plane carries the replacement pointer"
+    );
+}
+
+/// MGR-08: the dream consolidates L1; it is not an L2→L3 stage. L2 scenes
+/// (`scene/<s>`) and L3 persona (`persona/<s>`) are extracted by their own
+/// pipeline tasks (`pipeline_worker::run_l2`/`run_l3`); a dream pass must never
+/// write them. Pins the redefinition in
+/// `docs/dev/research/mgr-08-consolidation.md`.
+#[test]
+fn dream_consolidation_writes_no_l2_scene_or_l3_persona_namespaces() {
+    let db = open_db();
+    let session_id = "sess-mgr08-stages";
+    put_record(
+        &db,
+        session_id,
+        &fixture("m1", "ui", "user prefers dark mode", 80),
+    );
+
+    let config = DreamConfig::default().with_run_id_salt("test-stages");
+    consolidate_session(&db, session_id, 1_700_000_000_000, 0, &config).unwrap();
+
+    let namespaces = db.list_namespaces().expect("namespaces");
+    assert!(
+        namespaces.iter().any(|ns| ns.starts_with("dream/")),
+        "the run is written to its own namespace: {namespaces:?}"
+    );
+    assert!(
+        !namespaces.iter().any(|ns| ns.starts_with("scene/")),
+        "L2 scenes are another stage, never written by the dream: {namespaces:?}"
+    );
+    assert!(
+        !namespaces.iter().any(|ns| ns.starts_with("persona/")),
+        "L3 persona is another stage, never written by the dream: {namespaces:?}"
+    );
+}
