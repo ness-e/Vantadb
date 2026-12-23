@@ -46,8 +46,8 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | H3-08 | 1 | `dev-tools/check-closure.ps1`, `dev-tools/readiness.ps1`, `.opencode/task-system/config/state-tools.mjs` | H3-02 | `pwsh dev-tools/check-closure.ps1 -SelfTest` + `pwsh dev-tools/check-closure.ps1 -Diff` + `node dev-tools/check-harness-contract.mjs --root .` | `docs/dev/tasks/H3-08.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | NOT-04 | 1 | `vanta-memory/src/core/conversation/l0_recorder.rs`, `docs/dev/research/not-04-pruning.md` | FIND-745 (cerrada) | `cargo nextest run -p vanta-memory -E 'test(trivial_noise)'` + benchmark retención/calidad L0→L1 | `docs/dev/tasks/NOT-04.md` | 2d | 🟡 | 🟡 P2 | 🟥 | ✅ COMPLETED |
 | MGR-07 | 1 | `src/skills.rs`, `docs/dev/research/mgr-07-skill-curation.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `-p vantadb --test skills_smoke` | `docs/dev/tasks/MGR-07.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⏳ EN PROGRESO |
 | MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | RES-16 | 2 | `src/graphrag/`, `tests/graphrag_test.rs` | MGR-17 | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo run --release --example graphrag_bench -- 3000 100` | `docs/dev/tasks/RES-16.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -462,5 +462,23 @@ Resultado: OK
 Próxima acción: ninguna — tarea cerrada; MGR-15/MGR-23 heredan el handoff de la spec
 Contrato: verificacion: cargo nextest run --profile audit -p vanta-memory --test skill_extract -> 10/10 · -p vantadb --test skills_smoke -> 5/5 · -p vanta-memory --lib -> 500/500 · fmt/clippy 0 · validate-docs-coverage -> 0 gaps | evidencia: claim: el core es el único modelo cableado -> evidencia: 6 tools MCP sobre SkillStore vs skill_extract con NoRunner (siempre degrada) · confianza: alta | evidencia: claim: el staging no tiene consumidor de producción -> evidencia: rg run_skill_extract_once -> solo definición/re-exports · confianza: alta | evidencia: claim: no hay curación ni retención en el buffer -> evidencia: 0 deletes en sink.rs; existing_skills nunca poblado · confianza: alta | artefactos: docs/dev/research/mgr-07-skill-curation.md, vanta-memory/src/core/dream/mod.rs | invariantes: SkillRecord/SkillCreateInput/SkillWriteResult sin cambio de forma; cabeza de staging y sus KEEP_RECENT snapshots históricos nunca se podan; vantadb no depende de vanta-memory; la curaduría nunca falla un dream | deuda: puente de promoción (data plane), existing_skills desde el registro, consumer del worker, sweep TTL del core, poda de cursors, guard de promoción pendiente, cadena prev_version_seq | queda_pendiente: preguntas 1-5 al owner en la spec
 Próxima tarea si completa: MGR-09
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-09 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: MGR-09: vigencia auditable (audit_vigency) + Cierre MGR
+Estado: completed
+Última acción: Spec de audit_vigency + Cierre MGR en el research de retención; gates de docs verdes; review P2-01 ronda 2 APPROVE; commit local d9d4d1dc6
+Resultado: OK
+Próxima acción: Sin implementación hasta GO del owner (research §6). Siguiente tarea del plan: MGR-11
+Contrato: verificacion: pwsh scripts/validate-docs-coverage.ps1 -> 0 gaps ✅ · node scripts/docs/check-links.mjs -> 0 broken markdown links ✅ · node scripts/docs/check-docs.mjs -> GATING all clear ✅
+evidencia: audit_vigency -> 0 hits (rg -n "audit_vigency" src vanta-memory, exit 1) · purge_expired src/sdk/api/memory.rs:3941 · expires_at_ms src/sdk/types/record.rs:473 · namespace_stats src/sdk/api/namespaces.rs:444
+artefactos: docs/dev/research/MGR-09-retention-policy.md · docs/dev/tasks/MGR-09.md
+invariantes: la auditoría es read-only (nunca borra); cuarentena sticky nunca purgada por TTL (ADR-0046 §D5); sin pub fn/tipo público nuevo sin GO del owner (Gate D); arista vantadb -> vanta-memory prohibida (ADR-0070)
+deuda: implementación de audit_vigency planificada (research §7) a la espera de respuestas del owner
+queda_pendiente: respuestas del owner §6 (forma A/B/C de la API y predicado de expiración); bookkeeping de plan file si el server no lo aplica
+Próxima tarea si completa: MGR-11
 === END RECITATION ===
 ~~~
