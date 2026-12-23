@@ -3069,3 +3069,10 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** añadir `properties` + ventana de validez a `Edge` sin un segundo breaking on-disk (ADR-0046 §D1c: envelope v2, nunca v3), copiando la ventana al par directo+reverse y cableando el filtro temporal del traversal.
 - **Resultado:** ✅ `Edge` gana 3 campos en memoria; su body postcard queda CONGELADO en 5 campos y la metadata viaja en un trailer `EdgeExt` versionado (magic `SCH9`, version 2) al final de `NodeMetadata` y `UnifiedNode` (un solo punto versionado, lectura v1→defaults). `Edge::mirror` hace estructural el invariante del par; `in_time_range` conserva `created_at_ms` y exige intersección de validez (legacy byte-idéntico). `EdgeRecord` expone los campos con serde defaults (wire-schema + EMBEDDED_SDK sincronizados). Contrato: 184/184; suite `-p vantadb` 3558 passed / 4 skipped; compat_v090 9/9; review P2-01 `vanta-review` 3 rondas → APPROVE.
 - **Commit:** este commit (local)
+
+## RES-16: Personalizacion query-aware del GraphRAG (2026-12-23)
+
+- **Objetivo:** integrar Personalized PageRank (HippoRAG-style) en el ranking de GraphRAG y medirlo.
+- **Resultado:** OK PPR con teleportacion = masa calibrada de seeds sobre el subgrafo de get_many. combined_score = 0.6*seed + 0.3*ppr + 0.1*degree (PPR reemplaza 1/(1+hop)). Medido con graphrag_bench: recall@20 en hops 2-3 0.3025 -> 0.5075 (+67.8%), reach intacto (0.2500/0.5050/0.7550/0.7550), latencia hops=3 1.393 -> 1.608 ms (budget <=5 ms). Sin simbolos publicos nuevos (GraphRagResult intacto, paridad 4 bindings). Limite declarado: corpus sintetico, no generalizado a corpus real.
+- **Review P2-01:** vanta-review contexto fresco -> APPROVE (premisa H-07 re-ejecutada, bench re-corrido).
+- **Commit:** `4b35d8d7e`
