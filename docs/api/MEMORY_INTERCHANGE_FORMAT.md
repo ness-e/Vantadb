@@ -27,7 +27,7 @@ backfill defaults below) and rejects anything newer with
 | `namespace` | string | `A-Z a-z 0-9 . _ / -`, ≤128 bytes. Scopes the key. |
 | `key` | string | Unique per namespace, ≤512 bytes, no NUL. The deterministic node id is `xxh3_128(namespace, key)`. |
 | `payload` | string | The memory text. Empty payloads are legal but discouraged. |
-| `metadata` | object | `Fields = { string → Value }` with **externally tagged** values: `{"String":"x"}`, `{"Int":7}`, `{"Bool":true}`, `{"Float":1.5}`, `{"ListString":["a"]}`, `{"ListInt":[…]}`, `{"ListDateTime":[…]}`, `{"Null":null}`. Keys starting with `__vanta_` are reserved. |
+| `metadata` | object | `Fields = { string → Value }` with **externally tagged** values: `{"String":"x"}`, `{"Int":7}`, `{"Bool":true}`, `{"Float":1.5}`, `{"ListString":["a"]}`, `{"ListInt":[…]}`, `{"ListDateTime":[…]}`, `{"Null":null}`, and the recursive composites `{"Map":{…}}` / `{"Array":[…]}`. Keys starting with `__vanta_` are reserved. |
 | `vector` | `[f32]?` | Dense embedding, if any. Export files of the supported sources carry none. |
 | `sparse_vector` | object? | Sparse embedding (ADR-0019). |
 | `created_at_ms`, `updated_at_ms` | u64 | Unix milliseconds. `0` is the documented "unknown" sentinel. |

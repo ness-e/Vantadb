@@ -299,21 +299,43 @@ pub(crate) fn set_python_value(
     key: &str,
     value: &Value,
 ) -> PyResult<()> {
+    dict.set_item(key, value_to_py(py, value)?)
+}
+
+/// Recursive `Value` → native Python object (EGO-10): `Map` becomes a `dict`
+/// and `Array` a `list`, so nested metadata crosses the boundary intact.
+fn value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
     match value {
-        Value::String(value) => dict.set_item(key, value),
-        Value::Int(value) => dict.set_item(key, value),
-        Value::Float(value) => dict.set_item(key, value),
-        Value::Bool(value) => dict.set_item(key, value),
-        Value::DateTime(value) => dict.set_item(key, value),
-        Value::ListString(value) => dict.set_item(key, value),
-        Value::ListInt(value) => dict.set_item(key, value),
-        Value::ListFloat(value) => dict.set_item(key, value),
-        Value::ListBool(value) => dict.set_item(key, value),
-        Value::ListDateTime(value) => {
-            let py_list = pyo3::types::PyList::new(py, value.iter())?;
-            dict.set_item(key, py_list)
+        Value::String(value) => value.into_py_any(py),
+        Value::Int(value) => value.into_py_any(py),
+        Value::Float(value) => value.into_py_any(py),
+        Value::Bool(value) => value.into_py_any(py),
+        Value::DateTime(value) => value.into_py_any(py),
+        Value::ListString(value) => value.into_py_any(py),
+        Value::ListInt(value) => value.into_py_any(py),
+        Value::ListFloat(value) => value.into_py_any(py),
+        Value::ListBool(value) => value.into_py_any(py),
+        Value::ListDateTime(value) => Ok(PyList::new(py, value.iter())?.into_any().unbind()),
+        Value::Null => Ok(py.None()),
+        Value::Map(map) => {
+            let dict = PyDict::new(py);
+            for (key, value) in map {
+                dict.set_item(key, value_to_py(py, value)?)?;
+            }
+            Ok(dict.into_any().unbind())
         }
-        Value::Null => dict.set_item(key, py.None()),
+        Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        // #[non_exhaustive]: a future core variant has no Python mapping yet.
+        other => Err(PyTypeError::new_err(format!(
+            "unsupported Value variant: {other:?}"
+        ))),
     }
 }
 

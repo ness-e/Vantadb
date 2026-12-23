@@ -4,12 +4,12 @@
 // Public TypeScript contract for vantadb-node.
 //
 // These declarations mirror the wire shapes the Rust side actually serializes:
-//   - VantaValue tagged union      ← src/sdk/types.rs `enum VantaValue` (serde externally-tagged)
-//   - MemoryRecord                 ← src/sdk/types.rs `VantaMemoryRecord` (node_id is a decimal
+//   - VantaValue tagged union      ← src/sdk/types.rs `enum Value` (serde externally-tagged)
+//   - MemoryRecord                 ← src/sdk/types/record.rs `MemoryRecord` (node_id is a decimal
 //                                    STRING: u128 exceeds Number.MAX_SAFE_INTEGER)
-//   - GraphNodeRecord / edges      ← src/sdk/serialization/graph_types.rs (`VantaNodeRecord`,
-//                                    `VantaEdgeRecord`; ids as decimal strings via u128_serde)
-//   - SearchExplanation shapes     ← src/sdk/types.rs (`VantaSearchExplanation*`, fusion report)
+//   - GraphNodeRecord / edges      ← src/sdk/types/graph.rs (`NodeRecord`,
+//                                    `EdgeRecord`; ids as decimal strings via u128_serde)
+//   - SearchExplanation shapes     ← src/sdk/types/search.rs (`SearchExplanation*`, fusion report)
 //   - Capabilities                 ← built inline in src/lib.rs `capabilities()`
 //
 // Parameter overrides live on each `#[napi(ts_arg_type=…)]` in src/lib.rs per the
@@ -22,7 +22,12 @@
 // `docs/api/BINDINGS_NAMESPACES.md` § Casing Contract. `node_id`/`id` and
 // graph ids travel as decimal strings (u128 > Number.MAX_SAFE_INTEGER).
 
-/** Tagged JSON representation of a graph/metadata field value (serde externally-tagged enum). */
+/** Tagged JSON representation of a graph/metadata field value (serde externally-tagged enum).
+ *
+ * `Map`/`Array` are the recursive composites (Rust variants 11/12, appended
+ * after `Null` so the postcard wire indexes never move). Plain JSON objects
+ * and arrays are accepted on input too: a single-key object whose key is a
+ * variant name is read as that variant, anything else as `Map`/`Array`. */
 export type VantaValue =
   | { String: string }
   | { Int: number }
@@ -35,7 +40,9 @@ export type VantaValue =
   | { ListFloat: number[] }
   | { ListBool: boolean[] }
   | { ListDateTime: string[] }
-  | "Null";
+  | "Null"
+  | { Map: Record<string, VantaValue> }
+  | { Array: VantaValue[] };
 
 /** Metadata map attached to a memory record. */
 export type VantaMetadata = Record<string, VantaValue>;

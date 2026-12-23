@@ -762,6 +762,7 @@ The integrity manifest sidecar (deterministic sha256 over the export bytes + dec
 ### `Value`
 
 ```rust
+#[non_exhaustive]
 pub enum Value {
     String(String),
     Int(i64),
@@ -774,8 +775,15 @@ pub enum Value {
     ListBool(Vec<bool>),
     ListDateTime(Vec<jiff::Timestamp>),
     Null,
+    Map(BTreeMap<String, Value>),
+    Array(Vec<Value>),
 }
 ```
+
+`Map`/`Array` are the recursive composites (JSON object/array): metadata can
+carry nested structures. They are appended **after** `Null` on purpose —
+the postcard wire addresses variants by declaration index, so existing
+snapshot bytes keep their meaning.
 
 ### `MemoryListOptions`
 

@@ -128,28 +128,7 @@ fn skills_namespace(scope: &str) -> String {
 pub fn test_render_md(record: &vantadb::sdk::MemoryRecord) -> String {
     let mut meta_obj = serde_json::Map::new();
     for (k, v) in record.metadata.iter() {
-        let jv = match v {
-            vantadb::sdk::Value::Null => serde_json::Value::Null,
-            vantadb::sdk::Value::Bool(b) => serde_json::Value::Bool(*b),
-            vantadb::sdk::Value::Int(i) => serde_json::Value::from(*i),
-            vantadb::sdk::Value::Float(f) => serde_json::Number::from_f64(*f)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::Null),
-            vantadb::sdk::Value::String(s) => serde_json::Value::String(s.clone()),
-            vantadb::sdk::Value::DateTime(dt) => {
-                serde_json::Value::String(vantadb::sdk::tsfmt::to_rfc3339(*dt))
-            }
-            vantadb::sdk::Value::ListString(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListInt(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListFloat(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListBool(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListDateTime(xs) => serde_json::Value::from(
-                xs.iter()
-                    .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
-                    .collect::<Vec<_>>(),
-            ),
-        };
-        meta_obj.insert(k.clone(), jv);
+        meta_obj.insert(k.clone(), value_to_plain_json(v));
     }
     let fm = serde_json::json!({
         "schema_version": crate::seed::md_import::MD_IMPORT_SCHEMA_VERSION,
@@ -207,6 +186,42 @@ pub fn test_render_md(record: &vantadb::sdk::MemoryRecord) -> String {
         }
     }
     out
+}
+
+/// Plain JSON rendering (no tagged wrappers) of one metadata value, for the
+/// Markdown frontmatter `test_render_md` mirrors. EGO-10: composites recurse.
+fn value_to_plain_json(v: &vantadb::sdk::Value) -> serde_json::Value {
+    use vantadb::sdk::Value;
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Int(i) => serde_json::Value::from(*i),
+        Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        Value::String(s) => serde_json::Value::String(s.clone()),
+        Value::DateTime(dt) => serde_json::Value::String(vantadb::sdk::tsfmt::to_rfc3339(*dt)),
+        Value::ListString(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListInt(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListFloat(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListBool(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListDateTime(xs) => serde_json::Value::from(
+            xs.iter()
+                .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
+                .collect::<Vec<_>>(),
+        ),
+        Value::Map(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), value_to_plain_json(v)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(value_to_plain_json).collect())
+        }
+        // #[non_exhaustive]: a future variant renders as null here until this
+        // match is extended (test helper only, never on a data path).
+        _ => serde_json::Value::Null,
+    }
 }
 
 /// Deterministic 64-bit content hash (same pattern as the skill sink).

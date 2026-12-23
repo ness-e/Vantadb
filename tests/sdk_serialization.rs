@@ -26,6 +26,17 @@ fn test_vanta_value_all_variants_serialize() {
         Value::ListInt(vec![1, 2, 3]),
         Value::ListFloat(vec![1.1, 2.2]),
         Value::ListBool(vec![true, false]),
+        Value::Map(BTreeMap::from([
+            ("nested".into(), Value::Int(1)),
+            (
+                "list".into(),
+                Value::Array(vec![Value::String("a".into()), Value::Null]),
+            ),
+        ])),
+        Value::Array(vec![
+            Value::Map(BTreeMap::from([("k".into(), Value::Bool(true))])),
+            Value::Int(2),
+        ]),
     ];
     for v in variants {
         let json = serde_json::to_string(&v).unwrap();
@@ -936,7 +947,51 @@ fn test_vanta_value_tagged_form_still_parses() {
 }
 
 #[test]
-fn test_vanta_value_rejects_mixed_arrays() {
-    let got: Result<Value, _> = serde_json::from_str(r#"[1,"a"]"#);
-    assert!(got.is_err(), "mixed arrays must fail, got: {:?}", got.ok());
+fn test_vanta_value_mixed_arrays_become_array() {
+    // EGO-10: con `Value::Array` presente, un array heterogéneo ya no es un
+    // error: se conserva como compuesto en vez de perder la información.
+    let got: Value = serde_json::from_str(r#"[1,"a"]"#).unwrap();
+    assert_eq!(
+        got,
+        Value::Array(vec![Value::Int(1), Value::String("a".into())])
+    );
+}
+
+#[test]
+fn test_vanta_value_accepts_nested_objects_and_arrays() {
+    // EGO-10: el caso del Backlog (`preconditions: [{name, satisfied}]`):
+    // un array de objetos planos, sin tags manuales.
+    let got: Value = serde_json::from_str(r#"[{"name":"admin","satisfied":true}]"#).unwrap();
+    assert_eq!(
+        got,
+        Value::Array(vec![Value::Map(BTreeMap::from([
+            ("name".into(), Value::String("admin".into())),
+            ("satisfied".into(), Value::Bool(true)),
+        ]))])
+    );
+}
+
+#[test]
+fn test_metadata_nested_map_array_roundtrips_through_put_get() {
+    // EGO-10: el wire no alcanza si la proyección al nodo pierde el tipo:
+    // put→get debe devolver la metadata anidada intacta.
+    let db = Embedded::open_with_config(vantadb::config::Config {
+        backend_kind: vantadb::BackendKind::InMemory,
+        ..Default::default()
+    })
+    .expect("in-memory db");
+    let nested = Value::Map(BTreeMap::from([
+        (
+            "list".into(),
+            Value::Array(vec![Value::Int(1), Value::String("s".into())]),
+        ),
+        ("empty".into(), Value::Array(Vec::new())),
+    ]));
+    let mut input = MemoryInput::new("ego10", "k1", "payload");
+    input.metadata.insert("nested".into(), nested.clone());
+    db.put(input).expect("put with nested metadata");
+
+    let got = db.get("ego10", "k1").expect("get").expect("record");
+    assert_eq!(got.metadata.get("nested"), Some(&nested));
+    db.close().expect("close");
 }

@@ -136,10 +136,11 @@ belongs to the host/proxy layer (see `vanta-proxy` cost tracking).
   returns the legacy `{ "success": false, "error": "<message>" }` envelope with an
   optional `"hint"`. See [Error responses](#error-responses).
 - **Metadata values are typed.** Record metadata values are tagged enums:
-  `{"topic": {"String": "intro"}}`. Plain JSON scalars (`{"topic": "intro"}`) are rejected
-  with a deserialization error listing the valid variants: `String`, `Int`, `Float`,
+  `{"topic": {"String": "intro"}}`; nested values use recursive
+  `{"Map": {…}}` / `{"Array": […]}`. The valid variants are `String`, `Int`, `Float`,
   `Bool`, `DateTime`, `ListString`, `ListInt`, `ListFloat`, `ListBool`, `ListDateTime`,
-  `Null`.
+  `Null`, `Map`, `Array`; plain JSON values are accepted on input and normalized to
+  that tagged form (EGO-05/EGO-10).
 - **Namespaces may contain `/`** (e.g. `agent/main`) — URL-encode path segments as
   `agent%2Fmain`.
 - **Rate limiting:** configurable via `rate_limit_rpm` (default 600 req/min). Exceeding it

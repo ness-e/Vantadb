@@ -95,6 +95,14 @@ impl From<Value> for FieldValue {
             Value::ListBool(value) => FieldValue::ListBool(value),
             Value::ListDateTime(value) => FieldValue::ListDateTime(value),
             Value::Null => FieldValue::Null,
+            Value::Map(map) => FieldValue::Map(
+                map.into_iter()
+                    .map(|(key, value)| (key, FieldValue::from(value)))
+                    .collect(),
+            ),
+            Value::Array(items) => {
+                FieldValue::Array(items.into_iter().map(FieldValue::from).collect())
+            }
         }
     }
 }
@@ -113,6 +121,12 @@ impl From<FieldValue> for Value {
             FieldValue::ListBool(value) => Value::ListBool(value),
             FieldValue::ListDateTime(value) => Value::ListDateTime(value),
             FieldValue::Null => Value::Null,
+            FieldValue::Map(map) => Value::Map(
+                map.into_iter()
+                    .map(|(key, value)| (key, Value::from(value)))
+                    .collect(),
+            ),
+            FieldValue::Array(items) => Value::Array(items.into_iter().map(Value::from).collect()),
         }
     }
 }

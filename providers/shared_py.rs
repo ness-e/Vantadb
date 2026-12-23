@@ -18,7 +18,7 @@
 use pyo3::create_exception;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyDictMethods};
+use pyo3::types::{PyDict, PyDictMethods, PyList, PyListMethods};
 use std::collections::{BTreeMap, HashMap};
 use vantadb::error::Error as CoreError;
 use vantadb::sdk::{MemoryRecord, MemorySearchRequest, Value};
@@ -141,32 +141,63 @@ pub(super) fn record_to_pydict(py: Python<'_>, r: MemoryRecord) -> PyResult<Py<P
 }
 
 /// Convert a `MemoryMetadata` (alias for `BTreeMap<String, Value>`)
-/// to a `PyDict` with native Python types. The match is exhaustive (ERR-PY-01
-/// removed the `Debug` fallback): a new `Value` variant is now a
-/// compile error here instead of leaking `Debug` text into user metadata.
+/// to a `PyDict` with native Python types. Every variant known today is
+/// covered (EGO-10: `Map`/`Array` recurse); a future core variant lands in the
+/// `other` arm as a loud `UnsupportedError` instead of leaking `Debug` text
+/// into user metadata.
 fn vanta_values_to_pydict(py: Python<'_>, meta: &BTreeMap<String, Value>) -> PyResult<Py<PyDict>> {
     let d = PyDict::new(py);
     for (mk, mv) in meta {
-        match mv {
-            Value::String(s) => d.set_item(mk, s)?,
-            Value::Int(i) => d.set_item(mk, i)?,
-            Value::Float(f) => d.set_item(mk, f)?,
-            Value::Bool(b) => d.set_item(mk, b)?,
-            Value::DateTime(dt) => d.set_item(mk, vantadb::sdk::tsfmt::to_rfc3339(*dt))?,
-            Value::ListString(v) => d.set_item(mk, v)?,
-            Value::ListInt(v) => d.set_item(mk, v)?,
-            Value::ListFloat(v) => d.set_item(mk, v)?,
-            Value::ListBool(v) => d.set_item(mk, v)?,
-            Value::ListDateTime(v) => d.set_item(
-                mk,
-                v.iter()
-                    .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
-                    .collect::<Vec<_>>(),
-            )?,
-            Value::Null => d.set_item(mk, py.None())?,
-        };
+        d.set_item(mk, value_to_py(py, mv)?)?;
     }
     Ok(d.unbind())
+}
+
+/// Recursive `Value` → native Python object (EGO-10): `Map` becomes a `dict`
+/// and `Array` a `list`.
+fn value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    match value {
+        Value::String(v) => v.into_py_any(py),
+        Value::Int(v) => v.into_py_any(py),
+        Value::Float(v) => v.into_py_any(py),
+        Value::Bool(v) => v.into_py_any(py),
+        Value::DateTime(dt) => Ok(pyo3::types::PyString::new(
+            py,
+            &vantadb::sdk::tsfmt::to_rfc3339(*dt),
+        )
+        .into_any()
+        .unbind()),
+        Value::ListString(v) => v.into_py_any(py),
+        Value::ListInt(v) => v.into_py_any(py),
+        Value::ListFloat(v) => v.into_py_any(py),
+        Value::ListBool(v) => v.into_py_any(py),
+        Value::ListDateTime(v) => Ok(PyList::new(
+            py,
+            v.iter().map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt)),
+        )?
+        .into_any()
+        .unbind()),
+        Value::Null => Ok(py.None()),
+        Value::Map(map) => {
+            let d = PyDict::new(py);
+            for (k, v) in map {
+                d.set_item(k, value_to_py(py, v)?)?;
+            }
+            Ok(d.into_any().unbind())
+        }
+        Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        // #[non_exhaustive]: a future core variant has no Python mapping yet.
+        other => Err(UnsupportedError::new_err(format!(
+            "unsupported Value variant: {other:?}"
+        ))),
+    }
 }
 
 /// Extract metadata from a Python `dict`. Supports `str`/`bool`/`int`/`float`

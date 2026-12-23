@@ -193,6 +193,27 @@ pub fn value_canonical_repr(v: &Value) -> String {
             format!("ld:{dts:?}")
         }
         Value::Null => "n:".to_string(),
+        // EGO-10: recursive over the scalar reprs (never `Debug`): f64 equality
+        // treats `-0.0 == 0.0` and the scalar arm normalizes the signed zero on
+        // purpose, so a Debug-based repr would hash equal maps differently and
+        // drop hits on the cold path. Length prefixes keep it unambiguous.
+        Value::Map(map) => {
+            let mut repr = String::from("m:");
+            for (key, value) in map {
+                repr.push_str(&format!("{}:{key}", key.len()));
+                let nested = value_canonical_repr(value);
+                repr.push_str(&format!("{}:{nested}", nested.len()));
+            }
+            repr
+        }
+        Value::Array(items) => {
+            let mut repr = String::from("a:");
+            for value in items {
+                let nested = value_canonical_repr(value);
+                repr.push_str(&format!("{}:{nested}", nested.len()));
+            }
+            repr
+        }
     }
 }
 
@@ -415,6 +436,8 @@ pub(crate) fn is_scalar_indexable(value: &Value) -> bool {
             | Value::ListFloat(_)
             | Value::ListBool(_)
             | Value::ListDateTime(_)
+            | Value::Map(_)
+            | Value::Array(_)
     )
 }
 
@@ -446,6 +469,10 @@ pub(crate) fn encoded_scalar_value(value: &Value) -> Result<Vec<u8>> {
         | Value::ListDateTime(_) => Err(Error::Validation {
             field: "value".into(),
             reason: "Cannot encode list value as scalar index key".into(),
+        }),
+        Value::Map(_) | Value::Array(_) => Err(Error::Validation {
+            field: "value".into(),
+            reason: "Cannot encode composite value as scalar index key".into(),
         }),
         Value::Null => Ok(b"n:".to_vec()),
     }
@@ -1165,6 +1192,36 @@ pub(crate) fn matches_list_filters(
 #[allow(missing_docs)]
 mod tests {
     use super::*;
+
+    /// EGO-10 (review r1): the composite repr must respect `Value` equality.
+    /// `Value::Float(-0.0) == Value::Float(0.0)` is true, and the scalar arm
+    /// normalizes the signed zero; a `Debug`-based composite repr would hash
+    /// them differently and the bloom pre-filter would drop the hit on a cold
+    /// read. Same map, one with `-0.0`: same repr, by construction.
+    #[test]
+    fn test_value_canonical_repr_normalizes_signed_zero_in_composites() {
+        let pos = Value::Map(std::collections::BTreeMap::from([(
+            "x".to_string(),
+            Value::Float(0.0),
+        )]));
+        let neg = Value::Map(std::collections::BTreeMap::from([(
+            "x".to_string(),
+            Value::Float(-0.0),
+        )]));
+        assert_eq!(pos, neg, "f64 equality treats the signed zeros as equal");
+        assert_eq!(
+            value_canonical_repr(&pos),
+            value_canonical_repr(&neg),
+            "equal values must have equal canonical reprs"
+        );
+        let pos = Value::Array(vec![Value::Float(0.0)]);
+        let neg = Value::Array(vec![Value::Float(-0.0)]);
+        assert_eq!(value_canonical_repr(&pos), value_canonical_repr(&neg));
+        // And distinct composites stay distinct (no separator ambiguity).
+        let a = Value::Array(vec![Value::String("1:s:a".into())]);
+        let b = Value::Array(vec![Value::String("a".into()), Value::Int(1)]);
+        assert_ne!(value_canonical_repr(&a), value_canonical_repr(&b));
+    }
 
     #[test]
     fn test_parse_term_stats_key_valid() {

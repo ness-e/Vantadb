@@ -639,6 +639,10 @@ type Value =
   | { ListDateTime: string[] };
 ```
 
+> `Map`/`Array` (the recursive composites of the Rust `Value`, EGO-10) are not
+> yet typed or normalized by this wrapper: its guards reject them. The native
+> binding (`vantadb-node`, `VantaValue` in its `index.d.ts`) does type them.
+
 `Value` is an **externally-tagged** union: the variant name is the sole key and the value sits
 directly under it (`{ String: "dark" }`), not a `{ type, value }` pair. The variant names match the
 Rust `Value` enum in `src/sdk/types.rs` and are what crosses the WASM/native boundary — with one
