@@ -308,7 +308,7 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `SCH-09` | — | **Edge: `properties` + validez temporal (`valid_at_ms`/`invalid_at_ms`) en el grafo** | `src/node/edge.rs`, `src/graph.rs`, `src/sdk/serialization/` | 🟡 2-3d | 🟠 Media | 🆕 Pendiente | 🎯 OP: `Edge` hoy tiene 5 campos (`target/label_id/weight/reverse/created_at_ms`, `src/node/edge.rs:9`) sin propiedades ni ventana de validez; añadir `properties: BTreeMap<String, FieldValue>` + `valid_at_ms`/`invalid_at_ms` opcionales (semántica grafo-bitemporal Zep/Graphiti; SurrealDB RELATE) + backfill (`valid_at=created_at_ms`) + filtros por ventana en las queries de SCH-03. OS: diseñar dentro de SCH-01 (misma migración v2, sin segundo breaking). Evidencia: **VIVA HEAD 2026-11-27**, Medición: `rg -n "pub struct Edge" src/node/edge.rs` → `:9`, 5 campos `target/label_id/weight/reverse/created_at_ms`, sin `properties` ni `valid_at_ms`. Tipo: implementación breaking. Cobertura: §B3/§II.2 informes; dim 5; ámbitos 2/3. Refs código: `src/node/edge.rs`, `src/graph.rs`, `src/sdk/serialization/`. DoD: edges con properties/t_valid + roundtrip export/import + query por ventana + tests. | Origen: auditoría externa 2026-09-25 | — |
+
 
 ---
 

@@ -2369,6 +2369,7 @@ mod core02_graph_persist_tests {
                         .as_bool()
                         .unwrap_or(false),
                     created_at_ms: 0,
+                    ..Default::default()
                 });
             }
             out.push((id, edges));

@@ -137,6 +137,7 @@ proptest! {
             weight,
             reverse: false,
             created_at_ms: 0,
+            ..Default::default()
         });
     }
 }
@@ -552,14 +553,26 @@ fn arb_edge_record() -> impl Strategy<Value = EdgeRecord> {
         any::<f32>(),
         any::<bool>(),
         any::<u64>(),
+        any::<u64>(),
+        any::<Option<u64>>(),
     )
         .prop_map(
-            |(target, label, weight, reverse, created_at_ms)| EdgeRecord {
-                target,
-                label,
-                weight,
-                reverse,
-                created_at_ms,
+            |(target, label, weight, reverse, created_at_ms, valid_at_ms, invalid_at_ms)| {
+                EdgeRecord {
+                    target,
+                    label,
+                    weight,
+                    reverse,
+                    created_at_ms,
+                    // ponytail: properties stay empty in the JSON arb — f64
+                    // values do not survive a JSON text roundtrip bit-exactly
+                    // (1 ULP), a pre-existing harness limit; the edge
+                    // properties mapping has its own unit test in
+                    // sdk::serialization::graph_types.
+                    properties: Default::default(),
+                    valid_at_ms,
+                    invalid_at_ms,
+                }
             },
         )
 }
@@ -723,6 +736,7 @@ proptest! {
         weight: 0.0,
         reverse: false,
         created_at_ms: 0,
+        ..Default::default()
     };
         let json = serde_json::to_string(&edge).unwrap();
         let recovered: EdgeRecord = serde_json::from_str(&json).unwrap();

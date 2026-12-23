@@ -260,6 +260,7 @@ mod tests {
                     label_id: 0,
                     reverse: false,
                     created_at_ms: 1,
+                    ..Default::default()
                 }];
             }
             storage.insert(&node).unwrap();

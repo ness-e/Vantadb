@@ -863,8 +863,21 @@ pub struct EdgeRecord {
     pub reverse: bool,
     /// Logical creation timestamp (Unix-ms); `0` when unknown (legacy data).
     pub created_at_ms: u64,
+    /// Arbitrary edge properties (empty for edges without metadata).
+    pub properties: Fields,
+    /// Valid-time window start (Unix-ms), inclusive. `0` = unset
+    /// (normalized to `created_at_ms` when the window is evaluated).
+    pub valid_at_ms: u64,
+    /// Valid-time window end (Unix-ms), exclusive; `None` = open-ended.
+    pub invalid_at_ms: Option<u64>,
 }
 ```
+
+The valid-time window follows ADR-0046 §D3: an edge is valid at `t` iff
+`valid_at_ms <= t < invalid_at_ms`. Traversal time filters (`time_range`) keep
+their `created_at_ms` meaning and additionally require the window to intersect
+the range; edges written before these fields existed carry no window and behave
+exactly as before.
 
 ### `RuntimeProfile` / `StorageTier`
 

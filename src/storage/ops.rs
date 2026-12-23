@@ -2,7 +2,7 @@
 
 use crate::backend::BackendPartition;
 use crate::error::{Error, Result};
-use crate::node::{DiskNodeHeader, UnifiedNode};
+use crate::node::{DiskNodeHeader, Edge, EdgeExt, RelFields, UnifiedNode};
 use crate::storage::vfile::File;
 use std::path::Path;
 use zerocopy::IntoBytes;
@@ -10,7 +10,12 @@ use zerocopy::IntoBytes;
 use serde::de::DeserializeOwned;
 
 /// Serialized metadata stored per node in the KV backend.
-#[derive(serde::Serialize, serde::Deserialize)]
+///
+/// Wire = the legacy 4-field body (`relational`, `edges` with `Edge` frozen at
+/// its 5-field shape, `created_by_txn`, `deleted_by_txn`) followed by the
+/// optional versioned [`EdgeExt`] trailer (SCH-09, ADR-0046 §D1c). The trailer
+/// sits at the END of the payload: version-1 payloads decode with defaults and
+/// older readers ignore it.
 pub(crate) struct NodeMetadata {
     /// Relational field values attached to the node.
     pub relational: crate::node::RelFields,
@@ -20,6 +25,78 @@ pub(crate) struct NodeMetadata {
     pub created_by_txn: u64,
     /// Transaction ID that deleted this version (None = alive).
     pub deleted_by_txn: Option<u64>,
+}
+
+/// Borrowed writer mirror of [`NodeMetadata`] (FIND-1060, zero clones of the
+/// heavy fields) plus the versioned edge-extension trailer.
+#[derive(serde::Serialize)]
+pub(crate) struct NodeMetadataBorrowed<'a> {
+    relational: &'a RelFields,
+    edges: &'a [Edge],
+    created_by_txn: u64,
+    deleted_by_txn: Option<u64>,
+    edge_ext: EdgeExt,
+}
+
+impl<'a> NodeMetadataBorrowed<'a> {
+    /// Borrow the body fields and snapshot the edge extension.
+    pub(crate) fn new(
+        relational: &'a RelFields,
+        edges: &'a [Edge],
+        created_by_txn: u64,
+        deleted_by_txn: Option<u64>,
+    ) -> Self {
+        Self {
+            relational,
+            edges,
+            created_by_txn,
+            deleted_by_txn,
+            edge_ext: EdgeExt::from_edges(edges),
+        }
+    }
+}
+
+impl serde::Serialize for NodeMetadata {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        NodeMetadataBorrowed::new(
+            &self.relational,
+            &self.edges,
+            self.created_by_txn,
+            self.deleted_by_txn,
+        )
+        .serialize(serializer)
+    }
+}
+
+/// Owned decode mirror: legacy body + tolerant trailing extension.
+#[derive(serde::Deserialize)]
+struct NodeMetadataPayload {
+    relational: RelFields,
+    edges: Vec<Edge>,
+    created_by_txn: u64,
+    deleted_by_txn: Option<u64>,
+    #[serde(default)]
+    edge_ext: EdgeExt,
+}
+
+impl<'de> serde::Deserialize<'de> for NodeMetadata {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let payload = NodeMetadataPayload::deserialize(deserializer)?;
+        let mut edges = payload.edges;
+        payload.edge_ext.apply(&mut edges);
+        Ok(NodeMetadata {
+            relational: payload.relational,
+            edges,
+            created_by_txn: payload.created_by_txn,
+            deleted_by_txn: payload.deleted_by_txn,
+        })
+    }
 }
 
 /// Upper bound for a serialized node payload read from the KV store.
@@ -480,7 +557,10 @@ mod tests {
     /// that postcard would otherwise feed to `Vec::with_capacity`.
     #[test]
     fn deserialize_node_payload_rejects_malformed_input() {
-        // Truncated buffer: valid start, cut off mid-structure.
+        // Truncated buffer: valid start, cut off mid-structure (inside the edge
+        // body). SCH-09 note: the optional edge-extension trailer at the end is
+        // versioned metadata, so a cut that only reaches into it decodes as
+        // version-1 defaults by design; the BODY must stay verifiable.
         let valid = postcard::to_allocvec(&NodeMetadata {
             relational: std::collections::BTreeMap::new(),
             edges: vec![crate::node::Edge::new(1, 0)],
@@ -488,7 +568,7 @@ mod tests {
             deleted_by_txn: None,
         })
         .unwrap();
-        let truncated = &valid[..valid.len() - 3];
+        let truncated = &valid[..valid.len() - 12];
         assert!(
             deserialize_node_payload::<NodeMetadata>(truncated, "node metadata").is_err(),
             "truncated payload must error, not panic"

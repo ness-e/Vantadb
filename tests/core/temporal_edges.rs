@@ -238,3 +238,57 @@ fn edge_constructors_stamp_now() {
         "with_timestamp honors the explicit value"
     );
 }
+
+/// (6) Postcard through the real storage backend preserves the edge
+/// properties and the valid-time window (SCH-09).
+#[test]
+fn postcard_roundtrip_preserves_properties_and_validity() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = StorageEngine::open(dir.path().to_str().unwrap()).unwrap();
+    let relates = storage.intern_label("relates_to");
+
+    let mut n1 = UnifiedNode::new(1);
+    let mut edge = Edge::with_timestamp(2, relates, 500);
+    edge.properties.insert(
+        "source".into(),
+        vantadb::node::FieldValue::String("zep".into()),
+    );
+    edge.valid_at_ms = 400;
+    edge.invalid_at_ms = Some(900);
+    n1.edges.push(edge);
+    storage.insert(&n1).unwrap();
+
+    let got = storage.get(1).unwrap().unwrap();
+    assert_eq!(got.edges.len(), 1);
+    assert_eq!(got.edges[0].valid_at_ms, 400, "valid_at survives postcard");
+    assert_eq!(got.edges[0].invalid_at_ms, Some(900));
+    assert_eq!(
+        got.edges[0].properties.get("source"),
+        Some(&vantadb::node::FieldValue::String("zep".into())),
+        "properties survive postcard"
+    );
+}
+
+/// (7) The forward and reverse halves of `add_edge` share the validity
+/// window and properties (SCH-09): the reverse half is derived from the
+/// forward one, never built independently.
+#[test]
+fn sdk_add_edge_pair_shares_validity_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Embedded::open(dir.path()).unwrap();
+    db.insert_node(NodeInput::new(1)).unwrap();
+    db.insert_node(NodeInput::new(2)).unwrap();
+    db.add_edge(1, 2, "rel", Some(1.0), Some(7000)).unwrap();
+
+    let a = db.get_node(1).unwrap().unwrap();
+    let b = db.get_node(2).unwrap().unwrap();
+    assert_eq!(a.edges.len(), 1);
+    assert_eq!(b.edges.len(), 1);
+    assert_eq!(a.edges[0].valid_at_ms, 7000);
+    assert_eq!(
+        b.edges[0].valid_at_ms, 7000,
+        "reverse half must carry the same window"
+    );
+    assert_eq!(a.edges[0].invalid_at_ms, b.edges[0].invalid_at_ms);
+    assert_eq!(a.edges[0].properties, b.edges[0].properties);
+}

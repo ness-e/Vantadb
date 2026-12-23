@@ -498,6 +498,13 @@ mod tests {
         assert_eq!(b.edges[0].created_at_ms, ts);
         assert!(!a.edges[0].reverse);
         assert!(b.edges[0].reverse);
+        // Both halves share the whole effective validity window, not just ts.
+        assert_eq!(a.edges[0].valid_at_ms, b.edges[0].valid_at_ms);
+        assert_eq!(a.edges[0].invalid_at_ms, b.edges[0].invalid_at_ms);
+        assert_eq!(
+            a.edges[0].valid_at_ms, ts,
+            "valid_at defaults to created_at (ADR-0046 §D8)"
+        );
     }
 
     #[test]
@@ -535,6 +542,57 @@ mod tests {
         assert!(collected.is_empty());
         let restored = db.restore_graph_nodes(collected).unwrap();
         assert_eq!(restored, 0);
+    }
+
+    #[test]
+    fn test_core02_collect_restore_preserves_edge_properties_and_window() {
+        // CORE-02 roundtrip with the SCH-09 edge metadata: properties and the
+        // valid-time window must survive collect_graph_nodes →
+        // restore_graph_nodes on both halves of a pair.
+        let db = make_embedded_real();
+        db.insert_node(insert_node_input(1)).unwrap();
+        db.insert_node(insert_node_input(2)).unwrap();
+        let engine = db.engine_handle().unwrap();
+        for (id, target, reverse) in [(1u128, 2u128, false), (2, 1, true)] {
+            let mut node = engine.get(id).unwrap().unwrap();
+            let mut edge = crate::node::Edge {
+                target,
+                label_id: engine.intern_label("rel"),
+                weight: 0.5,
+                reverse,
+                created_at_ms: 1000,
+                ..Default::default()
+            };
+            edge.properties.insert(
+                "since".into(),
+                crate::node::FieldValue::String("2026".into()),
+            );
+            edge.valid_at_ms = 900;
+            edge.invalid_at_ms = Some(2000);
+            node.edges.push(edge);
+            engine.insert(&node).unwrap();
+        }
+
+        let records = db.collect_graph_nodes().unwrap();
+        let restored_db = make_embedded_real();
+        assert_eq!(restored_db.restore_graph_nodes(records).unwrap(), 2);
+
+        for (id, target, reverse) in [(1u128, 2u128, false), (2, 1, true)] {
+            let node = restored_db.get_node(id).unwrap().unwrap();
+            let edge = node
+                .edges
+                .iter()
+                .find(|e| e.target == target)
+                .expect("edge restored");
+            assert_eq!(edge.reverse, reverse);
+            assert_eq!(edge.valid_at_ms, 900);
+            assert_eq!(edge.invalid_at_ms, Some(2000));
+            assert_eq!(
+                edge.properties.get("since"),
+                Some(&Value::String("2026".into())),
+                "properties survive the SDK roundtrip"
+            );
+        }
     }
 
     #[test]

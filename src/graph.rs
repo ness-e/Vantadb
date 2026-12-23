@@ -44,11 +44,18 @@ impl TraversalDirection {
     }
 }
 
-/// Returns `true` if the edge's `created_at_ms` falls inside the inclusive
-/// `(from_ms, to_ms)` range. `None` disables temporal filtering.
+/// Returns `true` if the edge is inside the inclusive `(from_ms, to_ms)` range:
+/// its `created_at_ms` (transaction time) falls inside the range AND its
+/// valid-time window intersects it (ADR-0046 §D3). `None` disables temporal
+/// filtering. Legacy edges carry no window (`valid_at_ms == 0` normalizes to
+/// `created_at_ms`, `invalid_at_ms == None`), so their behavior is unchanged.
 fn in_time_range(edge: &Edge, time_range: Option<(u64, u64)>) -> bool {
     match time_range {
-        Some((from, to)) => edge.created_at_ms >= from && edge.created_at_ms <= to,
+        Some((from, to)) => {
+            edge.created_at_ms >= from
+                && edge.created_at_ms <= to
+                && edge.is_valid_in_range(from, to)
+        }
         None => true,
     }
 }
@@ -582,6 +589,7 @@ mod tests {
                 label_id: 0,
                 reverse: false,
                 created_at_ms: 1,
+                ..Default::default()
             })
             .collect();
         storage.insert(&node).unwrap();
@@ -890,6 +898,7 @@ mod tests {
                 weight: 1.0,
                 reverse: false,
                 created_at_ms: 100,
+                ..Default::default()
             },
             Edge {
                 target: 2,
@@ -897,6 +906,7 @@ mod tests {
                 weight: 1.0,
                 reverse: false,
                 created_at_ms: 200,
+                ..Default::default()
             },
         ];
         storage.insert(&node0).unwrap();
@@ -925,5 +935,87 @@ mod tests {
             .unwrap();
         assert!(result.contains(&1));
         assert!(result.contains(&2));
+    }
+
+    #[test]
+    fn test_bfs_temporal_window_respects_validity_window() {
+        let (storage, _dir) = setup_storage();
+        let mut node0 = UnifiedNode::new(0);
+        node0.edges = vec![
+            // Created and valid inside [110, 150].
+            Edge {
+                target: 1,
+                created_at_ms: 115,
+                valid_at_ms: 115,
+                ..Default::default()
+            },
+            // Explicit but already-closed window: [100, 120).
+            Edge {
+                target: 2,
+                created_at_ms: 115,
+                valid_at_ms: 100,
+                invalid_at_ms: Some(120),
+                ..Default::default()
+            },
+            // Validity starts after the creation time.
+            Edge {
+                target: 3,
+                created_at_ms: 115,
+                valid_at_ms: 200,
+                ..Default::default()
+            },
+            // Retroactively closed before it was created: invalid 110.
+            Edge {
+                target: 4,
+                created_at_ms: 115,
+                valid_at_ms: 100,
+                invalid_at_ms: Some(110),
+                ..Default::default()
+            },
+        ];
+        storage.insert(&node0).unwrap();
+        let traverser = GraphTraverser::new(&storage);
+        insert_node(traverser.storage, 1, vec![]);
+        insert_node(traverser.storage, 2, vec![]);
+        insert_node(traverser.storage, 3, vec![]);
+        insert_node(traverser.storage, 4, vec![]);
+
+        // [110, 150]: intersects [100, 120) and [100, ∞), not [200, ∞);
+        // edge 4 ended at 110 = window start.
+        let result = traverser
+            .bfs_traverse_filtered(&[0], 10, TraversalDirection::Forward, &[], Some((110, 150)))
+            .unwrap();
+        assert!(result.contains(&1));
+        assert!(result.contains(&2), "invalid_at 120 intersects [110,150]");
+        assert!(!result.contains(&3), "validity starts after the window");
+        assert!(
+            !result.contains(&4),
+            "invalid_at 110 ended at the window start"
+        );
+
+        // [116, 150] starts after the creation time: created_at_ms remains the
+        // primary window (documented behavior, unchanged from before).
+        let result = traverser
+            .bfs_traverse_filtered(&[0], 10, TraversalDirection::Forward, &[], Some((116, 150)))
+            .unwrap();
+        assert_eq!(
+            result,
+            vec![0],
+            "edges created before the window are not followed"
+        );
+
+        // [180, 220] includes the late-starting window [200, ∞).
+        let mut node0 = UnifiedNode::new(0);
+        node0.edges = vec![Edge {
+            target: 3,
+            created_at_ms: 200,
+            valid_at_ms: 200,
+            ..Default::default()
+        }];
+        storage.insert(&node0).unwrap();
+        let result = traverser
+            .bfs_traverse_filtered(&[0], 10, TraversalDirection::Forward, &[], Some((180, 220)))
+            .unwrap();
+        assert!(result.contains(&3), "valid at 200 inside [180,220]");
     }
 }

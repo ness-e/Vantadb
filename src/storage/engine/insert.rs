@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::node::{Edge, FieldValue, FilterBitset, RelFields, UnifiedNode, VectorRepresentations};
 use crate::storage::engine::StorageEngine;
 use crate::storage::engine::{BufferedWrite, EvictionReason, PendingHnswOp};
-use crate::storage::ops::NodeMetadata;
+use crate::storage::ops::{NodeMetadata, NodeMetadataBorrowed};
 use crate::wal::WalRecord;
 
 use super::{BatchInsertOptions, InsertMode};
@@ -30,29 +30,21 @@ pub(crate) struct ExistingMeta {
 /// byte-identical KV blobs without cloning `relational`/`edges` just to
 /// serialize and drop them. Guarded by
 /// `serialize_node_metadata_borrowed_matches_owned_bytes`.
-#[derive(serde::Serialize)]
-struct BorrowedNodeMetadata<'a> {
-    relational: &'a RelFields,
-    edges: &'a [Edge],
-    created_by_txn: u64,
-    deleted_by_txn: Option<u64>,
-}
-
-/// Serialize the KV metadata payload for one node, borrowing instead of
-/// cloning (FIND-1060). Byte-identical to serializing an owned
-/// `NodeMetadata` with the same field values.
+///
+/// SCH-09: the wire is `NodeMetadataBorrowed` (`storage::ops`) — legacy body +
+/// optional versioned edge-extension trailer; this function delegates to it.
 pub(crate) fn serialize_node_metadata(
     relational: &RelFields,
     edges: &[Edge],
     created_by_txn: u64,
     deleted_by_txn: Option<u64>,
 ) -> Result<Vec<u8>> {
-    postcard::to_allocvec(&BorrowedNodeMetadata {
+    postcard::to_allocvec(&NodeMetadataBorrowed::new(
         relational,
         edges,
         created_by_txn,
         deleted_by_txn,
-    })
+    ))
     .map_err(crate::error::Error::serialization)
 }
 
@@ -1348,8 +1340,9 @@ mod t32_tests {
     }
 
     /// FIND-1060: the borrowed metadata serialization must be byte-identical
-    /// to the owned `NodeMetadata` (same fields, same order) so existing KV
-    /// blobs stay readable — the whole point of avoiding the clones.
+    /// to the owned `NodeMetadata` (same fields, same order) so the two write
+    /// paths never diverge. The v2 trailer is included; legacy KV compat is
+    /// covered by `legacy_node_metadata_payload_decodes_with_edge_defaults`.
     #[test]
     fn serialize_node_metadata_borrowed_matches_owned_bytes() {
         let mut node = UnifiedNode::new(7);
@@ -1384,5 +1377,72 @@ mod t32_tests {
         })
         .expect("owned empty");
         assert_eq!(borrowed, owned, "empty payload bytes must not change");
+    }
+
+    /// SCH-09 (P2-01 review, Critical 1): a KV payload written by 0.10.x has
+    /// the legacy 4-field body with 5-field edges and NO extension trailer.
+    /// The version-2 reader must decode it and fill the edge defaults instead
+    /// of over-reading into `created_by_txn`/`deleted_by_txn`.
+    #[test]
+    fn legacy_node_metadata_payload_decodes_with_edge_defaults() {
+        #[derive(serde::Serialize)]
+        struct LegacyEdge {
+            target: u128,
+            label_id: u32,
+            weight: f32,
+            reverse: bool,
+            created_at_ms: u64,
+        }
+        #[derive(serde::Serialize)]
+        struct LegacyNodeMetadata {
+            relational: RelFields,
+            edges: Vec<LegacyEdge>,
+            created_by_txn: u64,
+            deleted_by_txn: Option<u64>,
+        }
+
+        let legacy = LegacyNodeMetadata {
+            relational: RelFields::new(),
+            edges: vec![LegacyEdge {
+                target: 5,
+                label_id: 1,
+                weight: 1.0,
+                reverse: false,
+                created_at_ms: 100,
+            }],
+            created_by_txn: 7,
+            deleted_by_txn: None,
+        };
+        let bytes = postcard::to_allocvec(&legacy).expect("legacy bytes");
+        let decoded: NodeMetadata = crate::storage::ops::deserialize_node_payload(&bytes, "node")
+            .expect("legacy payload must keep decoding");
+        assert_eq!(decoded.created_by_txn, 7, "trailing fields must not shift");
+        assert_eq!(decoded.deleted_by_txn, None);
+        assert_eq!(decoded.edges.len(), 1);
+        assert_eq!(decoded.edges[0].target, 5);
+        assert_eq!(decoded.edges[0].created_at_ms, 100);
+        assert!(decoded.edges[0].properties.is_empty());
+        assert_eq!(decoded.edges[0].valid_at_ms, 100, "valid_at := created_at");
+        assert_eq!(decoded.edges[0].invalid_at_ms, None);
+    }
+
+    /// SCH-09: the version-2 container roundtrips the edge extension exactly.
+    #[test]
+    fn node_metadata_roundtrip_preserves_edge_ext() {
+        let mut edge = Edge::with_timestamp(5, 1, 100);
+        edge.properties
+            .insert("k".into(), FieldValue::String("v".into()));
+        edge.valid_at_ms = 90;
+        edge.invalid_at_ms = Some(200);
+        let meta = NodeMetadata {
+            relational: RelFields::new(),
+            edges: vec![edge],
+            created_by_txn: 7,
+            deleted_by_txn: None,
+        };
+        let bytes = postcard::to_allocvec(&meta).expect("serialize");
+        let back: NodeMetadata = postcard::from_bytes(&bytes).expect("deserialize");
+        assert_eq!(back.edges, meta.edges, "properties + window exact");
+        assert_eq!(back.created_by_txn, 7);
     }
 }

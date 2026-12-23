@@ -1307,6 +1307,7 @@ fn test_recover_archived_nodes_with_data() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     let data = postcard::to_allocvec(&archived)
         .map_err(|e| format!("serialization: {e}"))
@@ -1340,6 +1341,7 @@ fn test_recover_archived_nodes_wrong_summary() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     let data = postcard::to_allocvec(&archived)
         .map_err(|e| format!("serialization: {e}"))
@@ -1368,6 +1370,7 @@ fn test_recover_archived_nodes_filter_by_label() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     let data = postcard::to_allocvec(&matching)
         .map_err(|e| format!("serialization: {e}"))
@@ -1386,6 +1389,7 @@ fn test_recover_archived_nodes_filter_by_label() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     let data2 = postcard::to_allocvec(&other)
         .map_err(|e| format!("serialization: {e}"))

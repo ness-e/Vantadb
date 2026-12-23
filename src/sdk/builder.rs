@@ -705,6 +705,7 @@ mod tests {
             weight: 1.0,
             reverse: false,
             created_at_ms: 1,
+            ..Default::default()
         });
         let data = postcard::to_allocvec(&archived)
             .map_err(|e| format!("serialization: {e}"))

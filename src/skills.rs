@@ -562,6 +562,7 @@ impl<'a> SkillStore<'a> {
             weight: 1.0,
             reverse: false,
             created_at_ms: now_ms,
+            ..Default::default()
         });
         root_node.edges.push(Edge {
             target: sym_id,
@@ -569,6 +570,7 @@ impl<'a> SkillStore<'a> {
             weight: 1.0,
             reverse: true,
             created_at_ms: now_ms,
+            ..Default::default()
         });
 
         // sym --resolved_by--> fix
@@ -578,6 +580,7 @@ impl<'a> SkillStore<'a> {
             weight: 1.0,
             reverse: false,
             created_at_ms: now_ms,
+            ..Default::default()
         });
         fix_node.edges.push(Edge {
             target: sym_id,
@@ -585,6 +588,7 @@ impl<'a> SkillStore<'a> {
             weight: 1.0,
             reverse: true,
             created_at_ms: now_ms,
+            ..Default::default()
         });
 
         self.engine.insert(&sym_node)?;

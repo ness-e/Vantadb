@@ -927,6 +927,7 @@ fn test_insert_to_cf_with_scalar_and_edge_indexes() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     engine
         .insert_to_cf(&node, "default")
@@ -972,6 +973,7 @@ fn test_delete_with_edge_index_removes_references() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     engine.insert(&source).expect("insert source");
     let target = sample_node(2);

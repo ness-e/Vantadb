@@ -400,9 +400,27 @@
         },
         "created_at_ms": {
           "type": "integer"
+        },
+        "properties": {
+          "type": "object"
+        },
+        "valid_at_ms": {
+          "type": "integer"
+        },
+        "invalid_at_ms": {
+          "type": ["integer", "null"]
         }
       },
-      "required": ["target", "label", "weight", "reverse", "created_at_ms"],
+      "required": [
+        "target",
+        "label",
+        "weight",
+        "reverse",
+        "created_at_ms",
+        "properties",
+        "valid_at_ms",
+        "invalid_at_ms"
+      ],
       "additionalProperties": false
     },
     "MemoryFilterItem": {

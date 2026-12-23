@@ -17,6 +17,7 @@ mod vector_data;
 // Public surface (mirrors pre-split `pub` items)
 pub use bitset::{FilterBitset, ALL_BITSET};
 pub use disk::DiskNodeHeader;
+pub(crate) use edge::EdgeExt;
 pub use edge::{Edge, EvictionWeights};
 pub use field::{FieldValue, RelFields};
 pub use flags::{AccessStats, AccessTracker, NodeFlags, NodeTier, Pinnable};

@@ -315,6 +315,7 @@ mod wire_schema_parity {
                 weight: 0.8,
                 reverse: false,
                 created_at_ms: 0,
+                ..Default::default()
             }],
             confidence_score: 0.9,
             importance: 0.5,
@@ -339,6 +340,7 @@ mod wire_schema_parity {
                 weight: 0.8,
                 reverse: false,
                 created_at_ms: 0,
+                ..Default::default()
             })
             .expect("serialize EdgeRecord"),
         );
@@ -503,6 +505,7 @@ fn test_node_record_serialize() {
             weight: 0.8,
             reverse: false,
             created_at_ms: 0,
+            ..Default::default()
         }],
         confidence_score: 0.9,
         importance: 0.5,

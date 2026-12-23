@@ -49,7 +49,7 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⏳ EN PROGRESO |
 | MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | RES-16 | 2 | `src/graphrag/`, `tests/graphrag_test.rs` | MGR-17 | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo run --release --example graphrag_bench -- 3000 100` | `docs/dev/tasks/RES-16.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
 | EGO-10 | 2 | `src/sdk/types.rs`, `vantadb/native/index.d.ts` | EGO-05 (cerrada) | `cargo nextest run --profile audit -p vantadb --test sdk_serialization` + `-E 'test(value_)'` + `cd vantadb/native && npx vitest run tests/api.test.ts` | `docs/dev/tasks/EGO-10.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 | MGR-08 | 3 | `vanta-memory/src/core/dream/mod.rs`, `docs/dev/research/mgr-08-consolidation.md` | MGR-01 (Plan 1), MGR-14 | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests` | `docs/dev/tasks/MGR-08.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
@@ -310,15 +310,15 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Top 3 riesgos:** 1. segundo breaking (prohibido por ADR-0046) · 2. ventana no copiada a reverse · 3. ampliar el lock de `graph_edge_concurrency.rs`.
 - **Pre-mortem:** v3 accidental; deserializer desincronizado; colisión semántica de `in_time_range` (`graph.rs:49`) con la ventana de validez.
 - **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
-- **Uphill/Downhill:** ⬆️ 1 incógnita (semántica de la ventana) · ⬇️ 3 steps.
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Uphill/Downhill:** ⬆️ 0 (Gate D resuelto por el owner 2026-12-22: opción A, versionar el contenedor) · ⬇️ 0.
+- **DoD multi-nivel:** Task ✅ (contrato 184/184, suite 3558 passed, rustdoc gate ✅) · Commit ✅ · Release N/A.
 - **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |---|---|---|---|
-  | 🟡×🔴 | breaking de wire | campos dentro de envelope v2 + test legacy | CI |
-  | 🟠×🟠 | reverse desincronizado | test directo+reverse | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | campos + deserializer | pendiente | nextest |
-- **Notas:** test legacy `edge.rs:210-225`, `tests/core/temporal_edges.rs:36`; precedente Zep `src/sdk/importers/zep.rs:219-233`. **SKILLS_CARGADAS:** `deprecation-and-migration`, `api-and-interface-design`, `test-driven-development`, `incremental-implementation`.
+  | 🟡×🔴 | breaking de wire | body de Edge congelado + trailer EdgeExt v2 al final de NodeMetadata/UnifiedNode + tests de payload legacy anidado | CI |
+  | 🟠×🟠 | reverse desincronizado | `Edge::mirror` estructural + tests de ambos casos de `ensure_edge` | CI |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | campos + deserializer | ❌ review r1: Critical on-disk (edge anidado no decodifica) | vanta-review | · 2 | contenedor versionado v2 (decisión owner A) | ✅ contrato 183/183 → 184/184 | nextest | · 3 | fixes review r2 (rustdoc, legacy test real, required schema) | ✅ APPROVE | vanta-review |
+- **Notas:** test legacy `edge.rs`, `tests/core/temporal_edges.rs`; precedente Zep `src/sdk/importers/zep.rs:219-233`; fixture viejo real `tests/compat_v090.rs` (v0.9.0, sin aristas) 9/9. **SKILLS_CARGADAS:** `deprecation-and-migration`, `api-and-interface-design`, `test-driven-development`, `incremental-implementation`.
 
 ### Task 15: RES-16 — Personalización query-aware del GraphRAG
 
@@ -493,5 +493,18 @@ Resultado: OK
 Próxima acción: ninguna — tarea cerrada; MGR-08 (wave 3) hereda la política de que el resumen es terminal y la promoción ocurre en el dream
 Contrato: verificacion: cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming -> 27/27 passed (re-ejecutado por vanta-review) · -p vanta-memory --lib -> 503 passed · cargo clippy -p vanta-memory --all-targets -- -D warnings -> 0 · cargo fmt --check -> limpio · scripts/validate-docs-coverage.ps1 -> 0 gaps | evidencia: claim: el versionado no existía y el resumen se re-resumía -> evidencia: rg summary.*version -> exit 1 (0 hits) y RED medido [compacted 900 chars] -> [compacted 21 chars] · confianza: alta | evidencia: claim: la versión se usa al recomprimir -> evidencia: mild_cascade_never_restubs_existing_summaries GREEN (engine.rs tests) · confianza: alta | artefactos: docs/dev/research/mgr-14-summary-versioning.md, docs/dev/tasks/MGR-14.md, vanta-memory/src/context_engine/engine.rs | invariantes: guard summary>original activo; un stub nunca llega al SpillSink como payload; legacy [compacted M chars] parsea como v1; engine LLM-free/store-free · deuda: métrica de fidelidad semántica del resumen (el guard solo mide longitud); millis_to_iso8601 duplicada en dream/mod.rs:505 (fuera de zona)
 Próxima tarea si completa: MGR-08
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION SCH-09 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: SCH-09: propiedades y ventana temporal (valid_at/invalid_at) en aristas dentro del envelope v2
+Estado: completed
+Última acción: Contenedor versionado v2: body de Edge congelado en 5 campos + trailer EdgeExt (magic SCH9, version 2) al final de NodeMetadata y UnifiedNode; par directo+reverse por Edge::mirror; EdgeRecord documentado; review P2-01 vanta-review 3 rondas -> APPROVE
+Resultado: OK
+Próxima acción: ninguna - tarea cerrada
+Contrato: cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)' -> 184/184; suite -p vantadb 3558 passed 4 skipped; fmt/clippy/rustdoc/docs-coverage verdes
+Próxima tarea si completa: RES-16
 === END RECITATION ===
 ~~~

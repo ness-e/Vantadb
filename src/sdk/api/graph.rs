@@ -504,31 +504,31 @@ impl Embedded {
         let _write_guard = self.purge_lock.write();
         let label_id = engine.intern_label(label);
         let w = weight.unwrap_or(1.0);
-        // Both the forward and reverse edge share the same logical creation time.
+        // Both the forward and reverse edge share the same logical creation
+        // time, properties and validity window: the reverse half is derived
+        // with `Edge::mirror`, never built independently.
         let ts = created_at_ms.unwrap_or_else(now_ms);
 
-        let mut source = engine
-            .get(source_id)?
-            .ok_or(Error::NodeNotFound(source_id))?;
-        source.edges.push(crate::node::Edge {
+        let forward = crate::node::Edge {
             target: target_id,
             label_id,
             weight: w,
             reverse: false,
             created_at_ms: ts,
-        });
+            valid_at_ms: ts,
+            ..Default::default()
+        };
+
+        let mut source = engine
+            .get(source_id)?
+            .ok_or(Error::NodeNotFound(source_id))?;
+        source.edges.push(forward.clone());
         engine.insert(&source)?;
 
         let mut target = engine
             .get(target_id)?
             .ok_or(Error::NodeNotFound(target_id))?;
-        target.edges.push(crate::node::Edge {
-            target: source_id,
-            label_id,
-            weight: w,
-            reverse: true,
-            created_at_ms: ts,
-        });
+        target.edges.push(forward.mirror(source_id));
         engine.insert(&target)
     }
 
@@ -618,18 +618,39 @@ impl Embedded {
             .ok_or(Error::NodeNotFound(target_id))?;
 
         let mut created = false;
-        if !source
+        // The pair stays consistent by construction: the reverse half mirrors
+        // the forward half that ends up stored. A pre-existing half (either
+        // side) keeps its own timestamp/properties/window and the missing half
+        // is derived from it; when neither exists both are born from `ts`.
+        let existing_forward = source
             .edges
             .iter()
-            .any(|e| e.target == target_id && e.label_id == label_id && !e.reverse)
-        {
-            source.edges.push(crate::node::Edge {
+            .find(|e| e.target == target_id && e.label_id == label_id && !e.reverse)
+            .cloned();
+        let existing_reverse = target
+            .edges
+            .iter()
+            .find(|e| e.target == source_id && e.label_id == label_id && e.reverse)
+            .cloned();
+        let forward = match (existing_forward, existing_reverse) {
+            (Some(forward), _) => forward,
+            (None, Some(reverse)) => reverse.mirror(target_id),
+            (None, None) => crate::node::Edge {
                 target: target_id,
                 label_id,
                 weight: 1.0,
                 reverse: false,
                 created_at_ms: ts,
-            });
+                valid_at_ms: ts,
+                ..Default::default()
+            },
+        };
+        if !source
+            .edges
+            .iter()
+            .any(|e| e.target == target_id && e.label_id == label_id && !e.reverse)
+        {
+            source.edges.push(forward.clone());
             engine.insert(&source)?;
             created = true;
         }
@@ -638,13 +659,7 @@ impl Embedded {
             .iter()
             .any(|e| e.target == source_id && e.label_id == label_id && e.reverse)
         {
-            target.edges.push(crate::node::Edge {
-                target: source_id,
-                label_id,
-                weight: 1.0,
-                reverse: true,
-                created_at_ms: ts,
-            });
+            target.edges.push(forward.mirror(source_id));
             engine.insert(&target)?;
             created = true;
         }
@@ -728,6 +743,13 @@ impl Embedded {
                     weight: edge.weight,
                     reverse: edge.reverse,
                     created_at_ms: edge.created_at_ms,
+                    properties: edge
+                        .properties
+                        .into_iter()
+                        .map(|(key, value)| (key, value.into()))
+                        .collect(),
+                    valid_at_ms: edge.valid_at_ms,
+                    invalid_at_ms: edge.invalid_at_ms,
                 });
             }
             node.tier = match record.tier {
@@ -1622,6 +1644,86 @@ mod tests {
             vec![9_100],
             "the tombstoned id must be excluded; the live one must survive"
         );
+    }
+
+    /// SCH-09 (P2-01 review, Required 2): when only the reverse half
+    /// pre-exists, the created forward half must be derived from it (same
+    /// timestamp, properties and validity window), not stamped with `now()`.
+    #[test]
+    fn ensure_edge_derives_the_missing_half_from_the_existing_one() {
+        let (db, engine, _probe) = probe_embedded();
+        engine.insert(&graph_node(1)).expect("insert 1");
+        engine.insert(&graph_node(2)).expect("insert 2");
+
+        // Seed ONLY the reverse half on node 2 (as an inconsistent restore could).
+        let mut target = engine.get(2).expect("get").expect("node 2");
+        target.edges.push(crate::node::Edge {
+            target: 1,
+            label_id: engine.intern_label("rel"),
+            weight: 1.0,
+            reverse: true,
+            created_at_ms: 1234,
+            valid_at_ms: 1000,
+            invalid_at_ms: Some(5000),
+            ..Default::default()
+        });
+        engine.insert(&target).expect("seed reverse");
+
+        db.ensure_edge(1, 2, "rel").expect("ensure edge");
+
+        let source = engine.get(1).expect("get").expect("node 1");
+        let forward = source
+            .edges
+            .iter()
+            .find(|e| e.target == 2 && !e.reverse)
+            .expect("forward half created");
+        assert_eq!(forward.created_at_ms, 1234, "derived, not now()");
+        assert_eq!(forward.valid_at_ms, 1000);
+        assert_eq!(forward.invalid_at_ms, Some(5000));
+
+        let target = engine.get(2).expect("get").expect("node 2");
+        let reverse = target
+            .edges
+            .iter()
+            .find(|e| e.target == 1 && e.reverse)
+            .expect("reverse half kept");
+        assert_eq!(reverse.created_at_ms, forward.created_at_ms);
+        assert_eq!(reverse.valid_at_ms, forward.valid_at_ms);
+        assert_eq!(reverse.invalid_at_ms, forward.invalid_at_ms);
+    }
+
+    /// The symmetric case: only the forward half pre-exists; the reverse half
+    /// must be derived from it, not stamped with `now()`.
+    #[test]
+    fn ensure_edge_derives_the_reverse_half_from_the_forward_one() {
+        let (db, engine, _probe) = probe_embedded();
+        engine.insert(&graph_node(1)).expect("insert 1");
+        engine.insert(&graph_node(2)).expect("insert 2");
+
+        let mut source = engine.get(1).expect("get").expect("node 1");
+        source.edges.push(crate::node::Edge {
+            target: 2,
+            label_id: engine.intern_label("rel"),
+            weight: 1.0,
+            reverse: false,
+            created_at_ms: 1234,
+            valid_at_ms: 1000,
+            invalid_at_ms: Some(5000),
+            ..Default::default()
+        });
+        engine.insert(&source).expect("seed forward");
+
+        db.ensure_edge(1, 2, "rel").expect("ensure edge");
+
+        let target = engine.get(2).expect("get").expect("node 2");
+        let reverse = target
+            .edges
+            .iter()
+            .find(|e| e.target == 1 && e.reverse)
+            .expect("reverse half created");
+        assert_eq!(reverse.created_at_ms, 1234, "derived, not now()");
+        assert_eq!(reverse.valid_at_ms, 1000);
+        assert_eq!(reverse.invalid_at_ms, Some(5000));
     }
 
     // ── edge evidence (FIND-1075) ──
