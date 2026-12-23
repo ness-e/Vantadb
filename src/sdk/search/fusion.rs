@@ -517,12 +517,45 @@ fn apply_entity_boost(
 
 // ── Sorting ───────────────────────────────────────────────────────────────
 
+/// Score order shared by both sorts: descending, with `NaN` last.
+///
+/// `NaN` is unordered (`partial_cmp` → `None`); treating that as "equal" (the
+/// old `unwrap_or(Equal)`) let the key tie-break promote a non-finite score to
+/// rank 1. ±∞ keep their natural order (they compare).
+fn cmp_score(a: &MemorySearchHit, b: &MemorySearchHit) -> std::cmp::Ordering {
+    match (a.score.is_nan(), b.score.is_nan()) {
+        (true, false) => return std::cmp::Ordering::Greater,
+        (false, true) => return std::cmp::Ordering::Less,
+        _ => {}
+    }
+    b.score
+        .partial_cmp(&a.score)
+        .unwrap_or(std::cmp::Ordering::Equal)
+}
+
 /// Sort hits descending by score; ties broken by `key` then `node_id`.
 pub fn sort_hits(hits: &mut [MemorySearchHit]) {
     hits.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        cmp_score(a, b)
+            .then(a.record.key.cmp(&b.record.key))
+            .then(a.record.node_id.cmp(&b.record.node_id))
+    });
+}
+
+/// Sort hits of an explicit valid-time view (MGR-11): same order as
+/// [`sort_hits`], except that hits with **equal** score are ordered by
+/// `valid_at_ms` descending before the key.
+///
+/// A caller only reaches this after setting `as_of_ms`/`valid_window`, i.e. it
+/// already opted into a temporal view. Two hits that tie on relevance are two
+/// beliefs valid at the same instant; the one that became valid most recently
+/// is the more current state (`valid_at_ms <= as_of_ms` is guaranteed by the
+/// filter). No weights, no formula: an ordinal signal. Scores are never
+/// changed and the default view (no temporal params) never calls this.
+pub(crate) fn sort_hits_temporal(hits: &mut [MemorySearchHit]) {
+    hits.sort_by(|a, b| {
+        cmp_score(a, b)
+            .then(b.record.valid_at_ms.cmp(&a.record.valid_at_ms))
             .then(a.record.key.cmp(&b.record.key))
             .then(a.record.node_id.cmp(&b.record.node_id))
     });
@@ -819,6 +852,83 @@ mod tests {
         let mut hits: Vec<MemorySearchHit> = vec![];
         sort_hits(&mut hits);
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn sort_hits_puts_nan_last() {
+        // A NaN score is unordered: `partial_cmp` returns None. Treating that
+        // as "equal" let the key tie-break promote it to rank 1 (here "a"
+        // would win over 0.9). It must sort last, never first.
+        let mut hits = vec![
+            make_hit("ns", "a", f32::NAN, 1),
+            make_hit("ns", "b", 0.9, 2),
+            make_hit("ns", "c", f32::INFINITY, 3),
+        ];
+        sort_hits(&mut hits);
+        assert_eq!(hits[0].record.key, "c", "infinite keeps its natural order");
+        assert_eq!(hits[1].record.key, "b");
+        assert_eq!(hits[2].record.key, "a", "NaN must never win a ranking");
+    }
+
+    // ── Temporal ordering (MGR-11) ─────────────────────────────────────
+
+    #[test]
+    fn sort_hits_temporal_prefers_newer_valid_at_on_equal_scores() {
+        let mut older = make_hit("ns", "a", 0.5, 1);
+        older.record.valid_at_ms = 1_000;
+        let mut newer = make_hit("ns", "b", 0.5, 2);
+        newer.record.valid_at_ms = 2_000;
+
+        let mut baseline = vec![older.clone(), newer.clone()];
+        sort_hits(&mut baseline);
+        assert_eq!(
+            baseline[0].record.key, "a",
+            "baseline (relevance only): alphabetical on ties"
+        );
+
+        let mut hits = vec![older, newer];
+        sort_hits_temporal(&mut hits);
+        assert_eq!(
+            hits[0].record.key, "b",
+            "equal relevance: the state that became valid most recently leads"
+        );
+    }
+
+    #[test]
+    fn sort_hits_temporal_keeps_score_primary() {
+        let mut low = make_hit("ns", "a", 0.4, 1);
+        low.record.valid_at_ms = 9_000;
+        let mut high = make_hit("ns", "b", 0.9, 2);
+        high.record.valid_at_ms = 1_000;
+        let mut hits = vec![low, high];
+        sort_hits_temporal(&mut hits);
+        assert_eq!(
+            hits[0].record.key, "b",
+            "a newer valid_at never overtakes a higher score"
+        );
+    }
+
+    #[test]
+    fn sort_hits_temporal_is_deterministic_on_full_ties() {
+        let mut z = make_hit("ns", "z", 0.5, 20);
+        z.record.valid_at_ms = 1_000;
+        let mut a = make_hit("ns", "a", 0.5, 10);
+        a.record.valid_at_ms = 1_000;
+        let mut hits = vec![z, a];
+        sort_hits_temporal(&mut hits);
+        assert_eq!(hits[0].record.key, "a", "full tie falls back to key order");
+        assert_eq!(hits[1].record.key, "z");
+    }
+
+    #[test]
+    fn sort_hits_temporal_puts_nan_last_even_when_newest() {
+        let mut nan = make_hit("ns", "a", f32::NAN, 1);
+        nan.record.valid_at_ms = 9_000;
+        let finite = make_hit("ns", "b", 0.1, 2);
+        let mut hits = vec![nan, finite];
+        sort_hits_temporal(&mut hits);
+        assert_eq!(hits[0].record.key, "b", "valid_at never rescues a NaN");
+        assert_eq!(hits[1].record.key, "a");
     }
 
     // ── Entity boost (WIRE-05) ──────────────────────────────────────────

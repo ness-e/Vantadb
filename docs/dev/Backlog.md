@@ -270,7 +270,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `MGR-11` | — | **Ranking y decaimiento temporal (AM3/AM5)** | `src/sdk/search/fusion.rs` | 🟡 2-3d | 🟠 Media | 🆕 Pendiente | 🎯 OP: diseñar ranking temporal (no solo filtro `valid_at`), decaimiento por tipo con beta, ventanas/conteos/frecuencia. OS: evaluar REMem/Zep (vector recall + grafo bitemporal). Tipo: investigación + spec. Cobertura: Propuesta §2.4; AM3/AM5/C3. Refs código: `sdk/search/fusion.rs`; Notion: ámbitos 3 y 5. DoD: spec + Cierre MGR. **Medición:** spec de ranking temporal/decay + benchmark de relevancia por ventana temporal antes/después. | Origen: P49 (Notion+auditoría 2026-09-14) | — |
 
 ### Track D — Compresión y aprendizaje (D3/D8, AM9, C4)
 

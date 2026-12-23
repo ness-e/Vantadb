@@ -474,6 +474,14 @@ pub(crate) fn run_search_page(
             // SCH-03: validity-window overlap filter, final assembly.
             fetched.retain(|hit| hit.record.validity_overlaps(window.from_ms, window.to_ms));
         }
+        if request.as_of_ms.is_some() || request.valid_window.is_some() {
+            // MGR-11: an explicit valid-time view ranks temporally. Among hits
+            // with EQUAL score, the state that became valid most recently
+            // leads (`valid_at_ms` desc) before the key tie-break. Ordinal
+            // signal only: no weights, no decay, scores unchanged. The default
+            // view (no temporal params) never reaches this branch.
+            super::fusion::sort_hits_temporal(&mut fetched);
+        }
         if let Some(min_confidence) = request.min_confidence {
             // SCH-04 (ADR-046 §D2): confidence threshold at final assembly —
             // no index change, ranking untouched (drops post-ranking only).
@@ -557,6 +565,8 @@ pub(crate) fn run_search_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdk::connect::connect;
+    use crate::sdk::types::{MemoryInput, MemorySearchRequest};
 
     /// VDB-05: the clamp is exactly [`crate::config::MAX_K`] (not merely
     /// "some smaller number"). The end-to-end test
@@ -569,5 +579,87 @@ mod tests {
         assert_eq!(clamp_top_k(max + 1), max);
         assert_eq!(clamp_top_k(usize::MAX), max);
         assert_eq!(clamp_top_k(7), 7, "under the cap nothing changes");
+    }
+
+    fn setup() -> Embedded {
+        connect(":memory:").expect("in-memory db open")
+    }
+
+    /// Insert a record and force an exact validity start (the same
+    /// deterministic time-travel fixture the search tests use).
+    fn put_with_valid_at(
+        db: &Embedded,
+        namespace: &str,
+        key: &str,
+        payload: &str,
+        valid_at_ms: u64,
+    ) {
+        db.put(MemoryInput {
+            namespace: namespace.into(),
+            key: key.into(),
+            payload: payload.into(),
+            ..Default::default()
+        })
+        .expect("put");
+        let mut record = db.get(namespace, key).expect("get").expect("record");
+        record.valid_at_ms = valid_at_ms;
+        db.put_record_exact(record).expect("put exact window");
+    }
+
+    /// MGR-11 measured slice: with equal relevance, the temporal view orders
+    /// by `valid_at_ms` descending (the newer state first); the default view
+    /// keeps the pre-existing `(score, key, node_id)` order untouched.
+    #[test]
+    fn temporal_view_orders_equal_scores_by_valid_at_desc() {
+        let db = setup();
+        put_with_valid_at(&db, "tv", "a", "same term", 1_000);
+        put_with_valid_at(&db, "tv", "b", "same term", 2_000);
+
+        let keys = |as_of: Option<u64>| -> Vec<String> {
+            db.search(MemorySearchRequest {
+                namespace: "tv".into(),
+                text_query: Some("same".into()),
+                top_k: 2,
+                as_of_ms: as_of,
+                ..Default::default()
+            })
+            .expect("search")
+            .into_iter()
+            .map(|hit| hit.record.key)
+            .collect()
+        };
+
+        assert_eq!(
+            keys(None),
+            vec!["a", "b"],
+            "default view: relevance ties keep the alphabetical order"
+        );
+        assert_eq!(
+            keys(Some(2_500)),
+            vec!["b", "a"],
+            "temporal view: both valid at 2500, the newer state leads the tie"
+        );
+
+        // The window overlap view applies the same tie-break.
+        let windowed: Vec<String> = db
+            .search(MemorySearchRequest {
+                namespace: "tv".into(),
+                text_query: Some("same".into()),
+                top_k: 2,
+                valid_window: Some(crate::sdk::types::ValidWindow {
+                    from_ms: 1_500,
+                    to_ms: 2_500,
+                }),
+                ..Default::default()
+            })
+            .expect("search")
+            .into_iter()
+            .map(|hit| hit.record.key)
+            .collect();
+        assert_eq!(
+            windowed,
+            vec!["b", "a"],
+            "valid_window shares the tie-break"
+        );
     }
 }

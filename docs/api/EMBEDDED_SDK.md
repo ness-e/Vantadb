@@ -201,8 +201,8 @@ pub struct MemorySearchRequest {
 
 | Field | Contract |
 |-------|----------|
-| `as_of_ms: Option<u64>` | Valid-time point: keep only records valid at that instant, `valid_at_ms <= T < invalid_at_ms` (start inclusive, end exclusive). The **valid-time** axis — not transaction time. `None` = no filter (default unchanged) |
-| `valid_window: ValidWindow { from_ms, to_ms }` | Valid-time window **overlap** filter: keep records whose `[valid_at_ms, invalid_at_ms)` intersects `[from_ms, to_ms)`. `from_ms < to_ms` is validated at the boundary (`SEARCH_OPTIONS_INVALID`). `None` = no filter |
+| `as_of_ms: Option<u64>` | Valid-time point: keep only records valid at that instant, `valid_at_ms <= T < invalid_at_ms` (start inclusive, end exclusive). The **valid-time** axis — not transaction time. `None` = no filter (default unchanged). In a temporal view, hits with **equal** relevance score are ordered by `valid_at_ms` descending (the state that became valid most recently first) before the key tie-break (MGR-11) |
+| `valid_window: ValidWindow { from_ms, to_ms }` | Valid-time window **overlap** filter: keep records whose `[valid_at_ms, invalid_at_ms)` intersects `[from_ms, to_ms)`. `from_ms < to_ms` is validated at the boundary (`SEARCH_OPTIONS_INVALID`). `None` = no filter. Same equal-score tie-break as `as_of_ms` (MGR-11) |
 | `min_confidence: Option<f32>` | Opt-in confidence floor: keep only hits whose record `confidence >= min_confidence` (finite, within `[0, 1]`; rejected otherwise — never clamped). Does **not** emit the abstention signal (that is `Config::confidence_threshold`) |
 | `include_quarantined: bool` | Quarantine view: `false` (default) excludes quarantined records from search/list/retrieval; `true` includes them. `get` always returns a quarantined record with visible state — never a silent 404 |
 | `exclude_superseded` (extended) | Beyond ADR-0028 supersession, also drops records whose validity window ended (`invalid_at_ms <= now`). The reference instant is read once per request |
