@@ -70,8 +70,9 @@ pub struct AssembleOutput {
 /// lands. Three cases reach the sink:
 ///
 /// 1. **replaced** (mild cascade): the message keeps its identity and its
-///    `content` becomes the `[compacted N chars]` stub; `original` has the
-///    payload that was replaced.
+///    `content` becomes the `[compacted vN M chars]` stub (`N` = summary
+///    generation, `M` = original chars; legacy `[compacted M chars]` is v1);
+///    `original` has the payload that was replaced.
 /// 2. **deleted** (aggressive / emergency): the message leaves the history.
 ///    `message.content` is still the full original (unless an earlier mild pass
 ///    stubbed it, in which case that pass already reported it and this one does
@@ -100,9 +101,10 @@ pub trait SpillSink {
 ///
 /// Passes, in order (first success wins):
 /// 1. Ratio gate: `tokens/budget < cfg.compaction_ratio` → untouched.
-/// 2. Mild cascade: replace top-score unit contents with `[compacted N chars]`
+/// 2. Mild cascade: replace top-score unit contents with `[compacted vN M chars]`
 ///    stubs until under budget (thresholds INITIAL→FLOOR, max
-///    `MIN_REPLACEMENTS_PER_PASS` replacements).
+///    `MIN_REPLACEMENTS_PER_PASS` replacements). Existing summaries are
+///    terminal and never re-summarized (MGR-14).
 /// 3. Aggressive one-shot: delete leading whole units until under budget.
 /// 4. Emergency: drop-from-front + truncate the largest survivor (spill-aware).
 ///
@@ -400,10 +402,19 @@ fn unit_score(
 /// Replaces one message's content with a stub, unless the stub would be as
 /// long as the original (Vanta memory engine guard llm-input-l3.ts:530-538 - revert).
 /// Returns the full original content when the replacement happened.
+///
+/// A content that is already a summary is terminal (MGR-14): it is never
+/// summarized in place, so the recorded original length cannot degrade
+/// (`[compacted 300 chars]` stays 300, not the 20 chars of the stub itself)
+/// and payload already reported to spill is not counted as fresh loss.
 fn stub_message(msg: &mut ChatMessage) -> Option<String> {
     let original = std::mem::take(&mut msg.content);
+    if summary_version(&original).is_some() {
+        msg.content = original;
+        return None;
+    }
     let original_chars = original.chars().count();
-    let stub = format!("[compacted {original_chars} chars]");
+    let stub = format!("[compacted v{COMPACTION_STUB_VERSION} {original_chars} chars]");
     if stub.chars().count() >= original_chars {
         msg.content = original;
         return None;
@@ -427,17 +438,46 @@ pub(crate) fn as_sink<'a, S: SpillSink + ?Sized>(
     }
 }
 
-/// Is `content` the placeholder [`stub_message`] writes (`[compacted N chars]`)?
+/// Version tag of the summaries [`stub_message`] writes (MGR-14). v1 stands
+/// for the original content and records its char count; a stub without a tag
+/// (legacy, persisted in `context/<session>/__assembled`) is also v1.
+const COMPACTION_STUB_VERSION: u32 = 1;
+
+/// Parses a compaction summary: `[compacted v<N> <chars> chars]` → `Some(N)`,
+/// the legacy `[compacted <chars> chars]` → `Some(1)`, anything else → `None`.
+///
+/// The version is the summary generation, consumed at recompression time:
+/// [`stub_message`] refuses to summarize any existing generation in place.
+/// A higher generation can only come from outside the engine (promotion of a
+/// regenerated summary), never from the cascade itself. Any numeric
+/// generation parses (the engine only writes [`COMPACTION_STUB_VERSION`]);
+/// unknown-but-numeric generations are treated as terminal, the safe side.
+fn summary_version(content: &str) -> Option<u32> {
+    let body = content
+        .strip_prefix("[compacted ")?
+        .strip_suffix(" chars]")?;
+    let (version, chars) = match body.strip_prefix('v') {
+        Some(tagged) => {
+            let (version, chars) = tagged.split_once(' ')?;
+            (version.parse::<u32>().ok()?, chars)
+        }
+        None => (COMPACTION_STUB_VERSION, body),
+    };
+    if chars.is_empty() || !chars.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(version)
+}
+
+/// Is `content` a placeholder [`stub_message`] wrote (`[compacted vN M chars]`
+/// or the legacy `[compacted M chars]`)?
 ///
 /// Used by the spill capture of the later passes (FIND-294): a stubbed message
 /// was already reported to the sink with its ORIGINAL payload by the mild
 /// cascade, so the aggressive/emergency passes must not report the stub as if
 /// it were content — that would store the placeholder instead of the payload.
 pub(crate) fn is_compaction_stub(content: &str) -> bool {
-    content
-        .strip_prefix("[compacted ")
-        .and_then(|rest| rest.strip_suffix(" chars]"))
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    summary_version(content).is_some()
 }
 
 /// Mild cascade: sort candidate units by score desc, walk thresholds from
@@ -678,12 +718,86 @@ mod tests {
     #[test]
     fn stub_guard_reverts_when_stub_not_shorter() {
         let mut msg = ChatMessage::new(ChatRole::User, "x".repeat(19));
-        // "[compacted 19 chars]" = 20 chars ≥ 19 → revert, no original.
+        // "[compacted v1 19 chars]" = 23 chars ≥ 19 → revert, no original.
         assert_eq!(stub_message(&mut msg), None);
         assert_eq!(msg.content, "x".repeat(19));
         let mut long = ChatMessage::new(ChatRole::User, "y".repeat(300));
         assert_eq!(stub_message(&mut long), Some("y".repeat(300)));
-        assert_eq!(long.content, "[compacted 300 chars]");
+        assert_eq!(long.content, "[compacted v1 300 chars]");
+    }
+
+    /// MGR-14: the legacy stub (persisted before versioning) parses as v1, so
+    /// the version gate is backward compatible with `__assembled` payloads.
+    #[test]
+    fn summary_version_parses_legacy_and_versioned_stubs() {
+        assert_eq!(
+            summary_version("[compacted 300 chars]"),
+            Some(1),
+            "legacy = v1"
+        );
+        assert_eq!(summary_version("[compacted v1 300 chars]"), Some(1));
+        assert_eq!(summary_version("[compacted v2 300 chars]"), Some(2));
+        assert_eq!(summary_version("plain content"), None);
+        assert_eq!(
+            summary_version("[compacted x chars]"),
+            None,
+            "non-numeric length"
+        );
+        assert_eq!(
+            summary_version("[compacted v 300 chars]"),
+            None,
+            "empty version"
+        );
+    }
+
+    /// MGR-14: a compaction summary is terminal state, not a compression
+    /// candidate. Re-stubbing it would overwrite the recorded original length
+    /// (`[compacted 300 chars]` → `[compacted 20 chars]`) and count payload
+    /// already reported to spill as fresh loss.
+    #[test]
+    fn summary_is_terminal_never_restubbed() {
+        let mut legacy = ChatMessage::new(ChatRole::User, "[compacted 300 chars]");
+        assert_eq!(stub_message(&mut legacy), None);
+        assert_eq!(legacy.content, "[compacted 300 chars]");
+
+        let mut versioned = ChatMessage::new(ChatRole::Assistant, "[compacted v2 500 chars]");
+        assert_eq!(stub_message(&mut versioned), None);
+        assert_eq!(versioned.content, "[compacted v2 500 chars]");
+    }
+
+    /// MGR-14: the mild cascade consumes the summary version when it
+    /// recompresses — existing summaries survive a pass that still has to
+    /// stub other units.
+    #[test]
+    fn mild_cascade_never_restubs_existing_summaries() {
+        let mut msgs = vec![
+            ChatMessage::new(ChatRole::ToolResult, "[compacted 900 chars]"),
+            ChatMessage::new(ChatRole::ToolResult, "[compacted v2 900 chars]"),
+        ];
+        for i in 0..4 {
+            msgs.push(ChatMessage::new(
+                ChatRole::User,
+                format!("big{i} {}", "u".repeat(900)),
+            ));
+        }
+        msgs.push(ChatMessage::new(ChatRole::User, "final"));
+
+        let (out, _) = mild_cascade::<CollectSink>(msgs, 100, &est(), 0, 2, None, None);
+
+        assert_eq!(
+            out[0].content, "[compacted 900 chars]",
+            "v1 summary must not be re-summarized"
+        );
+        assert_eq!(
+            out[1].content, "[compacted v2 900 chars]",
+            "v2 summary must not be re-summarized"
+        );
+        assert!(
+            out.iter()
+                .skip(2)
+                .any(|m| m.content.starts_with("[compacted ")),
+            "fixture must stub something to prove the pass ran"
+        );
     }
 
     /// MEMG-06: every message the mild cascade replaces is reported to the

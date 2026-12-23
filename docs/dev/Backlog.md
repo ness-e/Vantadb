@@ -275,7 +275,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `MGR-14` | — | **Política de resúmenes y consolidación semántica (D3)** | `vanta-memory/src/context_engine/`, `vanta-memory/src/core/dream/` | 🟡 2-3d | 🟠 Media | 🆕 Pendiente | 🎯 OP: diseñar versionado de resúmenes, guards generalizados (`summary>original`), puerta de consolidación. OS: evaluar deriva por resúmenes, Ebbinghaus, SCD. Tipo: investigación + spec. Cobertura: Propuesta §4; D3. Refs código: `vanta-memory/src/context_engine/compressor.rs`, dream L1 inmutables; Notion: dim 3. DoD: spec + Cierre MGR. | Origen: P49 (Notion+auditoría 2026-09-14) | Dep: MGR-01 |
 | `MGR-15` | — | **Minería de patrones y post-mortems (AM9/D8)** | `src/skills.rs`, `vanta-memory/src/core/dream/` | 🟢 2d | 🟢 Nice-to-have | 🆕 Pendiente | 🎯 OP: diseñar Reflexion sobre memoria, skills composables, integración de lecciones a memoria operativa, doble bucle. OS: evaluar SECI/ba, feedback loops. Tipo: investigación + spec. Cobertura: Propuesta Anexo A; AM9/D8. Refs código: snapshots, export, `SkillRecord`, `DreamRun`; Notion: ámbito 9. DoD: spec + Cierre MGR. | Origen: P49 (Notion+auditoría 2026-09-14) | Dep: MGR-07, MGR-08 |
 
 ### Track E — Retrieval avanzado (D3, C2/C3, AM2)

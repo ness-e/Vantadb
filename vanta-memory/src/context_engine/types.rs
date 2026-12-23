@@ -66,7 +66,8 @@ pub enum CompactionMode {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DiscardReason {
-    /// Mild cascade replaced the content with a `[compacted N chars]` stub.
+    /// Mild cascade replaced the content with a `[compacted vN M chars]`
+    /// stub (legacy `[compacted M chars]` = v1).
     Stubbed,
     /// Aggressive or emergency pass dropped the whole unit from the history.
     Deleted,

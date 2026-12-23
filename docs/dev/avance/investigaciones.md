@@ -289,3 +289,11 @@ tags: [vantadb, avance, investigacion, research]
 - **Resultado:** ✅ [Spec](../research/mgr-11-temporal-ranking.md): ADR-0028 se declara reabierto y NO se cambia (el decay en el core sigue rechazado; ADR-0070 manda la política a `vanta-memory`, donde ya existe), N-09 sigue abierto → se propone la fórmula A `s' = s·(1−w+w·R)` con `R=2^(−age/half_life)` (acotada, local, `w=0` identidad) y el diseño futuro (`TemporalDecayConfig`, punto de inserción, fingerprint, invariantes). Slice implementado sin fórmula: tie-break ordinal `valid_at_ms` desc bajo vista temporal explícita (`sort_hits_temporal` en `fusion.rs`, aplicado en `page.rs:477-484`) + orden total de NaN en `sort_hits`; medido antes/después en tests (`["a","b"]` → `["b","a"]`; NaN primero → último) y bench sin regresión (recall 0.9400, 47/50). Review P2-01: APPROVE (`vanta-review`, contexto fresco). Task file: [MGR-11](../tasks/MGR-11.md).
 - **Commit:** `feat(search): MGR-11 señal temporal ordinal en vistas temporales + spec de decay` (local, sin push)
 - **Dominio:** investigaciones
+
+### MGR-14: Versionado de resúmenes del context engine (D3)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** versionar los resúmenes de compactación del context engine: qué se versiona, cuándo se promueve y cómo se descarta, con un slice mínimo que use la versión al recomprimir.
+- **Resultado:** ✅ [Spec](../research/mgr-14-summary-versioning.md): medido que no existía campo de versión (`rg "summary.*version|version.*summary" vanta-memory/src` → exit 1) y que un resumen se re-resumía (`[compacted 900 chars]` → `[compacted 21 chars]`, doble conteo de pérdida ya reportada al spill). Modelo: la versión vive en el texto del stub (`[compacted vN M chars]`, legacy = v1, único parser `summary_version`), el resumen es terminal en el engine (nunca se re-resume in-place), y la promoción ocurre fuera (dream L1 inmutable + quality gate de supersedes + `MemoryRecord.version` monotónica); el descarte es con el mensaje o por retención del spill. Slice en `engine.rs` con 3 tests RED→GREEN. Review P2-01: APPROVE (`vanta-review`, contexto fresco, 27/27 contrato re-ejecutado). Task file: MGR-14.
+- **Commit:** `feat(memory): MGR-14 versionar resúmenes del context engine y hacerlos terminales` (local, sin push)
+- **Dominio:** investigaciones

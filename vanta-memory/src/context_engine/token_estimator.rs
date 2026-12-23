@@ -126,7 +126,7 @@ pub fn emergency_truncate(
 
 /// [`emergency_truncate`] reporting every payload it discards to `spill`
 /// before it is lost (FIND-294). Messages the earlier passes already turned
-/// into `[compacted N chars]` stubs were spilled there with their original
+/// into `[compacted vN M chars]` stubs were spilled there with their original
 /// payload, so they are not reported again.
 pub(crate) fn emergency_truncate_with_spill<S: SpillSink + ?Sized>(
     msgs: Vec<ChatMessage>,
