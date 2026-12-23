@@ -242,9 +242,7 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 ## P38 - Investigaciones huérfanas convertidas en tarea (auditoría docs/research, 2026-08-25)
 
-| ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
-|----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `RES-16` | 🟡 Media | **HippoRAG-style personalization** | `src/graphrag/` · `src/graph.rs` | 🟡 1d | 🟠 Media | 🆕 Pendiente | (Alta 2026-09-30) PageRank query-aware sobre GraphRAG para retrieval personalizado (diferenciador de recall; +20% en el análisis OLD). Hoy solo PageRank analítico y GraphRAG sin personalización (grep 0). | Origen: auditoría OLD 2026-09-30 | Dep: MGR-17 |
+> ✅ RES-16 cerrada el 2026-12-23 (PPR query-aware medido: recall hops 2-3 0.3025 → 0.5075 con `graphrag_bench`, pins actualizados). Registro de completado: `docs/dev/avance/` (a cargo del orquestador).
 
 ---
 

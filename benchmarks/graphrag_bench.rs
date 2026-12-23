@@ -308,11 +308,13 @@ fn support_recall(retrieved: &HashSet<u128>, support: &HashSet<u128>) -> f64 {
     support.iter().filter(|id| retrieved.contains(id)).count() as f64 / support.len() as f64
 }
 
-/// Pinned Support-Recall@k floors, measured 2026-12-20 with the plan row's
-/// command (`cargo run --release --example graphrag_bench -- 3000 100`).
-/// Enforced only at that scale (`PINNED_NODES`/`PINNED_QUERIES`): other scales
-/// are a different experiment and are reported without pins.
-const SUPPORT_RECALL_PINS: [(usize, f64); 4] = [(0, 0.2500), (1, 0.3025), (2, 0.3025), (3, 0.3025)];
+/// Pinned Support-Recall@k floors, measured 2026-12-23 with the plan row's
+/// command (`cargo run --release --example graphrag_bench -- 3000 100`) after
+/// RES-16 (query-aware personalized PageRank ranking; the pre-RES-16 values
+/// were 0.2500/0.3025/0.3025/0.3025). Enforced only at that scale
+/// (`PINNED_NODES`/`PINNED_QUERIES`): other scales are a different experiment
+/// and are reported without pins.
+const SUPPORT_RECALL_PINS: [(usize, f64); 4] = [(0, 0.2500), (1, 0.5025), (2, 0.5075), (3, 0.5075)];
 /// Same floors for the reach diagnostic (`k = max_expansion_nodes`).
 const SUPPORT_REACH_PINS: [(usize, f64); 4] = [(0, 0.2500), (1, 0.5050), (2, 0.7550), (3, 0.7550)];
 const PINNED_NODES: usize = 3000;

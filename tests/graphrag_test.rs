@@ -244,6 +244,52 @@ fn multihop_support_recall_grows_with_expansion_hops() {
     );
 }
 
+/// RES-16: the ranking is query-aware. Two candidates at the same hop from
+/// the seeds, one reachable from BOTH query seeds and the other from only
+/// one, must not tie: personalized PageRank gives the multi-path node
+/// strictly more mass. The previous `1/(1+hop)` heuristic scored them exactly
+/// equal (same hop, same out-degree), so this is a real discriminator.
+#[test]
+fn query_aware_ppr_breaks_the_equal_hop_tie() {
+    let (db, _dir) = setup_test_db();
+
+    let s0 = insert_text_node(&db, "ppr", "s0", "anchor seed one");
+    let s1 = insert_text_node(&db, "ppr", "s1", "anchor seed two");
+    let shared = insert_text_node(&db, "ppr", "shared", "shared child");
+    let single = insert_text_node(&db, "ppr", "single", "single child");
+
+    // `shared` is a child of both seeds; `single` of only one.
+    db.add_edge(s0, single, "links", Some(1.0), None)
+        .expect("edge");
+    db.add_edge(s0, shared, "links", Some(1.0), None)
+        .expect("edge");
+    db.add_edge(s1, shared, "links", Some(1.0), None)
+        .expect("edge");
+
+    let result = GraphRagPipeline::new()
+        .search(&db, "ppr", Some("anchor"), None)
+        .expect("search");
+    assert_eq!(result.stats.seeds_found, 2, "both anchors must be seeds");
+
+    let find = |id: u128| {
+        result
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .expect("candidate in context")
+    };
+    let shared_node = find(shared);
+    let single_node = find(single);
+    assert_eq!(shared_node.hop_distance, 1);
+    assert_eq!(single_node.hop_distance, 1);
+    assert!(
+        shared_node.score > single_node.score,
+        "multi-path support must outrank an equal-hop leaf: {} vs {}",
+        shared_node.score,
+        single_node.score
+    );
+}
+
 /// DIST-15: pins the canonical wire shape consumed by every binding
 /// (Py/TS/Node/WASM). u128 ids travel as decimal strings (API-01), the
 /// payload is snake_case, and the stats block is complete — a rename or a
@@ -519,8 +565,9 @@ fn test_default_max_degree_per_node_caps_large_hub() {
     );
 }
 
-/// MEM0-02 / FIND-608: Min-Max calibration prevents RRF seed scores (~0.016)
-/// from being crushed by hop_boost.
+/// MEM0-02 / FIND-608 / RES-16: Min-Max calibration prevents RRF seed scores (~0.016)
+/// from being crushed by the topology terms, and personalized PageRank keeps the
+/// ranking query-aware: a multi-path support node outranks an equal-hop leaf.
 #[test]
 fn test_min_max_seed_score_calibration() {
     let (db, _dir) = setup_test_db();
