@@ -48,7 +48,7 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | MGR-07 | 1 | `src/skills.rs`, `docs/dev/research/mgr-07-skill-curation.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `-p vantadb --test skills_smoke` | `docs/dev/tasks/MGR-07.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⏳ EN PROGRESO |
-| MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | RES-16 | 2 | `src/graphrag/`, `tests/graphrag_test.rs` | MGR-17 | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo run --release --example graphrag_bench -- 3000 100` | `docs/dev/tasks/RES-16.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
 | EGO-10 | 2 | `src/sdk/types.rs`, `vantadb/native/index.d.ts` | EGO-05 (cerrada) | `cargo nextest run --profile audit -p vantadb --test sdk_serialization` + `-E 'test(value_)'` + `cd vantadb/native && npx vitest run tests/api.test.ts` | `docs/dev/tasks/EGO-10.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
@@ -480,5 +480,18 @@ invariantes: la auditoría es read-only (nunca borra); cuarentena sticky nunca p
 deuda: implementación de audit_vigency planificada (research §7) a la espera de respuestas del owner
 queda_pendiente: respuestas del owner §6 (forma A/B/C de la API y predicado de expiración); bookkeeping de plan file si el server no lo aplica
 Próxima tarea si completa: MGR-11
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-14 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: MGR-14: versionado de resúmenes del context engine (spec + slice)
+Estado: completed
+Última acción: summary_version + resumen terminal en stub_message + stub v1; spec docs/dev/research/mgr-14-summary-versioning.md; review P2-01 APPROVE (vanta-review, contexto fresco); commit local eb7021e5b
+Resultado: OK
+Próxima acción: ninguna — tarea cerrada; MGR-08 (wave 3) hereda la política de que el resumen es terminal y la promoción ocurre en el dream
+Contrato: verificacion: cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming -> 27/27 passed (re-ejecutado por vanta-review) · -p vanta-memory --lib -> 503 passed · cargo clippy -p vanta-memory --all-targets -- -D warnings -> 0 · cargo fmt --check -> limpio · scripts/validate-docs-coverage.ps1 -> 0 gaps | evidencia: claim: el versionado no existía y el resumen se re-resumía -> evidencia: rg summary.*version -> exit 1 (0 hits) y RED medido [compacted 900 chars] -> [compacted 21 chars] · confianza: alta | evidencia: claim: la versión se usa al recomprimir -> evidencia: mild_cascade_never_restubs_existing_summaries GREEN (engine.rs tests) · confianza: alta | artefactos: docs/dev/research/mgr-14-summary-versioning.md, docs/dev/tasks/MGR-14.md, vanta-memory/src/context_engine/engine.rs | invariantes: guard summary>original activo; un stub nunca llega al SpillSink como payload; legacy [compacted M chars] parsea como v1; engine LLM-free/store-free · deuda: métrica de fidelidad semántica del resumen (el guard solo mide longitud); millis_to_iso8601 duplicada en dream/mod.rs:505 (fuera de zona)
+Próxima tarea si completa: MGR-08
 === END RECITATION ===
 ~~~
