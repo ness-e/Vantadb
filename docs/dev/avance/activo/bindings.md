@@ -2329,6 +2329,18 @@ tags: [vantadb, avance, bindings, python, wasm, typescript, mcp, adapters]
 - **Resultado:** ✅ `open_readonly` + patron daemon/socket (`src/sdk/builder.rs:102-121`,
   `tests/embedded_readonly.rs:15-49`). Lock-free de Fjall diferido a Engine.
 
+### EGO-10: Metadata con `Map`/`Array` anidados (`Value` recursivo, wire + TS)
+
+- **Fecha:** 2026-12-23
+- **Objetivo:** Representar metadata anidada (objetos/arrays JSON) sin aplanar a texto
+- **Resultado:** ✅ `Value::Map(BTreeMap)` y `Value::Array(Vec)` al final del wire postcard (11/12;
+  `Null` sigue 10) en `src/sdk/types.rs`, `#[non_exhaustive]`, objetos/arrays JSON planos aceptados;
+  `FieldValue` extendido en paralelo para que `put`→`get` no degrade el tipo; mirror TS en
+  `vantadb/native/{dts-header,index}.d.ts` y docs/api sincronizados. Review P2-01 `vanta-review`
+  2 rondas → APPROVE (r1: la repr compuesta con `Debug` rompía `-0.0 == 0.0` en el bloom y
+  `TS_SDK.md` afirmaba Map/Array en el wrapper `vantadb/ts`, que aún no los tipa).
+- **Commit:** `5d59f1198` (local, sin push)
+
 ### EGO-11: `text_query: ""` como match-all + método `scan()` explícito
 
 - **Fecha:** 2026-10-18

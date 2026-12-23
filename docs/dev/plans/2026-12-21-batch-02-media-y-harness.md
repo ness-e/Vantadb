@@ -51,7 +51,7 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | RES-16 | 2 | `src/graphrag/`, `tests/graphrag_test.rs` | MGR-17 | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo run --release --example graphrag_bench -- 3000 100` | `docs/dev/tasks/RES-16.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| EGO-10 | 2 | `src/sdk/types.rs`, `vantadb/native/index.d.ts` | EGO-05 (cerrada) | `cargo nextest run --profile audit -p vantadb --test sdk_serialization` + `-E 'test(value_)'` + `cd vantadb/native && npx vitest run tests/api.test.ts` | `docs/dev/tasks/EGO-10.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
+| EGO-10 | 2 | `src/sdk/types.rs`, `vantadb/native/index.d.ts` | EGO-05 (cerrada) | `cargo nextest run --profile audit -p vantadb --test sdk_serialization` + `-E 'test(value_)'` + `cd vantadb/native && npx vitest run tests/api.test.ts` | `docs/dev/tasks/EGO-10.md` | 3d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 | MGR-08 | 3 | `vanta-memory/src/core/dream/mod.rs`, `docs/dev/research/mgr-08-consolidation.md` | MGR-01 (Plan 1), MGR-14 | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests` | `docs/dev/tasks/MGR-08.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 
 ### Task 1: H3-02 — Spec referenciada (ref + delta), no copiada
@@ -348,15 +348,15 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Top 3 riesgos:** 1. `#[derive(PartialOrd)]` (`:123`) se rompe con `HashMap` · 2. el `10` mágico repetido (`:441,:465,:471,:478`) · 3. `to_index_values` tiene catch-all que indexaría el mapa como escalar (`:501`).
 - **Pre-mortem:** variante insertada en medio → wire roto; `estimated_bytes` no exhaustivo; `#[non_exhaustive]` ausente (api-contract.md:42).
 - **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
-- **Uphill/Downhill:** ⬆️ 1 incógnita (Map con qué contenedor) · ⬇️ 3 steps.
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Uphill/Downhill:** ⬆️ 0 · ⬇️ 0 (cerrada: commit `5d59f1198`, review P2-01 APPROVE).
+- **DoD multi-nivel:** Task ✅ (sdk_serialization 30/30 · test(value_) 99/99 · vitest 34/34 · suite workspace 5703/5703) · Commit ✅ `5d59f1198` · Release N/A.
 - **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |---|---|---|---|
   | 🟡×🔴 | wire roto | variante al final + postcard test | CI |
   | 🟠×🟠 | 47 consumidores | blast radius declarado en el task file | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | variante + conversiones | pendiente | nextest |
-- **Notas:** patrón EGO-05 (`types.rs:374-385`: tolerancia solo human-readable); mirror TS `vantadb/native/index.d.ts:26-38` con naming obsoleto (`VantaValue`). **SKILLS_CARGADAS:** `test-driven-development`, `writing-plans`, `spec-driven-development`, `code-review-and-quality`.
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | variante + conversiones + FieldValue | ✅ 30/30 · 99/99 · 34/34 · workspace 5703/5703 | nextest/vitest | · 2 | review P2-01 r1 | ❌ 2 required (repr `-0.0` con Debug; `TS_SDK.md` afirmaba Map/Array en el wrapper) | vanta-review | · 3 | fixes + re-review | ✅ APPROVE | vanta-review |
+- **Notas:** patrón EGO-05 (`types.rs:374-385`: tolerancia solo human-readable); mirror TS `vantadb/native/{dts-header,index}.d.ts` (naming obsoleto corregido). Gap declarado: `vantadb/ts` aún no tipa Map/Array (fila a asignar). **SKILLS_CARGADAS:** `test-driven-development`, `writing-plans`, `spec-driven-development`, `code-review-and-quality` + `incremental-implementation`, `source-driven-development`, `doubt-driven-development`, `systematic-debugging` (SDP v3).
 
 ### Task 17: MGR-08 — Consolidación automática y grafo de reemplazo
 
@@ -506,5 +506,18 @@ Resultado: OK
 Próxima acción: ninguna - tarea cerrada
 Contrato: cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)' -> 184/184; suite -p vantadb 3558 passed 4 skipped; fmt/clippy/rustdoc/docs-coverage verdes
 Próxima tarea si completa: RES-16
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION EGO-10 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: EGO-10: Value con Map/Array anidados en metadata (wire + TS)
+Estado: completed
+Última acción: Value y FieldValue ganan Map/Array al final del wire postcard (11/12) + #[non_exhaustive] + repr canónica recursiva (sin Debug) + to_index_values seguro; mirror TS y docs sincronizados; review P2-01 vanta-review 2 rondas -> APPROVE; commit local 5d59f1198
+Resultado: OK
+Próxima acción: ninguna - tarea cerrada; bookkeeping (Backlog/avance/plan) via progreso
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test sdk_serialization -> 30/30 passed · -E 'test(value_)' -> 99/99 passed · cd vantadb/native && npx vitest run tests/api.test.ts -> 34/34 passed · cargo fmt --all --check -> limpio · cargo clippy -p vantadb --all-targets -- -D warnings -> 0 · cargo nextest run --profile audit --workspace --build-jobs 2 -> 5703/5703 passed, 11 skipped | evidencia: claim: wire append-only con pin -> evidencia: src/sdk/types.rs:871-892 (Null=[10], Map=[11,0], Array=[12,0], indice 13 rechazado) + src/node/field.rs:226-247 · confianza: alta | claim: metadata anidada sobrevive put->get · evidencia: tests/sdk_serialization.rs:975 GREEN (storage real InMemory) · confianza: alta | claim: repr canonica respeta igualdad (-0.0) · evidencia: src/sdk/serialization/mod.rs test_value_canonical_repr_normalizes_signed_zero_in_composites GREEN · confianza: alta | artefactos: docs/dev/tasks/EGO-10.md, commit 5d59f1198 | invariantes: indices postcard existentes intactos (0..=10); to_index_values solo emite escalares; sin push; NUNCA --no-verify | deuda: vantadb/ts no tipa/normaliza Map/Array (fila a asignar por el orquestador); sin bump de SCHEMA_VERSION (aditivo, lectura vieja falla explicita) | queda_pendiente: sync del plan file (fila EGO-10 a COMPLETED) y fila del Backlog via progreso
+Próxima tarea si completa: MGR-08
 === END RECITATION ===
 ~~~
