@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: Batch 2/6 — media prioridad, harness y gobernanza"
 kind: plan
-status: active
+status: completed
 description: "Segundo lote (17 tareas) del plan-batch de las pendientes del Backlog: harness H3-02/05/08, gobernanza MGR-07/08/09/11/14/17, memoria NOT-04/MEMG, docs EGO-08/EGO-10/FIND-1113/GOV-05/DIST-07/SCH-09/RES-16. Paso 0 verificado por subagente read-only por tarea."
 ---
 
@@ -40,19 +40,19 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | DIST-07 | 0 | `scripts/git-backup.ps1` | — | corrida a `$env:TEMP` + `git bundle verify` + destino interno → exit 1 | `docs/dev/tasks/DIST-07.md` | 2h | 🟢 | 🟡 P2 | 🟩 | ✅ COMPLETED |
 | EGO-08 | 0 | `docs/dev/plans/` (baseline EGO) | contrato Ego↔VantaDB estabilizado | `(Get-ChildItem docs/dev/plans -Filter *.md).Count` + grep cruzado de IDs de la matriz en `Backlog.md` | `docs/dev/tasks/EGO-08.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | FIND-1113 | 0 | `docs/dev/avance/activo/docs.md` (decisión-doc) | — | `graphify god-nodes --top 20` + `graphify cycles` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/FIND-1113.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| GOV-05 | 0 | `docs/dev/strategy/`, `docs/business/` | campaña docs-consolidation | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/GOV-05.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⏳ EN PROGRESO |
+| GOV-05 | 0 | `docs/dev/strategy/`, `docs/business/` | campaña docs-consolidation | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check; pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/GOV-05.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | MGR-17 | 0 | `src/graphrag/`, `docs/dev/research/mgr-17-graphrag-multihop.md` | MGR-01, MGR-05 (Plan 1) | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo nextest run --profile audit -p vantadb --lib graphrag` | `docs/dev/tasks/MGR-17.md` | 5d | 🟠 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | H3-05 | 1 | `.opencode/task-system/prompts/*`, `commands/*` | H3-02 | `node dev-tools/check-harness-contract.mjs --root .` + `rg -n -e campaign_diagnose_pipeline -e workflows .opencode/task-system/mcp/campaign-server.mjs` | `docs/dev/tasks/H3-05.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | H3-08 | 1 | `dev-tools/check-closure.ps1`, `dev-tools/readiness.ps1`, `.opencode/task-system/config/state-tools.mjs` | H3-02 | `pwsh dev-tools/check-closure.ps1 -SelfTest` + `pwsh dev-tools/check-closure.ps1 -Diff` + `node dev-tools/check-harness-contract.mjs --root .` | `docs/dev/tasks/H3-08.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | NOT-04 | 1 | `vanta-memory/src/core/conversation/l0_recorder.rs`, `docs/dev/research/not-04-pruning.md` | FIND-745 (cerrada) | `cargo nextest run -p vanta-memory -E 'test(trivial_noise)'` + benchmark retención/calidad L0→L1 | `docs/dev/tasks/NOT-04.md` | 2d | 🟡 | 🟡 P2 | 🟥 | ✅ COMPLETED |
 | MGR-07 | 1 | `src/skills.rs`, `docs/dev/research/mgr-07-skill-curation.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test skill_extract` + `-p vantadb --test skills_smoke` | `docs/dev/tasks/MGR-07.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | MGR-09 | 1 | `docs/dev/research/MGR-09-retention-policy.md`, `src/sdk/api/memory.rs` | MGR-01 (Plan 1) | `pwsh scripts/validate-docs-coverage.ps1` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/MGR-09.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⏳ EN PROGRESO |
+| MGR-11 | 1 | `src/sdk/search/fusion.rs`, `src/sdk/search/page.rs`, `docs/dev/research/mgr-11-temporal-ranking.md` | MGR-01, N-09 (fórmula canónica) | `cargo nextest run --profile audit -p vantadb -E 'test(search)'` + `cargo nextest run --profile audit -p vanta-memory` + `cargo bench -p vantadb --bench hybrid_queries` | `docs/dev/tasks/MGR-11.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | MGR-14 | 2 | `vanta-memory/src/context_engine/`, `docs/dev/research/mgr-14-summary-versioning.md` | MGR-01 (Plan 1) | `cargo nextest run --profile audit -p vanta-memory --test context_engine --test dreaming` | `docs/dev/tasks/MGR-14.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | SCH-09 | 2 | `src/node/edge.rs`, `src/graph.rs` | ADR-0046 (hecho) | `cargo nextest run -p vantadb -E 'test(edge) or test(graph) or test(temporal)'` | `docs/dev/tasks/SCH-09.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | RES-16 | 2 | `src/graphrag/`, `tests/graphrag_test.rs` | MGR-17 | `cargo nextest run --profile audit -p vantadb --test graphrag_test` + `cargo run --release --example graphrag_bench -- 3000 100` | `docs/dev/tasks/RES-16.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | EGO-10 | 2 | `src/sdk/types.rs`, `vantadb/native/index.d.ts` | EGO-05 (cerrada) | `cargo nextest run --profile audit -p vantadb --test sdk_serialization` + `-E 'test(value_)'` + `cd vantadb/native && npx vitest run tests/api.test.ts` | `docs/dev/tasks/EGO-10.md` | 3d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
-| MGR-08 | 3 | `vanta-memory/src/core/dream/mod.rs`, `docs/dev/research/mgr-08-consolidation.md` | MGR-01 (Plan 1), MGR-14 | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests` | `docs/dev/tasks/MGR-08.md` | 3d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
+| MGR-08 | 3 | `vanta-memory/src/core/dream/mod.rs`, `docs/dev/research/mgr-08-consolidation.md` | MGR-01 (Plan 1), MGR-14 | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests` | `docs/dev/tasks/MGR-08.md` | 3d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 
 ### Task 1: H3-02 — Spec referenciada (ref + delta), no copiada
 
@@ -367,14 +367,14 @@ Status: ⬇️ downhill = 17 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Top 3 riesgos:** 1. apply no transaccional (`:1134-1136`) · 2. `avg_confidence` es media de `priority/100`, no confianza (`:1438-1443`) · 3. `dream/mod.rs` 2061 líneas compartido con MGR-14/15/09.
 - **Pre-mortem:** consolidar L2→L3 a mano cuando el dream es L1; romper supersede idempotente; sin test de rollback.
 - **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
-- **Uphill/Downhill:** ⬆️ 2 incógnitas (qué es L2→L3, transaccionalidad) · ⬇️ 3 steps.
-- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
+- **Uphill/Downhill:** ⬆️ 0 (L2→L3 redefinida; transaccionalidad documentada) · ⬇️ 0.
+- **DoD multi-nivel:** Task ✅ (spec + slice + contrato 20/20 + 12/12) · Commit ✅ (local con ID) · Release N/A.
 - **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |---|---|---|---|
   | 🟠×🔴 | apply parcial | rollback/plan de recuperación | review |
   | 🟡×🟠 | confianza falsa | renombrar `avg_confidence` | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | re-definir alcance + spec | pendiente | nextest |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | re-definir alcance + spec | ✅ premisa L2→L3 refutada; no se construye `consolidate(ns)` | research | · 2 | slice gate TEC-18 + pins | ✅ dreaming 20/20 · dream_tests 12/12 · lib 507/507 | nextest | · 3 | review P2-01 | ✅ APPROVE (4 Low + 1 Nit; accionables cerrados) | vanta-review |
 - **Notas:** `vantaMemory/tests/dreaming.rs` 18 tests, unit 25, `vantadb-mcp/tests/dream_tests.rs` 12; MGR-09 ya fijó retention de runs (`:648-650`). **SKILLS_CARGADAS:** `writing-plans`, `spec-driven-development`, `documentation-and-adrs`, `source-driven-development`.
 
 ---
@@ -519,5 +519,52 @@ Resultado: OK
 Próxima acción: ninguna - tarea cerrada; bookkeeping (Backlog/avance/plan) via progreso
 Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test sdk_serialization -> 30/30 passed · -E 'test(value_)' -> 99/99 passed · cd vantadb/native && npx vitest run tests/api.test.ts -> 34/34 passed · cargo fmt --all --check -> limpio · cargo clippy -p vantadb --all-targets -- -D warnings -> 0 · cargo nextest run --profile audit --workspace --build-jobs 2 -> 5703/5703 passed, 11 skipped | evidencia: claim: wire append-only con pin -> evidencia: src/sdk/types.rs:871-892 (Null=[10], Map=[11,0], Array=[12,0], indice 13 rechazado) + src/node/field.rs:226-247 · confianza: alta | claim: metadata anidada sobrevive put->get · evidencia: tests/sdk_serialization.rs:975 GREEN (storage real InMemory) · confianza: alta | claim: repr canonica respeta igualdad (-0.0) · evidencia: src/sdk/serialization/mod.rs test_value_canonical_repr_normalizes_signed_zero_in_composites GREEN · confianza: alta | artefactos: docs/dev/tasks/EGO-10.md, commit 5d59f1198 | invariantes: indices postcard existentes intactos (0..=10); to_index_values solo emite escalares; sin push; NUNCA --no-verify | deuda: vantadb/ts no tipa/normaliza Map/Array (fila a asignar por el orquestador); sin bump de SCHEMA_VERSION (aditivo, lectura vieja falla explicita) | queda_pendiente: sync del plan file (fila EGO-10 a COMPLETED) y fila del Backlog via progreso
 Próxima tarea si completa: MGR-08
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION GOV-05 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: GOV-05
+Estado: completed
+Última acción: manual dividido, stub deprecated, gates docs verdes
+Resultado: ✅
+Próxima acción: Ejecutar MGR-08
+Contrato: check-links 0; check-docs all clear; gen-index --check 0; validate-docs-coverage 0 gaps
+Próxima tarea si completa: MGR-08
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-11 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: MGR-11
+Estado: completed
+Última acción: spec 297L + slice fusion/page; bench recall 0.9400
+Resultado: ✅
+Próxima acción: Ejecutar MGR-08
+Contrato: cargo bench -p vantadb --bench hybrid_queries → recall 0.9400
+Próxima tarea si completa: MGR-08
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION MGR-08 ===
+Campaign ID: dc28dd6b-9618-47b4-9edd-ee2560baba0f
+Objetivo activo: MGR-08: consolidación automática y grafo de reemplazo (spec + slice)
+Estado: completed
+Última acción: spec mgr-08-consolidation.md (L2→L3 refutado contra el modelo L1 real; grafo de reemplazo en dos planos) + slice gate TEC-18 (mean_priority_score/auto_promotion_eligible) + 5 tests; review P2-01 vanta-review APPROVE; commit local f50e8f581
+Resultado: OK
+Próxima acción: ninguna - tarea cerrada; MGR-15 (Plan 6) hereda el DreamRun como input de minería
+Contrato: verificacion: cargo nextest run --profile audit -p vanta-memory --test dreaming -> 20/20; -p vantadb-mcp --test dream_tests -> 12/12; -p vanta-memory --lib -> 507/507; clippy/fmt -> 0; docs coverage -> 0 gaps
+evidencia:
+  - claim: no existe consolidate(ns) público; evidencia: rg "pub fn consolidate\(" vanta-memory/src src -> exit 1; confianza: alta
+  - claim: el dream es L1 y L2/L3 son stages del worker; evidencia: pipeline_worker.rs:637,664-738,745-783,945; confianza: alta
+  - claim: el grafo de reemplazo tiene dos planos; evidencia: l1_writer.rs:799-818 + l1_reader.rs:85-90,131-139 + memory.rs:3466-3583 + test pin dreaming.rs:1159; confianza: alta
+artefactos: docs/dev/research/mgr-08-consolidation.md, docs/dev/tasks/MGR-08.md, commit f50e8f581
+invariantes: L1 nunca mutado por consolidate_session; promoción idempotente con gate fail-closed; payload canónico vs grafo derivado; sin API pública nueva
+deuda: plano de grafo derivado no actualizado por la promoción (Gate D al owner, Cierre MGR Q1); apply no transaccional documentado
+queda_pendiente: nada del plan; bookkeeping del plan file a cargo del orquestador
+Próxima tarea si completa: MGR-15
 === END RECITATION ===
 ~~~
