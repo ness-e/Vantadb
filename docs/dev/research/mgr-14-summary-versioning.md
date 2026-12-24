@@ -10,7 +10,7 @@ tags: [vantadb, memory, context-engine, summary-versioning, compaction]
 
 > **Origen:** fila `MGR-14` de `docs/dev/Backlog.md` («Política de resúmenes y
 > consolidación semántica (D3)»), ejecutada en el plan
-> [`2026-12-21-batch-02-media-y-harness.md`](../plans/2026-12-21-batch-02-media-y-harness.md)
+> [`2026-12-21-batch-02-media-y-harness.md`](../plans/archive/2026-12-21-batch-02-media-y-harness.md)
 > Task 13. Prerequisito MGR-01 ✅ (placement de gobernanza,
 > [ADR-0070](../architecture/adr/ADR-0070-governance-placement.md)).
 

@@ -10,7 +10,7 @@ tags: [vantadb, memory, dream, consolidation, supersession, l1-l2-l3]
 
 > **Origen:** fila `MGR-08` de [`docs/dev/Backlog.md`](../Backlog.md) («Consolidación
 > automática L2→L3 + grafo de reemplazo (C4)»), ejecutada en el plan
-> [2026-12-21-batch-02-media-y-harness](../plans/2026-12-21-batch-02-media-y-harness.md)
+> [2026-12-21-batch-02-media-y-harness](../plans/archive/2026-12-21-batch-02-media-y-harness.md)
 > Task 17. Prerequisitos: `MGR-01` ✅ (placement de gobernanza,
 > [ADR-0070](../architecture/adr/ADR-0070-governance-placement.md): persistencia/contrato →
 > core, política/ciclo de vida → `vanta-memory`, transporte → MCP/server) y `MGR-14` ✅
