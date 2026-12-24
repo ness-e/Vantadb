@@ -567,10 +567,10 @@ Próxima tarea si completa: FIND-1130
 Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
 Objetivo activo: FIND-1133: filtros del SDK en IQL (valid_window, min_confidence, include_quarantined, exclude_superseded)
 Estado: completed
-Última acción: Cláusula IQL VALID FROM/TO, MIN CONFIDENCE, KEEP|HIDE QUARANTINED|SUPERSEDED (IQL v5) con MemoryFilters en el AST; executor filter_memory_view equivalente a search/list del SDK; 7 tests de equivalencia; doc IQL.md + tabla de diferencias; review P2-01 vanta-review ronda 1 REQUEST CHANGES -> fixes -> ronda 2 APPROVE; commit local.
+Última acción: Clausula IQL v5 (VALID FROM/TO, MIN CONFIDENCE, KEEP|HIDE QUARANTINED/SUPERSEDED) + MemoryFilters en el AST + filter_memory_view en el executor + 7 tests de equivalencia + doc IQL.md; review P2-01 ronda 1 REQUEST CHANGES -> fixes -> ronda 2 APPROVE; commit local 4db576707.
 Resultado: OK
-Próxima acción: ninguna: handoff al orquestador
-Contrato: verificación: cargo nextest run --profile audit -p vantadb --test logic_suite -> 35/35 (el target literal `logic` no existe: es `logic_suite`); -E 'test(parser)' -> 203/203; lib test(memory_filter) -> 19/19; suite -p vantadb 3620/3620 (excluido tests/storage_guard.rs:100 -> FIND-1178); fmt/clippy OK; docs gates OK. evidencia: tests/logic/memory_filters.rs (db.list vs db.query por filtro); src/executor.rs memory_view_keeps (overlap half-open, confianza v1/v2, cuarentena, supersesión invalid_at <= now). invariantes: sin cláusula = sin filtro; intercepción 0.4 antes de min_confidence; nodos no-memory pasan; FETCH no desactiva filtros. deuda: docs/wiki/modules/query.md con IQL_VERSION viejo (Low); pre-agregación con filtros de memoria (análogo FIND-316d). queda_pendiente: ninguna.
+Próxima acción: ninguna: handoff al orquestador (Backlog/plan/avance actualizados en este cierre)
+Contrato: verificacion: --test logic_suite 35/35 (el target literal `logic` no existe: es `logic_suite`); -E 'test(parser)' 203/203; lib test(memory_filter) 19/19; suite -p vantadb 3620/3620 (excluido tests/storage_guard.rs:100 -> FIND-1178, ajeno); fmt/clippy --all-targets -D warnings OK; docs gates OK. invariantes: sin clausula = sin filtro; intercepcion 0.4 antes de min_confidence; nodos no-memory pasan; FETCH no desactiva filtros. deuda: docs/wiki/modules/query.md con IQL_VERSION viejo (Low); pre-agregacion con filtros de memoria (analogo FIND-316d). queda_pendiente: ninguna.
 Próxima tarea si completa: FIND-1135
 === END RECITATION ===
 ~~~
