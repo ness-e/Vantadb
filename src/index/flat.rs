@@ -53,6 +53,22 @@ pub(crate) fn flat_search(
     results
 }
 
+/// Canonical order of the flat-scan results: higher score first, ties broken
+/// by node id ascending.
+///
+/// FIND-1130: the id tie-break is what makes the top-k deterministic. The old
+/// full `sort_unstable_by` left equal scores in an arbitrary order (and the
+/// input order comes from a `DashMap` iteration, so it changed run to run).
+/// This is the same order `NodeSimMin::Ord` gives the HNSW path
+/// (`src/index/graph/types.rs`), so both paths now agree even on ties.
+#[inline]
+fn rank_flat_results(a: &(u128, f32), b: &(u128, f32)) -> std::cmp::Ordering {
+    match super::graph::total_cmp_sim(b.1, a.1) {
+        std::cmp::Ordering::Equal => a.0.cmp(&b.0),
+        ord => ord,
+    }
+}
+
 /// Order + trim the flat-scan results so they match the HNSW path exactly.
 ///
 /// FIND-411:
@@ -62,9 +78,18 @@ pub(crate) fn flat_search(
 /// - Euclidean scores are converted from "negative squared distance" to
 ///   "negative distance", the same scale `search_nearest_with_metric`
 ///   returns for the HNSW path, so both paths report the same score for the
-///   same candidate.
+///   same candidate. The conversion is monotone, so it is applied before the
+///   selection without changing which candidates survive.
 /// - The ordering uses `total_cmp_sim` (NaN-aware) instead of `partial_cmp`
 ///   so a NaN can never be sorted to the front.
+///
+/// FIND-1130: only the best `top_k` are ordered (`select_nth_unstable_by`,
+/// average O(n), then a sort of k elements) instead of sorting every score
+/// (O(n log n)). "Identical results" means: the same score multiset as the
+/// old full sort (which ids landed on a tie at the top-k boundary was never
+/// specified), returned in a total order pinned by [`rank_flat_results`]
+/// (score DESC, id ASC) instead of the old unspecified order.
+/// `top_k == 0` yields an empty result on every call path.
 fn finalize_flat_results(
     results: &mut Vec<(u128, f32)>,
     metric: crate::node::DistanceMetric,
@@ -76,8 +101,19 @@ fn finalize_flat_results(
             entry.1 = crate::index::euclidean_score_from_similarity(entry.1);
         }
     }
-    results.sort_unstable_by(|a, b| super::graph::total_cmp_sim(b.1, a.1));
-    results.truncate(top_k);
+    if top_k == 0 {
+        // Same answer as the selection below, without partitioning for it.
+        results.clear();
+        return;
+    }
+    if top_k < results.len() {
+        // After the partial selection, [0..top_k] holds the top_k best under
+        // the total order; the rest is discarded. The element at `top_k`
+        // itself is the (top_k+1)-th best and is dropped by the truncate.
+        results.select_nth_unstable_by(top_k, rank_flat_results);
+        results.truncate(top_k);
+    }
+    results.sort_unstable_by(rank_flat_results);
 }
 
 /// A simple brute-force (flat) index that stores vectors in a `Vec` and
@@ -256,6 +292,124 @@ mod flat_tests {
     use super::*;
     use crate::index::VecIndex;
 
+    /// FIND-1130 measurement control: the pre-change pipeline, verbatim (full
+    /// sort of every score, then truncate). Kept only so the harness below can
+    /// time both pipelines on the same data in the same run.
+    fn finalize_full_sort_reference(
+        results: &mut Vec<(u128, f32)>,
+        metric: DistanceMetric,
+        top_k: usize,
+    ) {
+        results.retain(|(_, score)| !score.is_nan());
+        if metric == DistanceMetric::Euclidean {
+            for entry in results.iter_mut() {
+                entry.1 = crate::index::euclidean_score_from_similarity(entry.1);
+            }
+        }
+        results.sort_unstable_by(|a, b| crate::index::graph::total_cmp_sim(b.1, a.1));
+        results.truncate(top_k);
+    }
+
+    /// Refill the scratch buffer outside the timed region, run `f` `reps`
+    /// times and return the mean.
+    fn time_reps(
+        base: &[(u128, f32)],
+        reps: u32,
+        mut f: impl FnMut(&mut Vec<(u128, f32)>),
+    ) -> std::time::Duration {
+        let mut scratch = base.to_vec();
+        for _ in 0..2 {
+            scratch.clear();
+            scratch.extend_from_slice(base);
+            f(&mut scratch);
+        }
+        let mut total = std::time::Duration::ZERO;
+        for _ in 0..reps {
+            scratch.clear();
+            scratch.extend_from_slice(base);
+            let start = std::time::Instant::now();
+            f(&mut scratch);
+            total += start.elapsed();
+        }
+        total / reps
+    }
+
+    /// FIND-1130 harness (ignored, release-only timing, not part of any gate).
+    ///
+    /// N is far above the default `flat_threshold` (10 000): below it the full
+    /// sort is noise next to the distance computations, above it the sort is
+    /// exactly what this task removes. Both columns run on the same scores in
+    /// the same process, alternating order, min over rounds, so the delta is
+    /// the bounded selection alone and not warm-cache bias.
+    ///
+    /// `cargo test --release -p vantadb --lib -- flat_topk_measurement --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement harness (release-only timing): run with --release --ignored --nocapture"]
+    fn flat_topk_measurement_large_n() {
+        const N: usize = 1_000_000;
+        const K: usize = 10;
+        const REPS: u32 = 5;
+
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // 10k buckets -> heavy ties, like quantised similarities; every 97th
+        // score is NaN so the retain is part of both pipelines.
+        let scores: Vec<(u128, f32)> = (0..N as u128)
+            .map(|id| {
+                let raw = (next() % 10_000) as f32 / 10_000.0;
+                (id, if id % 97 == 0 { f32::NAN } else { raw })
+            })
+            .collect();
+
+        let (mut old, mut new) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for round in 0..3 {
+            let time_old = || {
+                time_reps(&scores, REPS, |results| {
+                    finalize_full_sort_reference(results, DistanceMetric::Cosine, K)
+                })
+            };
+            let time_new = || {
+                time_reps(&scores, REPS, |results| {
+                    finalize_flat_results(results, DistanceMetric::Cosine, K)
+                })
+            };
+            // Alternate which column runs first so warm caches do not favour
+            // one of them.
+            let (round_old, round_new) = if round % 2 == 0 {
+                (time_old(), time_new())
+            } else {
+                let new_first = time_new();
+                (time_old(), new_first)
+            };
+            old = old.min(round_old);
+            new = new.min(round_new);
+        }
+
+        // Same score multiset: the selection changes only the order among
+        // equal scores, never which candidates survive (the old order among
+        // ties was arbitrary, so the ids are not comparable).
+        let mut old_results = scores.clone();
+        finalize_full_sort_reference(&mut old_results, DistanceMetric::Cosine, K);
+        let mut new_results = scores.clone();
+        finalize_flat_results(&mut new_results, DistanceMetric::Cosine, K);
+        assert_eq!(
+            sorted_score_bits(&old_results),
+            sorted_score_bits(&new_results)
+        );
+
+        println!("\nFIND-1130 flat top-k: N={N} k={K} reps={REPS} (min over 3 rounds)");
+        println!("  full sort (before):    {old:?}");
+        println!(
+            "  bounded top-k (after): {new:?}  ({:.2}x)",
+            old.as_secs_f64() / new.as_secs_f64()
+        );
+    }
+
     #[test]
     fn test_flat_index_empty() {
         let idx = FlatIndex::new(DistanceMetric::Cosine);
@@ -431,6 +585,217 @@ mod flat_tests {
         idx.add(1, bs, VectorRepresentations::None, 0).unwrap();
         assert_eq!(idx.len(), 0);
         assert!(idx.is_empty());
+    }
+
+    /// FIND-1130: the top-k used to be whatever `sort_unstable` left among
+    /// equal scores (input order, which comes from a DashMap iteration). It is
+    /// now pinned: score DESC, id ASC.
+    #[test]
+    fn finalize_pins_ties_by_id_ascending() {
+        let mut results = vec![(5, 0.9), (3, 0.9), (9, 0.5), (1, 0.9), (7, 0.5)];
+        finalize_flat_results(&mut results, DistanceMetric::Cosine, 2);
+        assert_eq!(results, vec![(1, 0.9), (3, 0.9)]);
+    }
+
+    /// FIND-1130: end-to-end through `FlatIndex::search` with the ids added in
+    /// DESCENDING order, so the old arbitrary order among ties (insertion
+    /// order) differs from the pinned one.
+    #[test]
+    fn top_k_keeps_the_lowest_ids_when_scores_tie() {
+        let idx = FlatIndex::new(DistanceMetric::Cosine);
+        for id in (1..=10u128).rev() {
+            let vector = if id % 2 == 0 {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            };
+            idx.add(
+                id,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vector),
+                0,
+            )
+            .unwrap();
+        }
+        let results = idx.search(
+            &[1.0, 0.0],
+            &FilterBitset::all_set(),
+            3,
+            None,
+            DistanceMetric::Cosine,
+        );
+        assert_eq!(
+            results.iter().map(|r| r.0).collect::<Vec<_>>(),
+            vec![2, 4, 6],
+            "ties at 1.0 must be ordered by id ascending"
+        );
+        assert!(results.iter().all(|r| r.1 == 1.0));
+    }
+
+    /// Deterministic tie-heavy corpus with NaN, negative and signed-zero
+    /// scores, so both metrics and every edge of the comparator are covered.
+    fn deterministic_scores(n: usize) -> Vec<(u128, f32)> {
+        let mut state = 0x0123_4567_89AB_CDEFu64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..n as u128)
+            .map(|id| {
+                let raw = (next() % 1_000) as f32 / 1_000.0;
+                let score = match id % 17 {
+                    0 => f32::NAN,
+                    1 => -raw,                // Euclidean-style negative scores
+                    2 if id % 2 == 0 => -0.0, // total_cmp orders -0.0 before 0.0
+                    2 => 0.0,
+                    _ => raw,
+                };
+                (id, score)
+            })
+            .collect()
+    }
+
+    fn score_bits(results: &[(u128, f32)]) -> Vec<(u128, u32)> {
+        results.iter().map(|&(id, s)| (id, s.to_bits())).collect()
+    }
+
+    /// Score multiset (ids ignored), ordered by the f32 total order.
+    fn sorted_score_bits(results: &[(u128, f32)]) -> Vec<u32> {
+        let mut scores: Vec<f32> = results.iter().map(|&(_, s)| s).collect();
+        scores.sort_unstable_by(f32::total_cmp);
+        scores.iter().map(|s| s.to_bits()).collect()
+    }
+
+    /// FIND-1130 acceptance: the bounded selection returns exactly the same
+    /// scores as the full sort, and exactly the canonical top-k (score DESC,
+    /// id ASC) for every top_k shape (0, 1, k<n, k==n, k>n) and both metrics.
+    #[test]
+    fn bounded_top_k_matches_the_full_sort_reference() {
+        let input = deterministic_scores(1_013);
+        for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean] {
+            for top_k in [0usize, 1, 3, 10, 512, 1_012, 1_013, 1_014] {
+                // The old pipeline: its score multiset is the contract, its
+                // order among equal scores was arbitrary (unstable sort).
+                let mut old = input.clone();
+                finalize_full_sort_reference(&mut old, metric, top_k);
+
+                let mut actual = input.clone();
+                finalize_flat_results(&mut actual, metric, top_k);
+
+                assert_eq!(
+                    sorted_score_bits(&actual),
+                    sorted_score_bits(&old),
+                    "metric {metric:?} top_k {top_k}: same score multiset as the full sort"
+                );
+
+                // The exact top-k under the pinned total order (NaN dropped
+                // and Euclidean converted first, as the pipeline does).
+                let mut canonical = input.clone();
+                finalize_full_sort_reference(&mut canonical, metric, usize::MAX);
+                canonical.sort_unstable_by(rank_flat_results);
+                canonical.truncate(top_k);
+                assert_eq!(
+                    score_bits(&actual),
+                    score_bits(&canonical),
+                    "metric {metric:?} top_k {top_k}: canonical order, ties by id ascending"
+                );
+            }
+        }
+    }
+
+    /// FIND-1130: `top_k == 0` was short-circuited in `FlatIndex::search` but
+    /// not in `flat_search` (which sorted every score to return nothing).
+    /// Both call sites now return empty without the sort.
+    #[test]
+    fn top_k_zero_is_empty_on_both_flat_call_sites() {
+        let index =
+            crate::index::graph::CPIndex::new_with_config(crate::index::graph::HnswConfig {
+                distance_metric: DistanceMetric::Euclidean,
+                flat_threshold: None,
+                ..Default::default()
+            });
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![1.0, 0.0]),
+                0,
+            )
+            .unwrap();
+        assert!(
+            flat_search(
+                &index.nodes,
+                &[1.0, 0.0],
+                &FilterBitset::all_set(),
+                0,
+                DistanceMetric::Euclidean,
+            )
+            .is_empty(),
+            "flat_search must not do the work for top_k == 0"
+        );
+
+        let idx = FlatIndex::new(DistanceMetric::Cosine);
+        idx.add(
+            1,
+            FilterBitset::new(),
+            VectorRepresentations::Full(vec![1.0, 0.0]),
+            0,
+        )
+        .unwrap();
+        assert!(idx
+            .search(
+                &[1.0, 0.0],
+                &FilterBitset::all_set(),
+                0,
+                None,
+                DistanceMetric::Cosine
+            )
+            .is_empty());
+    }
+
+    /// FIND-1130: N above the default `flat_threshold` (10 000, the point at
+    /// which the engine starts preferring the HNSW path, `search/nearest.rs`):
+    /// the bounded top-k must be exactly the prefix of the full ranking, ties
+    /// included.
+    #[test]
+    fn flat_top_k_is_the_prefix_of_the_full_ranking_above_the_default_threshold() {
+        const N: u128 = 20_000;
+        let idx = FlatIndex::new(DistanceMetric::Cosine);
+        {
+            let mut nodes = idx.nodes.lock().unwrap();
+            for id in 0..N {
+                // 50 score buckets -> heavy ties.
+                let x = ((id * 37) % 50) as f32 + 1.0;
+                nodes.push(FlatEntry {
+                    id,
+                    bitset: FilterBitset::new(),
+                    vec: VectorRepresentations::Full(vec![x, 1.0]),
+                    inv_cached_norm: 1.0 / (x * x + 1.0).sqrt(),
+                    storage_offset: 0,
+                });
+            }
+        }
+        let query = [1.0, 0.0];
+        let full = idx.search(
+            &query,
+            &FilterBitset::all_set(),
+            N as usize,
+            None,
+            DistanceMetric::Cosine,
+        );
+        assert_eq!(full.len(), N as usize);
+        for top_k in [1usize, 10, 1_000] {
+            let top = idx.search(
+                &query,
+                &FilterBitset::all_set(),
+                top_k,
+                None,
+                DistanceMetric::Cosine,
+            );
+            assert_eq!(top.as_slice(), &full[..top_k], "top_k={top_k}");
+        }
     }
 }
 
