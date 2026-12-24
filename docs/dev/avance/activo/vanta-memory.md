@@ -710,6 +710,13 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Commit:** `feat(MEMG-26): event log semántico de memoria (frontera + slice mínimo)` (local, sin push)
 - **Dominio:** vanta-memory
 
+### MGR-23: PI-2 memoria de proyecto (ADRs, convenciones, skills) — Cierre MGR
+- **Fecha:** 2026-12-23
+- **Objetivo:** Cerrar MGR-23 (PI-2) como investigación + spec: medir qué de §2 existe en HEAD (recall de ADRs/convenciones priorizado), qué no (`adr_propose`/`adr_approve`, store de convenciones + detector de deriva) y dejar preguntas al owner, sin reabrir §8 (MGR-24) ni duplicar §9 (cierre del track).
+- **Resultado:** ✅ §10 añadido a `docs/dev/research/mgr-23-24-memoria-proyecto.md` (69 líneas; §2/§8/§9 intactos): 7 piezas de §2 medidas (✅ inyección `auto_recall.rs:627-651`, supersession `:1166`, tests del slice, colección MADR, patrón dream; ❌ tools de generación y store de convenciones), 8 cifras de la fila re-medidas (4 stale: 72 ADRs no 70, `src/skills.rs` 1100 L, `SkillRecord` `:674`, TEC-19 parcial), drift documental (template ADR fantasma, TEC-19, «54 ADRs» de la skill) y Q6-Q9 al owner. Verificación: contrato `dreaming` 20 passed + `dream_tests`/`skills_tests` 26 passed; clippy 0; gates de docs con 3 fallos externos atribuidos (2 links ajenos, FIND-1120 ajeno, índice compartido sin regenerar); review P2-01 `vanta-review` (ronda 1 changes-required → ronda 2 approve).
+- **Commit:** este mismo commit, `docs(MGR-23): Cierre MGR de PI-2 - estado medido y preguntas al owner` (local, sin push)
+- **Dominio:** vanta-memory
+
 ### MEMG-09: Track PI (memoria de proyecto/ingeniería) — spec medida + Cierre MGR
 - **Fecha:** 2026-12-22
 - **Objetivo:** Cerrar el Track PI (taxonomía de lo memorable + grafo decisión→código→test) sin reimplementar lo ya hecho: re-medir la fila, actualizar la taxonomía §1 contra HEAD y dejar el Cierre MGR con preguntas al owner.

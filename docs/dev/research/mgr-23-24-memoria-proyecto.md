@@ -304,3 +304,72 @@ Nada de esta lista se implementa en este cierre: la spec fija el estado y el due
 | Q5 | ¿Se parte `code.rs` (1522 L, 10 tools, header desactualizado)? | sí, follow-up con FIND propio; no en este batch | si se parte ahora, entra como tarea de refactor con su propio contrato |
 
 Ninguna respuesta es prerequisito de este cierre: el estado medido no cambia con ellas.
+
+## §10. Cierre MGR-23 (2026-12-23) — PI-2 medido: ADRs, convenciones y skills
+
+> Alcance: cierra **MGR-23 (PI-2)** como investigación + spec (mismo patrón que §8.4 para MGR-24).
+> **No reabre §8** (cierre de MGR-24) ni reescribe §9 (cierre del track por MEMG-09): las preguntas
+> del track siguen en §9.4 y acá solo se añaden las de PI-2. §2 sigue siendo la spec de MGR-23.
+
+### 10.1 Qué del diseño §2 ya existe en HEAD
+
+| Pieza del diseño §2 | Estado hoy | Evidencia |
+| ------------------- | ---------- | --------- |
+| Inyección de ADRs/convenciones en el recall (§2.4 «consumo») | ✅ | `vanta-memory/src/core/hooks/auto_recall.rs:627-651`: namespaces `adr`, `conventions`, `architecture` con `exclude_superseded: true` (`rg -n "PI-2 / MGR-23"` → `:627` inyección, `:1029` priorización) |
+| Prioridad de ADRs y exclusión de superseded (§2.3, lado lectura) | ✅ | `auto_recall.rs:1020-1093` (`priority_adrs`), `:1156` `is_adr_record`, `:1166-1181` `is_adr_superseded`, `:1184` `adr_matches_query` |
+| Tests del slice | ✅ | `vanta-memory/tests/adr_bugfix_tests.rs:21,136` · `vantadb-mcp/tests/adr_bugfix_mcp_tests.rs:51,125,177` (commit `b977df56a`) |
+| Colección MADR + índice generado | ✅ | 72 `ADR-NNNN-*.md` + `DECISIONS-NOT-TAKEN.md`; `README.md` lo genera `scripts/docs/gen-index.mjs` (`--check`: el README de ADRs no figura entre los stale) |
+| Patrón approve/reject reutilizable (§2.3) | ✅ | `dream_promote_tool` (`vantadb-mcp/src/dreams.rs:261`): `dry_run` default `true` (`:270`), `mutated` solo cuando aplica (`:280`) |
+| `adr_propose` (draft read-only) / `adr_approve` + detección de cambios significativos (§2.1-2.3) | ❌ | `rg -n -e adr_propose -e adr_approve -e significant_change -e change_signals src vantadb-mcp vanta-memory` → 0 matches (exit 1); coincide con §9.2 #3 |
+| Store `conventions` versionado + detector de deriva (§2.4) | ❌ | el namespace solo se **lee** (`auto_recall.rs:628`); `rg -n '"conventions"' vanta-memory/src src vantadb-mcp --glob '*.rs'` → 1 hit (ese lector); sin writer ni detector; coincide con §9.2 #2 |
+
+### 10.2 Re-medición de las cifras de la fila/plan
+
+| Afirmación (fila del plan / Backlog) | Medición | Salida | Veredicto |
+| ------------------------------------ | -------- | ------ | --------- |
+| «la spec ya no está en el árbol» (fila, 2026-11-27) | `git cat-file -e HEAD:docs/dev/research/mgr-23-24-memoria-proyecto.md; $LASTEXITCODE` | `0` | ❌ REFUTADA — está desde `0c5b0dd74` (§8 por `15d78da93`, §9 por MEMG-09) |
+| `auto_recall.rs:627-628` inyecta namespaces | `rg -n "PI-2 / MGR-23" vanta-memory/src/core/hooks/auto_recall.rs` | `:627` (bucle `:628-651`), `:1029` (priorización) | ✅ CONFIRMADA |
+| `is_adr_superseded` en `:1166` | `rg -n "fn is_adr_superseded" vanta-memory/src/core/hooks/auto_recall.rs` | `:1166` | ✅ CONFIRMADA |
+| «70 ADR + README por `gen-index.mjs`» | `(Get-ChildItem docs/dev/architecture/adr -Filter 'ADR-*.md').Count` · `node scripts/docs/gen-index.mjs --check` | `72` · exit 1, pero stale solo `docs/index.md`/`llms.txt` (task files nuevos); el README de ADRs no figura → al día | ⚠️ CIFRA STALE — 72, no 70 (entraron `ADR-0070`/`ADR-0071`); el README dice «73 ADRs» porque cuenta `DECISIONS-NOT-TAKEN.md` (kind `adr`) como entrada |
+| `src/skills.rs` 1096 L | `(Get-Content src/skills.rs).Count` | `1100` | ⚠️ CIFRA STALE (1096 era la de ADR-0070) |
+| `SkillRecord` en `src/sdk/types.rs:644` | `rg -n "pub struct SkillRecord" src/sdk/types.rs` | `:674` | ❌ LÍNEA STALE |
+| `bugfix_record`/`bugfix_query` en `vantadb-mcp/src/skills.rs:203,230` | `rg -n '"name": "bugfix' vantadb-mcp/src/skills.rs` | `:203`, `:230` | ✅ CONFIRMADA |
+| `vanta-memory.md:352-356`: TEC-19 «Resultado ✅» del Track PI integral | `git show --stat --oneline b977df56a` | «feat(memory): ADR/convention recall priority … Bug->Fix causal traceability» (7 files, +1003/−21) | ⚠️ PARCIAL — el ✅ cubre el slice de recall + tools `bugfix_*`; la generación de ADRs y el store de convenciones no están |
+
+### 10.3 Skills (D4) — la tercera pata de PI-2
+
+[ADR-0070](../architecture/adr/ADR-0070-governance-placement.md) (accepted) fijó el dueño de D4:
+política en `vanta-memory/core/skill/`, tipo en `src/skills.rs`, tool en `vantadb-mcp/skills.rs`.
+Medido hoy:
+
+- **tipo:** `SkillRecord` (12 campos, `src/sdk/types.rs:674`) + `SkillStore` (`src/skills.rs:72`), 1100 L en `src/skills.rs`;
+- **política:** `vanta-memory/src/core/skill/` → 11 `.rs`, 1652 L;
+- **tools MCP:** 9 definiciones (`skill_list`, `skill_view`, `skill_create`, `skill_update`, `skill_patch`, `skill_files_write`, `skill_extract`, `bugfix_record`, `bugfix_query`), `vantadb-mcp/src/skills.rs:50,71,91,114,136,159,184,203,230`;
+- **curación:** la spec de `MGR-07` ([mgr-07-skill-curation.md](mgr-07-skill-curation.md)) decidió el modelo único (registro core + buffer de staging); el buffer sigue con deuda declarada (sin consumidor de producción, hash no comparable, sin retención).
+
+MGR-23 no re-decide D4: consume la decisión de ADR-0070 y la spec de MGR-07.
+
+### 10.4 Drift documental que este cierre registra (sin corregirlo acá)
+
+1. `docs/dev/_templates/adr.md` **no existe** (ni el directorio `_templates/`), aunque `AGENTS.md`
+   Regla 5 lo cita como plantilla. La plantilla real vive embebida en
+   [ADR-0000](../architecture/adr/ADR-0000-adoptamos-adrs.md) §Template (`:84-143`).
+2. `TEC-19` en [avance/activo/vanta-memory.md](../avance/activo/vanta-memory.md) (`:352-356`) afirma
+   «Resultado ✅» de la «Implementación Integral del Track PI»: para PI-2 lo medido es el slice de
+   recall (§10.1) + las tools `bugfix_*`; `adr_propose`/`adr_approve` y el store de convenciones no existen.
+3. La skill `documentation-skill` §4 dice «54 ADRs» (hoy 72 `ADR-NNNN` + el registro de descartes).
+
+### 10.5 Cierre MGR-23 y preguntas al owner
+
+MGR-23 (PI-2) queda **cerrada como investigación + spec**: §2 es la spec, §10 el estado medido, y la
+implementación de §2.1-2.4 se abre en fila nueva (default ya recomendado en §9.4 Q2; si el owner
+responde que se implementa ahora, se planifica como tarea de código con TDD).
+
+Preguntas nuevas (las del track siguen en §9.4, no se repiten):
+
+| #  | Pregunta | Default recomendado | Qué desbloquea |
+| -- | -------- | ------------------- | -------------- |
+| Q6 | ¿Se crea `docs/dev/_templates/adr.md` (lo cita AGENTS.md Regla 5) o se corrige la Regla 5 para apuntar a ADR-0000 §Template? | corregir AGENTS.md: una fuente, no dos | elimina el path fantasma |
+| Q7 | ¿Se corrige `TEC-19` (`vanta-memory.md:352-356`) a «slice de recall + bugfix tools»? | sí, citando este cierre | evita que un futuro agente crea implementada la generación de ADRs |
+| Q8 | ¿Las tools de ADR se parten `adr_propose` (read-only, en `vanta-memory`) / `adr_approve` (escritura, gate humano) siguiendo la regla de 3 capas de ADR-0070? | sí: política en `vanta-memory`, tool MCP solo transporte | define la superficie antes de implementar |
+| Q9 | ¿El detector de deriva de convenciones es read-only y reporta severidad, o puede bloquear CI? | read-only (§2.4); gate en CI solo tras medir falsos positivos | evita que un detector joven bloquee el repo |
