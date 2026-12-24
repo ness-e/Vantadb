@@ -28,9 +28,10 @@ fn shard_meta_path(base_path: &Path) -> PathBuf {
 ///
 /// Returns `None` when no WAL exists yet (brand-new path). Detects both the
 /// single-file layout (`vanta.wal`) and the sharded layout (`vanta.shardN.wal`).
-/// This is the source of truth for recovery so reopening with any requested
-/// shard count reconciles to the real on-disk layout instead of silently
-/// misreading a differently-sharded WAL.
+/// This is evidence, not the layout of record: [`resolve_shard_count`] combines
+/// it with the persisted sidecar (FIND-1121), because a sharded file set can
+/// only shrink silently (a deleted shard) and deriving `N` from it alone would
+/// replay over a smaller `N` with displaced `global_seq`.
 pub(crate) fn detect_shard_count(base_path: &Path) -> Option<usize> {
     if base_path.exists() {
         return Some(1);
@@ -97,8 +98,10 @@ const SALVAGE_HINT: &str = " Inspect first with `vanta-cli wal salvage --dry-run
 /// accepted and replays short, indistinguishable from a shorter coherent
 /// WAL. Tightening this needs an external anchor (a format change); any
 /// such change must update those pins deliberately. A second blind spot
-/// lives in shard-count resolution (`detect_shard_count` derives `N` from
-/// files present): see `DURABILITY_GUARANTEES.md` §6.8.
+/// lives in shard-count resolution when **no sidecar exists** (a legacy
+/// WAL): [`detect_shard_count`] derives `N` from the files present, so a
+/// deleted highest shard shrinks the set. FIND-1121 makes the sidecar
+/// authoritative when it exists; see `DURABILITY_GUARANTEES.md` §6.8.
 pub(crate) fn verify_shard_counts(shard_counts: &[u64]) -> Option<String> {
     let max_count = shard_counts.iter().copied().max().unwrap_or(0);
     if max_count > 1 {
@@ -126,14 +129,24 @@ pub(crate) fn verify_shard_counts(shard_counts: &[u64]) -> Option<String> {
     None
 }
 
+/// Upper bound for the persisted shard count. A sidecar above it is treated
+/// as corrupt (a bad restore or an edit), not as a layout: the inference
+/// decides instead. Real deployments run 2-8 shards; the bound only stops an
+/// absurd value from forcing a huge `Vec::with_capacity` and N file opens.
+const MAX_SHARD_COUNT: usize = 1024;
+
 /// Read the persisted shard count from the sidecar metadata file, if any.
+///
+/// Anything that is not an integer in `1..=MAX_SHARD_COUNT` (empty, garbage,
+/// `0`, absurd) reads as `None`: the sidecar is a cache of the layout, never
+/// a reason to fail the open.
 pub(crate) fn read_shard_meta(base_path: &Path) -> Option<usize> {
     std::fs::read_to_string(shard_meta_path(base_path))
         .ok()?
         .trim()
         .parse()
         .ok()
-        .filter(|&n| n >= 1)
+        .filter(|&n| (1..=MAX_SHARD_COUNT).contains(&n))
 }
 
 /// Persist the shard count to the sidecar metadata file.
@@ -156,10 +169,9 @@ fn write_shard_meta(base_path: &Path, count: usize) -> Result<()> {
 // CLI-only surface (`vanta-cli wal salvage` is the sole consumer): gated so a
 // `server`-only build (cli off) does not carry dead code (WIRE-07 feature
 // decouple). `test` keeps the salvage unit tests below compiling.
-// ponytail: shard naming duplicates `new_with_buffer`; extract helper if a
-// 4th naming site emerges (init.rs has its own closure — left alone).
 
-/// Shard file path for index `idx` (same layout as `new_with_buffer`).
+/// Shard file path for index `idx` (the one shard-naming implementation:
+/// writer, salvage, verify and recovery all call it).
 pub(crate) fn salvage_shard_path(base_path: &Path, idx: usize, num_shards: usize) -> PathBuf {
     if num_shards <= 1 {
         return base_path.to_path_buf();
@@ -358,15 +370,40 @@ pub(crate) fn salvage(base_path: &Path, num_shards: usize) -> Result<SalvageDone
     })
 }
 
-/// Resolve how many shard files belong to `base_path`. Shared by the CLI
-/// (`vanta-cli verify`, `wal salvage`) and the SDK: the on-disk layout wins
-/// over the sidecar, the configured default (4) is the last resort, and the
-/// result is never 0.
+/// Resolve how many shard files belong to `base_path`.
+///
+/// Shared by the CLI (`vanta-cli verify`, `wal salvage`), the SDK
+/// (`verify_wal_chain`), recovery (`recover_state`) and the WAL writer
+/// (`new_impl`): one resolution, never 0. See
+/// [`resolve_shard_count_with_default`] for the rule; `4` is the CLI/SDK
+/// last resort.
 pub(crate) fn resolve_shard_count(base_path: &Path) -> usize {
-    detect_shard_count(base_path)
-        .or_else(|| read_shard_meta(base_path))
-        .unwrap_or(4)
-        .max(1)
+    resolve_shard_count_with_default(base_path, 4)
+}
+
+/// [`resolve_shard_count`] with an explicit last-resort default (the writer
+/// falls back to the requested shard count, not the CLI's 4).
+///
+/// The rule (FIND-1121): the resolved `N` is the **largest layout any
+/// evidence supports**.
+/// * A monolithic `vanta.wal` is a complete layout: it resolves to 1 even
+///   over a leftover sidecar (opening shards instead would orphan it).
+/// * Otherwise the persisted sidecar and the shard files present are both
+///   evidence: a deleted/torn shard file only shrinks the file set, so the
+///   sidecar keeps `N` and recovery aborts on the hole (FIND-1052 policy:
+///   never replay after a detectable hole) instead of silently replaying
+///   short over a smaller `N` with displaced `global_seq`; and a stale-low
+///   sidecar must not orphan shard files that do exist.
+pub(crate) fn resolve_shard_count_with_default(base_path: &Path, default: usize) -> usize {
+    if base_path.exists() {
+        return 1;
+    }
+    let persisted = read_shard_meta(base_path).unwrap_or(0);
+    let inferred = detect_shard_count(base_path).unwrap_or(0);
+    match persisted.max(inferred) {
+        0 => default.max(1),
+        n => n,
+    }
 }
 
 /// Verify every on-disk shard of a (potentially sharded) WAL (VER-01).
@@ -475,27 +512,13 @@ impl ShardedWal {
         // `num_shards` only applies to a brand-new WAL. Opening an existing WAL
         // with a different shard count used to recover with mismatched shard
         // naming (`vanta.wal` ⇄ `vanta.shardN.wal`) and lose data silently.
-        // The on-disk layout (falling back to the persisted metadata, then the
-        // request) is authoritative so recovery always matches real files.
-        let num_shards = detect_shard_count(base_path)
-            .or_else(|| read_shard_meta(base_path))
-            .unwrap_or(num_shards);
-        let num_shards = num_shards.max(1);
+        // FIND-1121: one shared resolution (sidecar-aware) for writer,
+        // recovery, CLI and SDK.
+        let num_shards = resolve_shard_count_with_default(base_path, num_shards);
         let mut shards = Vec::with_capacity(num_shards);
 
         for i in 0..num_shards {
-            let shard_path = if num_shards > 1 {
-                let dir = base_path.parent().unwrap_or(Path::new("."));
-                let stem = base_path.file_stem().unwrap_or_default().to_string_lossy();
-                let ext = base_path
-                    .extension()
-                    .map(|e| format!(".{}", e.to_string_lossy()))
-                    .unwrap_or_default();
-                let shard_name = format!("{}.shard{}{}", stem, i, ext);
-                dir.join(shard_name)
-            } else {
-                base_path.to_path_buf()
-            };
+            let shard_path = salvage_shard_path(base_path, i, num_shards);
             let writer = {
                 #[cfg(feature = "encryption")]
                 {
@@ -625,31 +648,65 @@ impl ShardedWal {
     /// Replay all records across all shards, skipping those at or below
     /// `checkpoint_seq` (a global seq number across all shards).
     ///
-    /// Since records are distributed round-robin across shards, each shard
-    /// skips at most `ceil(checkpoint_seq / num_shards)` of its own records,
-    /// with the first `checkpoint_seq % num_shards` shards skipping one extra.
+    /// Instance form of [`Self::replay_records`]: the shard writers hold the
+    /// read key of an encrypted WAL (one shared context, so the first shard's
+    /// key is the WAL's key). Kept for tests; the engine recovers through
+    /// `replay_records` because it runs **before** any writer exists.
     #[cfg_attr(not(feature = "encryption"), allow(unused_variables))]
-    #[allow(dead_code)]
+    #[allow(dead_code)] // test-only adapter: no production caller has a ShardedWal at recovery time
     pub fn recover(
         &self,
         checkpoint_seq: u64,
+        f: impl FnMut(WalRecord) -> Result<()>,
+    ) -> Result<()> {
+        #[cfg(feature = "encryption")]
+        let key = self
+            .shards
+            .first()
+            .and_then(|shard| shard.lock().crypto().map(|c| c.key()));
+        #[cfg(not(feature = "encryption"))]
+        let key = None;
+        Self::replay_records(&self.base_path, self.num_shards, checkpoint_seq, key, f)
+    }
+
+    /// THE recovery read path: replay the durable records of the
+    /// (potentially sharded) WAL at `base_path` in round-robin causal order,
+    /// skipping the first `checkpoint_seq` global records, handing each one to
+    /// `f`.
+    ///
+    /// Two entry points consume it and must never re-implement it:
+    /// * [`Self::recover`] — the writer-instance form (tests);
+    /// * `StorageEngine::recover_state` (`storage/engine/init.rs`) — the engine
+    ///   recovers before opening any WAL writer, so it has no instance to
+    ///   call. `read_only` opens never replay at all: they serve the
+    ///   checkpointed state (pinned by
+    ///   `read_only_open_does_not_replay_wal_records`).
+    ///
+    /// The two consumers used to hold independent copies of this loop and
+    /// diverged once (`1b8d6ce29`). The skip arithmetic
+    /// (`global_seq = shard + N * local_pos`), the per-shard counting, the
+    /// ERR-011 abort (FIND-1052 policy: never replay after a hole) and the
+    /// FIND-354 causal ordering live here only.
+    ///
+    /// `key` is the read-side key of an encrypted WAL (ignored by a plaintext
+    /// one); `None` when the database is plaintext.
+    #[cfg_attr(not(feature = "encryption"), allow(unused_variables))]
+    pub(crate) fn replay_records(
+        base_path: &Path,
+        num_shards: usize,
+        checkpoint_seq: u64,
+        key: Option<crate::wal::WalKey>,
         mut f: impl FnMut(WalRecord) -> Result<()>,
     ) -> Result<()> {
-        let skip_base = checkpoint_seq / self.num_shards as u64;
-        let extra_shards = checkpoint_seq % self.num_shards as u64;
+        let num_shards = num_shards.max(1);
+        let skip_base = checkpoint_seq / num_shards as u64;
+        let extra_shards = checkpoint_seq % num_shards as u64;
 
-        let mut shard_counts = vec![0u64; self.num_shards];
+        let mut shard_counts = vec![0u64; num_shards];
         let mut records = Vec::new();
 
-        for (i, shard) in self.shards.iter().enumerate() {
-            let (path, key) = {
-                let guard = shard.lock();
-                #[cfg(feature = "encryption")]
-                let key = guard.crypto().map(|c| c.key());
-                #[cfg(not(feature = "encryption"))]
-                let key = ();
-                (guard.path().to_path_buf(), key)
-            };
+        for (i, shard_count) in shard_counts.iter_mut().enumerate() {
+            let path = salvage_shard_path(base_path, i, num_shards);
             let mut seg_paths = enumerate_rotated_segments(&path);
             if path.exists() {
                 seg_paths.push(path.clone());
@@ -688,13 +745,13 @@ impl ShardedWal {
                     records.push((current_seq, i, record));
                 }
             }
-            shard_counts[i] = current_seq;
+            *shard_count = current_seq;
         }
         // ERR-011: round-robin only yields a coherent dataset when every shard
         // matches its siblings' local positions; surface the gap instead of
         // silently replaying a truncated shard short. Single-shard WALs are
         // exempt (no round-robin layout to corrupt).
-        if self.num_shards > 1 {
+        if num_shards > 1 {
             if let Some(msg) = verify_shard_counts(&shard_counts) {
                 return Err(Error::wal_error(msg));
             }
@@ -2142,11 +2199,13 @@ mod tests {
         write_shard_meta(&path, 3).unwrap();
         assert_eq!(resolve_shard_count(&path), 3);
 
-        // (3) On-disk sharded layout wins over the sidecar (N = max idx + 1).
+        // (3) FIND-1121: the sidecar wins over a *smaller* on-disk set (the
+        // file set can only shrink silently; N must not). The file set still
+        // wins when it shows MORE shards than the sidecar (stale-low meta).
         for idx in 0..2 {
             std::fs::write(salvage_shard_path(&path, idx, 2), b"").unwrap();
         }
-        assert_eq!(resolve_shard_count(&path), 2);
+        assert_eq!(resolve_shard_count(&path), 3);
 
         // (4) Single-file layout → 1.
         let single = tmp.path().join("vanta_single");
@@ -2157,5 +2216,102 @@ mod tests {
         let zero = tmp.path().join("vanta_zero_sidecar");
         write_shard_meta(&zero, 0).unwrap();
         assert_eq!(resolve_shard_count(&zero), 4);
+    }
+
+    // ─── FIND-1121: deterministic shard resolution ──────────────
+
+    /// FIND-1121: the sidecar keeps N deterministic. A deleted highest-index
+    /// shard file used to shrink the resolved layout (detect-first), so
+    /// recovery replayed the union over a smaller N with displaced
+    /// `global_seq` (DURABILITY §6.8). With the sidecar as layout of record
+    /// the guard aborts instead of replaying short.
+    #[test]
+    fn test_find1121_sidecar_keeps_n_when_the_highest_shard_is_deleted() {
+        let (tmp, path) = test_wal_path();
+        {
+            let sw = ShardedWal::new(&path, 4, SyncMode::Periodic).unwrap();
+            for i in 1..=8 {
+                sw.append(&make_record(i)).unwrap();
+            }
+            sw.flush_all().unwrap();
+        }
+        assert_eq!(read_shard_meta(&path), Some(4));
+        std::fs::remove_file(salvage_shard_path(&path, 3, 4)).unwrap();
+        // The inference still shrinks (FIND-1052 pin unchanged)…
+        assert_eq!(detect_shard_count(&path), Some(3));
+        // …but the resolved layout is the persisted one.
+        assert_eq!(resolve_shard_count(&path), 4);
+
+        // And recovery aborts on the hole instead of replaying 6 of 8 records
+        // over N=3 with displaced global_seq (the old detect-first behaviour).
+        let sw = ShardedWal::new(&path, 4, SyncMode::Periodic).unwrap();
+        assert_eq!(sw.num_shards, 4);
+        let mut replayed = 0u64;
+        let res = sw.recover(0, |_| {
+            replayed += 1;
+            Ok(())
+        });
+        let err = res.expect_err("a hole must abort recovery");
+        assert!(
+            format!("{err:?}").contains("truncated"),
+            "the abort must name the truncated shard: {err:?}"
+        );
+        assert_eq!(replayed, 0, "no record may be replayed after a hole");
+        drop(sw);
+        clean_shards(&path, 4);
+        tmp.close().unwrap();
+    }
+
+    /// FIND-1121: a corrupt sidecar is a declared fallback, never a fatal
+    /// error: it is ignored, then the file inference decides, then the
+    /// default (never 0).
+    #[test]
+    fn test_find1121_corrupt_sidecar_falls_back_to_inference() {
+        let (_tmp, path) = test_wal_path();
+        for garbage in ["", "not-a-number", "0", "-3", "2.5", "1000000"] {
+            std::fs::write(shard_meta_path(&path), garbage).unwrap();
+            assert_eq!(
+                read_shard_meta(&path),
+                None,
+                "sidecar {garbage:?} must be ignored, not parsed"
+            );
+            assert_eq!(resolve_shard_count(&path), 4, "no files → default");
+        }
+        // With shard files present the inference decides again.
+        for idx in 0..3 {
+            std::fs::write(salvage_shard_path(&path, idx, 3), b"").unwrap();
+        }
+        std::fs::write(shard_meta_path(&path), b"garbage").unwrap();
+        assert_eq!(resolve_shard_count(&path), 3);
+    }
+
+    /// FIND-1121: a stale-low sidecar must not orphan shard files that do
+    /// exist: the resolved N is the largest layout any evidence supports.
+    #[test]
+    fn test_find1121_stale_low_sidecar_does_not_orphan_shard_files() {
+        let (_tmp, path) = test_wal_path();
+        write_shard_meta(&path, 2).unwrap();
+        for idx in 0..4 {
+            std::fs::write(salvage_shard_path(&path, idx, 4), b"").unwrap();
+        }
+        assert_eq!(detect_shard_count(&path), Some(4));
+        assert_eq!(resolve_shard_count(&path), 4);
+    }
+
+    /// FIND-1121: a monolithic `vanta.wal` is a complete layout and wins over
+    /// a leftover sidecar: opening shards instead would orphan it.
+    #[test]
+    fn test_find1121_monolithic_wal_wins_over_a_stale_sidecar() {
+        let (_tmp, path) = test_wal_path();
+        std::fs::write(&path, b"").unwrap();
+        write_shard_meta(&path, 4).unwrap();
+        // Even with shard files present a mixed layout resolves to the
+        // monolithic file (the shards are not read). Declared residual: a
+        // mixed layout only comes from a manual restore, and resolving it is
+        // the operator's call.
+        for idx in 0..4 {
+            std::fs::write(salvage_shard_path(&path, idx, 4), b"").unwrap();
+        }
+        assert_eq!(resolve_shard_count(&path), 1);
     }
 }

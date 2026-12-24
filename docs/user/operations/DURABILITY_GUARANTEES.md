@@ -210,8 +210,11 @@ This is validated by `test_wal_replay_idempotence` in
   coherent: `[2,2,1]` with `shard1` = rotation(1) + live(1) → delete the
   live segment → `[2,1,1]`, absorbed, losing `shard1`'s newest record.
   Deleting the _highest-index_ shard
-  shrinks the resolved shard count (down to replay being skipped
-  entirely at `N = 1`). See §6.8 for the full policy and limitations.
+  file no longer shrinks the resolved shard count when the `.shards`
+  sidecar exists (FIND-1121): the guard aborts on the hole (or absorbs
+  it inside the round-robin envelope, §6.8). A legacy WAL
+  with no sidecar still shrinks (down to replay being skipped entirely at
+  `N = 1`). See §6.8 for the full policy and limitations.
 - If a shard is deleted while the database is open, the engine continues writing
   to it (the file handle is still valid on most OSes). On close and reopen, the
   file is gone, and unflushed data is lost.
@@ -246,9 +249,10 @@ With `wal_shards > 1`, records are distributed round-robin and replay
 reconstructs the global order as `global_seq = shard + N * local_pos`. If one
 shard lost records from its tail (external truncation, torn rotation), the
 surviving shards' records no longer line up: replaying the union would
-silently displace every later `global_seq`. Within the shard set resolved
-from disk (`detect_shard_count`), recovery therefore **never replays after
-a detectable hole**. The decided policy (FIND-1052) is:
+silently displace every later `global_seq`. Within the resolved shard set
+(the largest layout any evidence supports, sidecar included), recovery
+therefore **never replays after a detectable hole**. The decided policy
+(FIND-1052) is:
 
 - **Default: abort, fail-closed, non-destructive.** `open()` counts the
   durable records per shard and validates the round-robin shape
@@ -276,31 +280,37 @@ a detectable hole**. The decided policy (FIND-1052) is:
   this needs an external anchor (e.g. a
   per-shard record count in the sidecar), i.e. a format change made
   deliberately, not a test tweak.
-- **Known limitation — the highest-index shard file deleted.** The shard
-  count is derived from the files present on disk (`detect_shard_count`,
-  ahead of the `.shards` sidecar), so deleting the last shard file shrinks
-  the resolved set itself. With `N ≥ 3 → N−1 ≥ 2` the guard validates a
-  smaller, self-consistent layout and replay runs with `global_seq`
-  computed over the reduced `N` — the union replayed after a hole, with
-  displaced sequences. Collapsing to `N = 1` (e.g. only `shard0` left) is
-  worse: the resolved path becomes `vanta.wal`, which does not exist in a
-  sharded database, so replay is skipped entirely — `shard0`'s
-  uncheckpointed tail is orphaned and lost without error, and the sidecar
-  is rewritten to `1`. Deleting a _non-final_ shard file **with records
-  and no rotated siblings** is caught whenever a later shard still holds
-  a record (its count reads as 0 and the shape breaks — even with ≤1
-  record per shard, `[1,1,1]` − `shard0` → `[0,1,1]`; only when its
-  count reads 0, every shard after it is empty, and no surviving shard
-  holds ≥2 records does the envelope absorb it: `[1,1,0]` − `shard1` →
-  `[1,0,0]`). A rotated shard keeps `.wal.<millis>` siblings, so deleting
-  only its live segment leaves a non-zero count: `[2,2,1]` with
-  `shard1` = rotation(1) + live(1) → delete the live segment → `[2,1,1]`,
-  absorbed, losing `shard1`'s newest record.
-  The resolution behaviour is pinned by
+- **Known limitation — the highest-index shard file deleted (no sidecar).**
+  The resolved shard count is the largest layout the evidence supports
+  (FIND-1121): a monolithic `vanta.wal` resolves to `1`; otherwise the
+  maximum of the `.shards` sidecar and the files present
+  (`detect_shard_count`); otherwise the configured default. When the
+  sidecar exists, deleting the last shard file therefore no longer shrinks
+  the resolved set: the guard aborts on the hole (or absorbs it into the
+  envelope, as above) instead of replaying the union over a reduced `N`
+  with displaced `global_seq`. A **legacy WAL with no sidecar** still
+  derives `N` from the files present: with `N ≥ 3 → N−1 ≥ 2` the guard
+  validates a smaller, self-consistent layout and replay runs with
+  `global_seq` computed over the reduced `N`; collapsing to `N = 1`
+  (e.g. only `shard0` left) skips replay entirely (`vanta.wal` does not
+  exist) and orphans `shard0`'s uncheckpointed tail. Deleting a
+  _non-final_ shard file **with records and no rotated siblings** is
+  caught whenever a later shard still holds a record (its count reads as
+  0 and the shape breaks — even with ≤1 record per shard, `[1,1,1]` −
+  `shard0` → `[0,1,1]`; only when its count reads 0, every shard after it
+  is empty, and no surviving shard holds ≥2 records does the envelope
+  absorb it: `[1,1,0]` − `shard1` → `[1,0,0]`). A rotated shard keeps
+  `.wal.<millis>` siblings, so deleting only its live segment leaves a
+  non-zero count: `[2,2,1]` with `shard1` = rotation(1) + live(1) →
+  delete the live segment → `[2,1,1]`, absorbed, losing `shard1`'s
+  newest record. Pinned by
   `test_find1052_detect_shard_count_shrinks_when_highest_shard_deleted`
-  (the downstream `N = 1` replay-skip itself is not covered by a test);
-  reconciling against the sidecar first is future work
-  (`src/storage/engine/init.rs`), deliberately not bundled here.
+  (the inference itself, unchanged),
+  `test_find1121_sidecar_keeps_n_when_the_highest_shard_is_deleted`
+  (resolution + abort) and
+  `test_find1121_stale_low_sidecar_does_not_orphan_shard_files`; a
+  corrupt sidecar is ignored and falls back to the inference
+  (`test_find1121_corrupt_sidecar_falls_back_to_inference`).
 - **`checkpoint_seq` interaction.** Salvage can discard records on both
   sides of the checkpoint. Those below it are already in the backend
   ("flushed"), so recovery stays consistent; those above it are net loss —
@@ -309,6 +319,20 @@ a detectable hole**. The decided policy (FIND-1052) is:
   what the WAL still holds. Never salvage a WAL whose backend you intend
   to discard without understanding that the salvaged tail is gone from
   the journal.
+
+### 6.9 Read-only opens never replay the WAL
+
+A read-only open serves the **checkpointed** state: `init_wal` opens no
+writer and `recover_state` skips the replay, because replaying writes the
+backend, the vector store and the HNSW graph, and a read-only handle opens
+all three without a write surface. A durable WAL record written after the
+last checkpoint is therefore **invisible** to a read-only handle until a
+writable open replays it. The certificate verification path
+([CERTIFIED_DELETE](../../api/CERTIFIED_DELETE.md) § Durability) depends on
+this: a cross-process verification needs the purge flushed before the
+writer exits. Pinned by `read_only_open_does_not_replay_wal_records`
+(`src/storage/engine/init.rs`): the un-checkpointed record is invisible
+read-only, the WAL is left byte-identical, and a writable open applies it.
 
 ---
 

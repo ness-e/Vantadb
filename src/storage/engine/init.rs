@@ -648,6 +648,10 @@ impl StorageEngine {
             Some(material) => Some(crate::wal::WalKey::open(data_dir, material)?),
             None => None,
         };
+        // Without the encryption feature the WAL is plaintext: the shared
+        // replay takes the stub key slot as `None` (it is never read).
+        #[cfg(not(feature = "encryption"))]
+        let wal_key: Option<crate::wal::WalKey> = None;
 
         if hnsw.is_empty() {
             // Rebuild from L0 (and eventually all levels) — for now L0 is
@@ -680,119 +684,40 @@ impl StorageEngine {
             .unwrap_or(0);
 
         if !config.read_only && config.wal_shards > 0 {
-            // AUDREP-16: reconcile to the on-disk layout instead of trusting the
-            // config. A WAL written with a different shard count would otherwise
-            // be replayed with mismatched shard files and lose data silently.
-            let num_shards = crate::wal_sharded::detect_shard_count(&wal_path)
-                .or_else(|| crate::wal_sharded::read_shard_meta(&wal_path))
-                .unwrap_or(config.wal_shards.max(1));
-
-            // Build shard path for a given index
-            let shard_path_for = |idx: usize| -> std::path::PathBuf {
-                if num_shards > 1 {
-                    let dir = wal_path.parent().unwrap_or(Path::new("."));
-                    let stem = wal_path.file_stem().unwrap_or_default().to_string_lossy();
-                    let ext = wal_path
-                        .extension()
-                        .map(|e| format!(".{}", e.to_string_lossy()))
-                        .unwrap_or_default();
-                    let shard_name = format!("{}.shard{}{}", stem, idx, ext);
-                    dir.join(shard_name)
-                } else {
-                    wal_path.clone()
-                }
-            };
+            // AUDREP-16 / FIND-1121: one shard-count resolution shared with
+            // the CLI, the SDK and the WAL writer. The persisted sidecar keeps
+            // N deterministic when a shard file disappears, so a hole aborts
+            // instead of replaying over a smaller N.
+            let num_shards = crate::wal_sharded::resolve_shard_count_with_default(
+                &wal_path,
+                config.wal_shards.max(1),
+            );
 
             // With multi-shard WAL the base vanta.wal never exists; check all shard active or rotated segments.
             let has_wal_files = (0..num_shards).any(|idx| {
-                let p = shard_path_for(idx);
+                let p = crate::wal_sharded::salvage_shard_path(&wal_path, idx, num_shards);
                 p.exists() || !crate::wal_sharded::enumerate_rotated_segments(&p).is_empty()
             });
             if has_wal_files {
                 let wal_replay_started = Instant::now();
 
-                // Compute per-shard skip from global checkpoint based on round-robin distribution.
-                // With N shards, a record at local position `p` (0-indexed) in shard `s` has
-                // global seq: global_seq = s + N * p.
-                // The first `checkpoint_seq` records are already checkpointed and must be skipped.
-                // Each shard `s` has either `floor(checkpoint_seq/N)` or `ceil(checkpoint_seq/N)`
-                // pre-checkpoint records: shards 0..remainder-1 have one extra.
-                let full_rounds = checkpoint_seq / num_shards as u64;
-                let remainder = checkpoint_seq % num_shards as u64;
-
-                // Read all records from all shards, compute their global seq, and sort.
-                struct TimedRecord {
-                    global_seq: u64,
-                    record: crate::wal::WalRecord,
-                }
-                let mut pending: Vec<TimedRecord> = Vec::new();
-                // ERR-011: track per-shard record counts so a shard whose tail was
-                // truncated (or that failed to open) is detected instead of replaying
-                // short and reporting a checkpoint that silently skipped records.
-                let mut shard_counts = vec![0u64; num_shards];
-                for (shard_idx, shard_count) in shard_counts.iter_mut().enumerate() {
-                    let shard_path = shard_path_for(shard_idx);
-                    // CRASH-01: enumerate and replay all rotated segments in chronological order first,
-                    // followed by the active segment.
-                    let mut segment_paths =
-                        crate::wal_sharded::enumerate_rotated_segments(&shard_path);
-                    if shard_path.exists() {
-                        segment_paths.push(shard_path.clone());
-                    }
-                    if segment_paths.is_empty() {
-                        continue;
-                    }
-
-                    let skip = full_rounds + if (shard_idx as u64) < remainder { 1 } else { 0 };
-                    let mut local_pos = 0u64;
-
-                    for seg_path in &segment_paths {
-                        if let Ok(meta) = std::fs::metadata(seg_path) {
-                            if meta.len() < crate::wal::WalHeader::SIZE as u64 {
-                                continue;
-                            }
-                        }
-                        #[cfg(feature = "encryption")]
-                        let mut reader = match &wal_key {
-                            // An encrypted (v4) WAL needs the key; a plaintext
-                            // (v3) one ignores it.
-                            Some(key) => {
-                                crate::wal::WalReader::open_with_key(seg_path, key.clone())
-                            }
-                            None => crate::wal::WalReader::open(seg_path),
-                        }
-                        .map_err(|e| {
-                            Error::wal_error(format!(
-                                "Failed to open WAL segment {seg_path:?} for shard {shard_idx} during recovery: {e}"
-                            ))
-                        })?;
-                        #[cfg(not(feature = "encryption"))]
-                        let mut reader = crate::wal::WalReader::open(seg_path).map_err(|e| {
-                            Error::wal_error(format!(
-                                "Failed to open WAL segment {seg_path:?} for shard {shard_idx} during recovery: {e}"
-                            ))
-                        })?;
-
-                        while let Some(record) = reader.next_record()? {
-                            if local_pos >= skip {
-                                let global_seq = shard_idx as u64 + num_shards as u64 * local_pos;
-                                pending.push(TimedRecord { global_seq, record });
-                            }
-                            local_pos += 1;
-                        }
-                    }
-                    *shard_count = local_pos;
-                }
-                // ERR-011: round-robin only produces a coherent dataset when every
-                // shard matches the sibling local positions; surface the gap instead
-                // of silently replaying a truncated shard short. Single-shard legacy
-                // WALs are exempt (there is no round-robin layout to corrupt).
-                if num_shards > 1 {
-                    if let Some(msg) = crate::wal_sharded::verify_shard_counts(&shard_counts) {
-                        return Err(Error::wal_error(msg));
-                    }
-                }
-                pending.sort_by_key(|tr| tr.global_seq);
+                // FIND-1121: THE recovery read path (shared with
+                // `ShardedWal::recover`): rotated segments in order, checkpoint
+                // skip, ERR-011 abort before any callback and FIND-354 causal
+                // sort. `read_only` never reaches here: it must not write the
+                // stores (semantics pinned by
+                // `read_only_open_does_not_replay_wal_records`).
+                let mut pending: Vec<crate::wal::WalRecord> = Vec::new();
+                crate::wal_sharded::ShardedWal::replay_records(
+                    &wal_path,
+                    num_shards,
+                    checkpoint_seq,
+                    wal_key,
+                    |record| {
+                        pending.push(record);
+                        Ok(())
+                    },
+                )?;
                 let mut skip_mask = vec![false; pending.len()];
                 let mut record_txn_id = vec![0u64; pending.len()];
                 // MOD-02: track the currently-open txn batch by (txn_id, start
@@ -803,8 +728,8 @@ impl StorageEngine {
                 // prefix (no Commit → ops never applied) WITHOUT dropping records
                 // of later, complete batches — a new `Begin` marks that boundary.
                 let mut open_txn: Option<(u64, usize)> = None;
-                for (i, tr) in pending.iter().enumerate() {
-                    match &tr.record {
+                for (i, record) in pending.iter().enumerate() {
+                    match record {
                         crate::wal::WalRecord::Begin(txn_id) => {
                             // A new batch starts at `i`; any batch still open here
                             // never got its Commit (contiguous slots mean its
@@ -852,7 +777,7 @@ impl StorageEngine {
                 // ── TXN-01 Capa B: Physical Crash Recovery Undo Pass ──
                 // Purge dirty uncommitted data left in the KV backend / stores if a crash occurred
                 // between store application (step 5) and WAL Commit marker persistence (step 6).
-                for (i, tr) in pending.iter().enumerate() {
+                for (i, record) in pending.iter().enumerate() {
                     if !skip_mask[i] {
                         continue;
                     }
@@ -860,7 +785,7 @@ impl StorageEngine {
                     if uncommitted_txn_id == 0 {
                         continue;
                     }
-                    match &tr.record {
+                    match record {
                         crate::wal::WalRecord::Insert(node) => {
                             let key = node.id.to_le_bytes();
                             if let Ok(Some(bytes)) = backend.get(BackendPartition::Default, &key) {
@@ -1036,12 +961,12 @@ impl StorageEngine {
                     }
                 }
 
-                for (i, tr) in pending.into_iter().enumerate() {
+                for (i, record) in pending.into_iter().enumerate() {
                     if skip_mask[i] {
                         continue;
                     }
                     wal_records_replayed += 1;
-                    match tr.record {
+                    match record {
                         crate::wal::WalRecord::Insert(node) => {
                             StorageEngine::replay_write_node(
                                 vector_store,
@@ -1640,5 +1565,88 @@ mod t32_tests {
             .ensure_capacity(STORAGE_ALIGNMENT + 64, STORAGE_ALIGNMENT + 64)
             .expect_err("growth above tiny limit must fail with ResourceLimit");
         assert!(matches!(err, Error::ResourceLimit(_)), "got {err:?}");
+    }
+}
+
+/// FIND-1121: `read_only` never replays the WAL (pinned contract).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod read_only_wal_tests {
+    use super::*;
+    use crate::config::SyncMode;
+    use crate::node::UnifiedNode;
+    use crate::wal::{WalRecord, WalWriter};
+
+    /// A durable WAL record that was never checkpointed is invisible to a
+    /// read-only open: replay would have to write the backend, the vector
+    /// store and the HNSW graph, and a read-only handle promises none of
+    /// that (`init_wal` returns no writer and `recover_state` skips the
+    /// replay). The same record IS applied by a writable open. The read-only
+    /// open also leaves the WAL bytes untouched.
+    ///
+    /// Pinned so a future change that starts replaying in `read_only` is a
+    /// deliberate contract change (docs/api/CERTIFIED_DELETE.md § Durability
+    /// documents the semantics).
+    #[test]
+    fn read_only_open_does_not_replay_wal_records() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().to_str().expect("temp path");
+        let config = Config {
+            backend_kind: BackendKind::Fjall,
+            wal_shards: 1,
+            mmap_hnsw: false,
+            ..Config::default()
+        };
+        let id = 0x1121_0000_0000_0001u128;
+        {
+            let engine = StorageEngine::open_with_config(path, Some(config.clone())).expect("open");
+            engine.insert(&UnifiedNode::new(1)).expect("insert");
+            engine.flush().expect("flush");
+        }
+
+        // A record that is durable in the WAL but was never applied to the
+        // backend: the crash window the replay exists for. Appended after the
+        // engine closed, so the checkpoint cannot cover it.
+        let wal_path = dir.path().join("data").join("vanta.wal");
+        let len_before = std::fs::metadata(&wal_path).expect("wal").len();
+        {
+            let mut writer = WalWriter::open(&wal_path, SyncMode::Periodic).expect("wal open");
+            writer
+                .append(&WalRecord::Insert(UnifiedNode::new(id)))
+                .expect("append");
+            writer.sync().expect("sync");
+        }
+        let wal_bytes = std::fs::read(&wal_path).expect("wal");
+        assert!(
+            wal_bytes.len() as u64 > len_before,
+            "the record must be on disk"
+        );
+
+        let read_only = Config {
+            read_only: true,
+            ..config.clone()
+        };
+        {
+            let engine =
+                StorageEngine::open_with_config(path, Some(read_only)).expect("read-only open");
+            assert!(
+                engine.get(id).expect("get").is_none(),
+                "read_only must not replay the WAL"
+            );
+        }
+        assert_eq!(
+            std::fs::read(&wal_path).expect("wal"),
+            wal_bytes,
+            "the read-only open must not modify the WAL (byte-identical)"
+        );
+
+        // The same record is applied by a writable open.
+        {
+            let engine = StorageEngine::open_with_config(path, Some(config)).expect("reopen");
+            assert!(
+                engine.get(id).expect("get").is_some(),
+                "a writable open replays the durable record"
+            );
+        }
     }
 }

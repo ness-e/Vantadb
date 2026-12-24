@@ -38,7 +38,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
 | MGR-23 | 0 | `docs/dev/research/mgr-23-24-memoria-proyecto.md`, `vanta-memory/src/core/hooks/auto_recall.rs` | MGR-01, MGR-07 (planes previos) | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests --test skills_tests` | `docs/dev/tasks/MGR-23.md` | 4d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1120 | 0 | `src/wal.rs` | FIND-1118 (Plan 1) | `cargo nextest run --profile audit -p vantadb -E 'test(/wal/) or test(/rotate/) or test(/checkpoint/)'` | `docs/dev/tasks/FIND-1120.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
-| FIND-1121 | 0 | `src/wal_sharded.rs`, `src/storage/engine/init.rs` | FIND-1052 (decidida), FIND-1118 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)'` + `--test durability_recovery` | `docs/dev/tasks/FIND-1121.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⏳ EN PROGRESO |
+| FIND-1121 | 0 | `src/wal_sharded.rs`, `src/storage/engine/init.rs` | FIND-1052 (decidida), FIND-1118 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)'` + `--test durability_recovery` | `docs/dev/tasks/FIND-1121.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 | FIND-1123 | 0 | `src/storage/engine/txn.rs`, `tests/storage/crash_injection.rs`, `src/bin/crash_helper.rs` | FIND-1120 (misma matriz SyncMode) | `cargo nextest run --profile audit -p vantadb --test crash_injection` + `-E 'test(txn_crash)'` | `docs/dev/tasks/FIND-1123.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 | FIND-1126 | 0 | `src/node/vector_data.rs`, `docs/dev/reviews/` (revisión escrita) | — | `cargo nextest run --profile audit -p vantadb -E 'test(mmap_full) or test(similarity_mmap)'` | `docs/dev/tasks/FIND-1126.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
 | EGO-13 | 0 | `vantadb/native/src/lib.rs` | EGO-15 | `cargo check -p vantadb_native` + `node bench/bench-typed-vectors.mjs` | `docs/dev/tasks/EGO-13.md` | 2sem | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -409,13 +409,13 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 ~~~text
 === RECITATION FIND-1121 ===
 Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
-Objetivo activo: FIND-1121 — recovery WAL con ruta única, read_only pinneado y resolución de shards sidecar-aware
-Estado: in-progress
-Última acción: Implementados + verificados: replay_records compartido (recover_state + ShardedWal::recover), resolve_shard_count_with_default (max sidecar/inferencia), pin read_only, docs §6.4/§6.8. Contrato 134/134 lib wal + 9/9 durability_recovery; clippy/fmt limpios; encryption compila.
-Resultado: PARTIAL
-Próxima acción: Esperar veredicto de vanta-review (P2-01 adversarial) y cerrar: commit local aislado + fila del Backlog + plan row.
-Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)' OK (134/134) + --test durability_recovery --ignore-default-filter OK (9/9); evidencia: src/wal_sharded.rs (replay_records), src/storage/engine/init.rs (recover_state delega); invariantes: nunca replay tras hueco, orden causal global, read_only sin escritura; deuda: legado sin sidecar sigue encogiendo N (documentado §6.8); queda_pendiente: veredicto P2-01 y commit.
-Próxima tarea si completa: 
+Objetivo activo: FIND-1121 — ruta única de recovery WAL, read_only pinneado y resolución de shards sidecar-aware
+Estado: completed
+Última acción: Review P2-01 (vanta-review, contexto fresco) APPROVE en 2ª vuelta. Contrato 136/136 lib test(/wal/) + 9/9 durability_recovery (--ignore-default-filter); clippy -D warnings y fmt limpios; cargo check --features encryption OK; docs §6.4/§6.8/§6.9 sincronizadas y check-docs GATING all clear; commit local aislado.
+Resultado: OK
+Próxima acción: Ninguna: handoff al orquestador (fila del plan y Backlog actualizadas en este cierre).
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)' OK 136/136; cargo nextest run --profile audit -p vantadb --test durability_recovery --ignore-default-filter --no-tests=fail OK 9/9. evidencia: una sola ruta de lectura de recovery (ShardedWal::replay_records) consumida por recover_state y ShardedWal::recover (src/wal_sharded.rs, src/storage/engine/init.rs); pin read_only_open_does_not_replay_wal_records; resolve_shard_count_with_default = max(sidecar, inferencia) con tests de sidecar corrupto/corto y monolítico. invariantes: nunca replay tras hueco, orden causal global, read_only sin escritura, sidecar no re-escrito en un open que aborta. deuda: WAL legado sin sidecar sigue encogiendo N (documentado §6.8); follow-ups declarados (pin del abort en init, versionado del sidecar, layout mixto). queda_pendiente: ninguna.
+Próxima tarea si completa: FIND-1123
 === END RECITATION ===
 ~~~
 
