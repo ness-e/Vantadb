@@ -3076,3 +3076,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Resultado:** OK PPR con teleportacion = masa calibrada de seeds sobre el subgrafo de get_many. combined_score = 0.6*seed + 0.3*ppr + 0.1*degree (PPR reemplaza 1/(1+hop)). Medido con graphrag_bench: recall@20 en hops 2-3 0.3025 -> 0.5075 (+67.8%), reach intacto (0.2500/0.5050/0.7550/0.7550), latencia hops=3 1.393 -> 1.608 ms (budget <=5 ms). Sin simbolos publicos nuevos (GraphRagResult intacto, paridad 4 bindings). Limite declarado: corpus sintetico, no generalizado a corpus real.
 - **Review P2-01:** vanta-review contexto fresco -> APPROVE (premisa H-07 re-ejecutada, bench re-corrido).
 - **Commit:** `4b35d8d7e`
+
+## FIND-1120: contrato de garantias del WAL (2026-12-24)
+
+- **Objetivo:** declarar que se puede perder y que se puede leer por `SyncMode`, avisar al abrir con `Never`, unificar el cap de record escritor/lector (`MAX_WAL_RECORD_BYTES` = 10 MB) y decidir la politica de retencion de segmentos rotados.
+- **Resultado:** OK matriz de garantias + seccion de rotacion/retencion/purga en los docs de modulo de `src/wal.rs`; warn accionable en `open_impl` para `Never`; cap simetrico en `append`/`batch_append`/frame AEAD y en replay/recovery/verify (v3 y v5), con "oversized" distinguido de "corrupto" por razon/warn (sin variante nueva de `WalVerifyStatus` para no tocar `cli_handlers`); purga online diferida con techo (disco) y dueno (`FIND-1176`). Contrato 160/160; WAL con `encryption` 175/175 + 4/4 de los tests nuevos del cap AEAD. Review P2-01 por `vanta-review`: APPROVE (3 Low de cobertura + 3 nits de doc, aplicados).
+- **Commit:** este commit (local)

@@ -7,6 +7,7 @@ description: "Tercer lote (18 tareas) del plan-batch: WAL/durabilidad (FIND-1120
 
 # Plan de Ejecución: Batch 3/6 — storage, WAL e índices
 
+> **Campaign ID:** c113d5c4-22f1-4258-b836-70d1fc7f8b78
 > **Inicio:** 2026-12-21
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
@@ -35,9 +36,9 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| MGR-23 | 0 | `docs/dev/research/mgr-23-24-memoria-proyecto.md`, `vanta-memory/src/core/hooks/auto_recall.rs` | MGR-01, MGR-07 (planes previos) | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests --test skills_tests` | `docs/dev/tasks/MGR-23.md` | 4d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1120 | 0 | `src/wal.rs` | FIND-1118 (Plan 1) | `cargo nextest run --profile audit -p vantadb -E 'test(wal) | test(rotate) | test(checkpoint)'` | `docs/dev/tasks/FIND-1120.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
-| FIND-1121 | 0 | `src/wal_sharded.rs`, `src/storage/engine/init.rs` | FIND-1052 (decidida), FIND-1118 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)'` + `--test durability_recovery` | `docs/dev/tasks/FIND-1121.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
+| MGR-23 | 0 | `docs/dev/research/mgr-23-24-memoria-proyecto.md`, `vanta-memory/src/core/hooks/auto_recall.rs` | MGR-01, MGR-07 (planes previos) | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests --test skills_tests` | `docs/dev/tasks/MGR-23.md` | 4d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| FIND-1120 | 0 | `src/wal.rs` | FIND-1118 (Plan 1) | `cargo nextest run --profile audit -p vantadb -E 'test(/wal/) or test(/rotate/) or test(/checkpoint/)'` | `docs/dev/tasks/FIND-1120.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
+| FIND-1121 | 0 | `src/wal_sharded.rs`, `src/storage/engine/init.rs` | FIND-1052 (decidida), FIND-1118 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)'` + `--test durability_recovery` | `docs/dev/tasks/FIND-1121.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⏳ EN PROGRESO |
 | FIND-1123 | 0 | `src/storage/engine/txn.rs`, `tests/storage/crash_injection.rs`, `src/bin/crash_helper.rs` | FIND-1120 (misma matriz SyncMode) | `cargo nextest run --profile audit -p vantadb --test crash_injection` + `-E 'test(txn_crash)'` | `docs/dev/tasks/FIND-1123.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 | FIND-1126 | 0 | `src/node/vector_data.rs`, `docs/dev/reviews/` (revisión escrita) | — | `cargo nextest run --profile audit -p vantadb -E 'test(mmap_full) or test(similarity_mmap)'` | `docs/dev/tasks/FIND-1126.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
 | EGO-13 | 0 | `vantadb/native/src/lib.rs` | EGO-15 | `cargo check -p vantadb_native` + `node bench/bench-typed-vectors.mjs` | `docs/dev/tasks/EGO-13.md` | 2sem | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -404,3 +405,29 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Reordenamiento por Paso 0:** `FIND-1123` antes de `FIND-1124`; `FIND-1124` antes de `FIND-1125`; `FIND-1134` antes de `FIND-1133` (mismas líneas de executor); `FIND-1136` (Plan 4) después de `FIND-1135`.
 - **Premisas re-definidas:** `MGR-23`, `EGO-13`, `FIND-1129`, `FIND-1133`, `FIND-1135`.
 - **Plan 3/6** de la serie `2026-12-21-batch-0N-*`.
+
+~~~text
+=== RECITATION FIND-1121 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1121 — recovery WAL con ruta única, read_only pinneado y resolución de shards sidecar-aware
+Estado: in-progress
+Última acción: Implementados + verificados: replay_records compartido (recover_state + ShardedWal::recover), resolve_shard_count_with_default (max sidecar/inferencia), pin read_only, docs §6.4/§6.8. Contrato 134/134 lib wal + 9/9 durability_recovery; clippy/fmt limpios; encryption compila.
+Resultado: PARTIAL
+Próxima acción: Esperar veredicto de vanta-review (P2-01 adversarial) y cerrar: commit local aislado + fila del Backlog + plan row.
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)' OK (134/134) + --test durability_recovery --ignore-default-filter OK (9/9); evidencia: src/wal_sharded.rs (replay_records), src/storage/engine/init.rs (recover_state delega); invariantes: nunca replay tras hueco, orden causal global, read_only sin escritura; deuda: legado sin sidecar sigue encogiendo N (documentado §6.8); queda_pendiente: veredicto P2-01 y commit.
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1120 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1120: contrato de garantías del WAL (matriz, warn Never, cap simétrico, retención)
+Estado: completed
+Última acción: Matriz + retención en docs de módulo de src/wal.rs; warn accionable al abrir con Never; MAX_WAL_RECORD_BYTES simétrico (append/batch/frame AEAD y replay/recovery/verify v3/v5) con oversized distinguido; 3 Low + 3 nits del review aplicados; contrato 160/160 y encryption 4/4
+Resultado: OK
+Próxima acción: ninguno — handoff a FIND-1121 (siguiente de la wave 0)
+Contrato: verificación: cargo nextest run --profile audit -p vantadb -E 'test(/wal/) or test(/rotate/) or test(/checkpoint/)' -> 160/160 passed; WAL --features encryption --lib -> 175/175 + 4/4 nuevos; clippy -D warnings OK; fmt OK. invariantes: formato on-disk intacto, scan-forward fail-soft, wal-shipping por infijo .wal., SyncMode sin cambio. deuda: purga online -> FIND-1176; power-loss real -> FIND-1123
+Próxima tarea si completa: FIND-1121
+=== END RECITATION ===
+~~~
