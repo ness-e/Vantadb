@@ -123,6 +123,18 @@ pub(crate) fn cached_norms_for_metric(
         (0.0, 0.0)
     }
 }
+/// Outcome of [`CPIndex::validate_node`]: what the caller must do next.
+enum NodeWrite {
+    /// The id already existed and its payload was overwritten in place
+    /// (FIND-831). `relink` is true when the vector changed, so the graph
+    /// edges selected for the old vector must be re-selected (FIND-1127).
+    Overwritten { relink: bool },
+    /// An absent id with a `None` vector was stored without graph links.
+    StoredWithoutLinks,
+    /// An absent id: the HNSW insert path must run.
+    NeedsInsert,
+}
+
 impl CPIndex {
     fn init(config: HnswConfig, backend: IndexBackend) -> Self {
         Self {
@@ -357,16 +369,25 @@ impl CPIndex {
         bitset: FilterBitset,
         vec_data: &VectorRepresentations,
         storage_offset: u64,
-    ) -> bool {
+    ) -> NodeWrite {
         // FIND-411 (R4): the first vector written establishes the dimension
         // of the base — the index is the authority for it.
         self.note_vector_dimension(vec_data);
         if let Some(mut node) = self.nodes.get_mut(&id) {
+            // FIND-1127: an update keeps the payload in place (FIND-831), so
+            // the graph edges must be re-selected when the vector moved the
+            // node. Compare the graph view: a fast zero-copy path for f32
+            // payloads, and the decoded view otherwise (SQ8 joins the graph
+            // through `to_f32`; Binary/Turbo decode to `None` and never do).
+            let relink = match (node.vec_data.as_f32_slice(), vec_data.as_f32_slice()) {
+                (Some(old), Some(new)) => old != new,
+                _ => node.vec_data.to_f32() != vec_data.to_f32(),
+            };
             node.bitset = bitset;
             node.vec_data = vec_data.clone();
             node.storage_offset = storage_offset;
             (node.inv_cached_norm, node.norm_sq) = self.compute_cached_norms(&node.vec_data);
-            return true;
+            return NodeWrite::Overwritten { relink };
         }
 
         if vec_data.is_none() {
@@ -385,12 +406,18 @@ impl CPIndex {
                 },
             );
             self.total_nodes.fetch_add(1, Ordering::Relaxed);
-            return true;
+            return NodeWrite::StoredWithoutLinks;
         }
 
-        false
+        NodeWrite::NeedsInsert
     }
 
+    /// Add or update a node.
+    ///
+    /// An existing id is updated **in place** (FIND-831: the entry never
+    /// leaves the index, so a txn rollback restores the KV bytes with the
+    /// entry still present) and, when its vector changed, re-connected to
+    /// the graph by [`Self::relink_node`] (FIND-1127).
     #[tracing::instrument(skip(self, vec_data), level = "debug")]
     pub fn add(
         &self,
@@ -399,16 +426,25 @@ impl CPIndex {
         vec_data: VectorRepresentations,
         storage_offset: u64,
     ) -> Result<(), crate::error::Error> {
-        if self.validate_node(id, bitset.clone(), &vec_data, storage_offset) {
-            return Ok(());
+        match self.validate_node(id, bitset.clone(), &vec_data, storage_offset) {
+            NodeWrite::Overwritten { relink } => {
+                if relink {
+                    self.relink_node(id);
+                }
+                Ok(())
+            }
+            NodeWrite::StoredWithoutLinks => Ok(()),
+            NodeWrite::NeedsInsert => self.insert_hnsw(id, bitset, vec_data, storage_offset),
         }
-
-        self.insert_hnsw(id, bitset, vec_data, storage_offset)
     }
 
     /// Add a node with a pre-computed HNSW layer level (avoids `random_layer()`).
     /// Used for parallel rebuild where each thread computes its own levels
     /// to avoid contention on the shared RNG mutex.
+    ///
+    /// An existing id is updated in place and re-linked exactly like
+    /// [`Self::add`]; the given `level` is ignored for it (the node keeps the
+    /// level it was inserted with).
     pub fn add_with_level(
         &self,
         id: u128,
@@ -417,11 +453,18 @@ impl CPIndex {
         storage_offset: u64,
         level: usize,
     ) -> Result<(), crate::error::Error> {
-        if self.validate_node(id, bitset.clone(), &vec_data, storage_offset) {
-            return Ok(());
+        match self.validate_node(id, bitset.clone(), &vec_data, storage_offset) {
+            NodeWrite::Overwritten { relink } => {
+                if relink {
+                    self.relink_node(id);
+                }
+                Ok(())
+            }
+            NodeWrite::StoredWithoutLinks => Ok(()),
+            NodeWrite::NeedsInsert => {
+                self.insert_hnsw_with_level(id, bitset, vec_data, storage_offset, level)
+            }
         }
-
-        self.insert_hnsw_with_level(id, bitset, vec_data, storage_offset, level)
     }
 
     #[inline]
@@ -764,6 +807,166 @@ impl CPIndex {
         self.update_metadata(level, id);
 
         Ok(())
+    }
+
+    /// Re-select the graph edges of a node whose vector was just overwritten
+    /// in place (FIND-1127).
+    ///
+    /// The entry must never leave the index (FIND-831: a txn rollback
+    /// restores the KV bytes and expects the index entry to still be
+    /// there), so the node cannot be removed and re-inserted. Instead this
+    /// replays the connection half of an insert on the node's own layers
+    /// with the NEW vector: greedy descent from the entry point,
+    /// `search_layer_insert`, top-M selection, reverse links, and finally
+    /// `set_neighbors` on the node's list. The node is never absent from
+    /// `nodes` (a lock-free reader may observe stale edges, never a missing
+    /// node) and `total_nodes`, `max_layer`, the entry point and the node's
+    /// level stay untouched.
+    fn relink_node(&self, id: u128) {
+        // Quantized/binary payloads are not part of the similarity graph.
+        let query_f32 = match self.nodes.get(&id).and_then(|n| n.vec_data.to_f32()) {
+            Some(v) => v,
+            None => return,
+        };
+        let metric = self.config.distance_metric;
+        let (query_norm, query_inv_norm) = match metric {
+            DistanceMetric::Cosine => {
+                let norm = f32_l2_norm(&query_f32);
+                // Zero-norm under cosine is undefined: `validate_node` already
+                // accepted the overwrite, but connecting it would poison the
+                // graph with NaN scores. Leave the node where it was.
+                if !norm.is_finite() || norm < f32::EPSILON {
+                    return;
+                }
+                (Some(norm), Some(1.0 / norm))
+            }
+            DistanceMetric::Euclidean => (Some(f32_l2_norm(&query_f32)), None),
+            // SparseDot has its own brute-force search path.
+            DistanceMetric::SparseDot => (None, None),
+        };
+        let Some(ep) = self.get_entry_point() else {
+            return;
+        };
+        let top_layer = self.max_layer.load(Ordering::Acquire);
+        let num_layers = self.neighbor_index.num_layers(id).unwrap_or(1);
+        let start_layer = std::cmp::min(num_layers.saturating_sub(1), top_layer);
+        let ef_cons = self.config.ef_construction;
+
+        let mut curr_entry_points = vec![ep];
+        if ep == id {
+            // The node being re-linked is the entry point: the only in-graph
+            // seeds that are not the node itself are its own neighbours. Its
+            // top layer can be EMPTY (insert connects only up to the previous
+            // top, then promotes), so do not bail out here: the per-layer loop
+            // below re-seeds each layer from that layer's own neighbours.
+            curr_entry_points = self
+                .neighbor_index
+                .get_neighbors(id, start_layer)
+                .map(|v| v.to_vec())
+                .unwrap_or_default();
+            curr_entry_points.retain(|&n| n != id);
+        } else {
+            for layer in (start_layer + 1..=top_layer).rev() {
+                let mut visited: std::collections::HashSet<u128, RandomState> =
+                    std::collections::HashSet::with_capacity_and_hasher(
+                        ef_cons.saturating_mul(3),
+                        RandomState::new(),
+                    );
+                let mut w = self.search_layer_insert(
+                    &query_f32,
+                    query_norm,
+                    query_inv_norm,
+                    &curr_entry_points,
+                    1,
+                    layer,
+                    metric,
+                    &mut visited,
+                );
+                if let Some(NodeSimMin(_, best_id)) = w.pop() {
+                    curr_entry_points = vec![best_id];
+                }
+            }
+        }
+
+        let mut visited: std::collections::HashSet<u128, RandomState> =
+            std::collections::HashSet::with_capacity_and_hasher(
+                ef_cons.saturating_mul(3),
+                RandomState::new(),
+            );
+        for layer in (0..=start_layer).rev() {
+            // Seed with the node's previous neighbours at this layer: they
+            // live in this layer's graph, so the search stays localised.
+            let previous = self
+                .neighbor_index
+                .get_neighbors(id, layer)
+                .unwrap_or_default();
+            let mut seeds = curr_entry_points.clone();
+            seeds.extend(previous.iter().copied());
+            seeds.retain(|&n| n != id);
+            seeds.sort_unstable();
+            seeds.dedup();
+            if seeds.is_empty() {
+                continue;
+            }
+
+            visited.clear();
+            let w: BinaryHeap<NodeSimMin> = self
+                .search_layer_insert(
+                    &query_f32,
+                    query_norm,
+                    query_inv_norm,
+                    &seeds,
+                    ef_cons,
+                    layer,
+                    metric,
+                    &mut visited,
+                )
+                .into_iter()
+                // The node is still in the graph: it is its own nearest
+                // candidate and must not become its own neighbour.
+                .filter(|ns| ns.1 != id)
+                .collect();
+
+            let m_max = if layer == 0 {
+                self.config.m_max0
+            } else {
+                self.config.m
+            };
+
+            curr_entry_points = w.iter().map(|ns| ns.1).collect();
+            if curr_entry_points.is_empty() {
+                continue;
+            }
+            let mut selected = self.select_neighbors(w, m_max, |_| false);
+            self.keep_last_inbound(&previous, &mut selected);
+            self.connect_layer_neighbors(id, &selected, layer, m_max);
+
+            let inline_cache = selected.clone();
+            self.neighbor_index.set_neighbors(id, layer, selected);
+            if let Some(mut node_ref) = self.nodes.get_mut(&id) {
+                if node_ref.neighbor_lists.len() > layer {
+                    node_ref.neighbor_lists[layer] = inline_cache;
+                }
+            }
+        }
+    }
+
+    /// Never drop a node's last remaining incoming link when replacing a list
+    /// (INV-024 M-8, the same rule `shrink_neighbors` applies). `previous` is
+    /// the list about to be replaced, so `inbound_count(old) <= 1` means the
+    /// link `set_neighbors` is about to unlink is `old`'s only one.
+    fn keep_last_inbound(&self, previous: &NeighborVec, selected: &mut NeighborVec) {
+        for &old in previous {
+            // `previous` may name a node deleted through the port-level
+            // `remove_node` (which leaves inbound links behind, FIND-1177):
+            // never re-add a target that is no longer in the graph.
+            if !selected.contains(&old)
+                && self.nodes.contains_key(&old)
+                && self.neighbor_index.inbound_count(old) <= 1
+            {
+                selected.push(old);
+            }
+        }
     }
 
     fn connect_layer_neighbors(
