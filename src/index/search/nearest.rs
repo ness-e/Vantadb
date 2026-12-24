@@ -15,6 +15,15 @@ impl CPIndex {
     /// direct callers (tests, benches, physical plan); bindings that need a
     /// per-request metric go through `VecIndex::search` →
     /// `Self::search_nearest_with_metric` instead.
+    ///
+    /// FIND-1128: `q_1bit`/`q_3bit` are a reserved API slot. No caller
+    /// supplies them (`rg 'search_nearest\(' src | rg -v 'None, None'` → only
+    /// definitions and forwards), `Binary`/`Turbo` payloads never join the
+    /// graph (`graph/core.rs::insert_hnsw` keeps them storage-only), and the
+    /// engine does not derive the codes (that would allocate + O(D) per query
+    /// on the hot path, with score scales that no caller validates). They are
+    /// ignored; retiring them is a public-API change pending the deprecation
+    /// cycle (`docs/api/DEPRECATIONS.md`).
     #[tracing::instrument(skip(self, query_vec, vector_store), level = "debug")]
     pub fn search_nearest(
         &self,
@@ -288,5 +297,53 @@ mod tests {
         );
         // Both metrics pick the identical vector for this query.
         assert_eq!(cosine[0].0, euclidean[0].0);
+    }
+
+    /// FIND-1128: `Binary`/`Turbo` are storage-only representations.
+    /// `insert_hnsw` stores them with empty neighbour lists and never touches
+    /// the entry point or the layers (`graph/core.rs`), so they are not graph
+    /// candidates at all: the reserved `q_1bit`/`q_3bit` slot cannot make them
+    /// searchable. This pins the decision (retire the parameters, never wire
+    /// them) so a future change that claims to "fix" them must address the
+    /// graph exclusion first.
+    #[test]
+    fn binary_node_is_not_a_graph_candidate_even_with_a_quantized_query() {
+        use crate::vector::quantization::rabitq_quantize;
+
+        let index = hnsw_index(DistanceMetric::Cosine);
+        let v = vec![1.0, -2.0, 3.0, -4.0, 5.0, -6.0, 7.0, -8.0];
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(v.clone()),
+                0,
+            )
+            .expect("full insert");
+        // Accepted (get() must still retrieve it) but kept out of the graph.
+        index
+            .add(
+                2,
+                FilterBitset::new(),
+                VectorRepresentations::Binary(rabitq_quantize(&v)),
+                0,
+            )
+            .expect("binary insert is storage-only");
+
+        let all = FilterBitset::all_set();
+        let q1 = rabitq_quantize(&v);
+        let with_query = index.search_nearest(&v, Some(&q1), None, &all, 8, None);
+        let without_query = index.search_nearest(&v, None, None, &all, 8, None);
+
+        assert!(
+            with_query.iter().all(|&(id, _)| id != 2),
+            "the Binary node must not be a candidate: it never joins the graph, \
+             so no quantized query can reach it (got {with_query:?})"
+        );
+        assert!(!without_query.is_empty(), "the Full node stays searchable");
+        assert_eq!(
+            with_query, without_query,
+            "the reserved quantized-query slot must not change results while unwired"
+        );
     }
 }

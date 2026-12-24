@@ -162,6 +162,14 @@ fn sq8_similarity(
 /// `MmapFull` whose slice cannot be reinterpreted). `0.0` would be the *best*
 /// possible Euclidean score and would rank a vectorless node above every
 /// valid candidate.
+///
+/// FIND-1128: `quantized_query_1bit`/`quantized_query_3bit` are the query-side
+/// codes for the `Binary`/`Turbo` representations. The engine never supplies
+/// them: those representations are storage-only and never join the similarity
+/// graph (`graph/core.rs`), no production path produces them, and deriving
+/// them per query would allocate on the hot path. `None` (the only value any
+/// caller passes) scores the NaN sentinel; a code whose width differs from
+/// the stored one scores the same sentinel.
 pub fn calculate_similarity(
     raw_query: &[f32],
     query_norm: Option<f32>,
@@ -173,6 +181,13 @@ pub fn calculate_similarity(
     match node_vec {
         VectorRepresentations::Binary(b) => {
             if let Some(q1) = quantized_query_1bit {
+                // FIND-1128: both codes must cover the same dimension. The
+                // similarity `zip`s the words, so a mismatched pair would
+                // return a plausible (truncated) score; the NaN sentinel says
+                // "not comparable" instead (FIND-411).
+                if q1.len() != b.len() {
+                    return super::kernels::DIMENSION_MISMATCH_SCORE;
+                }
                 rabitq_similarity(q1, b)
             } else {
                 // FIND-411: without a quantized query the candidate is not
@@ -183,6 +198,10 @@ pub fn calculate_similarity(
         }
         VectorRepresentations::Turbo(t) => {
             if let Some((q3, max_abs)) = quantized_query_3bit {
+                // FIND-1128: same width rule as the Binary arm above.
+                if q3.len() != t.len() {
+                    return super::kernels::DIMENSION_MISMATCH_SCORE;
+                }
                 turbo_quant_similarity(q3, max_abs, t, 1.0)
             } else {
                 // FIND-411: same as the Binary branch above.
@@ -783,6 +802,48 @@ mod tests {
             "FIND-411: a Turbo candidate without a quantized query is not comparable — \
              it must score NaN, not 0.0 (the best possible Euclidean score), got {}",
             sim
+        );
+    }
+
+    /// FIND-1128: a quantized query of a different width is not comparable
+    /// with the stored code either. `rabitq_similarity`/`turbo_quant_similarity`
+    /// `zip` the two slices, so a mismatched pair used to return a plausible
+    /// (truncated) score. Same NaN sentinel as the missing-query case
+    /// (FIND-411): the index drops it instead of ranking it.
+    #[test]
+    fn test_calculate_similarity_quantized_query_width_mismatch_scores_nan() {
+        use crate::vector::quantization::{rabitq_quantize, turbo_quant_quantize};
+
+        // Binary: 8d query packs into 1 u64 word, the stored code is 128d (2 words).
+        let q1 = rabitq_quantize(&[1.0; 8]);
+        let stored_binary: Box<[u64]> = vec![0u64; 2].into_boxed_slice();
+        let sim = calculate_similarity(
+            &[1.0; 8],
+            None,
+            Some(&q1),
+            None,
+            &VectorRepresentations::Binary(stored_binary),
+            DistanceMetric::Cosine,
+        );
+        assert!(
+            sim.is_nan(),
+            "FIND-411: width-mismatched Binary codes are not comparable, got {sim}"
+        );
+
+        // Turbo: 4d query packs into 8 bytes (padded), the stored code is 64d (32 bytes).
+        let (q3, max_abs) = turbo_quant_quantize(&[1.0; 4]);
+        let stored_turbo: Box<[u8]> = vec![0u8; 32].into_boxed_slice();
+        let sim = calculate_similarity(
+            &[1.0; 4],
+            None,
+            None,
+            Some((&q3, max_abs)),
+            &VectorRepresentations::Turbo(stored_turbo),
+            DistanceMetric::Cosine,
+        );
+        assert!(
+            sim.is_nan(),
+            "FIND-411: width-mismatched Turbo codes are not comparable, got {sim}"
         );
     }
 

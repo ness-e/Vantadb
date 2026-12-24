@@ -45,7 +45,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1122 | 1 | `src/storage/engine/init.rs` | FIND-1121 (mismo fichero) | `cargo nextest run -p vantadb --no-default-features --features fjall --test snapshot_certification` + wasm clippy | `docs/dev/tasks/FIND-1122.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1124 | 1 | `src/storage/engine/mod.rs`, `insert.rs`, `delete.rs`, `maintenance.rs` | FIND-1123 (tests crash-consistency antes del refactor) | `cargo bench -p vantadb --bench bench_concurrent` + `cargo nextest run --profile audit -p vantadb --test concurrency_primitives --test durability_recovery` | `docs/dev/tasks/FIND-1124.md` | 3d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no tocar) |
 | FIND-1127 | 1 | `src/index/graph/core.rs` | FIND-1124 (zona index) | `cargo nextest run --profile audit -p vantadb --test hnsw_recall_certification` + `--lib graph::tests` | `docs/dev/tasks/FIND-1127.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
-| FIND-1128 | 1 | `src/index/search/nearest.rs`, `src/index/distance/mapper.rs` | CORE-01 | `cargo nextest run --profile audit -p vantadb -E 'test(/index::search|index::distance::mapper/)'` | `docs/dev/tasks/FIND-1128.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
+| FIND-1128 | 1 | `src/index/search/nearest.rs`, `src/index/distance/mapper.rs` | CORE-01 | `cargo nextest run --profile audit -p vantadb -E 'test(/index::search/) or test(/index::distance::mapper/)'` | `docs/dev/tasks/FIND-1128.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no cablear; retiro diferido) |
 | FIND-1134 | 1 | `src/executor.rs` | FIND-1133 (mismas líneas: esta primero) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)'` + clippy + fmt | `docs/dev/tasks/FIND-1134.md` | 1d | 🟢 | 🟠 Media | 🟩 | ⬜ PENDING |
 | FIND-1125 | 2 | `src/physical_plan/vector.rs` | FIND-1124 | `cargo bench -p vantadb --bench bench_concurrent` + `--bench hnsw_recall_ef` + `cargo nextest run --profile audit -p vantadb --lib physical_plan index::search` | `docs/dev/tasks/FIND-1125.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 | FIND-1129 | 2 | `src/index/search/alternate.rs` | FIND-1046 (cerrada) | `cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)'` + `cargo build --release --bench ivf_bench -j 1` | `docs/dev/tasks/FIND-1129.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -242,7 +242,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟠×🟠 | p99 peor | bench antes/después | bench |
   | 🟡×🔴 | romper NaN centinela | distinguir en test | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | decidir y test | pendiente | nextest |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | decidir y test | ✅ no cablear: Binary/Turbo no entran al grafo HNSW (`core.rs:488-518,659-689,825-830`) y el retiro es breaking público (deprecación ≥1 MINOR); guard de ancho + 2 pins; contrato 75/75 | nextest |
 - **Notas:** `nearest.rs:47-222` ~176 líneas y 7 args (V.4); params muertos replicados en 4 capas (`index_port.rs:381-389`). **SKILLS_CARGADAS:** `systematic-debugging`, `test-driven-development`, `ponytail`.
 
 ### Task 11: FIND-1134 — SELECT sin filtro de baja confianza
