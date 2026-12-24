@@ -720,6 +720,16 @@ impl<'a> Executor<'a> {
 
         self.auto_embed_insert(&mut node, &vector, &fields, node_id);
         Self::apply_explicit_vector(&mut node, vector);
+        // FIND-1132: the vector that will be persisted (explicit or
+        // auto-embedded) is validated before the write, like every SDK entry
+        // point does.
+        if let Some(stored) = node.vector.as_f32_slice() {
+            Self::validate_write_vector(
+                self.storage.vec_index().vector_dimension(),
+                stored,
+                "IQL INSERT VECTOR",
+            )?;
+        }
         // FIND-712: the mark is the single source of truth for "this write
         // degraded" — absent means a vector was produced (or never attempted).
         let degraded = node.get_field(FIELD_EMBED_STATUS).is_some();
@@ -833,6 +843,29 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// Validate the vector an IQL write is about to persist (FIND-1132).
+    ///
+    /// The SDK rejects a non-finite or wrongly-dimensioned vector at its entry
+    /// points; IQL passed it straight to storage, where the index keeps the
+    /// first dimension (`index/graph/core.rs::note_vector_dimension`) and a
+    /// mismatch is silently scored as garbage. Same rule and wording as
+    /// `sdk/api/memory.rs::validate_dense_vector_finiteness` (private to
+    /// `sdk`) plus `sdk::serialization::validate_vector_dimension`.
+    /// `expected_dimension = None` means the index holds no vector yet, so the
+    /// write establishes the dimension (FIND-411).
+    fn validate_write_vector(
+        expected_dimension: Option<usize>,
+        vector: &[f32],
+        context: &str,
+    ) -> Result<()> {
+        if let Some((index, value)) = vector.iter().enumerate().find(|(_, x)| !x.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "{context}: dense vector contains non-finite component at index {index} ({value})"
+            )));
+        }
+        crate::sdk::serialization::validate_vector_dimension(expected_dimension, vector.len())
+    }
+
     /// UPDATE path: merges fields (+ optional vector) into the stored node.
     fn execute_update(&self, update: UpdateStatement) -> Result<ExecutionResult> {
         StorageEngine::guard_write_allowed(&self.storage.config)?;
@@ -858,7 +891,16 @@ impl<'a> Executor<'a> {
             crate::sdk::serialization::project_relational_field(&mut node, &k, &v);
             node.set_field(k, v);
         }
-        Self::apply_explicit_vector(&mut node, update.vector);
+        if let Some(vector) = update.vector {
+            // FIND-1132: only the vector this statement supplies is validated;
+            // the node's existing vector is accepted exactly as it was stored.
+            Self::validate_write_vector(
+                self.storage.vec_index().vector_dimension(),
+                &vector,
+                "IQL UPDATE VECTOR",
+            )?;
+            Self::apply_explicit_vector(&mut node, Some(vector));
+        }
 
         self.storage.insert(&node)?;
         Ok(ExecutionResult::Write {
@@ -2361,6 +2403,113 @@ mod tests {
             node.get_field("name"),
             Some(&FieldValue::String("alice".into()))
         );
+    }
+
+    // FIND-1132 (Prove-It): IQL wrote the vector straight to storage. The SDK
+    // rejects a vector of another dimension at every entry point (FIND-411),
+    // but `INSERT ... VECTOR` and `UPDATE ... SET VECTOR` bypassed the rule and
+    // the index kept vectors of mixed dimensions (`note_vector_dimension`
+    // keeps the first one).
+
+    fn insert_vector_stmt(node_id: u128, vector: Vec<f32>) -> Statement {
+        Statement::Insert(InsertStatement {
+            node_id,
+            node_type: "Doc".into(),
+            fields: BTreeMap::new(),
+            vector: Some(vector),
+        })
+    }
+
+    #[test]
+    fn iql_insert_vector_establishes_the_dimension_and_rejects_another() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        ex.execute_statement(insert_vector_stmt(1, vec![1.0, 0.0]))
+            .expect("the first vector establishes the index dimension");
+
+        let err = ex
+            .execute_statement(insert_vector_stmt(2, vec![1.0, 0.0, 0.0]))
+            .expect_err("a 3d vector must be rejected by a 2d index");
+        match err {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
+        assert!(
+            storage.get(2).unwrap().is_none(),
+            "a rejected INSERT must not persist the node"
+        );
+    }
+
+    #[test]
+    fn iql_insert_vector_rejects_non_finite_components() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        for bad in [f32::NAN, f32::INFINITY] {
+            let err = ex
+                .execute_statement(insert_vector_stmt(3, vec![bad, 0.0]))
+                .expect_err("a non-finite vector must be rejected");
+            match err {
+                Error::InvalidInput(msg) => {
+                    assert!(msg.contains("non-finite"), "{bad}: {msg}");
+                    assert!(msg.contains("INSERT"), "the message names the path: {msg}");
+                }
+                other => panic!("expected InvalidInput, got {other:?}"),
+            }
+        }
+        assert!(storage.get(3).unwrap().is_none());
+    }
+
+    #[test]
+    fn iql_update_vector_rejects_dimension_mismatch() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        ex.execute_statement(insert_vector_stmt(1, vec![1.0, 0.0]))
+            .expect("seed the 2d dimension");
+
+        let err = ex
+            .execute_statement(Statement::Update(UpdateStatement {
+                node_id: 1,
+                fields: BTreeMap::new(),
+                vector: Some(vec![1.0, 0.0, 0.0]),
+            }))
+            .expect_err("a 3d vector must be rejected by a 2d index");
+        assert!(matches!(
+            err,
+            Error::DimensionMismatch {
+                expected: 2,
+                got: 3
+            }
+        ));
+        assert_eq!(
+            storage.get(1).unwrap().unwrap().vector.dimensions(),
+            2,
+            "the stored vector must be untouched"
+        );
+    }
+
+    #[test]
+    fn iql_update_vector_rejects_non_finite_components() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        ex.execute_statement(insert_vector_stmt(1, vec![1.0, 0.0]))
+            .expect("seed the node");
+
+        let err = ex
+            .execute_statement(Statement::Update(UpdateStatement {
+                node_id: 1,
+                fields: BTreeMap::new(),
+                vector: Some(vec![0.0, f32::NEG_INFINITY]),
+            }))
+            .expect_err("a non-finite vector must be rejected");
+        match err {
+            Error::InvalidInput(msg) => {
+                assert!(msg.contains("non-finite"), "{msg}");
+                assert!(msg.contains("UPDATE"), "the message names the path: {msg}");
+            }
+            other => panic!("expected InvalidInput, got {other:?}"),
+        }
+        assert_eq!(storage.get(1).unwrap().unwrap().vector.dimensions(), 2);
     }
 
     #[test]

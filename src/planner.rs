@@ -596,12 +596,17 @@ fn optimize_and_compile_with<'a>(
             }
             // FIND-563: EVERY `~` predicate refines the filtered stream —
             // the AND must apply all of them, not just the last one.
+            //
+            // FIND-1132: this path has NO `PhysicalVectorSearch` in the plan,
+            // so the refine operator is the only entry point left to enforce
+            // the canonical index dimension (FIND-411) on the embedded query.
             for (_field, query_text, min_score) in &vector_searches {
                 let mut refine_op = crate::physical_plan::PhysicalVectorRefine::new(
                     chain,
                     query_text.clone(),
                     *min_score,
-                );
+                )
+                .with_index_dimension(storage.vec_index().vector_dimension());
                 if let Some(e) = &embedder {
                     refine_op = refine_op.with_embedder(e.clone());
                 }
@@ -1548,6 +1553,70 @@ mod tests {
                 vec![1],
                 "the selective path must apply BOTH vector predicates, not just the last"
             );
+        }
+
+        /// FIND-1132 (review P2-01 round 1): the filtered vector path is
+        /// `Scan → Filter → Refine` (no ANN operator), so the dimension guard
+        /// has to live in the refine. A mismatched query vector used to be
+        /// dropped node by node by `cosine_similarity` → 0 rows silently.
+        #[test]
+        fn vector_filtered_path_rejects_mismatched_query_dimension() {
+            let (storage, _dir) = in_memory_storage();
+            for i in 0..30u128 {
+                let mut node = node_with_vec(100 + i, vec![0.0, 1.0]);
+                node.relational
+                    .insert("type".into(), FieldValue::String("note".into()));
+                storage.insert(&node).unwrap();
+            }
+            let mut doc = node_with_vec(1, vec![0.8, 0.8]);
+            doc.relational
+                .insert("type".into(), FieldValue::String("doc".into()));
+            storage.insert(&doc).unwrap();
+            assert_eq!(
+                storage.vec_index().vector_dimension(),
+                Some(2),
+                "precondition: the index holds 2d vectors"
+            );
+
+            let operators = || {
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    LogicalOperator::FilterRelational {
+                        field: "type".into(),
+                        op: RelOp::Eq,
+                        value: FieldValue::String("doc".into()),
+                    },
+                    vector_sim("x", 0.0),
+                ]
+            };
+
+            // Control: the matching 2d embedder runs the same plan and finds the doc.
+            assert_eq!(
+                run_with(&storage, operators(), text_map_embedder()),
+                vec![1],
+                "control: the filtered path returns the matching doc"
+            );
+
+            // The mismatch must be an error, not an empty page.
+            let three_d: crate::physical_plan::QueryEmbedder =
+                Arc::new(|_text: &str| Ok(Some(vec![1.0, 0.0, 0.0])));
+            let plan = LogicalPlan {
+                operators: operators(),
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: None,
+            };
+            let mut op =
+                optimize_and_compile_with(&plan, &storage, Some(three_d)).expect("compile");
+            match op
+                .open()
+                .expect_err("a 3d query against a 2d index must be an error")
+            {
+                crate::error::Error::DimensionMismatch { expected, got } => {
+                    assert_eq!((expected, got), (2, 3))
+                }
+                other => panic!("expected DimensionMismatch, got {other:?}"),
+            }
         }
 
         /// FIND-521: the SAME predicate over the SAME rows must return the SAME

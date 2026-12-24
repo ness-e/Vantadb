@@ -63,6 +63,30 @@ fn default_query_vector(_text: &str) -> Result<Option<Vec<f32>>> {
     Ok(None)
 }
 
+/// Reject a non-finite dense query vector, then enforce the index's canonical
+/// dimension when it has one (FIND-1132, FIND-411).
+///
+/// The SDK applies exactly this rule at its entry points
+/// (`sdk/api/search.rs:20,44`), but its finiteness helper lives in
+/// `sdk::api::memory` — a module private to `sdk` — so the check is repeated
+/// here instead of re-exporting SDK internals into the core. The wording is
+/// kept identical to the SDK's: one mistake must read the same on every entry
+/// point. `expected_dimension = None` means "no index authority here" (the
+/// index holds no vector yet, or the operator is the refine one, which never
+/// touches the index).
+fn validate_query_vector(
+    expected_dimension: Option<usize>,
+    vector: &[f32],
+    context: &str,
+) -> Result<()> {
+    if let Some((index, value)) = vector.iter().enumerate().find(|(_, x)| !x.is_finite()) {
+        return Err(crate::error::Error::InvalidInput(format!(
+            "{context}: dense vector contains non-finite component at index {index} ({value})"
+        )));
+    }
+    crate::sdk::serialization::validate_vector_dimension(expected_dimension, vector.len())
+}
+
 // ─── Physical Vector Search Operator ─────────────────────────
 
 /// Does `node` belong to the entity scope of `entity`?
@@ -227,6 +251,14 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
         };
 
         if let Some(vec) = vector {
+            // FIND-1132: the same entry-point guards as the SDK K-NN path
+            // (`sdk/api/search.rs:20,44`). Without them the embedder's vector
+            // went straight to `search_nearest`: a non-finite component or a
+            // length that differs from the index dimension (FIND-411) answered
+            // with the kernels' NaN sentinel and the search returned 0 rows —
+            // the user reads "no data" instead of "the query is invalid".
+            let index = self.storage.indexes.hnsw.load();
+            validate_query_vector(index.vector_dimension(), &vec, "IQL vector search")?;
             // FIND-571 (QP-20): `vector_store[0]` was a latent panic — a
             // store whose segment registry holds no L0 segment crashed the
             // operator instead of erroring. `first()` + the same error the
@@ -237,7 +269,6 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
                 ));
             };
             let (metric, neighbors) = {
-                let index = self.storage.indexes.hnsw.load();
                 let vs = l0.read();
                 (
                     index.distance_metric(),
@@ -341,6 +372,12 @@ pub struct PhysicalVectorRefine<'a> {
     query_vector: Option<crate::node::VectorRepresentations>,
     /// Embedding hook (test seam) — see [`PhysicalVectorSearch::embedder`].
     embedder: Option<QueryEmbedder>,
+    /// Canonical index dimension the embedded query is validated against
+    /// (FIND-1132). `None` = this operator has no index authority: the ANN
+    /// operator of the same chain opens first and enforces it. `Some` = the
+    /// planner's filtered vector path (`Scan → Filter → Refine`, no ANN
+    /// operator in the plan), where refine is the only entry point.
+    index_dimension: Option<usize>,
 }
 
 impl<'a> PhysicalVectorRefine<'a> {
@@ -352,6 +389,7 @@ impl<'a> PhysicalVectorRefine<'a> {
             min_score,
             query_vector: None,
             embedder: None,
+            index_dimension: None,
         }
     }
 
@@ -359,6 +397,17 @@ impl<'a> PhysicalVectorRefine<'a> {
     /// [`PhysicalVectorSearch::with_embedder`].
     pub(crate) fn with_embedder(mut self, embedder: QueryEmbedder) -> Self {
         self.embedder = Some(embedder);
+        self
+    }
+
+    /// Set the canonical index dimension to validate the embedded query
+    /// against (FIND-1132).
+    ///
+    /// The planner sets it only on the filtered vector path, which has no
+    /// [`PhysicalVectorSearch`] to enforce the dimension (FIND-411). In the ANN
+    /// chain this stays `None`: the search operator opens first and validates.
+    pub(crate) fn with_index_dimension(mut self, dimension: Option<usize>) -> Self {
+        self.index_dimension = dimension;
         self
     }
 }
@@ -375,6 +424,13 @@ impl PhysicalOperator for PhysicalVectorRefine<'_> {
             None => default_query_vector(&self.query_vec_text)?,
         };
         if let Some(vec) = vector {
+            // FIND-1132: a non-finite refine vector is a caller mistake too
+            // (`sdk/api/search.rs:20`). The dimension is checked only when the
+            // planner supplied it (`with_index_dimension`): in the ANN chain
+            // the search operator opens first (`self.child.open()` above) and
+            // enforces the canonical index dimension (FIND-411); on the
+            // filtered path refine is the only entry point.
+            validate_query_vector(self.index_dimension, &vec, "IQL vector refine")?;
             self.query_vector = Some(crate::node::VectorRepresentations::Full(vec));
         }
         Ok(())
@@ -671,6 +727,127 @@ mod tests {
             msg.contains("vector_store has no segment 0"),
             "the error must name the missing segment: {msg}"
         );
+    }
+
+    /// Embedding hook returning a fixed vector — lets a test hand the operator
+    /// exactly the vector the validation must judge (finite, NaN, wrong length).
+    fn embedder_returning(vector: Vec<f32>) -> QueryEmbedder {
+        Arc::new(move |_text: &str| -> Result<Option<Vec<f32>>> { Ok(Some(vector.clone())) })
+    }
+
+    // FIND-1132 (Prove-It): the IQL vector path passed the embedder's vector
+    // straight to `search_nearest`. The SDK rejects a non-finite vector at its
+    // entry point (`sdk/api/search.rs:20`) while IQL let the kernels produce
+    // their NaN sentinel and returned "0 results" — the user reads "no data".
+    #[test]
+    fn vector_search_rejects_non_finite_query_vector() {
+        let (storage, _dir) = in_memory_storage();
+        insert_vector_node(&storage, 1, [1.0, 0.0]);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut op = PhysicalVectorSearch::new(&storage, "q".to_string(), 0.0);
+            op.embedder = Some(embedder_returning(vec![bad, 0.0]));
+            let err = op
+                .open()
+                .expect_err("a non-finite query vector must be an error, not 0 hits");
+            assert!(
+                err.to_string().contains("non-finite"),
+                "{bad}: the error must name the cause: {err}"
+            );
+        }
+    }
+
+    // FIND-1132 (Prove-It): same hole for the dimension. The index holds ONE
+    // dimension (FIND-411) and `vector_dimension()` is the canonical rule; a
+    // query of another length used to return 0 rows silently.
+    #[test]
+    fn vector_search_rejects_query_vector_with_mismatched_dimension() {
+        let (storage, _dir) = in_memory_storage();
+        insert_vector_node(&storage, 1, [1.0, 0.0]); // the index holds 2d vectors
+        let mut op = PhysicalVectorSearch::new(&storage, "q".to_string(), 0.0);
+        op.embedder = Some(embedder_returning(vec![1.0, 0.0, 0.0]));
+        match op
+            .open()
+            .expect_err("a 3d query against a 2d index must be an error")
+        {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
+    }
+
+    // FIND-1132: zero-norm is NOT a dimension/finiteness defect — the vector is
+    // finite and has the right length, cosine is just undefined. The index owns
+    // that case (warn + empty, AUDREP-55); this pins the distinction so a
+    // future validation cannot swallow it into an error (or vice versa).
+    #[test]
+    fn vector_search_zero_norm_query_vector_is_empty_not_an_error() {
+        let (storage, _dir) = in_memory_storage();
+        insert_vector_node(&storage, 1, [1.0, 0.0]);
+        let mut op = PhysicalVectorSearch::new(&storage, "q".to_string(), 0.0);
+        op.embedder = Some(embedder_returning(vec![0.0, 0.0]));
+        op.open()
+            .expect("zero-norm is finite and dimension-compatible: not a validation error");
+        assert!(
+            op.next().expect("next").is_none(),
+            "the index warns and returns no results (AUDREP-55)"
+        );
+        op.close().expect("close");
+    }
+
+    // FIND-1132: refine embeds its OWN text; a non-finite vector there was also
+    // accepted (every node then dropped by `cosine_similarity`).
+    #[test]
+    fn vector_refine_rejects_non_finite_query_vector() {
+        let (storage, _dir) = in_memory_storage();
+        let child = crate::physical_plan::PhysicalScan::new(&storage, "*".to_string());
+        let mut op = PhysicalVectorRefine::new(Box::new(child), "q".to_string(), 0.0);
+        op.embedder = Some(embedder_returning(vec![f32::NAN]));
+        let err = op
+            .open()
+            .expect_err("a non-finite refine query must be an error");
+        assert!(err.to_string().contains("non-finite"), "got: {err}");
+    }
+
+    // FIND-1132: the IQL chain is search → refine(s). Both share the same
+    // embedder (the planner injects one), and refine opens its child first, so
+    // a mismatched query is rejected by the search operator instead of being
+    // silently dropped node by node in refine (`cosine_similarity` → None).
+    #[test]
+    fn vector_chain_with_mismatched_query_dimension_errors_not_silent_drop() {
+        let (storage, _dir) = in_memory_storage();
+        insert_vector_node(&storage, 1, [1.0, 0.0]); // the index holds 2d vectors
+        let embed = embedder_returning(vec![1.0, 0.0, 0.0]);
+        let search = PhysicalVectorSearch::new(&storage, "q".to_string(), 0.0)
+            .with_top_k(8)
+            .with_embedder(embed.clone());
+        let mut chain =
+            PhysicalVectorRefine::new(Box::new(search), "q".to_string(), 0.0).with_embedder(embed);
+        match chain
+            .open()
+            .expect_err("the chain must report the mismatch, not drop every row")
+        {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
+    }
+
+    // FIND-1132: the filtered vector path (`Scan → Filter → Refine`, no ANN
+    // operator) is the shape where refine is the ONLY entry point left; with
+    // the canonical dimension set it must reject the mismatch instead of
+    // dropping every row node by node (`cosine_similarity` → None).
+    #[test]
+    fn vector_refine_rejects_query_vector_with_mismatched_dimension() {
+        let (storage, _dir) = in_memory_storage();
+        let child = crate::physical_plan::PhysicalScan::new(&storage, "*".to_string());
+        let mut op = PhysicalVectorRefine::new(Box::new(child), "q".to_string(), 0.0)
+            .with_index_dimension(Some(2));
+        op.embedder = Some(embedder_returning(vec![1.0, 0.0, 0.0]));
+        match op
+            .open()
+            .expect_err("a 3d query against a 2d index must be an error")
+        {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
     }
 
     // FIND-313: the candidate window is configurable. The constructor keeps

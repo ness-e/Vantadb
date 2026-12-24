@@ -361,6 +361,15 @@ branch keeps its meaning on the others (FIND-1131). A candidate whose stored
 vector cannot be compared (no vector, dimension mismatch) never satisfies
 `min`.
 
+The embedded query vector is validated before it reaches the index
+(FIND-1132): every component must be finite and, once the index holds vectors,
+the vector must have the index's dimension. A query that violates either fails
+with a typed error (`InvalidInput` for non-finite components,
+`DimensionMismatch` carrying expected and received length) instead of the
+silent zero-hit result the ANN used to produce. A **zero-norm** vector is not a
+validation error: it is finite and dimension-compatible, cosine is simply
+undefined for it, so the index warns and returns no rows (AUDREP-55).
+
 **Without `min`** the condition is a **lexical** match (`PhysicalTextFilter`,
 `text_contains_query`): no embedding is computed and the field's stored
 vector is irrelevant. The predicate is an **AND of every term AND every
@@ -427,11 +436,20 @@ INSERT NODE#<id> TYPE <type> { <field>: <value>, ... } [VECTOR [x, y, z, ...]]
 
 Creates a new node with the given type, fields, and optional embedding vector.
 
+The `VECTOR` payload (explicit or auto-embedded) is validated before the write
+(FIND-1132): every component must be finite and, once the index holds vectors,
+the vector must have the index's dimension — the first indexed vector
+establishes it. A rejected vector writes nothing (`InvalidInput` /
+`DimensionMismatch`).
+
 **Auto-embedding.** Without `VECTOR`, a non-empty `text` field is embedded with
 the provider selected by `VANTADB_EMBEDDING_PROVIDER` (requires the
-`remote-inference` feature). The insert **never fails** because of the provider:
-it degrades. A degraded node is stored *without* a vector and carries the
-relational field `__vanta_embed_status`:
+`remote-inference` feature). The insert **never fails** because of a provider
+*error*: it degrades. A provider that *returns* an invalid vector (non-finite
+components or the wrong dimension) is the other case: the vector is rejected as
+described above, because persisting it would corrupt the index. A degraded node
+is stored *without* a vector and carries the relational field
+`__vanta_embed_status`:
 
 | Value | Meaning |
 |-------|---------|
@@ -477,6 +495,9 @@ UPDATE NODE#<id> SET VECTOR [x, y, z, ...]
 ```
 
 Updates fields or the embedding vector of an existing node.
+
+`SET VECTOR` follows the same validation as `INSERT` (FIND-1132): finite
+components and the index's dimension, checked before the node is rewritten.
 
 Applying an explicit vector **clears** `__vanta_embed_status` (FIND-711): the
 node now has a real vector, so a stale `failed`/`synthetic` mark would make the

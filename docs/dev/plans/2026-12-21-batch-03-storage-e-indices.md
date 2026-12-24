@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: Batch 3/6 — storage, WAL e índices"
 kind: plan
-status: active
+status: completed
 description: "Tercer lote (18 tareas) del plan-batch: WAL/durabilidad (FIND-1120/21/22/23/26), locks (FIND-1124), índices (FIND-1125/27/28/29/30/31/32), executor (FIND-1133/34), corpus de bindings (FIND-1135), MGR-23 y EGO-13. Paso 0 verificado por subagente read-only por tarea."
 ---
 
@@ -53,7 +53,7 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1133 | 2 | `src/parser/grammar.rs`, `src/parser/mod.rs`, `src/query.rs` | FIND-1134 (mismas líneas en executor) | `cargo nextest run --profile audit -p vantadb --test logic` + `-E 'test(parser)'` | `docs/dev/tasks/FIND-1133.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1135 | 2 | `docs/**` (corpus de mecanismos) | FIND-1136 (mutua; dirección elegida 1135→1136 en Plan 4) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check && node scripts/docs/check-doc-examples.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/FIND-1135.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | FIND-1131 | 3 | `src/physical_plan/vector.rs` | FIND-1125, FIND-522 | `cargo nextest run --profile audit -p vantadb -E "test(parser) or test(vector)" --locked --build-jobs 2` | `docs/dev/tasks/FIND-1131.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| FIND-1132 | 4 | `src/physical_plan/vector.rs` | FIND-1131 (mismo fichero) | `cargo nextest run --profile audit -p vantadb --test dimension_mismatch` + `--lib -E 'test(vector)'` | `docs/dev/tasks/FIND-1132.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1132 | 4 | `src/physical_plan/vector.rs` | FIND-1131 (mismo fichero) | `cargo nextest run --profile audit -p vantadb --test dimension_mismatch` + `--lib -E 'test(vector)'` | `docs/dev/tasks/FIND-1132.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 
 ### Task 1: MGR-23 — Memoria de proyecto PI-2 (ADRs, convenciones, skills)
 
@@ -387,14 +387,14 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Top 3 riesgos:** 1. zero-norm cosine ya tratado (warn+empty, `nearest.rs:66-72`) → el test debe distinguirlo · 2. `PhysicalVectorRefine::next` usa `cosine_similarity` que devuelve `None` con dims distintas → drop silencioso · 3. segunda frontera: INSERT/UPDATE IQL.
 - **Pre-mortem:** arreglar solo search y no insert; test que confunde zero-norm con mismatch; duplicar validación.
 - **Stop conditions:** appetite excedido | rabbit hole | premisa invalidada.
-- **Uphill/Downhill:** ⬆️ 1 incógnita (dónde validar) · ⬇️ 3 steps.
+- **Uphill/Downhill:** ⬆️ 0 incógnitas · ⬇️ 0 steps.
 - **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A.
 - **Risk Register:**
   | Prob×Impacto | Riesgo | Respuesta (mitigación) | Trigger / Due |
   |---|---|---|---|
   | 🟠×🟠 | sigue silencioso en insert | cubrir ambas fronteras | CI |
   | 🟡×🟠 | test ambiguo | casos separados zero-norm/NaN/mismatch | test |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | validar en IQL | pendiente | nextest |
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | validar en IQL (search/refine/insert/update) | ✅ contrato 9/9 + 239/239; lib 3172/3172; review r1 changes-required (Finding 1: path filtrado sin ANN) → refine+planner → r2 APPROVE | nextest |
 - **Notas:** `open()` 50 líneas (V.4); `physical_plan` importa `crate::sdk::serialization` (acoplamiento de capas a vigilar). **SKILLS_CARGADAS:** `systematic-debugging`, `test-driven-development`, `code-review-and-quality`.
 
 ---
@@ -611,5 +611,18 @@ Resultado: OK
 Próxima acción: ninguna (handoff al orquestador).
 Contrato: verificacion: cargo nextest run --profile audit -p vantadb -E "test(parser) or test(vector)" --locked --build-jobs 2 → 434/434 PASS (re-ejecutado por el revisor); fmt exit 0; clippy --all-targets -D warnings OK; validate-docs-coverage 0 gaps. evidencia: min se aplica sobre cosine en ANN y refine para toda métrica (src/physical_plan/vector.rs; src/api/scores.rs:69-85; src/parser/grammar.rs:107); el test Euclidean asegura distance_metric() == Euclidean antes de comparar. invariantes: path Cosine bit-idéntico; ANN sigue rankeando por la métrica del índice; min∈[0,1] (FIND-522); sin migración ni cambio del score público. deuda: executor.rs:201 conserva el rango literal (fuera de zona). queda_pendiente: ninguna.
 Próxima tarea si completa: FIND-1132
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1132 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: Dimensión y finitud validadas en el path IQL (search, refine, insert, update) con el error accionable del SDK
+Estado: completed
+Última acción: Contrato 9/9 (dimension_mismatch) + 239/239 (lib test(vector)); lib completa 3172/3172; logic_suite 35/35; fmt/clippy OK; docs coverage 0 gaps. Review P2-01 adversarial: ronda 1 changes-required (Finding 1: path filtrado sin ANN) -> refine.with_index_dimension + planner wiring + 2 tests con RED probado -> ronda 2 APPROVE.
+Resultado: OK
+Próxima acción: Ninguna: handoff al orquestador (fila del plan, Backlog y avance actualizados en este cierre).
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test dimension_mismatch -> 9/9 PASS; cargo nextest run --profile audit -p vantadb --lib -E 'test(vector)' -> 239/239 PASS; --lib completa 3172/3172; --test logic_suite 35/35; cargo fmt --check OK; cargo clippy -p vantadb --all-targets --locked -- -D warnings OK; validate-docs-coverage 0 gaps. evidencia: validate_query_vector en PhysicalVectorSearch::open (dimensión del índice) y PhysicalVectorRefine::open (dimensión provista por el planner en el path filtrado); validate_write_vector en execute_insert/execute_update antes de storage.insert (src/physical_plan/vector.rs, src/executor.rs, src/planner.rs:604-609); tests distinguen zero-norm (sin error, 0 filas) de NaN (InvalidInput) y mismatch (DimensionMismatch). invariantes: SDK sin cambio; zero-norm warn+vacío; primera escritura establece dimensión; sin migración; sin panic; métrica FIND-1131 intacta. deuda: 3 copias del wording de finitud (helper en módulo alcanzable pendiente); INSERT MESSAGE = FIND-1181; refine standalone sin dimensión. queda_pendiente: regenerar docs/index.md + llms.txt al serializar el cierre (stale por movimientos de task files de otros carriles).
+Próxima tarea si completa: ninguna: FIND-1132 es la última tarea del plan 03 (FIND-1136 va en el Plan 4)
 === END RECITATION ===
 ~~~
