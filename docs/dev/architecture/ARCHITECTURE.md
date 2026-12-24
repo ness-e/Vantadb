@@ -312,7 +312,7 @@ Client: db.search(namespace, query_vector, text_query, top_k=10)
 | **ShardedWal** | `src/wal_sharded.rs` | Sharded WAL writer |
 | **CPIndex** | `src/index/graph.rs` | Vector ANN index |
 | **VantaFile** | `src/storage/vfile.rs` | Memory-mapped vector storage |
-| **Bm25Index** | `src/text_index.rs` | Lexical search index |
+| **TextIndexSpec** | `src/text_index.rs` | Text (BM25) index: schema/tokenizer spec and posting layout; postings live under `BackendPartition::TextIndex` |
 | **FjallBackend** | `src/backends/fjall_backend.rs` | LSM-tree backend |
 | **UnifiedNode** | `src/node.rs` | Unified data model |
 | **FilterBitset** | `src/node.rs` | Dynamic bitset for filtering |

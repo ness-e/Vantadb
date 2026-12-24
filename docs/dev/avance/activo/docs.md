@@ -272,6 +272,13 @@ tags: [vantadb, avance, docs]
 - **Commit:** este commit (`docs(FIND-1113)`).
 - **Notas:** cifras siempre "grafo @ commit": el informe de Graphify dice `711b759f` y el JSON de UA `2e510b04`, ninguno es HEAD; un número de grafo sin commit es una foto sin fecha.
 
+### FIND-1135: corpus de mecanismos corregido (cross-encoder, `vantadb-litellm`, `Bm25Index`)
+- **Fecha:** 2026-12-24
+- **Objetivo:** La fila heredada de U-57 listaba ~20 mecanismos "inexistentes". Medido: 15 de esos nombres ya tienen 0 hits en el corpus de producto y viven solo en research/reviews/planes/historial (propuestas ya calificadas o historia fechada); `recorded_at_ms` y `VantaValue` sí existen con esos nombres (`lifecycle.rs:64`, `native/index.d.ts:26`); SPLADE ya estaba declarado no implementado (ADR-0011:97). El defecto real estaba en 3 puntos: cross-encoder y `vantadb-litellm` vendidos como reranking soportado (`04-hybrid-search-basics.md:191`, `migration-from-lancedb.md:354-356`) y `Bm25Index` como tipo real (`ARCHITECTURE.md:315`).
+- **Resultado:** ✅ `04-hybrid-search-basics.md`: el rerank no está en el SDK Python; MMR (diversidad) solo en el SDK embedded/Rust (`mmr` de `MemorySearchRequest`, `src/sdk/search/mmr.rs:76`); cross-encoder del lado del cliente. `migration-from-lancedb.md`: FAQ con el mismo estado, sin parámetro `rerank` inventado, y `vantadb-litellm` definido como lo que es (provider de embeddings, `providers/litellm/pyproject.toml`). `ARCHITECTURE.md`: `Bm25Index` → `TextIndexSpec` (`src/text_index.rs:353`) + `BackendPartition::TextIndex` (`src/backend.rs:48`). Sin reescribir ADRs, historial ni extracción.
+- **Verificación:** `check-links` 0 roto · `check-docs` GATING all clear · `gen-index --check` 0 · `check-doc-examples` dentro de presupuesto · `validate-docs-coverage` 0 gaps · `rg -n Bm25Index docs/dev/architecture/ARCHITECTURE.md` → 0 · `rg -n 'rerank` parameter' docs/user` → 0. Tabla mecanismo→`rg` en `docs/dev/tasks/FIND-1135.md`.
+- **Commit:** este commit (`docs(FIND-1135)`, local).
+
 ### GOV-05: split del Manual Estratégico (negocio → `docs/business/`, técnico → Anexo VI)
 - **Fecha:** 2026-12-22
 - **Objetivo:** El manual de 164 KB mezclaba negocio y estado técnico (Anexo VI), citaba un research inexistente (`docs/dev/research/manual-estrategico-validacion-2026-09-14.md`) y vivía fuera de `docs/business/`. Separar sin reescribir el análisis (recomendación F2, `Backlog.md` ex GOV-TK5).
