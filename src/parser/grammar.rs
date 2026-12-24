@@ -88,10 +88,11 @@ pub(crate) fn parse_rel_op(i: &str) -> IResult<&str, RelOp> {
 /// Vector condition: `field ~ "query", min = <score>` (FIND-522).
 ///
 /// `min_score` is a cosine-similarity threshold: it must be finite and in
-/// `[0, 1]`. nom's `float` accepted `nan`/`inf`/`infinity` and overflowing
-/// literals (`1e400` → `inf`); `score >= NaN` is always false downstream, so
-/// the query returned zero rows with no error — the same observable symptom
-/// as a dead embedding provider, via a path FIND-413 could not cover.
+/// `[0, 1]` (the canonical `min` space, `crate::api::scores`). nom's `float`
+/// accepted `nan`/`inf`/`infinity` and overflowing literals (`1e400` →
+/// `inf`); `score >= NaN` is always false downstream, so the query returned
+/// zero rows with no error — the same observable symptom as a dead embedding
+/// provider, via a path FIND-413 could not cover.
 /// The `Verify` failure is positioned at the `min` keyword so the executor
 /// maps it to a stable message.
 fn parse_vector_sim_condition(i: &str) -> IResult<&str, Condition> {
@@ -103,7 +104,7 @@ fn parse_vector_sim_condition(i: &str) -> IResult<&str, Condition> {
     let (i, _) = ws(tag("min"))(i)?;
     let (i, _) = ws(tag("="))(i)?;
     let (i, min_score) = ws(parse_finite_f32)(i)?;
-    if !(0.0..=1.0).contains(&min_score) {
+    if !crate::api::scores::is_valid_min_score(min_score) {
         return Err(nom::Err::Failure(nom::error::Error::new(
             min_clause_at,
             nom::error::ErrorKind::Verify,

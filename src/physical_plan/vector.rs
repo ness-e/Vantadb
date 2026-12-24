@@ -3,7 +3,7 @@
 //! Split out of the monolithic `physical_plan` module (REVIEW-05).
 
 use crate::error::Result;
-use crate::node::UnifiedNode;
+use crate::node::{DistanceMetric, UnifiedNode, VectorRepresentations};
 use crate::query::PhysicalOperator;
 use crate::storage::StorageEngine;
 use std::sync::Arc;
@@ -118,7 +118,25 @@ pub struct PhysicalVectorSearch<'a> {
     /// Text query to embed.
     query_vec_text: String,
     /// Minimum similarity score threshold.
+    ///
+    /// A floor on the canonical similarity space of IQL's `min` (cosine
+    /// similarity, threshold in `[0, 1]`): the ANN branch and the refine
+    /// branch apply the SAME floor (FIND-1131).
     min_score: f32,
+    /// Re-score the ANN candidates in the `min` space (FIND-1131).
+    ///
+    /// The index scores with its own metric: cosine similarity for
+    /// [`DistanceMetric::Cosine`], `-distance` (≤ 0) for `Euclidean`. IQL's
+    /// `min` is a cosine-similarity floor, so a Euclidean score can never
+    /// satisfy it (an exact match scores 0) while the refine branch of the
+    /// SAME query always scores cosine. When the ANN scores are not cosine,
+    /// `next` re-scores each candidate with the same call the refine operator
+    /// uses (`VectorRepresentations::cosine_similarity`) before applying
+    /// `min`. The ANN still selects/ranks the candidates with the index
+    /// metric — only the `min` comparison is unified.
+    rescore_min: bool,
+    /// Embedded query vector, kept for the re-score (FIND-1131).
+    query_vector: Option<VectorRepresentations>,
     /// Entity scope of the search (FIND-553).
     ///
     /// The HNSW search runs over the WHOLE index, so without a scope the
@@ -150,6 +168,8 @@ impl<'a> PhysicalVectorSearch<'a> {
             storage,
             query_vec_text: query_text,
             min_score,
+            rescore_min: false,
+            query_vector: None,
             entity: None,
             top_k: DEFAULT_CANDIDATE_WINDOW,
             results: Vec::new(),
@@ -196,6 +216,8 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
         self.results.clear();
         self.prefetched.clear();
         self.cursor = 0;
+        self.rescore_min = false;
+        self.query_vector = None;
 
         // FIND-413: a failed embedding must reach the user as an error — it is
         // NOT "0 results".
@@ -214,23 +236,32 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
                     "corrupt storage: vector_store has no segment 0".to_string(),
                 ));
             };
-            let neighbors = {
+            let (metric, neighbors) = {
                 let index = self.storage.indexes.hnsw.load();
                 let vs = l0.read();
-                index.search_nearest(
-                    &vec,
-                    None,
-                    None,
-                    &crate::node::ALL_BITSET,
-                    self.top_k,
-                    Some(&*vs),
+                (
+                    index.distance_metric(),
+                    index.search_nearest(
+                        &vec,
+                        None,
+                        None,
+                        &crate::node::ALL_BITSET,
+                        self.top_k,
+                        Some(&*vs),
+                    ),
                 )
             };
+            // FIND-1131: the ANN score lives on the index metric's scale, and
+            // only the cosine scale is the `min` space. Every other metric
+            // keeps its candidates here and is filtered in `next` by cosine.
+            self.rescore_min = metric != DistanceMetric::Cosine;
             for (id, score) in neighbors {
-                if score >= self.min_score {
-                    self.results.push(id);
+                if !self.rescore_min && score < self.min_score {
+                    continue;
                 }
+                self.results.push(id);
             }
+            self.query_vector = Some(VectorRepresentations::Full(vec));
         }
 
         self.prefetched = self.storage.get_many(&self.results)?;
@@ -268,6 +299,21 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
                 }
             }
 
+            // FIND-1131: `min` is a cosine-similarity floor for EVERY index
+            // metric. A candidate whose stored vector is not comparable (no
+            // vector, dimension mismatch) has no similarity and cannot satisfy
+            // the floor.
+            if self.rescore_min {
+                let passes = self
+                    .query_vector
+                    .as_ref()
+                    .and_then(|q| node.vector.cosine_similarity(q))
+                    .is_some_and(|sim| sim >= self.min_score);
+                if !passes {
+                    continue;
+                }
+            }
+
             return Ok(Some(node.clone()));
         }
         Ok(None)
@@ -276,6 +322,7 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
     fn close(&mut self) -> Result<()> {
         self.results.clear();
         self.prefetched.clear();
+        self.query_vector = None;
         Ok(())
     }
 }
@@ -400,6 +447,115 @@ mod tests {
         let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
             .expect("open in-memory storage");
         (storage, dir)
+    }
+
+    /// A real HNSW index configured with `metric`, installed in the storage so
+    /// the ANN path scores with THAT metric (the default index is cosine).
+    /// `flat_threshold: None` forces the graph path instead of the flat scan.
+    fn index_with_metric(
+        metric: crate::node::DistanceMetric,
+    ) -> Box<dyn crate::index_port::IndexPort> {
+        Box::new(crate::index::graph::CPIndex::new_with_config(
+            crate::index::graph::HnswConfig {
+                m: 8,
+                m_max0: 16,
+                ef_construction: 50,
+                ef_search: 50,
+                ml: 1.0 / (8_f64).ln(),
+                distance_metric: metric,
+                flat_threshold: None,
+                ..crate::index::graph::HnswConfig::default()
+            },
+        ))
+    }
+
+    /// Insert one 2-d vector node (the `healthy_embedder` query is `[1, 0]`).
+    fn insert_vector_node(storage: &StorageEngine, id: u128, v: [f32; 2]) {
+        let mut node = UnifiedNode::new(id);
+        node.vector = VectorRepresentations::Full(v.to_vec());
+        node.flags.set(NodeFlags::HAS_VECTOR);
+        storage.insert(&node).unwrap();
+    }
+
+    /// Drain an operator to SORTED node ids: the comparison is order-independent
+    /// (the ANN orders by the index score, the refine by the child stream).
+    fn drain_ids(op: &mut dyn crate::query::PhysicalOperator) -> Vec<u128> {
+        op.open().expect("open");
+        let mut ids = Vec::new();
+        while let Some(node) = op.next().expect("next") {
+            ids.push(node.id);
+        }
+        op.close().expect("close");
+        ids.sort_unstable();
+        ids
+    }
+
+    fn ann_ids(storage: &StorageEngine, min: f32) -> Vec<u128> {
+        let mut search = PhysicalVectorSearch::new(storage, "q".to_string(), min).with_top_k(8);
+        search.embedder = Some(healthy_embedder());
+        drain_ids(&mut search)
+    }
+
+    fn refine_ids(storage: &StorageEngine, min: f32) -> Vec<u128> {
+        let child = crate::physical_plan::PhysicalScan::new(storage, "*".to_string());
+        let mut refine = PhysicalVectorRefine::new(Box::new(child), "q".to_string(), min);
+        refine.embedder = Some(healthy_embedder());
+        drain_ids(&mut refine)
+    }
+
+    // FIND-1131 (Prove-It): the ANN branch scored with the INDEX metric
+    // (`-distance ≤ 0` under Euclidean) while the refine branch always scores
+    // cosine, and `min ∈ [0, 1]` cut both. On a Euclidean index `min > 0`
+    // therefore discarded EVERY node from the ANN branch (even an exact match:
+    // score 0 < min) while the same query with a relational filter (all
+    // refine) kept them. `min` must select the same nodes on both branches.
+    #[test]
+    fn vector_min_euclidean_index_search_and_refine_agree() {
+        let (storage, _dir) = in_memory_storage();
+        storage.indexes.hnsw.store(Arc::new(index_with_metric(
+            crate::node::DistanceMetric::Euclidean,
+        )));
+        assert_eq!(
+            storage.indexes.hnsw.load().distance_metric(),
+            crate::node::DistanceMetric::Euclidean,
+            "the ANN must really score with the Euclidean metric or this test proves nothing"
+        );
+
+        insert_vector_node(&storage, 1, [1.0, 0.0]); // d = 0, cosine 1
+        insert_vector_node(&storage, 2, [3.0, 0.0]); // d = 2, cosine 1
+        insert_vector_node(&storage, 3, [0.0, 1.0]); // d = √2, cosine 0
+
+        // min=0.0 → all; min=0.5 and min=0.9 → the two same-direction nodes.
+        for min in [0.0_f32, 0.5, 0.9] {
+            assert_eq!(
+                ann_ids(&storage, min),
+                refine_ids(&storage, min),
+                "min={min}: the ANN branch and the refine branch must select the same nodes"
+            );
+        }
+    }
+
+    // The same agreement on the DEFAULT metric: `min` is cosine for a cosine
+    // index too, so the fix must not move this path.
+    #[test]
+    fn vector_min_cosine_index_search_and_refine_agree() {
+        let (storage, _dir) = in_memory_storage();
+        assert_eq!(
+            storage.indexes.hnsw.load().distance_metric(),
+            crate::node::DistanceMetric::Cosine,
+            "the default index metric is cosine"
+        );
+
+        insert_vector_node(&storage, 1, [1.0, 0.0]); // cosine 1
+        insert_vector_node(&storage, 2, [0.6, 0.8]); // cosine 0.6
+        insert_vector_node(&storage, 3, [0.0, 1.0]); // cosine 0
+        for min in [0.0_f32, 0.5, 0.7] {
+            assert_eq!(
+                ann_ids(&storage, min),
+                refine_ids(&storage, min),
+                "min={min}: the ANN branch and the refine branch must select the same nodes"
+            );
+        }
     }
 
     // Prove-It (FIND-413): before the fix the operator swallowed the provider

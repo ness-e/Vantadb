@@ -346,10 +346,20 @@ clause — they are not interchangeable:
 ```
 
 **With `min = <score>`** the condition is an embedding-based vector search:
-the query text is embedded and matched by cosine similarity against the
-field's stored vectors. `min` must be a finite float in `[0, 1]` —
-non-finite (`nan`, `inf`, `1e400`) or out-of-range literals are a **parse
-error** (FIND-522), never a silent zero-hit query.
+the query text is embedded and compared by **cosine similarity** against the
+field's stored vectors, and `min` is the floor. `min` must be a finite float
+in `[0, 1]` — non-finite (`nan`, `inf`, `1e400`) or out-of-range literals are a
+**parse error** (FIND-522), never a silent zero-hit query.
+
+The floor means the same thing on every branch: the ANN search (first `~`) and
+the brute-force refine operators (later `~` predicates, or **every** `~` when a
+relational filter is present) all compare against cosine similarity. The
+index's configured distance metric (cosine by default, or Euclidean) only
+selects and ranks the ANN candidates; with a non-cosine metric the candidates
+are re-scored with cosine before `min` is applied, so a threshold tuned on one
+branch keeps its meaning on the others (FIND-1131). A candidate whose stored
+vector cannot be compared (no vector, dimension mismatch) never satisfies
+`min`.
 
 **Without `min`** the condition is a **lexical** match (`PhysicalTextFilter`,
 `text_contains_query`): no embedding is computed and the field's stored

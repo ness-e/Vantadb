@@ -49,10 +49,10 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1134 | 1 | `src/executor.rs` | FIND-1133 (mismas líneas: esta primero) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)'` + clippy + fmt | `docs/dev/tasks/FIND-1134.md` | 1d | 🟢 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | FIND-1125 | 2 | `src/physical_plan/vector.rs` | FIND-1124 | `cargo bench -p vantadb --bench bench_concurrent` + `--bench hnsw_recall_ef` + `cargo nextest run --profile audit -p vantadb --lib physical_plan index::search` | `docs/dev/tasks/FIND-1125.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no tocar en la fila; acortamiento real → FIND-1179 con GO) |
 | FIND-1129 | 2 | `src/index/search/alternate.rs` | FIND-1046 (cerrada) | `cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)'` + `cargo build --release --bench ivf_bench -j 1` | `docs/dev/tasks/FIND-1129.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED (decisión medida: rebuild perezoso; métrica IVF √n+1 y roundtrip SparseDot) |
-| FIND-1130 | 2 | `src/index/flat.rs` | FIND-1125 (zona index) | `cargo nextest run --profile audit -p vantadb --lib index::flat --test dimension_mismatch` | `docs/dev/tasks/FIND-1130.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⏳ EN PROGRESO |
+| FIND-1130 | 2 | `src/index/flat.rs` | FIND-1125 (zona index) | `cargo nextest run --profile audit -p vantadb --lib index::flat --test dimension_mismatch` | `docs/dev/tasks/FIND-1130.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1133 | 2 | `src/parser/grammar.rs`, `src/parser/mod.rs`, `src/query.rs` | FIND-1134 (mismas líneas en executor) | `cargo nextest run --profile audit -p vantadb --test logic` + `-E 'test(parser)'` | `docs/dev/tasks/FIND-1133.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| FIND-1135 | 2 | `docs/**` (corpus de mecanismos) | FIND-1136 (mutua; dirección elegida 1135→1136 en Plan 4) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check && node scripts/docs/check-doc-examples.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/FIND-1135.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
-| FIND-1131 | 3 | `src/physical_plan/vector.rs` | FIND-1125, FIND-522 | `cargo nextest run --profile audit -p vantadb -E "test(parser) or test(vector)" --locked --build-jobs 2` | `docs/dev/tasks/FIND-1131.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1135 | 2 | `docs/**` (corpus de mecanismos) | FIND-1136 (mutua; dirección elegida 1135→1136 en Plan 4) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check && node scripts/docs/check-doc-examples.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/FIND-1135.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
+| FIND-1131 | 3 | `src/physical_plan/vector.rs` | FIND-1125, FIND-522 | `cargo nextest run --profile audit -p vantadb -E "test(parser) or test(vector)" --locked --build-jobs 2` | `docs/dev/tasks/FIND-1131.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1132 | 4 | `src/physical_plan/vector.rs` | FIND-1131 (mismo fichero) | `cargo nextest run --profile audit -p vantadb --test dimension_mismatch` + `--lib -E 'test(vector)'` | `docs/dev/tasks/FIND-1132.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 
 ### Task 1: MGR-23 — Memoria de proyecto PI-2 (ADRs, convenciones, skills)
@@ -572,5 +572,44 @@ Resultado: OK
 Próxima acción: ninguna: handoff al orquestador (Backlog/plan/avance actualizados en este cierre)
 Contrato: verificacion: --test logic_suite 35/35 (el target literal `logic` no existe: es `logic_suite`); -E 'test(parser)' 203/203; lib test(memory_filter) 19/19; suite -p vantadb 3620/3620 (excluido tests/storage_guard.rs:100 -> FIND-1178, ajeno); fmt/clippy --all-targets -D warnings OK; docs gates OK. invariantes: sin clausula = sin filtro; intercepcion 0.4 antes de min_confidence; nodos no-memory pasan; FETCH no desactiva filtros. deuda: docs/wiki/modules/query.md con IQL_VERSION viejo (Low); pre-agregacion con filtros de memoria (analogo FIND-316d). queda_pendiente: ninguna.
 Próxima tarea si completa: FIND-1135
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1130 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1130
+Estado: completed
+Última acción: heap acotado + medición 57.58→13.61 ms
+Resultado: ✅
+Próxima acción: ninguna
+Contrato: index::flat + dimension_mismatch ✅
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1135 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1135
+Estado: completed
+Última acción: correcciones + tabla mecanismo→rg
+Resultado: ✅
+Próxima acción: ninguna
+Contrato: check-links 0; check-docs clear; gen-index --check 0; coverage 0 gaps
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1131 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1131 — min en un único espacio de similitud (cosine) entre ANN/refine y entre métricas
+Estado: completed
+Última acción: re-score cosine de los candidatos ANN cuando la métrica del índice ≠ Cosine + rango [0,1] consolidado en api::scores + docs IQL § ~ + tests por métrica. Review P2-01: APPROVE (vanta-review, contexto fresco).
+Resultado: OK
+Próxima acción: ninguna (handoff al orquestador).
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb -E "test(parser) or test(vector)" --locked --build-jobs 2 → 434/434 PASS (re-ejecutado por el revisor); fmt exit 0; clippy --all-targets -D warnings OK; validate-docs-coverage 0 gaps. evidencia: min se aplica sobre cosine en ANN y refine para toda métrica (src/physical_plan/vector.rs; src/api/scores.rs:69-85; src/parser/grammar.rs:107); el test Euclidean asegura distance_metric() == Euclidean antes de comparar. invariantes: path Cosine bit-idéntico; ANN sigue rankeando por la métrica del índice; min∈[0,1] (FIND-522); sin migración ni cambio del score público. deuda: executor.rs:201 conserva el rango literal (fuera de zona). queda_pendiente: ninguna.
+Próxima tarea si completa: FIND-1132
 === END RECITATION ===
 ~~~
