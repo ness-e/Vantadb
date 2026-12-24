@@ -41,9 +41,9 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1121 | 0 | `src/wal_sharded.rs`, `src/storage/engine/init.rs` | FIND-1052 (decidida), FIND-1118 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)'` + `--test durability_recovery` | `docs/dev/tasks/FIND-1121.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 | FIND-1123 | 0 | `src/storage/engine/txn.rs`, `tests/storage/crash_injection.rs`, `src/bin/crash_helper.rs` | FIND-1120 (misma matriz SyncMode) | `cargo nextest run --profile audit -p vantadb --test crash_injection --ignore-default-filter` + `-E 'test(txn_crash)' --ignore-default-filter` | `docs/dev/tasks/FIND-1123.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 | FIND-1126 | 0 | `src/node/vector_data.rs`, `docs/dev/reviews/` (revisión escrita) | — | `cargo nextest run --profile audit -p vantadb -E 'test(mmap_full) or test(similarity_mmap)'` | `docs/dev/tasks/FIND-1126.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| EGO-13 | 0 | `vantadb/native/src/lib.rs` | EGO-15 | `cargo check -p vantadb_native` + `node bench/bench-typed-vectors.mjs` | `docs/dev/tasks/EGO-13.md` | 2sem | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1122 | 1 | `src/storage/engine/init.rs` | FIND-1121 (mismo fichero) | `cargo nextest run -p vantadb --no-default-features --features fjall --test snapshot_certification` + wasm clippy | `docs/dev/tasks/FIND-1122.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1124 | 1 | `src/storage/engine/mod.rs`, `insert.rs`, `delete.rs`, `maintenance.rs` | FIND-1123 (tests crash-consistency antes del refactor) | `cargo bench -p vantadb --bench bench_concurrent` + `cargo nextest run --profile audit -p vantadb --test concurrency_primitives --test durability_recovery` | `docs/dev/tasks/FIND-1124.md` | 3d | 🟠 | 🟠 Media | 🟥 | ⬜ PENDING |
+| EGO-13 | 0 | `vantadb/native/src/lib.rs` | EGO-15 | `cargo check -p vantadb-node` + `node bench/bench-typed-vectors.mjs` | `docs/dev/tasks/EGO-13.md` | 2sem | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| FIND-1122 | 1 | `src/storage/engine/init.rs` | FIND-1121 (mismo fichero) | `cargo nextest run -p vantadb --no-default-features --features fjall --test snapshot_certification` + wasm clippy | `docs/dev/tasks/FIND-1122.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| FIND-1124 | 1 | `src/storage/engine/mod.rs`, `insert.rs`, `delete.rs`, `maintenance.rs` | FIND-1123 (tests crash-consistency antes del refactor) | `cargo bench -p vantadb --bench bench_concurrent` + `cargo nextest run --profile audit -p vantadb --test concurrency_primitives --test durability_recovery` | `docs/dev/tasks/FIND-1124.md` | 3d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no tocar) |
 | FIND-1127 | 1 | `src/index/graph/core.rs` | FIND-1124 (zona index) | `cargo nextest run --profile audit -p vantadb --test hnsw_recall_certification` + `--lib graph::tests` | `docs/dev/tasks/FIND-1127.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 | FIND-1128 | 1 | `src/index/search/nearest.rs`, `src/index/distance/mapper.rs` | CORE-01 | `cargo nextest run --profile audit -p vantadb -E 'test(/index::search|index::distance::mapper/)'` | `docs/dev/tasks/FIND-1128.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
 | FIND-1134 | 1 | `src/executor.rs` | FIND-1133 (mismas líneas: esta primero) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)'` + clippy + fmt | `docs/dev/tasks/FIND-1134.md` | 1d | 🟢 | 🟠 Media | 🟩 | ⬜ PENDING |
@@ -204,8 +204,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
   |---|---|---|---|
   | 🟠×🔴 | corrupción por atomicidad | tests `durability_recovery:279` | CI |
   | 🟡×🟠 | deadlock | respetar orden de locks | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | medir sección | pendiente | bench_concurrent |
-- **Notas:** `StorageEngine` ya es god struct (FIND-1153); 12 call sites de `acquire_insert_lock` (FIND-52). **SKILLS_CARGADAS:** `writing-plans`, `systematic-debugging`, `codebase-memory`, `campaign-executor`.
+- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | medir sección | ✅ hold = 97.8% HNSW insert, ~4% WAL, fsync ~0, floor 9 µs/op (FIND-1039) · bench baseline mixed_rw insert 224-574/s t1 (dispersión ±44% > techo ≤4%) | bench_concurrent | · 2 | decidir | ✅ no tocar: spec en `docs/dev/tasks/FIND-1124.md` (ADR-0037 (d) + FIND-1110 revertido) | ADR-0037 |
+- **Notas:** `StorageEngine` ya es god struct (FIND-1153); `acquire_insert_lock` con 12 call sites en FIND-52 (histórico; medido hoy: 30 no-test). **SKILLS_CARGADAS:** `writing-plans`, `systematic-debugging`, `codebase-memory`, `campaign-executor`.
 
 ### Task 9: FIND-1127 — Update de nodo en HNSW (vecinos huérfanos)
 
@@ -442,5 +442,44 @@ Resultado: OK
 Proxima accion: ninguna - handoff al orquestador (fila del plan y avance actualizados en este cierre).
 Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test crash_injection --ignore-default-filter --retries 0 -> 3/3; cargo nextest run --profile audit -p vantadb -E 'test(txn_crash)' --ignore-default-filter -> 2/2; fmt OK; clippy -p vantadb --all-targets -D warnings OK; lib vantadb 3130/3130. evidencia: el default-filter del profile audit excluye el target (.config/nextest.toml:91) y el -E se intersecta (:198-200): la forma literal corre 0 tests (medido, exit 4), por eso el contrato se declara con --ignore-default-filter. invariantes: Commit nunca antes del apply (RES-01); ack => Commit escrito; reopen siempre funciona; nunca exigir todo lo acked en Periodic/Never. deuda: oracle no distingue undo incompleto de WAL perdido sin acceso al WAL recuperado (documentado); Always: undo de delete in-flight indistinguible de commit durable; cobertura de la ventana probabilistica sin failpoints. queda_pendiente: ninguno.
 Proxima tarea si completa: FIND-1124
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1122 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1122
+Estado: completed
+Última acción: fail-closed + tests
+Resultado: ✅
+Próxima acción: ninguna
+Contrato: no-fs2 8/8; fs2 45/45; clippy wasm/host 0
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION EGO-13 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: EGO-13
+Estado: completed
+Última acción: docstring bulk-copy + bench re-medido
+Resultado: ✅
+Próxima acción: ninguna
+Contrato: cargo check -p vantadb-node ✅; vitest 89/89
+Próxima tarea si completa: 
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1124 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1124: acortar la sección crítica de insert_lock (medido) o spec con decisión razonada
+Estado: completed
+Última acción: Decisión medida de NO TOCAR documentada: hold = 97.8% HNSW insert (FIND-1039), granularidad rechazada (ADR-0037 (d)), optimización HNSW revertida (FIND-1110); candidatos restantes en storage/engine ≤1% estimado del hold. Premisa re-medida: 290 ocurrencias (fila: 213, stale). Bench bench_concurrent baseline registrado (mixed_rw t1 226.6 QPS, insert 471.4/s; ro t1 488.9; t16 3263.1). Review P2-01 vanta-review: ronda 1 changes-required (6 documentales) -> corregidos -> ronda 2 APPROVE (4 Low cerrados/declarados).
+Resultado: OK
+Próxima acción: ninguna: handoff al orquestador (fila del plan y Backlog actualizados en este cierre)
+Contrato: verificacion: cargo bench -p vantadb --bench bench_concurrent -> baseline registrado; cargo nextest run --profile audit -p vantadb --test concurrency_primitives --test durability_recovery --ignore-default-filter -> 15/15 passed (forma literal corre 0 tests de durability_recovery: .config/nextest.toml:53); fmt OK; clippy -p vantadb --all-targets -D warnings OK; docs coverage 0 gaps. evidencia: BENCHMARKS.md:1086-1129 (FIND-1039: 97.8% HNSW, ~4% WAL, fsync ~0, floor 9us/op); ADR-0037 decision (d); FIND-1110 +1.0% revertido. invariantes: ERR-010, ERR-014, FIND-222, FIND-651 quiesce, orden R-8, FairMutex no reentrante. deuda: ninguna nueva; techo de throughput en dominio engine/tuner (CPIndex::insert_hnsw). queda_pendiente: ninguna.
+Próxima tarea si completa: FIND-1125
 === END RECITATION ===
 ~~~
