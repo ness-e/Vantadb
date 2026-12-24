@@ -454,3 +454,9 @@ Plan `2026-09-10-fixes` (+budget) archivado: 6/6 ✅ en 3 waves secuenciales, 0 
 - **Premisas re-definidas por el Paso 0:** MGR-09, NOT-04, SCH-09, EGO-10, MGR-17, MGR-08, RES-16, FIND-1155/56/59/60/61/62/63/64/67/69 y EGO-13 (muchas filas tenían estado o cifras stale).
 - **Decisiones del owner (2026-12-22/23):** SCH-09 -> opción A (versionar el contenedor). Antes: ADR-0070 accepted, merge policy alias, Stranger Test al 0.10.0, mismo modelo para reviews con waiver.
 - **Retrospectiva Start/Stop/Continue:** **Start** - resolver un Gate D con el owner en el momento en que el subagente lo devuelve (SCH-09 pasó de bloqueada a cerrada en una decisión). **Stop** - dejar filas del plan sin sincronizar (GOV-05/MGR-11 hubo que reconciliarlas a mano). **Continue** - Paso 0 por fila antes de ejecutar y re-verificar cada contrato desde el orquestador. **Acción medible:** reintentos de verify/commit por tarea -> este plan: ~5 / 17 = 0,29; objetivo <= 0,1 declarando -ExpectAbsent de las filas del Backlog y archivando el task file en el mismo commit que su move.
+
+## Archivo del plan `2026-12-21-batch-03-storage-e-indices` (2026-12-24)
+
+- **Cierre:** 18 tareas -> 18 completadas con commit. Dos Gate D resueltos con el owner (SCH-09 contenedor v2) y varias decisiones medidas de no-tocar (FIND-1124, FIND-1125, FIND-1128, FIND-1129).
+- **Premisas re-definidas por el Paso 0:** MGR-23, EGO-13, FIND-1129, FIND-1133, FIND-1135 y otras.
+- **Retrospectiva Start/Stop/Continue:** **Start** - re-verificar cada contrato desde el orquestador aunque el subagente diga verde (descubrí exits 4 por default-filter y actionlint colgado). **Stop** - escribir contratos nextest con -E 'test(a) | test(b)' dentro de celdas de tabla (rompe el parser de columnas: usar or). **Continue** - Paso 0 antes de cada fila y review adversarial en contexto fresco. **Acción medible:** fallos de claim por formato de fila -> este plan 3; objetivo 0 en el siguiente corrigiendo pipes en Contratos.

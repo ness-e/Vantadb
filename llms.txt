@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-591 documentation pages; it deliberately omits the 780 task files,
+590 documentation pages; it deliberately omits the 780 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -271,7 +271,6 @@ is in docs/index.md in the repository.
 
 - [BND-08 — Checklist de publicación `vantadb-node` (para el humano)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/plans/artifacts/bnd-08-publish-checklist.md): Nota local vs CI: el tarball local incluye UN solo .node (win32-x64-msvc, el build de
 - [Baseline EGO v1: huecos declarados y matriz Ego↔VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/plans/2026-12-22-baseline-ego.md): Baseline EGO v1: matriz Ego↔VantaDB por fases A–G con filas reales del Backlog, huecos declarados re-medidos y contrato fijado en develop (0.10.0), no en el 0.8.0 publicado.
-- [Plan de ejecución: Batch 3/6 — storage, WAL e índices](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/plans/2026-12-21-batch-03-storage-e-indices.md): Tercer lote (18 tareas) del plan-batch: WAL/durabilidad (FIND-1120/21/22/23/26), locks (FIND-1124), índices (FIND-1125/27/28/29/30/31/32), executor (FIND-1133/34), corpus de bindings (FIND-1135), MGR-23 y EGO-13. Paso 0 verificado por subagente read-only por tarea.
 - [Plan de ejecución: Batch 4/6 — bindings, proxy y durabilidad](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/plans/2026-12-21-batch-04-bindings-proxy-y-durabilidad.md): Cuarto lote (18 tareas) del plan-batch: paridad de bindings (FIND-1136/37/38/39/40/41/42/43), vanta-proxy (FIND-1144/45/46), CI/bench (FIND-1147/48), docs (FIND-1149), Fjall/durabilidad (FIND-1150/52), sync_ext (FIND-1151) y god files (FIND-1153). Paso 0 verificado por subagente read-only por tarea.
 - [Plan de ejecución: Batch 5/6 — seguridad, docs y performance](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/plans/2026-12-21-batch-05-seguridad-docs-y-performance.md): Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155), docs/IQL (FIND-1156/57/58/59), bindings TS/Py (FIND-1160/61), MSRV (FIND-1162), WASM (FIND-1163), MCP (FIND-1164), proxy (FIND-1165), vanta-memory (FIND-1166), benches (FIND-1167), métricas (FIND-1168), CI (FIND-1169), adaptadores/providers (FIND-1170/71). Paso 0 verificado por subagente.
 - [Plan de ejecución: Batch 6/6 — residuales, repo y harness](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/plans/2026-12-21-batch-06-residuales-y-docs.md): Sexto y último lote (14 tareas) del plan-batch: repo/docs (FIND-1172/73), evals (FIND-207, MEMG-23), secretos (FIND-1065), harness H3-03/04/06/07, memoria MEMG-22, benchmarks FIND-314, MGR-15/18/20. Paso 0 verificado por subagente read-only por tarea.
