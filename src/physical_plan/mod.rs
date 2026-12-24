@@ -846,6 +846,19 @@ mod tests {
             crate::sdk::serialization::FIELD_CREATED_AT_MS.into(),
             FieldValue::Int(500),
         );
+        // FIND-1133: the memory-record view filters read these after the plan.
+        node.relational.insert(
+            crate::sdk::serialization::FIELD_NAMESPACE.into(),
+            FieldValue::String("ns".into()),
+        );
+        node.relational.insert(
+            crate::sdk::serialization::FIELD_QUARANTINED_AT_MS.into(),
+            FieldValue::Int(1),
+        );
+        node.relational.insert(
+            crate::sdk::serialization::FIELD_SUPERSEDED_BY.into(),
+            FieldValue::String("k2".into()),
+        );
         node.relational
             .insert("_owner_role".into(), FieldValue::String("admin".into()));
 
@@ -870,6 +883,9 @@ mod tests {
             crate::sdk::serialization::FIELD_VALID_AT_MS,
             crate::sdk::serialization::FIELD_INVALID_AT_MS,
             crate::sdk::serialization::FIELD_CREATED_AT_MS,
+            crate::sdk::serialization::FIELD_NAMESPACE,
+            crate::sdk::serialization::FIELD_QUARANTINED_AT_MS,
+            crate::sdk::serialization::FIELD_SUPERSEDED_BY,
         ] {
             assert!(
                 result.relational.contains_key(field),

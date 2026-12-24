@@ -1,5 +1,6 @@
 ---
 source: tests/logic/parser.rs
+assertion_line: 115
 expression: parsed
 ---
 Query {
@@ -50,4 +51,10 @@ Query {
     as_of_ms: None,
     limit: None,
     offset: None,
+    memory_filters: MemoryFilters {
+        valid_window: None,
+        min_confidence: None,
+        include_quarantined: None,
+        exclude_superseded: None,
+    },
 }

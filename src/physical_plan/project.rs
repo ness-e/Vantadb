@@ -14,12 +14,14 @@ pub(crate) const FIELD_OWNER_ROLE: &str = "_owner_role";
 /// System metadata that survives the projection (FIND-552).
 ///
 /// The post-plan filters — valid-time (`AS OF`, SCH-03 / ADR-046 §D3), the
-/// low-confidence `SemanticSummary` filter and the `ROLE` prune — read these
-/// fields **after** the physical plan has run, i.e. after `PhysicalProject`
-/// narrowed the row. Without this allowlist the projection would delete the
-/// very fields those filters depend on and they would silently degrade:
-/// "no metadata ⇒ always valid" / "no `type` ⇒ not a summary" / "no
-/// `_owner_role` ⇒ pruned".
+/// low-confidence `SemanticSummary` filter, the `ROLE` prune, and the
+/// memory-record view filters (FIND-1133: `VALID FROM/TO`, `MIN CONFIDENCE`,
+/// quarantine, supersession) — read these fields **after** the physical plan
+/// has run, i.e. after `PhysicalProject` narrowed the row. Without this
+/// allowlist the projection would delete the very fields those filters depend
+/// on and they would silently degrade: "no metadata ⇒ always valid" / "no
+/// `type` ⇒ not a summary" / "no `_owner_role` ⇒ pruned" / "no record marker ⇒
+/// no memory filter".
 ///
 /// Any new post-plan filter that reads a node field must add that field here.
 ///
@@ -29,6 +31,11 @@ pub(crate) const SYSTEM_METADATA_FIELDS: &[&str] = &[
     crate::sdk::serialization::FIELD_VALID_AT_MS,
     crate::sdk::serialization::FIELD_INVALID_AT_MS,
     crate::sdk::serialization::FIELD_CREATED_AT_MS,
+    // FIND-1133: the memory-record view filters read the record marker plus
+    // the quarantine/supersession stamps.
+    crate::sdk::serialization::FIELD_NAMESPACE,
+    crate::sdk::serialization::FIELD_QUARANTINED_AT_MS,
+    crate::sdk::serialization::FIELD_SUPERSEDED_BY,
     FIELD_TYPE,
     FIELD_OWNER_ROLE,
 ];

@@ -19,11 +19,12 @@ use super::lexer::{
     parse_u128_id, parse_u64_id, parse_vector_lit, string_literal, ws, RESERVED_KEYWORDS,
 };
 use super::{
-    iql_supports, IQL_VERSION_MIN_AGGREGATION, IQL_VERSION_MIN_AS_OF, IQL_VERSION_MIN_PAGINATION,
-    IQL_VERSION_MIN_PROFILE,
+    iql_supports, IQL_VERSION_MIN_AGGREGATION, IQL_VERSION_MIN_AS_OF,
+    IQL_VERSION_MIN_MEMORY_FILTERS, IQL_VERSION_MIN_PAGINATION, IQL_VERSION_MIN_PROFILE,
 };
 use crate::node::FieldValue;
 use crate::query::*;
+use crate::sdk::ValidWindow;
 use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
 
 /// Maximum nesting depth for `(SELECT ...)` subqueries in WHERE conditions
@@ -173,6 +174,135 @@ fn merge_as_of_clauses(
         )));
     }
     Ok(early.or(late))
+}
+
+/// Keyword at an identifier boundary (FIND-526 class): `VALID` must not match
+/// the prefix of `VALIDATED`, so a non-reserved alias keeps working. Same
+/// guard as `LIMIT`/`OFFSET`/`HAVING`.
+fn keyword<'a>(kw: &'static str) -> impl FnMut(&'a str) -> IResult<&'a str, &'a str> {
+    map(
+        ws(tuple((
+            tag::<&str, &str, nom::error::Error<&str>>(kw),
+            not(peek(nom::character::complete::satisfy(|c: char| {
+                c.is_alphanumeric() || c == '_'
+            }))),
+        ))),
+        |(matched, _)| matched,
+    )
+}
+
+/// Committed sub-clause failure (FIND-1133): once a clause keyword is consumed
+/// the rest of its sub-clause is required, and every failure is reported at
+/// the sub-clause start so the executor maps it to one stable message (same
+/// convention as `AS OF` / `LIMIT`).
+fn committed_clause<'a, T>(
+    clause_at: &'a str,
+    parsed: IResult<&'a str, T>,
+) -> Result<(&'a str, T), nom::Err<nom::error::Error<&'a str>>> {
+    parsed.map_err(|_| {
+        nom::Err::Failure(nom::error::Error::new(
+            clause_at,
+            nom::error::ErrorKind::Verify,
+        ))
+    })
+}
+
+/// `KEEP` (`true`) / `HIDE` (`false`) polarity of a quarantine/supersession
+/// filter.
+fn parse_keep_hide(i: &str) -> IResult<&str, bool> {
+    alt((
+        map(keyword("KEEP"), |_| true),
+        map(keyword("HIDE"), |_| false),
+    ))(i)
+}
+
+/// Parse the optional memory-record view filters (FIND-1133), version-gated by
+/// [`IQL_VERSION_MIN_MEMORY_FILTERS`].
+///
+/// One clause, canonical order, single use:
+/// `VALID FROM <from_ms> TO <to_ms>` · `MIN CONFIDENCE <score>` ·
+/// `KEEP|HIDE QUARANTINED` / `KEEP|HIDE SUPERSEDED` (each at most once, in any
+/// relative order).
+///
+/// Each sub-clause maps 1:1 to the SDK search/list request field of the same
+/// name ([`MemoryFilters`]): `VALID FROM a TO b` is the window **overlap**
+/// (`valid_at < b && invalid_at > a`), `MIN CONFIDENCE` is the per-request
+/// floor, and `KEEP`/`HIDE` are the two values of the boolean (the SDK default
+/// of `include_quarantined` is `false` = `HIDE`; of `exclude_superseded` is
+/// `false` = `KEEP`).
+///
+/// Strictness (same rule as `AS OF` / `LIMIT`): once a keyword is consumed the
+/// rest of its sub-clause is required and validated (`from < to`, confidence
+/// finite in `[0, 1]`) — a malformed clause is a parse error, never a silent
+/// filter drop. A duplicated or reordered sub-clause stays as trailing input
+/// and is rejected at the statement level.
+fn parse_memory_filters(mut i: &str) -> IResult<&str, MemoryFilters> {
+    if !iql_supports(IQL_VERSION_MIN_MEMORY_FILTERS) {
+        return Ok((i, MemoryFilters::default()));
+    }
+    let mut filters = MemoryFilters::default();
+
+    // VALID FROM <from_ms> TO <to_ms> — window overlap, never a point probe.
+    let clause_at = i;
+    if let Ok((rest, _)) = keyword("VALID")(i) {
+        let (rest, _) = committed_clause(clause_at, keyword("FROM")(rest))?;
+        let (rest, from_ms) = committed_clause(clause_at, ws(parse_u64_id)(rest))?;
+        let (rest, _) = committed_clause(clause_at, keyword("TO")(rest))?;
+        let (rest, to_ms) = committed_clause(clause_at, ws(parse_u64_id)(rest))?;
+        if from_ms >= to_ms {
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                clause_at,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        filters.valid_window = Some(ValidWindow { from_ms, to_ms });
+        i = rest;
+    }
+
+    // MIN CONFIDENCE <score>
+    let clause_at = i;
+    if let Ok((rest, _)) = keyword("MIN")(i) {
+        let (rest, _) = committed_clause(clause_at, keyword("CONFIDENCE")(rest))?;
+        let (rest, score) = committed_clause(clause_at, ws(parse_finite_f32)(rest))?;
+        if !(0.0..=1.0).contains(&score) {
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                clause_at,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        filters.min_confidence = Some(score);
+        i = rest;
+    }
+
+    // KEEP|HIDE QUARANTINED  /  KEEP|HIDE SUPERSEDED (each at most once, in any
+    // relative order). `include_quarantined`: SDK default false = HIDE.
+    // `exclude_superseded`: SDK default false = KEEP (the polarity flips).
+    loop {
+        let clause_at = i;
+        let Ok((rest, keep)) = parse_keep_hide(i) else {
+            break;
+        };
+        let (rest, noun) = committed_clause(
+            clause_at,
+            alt((keyword("QUARANTINED"), keyword("SUPERSEDED")))(rest),
+        )?;
+        let (slot, value) = if noun == "QUARANTINED" {
+            (&mut filters.include_quarantined, keep)
+        } else {
+            (&mut filters.exclude_superseded, !keep)
+        };
+        if slot.is_some() {
+            // A duplicated sub-clause would silently keep the first value.
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                clause_at,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        *slot = Some(value);
+        i = rest;
+    }
+
+    Ok((i, filters))
 }
 
 /// Parse one optional `LIMIT <n>` / `OFFSET <n>` clause (WIRE-12).
@@ -347,6 +477,9 @@ pub fn parse_query(i: &str) -> IResult<&str, Query> {
 
     let as_of_late_start = i;
     let (i, as_of_late) = parse_as_of_clause(i)?;
+    // Memory-record view filters (FIND-1133): after the late `AS OF`, before
+    // pagination. One clause, canonical order, single use.
+    let (i, memory_filters) = parse_memory_filters(i)?;
     let (i, (limit, offset)) = parse_pagination(i)?;
     let as_of_tail_start = i;
     let (i, as_of_tail) = parse_as_of_clause(i)?;
@@ -379,6 +512,7 @@ pub fn parse_query(i: &str) -> IResult<&str, Query> {
             as_of_ms,
             limit,
             offset,
+            memory_filters,
         },
     ))
 }
@@ -558,9 +692,10 @@ fn parse_subquery_condition_inner(i: &str, depth: usize) -> IResult<&str, Subque
     let (i, op) = ws(parse_rel_op)(i)?;
     let (i, _) = ws(tag("("))(i)?;
     let (i, subquery) = parse_select_depth(i, depth + 1)?;
-    // `AS OF` inside a subquery would be silently dropped (sub-plans carry no
-    // valid-time filter) — fail fast instead (SCH-03).
-    if subquery.as_of_ms.is_some() {
+    // `AS OF` / memory-record view filters inside a subquery would be silently
+    // dropped (sub-plans carry no valid-time filter and no memory view) — fail
+    // fast instead (SCH-03, FIND-1133).
+    if subquery.as_of_ms.is_some() || !subquery.memory_filters.is_empty() {
         return Err(nom::Err::Failure(nom::error::Error::new(
             i,
             nom::error::ErrorKind::Verify,
@@ -821,6 +956,10 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
 
     let as_of_late_start = i;
     let (i, as_of_late) = parse_as_of_clause(i)?;
+    // Memory-record view filters (FIND-1133): same position and strictness as
+    // on the FROM/MATCH surface (after the late `AS OF`, before pagination).
+    let memory_filters_at = i;
+    let (i, memory_filters) = parse_memory_filters(i)?;
     let (i, (limit, offset)) = parse_pagination(i)?;
     let as_of_tail_start = i;
     let (i, as_of_tail) = parse_as_of_clause(i)?;
@@ -846,6 +985,15 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
     if !aggregates.is_empty() && as_of_ms.is_some() {
         return Err(nom::Err::Failure(nom::error::Error::new(
             as_of_pos,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    // Same rule for the memory-record view filters (FIND-1133): they run
+    // post-plan, and an aggregate output is a synthetic row, not a memory
+    // record → the filter would be a silent no-op.
+    if !aggregates.is_empty() && !memory_filters.is_empty() {
+        return Err(nom::Err::Failure(nom::error::Error::new(
+            memory_filters_at,
             nom::error::ErrorKind::Fail,
         )));
     }
@@ -924,6 +1072,7 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
                 Vec::new()
             },
             having,
+            memory_filters,
         },
     ))
 }

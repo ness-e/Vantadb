@@ -16,4 +16,5 @@ mod common;
 mod executor;
 mod governor;
 mod joins;
+mod memory_filters;
 mod parser;

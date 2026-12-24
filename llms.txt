@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-591 documentation pages; it deliberately omits the 777 task files,
+591 documentation pages; it deliberately omits the 778 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -317,7 +317,7 @@ is in docs/index.md in the repository.
 - [Vanta Memory Engine — API Reference (`vanta-memory`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/VANTA_MEMORY.md): LLM-driven crate for agent memory: L0 capture, L1 extraction/dedup, L2 scenes, L3 persona, scoped recall, context engine (compression), offload, and wiki generation.
 - [VantaDB Error Handling Reference](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/ERROR_HANDLING.md): This is the canonical contract for how VantaDB surfaces errors across every
 - [VantaDB HTTP API](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/HTTP_API.md): Default: http://127.0.0.1:8080
-- [VantaDB IQL Reference](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/IQL.md): The parser implements IQL version 4 (adds the AS OF valid-time clause, LIMIT/OFFSET pagination, and COUNT/SUM/GROUP BY aggregation). The version is exposed as IQL_VERSION
+- [VantaDB IQL Reference](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/IQL.md): The parser implements IQL version 5 (AS OF valid-time clause, LIMIT/OFFSET pagination, COUNT/SUM/GROUP BY aggregation, and the memory-record view filters valid_window/min_confidence/quarantine/supersession). The version is exposed as IQL_VERSION
 - [VantaDB Model Context Protocol (MCP) Server](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/MCP.md): Current MCP implementation version: 0.10.0
 - [Versioning & Stability Policy](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/VERSIONING.md): VantaDB follows Semantic Versioning with the standard
 - [WAL Integrity — tamper-evident hash-chain](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/WAL_INTEGRITY.md): Hash-chain per WAL record (VER-01): detects altered, removed or reordered frames with exact position; documented limits (suffix truncation, consistent rewrite, archived segments) and on-demand detection via vanta-cli verify, the Rust SDK (Embedded::verify_wal_chain) and the MCP wal_verify tool

@@ -7,8 +7,8 @@ use crate::error::{ChainedError, Error, Result};
 use crate::node::{UnifiedNode, VectorRepresentations};
 use crate::parser::parse_statement;
 use crate::query::{
-    DeleteStatement, InsertMessageStatement, InsertStatement, LogicalOperator, LogicalPlan, Query,
-    RelateStatement, SelectStatement, Statement, UpdateStatement,
+    DeleteStatement, InsertMessageStatement, InsertStatement, LogicalOperator, LogicalPlan,
+    MemoryFilters, Query, RelateStatement, SelectStatement, Statement, UpdateStatement,
 };
 use crate::storage::StorageEngine;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -184,6 +184,17 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
             if head.starts_with("SIGUE") {
                 return "malformed SIGUE traversal clause: expected `SIGUE <min>..<max> \"<label>\"` with min <= max and both depths in range".to_string();
             }
+            // FIND-1133: a present memory-filter keyword commits — a malformed
+            // window/confidence/polarity is reported, never silently dropped.
+            if head.starts_with("VALID") {
+                return "invalid valid-time window: expected `VALID FROM <from_ms> TO <to_ms>` with from_ms < to_ms".to_string();
+            }
+            if head.starts_with("MIN CONFIDENCE") {
+                return "invalid min confidence: expected `MIN CONFIDENCE <score>` with score in [0.0, 1.0]".to_string();
+            }
+            if head.starts_with("KEEP") || head.starts_with("HIDE") {
+                return "malformed or duplicated memory filter: expected `KEEP|HIDE QUARANTINED` or `KEEP|HIDE SUPERSEDED`".to_string();
+            }
             // FIND-522: `min` is a cosine-similarity threshold — outside
             // [0, 1] it can never (or always) match, silently.
             if head.starts_with("min") {
@@ -217,6 +228,15 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
             }
             if head.starts_with("SELECT") {
                 return "cannot mix plain fields and aggregate functions in SELECT; group keys come from GROUP BY".to_string();
+            }
+            // FIND-1133: the memory-record view filters run post-plan, over
+            // synthetic aggregate rows → loud rejection (same rule as AS OF).
+            if head.starts_with("VALID")
+                || head.starts_with("MIN CONFIDENCE")
+                || head.starts_with("KEEP")
+                || head.starts_with("HIDE")
+            {
+                return "memory filters are not supported with aggregation queries".to_string();
             }
             return "invalid aggregation syntax".to_string();
         }
@@ -456,18 +476,20 @@ impl<'a> Executor<'a> {
     /// post-processing.
     fn execute_select(&self, select: SelectStatement) -> Result<ExecutionResult> {
         let as_of_ms = select.as_of_ms;
+        let memory_filters = select.memory_filters;
         let plan = select.into_logical_plan();
         let nodes = self.execute_plan(plan)?;
-        Ok(Self::finish_read(nodes, as_of_ms))
+        Ok(Self::finish_read(nodes, as_of_ms, memory_filters))
     }
 
     /// QUERY path: logical plan → Volcano execution → shared read
     /// post-processing.
     fn execute_query(&self, query: Query) -> Result<ExecutionResult> {
         let as_of_ms = query.as_of_ms;
+        let memory_filters = query.memory_filters;
         let plan = query.into_logical_plan();
         let nodes = self.execute_plan(plan)?;
-        Ok(Self::finish_read(nodes, as_of_ms))
+        Ok(Self::finish_read(nodes, as_of_ms, memory_filters))
     }
 
     /// The one post-plan pipeline every read spelling shares (FIND-1134:
@@ -479,9 +501,14 @@ impl<'a> Executor<'a> {
     /// the valid-time filter, exactly as `QUERY` always did. A summary that is
     /// both low-confidence and outside its `AS OF` window is reported by the
     /// interception warning instead of being dropped silently by time.
-    fn finish_read(nodes: Vec<UnifiedNode>, as_of_ms: Option<u64>) -> ExecutionResult {
+    fn finish_read(
+        nodes: Vec<UnifiedNode>,
+        as_of_ms: Option<u64>,
+        memory_filters: MemoryFilters,
+    ) -> ExecutionResult {
         let nodes = Self::filter_low_confidence_summaries(nodes);
         let nodes = Self::filter_valid_at(nodes, as_of_ms);
+        let nodes = Self::filter_memory_view(nodes, memory_filters);
         ExecutionResult::Read(nodes)
     }
 
@@ -558,6 +585,103 @@ impl<'a> Executor<'a> {
         };
         let invalid_at = u64_field(node, crate::sdk::serialization::FIELD_INVALID_AT_MS);
         valid_at <= t_ms && invalid_at.is_none_or(|invalid| invalid > t_ms)
+    }
+
+    /// Memory-record view filters for IQL (FIND-1133): the exact predicates of
+    /// the SDK search/list surface (`src/sdk/search/page.rs:443-489`,
+    /// `src/sdk/api/namespaces.rs:203-234`). `MemoryFilters::default()` = no
+    /// filter (early return, zero cost on the default path).
+    fn filter_memory_view(nodes: Vec<UnifiedNode>, filters: MemoryFilters) -> Vec<UnifiedNode> {
+        if filters.is_empty() {
+            return nodes;
+        }
+        // The supersession predicate compares the record's window end against
+        // "now": read ONCE per query, exactly like the SDK assembly does.
+        let supersession_ref_ms =
+            (filters.exclude_superseded == Some(true)).then(crate::sdk::serialization::now_ms);
+        nodes
+            .into_iter()
+            .filter(|node| Self::memory_view_keeps(node, &filters, supersession_ref_ms))
+            .collect()
+    }
+
+    /// One node against the four SDK filters, reading the same stored fields as
+    /// the SDK reader (`record_from_node`) with the same ADR-046 §D7
+    /// normalization:
+    ///
+    /// - the record marker is `__vanta_namespace` (every memory record has it,
+    ///   a plain graph node does not) → a plain node passes: it carries no
+    ///   memory lifecycle state, the same rule `AS OF` documents;
+    /// - `valid_at` = `__vanta_valid_at_ms` when set (non-zero), else
+    ///   `__vanta_created_at_ms` (`0` is the v1 "unset" sentinel);
+    /// - `confidence` = the node header value for a v2 record (it carries
+    ///   `__vanta_valid_at_ms`), else `D_a` = 1.0 (v1 records ignore the legacy
+    ///   header value).
+    ///
+    /// A field-level predicate instead of a `MemoryRecord`: the projection
+    /// (`PhysicalProject`) keeps only `SYSTEM_METADATA_FIELDS` after the plan,
+    /// so the fields read here are exactly the ones added there
+    /// (`src/physical_plan/project.rs`) — materializing the full record would
+    /// force `payload`/`key`/`version` through every projection for no gain.
+    fn memory_view_keeps(
+        node: &UnifiedNode,
+        filters: &MemoryFilters,
+        supersession_ref_ms: Option<u64>,
+    ) -> bool {
+        use crate::node::AccessStats;
+        use crate::sdk::serialization as ser;
+
+        let u64_field = |field: &str| match node.relational.get(field) {
+            Some(crate::node::FieldValue::Int(value)) if *value >= 0 => Some(*value as u64),
+            _ => None,
+        };
+        let string_field = |field: &str| {
+            matches!(
+                node.relational.get(field),
+                Some(crate::node::FieldValue::String(_))
+            )
+        };
+        if !string_field(ser::FIELD_NAMESPACE) {
+            return true;
+        }
+        let valid_at = u64_field(ser::FIELD_VALID_AT_MS)
+            .filter(|value| *value > 0)
+            .or_else(|| u64_field(ser::FIELD_CREATED_AT_MS))
+            .unwrap_or(0);
+        let invalid_at = u64_field(ser::FIELD_INVALID_AT_MS);
+
+        if let Some(window) = filters.valid_window {
+            // Same half-open overlap as `MemoryRecord::validity_overlaps`.
+            let overlaps = valid_at < window.to_ms
+                && invalid_at.is_none_or(|invalid| invalid > window.from_ms);
+            if !overlaps {
+                return false;
+            }
+        }
+        if filters.include_quarantined == Some(false)
+            && u64_field(ser::FIELD_QUARANTINED_AT_MS).is_some()
+        {
+            return false;
+        }
+        if let Some(ref_ms) = supersession_ref_ms {
+            // Same predicate as the SDK assembly: superseded, or window ended.
+            if string_field(ser::FIELD_SUPERSEDED_BY)
+                || invalid_at.is_some_and(|invalid| invalid <= ref_ms)
+            {
+                return false;
+            }
+        }
+        if let Some(min_confidence) = filters.min_confidence {
+            let confidence = if node.relational.contains_key(ser::FIELD_VALID_AT_MS) {
+                node.confidence_score()
+            } else {
+                1.0
+            };
+            if confidence < min_confidence {
+                return false;
+            }
+        }
+        true
     }
 
     /// INSERT path: builds a Hot node from fields + vector/embed logic, then stores it.
@@ -1412,6 +1536,211 @@ mod tests {
         );
         assert_eq!(read_ids(&ex, "SELECT * FROM Ns AS OF 500"), vec![7]);
         assert_eq!(read_ids(&ex, "SELECT * FROM Ns"), vec![7]);
+    }
+
+    // ── FIND-1133: memory-record view filters ───────────────────────────
+
+    /// Node shaped like a memory record (`record_from_node` requires the
+    /// namespace/key/payload/created/updated/version fields). `v2` writes
+    /// `FIELD_VALID_AT_MS`; a v1 record omits it (on read, confidence
+    /// normalizes to `D_a` and valid_at falls back to created_at).
+    #[allow(clippy::too_many_arguments)] // one flat fixture, documented per field
+    fn insert_memory_node(
+        storage: &StorageEngine,
+        id: u128,
+        node_type: &str,
+        v2: bool,
+        valid_at_ms: u64,
+        invalid_at_ms: Option<u64>,
+        confidence: f32,
+        quarantined: bool,
+        superseded_by: Option<&str>,
+    ) {
+        use crate::sdk::serialization as ser;
+        let mut node = UnifiedNode::new(id);
+        node.set_field("type", FieldValue::String(node_type.to_string()));
+        node.set_field(ser::FIELD_NAMESPACE, FieldValue::String("Ns".into()));
+        node.set_field(ser::FIELD_KEY, FieldValue::String(format!("k{id}")));
+        node.set_field(ser::FIELD_PAYLOAD, FieldValue::String("payload".into()));
+        node.set_field(ser::FIELD_CREATED_AT_MS, FieldValue::Int(1000));
+        node.set_field(ser::FIELD_UPDATED_AT_MS, FieldValue::Int(1000));
+        node.set_field(ser::FIELD_VERSION, FieldValue::Int(1));
+        if v2 {
+            node.set_field(ser::FIELD_VALID_AT_MS, FieldValue::Int(valid_at_ms as i64));
+        }
+        if let Some(invalid) = invalid_at_ms {
+            node.set_field(ser::FIELD_INVALID_AT_MS, FieldValue::Int(invalid as i64));
+        }
+        if quarantined {
+            node.set_field(ser::FIELD_QUARANTINED_AT_MS, FieldValue::Int(1));
+        }
+        if let Some(by) = superseded_by {
+            node.set_field(ser::FIELD_SUPERSEDED_BY, FieldValue::String(by.to_string()));
+        }
+        node.confidence_score = confidence;
+        storage.insert(&node).expect("insert memory node");
+    }
+
+    /// `MIN CONFIDENCE` is a per-request floor: it never replaces the fixed
+    /// `0.4` `SemanticSummary` interception, which runs first and warns.
+    #[test]
+    fn memory_filters_min_confidence_does_not_replace_the_summary_interception() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(
+            &storage,
+            1,
+            "SemanticSummary",
+            true,
+            1000,
+            None,
+            0.1,
+            false,
+            None,
+        );
+        insert_memory_node(&storage, 2, "Doc", true, 1000, None, 0.1, false, None);
+        let ex = Executor::new(&storage);
+
+        // 0.1 >= 0.05, so the floor alone would keep both …
+        assert_eq!(
+            read_ids(&ex, "FROM SemanticSummary MIN CONFIDENCE 0.05"),
+            Vec::<u128>::new(),
+            "the summary interception keeps its own policy"
+        );
+        assert_eq!(read_ids(&ex, "FROM Doc MIN CONFIDENCE 0.05"), vec![2]);
+        // … and the floor does narrow real records.
+        assert_eq!(
+            read_ids(&ex, "FROM Doc MIN CONFIDENCE 0.5"),
+            Vec::<u128>::new()
+        );
+    }
+
+    /// The filter reads the SDK's own normalization: a v1 record has no
+    /// `FIELD_VALID_AT_MS`, so its confidence is `D_a` = 1.0 (the legacy
+    /// header value is ignored). A field-level re-implementation would read
+    /// `confidence_score` and wrongly drop it.
+    #[test]
+    fn memory_filters_read_v1_confidence_like_the_sdk() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", false, 1000, None, 0.1, false, None);
+        let ex = Executor::new(&storage);
+        assert_eq!(read_ids(&ex, "FROM Ns MIN CONFIDENCE 0.9"), vec![1]);
+    }
+
+    /// `VALID FROM a TO b` is the half-open **overlap** (never containment),
+    /// and a v1 record falls back to `created_at` as its validity start.
+    #[test]
+    fn memory_filters_valid_window_is_overlap_and_uses_created_at_for_v1() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", true, 1000, Some(2000), 1.0, false, None);
+        insert_memory_node(&storage, 2, "Ns", false, 1000, None, 1.0, false, None);
+        let ex = Executor::new(&storage);
+
+        // A window inside the record matches (overlap, not containment).
+        assert_eq!(read_ids(&ex, "FROM Ns VALID FROM 1500 TO 1600"), vec![1, 2]);
+        // A window that only touches the end still overlaps (half-open).
+        assert_eq!(read_ids(&ex, "FROM Ns VALID FROM 1999 TO 2000"), vec![1, 2]);
+        // Past the end: node 1 is out, node 2 (open-ended) stays.
+        assert_eq!(read_ids(&ex, "FROM Ns VALID FROM 2001 TO 3000"), vec![2]);
+        // v1 valid_at is created_at (1000), not epoch.
+        assert_eq!(
+            read_ids(&ex, "FROM Ns VALID FROM 500 TO 900"),
+            Vec::<u128>::new()
+        );
+    }
+
+    /// The two boolean views: `HIDE`/`KEEP` map to the SDK values, including
+    /// the `invalid_at <= now` arm of `exclude_superseded` (pinned separately
+    /// from the supersession link) .
+    #[test]
+    fn memory_filters_quarantine_and_supersession_views() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", true, 1000, None, 1.0, false, None);
+        insert_memory_node(&storage, 2, "Ns", true, 1000, None, 1.0, true, None);
+        insert_memory_node(
+            &storage,
+            3,
+            "Ns",
+            true,
+            1000,
+            Some(1500),
+            1.0,
+            false,
+            Some("k1"),
+        );
+        // Ended window WITHOUT a supersession link (soft forget) …
+        insert_memory_node(&storage, 4, "Ns", true, 1000, Some(1500), 1.0, false, None);
+        // … and an open-ended future window (must not be dropped).
+        insert_memory_node(
+            &storage,
+            5,
+            "Ns",
+            true,
+            1000,
+            Some(4_000_000_000_000),
+            1.0,
+            false,
+            None,
+        );
+        let ex = Executor::new(&storage);
+
+        // Default: no filter (the IQL default is unchanged).
+        assert_eq!(read_ids(&ex, "FROM Ns"), vec![1, 2, 3, 4, 5]);
+        // HIDE QUARANTINED = the SDK default (`include_quarantined: false`).
+        assert_eq!(read_ids(&ex, "FROM Ns HIDE QUARANTINED"), vec![1, 3, 4, 5]);
+        // HIDE SUPERSEDED: 3 is superseded AND ended, 4 is only ended, 5 is
+        // neither (its window end is in the future).
+        assert_eq!(read_ids(&ex, "FROM Ns HIDE SUPERSEDED"), vec![1, 2, 5]);
+        // KEEP SUPERSEDED = the SDK default (`exclude_superseded: false`).
+        assert_eq!(
+            read_ids(&ex, "FROM Ns KEEP SUPERSEDED"),
+            vec![1, 2, 3, 4, 5]
+        );
+    }
+
+    /// A node that is not a memory record carries no memory lifecycle state:
+    /// every filter passes it (the same rule `AS OF` documents).
+    #[test]
+    fn memory_filters_pass_plain_graph_nodes() {
+        let (storage, _dir) = setup_storage();
+        let mut plain = UnifiedNode::new(9);
+        plain.set_field("type", FieldValue::String("Ns".into()));
+        storage.insert(&plain).expect("insert plain node");
+        let ex = Executor::new(&storage);
+        assert_eq!(
+            read_ids(
+                &ex,
+                "FROM Ns VALID FROM 1 TO 2 MIN CONFIDENCE 1 HIDE QUARANTINED HIDE SUPERSEDED"
+            ),
+            vec![9]
+        );
+    }
+
+    /// The projection must not silently disable the filters (FIND-552 class):
+    /// the fields they read survive `PhysicalProject`.
+    #[test]
+    fn memory_filters_still_apply_when_the_query_projects_fields() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", true, 1000, None, 0.9, false, None);
+        insert_memory_node(&storage, 2, "Ns", true, 1000, None, 0.9, true, None);
+        insert_memory_node(&storage, 3, "Ns", true, 1000, None, 0.1, false, None);
+        insert_memory_node(&storage, 4, "Ns", true, 5000, None, 0.9, false, None);
+        let ex = Executor::new(&storage);
+
+        assert_eq!(
+            read_ids(&ex, "FROM Ns FETCH text HIDE QUARANTINED"),
+            vec![1, 3, 4],
+            "the record marker + quarantine stamp must survive the projection"
+        );
+        assert_eq!(
+            read_ids(&ex, "FROM Ns FETCH text MIN CONFIDENCE 0.5"),
+            vec![1, 2, 4],
+            "the confidence normalization must survive the projection"
+        );
+        assert_eq!(
+            read_ids(&ex, "FROM Ns FETCH text VALID FROM 999 TO 1001"),
+            vec![1, 2, 3],
+            "the validity window must survive the projection"
+        );
     }
 
     // ── execute_hybrid: FIND-552 — la proyeccion no puede anular los
@@ -2835,6 +3164,7 @@ mod tests {
             group_by: None,
             group_by_fields: vec![],
             having: vec![],
+            memory_filters: crate::query::MemoryFilters::default(),
         });
         let result = ex.execute_statement(select).unwrap();
         match result {
@@ -2871,6 +3201,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: crate::query::MemoryFilters::default(),
         });
         let result = ex.execute_statement(query).unwrap();
         match result {

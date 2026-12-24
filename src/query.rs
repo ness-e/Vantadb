@@ -4,6 +4,7 @@
 //! related types that represent parsed queries before execution.
 
 use crate::node::FieldValue;
+use crate::sdk::ValidWindow;
 use crate::search_profile::SearchProfileConfig;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -106,6 +107,56 @@ pub struct InsertMessageStatement {
     pub thread_id: u128,
 }
 
+/// Memory-record view filters (FIND-1133): the IQL spelling of the SDK
+/// search/list request fields of the same names.
+///
+/// Every field is `Option` because **absent means no filter** (the IQL default
+/// stays unchanged): `Some` reproduces exactly the SDK semantics, defined once
+/// in `src/sdk/search/page.rs` (search) and `src/sdk/api/namespaces.rs` (list):
+///
+/// - [`Self::valid_window`] is an interval **overlap** (`[valid_at, invalid_at)`
+///   intersects `[from, to)`), never a point-in-time probe: two `AS OF` probes
+///   are not equivalent (a record whose window falls strictly between the
+///   probes is missed by both).
+/// - [`Self::min_confidence`] is the per-request confidence floor. It does
+///   **not** replace the fixed `0.4` `SemanticSummary` interception of the
+///   executor.
+/// - [`Self::include_quarantined`] maps to `include_quarantined`: the SDK
+///   default is `false`, which **excludes** quarantined records.
+/// - [`Self::exclude_superseded`] maps to `exclude_superseded`: the SDK
+///   default is `false`, which **keeps** superseded records.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct MemoryFilters {
+    /// Valid-time window overlap `[from_ms, to_ms)` (half-open; `from < to` is
+    /// enforced at parse time). `None` = no temporal filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_window: Option<ValidWindow>,
+    /// Confidence floor: keep records whose stored `confidence` is `>=` this
+    /// value (finite, within `[0, 1]`). `None` = no floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_confidence: Option<f32>,
+    /// `Some(false)` excludes quarantined records (the SDK default);
+    /// `Some(true)` keeps them (the SDK opt-in); `None` = no filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_quarantined: Option<bool>,
+    /// `Some(true)` drops superseded records and records whose validity window
+    /// ended at or before now (the SDK opt-in); `Some(false)` keeps them (the
+    /// SDK default); `None` = no filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_superseded: Option<bool>,
+}
+
+impl MemoryFilters {
+    /// True when no filter is set (the clause was absent): the executor's
+    /// early return and the serde skip that keeps the AST JSON unchanged.
+    pub fn is_empty(&self) -> bool {
+        self.valid_window.is_none()
+            && self.min_confidence.is_none()
+            && self.include_quarantined.is_none()
+            && self.exclude_superseded.is_none()
+    }
+}
+
 /// A parsed query with optional traversal, filters, ranking, and projection.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Query {
@@ -143,6 +194,12 @@ pub struct Query {
     /// with `limit`. `None` = no skip (an explicit `0` is a no-op and emits no
     /// plan operator).
     pub offset: Option<usize>,
+    /// Optional memory-record view filters (FIND-1133): valid-time window
+    /// overlap, confidence floor, quarantine and supersession view.
+    /// [`MemoryFilters::default()`] = no filter (unchanged behaviour): the
+    /// filters are applied after the plan, exactly like `as_of_ms`.
+    #[serde(default, skip_serializing_if = "MemoryFilters::is_empty")]
+    pub memory_filters: MemoryFilters,
 }
 
 /// Graph traversal specification.
@@ -314,6 +371,11 @@ pub struct SelectStatement {
     /// `WHERE`). Empty = no filter. Parser requires a non-empty
     /// `aggregates` list and a known output/group field per condition.
     pub having: Vec<Condition>,
+    /// Optional memory-record view filters (FIND-1133): same semantics as in
+    /// [`Query::memory_filters`]. Rejected with aggregation at parse time
+    /// (the filters run post-plan over synthetic rows, a silent no-op).
+    #[serde(default, skip_serializing_if = "MemoryFilters::is_empty")]
+    pub memory_filters: MemoryFilters,
 }
 
 impl SelectStatement {
@@ -822,6 +884,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: MemoryFilters::default(),
         };
         assert_eq!(q.from_entity, "Node");
         assert!(q.traversal.is_none());
@@ -849,6 +912,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: MemoryFilters::default(),
         };
         assert_eq!(q.traversal.as_ref().unwrap().min_depth, 1);
         assert_eq!(q.traversal.as_ref().unwrap().max_depth, 3);
@@ -872,6 +936,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: MemoryFilters::default(),
         };
         let plan = q.into_logical_plan();
         assert_eq!(plan.operators.len(), 1);
@@ -904,6 +969,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: MemoryFilters::default(),
         };
         let plan = q.into_logical_plan();
         assert_eq!(plan.operators.len(), 2);
@@ -931,6 +997,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: MemoryFilters::default(),
         };
         let plan = q.into_logical_plan();
         let ops: Vec<&str> = plan
@@ -1046,6 +1113,7 @@ mod tests {
             as_of_ms: None,
             limit,
             offset,
+            memory_filters: MemoryFilters::default(),
         }
     }
 
@@ -1148,6 +1216,7 @@ mod tests {
             group_by: group_by.map(String::from),
             group_by_fields: vec![],
             having: vec![],
+            memory_filters: MemoryFilters::default(),
         }
     }
 

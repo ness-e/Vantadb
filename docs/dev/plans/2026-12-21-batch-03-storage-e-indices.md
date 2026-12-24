@@ -49,8 +49,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1134 | 1 | `src/executor.rs` | FIND-1133 (mismas líneas: esta primero) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)'` + clippy + fmt | `docs/dev/tasks/FIND-1134.md` | 1d | 🟢 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | FIND-1125 | 2 | `src/physical_plan/vector.rs` | FIND-1124 | `cargo bench -p vantadb --bench bench_concurrent` + `--bench hnsw_recall_ef` + `cargo nextest run --profile audit -p vantadb --lib physical_plan index::search` | `docs/dev/tasks/FIND-1125.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no tocar en la fila; acortamiento real → FIND-1179 con GO) |
 | FIND-1129 | 2 | `src/index/search/alternate.rs` | FIND-1046 (cerrada) | `cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)'` + `cargo build --release --bench ivf_bench -j 1` | `docs/dev/tasks/FIND-1129.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED (decisión medida: rebuild perezoso; métrica IVF √n+1 y roundtrip SparseDot) |
-| FIND-1130 | 2 | `src/index/flat.rs` | FIND-1125 (zona index) | `cargo nextest run --profile audit -p vantadb --lib index::flat --test dimension_mismatch` | `docs/dev/tasks/FIND-1130.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1133 | 2 | `src/parser/grammar.rs`, `src/parser/mod.rs`, `src/query.rs` | FIND-1134 (mismas líneas en executor) | `cargo nextest run --profile audit -p vantadb --test logic` + `-E 'test(parser)'` | `docs/dev/tasks/FIND-1133.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1130 | 2 | `src/index/flat.rs` | FIND-1125 (zona index) | `cargo nextest run --profile audit -p vantadb --lib index::flat --test dimension_mismatch` | `docs/dev/tasks/FIND-1130.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⏳ EN PROGRESO |
+| FIND-1133 | 2 | `src/parser/grammar.rs`, `src/parser/mod.rs`, `src/query.rs` | FIND-1134 (mismas líneas en executor) | `cargo nextest run --profile audit -p vantadb --test logic` + `-E 'test(parser)'` | `docs/dev/tasks/FIND-1133.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1135 | 2 | `docs/**` (corpus de mecanismos) | FIND-1136 (mutua; dirección elegida 1135→1136 en Plan 4) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check && node scripts/docs/check-doc-examples.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/FIND-1135.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
 | FIND-1131 | 3 | `src/physical_plan/vector.rs` | FIND-1125, FIND-522 | `cargo nextest run --profile audit -p vantadb -E "test(parser) or test(vector)" --locked --build-jobs 2` | `docs/dev/tasks/FIND-1131.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | FIND-1132 | 4 | `src/physical_plan/vector.rs` | FIND-1131 (mismo fichero) | `cargo nextest run --profile audit -p vantadb --test dimension_mismatch` + `--lib -E 'test(vector)'` | `docs/dev/tasks/FIND-1132.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
@@ -559,5 +559,18 @@ Resultado: OK
 Próxima acción: ninguna: handoff al orquestador
 Contrato: verificación: cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)' -> 56/56; cargo build --release --bench ivf_bench -j 1 -> OK; clippy -p vantadb --all-targets -D warnings OK; fmt OK. evidencia: BENCHMARKS.md §14 (IVF 1er query 1355-1413 ms vs p50 133-210 µs; SCANN 17.4-19.6 ms vs 4189-4254 µs; recall@10 IVF 0.343 / SCANN 0.956-0.973); ivf.rs tag 0/1/2 roundtrip + tag desconocido -> None. invariantes: formato on-disk intacto; lectores frescos no bloquean (FIND-1046); IVF read-only tras build. deuda: FIND-1180 (alloc SCANN); unificación del tag del header exterior (bytes.rs, fuera de zona); bounds SQ8 sin re-cuantizar (limitación declarada). queda_pendiente: ninguna.
 Próxima tarea si completa: FIND-1130
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1133 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1133: filtros del SDK en IQL (valid_window, min_confidence, include_quarantined, exclude_superseded)
+Estado: completed
+Última acción: Cláusula IQL VALID FROM/TO, MIN CONFIDENCE, KEEP|HIDE QUARANTINED|SUPERSEDED (IQL v5) con MemoryFilters en el AST; executor filter_memory_view equivalente a search/list del SDK; 7 tests de equivalencia; doc IQL.md + tabla de diferencias; review P2-01 vanta-review ronda 1 REQUEST CHANGES -> fixes -> ronda 2 APPROVE; commit local.
+Resultado: OK
+Próxima acción: ninguna: handoff al orquestador
+Contrato: verificación: cargo nextest run --profile audit -p vantadb --test logic_suite -> 35/35 (el target literal `logic` no existe: es `logic_suite`); -E 'test(parser)' -> 203/203; lib test(memory_filter) -> 19/19; suite -p vantadb 3620/3620 (excluido tests/storage_guard.rs:100 -> FIND-1178); fmt/clippy OK; docs gates OK. evidencia: tests/logic/memory_filters.rs (db.list vs db.query por filtro); src/executor.rs memory_view_keeps (overlap half-open, confianza v1/v2, cuarentena, supersesión invalid_at <= now). invariantes: sin cláusula = sin filtro; intercepción 0.4 antes de min_confidence; nodos no-memory pasan; FETCH no desactiva filtros. deuda: docs/wiki/modules/query.md con IQL_VERSION viejo (Low); pre-agregación con filtros de memoria (análogo FIND-316d). queda_pendiente: ninguna.
+Próxima tarea si completa: FIND-1135
 === END RECITATION ===
 ~~~
