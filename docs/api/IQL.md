@@ -374,8 +374,8 @@ read it before mixing the two in one application (FIND-565).
 |---|---|---|
 | `as_of_ms` | `AS OF <unix-ms>` | Equivalent when `valid_at_ms` is set. Caveat: with no `valid_at_ms` the SDK treats the record as valid from epoch, while IQL falls back to `__vanta_created_at_ms` — an `AS OF` earlier than the creation time discards the row. |
 | `valid_window` (range) | none (point-in-time only) | IQL cannot express interval **overlap** with a window. Two `AS OF` probes are **not** equivalent: a record whose validity falls strictly between the probes is missed by both. Filter in the client. |
-| `confidence_threshold` (config) | none | The configurable abstention bar is **not** applied by IQL. The only confidence rule is the fixed `0.4` drop of `SemanticSummary` records — and only on the `FROM`/`MATCH` spelling; `SELECT` applies no confidence rule at all. |
-| `min_confidence` | none | No requested confidence threshold is applied. If you also use `FROM`/`MATCH`, the fixed `0.4` `SemanticSummary` drop above still applies; `SELECT` has no confidence rule. |
+| `confidence_threshold` (config) | none | The configurable abstention bar is **not** applied by IQL. The only confidence rule is the fixed `0.4` interception of `SemanticSummary` records, applied identically on every read spelling (`SELECT` and `FROM`/`MATCH`) — an intercepted record is dropped with a warning. |
+| `min_confidence` | none | No requested confidence threshold is applied. The fixed `0.4` `SemanticSummary` interception above still applies, on both spellings. |
 | `include_quarantined` (default `false` → exclude) | none | **IQL does not know about quarantine**: a record in quarantine is returned by `db.query()` while `db.list()`/`db.search()` hide it. |
 | `exclude_superseded` (default `false` → keep) | none | Superseded records are returned by IQL exactly like the SDK default. The SDK hides them **only when the flag is on**; IQL has no such switch. |
 | `group_by` (max N per metadata value) | `GROUP BY <field>` (aggregation only) | Same word, different operation: IQL groups rows into aggregate output, it does not cap hits per group. |
@@ -385,9 +385,10 @@ read it before mixing the two in one application (FIND-565).
 
 Practical consequence: `SELECT * FROM <namespace>` returns rows that the
 memory search surface would hide (quarantined, or beyond the configured
-confidence bar), and it applies no confidence rule at all. Do not treat an IQL
-scan as a memory recall — if you need the SDK's contract, use `db.list()` /
-`db.search()`.
+confidence bar) and ignores the configured/requested confidence threshold; the
+only confidence rule it applies is the fixed `0.4` `SemanticSummary`
+interception shared with `FROM`/`MATCH`. Do not treat an IQL scan as a memory
+recall — if you need the SDK's contract, use `db.list()` / `db.search()`.
 
 ---
 

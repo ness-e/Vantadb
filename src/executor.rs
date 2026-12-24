@@ -452,44 +452,68 @@ impl<'a> Executor<'a> {
         self.storage.check_pressure()
     }
 
-    /// SELECT path: logical plan → Volcano execution → valid-time filter.
+    /// SELECT path: logical plan → Volcano execution → shared read
+    /// post-processing.
     fn execute_select(&self, select: SelectStatement) -> Result<ExecutionResult> {
         let as_of_ms = select.as_of_ms;
         let plan = select.into_logical_plan();
         let nodes = self.execute_plan(plan)?;
-        Ok(ExecutionResult::Read(Self::filter_valid_at(
-            nodes, as_of_ms,
-        )))
+        Ok(Self::finish_read(nodes, as_of_ms))
     }
 
-    /// QUERY path: logical plan → execution → archaeological interception
-    /// filter + valid-time filter (`AS OF`, SCH-03).
+    /// QUERY path: logical plan → Volcano execution → shared read
+    /// post-processing.
     fn execute_query(&self, query: Query) -> Result<ExecutionResult> {
         let as_of_ms = query.as_of_ms;
         let plan = query.into_logical_plan();
         let nodes = self.execute_plan(plan)?;
+        Ok(Self::finish_read(nodes, as_of_ms))
+    }
+
+    /// The one post-plan pipeline every read spelling shares (FIND-1134:
+    /// `SELECT` used to skip the archaeological interception that `QUERY`
+    /// applied, so the same stored summary was hidden or returned depending
+    /// on the spelling of the query).
+    ///
+    /// Order is part of the contract: interception (confidence) runs BEFORE
+    /// the valid-time filter, exactly as `QUERY` always did. A summary that is
+    /// both low-confidence and outside its `AS OF` window is reported by the
+    /// interception warning instead of being dropped silently by time.
+    fn finish_read(nodes: Vec<UnifiedNode>, as_of_ms: Option<u64>) -> ExecutionResult {
         let nodes = Self::filter_low_confidence_summaries(nodes);
-        Ok(ExecutionResult::Read(Self::filter_valid_at(
-            nodes, as_of_ms,
-        )))
+        let nodes = Self::filter_valid_at(nodes, as_of_ms);
+        ExecutionResult::Read(nodes)
     }
 
     /// Phase 30: Archaeological Interception (non-blocking).
+    ///
     /// Drops low-confidence `SemanticSummary` nodes from read results.
+    /// Synthetic aggregate rows ([`crate::physical_plan::SYNTHETIC_ROW_ID`])
+    /// are never intercepted: they are query output, not stored summaries,
+    /// and a `GROUP BY type` row can legitimately carry
+    /// `type = "SemanticSummary"`.
     fn filter_low_confidence_summaries(nodes: Vec<UnifiedNode>) -> Vec<UnifiedNode> {
         use crate::node::AccessStats;
+        // Confidence below which a summary is not trusted enough to return
+        // (Phase 30 supervised mode).
+        const LOW_CONFIDENCE: f32 = 0.4;
+        // Node-type marker of an LLM-produced summary record.
+        const SUMMARY_TYPE: &str = "SemanticSummary";
+
         let mut filtered_nodes = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let is_low_confidence_summary =
-                if let Some(crate::node::FieldValue::String(node_type)) =
-                    node.relational.get(crate::physical_plan::FIELD_TYPE)
-                {
-                    node_type == "SemanticSummary" && node.confidence_score() < 0.4
-                } else {
-                    false
-                };
+            let is_low_confidence_summary = node.id != crate::physical_plan::SYNTHETIC_ROW_ID
+                && matches!(
+                    node.relational.get(crate::physical_plan::FIELD_TYPE),
+                    Some(crate::node::FieldValue::String(node_type))
+                        if node_type == SUMMARY_TYPE
+                            && node.confidence_score() < LOW_CONFIDENCE
+                );
 
             if is_low_confidence_summary {
+                // Deliberately per intercepted node, not per returned row:
+                // only summaries under the bar warn, so this is the one place
+                // that explains a row the user asked for and did not get.
                 tracing::warn!(
                     "[Executor] Supervised mode: Low-confidence summary detected (ID {}). Skipping.",
                     node.id
@@ -1446,6 +1470,117 @@ mod tests {
         );
         // Y el nodo sano no se ve afectado por la proyeccion.
         assert_eq!(read_ids(&ex, "FROM Doc FETCH name"), vec![2]);
+    }
+
+    // ── FIND-1134: SELECT y QUERY comparten UN pipeline post-plan ────────
+
+    /// FIND-1134: `SELECT` y `QUERY` comparten un pipeline post-plan. Antes,
+    /// `SELECT` se saltaba la intercepción arqueológica que `FROM`/`MATCH` sí
+    /// aplicaban: el mismo summary almacenado se ocultaba o se devolvía según
+    /// el spelling de la query.
+    #[test]
+    fn select_and_query_apply_the_same_low_confidence_summary_filter() {
+        let (storage, _dir) = setup_storage();
+        for (id, confidence) in [(1u128, 0.1f32), (2, 0.9)] {
+            let mut summary = UnifiedNode::new(id);
+            summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+            summary.confidence_score = confidence;
+            storage.insert(&summary).expect("insert summary");
+        }
+        let ex = Executor::new(&storage);
+
+        assert_eq!(
+            read_ids(&ex, "FROM SemanticSummary"),
+            vec![2],
+            "control: QUERY ya intercepta el summary de baja confianza"
+        );
+        assert_eq!(
+            read_ids(&ex, "SELECT * FROM SemanticSummary"),
+            vec![2],
+            "SELECT aplica el mismo pipeline que QUERY"
+        );
+        // La proyección conserva la metadata de sistema que el filtro lee
+        // (FIND-552), así que el path nuevo también filtra con proyección.
+        assert_eq!(
+            read_ids(&ex, "SELECT name FROM SemanticSummary"),
+            vec![2],
+            "the projection must not hide `type` from the shared filter"
+        );
+    }
+
+    /// FIND-1134: la intercepción por confianza corre ANTES del filtro de
+    /// valid-time (el orden que `QUERY` siempre tuvo). Único observable del
+    /// orden: el warning de intercepción. Un summary que además está fuera de
+    /// su ventana `AS OF` se reporta, no se descarta en silencio.
+    #[test]
+    fn confidence_interception_runs_before_the_valid_time_filter() {
+        let (storage, _dir) = setup_storage();
+        let mut summary = UnifiedNode::new(1);
+        summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+        summary.set_field(
+            crate::sdk::serialization::FIELD_VALID_AT_MS,
+            FieldValue::Int(1000),
+        );
+        summary.set_field(
+            crate::sdk::serialization::FIELD_INVALID_AT_MS,
+            FieldValue::Int(2000),
+        );
+        summary.confidence_score = 0.1;
+        storage.insert(&summary).expect("insert summary");
+
+        let ex = Executor::new(&storage);
+        let warnings = capture_warnings(|| {
+            // Fuera de ventana Y de baja confianza: ambos filtros lo
+            // descartan, pero solo el de confianza explica por qué.
+            assert_eq!(
+                read_ids(&ex, "SELECT * FROM SemanticSummary AS OF 500"),
+                Vec::<u128>::new()
+            );
+        });
+        assert!(
+            warnings.contains("Low-confidence summary"),
+            "confidence must run first, or AS OF drops the row silently: {warnings}"
+        );
+    }
+
+    /// FIND-1134: los agregados se calculan sobre lo escaneado y su fila
+    /// sintética NUNCA la intercepta el filtro de confianza: es output de
+    /// query, no un summary almacenado (un `GROUP BY type` puede producir
+    /// `type = "SemanticSummary"`).
+    #[test]
+    fn aggregate_output_is_not_intercepted_by_the_confidence_filter() {
+        let (storage, _dir) = setup_storage();
+        for (id, confidence) in [(1u128, 0.1f32), (2, 0.9)] {
+            let mut summary = UnifiedNode::new(id);
+            summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+            summary.confidence_score = confidence;
+            storage.insert(&summary).expect("insert summary");
+        }
+        let ex = Executor::new(&storage);
+
+        // COUNT(*) cuenta lo escaneado, no lo que la intercepción esconde.
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM SemanticSummary");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(2)));
+
+        // La fila del grupo "SemanticSummary" es output, no un summary.
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM SemanticSummary GROUP BY type");
+        assert_eq!(rows.len(), 1, "aggregate group row must survive");
+        assert_eq!(
+            rows[0].relational.get("type"),
+            Some(&FieldValue::String("SemanticSummary".into()))
+        );
+        assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(2)));
+
+        // Guard directo: ni con confianza bajo el umbral se intercepta.
+        let mut synthetic = UnifiedNode::new(crate::physical_plan::SYNTHETIC_ROW_ID);
+        synthetic.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+        synthetic.confidence_score = 0.1;
+        assert_eq!(
+            Executor::filter_low_confidence_summaries(vec![synthetic]).len(),
+            1,
+            "a synthetic aggregate row is never a stored summary"
+        );
     }
 
     /// FIND-552 / FIND-559: la poda por `ROLE` lee `_owner_role`, que la
