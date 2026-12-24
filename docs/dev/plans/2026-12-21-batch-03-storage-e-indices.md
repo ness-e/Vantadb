@@ -39,8 +39,8 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | MGR-23 | 0 | `docs/dev/research/mgr-23-24-memoria-proyecto.md`, `vanta-memory/src/core/hooks/auto_recall.rs` | MGR-01, MGR-07 (planes previos) | `cargo nextest run --profile audit -p vanta-memory --test dreaming` + `-p vantadb-mcp --test dream_tests --test skills_tests` | `docs/dev/tasks/MGR-23.md` | 4d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1120 | 0 | `src/wal.rs` | FIND-1118 (Plan 1) | `cargo nextest run --profile audit -p vantadb -E 'test(/wal/) or test(/rotate/) or test(/checkpoint/)'` | `docs/dev/tasks/FIND-1120.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 | FIND-1121 | 0 | `src/wal_sharded.rs`, `src/storage/engine/init.rs` | FIND-1052 (decidida), FIND-1118 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(/wal/)'` + `--test durability_recovery` | `docs/dev/tasks/FIND-1121.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
-| FIND-1123 | 0 | `src/storage/engine/txn.rs`, `tests/storage/crash_injection.rs`, `src/bin/crash_helper.rs` | FIND-1120 (misma matriz SyncMode) | `cargo nextest run --profile audit -p vantadb --test crash_injection` + `-E 'test(txn_crash)'` | `docs/dev/tasks/FIND-1123.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
-| FIND-1126 | 0 | `src/node/vector_data.rs`, `docs/dev/reviews/` (revisión escrita) | — | `cargo nextest run --profile audit -p vantadb -E 'test(mmap_full) or test(similarity_mmap)'` | `docs/dev/tasks/FIND-1126.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1123 | 0 | `src/storage/engine/txn.rs`, `tests/storage/crash_injection.rs`, `src/bin/crash_helper.rs` | FIND-1120 (misma matriz SyncMode) | `cargo nextest run --profile audit -p vantadb --test crash_injection --ignore-default-filter` + `-E 'test(txn_crash)' --ignore-default-filter` | `docs/dev/tasks/FIND-1123.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
+| FIND-1126 | 0 | `src/node/vector_data.rs`, `docs/dev/reviews/` (revisión escrita) | — | `cargo nextest run --profile audit -p vantadb -E 'test(mmap_full) or test(similarity_mmap)'` | `docs/dev/tasks/FIND-1126.md` | 1d | 🟢 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | EGO-13 | 0 | `vantadb/native/src/lib.rs` | EGO-15 | `cargo check -p vantadb_native` + `node bench/bench-typed-vectors.mjs` | `docs/dev/tasks/EGO-13.md` | 2sem | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | FIND-1122 | 1 | `src/storage/engine/init.rs` | FIND-1121 (mismo fichero) | `cargo nextest run -p vantadb --no-default-features --features fjall --test snapshot_certification` + wasm clippy | `docs/dev/tasks/FIND-1122.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
 | FIND-1124 | 1 | `src/storage/engine/mod.rs`, `insert.rs`, `delete.rs`, `maintenance.rs` | FIND-1123 (tests crash-consistency antes del refactor) | `cargo bench -p vantadb --bench bench_concurrent` + `cargo nextest run --profile audit -p vantadb --test concurrency_primitives --test durability_recovery` | `docs/dev/tasks/FIND-1124.md` | 3d | 🟠 | 🟠 Media | 🟥 | ⬜ PENDING |
@@ -429,5 +429,18 @@ Resultado: OK
 Próxima acción: ninguno — handoff a FIND-1121 (siguiente de la wave 0)
 Contrato: verificación: cargo nextest run --profile audit -p vantadb -E 'test(/wal/) or test(/rotate/) or test(/checkpoint/)' -> 160/160 passed; WAL --features encryption --lib -> 175/175 + 4/4 nuevos; clippy -D warnings OK; fmt OK. invariantes: formato on-disk intacto, scan-forward fail-soft, wal-shipping por infijo .wal., SyncMode sin cambio. deuda: purga online -> FIND-1176; power-loss real -> FIND-1123
 Próxima tarea si completa: FIND-1121
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1123 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1123 - crash entre apply y Commit de transaccion (oracle de prefijo acked)
+Estado: completed
+Ultima accion: harness de crash real sobre commit_transaction (crash_helper modo txn con SyncMode x3, fases inserts/deletes) + oracle tiered en crash_injection.rs; CARGO_BIN_EXE elimina el build anidado y habilita el 2o test en Windows; FIND-1177 ruteado; review P2-01 vanta-review APPROVE (2a vuelta).
+Resultado: OK
+Proxima accion: ninguna - handoff al orquestador (fila del plan y avance actualizados en este cierre).
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test crash_injection --ignore-default-filter --retries 0 -> 3/3; cargo nextest run --profile audit -p vantadb -E 'test(txn_crash)' --ignore-default-filter -> 2/2; fmt OK; clippy -p vantadb --all-targets -D warnings OK; lib vantadb 3130/3130. evidencia: el default-filter del profile audit excluye el target (.config/nextest.toml:91) y el -E se intersecta (:198-200): la forma literal corre 0 tests (medido, exit 4), por eso el contrato se declara con --ignore-default-filter. invariantes: Commit nunca antes del apply (RES-01); ack => Commit escrito; reopen siempre funciona; nunca exigir todo lo acked en Periodic/Never. deuda: oracle no distingue undo incompleto de WAL perdido sin acceso al WAL recuperado (documentado); Always: undo de delete in-flight indistinguible de commit durable; cobertura de la ventana probabilistica sin failpoints. queda_pendiente: ninguno.
+Proxima tarea si completa: FIND-1124
 === END RECITATION ===
 ~~~
