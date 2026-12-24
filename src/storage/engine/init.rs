@@ -43,6 +43,8 @@ impl StorageEngine {
         } else {
             let file = Self::acquire_db_lock(&base_path, &config)?;
             Self::check_restore_staging(&base_path)?;
+            // Without fs2 this guard is wasm32-only: on native a writable
+            // open already failed closed in `acquire_db_lock` (FIND-1122).
             if !config.read_only && !cfg!(feature = "fs2") {
                 match std::fs::symlink_metadata(base_path.join(".restore_pending")) {
                     Ok(_) => return Err(crate::storage::engine::restore_requires_fs2()),
@@ -336,6 +338,26 @@ impl StorageEngine {
                 id: base_path.display().to_string(),
             });
         }
+        // FIND-1122: fail closed when the exclusive writer lock cannot be
+        // taken because `fs2` is not compiled in. A silent `Ok(())` let two
+        // processes write the same database with no lock at all. The
+        // exemptions are deliberate and narrow:
+        // - `read_only` takes no writer path, and its missing shared lock is a
+        //   declared decision (the lock is advisory, never a guarantee);
+        // - wasm32: no `fs2` support and no OS process model to exclude
+        //   (browser storage mediates access between contexts);
+        // - InMemory never reaches here (no lock file at all, `open_with_config`).
+        #[cfg(not(any(feature = "fs2", target_arch = "wasm32")))]
+        if !config.read_only {
+            return Err(Error::Validation {
+                field: "file_lock".into(),
+                reason: format!(
+                    "the multi-process lock of '{}' requires the fs2 feature: build with \
+                     --features fs2, or open the database read-only / in-memory",
+                    base_path.display()
+                ),
+            });
+        }
         let lock_path = base_path.join(".vanta.lock");
         if !config.read_only {
             std::fs::create_dir_all(base_path).map_err(Error::Io)?;
@@ -374,6 +396,8 @@ impl StorageEngine {
                 }
                 #[cfg(not(feature = "fs2"))]
                 {
+                    // FIND-1122: read_only keeps the cooperative-free open
+                    // (declared decision: no writer path, advisory lock).
                     Ok(())
                 }
             } else {
@@ -383,6 +407,9 @@ impl StorageEngine {
                 }
                 #[cfg(not(feature = "fs2"))]
                 {
+                    // FIND-1122: only wasm32 reaches this arm (a native
+                    // writable open already failed closed above): single
+                    // process, nothing to lock against.
                     Ok(())
                 }
             };
@@ -1565,6 +1592,76 @@ mod t32_tests {
             .ensure_capacity(STORAGE_ALIGNMENT + 64, STORAGE_ALIGNMENT + 64)
             .expect_err("growth above tiny limit must fail with ResourceLimit");
         assert!(matches!(err, Error::ResourceLimit(_)), "got {err:?}");
+    }
+}
+
+/// FIND-1122: without `fs2` the writer lock cannot be taken, so a writable
+/// open fails closed while `read_only` and InMemory stay exempt.
+#[cfg(all(
+    test,
+    feature = "fjall",
+    not(any(feature = "fs2", target_arch = "wasm32"))
+))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod no_fs2_lock_tests {
+    use super::*;
+
+    #[test]
+    fn writable_open_without_fs2_fails_closed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = Config {
+            backend_kind: BackendKind::Fjall,
+            ..Config::default()
+        };
+        let err =
+            match StorageEngine::open_with_config(dir.path().to_str().expect("path"), Some(config))
+            {
+                Ok(_) => panic!("a writable open without fs2 must fail closed"),
+                Err(err) => err,
+            };
+        assert!(
+            matches!(err, Error::Validation { ref field, .. } if field == "file_lock"),
+            "got {err:?}"
+        );
+        assert!(
+            !dir.path().join(".vanta.lock").exists(),
+            "the refusal precedes any filesystem side effect"
+        );
+    }
+
+    #[test]
+    fn read_only_open_without_fs2_does_not_hit_the_fs2_gate() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("data")).expect("data dir");
+        std::fs::write(dir.path().join(".vanta.lock"), b"").expect("lock file");
+        let config = Config {
+            backend_kind: BackendKind::Fjall,
+            read_only: true,
+            ..Config::default()
+        };
+        let err =
+            match StorageEngine::open_with_config(dir.path().to_str().expect("path"), Some(config))
+            {
+                Ok(_) => panic!("there is no database to open"),
+                Err(err) => err,
+            };
+        assert!(
+            !matches!(&err, Error::Validation { field, .. } if field == "file_lock"),
+            "read_only must not hit the fs2 gate: {err:?}"
+        );
+    }
+
+    #[test]
+    fn in_memory_open_without_fs2_is_exempt() {
+        let engine = StorageEngine::open_with_config(
+            ":memory:",
+            Some(Config {
+                backend_kind: BackendKind::InMemory,
+                ..Config::default()
+            }),
+        )
+        .expect("in-memory needs no lock file");
+        drop(engine);
     }
 }
 
