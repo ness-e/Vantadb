@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { VantaDb } from "../index.js";
 
-// EGO-13: the napi half of zero-copy vectors. A `Float32Array` crosses the
-// boundary as a borrowed f32 slice; a plain `number[]` keeps the serde path.
+// EGO-13: the napi half of typed vectors. A `Float32Array` crosses the
+// boundary as a borrowed f32 slice + one bulk copy; a plain `number[]` keeps
+// the per-element serde path.
 // Both must produce byte-identical results — the typed path is an encoding, not
 // a different semantics.
 

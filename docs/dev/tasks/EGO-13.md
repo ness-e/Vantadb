@@ -1,8 +1,8 @@
 ---
-title: "EGO-13: vectores por Float32Array en el binding Node - medido, gana con vectores anchos"
+title: "EGO-13: vectores por Float32Array en el binding Node - bulk copy (no cero-copia), bench ruido-dominado"
 kind: task
 status: in-progress
-description: "put/putBatch/search/graphragSearch aceptan Float32Array (cero copia en graphrag) y el bench A/B en el mismo binario mide el borde: ruido a 384d, -8.5%/-5.6% p50 a 1536d. Queda la mitad PyO3 (que la fila ya descarta) y medir la presión de GC."
+description: "put/putBatch/search/graphragSearch aceptan Float32Array (bulk copy: un memcpy, no cero-copia) y el bench A/B en el mismo binario no reproduce una mejora: ruido-dominado a 384d y 1536d en la re-medición 2026-12-24. Queda la mitad PyO3 (que la fila ya descarta) y medir la presión de GC."
 id: EGO-13
 ---
 
@@ -30,14 +30,19 @@ graphrag_search(query_vector: Option<Vec<f64>>)  -> f64 por elemento
   largos deben coincidir, o error explícito.
 - **`search(request, abort?, query_vector?: Float32Array)`**: reemplaza `request.query_vector`.
 - **`graphragSearch(..., query_vector: number[] | Float32Array, ...)`**: `Either<Vec<f64>,
-  Float32Array>` — la rama tipada es **cero copia** (borrow de la slice f32; el `number[]` sigue
-  pagando el narrowing f64→f32 con guarda de rango).
+  Float32Array>` — la rama tipada evita el serde por elemento (borrow de la slice f32 + un
+  `memcpy`; el `number[]` sigue pagando el narrowing f64→f32 con guarda de rango). Ver
+  Slice 2026-12-24.
 - **`typed_vector(buf, key)`** (`vantadb-node/src/lib.rs`): las mismas guardas que el path serde
   (`MAX_VEC_DIM` + finitud, ahora con el índice del elemento inválido en el mensaje).
 - Todo es **aditivo**: la forma `record.vector: number[]` sigue funcionando byte-idéntica, así
   que ningún llamador existente cambia.
 
 ## Medición (bench A/B en el mismo binario, Regla 9/11)
+
+> **Registro histórico 2026-11-29** (máquina/estado de esa corrida): NO reproducido en la
+> re-medición 2026-12-24 — el delta es ruido-dominado y los signos cambian entre corridas.
+> Ver «Slice 2026-12-24».
 
 `vantadb-node/bench/bench-typed-vectors.mjs` — mismos datos, mismo proceso, misma ruta del
 motor: sólo cambia la codificación. p50/p95/p99 por tabla y JSON en stdout.
@@ -81,3 +86,57 @@ y precedencia del buffer). Es la verificación más débil de las cuatro filas, 
    cero-copia sin un segundo argumento, pero reescribe la superficie de `MemoryInput`/
    `SearchRequest` y toca 89 tests: fuera del alcance de este carril.
 3. La mitad **PyO3** sigue fuera por decisión del owner (Python ya usa el buffer protocol).
+
+## Slice 2026-12-24 (plan batch-03 · Task 6) — claim corregido y bench re-medido
+
+- **Claim «cero-copia» → «bulk copy» (un `memcpy`)** en los 3 sitios del binding:
+  `src/lib.rs:524-529` (`put`), `:1211-1213` (`graphrag_search`), `:2423-2431`
+  (`typed_vector`), más el espejo generado `index.d.ts:513-516` y el comentario
+  de cabecera del test. `rg "zero-copy" vantadb/native` sólo deja la negación
+  explícita («not zero-copy»).
+- **`to_vec()` NO se elimina** (decisión con evidencia): `Float32Array::as_ref()`
+  presta memoria del JS (`napi-3.12.0/src/bindgen_runtime/js_values/arraybuffer.rs:686-691`);
+  el motor consume `Vec<f32>` owned y la llamada cruza `spawn_blocking`
+  (`'static + Send`) en los 5 métodos. napi 3.12 no expone transferencia de
+  ownership del typed array, y sostener el préstamo en otro hilo aliasaría
+  memoria que JS puede mutar (el `as_mut` del crate lo documenta como UB). La
+  copia masiva es el mínimo posible; sin `Red→Green`: la dirección de entrada no
+  es observable desde JS (copia y cero-copia devuelven lo mismo).
+- **Bench re-medido** (`node bench/bench-typed-vectors.mjs`, 3 corridas): 384d
+  `put_batch` 403.53→199.07 y 182.18→160.74 ms; `search` 1.71→2.29 y 1.39→1.62 ms;
+  1536d (`--records 800 --dim 1536 --searches 200`) `put_batch` 359.17→364.75,
+  `search` 3.56→3.71 ms. **No reproduce** la tabla 2026-11-29 (allí 1536d era
+  −8.5%/−5.6%; acá +1.6%/+4.2%): ruido dominante, sesgo de orden (plain siempre
+  primero, typed después en el mismo proceso) y n=8/20 lotes en `put_batch`.
+  Ningún número de esta tabla sostiene un claim de mejora; la presión de GC
+  sigue sin medir.
+- **Verificación:** `cargo check -p vantadb-node` ✅ (el selector literal del
+  plan `-p vantadb_native` no existe: `[package] name = "vantadb-node"`,
+  `[lib] name = "vantadb_native"`) · `cargo clippy -p vantadb-node -- -D warnings`
+  ✅ (`--all-targets` falla por 32 `expect_used` preexistentes del módulo de
+  tests, ninguno en líneas tocadas) · `cargo fmt --check` ✅ · `npm test` 89/89 ✅ ·
+  `rg -c "Float32Array" vantadb/native/src` → 14 (sin cambio) · suma de
+  `rg -c "^\s*(it|test)\(" vantadb/native/tests` → 89 (sin cambio).
+- **NOTICED BUT NOT TOUCHING:** la guarda `MAX_VEC_DIM`+finitud sigue duplicada en
+  3 sitios (`get_f32_vec`, `get_opt_f32_vec`, `typed_vector`). Consolidarla es
+  cambio de código: los 89 tests corren contra el `.node` prebuilt, así que
+  exigiría un rebuild release (~8 min) para verificarse. Cero ganancia
+  funcional → se deja para una fila propia.
+
+## Review (P2-01) — 2026-12-24
+
+- **Revisor:** `vanta-review` (subagente, contexto fresco, sesión `ses_d596b2979ffen6VtfFU8Var2fc`)
+  · **Veredicto: changes-required** sobre el registro (el cambio del binding quedó aprobado).
+- **Premisa (H-07):** confirmada por el revisor re-ejecutando `rg`: 14 usos de `Float32Array`,
+  suma 89 tests, y `typed_vector` = `as_ref()` + `to_vec()` = un bulk copy.
+- **Hallazgo 1 (resuelto):** el frontmatter y `:33` seguían afirmando «cero copia» / «gana con
+  vectores anchos» / «−8.5%/−5.6%» → corregidos; la tabla 2026-11-29 quedó marcada como
+  registro histórico no reproducido.
+- **Hallazgo 2 (handoff, NO tocado acá):** la fila del plan (`2026-12-21-batch-03…:44`) dice
+  `cargo check -p vantadb_native`, que no existe como package (`[package] name =
+  "vantadb-node"`). El plan file no está en la zona exclusiva de esta tarea y lleva WIP sin
+  commit de otro carril (fila FIND-1122) → lo corrige el orquestador.
+- **Hallazgo 3 (fuera de alcance):** `docs/dev/architecture/adr/ADR-0025-zero-copy-arrow-deferred.md:51`
+  afirma cero-copia en napi; ADR histórico → follow-up.
+- **Hallazgo 5 (declarado):** el revisor re-resolvió `vantadb/native/Cargo.lock` al correr cargo
+  sin `--locked`; el lock se restauró a HEAD antes del commit.

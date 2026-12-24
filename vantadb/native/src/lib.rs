@@ -524,8 +524,9 @@ impl VantaDB {
     ///
     /// `record`: `{ namespace, key, payload, metadata?, vector?, ttl_ms? }`.
     /// `vector` (EGO-13): optional `Float32Array` that **replaces**
-    /// `record.vector` when given — the typed array crosses the boundary
-    /// zero-copy instead of being boxed per element through serde.
+    /// `record.vector` when given — the typed array crosses the boundary as
+    /// one bulk copy (`memcpy`) instead of being boxed per element through
+    /// serde.
     /// Returns the created/updated record with system timestamps and version.
     #[napi(ts_return_type = "Promise<MemoryRecord>")]
     pub async fn put(
@@ -1207,8 +1208,9 @@ impl VantaDB {
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
-        // EGO-13: a `Float32Array` crosses zero-copy; a plain `number[]` keeps
-        // the f64 → f32 narrowing with the range guard.
+        // EGO-13: a `Float32Array` crosses as one bulk copy; a plain
+        // `number[]` pays the per-element serde box plus the f64 → f32
+        // narrowing with the range guard.
         let query_vector = match query_vector {
             Some(Either::B(buf)) => Some(typed_vector(&buf, "query_vector")?),
             Some(Either::A(v)) => {
@@ -2418,11 +2420,17 @@ fn get_f32_vec(obj: &Map<String, Value>, key: &str) -> napi::Result<Vec<f32>> {
     }
 }
 
-/// EGO-13: zero-copy `Float32Array` → `Vec<f32>`.
+/// EGO-13: `Float32Array` → `Vec<f32>` as ONE bulk copy (not zero-copy).
 ///
-/// The same guards the serde path applies (`MAX_VEC_DIM`, finiteness), applied
-/// to the borrowed slice: a `Float32Array` already holds `f32`, so nothing is
-/// narrowed or boxed per element — the whole point of the typed path.
+/// `as_ref()` borrows the JS-owned `Float32Array` buffer as `[f32]` (no
+/// per-element boxing or narrowing); `to_vec()` is a single `memcpy`. The copy
+/// stays: the engine takes an owned `Vec<f32>` and the call crosses
+/// `spawn_blocking` (`'static + Send`) — napi 3.12 has no ownership transfer for
+/// a JS typed array, and holding the borrow across threads would alias memory
+/// JS can mutate.
+///
+/// Same guards as the serde path: `MAX_VEC_DIM` + finiteness (with the offending
+/// index in the message).
 fn typed_vector(buf: &Float32Array, key: &str) -> napi::Result<Vec<f32>> {
     let slice: &[f32] = buf.as_ref();
     if slice.len() > MAX_VEC_DIM {

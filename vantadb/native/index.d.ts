@@ -511,8 +511,9 @@ export declare class VantaDb {
    *
    * `record`: `{ namespace, key, payload, metadata?, vector?, ttl_ms? }`.
    * `vector` (EGO-13): optional `Float32Array` that **replaces**
-   * `record.vector` when given — the typed array crosses the boundary
-   * zero-copy instead of being boxed per element through serde.
+   * `record.vector` when given — the typed array crosses the boundary as
+   * one bulk copy (`memcpy`) instead of being boxed per element through
+   * serde.
    * Returns the created/updated record with system timestamps and version.
    */
   put(record: MemoryInput, vector?: Float32Array): Promise<MemoryRecord>;
