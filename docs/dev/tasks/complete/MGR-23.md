@@ -147,7 +147,7 @@ duplicar §9 (cierre del track).
 ### Step 6: Cierre
 - **Archivos:** `docs/dev/Backlog.md` (fila retirada), `docs/dev/avance/activo/vanta-memory.md` (registro), este task file → `complete/`
 - **Acción:** `skill progreso` + commit local con índice aislado
-- **Verify:** `git show --stat HEAD` → 4 rutas, todas de esta tarea (research doc, este task file, `Backlog.md` con solo la fila `MGR-23` retirada, `avance/activo/vanta-memory.md`) ✅
+- **Verify:** `git show --stat HEAD` → 6 rutas: las 4 de la tarea (research doc, este task file, `Backlog.md` con solo la fila `MGR-23` retirada, `avance/activo/vanta-memory.md`) + `docs/index.md`/`llms.txt` regenerados por el helper ✅
 - **Estado:** ✅ DONE
 
 ## Dependencias
@@ -171,6 +171,6 @@ duplicar §9 (cierre del track).
 
 - Release N/A: la fila es investigación/spec; no cambia artefactos publicables.
 - El plan file no se edita desde acá (zona compartida con otros carriles; ya lo actualizó el orquestador a ⏳ EN PROGRESO).
-- `docs/index.md`/`llms.txt` no se regeneran: el índice compartido está stale por 2 task files nuevos (`MGR-23.md` + `FIND-1120.md` de otro carril) y regenerarlo hornearía WIP ajeno en este commit.
+- El helper regeneró `docs/index.md`/`llms.txt` (closure doc en el commit) con `VANTA_INDEX_ONLY_TRACKED=1`: el índice se construye de HEAD + lo staged, así que el task file `FIND-1120.md` (untracked, de otro carril) NO entró. El commit quedó con 6 paths, todos atribuibles a este cierre.
 - Al commitear el `Backlog.md`, la fila `FIND-1176` (agregada por el carril de FIND-1120) se ocultó temporalmente del working tree para que el helper commitee exactamente `HEAD − MGR-23`, y se restauró después (el índice compartido se devolvió a HEAD para ese path). Nada de otro carril queda en este commit.
 - **Context Save Point:** todo el trabajo está en §10 del research doc, este task file, la fila retirada del Backlog y la entrada de avance. Nada pendiente.
