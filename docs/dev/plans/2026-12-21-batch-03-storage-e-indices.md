@@ -46,9 +46,9 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1124 | 1 | `src/storage/engine/mod.rs`, `insert.rs`, `delete.rs`, `maintenance.rs` | FIND-1123 (tests crash-consistency antes del refactor) | `cargo bench -p vantadb --bench bench_concurrent` + `cargo nextest run --profile audit -p vantadb --test concurrency_primitives --test durability_recovery` | `docs/dev/tasks/FIND-1124.md` | 3d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no tocar) |
 | FIND-1127 | 1 | `src/index/graph/core.rs` | FIND-1124 (zona index) | `cargo nextest run --profile audit -p vantadb --test hnsw_recall_certification` + `--lib graph::tests` | `docs/dev/tasks/FIND-1127.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
 | FIND-1128 | 1 | `src/index/search/nearest.rs`, `src/index/distance/mapper.rs` | CORE-01 | `cargo nextest run --profile audit -p vantadb -E 'test(/index::search/) or test(/index::distance::mapper/)'` | `docs/dev/tasks/FIND-1128.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no cablear; retiro diferido) |
-| FIND-1134 | 1 | `src/executor.rs` | FIND-1133 (mismas líneas: esta primero) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)'` + clippy + fmt | `docs/dev/tasks/FIND-1134.md` | 1d | 🟢 | 🟠 Media | 🟩 | ⬜ PENDING |
-| FIND-1125 | 2 | `src/physical_plan/vector.rs` | FIND-1124 | `cargo bench -p vantadb --bench bench_concurrent` + `--bench hnsw_recall_ef` + `cargo nextest run --profile audit -p vantadb --lib physical_plan index::search` | `docs/dev/tasks/FIND-1125.md` | 2d | 🟡 | 🟠 Media | 🟥 | ⬜ PENDING |
-| FIND-1129 | 2 | `src/index/search/alternate.rs` | FIND-1046 (cerrada) | `cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)'` + `cargo build --release --bench ivf_bench -j 1` | `docs/dev/tasks/FIND-1129.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1134 | 1 | `src/executor.rs` | FIND-1133 (mismas líneas: esta primero) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)'` + clippy + fmt | `docs/dev/tasks/FIND-1134.md` | 1d | 🟢 | 🟠 Media | 🟩 | ✅ COMPLETED |
+| FIND-1125 | 2 | `src/physical_plan/vector.rs` | FIND-1124 | `cargo bench -p vantadb --bench bench_concurrent` + `--bench hnsw_recall_ef` + `cargo nextest run --profile audit -p vantadb --lib physical_plan index::search` | `docs/dev/tasks/FIND-1125.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED (decisión medida: no tocar en la fila; acortamiento real → FIND-1179 con GO) |
+| FIND-1129 | 2 | `src/index/search/alternate.rs` | FIND-1046 (cerrada) | `cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)'` + `cargo build --release --bench ivf_bench -j 1` | `docs/dev/tasks/FIND-1129.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED (decisión medida: rebuild perezoso; métrica IVF √n+1 y roundtrip SparseDot) |
 | FIND-1130 | 2 | `src/index/flat.rs` | FIND-1125 (zona index) | `cargo nextest run --profile audit -p vantadb --lib index::flat --test dimension_mismatch` | `docs/dev/tasks/FIND-1130.md` | 1d | 🟢 | 🟠 Media | 🟨 | ⬜ PENDING |
 | FIND-1133 | 2 | `src/parser/grammar.rs`, `src/parser/mod.rs`, `src/query.rs` | FIND-1134 (mismas líneas en executor) | `cargo nextest run --profile audit -p vantadb --test logic` + `-E 'test(parser)'` | `docs/dev/tasks/FIND-1133.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | FIND-1135 | 2 | `docs/**` (corpus de mecanismos) | FIND-1136 (mutua; dirección elegida 1135→1136 en Plan 4) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check && node scripts/docs/check-doc-examples.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/FIND-1135.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
@@ -494,5 +494,70 @@ Resultado: OK
 Próxima acción: ninguna: handoff al orquestador (fila del plan y Backlog actualizadas en este cierre)
 Contrato: verificacion: cargo nextest run --profile audit -p vantadb --test hnsw_recall_certification --ignore-default-filter -> 5/5 (recall@10 tras update 0.9970); cargo nextest run --profile audit -p vantadb --lib graph::tests -> 79/79; lib completa 3130/3130; cargo clippy -p vantadb --all-targets -- -D warnings OK; cargo fmt --check OK. evidencia: relink_node re-selecciona la vecindad por capa sin remover el nodo (src/index/graph/core.rs); tests recall_certification_after_update, updated_node_is_reachable_from_its_new_neighbourhood, updating_the_entry_point_relinks_its_lower_layers, re_adding_the_same_vector_keeps_the_graph_untouched (tests/certification/hnsw_recall.rs). invariantes: FIND-831 (la entry nunca se remueve antes del drain), total_nodes/max_layer/entry point/nivel intactos, owners espejo exacto (INV-024/ERR-012), nunca dropear el último inbound (M-8), lectores lock-free nunca ven el nodo ausente. deuda: inbound edges viejas del nodo actualizado se podan por shrink; FIND-1177 y X-FAI-01 siguen fuera de zona; storage_guard rojo es FIND-1178 (preexistente). queda_pendiente: ninguna.
 Próxima tarea si completa: FIND-1128
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1128 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1128: parámetros de query cuantizada muertos en HNSW (decidir cablear o retirar)
+Estado: completed
+Última acción: Decisión medida de NO cablear (Binary/Turbo no entran al grafo HNSW) + guard de ancho NaN en mapper + 2 tests; contrato 75/75; fmt/clippy OK; review P2-01 vanta-review APPROVE; commit local 4ff441837.
+Resultado: OK
+Próxima acción: ninguna: handoff al orquestador
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb -E 'test(/index::search/) or test(/index::distance::mapper/)' -> 75/75 passed. evidencia: core.rs:488-518,659-689,825-830 excluyen Binary/Turbo del grafo; 0 productores (rg); retiro = breaking público (public-api.txt:3769,3946,4050,8837; DEPRECATIONS.md exige >=1 MINOR). invariantes: centinela NaN FIND-411, sin alloc en hot path, formato on-disk intacto. deuda: retiro de parámetros vía deprecación en un MINOR posterior. queda_pendiente: ninguna.
+Próxima tarea si completa: FIND-1134
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1134 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1134: unificar el pipeline post-plan de SELECT y QUERY (intercepción de SemanticSummary de baja confianza + valid-time)
+Estado: completed
+Última acción: finish_read compartido (confianza -> valid-time) en src/executor.rs; consts LOW_CONFIDENCE/SUMMARY_TYPE; guard de fila sintética; 3 tests (paridad, orden, agregados); docs/api/IQL.md sincronizado; review P2-01 vanta-review APPROVE; commit local b54f9b986
+Resultado: OK
+Próxima acción: ninguna: handoff al orquestador (FIND-1133 va después: mismo fichero)
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib -E 'test(executor::tests)' -> 76/76 passed; cargo nextest run --profile audit -p vantadb --lib -> 3135/3135 passed (2 skipped); cargo clippy -p vantadb --all-targets -- -D warnings -> limpio; cargo fmt --check -> limpio; node scripts/docs/check-links.mjs -> 0 broken; node scripts/docs/check-docs.mjs -> GATING all clear. evidencia: finish_read (src/executor.rs:474-489) es el UNICO pipeline post-plan, usado por execute_select y execute_query; guard SYNTHETIC_ROW_ID; tests select_and_query_apply_the_same_low_confidence_summary_filter, confidence_interception_runs_before_the_valid_time_filter, aggregate_output_is_not_intercepted_by_the_confidence_filter; docs/api/IQL.md:377-378,386-390 sincronizado. invariantes: solo SemanticSummary (FIND-552); AS OF sobre nodo sin metadatos pasa (ADR-046 D3); COUNT(*) = escaneado; proyección FIND-552; ROLE fail-closed FIND-559. deuda: ninguna. queda_pendiente: fila de docs/dev/Backlog.md removida sin commitear (artefacto de cierre serializado) y llms.txt stale (se regenera al cierre del wave).
+Próxima tarea si completa: FIND-1133
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1125 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1125: read-guard del vstore en la busqueda HNSW (acortar scope medido)
+Estado: completed
+Última acción: Medición + decisión: el guard cubre exactamente search_nearest y el writer pasa 82% de su tiempo (t1) esperándolo; acortarlo por-nodo exige VectorStoreAccess (API pública, Gate D) + arch review -> FIND-1179; review P2-01 vanta-review APPROVE; commit local f84b180f7.
+Resultado: OK
+Próxima acción: ninguno: handoff al orquestador
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib physical_plan index::search -> 152/152; cargo bench -p vantadb --bench bench_concurrent -> baseline; --bench hnsw_recall_ef -> recall@10 0.988@ef100. evidencia: rg 'let vs = l0.read' src -> 2 sitios; sonda vstore0 (revertida) mixed_rw/t1 -> 1 780 us marginales, F=0.82. invariantes: borrow del mmap <= guard; orden de locks; zero-copy plaintext; recall. deuda: FIND-1179. queda_pendiente: filas compartidas de cierre sin commitear.
+Próxima tarea si completa: FIND-1129
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1125 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1125: acortar el scope del read-guard del vstore en la busqueda HNSW (medido) o spec de no tocar
+Estado: completed
+Última acción: Medido: guard = duracion de la busqueda; espera del writer 1.78 ms/insert (82%) al t1; decision no-touch-en-fila + FIND-1179; review P2-01 vanta-review APPROVE
+Resultado: OK
+Próxima acción: ninguno: handoff al orquestador
+Contrato: verificacion: cargo nextest run --profile audit -p vantadb --lib physical_plan index::search -> 152/152; cargo bench -p vantadb --bench bench_concurrent -> baseline registrado; --bench hnsw_recall_ef -> recall@10 0.988@ef100; fmt/clippy OK; docs checks OK. evidencia: rg 'let vs = l0.read' src -> 2 sitios (physical_plan/vector.rs:219, sdk/api/search.rs:57); sonda vstore0 (revertida) mixed_rw/t1 -> 15250 adquisiciones, espera marginal 1780 us, F=0.82. invariantes: borrow del mmap no sobrevive al guard; orden de locks; zero-copy plaintext; recall. deuda: FIND-1179 (acortamiento real con VectorStoreAccess, GO del owner). queda_pendiente: filas de Backlog/plan/avance en working tree compartido sin commitear (artefacto de cierre serializado).
+Próxima tarea si completa: FIND-1129
+=== END RECITATION ===
+~~~
+
+~~~text
+=== RECITATION FIND-1129 ===
+Campaign ID: c113d5c4-22f1-4258-b836-70d1fc7f8b78
+Objetivo activo: FIND-1129: rebuild perezoso de IVF/SCANN (pico medido y métricas)
+Estado: completed
+Última acción: pico del 1er query medido en el bench (IVF+SCANN, 3 corridas A/B/C), decisión medida de mantener el rebuild perezoso (backends congelados), tag de métrica IVF roundtrip (SparseDot), nlist documentado √n+1, review vanta-review APPROVE (ronda 3), commit local.
+Resultado: OK
+Próxima acción: ninguna: handoff al orquestador
+Contrato: verificación: cargo nextest run --profile audit -p vantadb -E 'test(ivf) or test(scann)' -> 56/56; cargo build --release --bench ivf_bench -j 1 -> OK; clippy -p vantadb --all-targets -D warnings OK; fmt OK. evidencia: BENCHMARKS.md §14 (IVF 1er query 1355-1413 ms vs p50 133-210 µs; SCANN 17.4-19.6 ms vs 4189-4254 µs; recall@10 IVF 0.343 / SCANN 0.956-0.973); ivf.rs tag 0/1/2 roundtrip + tag desconocido -> None. invariantes: formato on-disk intacto; lectores frescos no bloquean (FIND-1046); IVF read-only tras build. deuda: FIND-1180 (alloc SCANN); unificación del tag del header exterior (bytes.rs, fuera de zona); bounds SQ8 sin re-cuantizar (limitación declarada). queda_pendiente: ninguna.
+Próxima tarea si completa: FIND-1130
 === END RECITATION ===
 ~~~

@@ -1239,6 +1239,61 @@ dígito. Fix trivial candidato: ordenar `entries` por `id` antes del k-means. **
 acá** — es determinismo, no clones; fuera del alcance de la optimización (queda como hallazgo para
 fila futura si se quiere gatear recall en CI).
 
+### Pico de rebuild perezoso y métricas del camino lazy (FIND-1129, 2026-12-24)
+
+Medido con la sección 3 de `ivf_bench` (`VANTA_BENCH_LAZY_ONLY=1`, exe release, mismo entorno que
+abajo, 3 corridas A/B/C): N=10 000 vectores 128d normalizados en un `CPIndex` real con
+`index_type = Ivf|Scann`; el primer search construye el snapshot; 200 queries en caliente dan el
+steady y el recall@10 contra fuerza bruta cosine; cada trial agrega **1 nodo** (snapshot stale) y
+cronometra el search que dispara el rebuild bajo gate (`alternate.rs:35-64,92-124`).
+
+El pico es la **mediana/máximo de 3 trials** por corrida: una estimación del pico, **no un p99
+medido** (single-thread, sin lectores esperando el gate). Bajo contención el pico medido es una
+**cota inferior**: si una escritura cae durante un rebuild, el siguiente waiter que toma el gate
+vuelve a reconstruir, así que con escrituras continuas y una cola de searchers la cola puede
+encadenar rebuilds. p50/p99/rebuild van como rango entre corridas porque con n=200 muestras el p99
+es el 2º valor más alto (regla de arriba).
+
+| backend | build inicial (ms) | steady p50 (µs) | steady p99 (µs) | recall@10 | 1er query tras escritura: mediana / máx (ms) |
+|---|---|---|---|---|---|
+| IVF | 1358–1453 | 133.0–209.8 | 411.0–2159.2 | 0.343 | 1355–1413 / 1381–1424 |
+| SCANN | 18.0–20.2 | 4189.5–4253.9 | 7263.3–12423.8 | 0.956–0.973 | 17.4–19.6 / 19.8–22.2 |
+
+**Lectura:**
+- **IVF:** el 1er query tras una escritura (k-means completo, `nlist = ⌊√n⌋ + 1 = 101`) es
+  ~1.36–1.42 s ≈ **10⁴× el p50 steady** (133–210 µs) y ≈ 630–3300× el p99 (411–2159 µs). Ese es el
+  pico real del primer query tras una escritura.
+- **Recall@10 del camino lazy:** IVF 0.343 (nprobe=10 de 101 listas, coherente con la celda
+  nlist=100/nprobe=10 de la tabla de arriba: 0.347; determinista en las 3 runs porque
+  `collect_entries` ordena por id); SCANN 0.956–0.973 (escanea todo y re-rankea el 10%; el rango
+  varía con el orden de iteración del `DashMap` en el rebuild, `alternate.rs:104` no ordena).
+  El default perezoso del IVF es de recall bajo por diseño (`nprobe` fijo 10).
+- **SCANN:** el 1er query es ~17–20 ms ≈ 4.1–4.7× el p50 steady. Por evento el rebuild
+  (≈ 1er query − query ≈ 13–16 ms) es ~3–4× el query p50; el query domina solo en una mezcla
+  read-heavy (la típica de búsqueda). El costo por query de SCANN es alto porque
+  `approximate_distance`/`full_distance` descomprimen cada candidato en un `Vec<f32>`
+  (`scann.rs:164-171,216-223`) → alloc por candidato (ruteado como hallazgo derivado, `FIND-1180`).
+- El fast path lock-free de FIND-1046 se confirma: en caliente no se toma el gate; solo el primer
+  query tras una mutación (y los que esperen el gate) pagan el rebuild.
+- **Métricas del backend (FIND-1129):** `nlist` real = `⌊√node_count⌋ + 1` (`alternate.rs:47`),
+  `nprobe` fijo 10 (`:48`), sin PQ (`ivf.rs:9`, `scann.rs:30`). El tag de métrica del IVF
+  serializado (0=Cosine, 1=Euclidean, 2=SparseDot) ahora roundtrip: antes `2` volvía como Cosine.
+- **Baseline 2026-09-03 stale:** la tabla de arriba (p50 290.7 µs, build 2.18 s a nlist=100) no se
+  re-midió desde entonces; el rerun de FIND-1129 da p50 133–210 µs y build 1358–1453 ms para la
+  misma operación (y p99 hasta 2159 µs). Se cita como registro histórico, no como número actual.
+  El hallazgo de no-determinismo de abajo también quedó obsoleto: FIND-671 ordena `entries` por
+  id antes del k-means (`ivf.rs:95`), y el recall@10 del IVF en el camino lazy salió idéntico en
+  las 3 runs (el de SCANN varía, ver arriba).
+
+**Decisión medida (FIND-1129): se mantiene el rebuild perezoso; no se implementa incremental.**
+IVF/DiskANN/ScaNN están congelados (`EXPERIMENTAL_FEATURES.md` § "Explicitly frozen") y la
+whitelist cerrada solo admite fixes críticos de correctitud; un rebuild incremental (asignar
+deltas a centroides existentes o re-clusterizar amortizado) es feature nueva con cambio de
+semántica de recall, no un fix. Queda como camino declarado si el backend se promueve: asignación
+incremental de entradas nuevas + re-cluster periódico, con recall@10 medido contra este baseline.
+Limitaciones declaradas: bounds SQ8 crecen online sin re-cuantizar los códigos guardados
+(`scann.rs:79-100`); `ScannIndex` no serializa (FUT-14); semilla IVF fija 42 (FUT-24).
+
 ### Entorno (Regla 11)
 
 Windows 11 (win32) · AMD Ryzen 12 núcleos, AVX2, 31.8 GiB RAM · rustc 1.95.0 ·

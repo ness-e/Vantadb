@@ -20,7 +20,9 @@ use rand::{Rng, SeedableRng};
 use std::hint::black_box;
 use std::time::Instant;
 use vantadb::index::ivf::{IvfConfig, IvfIndex};
-use vantadb::index::{cosine_sim_f32, HnswNode, VectorRepresentations};
+use vantadb::index::{
+    cosine_sim_f32, CPIndex, HnswConfig, HnswNode, IndexType, VectorRepresentations,
+};
 use vantadb::node::{DistanceMetric, FilterBitset};
 
 const DIMS: usize = 128;
@@ -161,6 +163,15 @@ fn bench_ivf(c: &mut Criterion) {
     let nodes = make_nodes(&dataset);
     let queries = generate_vectors(N_QUERIES, DIMS, SEED + 1000);
 
+    // `VANTA_BENCH_LAZY_ONLY=1` skips the minutes-long sweeps below and runs
+    // only the lazy-rebuild peak measurement (FIND-1129). Exactly "1": any
+    // other value keeps the full bench.
+    if matches!(std::env::var("VANTA_BENCH_LAZY_ONLY").as_deref(), Ok("1")) {
+        measure_lazy_rebuild_peak(&dataset, &queries);
+        group.finish();
+        return;
+    }
+
     // ── 1. k-means build time per nlist ──────────────────────────────
     println!(
         "\n━━━ IVF Build (k-means, Forgy init + Lloyd, max 20 iters) — N={}, D={} ━━━",
@@ -247,7 +258,128 @@ fn bench_ivf(c: &mut Criterion) {
         N_VECTORS, brute_scan_us
     );
 
+    measure_lazy_rebuild_peak(&dataset, &queries);
+
     group.finish();
+}
+
+/// Lazy-rebuild peak (FIND-1129): the first query after a write rebuilds the
+/// whole IVF/SCANN snapshot while holding the rebuild gate
+/// (`src/index/search/alternate.rs`). Steady-state queries are lock-free
+/// (FIND-1046). Measured is the **peak** (median/max of `TRIALS`), a lower
+/// bound on the p99 tail of a read/write mix: single-threaded, with no
+/// readers waiting on the gate, and a write landing during a rebuild makes
+/// the next waiter rebuild again (the tail can chain rebuilds under
+/// continuous writes). Printed as a table because criterion does not model
+/// "one expensive query every N".
+fn measure_lazy_rebuild_peak(dataset: &[(u128, Vec<f32>)], queries: &[Vec<f32>]) {
+    const TRIALS: usize = 3;
+    // Ground truth for recall@10 over the same corpus (cosine, brute force),
+    // computed once: it is backend-independent.
+    let truth: Vec<Vec<u128>> = queries
+        .iter()
+        .map(|q| brute_force_knn(q, dataset, TOP_K))
+        .collect();
+    println!(
+        "\n━━━ Lazy rebuild peak: first query after a write (N={}, D={}, k={}) ━━━",
+        dataset.len(),
+        DIMS,
+        TOP_K
+    );
+    println!(
+        "  {:<8} {:<12} {:<14} {:<14} {:<11} {:<18}",
+        "backend",
+        "build (ms)",
+        "steady p50 µs",
+        "steady p99 µs",
+        "recall@10",
+        "1st query ms (med/max)"
+    );
+    println!("  {}", "─".repeat(80));
+
+    for (label, index_type) in [("ivf", IndexType::Ivf), ("scann", IndexType::Scann)] {
+        let index = CPIndex::new_with_config(HnswConfig {
+            m: 8,
+            m_max0: 16,
+            ef_construction: 50,
+            ef_search: 50,
+            ml: 1.0 / (8_f64).ln(),
+            distance_metric: DistanceMetric::Cosine,
+            flat_threshold: None,
+            index_type,
+            auto_tune: false,
+        });
+        for (id, vector) in dataset {
+            index
+                .add(
+                    *id,
+                    FilterBitset::new(),
+                    VectorRepresentations::Full(vector.clone()),
+                    0,
+                )
+                .expect("bench vectors are normalized and non-zero");
+        }
+
+        // The first search builds the snapshot: the same work a rebuild does.
+        let all = FilterBitset::all_set();
+        let t = Instant::now();
+        let _ = black_box(index.search_nearest(&queries[0], None, None, &all, TOP_K, None));
+        let build_ms = t.elapsed().as_secs_f64() * 1e3;
+
+        // Steady state: the snapshot is fresh, every query is lock-free.
+        // Recall@10 is scored against the brute-force truth in the same pass
+        // (bookkeeping after the timed region, never inside it).
+        let mut steady_us: Vec<f64> = Vec::with_capacity(queries.len());
+        let mut hits = 0usize;
+        for (q, truth_ids) in queries.iter().zip(&truth) {
+            let t = Instant::now();
+            let results = black_box(index.search_nearest(q, None, None, &all, TOP_K, None));
+            steady_us.push(t.elapsed().as_nanos() as f64 / 1e3);
+            hits += truth_ids
+                .iter()
+                .filter(|id| results.iter().any(|(rid, _)| rid == *id))
+                .count();
+        }
+        let recall = hits as f64 / (queries.len() * TOP_K) as f64;
+        steady_us.sort_by(|a, b| a.partial_cmp(b).expect("finite latencies"));
+        let p50 = steady_us[steady_us.len() / 2];
+        let p99 = steady_us[((steady_us.len() as f64 * 0.99) as usize).min(steady_us.len() - 1)];
+
+        // One write per trial makes the snapshot stale; the next query rebuilds
+        // under the gate. This is the spike, measured, not assumed.
+        let mut rebuild_ms: Vec<f64> = Vec::with_capacity(TRIALS);
+        for trial in 0..TRIALS {
+            let id = dataset.len() as u128 + trial as u128;
+            index
+                .add(
+                    id,
+                    FilterBitset::new(),
+                    VectorRepresentations::Full(dataset[trial].1.clone()),
+                    0,
+                )
+                .expect("bench vectors are normalized and non-zero");
+            let t = Instant::now();
+            let _ = black_box(index.search_nearest(&queries[0], None, None, &all, TOP_K, None));
+            rebuild_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        rebuild_ms.sort_by(|a, b| a.partial_cmp(b).expect("finite latencies"));
+        let rebuild_median = rebuild_ms[rebuild_ms.len() / 2];
+
+        println!(
+            "  {:<8} {:<12.2} {:<14.1} {:<14.1} {:<11.3} {:<18}",
+            label,
+            build_ms,
+            p50,
+            p99,
+            recall,
+            format!("{rebuild_median:.2}/{:.2}", rebuild_ms[TRIALS - 1])
+        );
+    }
+    println!("  {}", "─".repeat(80));
+    println!(
+        "  1st query = rebuild + query; median/max of {} trials. The next query is fresh again.\n",
+        TRIALS
+    );
 }
 
 criterion_group! {

@@ -25,7 +25,10 @@ pub struct IvfEntry {
 /// Configuration for the IVF index.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IvfConfig {
-    /// Number of centroids / clusters. Default: `sqrt(n)` clamped to `[1, n]`.
+    /// Number of centroids / clusters, clamped to `[1, n]` at build time
+    /// (`n` = entries that enter the index). `IvfConfig::default()` is 100;
+    /// the lazy search path derives `⌊√node_count⌋ + 1`
+    /// (`src/index/search/alternate.rs`), not `√n`.
     pub nlist: usize,
     /// Number of nearest clusters to probe during search. Default: 10.
     pub nprobe: usize,
@@ -403,7 +406,7 @@ impl IvfIndex {
     /// Format (all values little-endian):
     /// - nlist (u64)
     /// - nprobe (u64)
-    /// - distance_metric (u8: 0=Cosine, 1=Euclidean)
+    /// - distance_metric (u8: 0=Cosine, 1=Euclidean, 2=SparseDot)
     /// - Number of centroids (u64)
     /// - For each centroid: dim (u64), then dim × f32 values
     /// - Number of inverted lists (u64, = nlist)
@@ -495,9 +498,15 @@ impl IvfIndex {
         let nlist = read_u64(&mut cursor)? as usize;
         let nprobe = read_u64(&mut cursor)? as usize;
         let metric_byte = read_u8(&mut cursor)?;
+        // Symmetric with the tags `serialize_to_bytes` writes (0/1/2). An
+        // unknown tag is a corrupt image, not a Cosine index: the old
+        // `_ => Cosine` silently turned a SparseDot image (tag 2) into a
+        // Cosine one, rescoring every search after a reload (FIND-1129).
         let distance_metric = match metric_byte {
+            0 => DistanceMetric::Cosine,
             1 => DistanceMetric::Euclidean,
-            _ => DistanceMetric::Cosine,
+            2 => DistanceMetric::SparseDot,
+            _ => return None,
         };
 
         // Centroids
@@ -1068,6 +1077,56 @@ mod tests {
         let bytes = ivf.serialize_to_bytes();
         let deser = IvfIndex::deserialize_from_bytes(&bytes).expect("deserialize");
         assert_eq!(deser.config.distance_metric, DistanceMetric::Euclidean);
+    }
+
+    /// FIND-1129: every tag `serialize_to_bytes` can write must come back as
+    /// the same metric. The old mapping (`_ => Cosine`) turned a SparseDot
+    /// image into a Cosine index on load, silently rescoring every search.
+    #[test]
+    fn test_ivf_serialize_roundtrips_every_metric() {
+        for metric in [
+            DistanceMetric::Cosine,
+            DistanceMetric::Euclidean,
+            DistanceMetric::SparseDot,
+        ] {
+            let ivf = IvfIndex {
+                centroids: Vec::new(),
+                inverted_lists: Vec::new(),
+                config: IvfConfig {
+                    nlist: 1,
+                    nprobe: 1,
+                    distance_metric: metric,
+                },
+            };
+            let bytes = ivf.serialize_to_bytes();
+            // Pin the WIRE tag, not just serialize↔deserialize self-consistency:
+            // a coordinated change of both mappings would still roundtrip while
+            // breaking the on-disk format. nlist (8) + nprobe (8) precede it.
+            let expected_tag = match metric {
+                DistanceMetric::Cosine => 0,
+                DistanceMetric::Euclidean => 1,
+                DistanceMetric::SparseDot => 2,
+            };
+            assert_eq!(bytes[16], expected_tag, "wire tag for {metric:?} changed");
+            let deser = IvfIndex::deserialize_from_bytes(&bytes).expect("roundtrip");
+            assert_eq!(
+                deser.config.distance_metric, metric,
+                "the metric tag must survive the roundtrip"
+            );
+        }
+    }
+
+    /// FIND-1129: an unknown metric tag means the image is invalid — it is
+    /// not a Cosine index in disguise.
+    #[test]
+    fn test_ivf_deserialize_rejects_unknown_metric_tag() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&0u64.to_le_bytes()); // nlist
+        buf.extend_from_slice(&0u64.to_le_bytes()); // nprobe
+        buf.push(3); // no writer emits this tag
+        buf.extend_from_slice(&0u64.to_le_bytes()); // centroid count
+        buf.extend_from_slice(&0u64.to_le_bytes()); // inverted list count
+        assert!(IvfIndex::deserialize_from_bytes(&buf).is_none());
     }
 
     // ── bitset filter tests ─────────────────────────────────────────
