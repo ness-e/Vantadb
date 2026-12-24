@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-590 documentation pages; it deliberately omits the 771 task files,
+591 documentation pages; it deliberately omits the 772 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -509,6 +509,7 @@ is in docs/index.md in the repository.
 - [Cierre propuesto de revisión — AnythingLLM y Khoj](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/extraccion/agent-memory-2026-11-07/reviews/anything-khoj-closure.md): Tercer contraste independiente postcorrecciones: dos ledgers, evidencia reutilizada, fuentes comprobadas y un residual documental de alcance por operación
 - [Consolidación de Items Pendientes — Diagnóstico (Bitácora)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/historial/sesiones/2026-07-consolidacion.md): Todos los items extraídos de docs/dev/research/ (9 archivos) y docs/dev/reviews/ (12 archivos) que implican modificar el proyecto, verificados contra código real. Organizados por dominio. Cada item incluye: qué es, por qué importa, qué...
 - [Decisiones — WONTFIX](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/decisiones/wontfix.md)
+- [FIND-1126 — MmapFull f32: invariante de alineación, ciclo de vida y por qué Miri no puede cubrirlo](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/reviews/FIND-1126-mmap-f32-alignment.md): Revisión del unsafe de as_f32_slice (align_to::<f32>): la invariante se sostiene, la cobertura Miri declarada es imposible (no solo ausente) y dimensions() se alinea con el cap
 - [Fuentes Vivas — Catálogo de Carpetas Externas](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/fuentes-vivas.md): Propietario del pipeline: campaign-server.mjs (MCP), prompts pipeline-full.md/plan.md. Los plan files son el estado de ejecución vivo del sistema de tareas; pipeline-run.md busca el más reciente por defecto. NO mover
 - [General Progress of VantaDB Project](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/historial/snapshot-2026-08-03.md): VantaDB is a vector database in Rust focused on high performance, hybrid HNSW, GraphRAG, CLIP and Python/LLM ecosystem
 - [General Progress of VantaDB Project](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/avance/historial/snapshot-2026-08-07.md): VantaDB es una base de datos vectorial en Rust enfocada en alto rendimiento, HNSW híbrido, GraphRAG, CLIP y el ecosistema Python/LLM

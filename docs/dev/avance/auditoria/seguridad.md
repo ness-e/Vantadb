@@ -396,3 +396,9 @@ tags: [vantadb, avance, security, audit, fuzz, miri, ffi]
 - **Objetivo:** sin credenciales el server responde 401 salvo `--allow-insecure` explicito; `x-vanta-service-id` solo autentica si el servicio esta registrado.
 - **Resultado:** ✅
 - **Commit:** 9fcc07a93
+
+### FIND-1126: MmapFull f32 - revision de alineacion, ciclo de vida y cobertura Miri
+- **Fecha:** 2026-12-24
+- **Objetivo:** Re-evaluar el UB de `MmapFull`/`as_f32_slice`: invariante documentada (alineacion garantizada por `align_to`, validez de valores vacua), imposibilidad de cobertura Miri evidenciada (fuente de Miri + probe reproducible), ciclo de vida `Arc<Mmap>` vs contenido estable, y `dimensions()` alineado con el cap de `as_f32_slice` via `mmap_f32_len`.
+- **Resultado:** ✅
+- **Commit:** (este commit)

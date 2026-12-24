@@ -29,6 +29,12 @@ contenido íntegro) y se retiraron del repo, igual que los 45 anteriores. El his
 sigue en git. Entre ellos: la campaña del 2026-10-20 (24 ficheros), las auditorías de huecos del
 2026-10-21, las auditorías de diciembre, los reviews por módulo y las certificaciones.
 
+## Reviews de tarea
+
+| Fichero | Qué es |
+|---|---|
+| [`FIND-1126-mmap-f32-alignment.md`](FIND-1126-mmap-f32-alignment.md) | Revisión del `unsafe` de `as_f32_slice` (`align_to::<f32>`): invariante de alineación, ciclo de vida del mmap, imposibilidad de cobertura Miri (con evidencia) y alineación de `dimensions()` con el cap |
+
 ## Baselines que permanecen (evidencia citada por reglas vivas)
 
 | Fichero | Por qué se conserva |
