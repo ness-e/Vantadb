@@ -1,6 +1,9 @@
 //! Exact + semantic response cache (PRX-09 slice 1: exact; slice 2: TTL + LRU + similarity).
 //!
-//! Key = (protocol label, wire path, post-injection request bytes). Because
+//! Key = (user_id, space_id, upstream, protocol label, wire path,
+//! post-injection request bytes). Tenant/space/upstream scoping prevents
+//! cross-tenant, cross-space and cross-upstream hits (FIND-1145); raw secrets
+//! such as `x-vanta-user-key` must never be passed as `user_id`. Because
 //! the key holds the *injected* body, any memory change (new PRX-04 prefix)
 //! is a different key — invalidation is implicit; [`ExactCache::invalidate_all`]
 //! is the explicit escape hatch. Only small JSON 2xx responses are stored;
@@ -13,7 +16,7 @@
 //!   inverted and silent). Expiry is lazy on lookup.
 //! - LRU recency (lookup refreshes position; slice-1 FIFO behavior preserved
 //!   when no lookups happen before eviction).
-//! - Similarity hits: same (protocol, path, body-template) + cosine ≥
+//! - Similarity hits: same (scope, protocol, path, body-template) + cosine ≥
 //!   `similarity_threshold` over the normalized last-user prompt. The template
 //!   is the body with the prompt blanked, so a memory/prefix change is a
 //!   different template (miss) — semantic never serves a stale context.
@@ -50,11 +53,48 @@ pub struct CachedEntry {
     pub body: Vec<u8>,
 }
 
+/// Tenant, space and upstream isolation scope for a cache entry (FIND-1145).
+///
+/// `user_id` MUST hold a non-secret identifier (e.g. `UserIdentity::user_id`),
+/// never a raw API key (`x-vanta-user-key`). `None` is a distinct anonymous
+/// sentinel so unauthenticated scopes can never collide with authenticated
+/// callers (including `Some("")`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CacheScope<'a> {
+    pub user_id: Option<&'a str>,
+    pub space_id: &'a str,
+    pub upstream: &'a str,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
+    user_id: Option<String>,
+    space_id: String,
+    upstream: String,
     protocol: String,
     path: String,
     body: Vec<u8>,
+}
+
+impl Key {
+    fn from_parts(scope: CacheScope<'_>, protocol: &str, path: &str, body: &[u8]) -> Self {
+        Self {
+            user_id: scope.user_id.map(str::to_string),
+            space_id: scope.space_id.to_string(),
+            upstream: scope.upstream.to_string(),
+            protocol: protocol.to_string(),
+            path: path.to_string(),
+            body: body.to_vec(),
+        }
+    }
+
+    fn matches(&self, scope: CacheScope<'_>, protocol: &str, path: &str) -> bool {
+        self.user_id.as_deref() == scope.user_id
+            && self.space_id == scope.space_id
+            && self.upstream == scope.upstream
+            && self.protocol == protocol
+            && self.path == path
+    }
 }
 
 /// Exact-match response cache with TTL + bounded LRU eviction + similarity.
@@ -158,17 +198,19 @@ impl ExactCache {
         self.map.is_empty()
     }
 
-    /// Exact lookup over the post-injection request bytes. Refreshes LRU
-    /// recency on hit; lazily drops expired entries (returns None).
-    pub fn lookup(&mut self, protocol: &str, path: &str, body: &[u8]) -> Option<CachedEntry> {
+    /// Exact lookup over the post-injection request bytes scoped to `scope`.
+    /// Refreshes LRU recency on hit; lazily drops expired entries (returns None).
+    pub fn lookup(
+        &mut self,
+        scope: CacheScope<'_>,
+        protocol: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Option<CachedEntry> {
         if !self.enabled {
             return None;
         }
-        let key = Key {
-            protocol: protocol.to_string(),
-            path: path.to_string(),
-            body: body.to_vec(),
-        };
+        let key = Key::from_parts(scope, protocol, path, body);
         let expired = self
             .map
             .get(&key)
@@ -184,18 +226,19 @@ impl ExactCache {
     }
 
     /// Similarity lookup over the post-injection body: best cosine ≥
-    /// threshold among entries with the same (protocol, path, template).
+    /// threshold among entries with the same (scope, protocol, path, template).
     /// None when disabled, unparseable, prompt-less, or below threshold.
     /// Refreshes LRU recency on hit; skips (and drops) expired entries.
     ///
     /// With an embedder attached ([`Self::with_embedder`]) the dense-vector
-    /// cosine runs first under the same template gate and the same
+    /// cosine runs first under the same scope+template gate and the same
     /// `similarity_threshold` (vectors are L2-normalized, so 0.90 stays
     /// conservative); any embed failure or miss degrades to the lexical
     /// TF-cosine path, which always runs — an embed hit can only *add* hits,
     /// never remove the ones slice 2 already served.
     pub fn lookup_similar(
         &mut self,
+        scope: CacheScope<'_>,
         protocol: &str,
         path: &str,
         body: &[u8],
@@ -214,7 +257,7 @@ impl ExactCache {
             if let Some(query_vec) = provider.embed(&prompt) {
                 let mut best: Option<(Key, f32)> = None;
                 for (key, timed) in &self.map {
-                    if key.protocol != protocol || key.path != path {
+                    if !key.matches(scope, protocol, path) {
                         continue;
                     }
                     if is_expired(timed.inserted_at, ttl) {
@@ -243,13 +286,15 @@ impl ExactCache {
             }
         }
 
-        self.lookup_similar_lexical(protocol, path, &prompt, &template, threshold, ttl)
+        self.lookup_similar_lexical(scope, protocol, path, &prompt, &template, threshold, ttl)
     }
 
     /// Slice-2 lexical scan: TF-cosine over the normalized prompt.
     /// Unchanged behavior — the embed path above only adds hits.
+    #[allow(clippy::too_many_arguments)]
     fn lookup_similar_lexical(
         &mut self,
+        scope: CacheScope<'_>,
         protocol: &str,
         path: &str,
         prompt: &str,
@@ -267,7 +312,7 @@ impl ExactCache {
         let mut best: Option<(Key, f32)> = None;
         let mut expired: Vec<Key> = Vec::new();
         for (key, timed) in &self.map {
-            if key.protocol != protocol || key.path != path {
+            if !key.matches(scope, protocol, path) {
                 continue;
             }
             if is_expired(timed.inserted_at, ttl) {
@@ -312,17 +357,20 @@ impl ExactCache {
         }
     }
 
-    /// Store an exact response. Same key overwrites in place (keeps its
-    /// FIFO position); a new key evicts oldest-first past `max_entries`.
-    pub fn store(&mut self, protocol: &str, path: &str, body: &[u8], entry: CachedEntry) {
+    /// Store an exact response scoped to `scope`. Same key overwrites in place
+    /// (keeps its FIFO position); a new key evicts oldest-first past `max_entries`.
+    pub fn store(
+        &mut self,
+        scope: CacheScope<'_>,
+        protocol: &str,
+        path: &str,
+        body: &[u8],
+        entry: CachedEntry,
+    ) {
         if !self.enabled || self.max_entries == 0 {
             return;
         }
-        let key = Key {
-            protocol: protocol.to_string(),
-            path: path.to_string(),
-            body: body.to_vec(),
-        };
+        let key = Key::from_parts(scope, protocol, path, body);
         match self.map.entry(key) {
             Entry::Occupied(mut slot) => {
                 let timed = slot.get_mut();
@@ -678,6 +726,22 @@ mod tests {
         })
     }
 
+    fn scope(user_id: Option<&str>) -> CacheScope<'_> {
+        CacheScope {
+            user_id,
+            space_id: "space-a",
+            upstream: "http://upstream",
+        }
+    }
+
+    fn scope_a() -> CacheScope<'static> {
+        CacheScope {
+            user_id: Some("usr-a"),
+            space_id: "space-a",
+            upstream: "http://upstream",
+        }
+    }
+
     #[test]
     fn disabled_cache_never_hits_nor_stores() {
         let mut cache = ExactCache::new(CacheConfig {
@@ -685,34 +749,40 @@ mod tests {
             max_entries: 8,
             ..Default::default()
         });
-        cache.store("openai", "/p", b"{}", entry(b"{}"));
+        cache.store(scope_a(), "openai", "/p", b"{}", entry(b"{}"));
         assert!(cache.is_empty());
-        assert!(cache.lookup("openai", "/p", b"{}").is_none());
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"{}").is_none());
     }
 
     #[test]
     fn same_key_overwrites_zero_max_stores_nothing() {
         let mut cache = enabled(8);
-        cache.store("openai", "/p", b"{}", entry(b"1"));
-        cache.store("openai", "/p", b"{}", entry(b"2"));
+        cache.store(scope_a(), "openai", "/p", b"{}", entry(b"1"));
+        cache.store(scope_a(), "openai", "/p", b"{}", entry(b"2"));
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.lookup("openai", "/p", b"{}").expect("hit").body, b"2");
+        assert_eq!(
+            cache
+                .lookup(scope_a(), "openai", "/p", b"{}")
+                .expect("hit")
+                .body,
+            b"2"
+        );
 
         let mut zero = enabled(0);
-        zero.store("openai", "/p", b"{}", entry(b"1"));
+        zero.store(scope_a(), "openai", "/p", b"{}", entry(b"1"));
         assert!(zero.is_empty());
     }
 
     #[test]
     fn fifo_evicts_oldest_first() {
         let mut cache = enabled(2);
-        cache.store("openai", "/p", b"a", entry(b"a"));
-        cache.store("openai", "/p", b"b", entry(b"b"));
-        cache.store("openai", "/p", b"c", entry(b"c"));
+        cache.store(scope_a(), "openai", "/p", b"a", entry(b"a"));
+        cache.store(scope_a(), "openai", "/p", b"b", entry(b"b"));
+        cache.store(scope_a(), "openai", "/p", b"c", entry(b"c"));
         assert_eq!(cache.len(), 2);
-        assert!(cache.lookup("openai", "/p", b"a").is_none());
-        assert!(cache.lookup("openai", "/p", b"b").is_some());
-        assert!(cache.lookup("openai", "/p", b"c").is_some());
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"a").is_none());
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"b").is_some());
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"c").is_some());
         cache.invalidate_all();
         assert!(cache.is_empty());
     }
@@ -794,44 +864,44 @@ mod tests {
             ..Default::default()
         });
         assert!(!cache.enabled(), "ttl=0 must disable the cache");
-        cache.store("openai", "/p", b"{}", entry(b"1"));
+        cache.store(scope_a(), "openai", "/p", b"{}", entry(b"1"));
         assert!(cache.is_empty(), "disabled cache must not store");
-        assert!(cache.lookup("openai", "/p", b"{}").is_none());
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"{}").is_none());
     }
 
     #[test]
     fn lru_touch_refreshes_recency() {
         let mut cache = ExactCache::new(slice2_cfg(2));
-        cache.store("openai", "/p", b"a", entry(b"a"));
-        cache.store("openai", "/p", b"b", entry(b"b"));
+        cache.store(scope_a(), "openai", "/p", b"a", entry(b"a"));
+        cache.store(scope_a(), "openai", "/p", b"b", entry(b"b"));
         // Tocar `a` la vuelve más reciente que `b`: la próxima evicción cae en `b`.
-        assert!(cache.lookup("openai", "/p", b"a").is_some());
-        cache.store("openai", "/p", b"c", entry(b"c"));
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"a").is_some());
+        cache.store(scope_a(), "openai", "/p", b"c", entry(b"c"));
         assert_eq!(cache.len(), 2);
         assert!(
-            cache.lookup("openai", "/p", b"a").is_some(),
+            cache.lookup(scope_a(), "openai", "/p", b"a").is_some(),
             "touched stays"
         );
         assert!(
-            cache.lookup("openai", "/p", b"b").is_none(),
+            cache.lookup(scope_a(), "openai", "/p", b"b").is_none(),
             "untouched evicted"
         );
-        assert!(cache.lookup("openai", "/p", b"c").is_some());
+        assert!(cache.lookup(scope_a(), "openai", "/p", b"c").is_some());
     }
 
     #[test]
     fn similar_hit_near_duplicate() {
         let mut cache = ExactCache::new(slice2_cfg(8));
         let stored = openai_body("What is the capital of France?");
-        cache.store("openai", "/p", &stored, entry(b"paris"));
+        cache.store(scope_a(), "openai", "/p", &stored, entry(b"paris"));
         // Mismo prompt normalizado (case/puntuación) → hit semántico sin exact-hit.
         let near = openai_body("what is the capital of france");
         assert!(
-            cache.lookup("openai", "/p", &near).is_none(),
+            cache.lookup(scope_a(), "openai", "/p", &near).is_none(),
             "no exact hit"
         );
         let hit = cache
-            .lookup_similar("openai", "/p", &near)
+            .lookup_similar(scope_a(), "openai", "/p", &near)
             .expect("semantic hit");
         assert_eq!(hit.body, b"paris");
     }
@@ -840,9 +910,11 @@ mod tests {
     fn similar_miss_different_prompt() {
         let mut cache = ExactCache::new(slice2_cfg(8));
         let stored = openai_body("What is the capital of France?");
-        cache.store("openai", "/p", &stored, entry(b"paris"));
+        cache.store(scope_a(), "openai", "/p", &stored, entry(b"paris"));
         let other = openai_body("Explain quantum entanglement in detail please");
-        assert!(cache.lookup_similar("openai", "/p", &other).is_none());
+        assert!(cache
+            .lookup_similar(scope_a(), "openai", "/p", &other)
+            .is_none());
     }
 
     #[test]
@@ -854,15 +926,19 @@ mod tests {
             similarity_threshold: 0.5,
             ..slice2_cfg(8)
         });
-        loose.store("openai", "/p", &a, entry(b"ok"));
-        assert!(loose.lookup_similar("openai", "/p", &b).is_some());
+        loose.store(scope_a(), "openai", "/p", &a, entry(b"ok"));
+        assert!(loose
+            .lookup_similar(scope_a(), "openai", "/p", &b)
+            .is_some());
 
         let mut strict = ExactCache::new(CacheConfig {
             similarity_threshold: 0.99,
             ..slice2_cfg(8)
         });
-        strict.store("openai", "/p", &a, entry(b"ok"));
-        assert!(strict.lookup_similar("openai", "/p", &b).is_none());
+        strict.store(scope_a(), "openai", "/p", &a, entry(b"ok"));
+        assert!(strict
+            .lookup_similar(scope_a(), "openai", "/p", &b)
+            .is_none());
     }
 
     #[test]
@@ -876,9 +952,11 @@ mod tests {
             ..Default::default()
         });
         let stored = openai_body("What is the capital of France?");
-        cache.store("openai", "/p", &stored, entry(b"paris"));
+        cache.store(scope_a(), "openai", "/p", &stored, entry(b"paris"));
         let near = openai_body("what is the capital of france");
-        assert!(cache.lookup_similar("openai", "/p", &near).is_none());
+        assert!(cache
+            .lookup_similar(scope_a(), "openai", "/p", &near)
+            .is_none());
     }
 
     #[test]
@@ -956,18 +1034,18 @@ mod tests {
         let paraphrase = openai_body("What are the steps to release to production?");
 
         let mut lexical = ExactCache::new(embed_cfg());
-        lexical.store("openai", "/p", &stored, entry(b"deployed"));
+        lexical.store(scope_a(), "openai", "/p", &stored, entry(b"deployed"));
         assert!(
             lexical
-                .lookup_similar("openai", "/p", &paraphrase)
+                .lookup_similar(scope_a(), "openai", "/p", &paraphrase)
                 .is_none(),
             "lexical must MISS the paraphrase (proves the test is semantic)"
         );
 
         let mut cache = with_embed();
-        cache.store("openai", "/p", &stored, entry(b"deployed"));
+        cache.store(scope_a(), "openai", "/p", &stored, entry(b"deployed"));
         let hit = cache
-            .lookup_similar("openai", "/p", &paraphrase)
+            .lookup_similar(scope_a(), "openai", "/p", &paraphrase)
             .expect("embed path must HIT the paraphrase");
         assert_eq!(hit.body, b"deployed");
     }
@@ -976,20 +1054,22 @@ mod tests {
     fn embed_miss_unrelated() {
         let mut cache = with_embed();
         let stored = openai_body("How do I deploy the application to production?");
-        cache.store("openai", "/p", &stored, entry(b"deployed"));
+        cache.store(scope_a(), "openai", "/p", &stored, entry(b"deployed"));
         let other = openai_body("Explain quantum entanglement in detail please");
-        assert!(cache.lookup_similar("openai", "/p", &other).is_none());
+        assert!(cache
+            .lookup_similar(scope_a(), "openai", "/p", &other)
+            .is_none());
     }
 
     #[test]
     fn embed_failure_falls_back_to_lexical() {
         let mut cache = ExactCache::new(embed_cfg()).with_embedder(Arc::new(FailEmbed));
         let stored = openai_body("What is the capital of France?");
-        cache.store("openai", "/p", &stored, entry(b"paris"));
+        cache.store(scope_a(), "openai", "/p", &stored, entry(b"paris"));
         // Embed falla (None) → el léxico igual hitea el near-duplicate.
         let near = openai_body("what is the capital of france");
         let hit = cache
-            .lookup_similar("openai", "/p", &near)
+            .lookup_similar(scope_a(), "openai", "/p", &near)
             .expect("lexical fallback must hit on embed failure");
         assert_eq!(hit.body, b"paris");
     }
@@ -1000,18 +1080,174 @@ mod tests {
         let mut cache = with_embed();
         for i in 0..128 {
             let body = openai_body(&format!("deploy runbook step {i} for production"));
-            cache.store("openai", "/p", &body, entry(b"x"));
+            cache.store(scope_a(), "openai", "/p", &body, entry(b"x"));
         }
         let probe = openai_body("How do I deploy the application to production?");
         let start = Instant::now();
         for _ in 0..50 {
-            let _ = cache.lookup_similar("openai", "/p", &probe);
+            let _ = cache.lookup_similar(scope_a(), "openai", "/p", &probe);
         }
         let elapsed = start.elapsed();
         eprintln!("embed lookup_similar 50x/128 entries: {elapsed:?}");
         assert!(
             elapsed.as_secs() < 5,
             "embed scan must stay far inside budget, got {elapsed:?}"
+        );
+    }
+
+    // --- FIND-1145: tenant / space / upstream / anonymous isolation ---
+
+    #[test]
+    fn cross_tenant_exact_lookup_isolated() {
+        let mut cache = enabled(8);
+        let body = openai_body("secret tenant prompt");
+        cache.store(scope(Some("usr-a")), "openai", "/p", &body, entry(b"for-a"));
+
+        assert_eq!(
+            cache
+                .lookup(scope(Some("usr-a")), "openai", "/p", &body)
+                .expect("same tenant hits")
+                .body,
+            b"for-a"
+        );
+        assert!(cache
+            .lookup(scope(Some("usr-b")), "openai", "/p", &body)
+            .is_none());
+        assert!(cache.lookup(scope(None), "openai", "/p", &body).is_none());
+        assert!(cache
+            .lookup(scope(Some("")), "openai", "/p", &body)
+            .is_none());
+    }
+
+    #[test]
+    fn cross_tenant_semantic_lookup_isolated_lexical() {
+        let mut cache = ExactCache::new(slice2_cfg(8));
+        let stored = openai_body("What is the capital of France?");
+        let near = openai_body("what is the capital of france");
+        cache.store(
+            scope(Some("usr-a")),
+            "openai",
+            "/p",
+            &stored,
+            entry(b"paris"),
+        );
+
+        assert!(cache
+            .lookup_similar(scope(Some("usr-b")), "openai", "/p", &stored)
+            .is_none());
+        assert!(cache
+            .lookup_similar(scope(Some("usr-b")), "openai", "/p", &near)
+            .is_none());
+        assert!(cache
+            .lookup_similar(scope(None), "openai", "/p", &near)
+            .is_none());
+        assert_eq!(
+            cache
+                .lookup_similar(scope(Some("usr-a")), "openai", "/p", &near)
+                .expect("same tenant semantic hit")
+                .body,
+            b"paris"
+        );
+    }
+
+    #[test]
+    fn cross_tenant_semantic_lookup_isolated_embed() {
+        let mut cache = with_embed();
+        let stored = openai_body("How do I deploy the application to production?");
+        let paraphrase = openai_body("What are the steps to release to production?");
+        cache.store(
+            scope(Some("usr-a")),
+            "openai",
+            "/p",
+            &stored,
+            entry(b"deployed-a"),
+        );
+
+        assert!(cache
+            .lookup_similar(scope(Some("usr-b")), "openai", "/p", &paraphrase)
+            .is_none());
+        assert!(cache
+            .lookup_similar(scope(None), "openai", "/p", &paraphrase)
+            .is_none());
+        assert_eq!(
+            cache
+                .lookup_similar(scope(Some("usr-a")), "openai", "/p", &paraphrase)
+                .expect("same tenant embed hit")
+                .body,
+            b"deployed-a"
+        );
+    }
+
+    #[test]
+    fn anonymous_sentinel_distinct_from_empty_and_authenticated() {
+        let mut cache = enabled(8);
+        let body = openai_body("shared prompt");
+        cache.store(scope(None), "openai", "/p", &body, entry(b"anon"));
+        cache.store(scope(Some("")), "openai", "/p", &body, entry(b"empty"));
+        cache.store(scope(Some("usr-a")), "openai", "/p", &body, entry(b"auth"));
+
+        assert_eq!(cache.len(), 3);
+        assert_eq!(
+            cache
+                .lookup(scope(None), "openai", "/p", &body)
+                .expect("anon")
+                .body,
+            b"anon"
+        );
+        assert_eq!(
+            cache
+                .lookup(scope(Some("")), "openai", "/p", &body)
+                .expect("empty")
+                .body,
+            b"empty"
+        );
+        assert_eq!(
+            cache
+                .lookup(scope(Some("usr-a")), "openai", "/p", &body)
+                .expect("auth")
+                .body,
+            b"auth"
+        );
+    }
+
+    #[test]
+    fn space_id_and_upstream_isolate_same_user() {
+        let mut cache = ExactCache::new(slice2_cfg(8));
+        let stored = openai_body("What is the capital of France?");
+        let near = openai_body("what is the capital of france");
+        let space_1 = CacheScope {
+            user_id: Some("usr-a"),
+            space_id: "space-1",
+            upstream: "http://u1",
+        };
+        let space_2 = CacheScope {
+            user_id: Some("usr-a"),
+            space_id: "space-2",
+            upstream: "http://u1",
+        };
+        let other_upstream = CacheScope {
+            user_id: Some("usr-a"),
+            space_id: "space-1",
+            upstream: "http://u2",
+        };
+
+        cache.store(space_1, "openai", "/p", &stored, entry(b"s1-u1"));
+        assert!(cache.lookup(space_2, "openai", "/p", &stored).is_none());
+        assert!(cache
+            .lookup_similar(space_2, "openai", "/p", &near)
+            .is_none());
+        assert!(cache
+            .lookup(other_upstream, "openai", "/p", &stored)
+            .is_none());
+        assert!(cache
+            .lookup_similar(other_upstream, "openai", "/p", &near)
+            .is_none());
+        assert_eq!(
+            cache
+                .lookup(space_1, "openai", "/p", &stored)
+                .expect("exact scope hit")
+                .body,
+            b"s1-u1"
         );
     }
 }

@@ -335,37 +335,38 @@ impl AppState {
         // 1) D34: every request needs a valid user key — no open mode. Auth
         // runs BEFORE the limiter so unauthenticated traffic never burns
         // another identity's quota slots (invalid keys always get 401).
-        if let Err(e) = self.auth.authenticate(headers) {
-            tracing::debug!(error = %e, "request rejected by auth");
-            return e.into_response();
-        }
+        let identity = match self.auth.authenticate(headers) {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::debug!(error = %e, "request rejected by auth");
+                return e.into_response();
+            }
+        };
 
         // 1b) PRX-03: virtual-key budget gate (log-first default). Runs
         // right after D34 so only authenticated identities are checked —
         // it can never bypass auth, and without enforce it only warns.
         if self.config.cost.enabled {
-            if let Ok(identity) = self.auth.authenticate(headers) {
-                let key = VirtualKey {
-                    id: identity.user_id,
-                    budget_usd: self.config.cost.default_budget_usd,
-                    enforce: self.config.cost.enforce,
-                };
-                if let BudgetDecision::Limited {
+            let key = VirtualKey {
+                id: identity.user_id.clone(),
+                budget_usd: self.config.cost.default_budget_usd,
+                enforce: self.config.cost.enforce,
+            };
+            if let BudgetDecision::Limited {
+                spent_usd,
+                budget_usd,
+            } = self.cost.check_budget(&key)
+            {
+                tracing::warn!(
+                    key = %key.id, spent_usd, budget_usd,
+                    "virtual key over budget — rejecting 429"
+                );
+                return crate::error::ProxyError::BudgetExceeded {
+                    key: key.id,
                     spent_usd,
                     budget_usd,
-                } = self.cost.check_budget(&key)
-                {
-                    tracing::warn!(
-                        key = %key.id, spent_usd, budget_usd,
-                        "virtual key over budget — rejecting 429"
-                    );
-                    return crate::error::ProxyError::BudgetExceeded {
-                        key: key.id,
-                        spent_usd,
-                        budget_usd,
-                    }
-                    .into_response();
                 }
+                .into_response();
             }
         }
 
@@ -375,22 +376,20 @@ impl AppState {
         // Disabled default / unknown key / empty entry all allow (fail-open
         // additive). Extension point: a pluggable moderation provider
         // would hook this same gate.
-        if let Ok(identity) = self.auth.authenticate(headers) {
-            if let GuardrailDecision::Denied {
+        if let GuardrailDecision::Denied {
+            key,
+            model: denied_model,
+        } = self.config.guardrails.check(&identity.user_id, model)
+        {
+            tracing::warn!(
+                key = %key, model = %denied_model,
+                "model not allowed for virtual key — rejecting 403"
+            );
+            return crate::error::ProxyError::GuardrailBlocked {
                 key,
                 model: denied_model,
-            } = self.config.guardrails.check(&identity.user_id, model)
-            {
-                tracing::warn!(
-                    key = %key, model = %denied_model,
-                    "model not allowed for virtual key — rejecting 403"
-                );
-                return crate::error::ProxyError::GuardrailBlocked {
-                    key,
-                    model: denied_model,
-                }
-                .into_response();
             }
+            .into_response();
         }
 
         // 2) D24/D35: sliding-window limit keyed by space_id×model.
@@ -490,19 +489,17 @@ impl AppState {
         // (system + last turns survive); tool/image bodies pass through in
         // Performance/Balanced (pre-mortem). Verbatim paths above
         // (sidequery, no-session) intentionally bypass.
-        let user_key = self
-            .auth
-            .authenticate(headers)
-            .map(|id| id.user_id)
-            .unwrap_or_default();
-        let context::ApplyOutcome::Pass(trimmed) = self.optimizer.apply(&body, protocol, &user_key);
+        let context::ApplyOutcome::Pass(trimmed) =
+            self.optimizer.apply(&body, protocol, &identity.user_id);
         let body = Bytes::from(trimmed);
 
-        // 5b) PRX-09 slice 1+2: exact cache over the POST-INJECTION bytes
-        // (the key carries the PRX-04 prefix, so memory changes invalidate
-        // implicitly). Runs AFTER auth/session — a hit never bypasses D34.
-        // Slice 2: on exact miss, a similarity hit over the same template
-        // replays the entry (opt-in via `semantic_enabled`).
+        // 5b) PRX-09 slice 1+2 + FIND-1145: exact cache over the POST-INJECTION
+        // bytes scoped by (user_id, space_id, primary upstream) so entries
+        // never leak across tenants, spaces, or routed upstreams (the key
+        // carries the PRX-04 prefix, so memory changes invalidate implicitly).
+        // Runs AFTER auth/session — a hit never bypasses D34. Slice 2: on
+        // exact miss, a similarity hit over the same scope+template replays
+        // the entry (opt-in via `semantic_enabled`).
         // 5d) PRX-11 slice 3: opt-in Anthropic→OpenAI translation runs here
         // (AFTER auth/gates, BEFORE cache+forward) so translated bodies share
         // cache entries with native OpenAI requests. Disabled default →
@@ -512,12 +509,21 @@ impl AppState {
                 Some((p, w, b)) => (p, w, b, true),
                 None => (protocol, wire_path.to_string(), body, false),
             };
+        let primary_upstream = upstreams.first().map(|u| u.url.as_str()).unwrap_or("");
+        let cache_scope = cache::CacheScope {
+            user_id: Some(identity.user_id.as_str()),
+            space_id,
+            upstream: primary_upstream,
+        };
         let cacheable = self.cache_enabled() && cache::is_cacheable_request(body.as_ref());
         if cacheable {
-            if let Some(entry) = self.cache_lookup(eff_protocol, &eff_wire_path, &body) {
+            if let Some(entry) = self.cache_lookup(cache_scope, eff_protocol, &eff_wire_path, &body)
+            {
                 return cached_response(&entry);
             }
-            if let Some(entry) = self.cache_lookup_similar(eff_protocol, &eff_wire_path, &body) {
+            if let Some(entry) =
+                self.cache_lookup_similar(cache_scope, eff_protocol, &eff_wire_path, &body)
+            {
                 return cached_response(&entry);
             }
         }
@@ -539,23 +545,17 @@ impl AppState {
         // 5c) Store small JSON 2xx for the next identical request.
         // SSE/chunked/unknown-length responses bypass — never buffered.
         // WIRE-01: the same buffered site observes response usage for cost
-        // (identity resolved like the optimizer gate above — authenticated
-        // requests only; empty key skips the recording inside).
+        // (using the identity resolved at step 1).
         if cacheable {
-            let user_key = self
-                .auth
-                .authenticate(headers)
-                .map(|id| id.user_id)
-                .unwrap_or_default();
             return self
                 .maybe_store(
+                    cache_scope,
                     eff_protocol,
                     &eff_wire_path,
                     body,
                     response,
                     &key,
                     model,
-                    &user_key,
                 )
                 .await;
         }
@@ -569,21 +569,28 @@ impl AppState {
     }
 
     /// Sync-only lookup: lock, clone the entry, drop the guard.
-    fn cache_lookup(&self, protocol: Protocol, path: &str, body: &Bytes) -> Option<CachedEntry> {
-        let mut guard = self.cache.lock().ok()?;
-        guard.lookup(protocol_name(protocol), path, body.as_ref())
-    }
-
-    /// Sync-only similarity lookup (slice 2): same session-path template +
-    /// cosine over the prompt. Unparseable bodies fail open (None → upstream).
-    fn cache_lookup_similar(
+    fn cache_lookup(
         &self,
+        scope: cache::CacheScope<'_>,
         protocol: Protocol,
         path: &str,
         body: &Bytes,
     ) -> Option<CachedEntry> {
         let mut guard = self.cache.lock().ok()?;
-        guard.lookup_similar(protocol_name(protocol), path, body.as_ref())
+        guard.lookup(scope, protocol_name(protocol), path, body.as_ref())
+    }
+
+    /// Sync-only similarity lookup (slice 2): same scope+template +
+    /// cosine over the prompt. Unparseable bodies fail open (None → upstream).
+    fn cache_lookup_similar(
+        &self,
+        scope: cache::CacheScope<'_>,
+        protocol: Protocol,
+        path: &str,
+        body: &Bytes,
+    ) -> Option<CachedEntry> {
+        let mut guard = self.cache.lock().ok()?;
+        guard.lookup_similar(scope, protocol_name(protocol), path, body.as_ref())
     }
 
     /// Buffer a small JSON 2xx and store it; anything else flows through
@@ -599,13 +606,13 @@ impl AppState {
     /// recording.
     async fn maybe_store(
         &self,
+        scope: cache::CacheScope<'_>,
         protocol: Protocol,
         path: &str,
         request: Bytes,
         response: Response<Body>,
         session: &str,
         model: &str,
-        virtual_key: &str,
     ) -> Response<Body> {
         let (parts, body) = response.into_parts();
         let status = parts.status.as_u16();
@@ -627,6 +634,7 @@ impl AppState {
             Ok(bytes) => {
                 // WIRE-01: response-side cost on the buffered body (fail-open:
                 // no `usage` → 0.0 added; empty key → skipped entirely).
+                let virtual_key = scope.user_id.unwrap_or_default();
                 if self.config.cost.enabled && !virtual_key.is_empty() {
                     self.cost
                         .record_response_usage(virtual_key, session, model, &bytes);
@@ -638,7 +646,13 @@ impl AppState {
                 };
                 // Sync-only store section — no `.await` under the guard.
                 if let Ok(mut guard) = self.cache.lock() {
-                    guard.store(protocol_name(protocol), path, request.as_ref(), entry);
+                    guard.store(
+                        scope,
+                        protocol_name(protocol),
+                        path,
+                        request.as_ref(),
+                        entry,
+                    );
                 }
                 Response::from_parts(parts, Body::from(bytes))
             }
