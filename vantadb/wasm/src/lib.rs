@@ -9,6 +9,23 @@
 //! exposing VantaDB's core operations (put, get, delete, search, graph traversal, etc.)
 //! to WebAssembly targets. It also includes an optional OPFS persistence layer and
 //! a SIMD-accelerated cosine distance helper.
+//!
+//! ## Panic policy (FIND-1140)
+//!
+//! On `wasm32-unknown-unknown`, Rust panics do **not** unwind (default panic strategy
+//! traps via the WASM `unreachable` instruction; `std::panic::catch_unwind` cannot
+//! recover a panicked call). Therefore:
+//!
+//! - Expected failures MUST cross the FFI boundary as `Err(JsValue)` via `to_js_err`
+//!   (production code avoids `panic!`, `unwrap()`, `expect()`, and `unreachable!`).
+//! - An unexpected panic logs its message and stack via
+//!   `console_error_panic_hook::set_once()` (installed in `init()`) and then traps,
+//!   surfacing in JavaScript as a catchable `WebAssembly.RuntimeError`.
+//! - Because no Rust destructors run on a trap, callers MUST treat the WASM instance
+//!   as poisoned after catching a `RuntimeError` and recreate it rather than continuing
+//!   to invoke methods on the existing `Client`.
+//! - See `docs/user/operations/OBSERVABILITY.md` §6 for the full boundary matrix and
+//!   the fuzzing evaluation decision.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -2214,6 +2231,15 @@ fn console_log_level() -> tracing::Level {
         .unwrap_or(tracing::Level::WARN)
 }
 
+/// One-time process initialization: installs the panic hook and (when
+/// `tracing-wasm` is enabled) the console tracing subscriber.
+///
+/// **Panic hook caveat (FIND-1140):** `console_error_panic_hook::set_once()`
+/// calls `std::panic::set_hook` unconditionally on its first run, replacing any
+/// previously installed hook (including `wasm-bindgen-test`'s own capture hook
+/// for `#[should_panic(expected = "...")]`). It only logs diagnostics to
+/// `console.error` before the WASM `unreachable` trap; it does **not** catch or
+/// recover from panics.
 fn init() {
     if !TRACING_INIT.swap(true, Ordering::Relaxed) {
         console_error_panic_hook::set_once();

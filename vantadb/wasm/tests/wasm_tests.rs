@@ -2085,3 +2085,75 @@ fn test_graphrag_search_honours_the_pipeline_knobs() {
         "an edge over the floor is followed"
     );
 }
+
+// ── FIND-1140: WASM panic policy (trap semantics & error boundary) ──────────
+
+/// Verifies that a Rust panic after `Client::new` (`init()` +
+/// `console_error_panic_hook::set_once()`) traps cleanly inside the
+/// `wasm-bindgen-test` harness instead of aborting the browser tab/runner.
+///
+/// NOTE: deliberately omits `expected = "..."` because
+/// `console_error_panic_hook::set_once()` overwrites `wasm-bindgen-test`'s own
+/// panic-capture hook when `init()` runs first.
+#[wasm_bindgen_test]
+#[should_panic]
+fn test_wasm_panic_traps_after_init() {
+    let _db = create_db();
+    panic!("FIND-1140 intentional wasm panic trap test");
+}
+
+/// Directly verifies the `OBSERVABILITY.md` §6 contract: a Rust panic crossing
+/// the WASM→JS boundary surfaces in JavaScript as a catchable
+/// `WebAssembly.RuntimeError` (trap), not as an uncatchable host abort.
+#[wasm_bindgen_test]
+fn test_wasm_panic_trap_surfaces_as_runtime_error_in_js() {
+    let _db = create_db();
+    let panicking = Closure::once_into_js::<_, _, ()>(|| {
+        panic!("FIND-1140 intentional RuntimeError boundary test");
+    });
+    let catch_trap = js_sys::Function::new_with_args(
+        "fn",
+        "try { fn(); return 'no-throw'; } catch (e) { \
+         return (e instanceof WebAssembly.RuntimeError) ? 'RuntimeError' : String(e); }",
+    );
+    let outcome = catch_trap
+        .call1(&JsValue::UNDEFINED, &panicking)
+        .expect("JS try/catch wrapper must return normally");
+    assert_eq!(
+        outcome.as_string().as_deref(),
+        Some("RuntimeError"),
+        "Rust panic in WASM must surface as WebAssembly.RuntimeError in JS"
+    );
+}
+
+/// Companion boundary check: expected failures on invalid inputs must return
+/// `Err(JsValue)` (structured error via `to_js_err`), never trigger a trap.
+#[wasm_bindgen_test]
+fn test_wasm_invalid_inputs_return_err_not_trap() {
+    // Invalid config object shape
+    let bad_cfg = json_to_js(&serde_json::json!({ "storage_path": 12345 }));
+    assert!(
+        Client::new(Some(bad_cfg)).is_err(),
+        "invalid config must return Err, not trap"
+    );
+
+    let db = create_db();
+
+    // Non-string query argument
+    assert!(
+        db.query(JsValue::from_f64(42.0)).is_err(),
+        "non-string query arg must return Err, not trap"
+    );
+
+    // Malformed IQL syntax in parse()
+    assert!(
+        db.parse("NOT VALID IQL @@@".into()).is_err(),
+        "malformed IQL must return Err, not trap"
+    );
+
+    // Non-string namespace argument in get()
+    assert!(
+        db.get(JsValue::NULL, "k".into()).is_err(),
+        "non-string namespace arg must return Err, not trap"
+    );
+}
