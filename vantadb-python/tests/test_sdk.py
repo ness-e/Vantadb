@@ -227,7 +227,7 @@ class TestU128NodeIds:
 
     BIG_IDS: ClassVar[list[int]] = [
         2**64 + 1,  # 18446744073709551617 — beyond u64 range
-        2**128 - 1,  # max u128 — 340282366920938463463374607431768211455
+        2**128 - 2,  # max valid user u128 (u128::MAX is reserved per FIND-570)
     ]
 
     def test_insert_get_roundtrip(self):
@@ -238,6 +238,13 @@ class TestU128NodeIds:
             node = db.get_node(nid)
             assert node is not None, f"get({nid}) should not be None"
             assert node["id"] == nid, f"id corrupted: expected {nid}, got {node['id']}"
+
+    def test_reserved_u128_max_rejected(self):
+        """FIND-570: u128::MAX is reserved for synthetic aggregate rows."""
+        db = vanta.Client(_unique_path(), memory_limit_bytes=128 * 1024 * 1024)
+        with pytest.raises(vanta.ValidationError, match=r"u128::MAX"):
+            db.insert_node(2**128 - 1, "reserved-sentinel", [0.1] * 384)
+        assert db.get_node(2**128 - 1) is None
 
     def test_search_preserves_node_id(self):
         """search() (node_id, distance) tuples must keep u128 ids."""
