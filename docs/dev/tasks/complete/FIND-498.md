@@ -67,3 +67,5 @@ No se cambia el `slot` ni el orden lock/cifrado: el código queda igual. La deci
 ## Review
 
 ### P2-01 (contexto fresco, `vanta-review`) — pendiente de veredicto
+
+Pendiente de veredicto (no registrado en este archivo).

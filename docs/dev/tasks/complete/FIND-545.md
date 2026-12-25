@@ -62,3 +62,5 @@ No se renombra el campo ni `full_vector_from_bytes`: renombrar `pub fn` es cambi
 ## Review
 
 ### P2-01 (contexto fresco, `vanta-review`) — pendiente de veredicto
+
+Pendiente de veredicto (no registrado en este archivo).

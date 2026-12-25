@@ -62,6 +62,8 @@ No cambia la firma pública, no cambia el formato on-disk y no invalida ningún 
 
 ### P2-01 (contexto fresco, `vanta-review`) — pendiente de veredicto
 
+Pendiente de veredicto (no registrado en este archivo).
+
 ## Fix a la fila
 
 - La fila daba por hecho que rotar el epoch era una alternativa válida. **Medido: no lo es** (el AAD se reconstruye con el epoch del nonce del frame, no con el estado del lector). Queda para quien redacte la próxima revisión del Backlog.

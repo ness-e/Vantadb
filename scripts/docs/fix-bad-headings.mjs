@@ -16,6 +16,13 @@ import { listDocs, segmentsRoundTrip } from "./lib.mjs";
 const WRITE = process.argv.includes("--write");
 const FENCE = /^\s*(```|~~~)/;
 const BAD = /^(#{1,6})(?=[^#\s])/;
+// Narrow false-positive exclusions mirrored from scripts/docs/check-structure.mjs
+// (FIND-1149): never turn wrapped issue refs (`#6665`) or social hashtag lines
+// into Markdown H1 headings. `#Fjall`, `#A`, `#1Title`, `##6665` stay matched.
+const ISSUE_REF_LINE = /^#\d+(?:[.,:;!?/)\]]|\s|$)/;
+const HASHTAG_LIST_LINE = /^#[A-Za-z][\w-]*(?:\s+#[A-Za-z][\w-]*){2,}\s*$/;
+const isMalformedHeadingFalsePositive = (line) =>
+  ISSUE_REF_LINE.test(line) || HASHTAG_LIST_LINE.test(line);
 // Whole-file prefilter. The `m` flag is load-bearing: without it `^` anchors to
 // the start of the STRING, so this tested only line 1 of every file and skipped
 // all 66 of them. The per-line loop below is where matching actually happens,
@@ -31,7 +38,7 @@ if (process.argv.includes("--self-test")) {
         fence = !fence;
         continue;
       }
-      if (!fence && BAD.test(l)) n++;
+      if (!fence && BAD.test(l) && !isMalformedHeadingFalsePositive(l)) n++;
     }
     return n;
   };
@@ -40,6 +47,15 @@ if (process.argv.includes("--self-test")) {
     ["two malformed headings", "#A\n#B\n", 2],
     ["well-formed headings untouched", "# A\n## B\n", 0],
     ["a hash comment inside a fence is not a heading", "#A\n\n```sh\n#comment\n```\n", 1],
+    ["#6665 issue ref at line start is untouched", "#6665 adds context\n", 0],
+    ["#42) trailing paren ref is untouched", "#42) and refcounts\n", 0],
+    [
+      "social hashtag list line is untouched",
+      "#ArtificialIntelligence #SoftwareEngineering #RustLang\n",
+      0,
+    ],
+    ["#1Title with digits glued to text IS caught", "#1Title\n", 1],
+    ["##6665 double-hash before digits IS caught", "##6665\n", 1],
   ];
   let bad = 0;
   for (const [name, src, want] of cases) {
@@ -77,7 +93,7 @@ for (const rel of listDocs({ includeArchive: true })) {
       continue;
     }
     const m = line.match(BAD);
-    if (m) {
+    if (m && !isMalformedHeadingFalsePositive(line)) {
       out.push(`${m[1]} ${line.slice(m[1].length)}`);
       touched++;
       continue;

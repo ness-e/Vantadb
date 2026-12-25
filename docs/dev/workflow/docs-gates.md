@@ -29,7 +29,7 @@ Por jobs independientes. La lista viva es el fichero; contalos con `rg -n '^  [a
 | `docs-links` | Internal links resolve | `node scripts/docs/check-links.mjs`: 0 links internos rotos, wikilinks legacy con presupuesto; las URLs externas no gatean (barrido semanal). |
 | `docs-schema` | Frontmatter schema, kind agreement, orphans | `check-docs.mjs` contra `docs/_schema/frontmatter.schema.json`: `kind` ↔ ruta, huérfanos, self-test del lector/escritor de frontmatter. |
 | `docs-index` | Generated indexes are current | `gen-index.mjs --check` (`docs/index.md`, ADR index, `llms.txt`) + el claim de cifrado en reposo coincide con el estado cableado. |
-| `docs-structure` | No section has lost its body | `check-structure.mjs --budget=40` (ratchet): secciones vacías, prosa stranded, headings malformados; round-trip del segmenter. |
+| `docs-structure` | No section has lost its body | `check-structure.mjs --budget=0` (ratchet): secciones vacías, prosa stranded, headings malformados; round-trip del segmenter. |
 | `docs-lint-regression` | Markdownlint does not regress | `markdownlint-cli2` sobre `docs/**` con baseline 0. Subsume al viejo job `lint-markdown` (eliminado). |
 | `api-docs` | Public API surface moves only with documentation | `check-api-docs.mjs`: un cambio de superficie pública exige un cambio de doc en el mismo PR. |
 | `doc-examples` | Python examples match the real SDK | Construye el wheel y verifica que cada atributo que un ejemplo ejecutable usa existe de verdad. |
