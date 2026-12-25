@@ -5,7 +5,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ness-e/Vantadb.git",
-    "directory": "vantadb-node"
+    "directory": "vantadb/native"
   },
   "homepage": "https://github.com/ness-e/Vantadb#readme",
   "bugs": "https://github.com/ness-e/Vantadb/issues",

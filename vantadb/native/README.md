@@ -6,43 +6,46 @@
 > notice, owner).
 
 > **Status: active** (core-promise until 1.0 - one of the three active language connectors: native
-> Node.js; see the [root README](../README.md#installation)).
+> Node.js; see the [root README](../../README.md#installation)).
 
 VantaDB native Node.js bindings via [napi-rs](https://napi.rs) — persistent embedded memory & vector
-search, with graph traversal and hybrid search. The native backend to [`vantadb-ts`](../vantadb-ts)
-(WASM).
+search, with graph traversal and hybrid search. The native backend to [`vantadb`](../ts)
+(unified package combining WASM + native).
 
-> **Full reference:** [`docs/api/NODE_SDK.md`](../docs/api/NODE_SDK.md) is the canonical source
+> **Full reference:** [`docs/api/NODE_SDK.md`](../../docs/api/NODE_SDK.md) is the canonical source
 > (quickstart, native-vs-WASM matrix, per-runtime examples, full API incl.
 > lifecycle/maintenance/advanced search). This README is a minimal pointer — details live there.
 >
-> **Estado 2026-10-20:** publicado en npm (`vantadb-node@0.9.0`, verificado live contra el
-> registry). La instalación desde source sigue siendo válida para trabajar contra el árbol actual.
-> Ver Notion › Reviews 2026 › `research-vantadb-node-20260825.md`
-> (https://app.notion.com/p/401d04459756803ab32bc3af85dcdecd) para el plan de distribución y
-> `docs/dev/avance/activo/ci-cd.md` §TS-12 para la checklist del publish humano.
+> **Estado 2026-12-11 (ADR-0068):** el paquete standalone `vantadb-node` (histórico `0.9.0` en npm)
+> está retirado. El único paquete publicado es **`vantadb`** (fat tarball con el backend WASM y los
+> 7 binarios `.node` vendoreados — sin `optionalDependencies` por plataforma). La compilación desde
+> source en `vantadb/native/` sigue siendo válida para trabajar contra el árbol actual.
 
 ## Instalación
 
 ```bash
-npm install vantadb-node
+npm install vantadb
 ```
 
-O desde el código fuente:
+O desde el código fuente (binding nativo):
 
 ```bash
-git clone <repo> && cd vantadb-node
+git clone <repo> && cd vantadb/native
 npm install          # @napi-rs/cli + vitest
 npm run build        # napi build --platform --release (requiere Rust)
 ```
 
-Requisitos: Node ≥ 18 (este paquete) · Rust stable. Compat: `vantadb-ts` exige Node ≥ 22.19
+Requisitos: Node ≥ 18 (este paquete fuente) · Rust stable. Paquete unificado `vantadb`: Node ≥ 22.19
 (`vantadb/ts/package.json:engines`).
 
 ## Uso
 
+Consumidores (paquete unificado `vantadb`):
+
 ```ts
-import { VantaDb } from "vantadb-node";
+import { VantaDb } from "vantadb/native";
+// o: import { Client } from "vantadb"; const db = await Client.open({ path: "./data" });
+// (Client.open() sin `path` y con backend "auto" cae a WASM cuando no hay `.node`, p. ej. Windows ARM.)
 
 const db = await VantaDb.connect("./data");   // o ":memory:"
 await db.put({ namespace: "agent/main", key: "pref-1", payload: "usa TypeScript" });
@@ -81,11 +84,34 @@ await db.close();   // drain async: espera a las ops in-flight, flush, cierra
 
 Los ids de grafo viajan como **decimal strings** (u128 > Number.MAX_SAFE_INTEGER).
 
+## Plataformas nativas soportadas (7 targets, ADR-0068 D7)
+
+Fuente única de verdad: `napi.targets` en `vantadb/native/package.json` (verificado por conjunto
+exacto en `.github/workflows/release-npm.yml`, step `Verify all targets present`).
+
+| Rust target (`napi.targets`) | Binario vendoreado |
+| ---------------------------- | ------------------ |
+| `x86_64-pc-windows-msvc`     | `vantadb_native.win32-x64-msvc.node` |
+| `x86_64-unknown-linux-gnu`   | `vantadb_native.linux-x64-gnu.node` |
+| `x86_64-unknown-linux-musl`  | `vantadb_native.linux-x64-musl.node` |
+| `aarch64-unknown-linux-gnu`  | `vantadb_native.linux-arm64-gnu.node` |
+| `aarch64-unknown-linux-musl` | `vantadb_native.linux-arm64-musl.node` |
+| `aarch64-apple-darwin`       | `vantadb_native.darwin-arm64.node` |
+| `x86_64-apple-darwin`        | `vantadb_native.darwin-x64.node` |
+
+- **Windows ARM (`win32-arm64`):** usa el backend **WASM** (ADR-0068 D7). `vantadb/native/package.json`
+  mantiene `os: ["win32", "darwin", "linux"]` y `cpu: ["x64", "arm64"]` porque npm evalúa ambos
+  arrays como producto cartesiano (no existe sintaxis de tuplas en `package.json`); el paquete
+  publicado `vantadb` (`vantadb/ts/package.json`) omite `os`/`cpu` deliberadamente (ADR-0068 D5).
+- **Loader autogenerado:** `index.js` e `index.cjs` son generados por `@napi-rs/cli` (template fijo
+  que conserva probes para `vantadb-node-<platform>` inexistentes). En `Client.open({ backend: "auto" })`
+  sin `path`, el fallo de carga en plataformas sin binario cae limpiamente al backend WASM.
+
 ## Native vs WASM — cuándo usar cada uno
 
-|                                        | `vantadb-node` (nativo)                 | `vantadb-ts` (WASM)      |
+|                                        | `vantadb/native` (nativo)               | `vantadb/wasm` (WASM)    |
 | -------------------------------------- | --------------------------------------- | ------------------------ |
-| Node.js / Bun (backend, CLIs, agentes) | ✅ **recomendado**                      | ✅ funciona              |
+| Node.js / Bun (backend, CLIs, agentes) | ✅ **recomendado** (en los 7 targets)   | ✅ funciona (incl. `win32-arm64`) |
 | Browser / edge runtime                 | ❌                                      | ✅ único camino          |
 | Performance                            | nativa (benchmark A/B pendiente — H-09) | buena, con overhead wasm |
 

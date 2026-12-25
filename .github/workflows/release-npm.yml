@@ -284,19 +284,57 @@ jobs:
           path: vantadb/ts/vendor/native
           merge-multiple: true
 
-      # FIND-977: el numero esperado sale de `napi.targets` (una sola fuente).
-      # Este gate no publica nada: solo impide publicar recortado.
+      # FIND-977 + FIND-1137: la lista exacta de binarios esperados sale de
+      # `napi.targets` + `napi.binaryName` (una sola fuente, ADR-0068 fat tarball).
+      # Este gate impide publicar recortado o con una arquitectura equivocada/extra.
       - name: Verify all targets present
         run: |
           echo "Checking for required native binaries..."
-          ls -la vantadb/ts/vendor/native/*.node
-          want=$(node -p "require('./vantadb/native/package.json').napi.targets.length")
-          count=$(find vantadb/ts/vendor/native -maxdepth 1 -name "*.node" | wc -l)
-          echo "Found $count native binaries; package.json declares $want targets"
-          if [ "$count" -lt "$want" ]; then
-            echo "::error::Build matrix is trimmed ($count of $want napi targets). Publishing now would ship a vantadb that cannot load the native backend on the missing platforms. Restore the full matrix in release-npm.yml (build-native), or drop the platform from napi.targets and from the loader's expectations in the same change."
-            exit 1
-          fi
+          ls -la vantadb/ts/vendor/native/ || true
+          node <<'NODE'
+          const fs = require("node:fs");
+          const pkg = require("./vantadb/native/package.json");
+          const targets = pkg.napi.targets;
+          const bin = pkg.napi.binaryName;
+          const osMap = { windows: "win32", linux: "linux", darwin: "darwin" };
+          const archMap = { x86_64: "x64", aarch64: "arm64" };
+          function toNodeFile(triple) {
+            const parts = triple.split("-");
+            if (parts.length !== 3 && parts.length !== 4) {
+              throw new Error(`Unsupported target triple format: ${triple}`);
+            }
+            const [cpu, , sys, abi = null] = parts;
+            const platform = osMap[sys];
+            const arch = archMap[cpu];
+            if (!platform || !arch) {
+              throw new Error(`Unmapped target triple: ${triple}`);
+            }
+            const tuple = abi ? `${platform}-${arch}-${abi}` : `${platform}-${arch}`;
+            return `${bin}.${tuple}.node`;
+          }
+          const expected = [...new Set(targets.map(toNodeFile))].sort();
+          if (expected.length !== targets.length) {
+            console.error(`::error::Duplicate target entries in napi.targets (${targets.length} -> ${expected.length} unique)`);
+            process.exit(1);
+          }
+          const actual = fs
+            .readdirSync("vantadb/ts/vendor/native")
+            .filter((f) => f.endsWith(".node"))
+            .sort();
+          const missing = expected.filter((f) => !actual.includes(f));
+          const extra = actual.filter((f) => !expected.includes(f));
+          console.log(`Found ${actual.length} native binaries; package.json declares ${expected.length} targets`);
+          if (missing.length || extra.length) {
+            if (missing.length) {
+              console.error(`::error::Missing native binaries for napi.targets: ${missing.join(", ")}`);
+            }
+            if (extra.length) {
+              console.error(`::error::Unexpected native binaries not in napi.targets: ${extra.join(", ")}`);
+            }
+            console.error("::error::Build matrix must match vantadb/native/package.json napi.targets (exact set, ADR-0068). Restore the full matrix in release-npm.yml (build-native), or update napi.targets and docs/README in the same change.");
+            process.exit(1);
+          }
+          NODE
 
       - name: Install dependencies
         working-directory: vantadb/ts
