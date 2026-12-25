@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-590 documentation pages; it deliberately omits the 785 task files,
+590 documentation pages; it deliberately omits the 786 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -294,7 +294,7 @@ is in docs/index.md in the repository.
 - [API del backend WASM](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/api/wasm.md): Audiencia: usuarios del runtime browser/WASM. Referencias canónicas:
 - [API del backend nativo (Node.js)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/api/node.md): Audiencia: usuarios Node que evalúan el binding nativo. Referencia canónica:
 - [Bindings Namespace Map](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/BINDINGS_NAMESPACES.md): Rules for the migration window
-- [Bindings parity matrix (JS surfaces)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/BINDINGS_PARITY.md): Three surfaces exist for the web area, and they are not three versions of the same thing:
+- [Bindings parity matrix (WASM, Node, Python)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/BINDINGS_PARITY.md): Three runtime bindings exist (plus the TypeScript facade that unifies the two JS runtimes), and
 - [Certified delete - purge certificates (VER-02)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/CERTIFIED_DELETE.md): Per-surface purge certificate emitted by delete (CLI/MCP/Rust): residue inventory for store, JSON-shredded metadata, indexes and WAL tombstone; integrity hash, VER-01 chain reference and documented limits (logical vs physical purge, backups, exports)
 - [Compatibility Matrix & 1.0 Readiness](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/COMPATIBILITY.md): What each public API surface promises, how that promise is enforced
 - [Deprecations Registry](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/DEPRECATIONS.md): Concrete deprecations of the public API surfaces and their removal windows
