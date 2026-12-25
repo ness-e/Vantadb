@@ -19,11 +19,11 @@ BUILD FROM SOURCE (required — a stale installed binary masks drift):
   VANTADB_MCP_BIN=target/debug/vantadb-server.exe python skills/vantadb-mcp/scripts/test-mcp.py
 
 TOOL PROFILES (VANTADB_MCP_PROFILE env var, default "brain"):
-  brain  (default): 15 tools exact
-  agent:            39 tools exact
-  full:             84 tools exact
-  dev:              38 tools exact
-  memory:           22 tools exact
+  brain  (default): 16 tools exact
+  agent:            41 tools exact
+  full:             89 tools exact
+  dev:              40 tools exact
+  memory:           24 tools exact
   Source of truth: vantadb-mcp/tests/mcp_tests.rs::test_mcp_tool_profiles
   (+ handle_tools_list/profile_allowed_tools in handlers/tools.rs).
 
@@ -53,18 +53,17 @@ if hasattr(sys.stdout, "reconfigure"):
 # Source of truth: vantadb-mcp/tests/mcp_tests.rs::test_mcp_tool_profiles
 # (API-04: counts are exact per profile after canonicalizing the legacy
 # `search_memory`/`collection_list` aliases out of the listing).
-# agent  = 22 memory + 6 thread + 5 scene + 1 context + 5 wiki-read = 39
-# full   = 84 tools listed by the verified 0.9.0 build.
-#          Counts are checked against the live tools/list response.
-# dev    = 22 memory + 16 dev-only = 38
-# memory = 22. Profile via VANTADB_MCP_PROFILE (default "brain", see
+# agent  = 24 memory + 6 thread + 5 scene + 1 context + 5 wiki-read = 41
+# full   = 89 tools listed by the current build (checked against tools/list).
+# dev    = 24 memory + 16 dev-only = 40
+# memory = 24. Profile via VANTADB_MCP_PROFILE (default "brain", see
 # vantadb-mcp/src/config.rs — McpProfile::default() is Brain).
 EXPECTED_TOOLS = {
-    "brain": (15, 15),
-    "agent": (39, 39),
-    "full": (84, 84),
-    "dev": (38, 38),
-    "memory": (22, 22),
+    "brain": (16, 16),
+    "agent": (41, 41),
+    "full": (89, 89),
+    "dev": (40, 40),
+    "memory": (24, 24),
 }
 EXPECTED_RESOURCES = 4  # operational and cognitive resources (handlers/resources.rs)
 EXPECTED_PROMPTS = 4  # recall_search, analyze_namespace, summarize_context,

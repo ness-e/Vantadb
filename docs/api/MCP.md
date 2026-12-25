@@ -394,7 +394,7 @@ VANTADB_MCP_PROFILE=memory vanta-cli server --mcp --db ~/.vantadb
   to intersect `tools/list` and enforce a hard `tools/call` allowlist before any side effects run.
 - **Migration (WIRE-02):** the default changed from `full` to `agent`, and subsequently to `brain`
   (`vanta-cli >= 0.10.0`). Set `VANTADB_MCP_PROFILE=full` to keep the full listed surface (the
-  pre-0.8 default; 88 tools); the legacy `search_memory`/`collection_list` aliases keep working.
+  pre-0.8 default; 89 tools); the legacy `search_memory`/`collection_list` aliases keep working.
 - **Minimum CLI version for `brain` (FIND-626):** the `brain` profile requires
   `vanta-cli >= 0.10.0`. Running `vanta-cli mcp init --profile brain` probes the resolved
   `vanta-cli` binary on `PATH` and emits a non-fatal warning on `stderr` when the binary predates
@@ -639,8 +639,8 @@ Read `ingest` from the process that holds the backlog when the answer matters (A
 ## Extended Tool Families (45 defined; 36 listed)
 
 Dispatched via `tools/call`, defined outside `handlers/tools.rs` (13+9+6+5+6+1+5 = 45 defined;
-WIRE-02 absorbs 9 `code_*` → 36 listed; combined with the 58 Core tools in `handle_tools_list()` =
-103 defined total):
+WIRE-02 absorbs 9 `code_*` → 36 listed; combined with the 59 Core tools in `handle_tools_list()` =
+104 defined total):
 
 ### Code Intelligence — `code.rs` + `code_index.rs` + `scenes.rs` (13 defined; 4 listed)
 

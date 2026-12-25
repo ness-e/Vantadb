@@ -2,10 +2,12 @@
 // FIND-459 / W3-06 — MCP tool-inventory parity gate.
 //
 // The MCP server's tool surface is DEFINED in Rust (`handle_tools_list()` plus
-// the family `*_tool_definitions()`) and DESCRIBED twice:
-//   docs/api/MCP.md               (the reference)
-//   skills/vantadb-mcp/SKILL.md   (the skill agents load)
-// Both descriptions drifted (SKILL.md said "84 listed / 90 defined" while the
+// the family `*_tool_definitions()`) and DESCRIBED in:
+//   docs/api/MCP.md                           (the reference)
+//   skills/vantadb-mcp/SKILL.md               (the skill agents load)
+//   vantadb-mcp/src/config.rs                 (McpProfile doc comments)
+//   skills/vantadb-mcp/scripts/test-mcp.py    (EXPECTED_TOOLS drift gate)
+// These descriptions drifted (SKILL.md said "84 listed / 90 defined" while the
 // code listed 88 of 103). This gate derives every number from the code and
 // compares:
 //   1. the NAME SETS, both directions, with a per-name diff;
@@ -37,6 +39,8 @@ const FAMILY_FILES = [
 ];
 const MCP_MD = "docs/api/MCP.md";
 const SKILL_MD = "skills/vantadb-mcp/SKILL.md";
+const CONFIG_RS = "vantadb-mcp/src/config.rs";
+const TEST_MCP_PY = "skills/vantadb-mcp/scripts/test-mcp.py";
 
 // ── Source extraction ─────────────────────────────────────────────────────
 
@@ -248,6 +252,7 @@ export function diffNames(label, expected, documented, { allowExtra = () => fals
       );
     }
   }
+
   return errors;
 }
 
@@ -284,6 +289,83 @@ export function loadModel(read = defaultRead) {
   const profiles = computeProfiles(profileArrays(toolsLines));
   const absorbed = absorbedNames(toolsLines);
   return { base, families, defined, profiles, absorbed };
+}
+
+/** Checks doc-comment profile and absorbed `code_*` counts in `config.rs`. */
+export function checkConfigDocs(errors, configText, profiles, absorbed) {
+  const absorbedCodeCount = [...absorbed].filter((n) => n.startsWith("code_")).length;
+  const profileEntries = [
+    ["brain", "Brain"],
+    ["agent", "Agent"],
+    ["full", "Full"],
+    ["dev", "Developer"],
+    ["memory", "Memory-only"],
+  ];
+  for (const [key, variantLabel] of profileEntries) {
+    const want = profiles[key].size;
+    claim(
+      errors,
+      `config.rs bullet \`${key}\``,
+      configText,
+      new RegExp(`^///\\s*-\\s*\`${key}\`\\s*\\((\\d+)\\s+(?:listed\\s+)?tools`, "m"),
+      [want],
+    );
+    claim(
+      errors,
+      `config.rs ${variantLabel} variant doc`,
+      configText,
+      new RegExp(`^\\s*///\\s*${variantLabel} profile \\((\\d+)\\s+(?:listed\\s+)?tools\\)`, "m"),
+      [want],
+    );
+  }
+  claim(
+    errors,
+    "config.rs resolve_profile example",
+    configText,
+    /served (\d+) listed tools instead of (\d+)/m,
+    [profiles.brain.size, profiles.full.size],
+  );
+  claim(
+    errors,
+    "config.rs absorbed code_* projections",
+    configText,
+    /(\d+)(?:\s+absorbed)?\s+`code_\*`\s*\r?\n?(?:\/\/\/\s*)?projections/g,
+    [absorbedCodeCount],
+  );
+}
+
+/** Checks docstring `TOOL PROFILES` counts and `EXPECTED_TOOLS` in `test-mcp.py`. */
+export function checkTestMcpPy(errors, text, profiles) {
+  const names = ["brain", "agent", "full", "dev", "memory"];
+  for (const p of names) {
+    const want = profiles[p].size;
+    const re =
+      p === "brain"
+        ? /brain\s+\(default\):\s*(\d+) tools exact/m
+        : new RegExp(`^\\s*${p}:\\s*(\\d+) tools exact`, "m");
+    claim(errors, `test-mcp.py docstring \`${p}\``, text, re, [want]);
+  }
+  const blockMatch = /EXPECTED_TOOLS\s*=\s*\{([^}]*)\}/m.exec(text);
+  if (!blockMatch) {
+    errors.push("test-mcp.py: EXPECTED_TOOLS dict not found (reworded? update the gate regex)");
+    return;
+  }
+  const block = blockMatch[1];
+  for (const p of names) {
+    const want = profiles[p].size;
+    const entryMatch = new RegExp(`"${p}"\\s*:\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)`).exec(block);
+    if (!entryMatch) {
+      errors.push(`test-mcp.py EXPECTED_TOOLS: missing entry for \`${p}\``);
+      continue;
+    }
+    const lo = Number(entryMatch[1]);
+    const hi = Number(entryMatch[2]);
+    if (lo !== want || hi !== want) {
+      errors.push(
+        `test-mcp.py EXPECTED_TOOLS[\`${p}\`]: doc says (${lo}, ${hi}), code derives (${want}, ${want})`,
+      );
+    }
+  }
 }
 
 export function checkAll(model, docs) {
@@ -407,6 +489,16 @@ export function checkAll(model, docs) {
   );
   claim(
     errors,
+    "MCP.md Extended Tool Families arithmetic",
+    mcp,
+    /combined with the (\d+) Core tools in `handle_tools_list\(\)` =\s*\r?\n?(\d+) defined total/m,
+    [base.size, defined.size],
+  );
+  claim(errors, "MCP.md migration full count", mcp, /pre-0\.8 default;\s*(\d+) tools\)/m, [
+    profiles.full.size,
+  ]);
+  claim(
+    errors,
     "MCP.md FIND-159 universe note",
     mcp,
     /\*\*(\d+) defined\*\* = `(\d+)` core[\s>]+.*?\+ `(\d+)` extended \(\*\*(\d+) listed\*\* \+ `(\d+)` `code_\*`[\s>]+absorbed[\s>]+.*?of which \*\*(\d+)\*\* are listable/s,
@@ -525,6 +617,13 @@ export function checkAll(model, docs) {
     errors.push(
       `SKILL.md code row: doc says ${codeRowDefined[1]} defined, code derives ${codeFamily.size}`,
     );
+  }
+
+  if (docs.config !== undefined) {
+    checkConfigDocs(errors, docs.config, profiles, absorbed);
+  }
+  if (docs.testMcp !== undefined) {
+    checkTestMcpPy(errors, docs.testMcp, profiles);
   }
 
   return errors;
@@ -655,6 +754,83 @@ function runSelfTest() {
       ),
       "the marker alone must not whitelist an invented name",
     );
+    // config.rs doc counts and absorbed code_* projections are checked.
+    const profileFixture = {
+      brain: new Set(["a", "b"]),
+      agent: new Set(["a", "b", "c"]),
+      full: new Set(["a", "b", "c", "d", "e"]),
+      dev: new Set(["a", "b", "c", "d"]),
+      memory: new Set(["a"]),
+    };
+    const absorbedCodeFixture = new Set(["code_callers", "code_callees", "search_memory"]);
+    const validConfig = [
+      "/// - `brain` (2 tools, default): x",
+      "/// - `agent` (3 tools): x",
+      "/// - `full` (5 listed tools): x",
+      "/// - `dev` (4 tools): x",
+      "/// - `memory` (1 tools): x",
+      "/// (2 API-04 aliases, 2 `code_*` projections)",
+      "    /// Agent profile (3 tools)",
+      "    /// Brain profile (2 listed tools)",
+      "    /// Full profile (5 listed tools)",
+      "    /// The 2 absorbed `code_*` projections stay dispatch-only",
+      "    /// Developer profile (4 tools)",
+      "    /// Memory-only profile (1 tools)",
+      "/// served 2 listed tools instead of 5",
+    ].join("\n");
+    const cfgOk = [];
+    checkConfigDocs(cfgOk, validConfig, profileFixture, absorbedCodeFixture);
+    check(cfgOk.length === 0, `checkConfigDocs valid fixture failed: ${cfgOk.join("; ")}`);
+    const cfgStale = [];
+    checkConfigDocs(
+      cfgStale,
+      validConfig
+        .replace("`full` (5 listed tools)", "`full` (4 listed tools)")
+        .replace("The 2 absorbed", "The 1 absorbed"),
+      profileFixture,
+      absorbedCodeFixture,
+    );
+    check(
+      cfgStale.length === 2,
+      `checkConfigDocs stale fixture: expected 2 errors, got ${cfgStale.length}`,
+    );
+    // test-mcp.py docstring + EXPECTED_TOOLS dict are checked.
+    const validTestMcp = [
+      "TOOL PROFILES:",
+      "  brain  (default): 2 tools exact",
+      "  agent:            3 tools exact",
+      "  full:             5 tools exact",
+      "  dev:              4 tools exact",
+      "  memory:           1 tools exact",
+      "EXPECTED_TOOLS = {",
+      '    "brain": (2, 2),',
+      '    "agent": (3, 3),',
+      '    "full": (5, 5),',
+      '    "dev": (4, 4),',
+      '    "memory": (1, 1),',
+      "}",
+    ].join("\n");
+    const pyOk = [];
+    checkTestMcpPy(pyOk, validTestMcp, profileFixture);
+    check(pyOk.length === 0, `checkTestMcpPy valid fixture failed: ${pyOk.join("; ")}`);
+    const pyStale = [];
+    checkTestMcpPy(
+      pyStale,
+      validTestMcp
+        .replace("full:             5 tools exact", "full:             4 tools exact")
+        .replace('"dev": (4, 4),', '"dev": (3, 3),'),
+      profileFixture,
+    );
+    check(
+      pyStale.length === 2,
+      `checkTestMcpPy stale fixture: expected 2 errors, got ${pyStale.length}`,
+    );
+    const pyMissing = [];
+    checkTestMcpPy(pyMissing, validTestMcp.replace('"memory": (1, 1),\n', ""), profileFixture);
+    check(
+      pyMissing.length === 1,
+      `checkTestMcpPy missing profile: expected 1 error, got ${pyMissing.length}`,
+    );
   } catch (err) {
     console.error(`self-test FAILED: ${err.message}`);
     process.exitCode = 1;
@@ -682,6 +858,8 @@ function main() {
     const errors = checkAll(model, {
       mcp: defaultRead(MCP_MD),
       skill: defaultRead(SKILL_MD),
+      config: defaultRead(CONFIG_RS),
+      testMcp: defaultRead(TEST_MCP_PY),
     });
     if (errors.length > 0) {
       console.error(`\nFAIL: ${errors.length} MCP parity mismatch(es):`);
@@ -689,7 +867,9 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    console.log(`\nParity OK: ${MCP_MD} and ${SKILL_MD} match the MCP tool surface.`);
+    console.log(
+      `\nParity OK: ${MCP_MD}, ${SKILL_MD}, ${CONFIG_RS}, and ${TEST_MCP_PY} match the MCP tool surface.`,
+    );
   } catch (err) {
     // A parser that cannot find its section fails closed with a message, not a
     // stack trace: the contract promises an actionable diff, not a crash.

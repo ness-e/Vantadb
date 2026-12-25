@@ -8,19 +8,21 @@ use vantadb::storage::StorageEngine;
 ///
 /// Profiles are selected via the `VANTADB_MCP_PROFILE` environment variable:
 /// - `brain` (16 tools, default): Compact cognitive lifecycle surface (L0-L3) + `query_iql` + meta-tools + bugfix; dispatches every known tool.
-/// - `agent` (39 tools): Memory CRUD + search + IQL + threads + scenes + context engine + wiki read.
-/// - `full` (84 listed tools): everything listed, including code intelligence, skills, wiki write, dreams. Opt-in for compat.
-/// - `dev` (38 tools): Memory + graph + collections + maintenance + introspection. Recommended for Cursor (cap ~40).
-/// - `memory` (22 tools): Core memory CRUD + search + list only. For memory-only agents.
+/// - `agent` (41 tools): Memory CRUD + search + IQL + threads + scenes + context engine + wiki read.
+/// - `full` (89 listed tools): everything listed, including code intelligence, skills, wiki write, dreams. Opt-in for compat.
+/// - `dev` (40 tools): Memory + graph + collections + maintenance + introspection. Recommended for Cursor (cap ~40).
+/// - `memory` (24 tools): Core memory CRUD + search + list only. For memory-only agents.
 ///
-/// WIRE-02: absorbed dispatch-only names (the 2 API-04 aliases plus 6 `code_*`
-/// projections) remain callable when their canonical listed tool is allowed in
-/// the active profile — see `handlers::tools::absorbed_canonical`. They are
-/// never returned by `tools/list`: the listed surface is what costs clients
-/// tool-schema tokens per session (default `full` ≈ 23K tokens, report §3.6).
+/// WIRE-02: absorbed dispatch-only names (the 2 API-04 aliases, 9 `code_*`
+/// projections, and `memory_forget` listed in `brain`) remain callable when
+/// their canonical listed tool is allowed in the active profile — see
+/// `handlers::tools::absorbed_canonical`. The 11 names not listed elsewhere
+/// are never returned by `tools/list` (`memory_forget` is listed only in
+/// `brain`): the listed surface is what costs clients tool-schema tokens per
+/// session (pre-WIRE-02 default `full` ≈ 23K tokens, report §3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum McpProfile {
-    /// Agent profile (39 tools) — memory + threads + scenes + context + wiki-read.
+    /// Agent profile (41 tools) — memory + threads + scenes + context + wiki-read.
     /// Previous default since WIRE-02 (replaced by `brain`); opt back into the whole
     /// surface with `VANTADB_MCP_PROFILE=full`.
     Agent,
@@ -28,13 +30,13 @@ pub enum McpProfile {
     /// Lists 16 tools while allowing execution of every known tool.
     #[default]
     Brain,
-    /// Full profile (84 listed tools) — all listed base + extended families.
-    /// The 6 absorbed `code_*` projections stay dispatch-only (WIRE-02).
+    /// Full profile (89 listed tools) — all listed base + extended families.
+    /// The 9 absorbed `code_*` projections stay dispatch-only (WIRE-02).
     Full,
-    /// Developer profile (38 tools) — memory, graph, collections, key maintenance, axioms.
+    /// Developer profile (40 tools) — memory, graph, collections, key maintenance, axioms.
     /// Recommended for Cursor (cap ~40 tools).
     Dev,
-    /// Memory-only profile (22 tools) — core memory CRUD + search + IQL + collections + capabilities.
+    /// Memory-only profile (24 tools) — core memory CRUD + search + IQL + collections + capabilities.
     Memory,
 }
 
@@ -75,7 +77,7 @@ const MIN_BRAIN_PROFILE_VERSION: &str = "0.10.0";
 /// this build does not know.
 ///
 /// Silently defaulting used to serve a different tool surface than the operator
-/// asked for: `VANTADB_MCP_PROFILE=fll` served 16 listed tools instead of 84 with
+/// asked for: `VANTADB_MCP_PROFILE=fll` served 16 listed tools instead of 89 with
 /// no message at all, and a pre-`brain` build turned `brain` into `agent`
 /// unnoticed. The parse error already names the value and lists the valid ones.
 fn resolve_profile(raw: &str) -> McpProfile {
