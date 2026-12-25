@@ -4333,11 +4333,8 @@ pub fn handle_tools_call(
                 "name": target_tool,
                 "arguments": delegated_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         "vanta_dream" => {
             let action = args["action"].as_str().ok_or_else(|| {
@@ -4370,11 +4367,8 @@ pub fn handle_tools_call(
                 "name": target_tool,
                 "arguments": delegated_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         "vanta_graph" => {
             let action = args["action"]
@@ -4406,11 +4400,8 @@ pub fn handle_tools_call(
                 "name": target_tool,
                 "arguments": delegated_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         "vanta_dispatch" => {
             let tool_name = args["tool"].as_str().ok_or_else(|| {
@@ -4427,11 +4418,8 @@ pub fn handle_tools_call(
                 "name": tool_name,
                 "arguments": inner_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
     }
@@ -6612,5 +6600,217 @@ mod tests {
         assert_eq!(effective_embedding_model(&cfg, None), "nomic-embed-text");
         cfg.embedding_provider = "local".to_string();
         assert_eq!(effective_embedding_model(&cfg, None), "bge-m3");
+    }
+
+    // ── FIND-1142: vanta_* meta-tools cannot bypass strict_profile / allow_tools ──
+
+    #[test]
+    fn find1142_meta_tools_cannot_bypass_strict_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let executor = Executor::new(&engine);
+
+        let strict_brain = McpConfig {
+            profile: McpProfile::Brain,
+            strict_profile: true,
+            ..Default::default()
+        };
+
+        // Seed a record via an allowed Brain tool so we can prove blocked destructive
+        // re-dispatches fail before any side effects run.
+        handle_tools_call(
+            &Some(json!({
+                "name": "vanta_dispatch",
+                "arguments": {
+                    "tool": "memory_put",
+                    "arguments": {
+                        "namespace": "ns",
+                        "key": "keep",
+                        "payload": "still-here",
+                        "dedup_policy": "off"
+                    }
+                }
+            })),
+            &executor,
+            &engine,
+            &strict_brain,
+        )
+        .expect("vanta_dispatch to Brain-listed memory_put must succeed under strict_profile");
+
+        let blocked_calls = [
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_reinforce", "arguments": { "namespace": "ns", "key": "keep" } }
+            }),
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_delete", "arguments": { "namespace": "ns", "key": "keep" } }
+            }),
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "code_search", "arguments": { "query": "test" } }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "is_dag", "roots": [] }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "remove_edge", "source_id": "1", "target_id": "2", "label": "rel" }
+            }),
+            json!({
+                "name": "vanta_scene",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+            json!({
+                "name": "vanta_dream",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": {
+                    "tool": "vanta_graph",
+                    "arguments": { "action": "remove_edge", "source_id": "1", "target_id": "2", "label": "rel" }
+                }
+            }),
+        ];
+
+        for params in blocked_calls {
+            let Err(err) =
+                handle_tools_call(&Some(params.clone()), &executor, &engine, &strict_brain)
+            else {
+                panic!("expected strict_profile rejection for {params}");
+            };
+            let msg = err["message"].as_str().unwrap_or_default();
+            assert!(
+                msg.contains("not in strict profile brain"),
+                "unexpected error for {params}: {err}"
+            );
+        }
+
+        // Verify the seeded record survived the blocked vanta_dispatch(memory_delete).
+        let stored = vantadb::Embedded::from_engine(engine.clone())
+            .get("ns", "keep")
+            .unwrap()
+            .expect("record kept");
+        assert_eq!(stored.payload, "still-here");
+
+        // Non-strict Brain keeps full dispatch behavior for all four meta-tools.
+        let default_brain = McpConfig {
+            profile: McpProfile::Brain,
+            ..Default::default()
+        };
+        assert!(!default_brain.strict_profile);
+        for params in [
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "capabilities", "arguments": {} }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "is_dag", "roots": [] }
+            }),
+            json!({
+                "name": "vanta_scene",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+            json!({
+                "name": "vanta_dream",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+        ] {
+            let ok = handle_tools_call(&Some(params.clone()), &executor, &engine, &default_brain);
+            assert!(
+                ok.is_ok(),
+                "default non-strict Brain should allow {params}: {ok:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn find1142_meta_tools_enforce_allow_tools_and_strict_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let executor = Executor::new(&engine);
+
+        // allow_tools cannot grant non-Brain tools when strict_profile=true.
+        let strict_with_allow = McpConfig {
+            profile: McpProfile::Brain,
+            strict_profile: true,
+            allow_tools: ["vanta_dispatch", "memory_delete"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..Default::default()
+        };
+        let err = handle_tools_call(
+            &Some(json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_delete", "arguments": { "namespace": "ns", "key": "k" } }
+            })),
+            &executor,
+            &engine,
+            &strict_with_allow,
+        )
+        .expect_err("strict_profile must still reject memory_delete even if allowlisted");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not in strict profile brain"),
+            "unexpected error: {err}"
+        );
+
+        // Non-strict Brain with allow_tools must still reject delegated targets outside allow_tools.
+        let allow_only = McpConfig {
+            profile: McpProfile::Brain,
+            allow_tools: ["vanta_dispatch", "vanta_graph", "memory_put"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..Default::default()
+        };
+        assert!(handle_tools_call(
+            &Some(json!({
+                "name": "vanta_dispatch",
+                "arguments": {
+                    "tool": "memory_put",
+                    "arguments": {
+                        "namespace": "ns",
+                        "key": "ok",
+                        "payload": "val",
+                        "dedup_policy": "off"
+                    }
+                }
+            })),
+            &executor,
+            &engine,
+            &allow_only,
+        )
+        .is_ok());
+
+        for blocked in [
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_delete", "arguments": { "namespace": "ns", "key": "ok" } }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "is_dag", "roots": [] }
+            }),
+        ] {
+            let Err(err) =
+                handle_tools_call(&Some(blocked.clone()), &executor, &engine, &allow_only)
+            else {
+                panic!("allow_tools must reject delegated target for {blocked}");
+            };
+            assert!(
+                err["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("VANTADB_MCP_ALLOW_TOOLS"),
+                "unexpected error for {blocked}: {err}"
+            );
+        }
     }
 }
