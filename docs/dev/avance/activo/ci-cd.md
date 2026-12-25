@@ -2006,3 +2006,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** el cierre de una tarea vivia como secuencia en prosa (`pipeline-full.md` §Cierre) y sus pasos se saltaban sin veredicto. `check-closure.ps1 -Close` los juzga EN ORDEN por su artefacto durable (verify, review, commit, learnings, state, progreso, retrospectiva), con `-Skip`/`-ReviewJson`, fixtures e2e por paso (cada uno debe poder fallar) y un solo parser de filas del Backlog; `readiness.ps1` lo usa en pre-push cuando hay rango (standalone conserva `-Diff`) y `state-tools.mjs` gana el CLI `--validate-review` que reusa el guard HARD-07 (`validateReviewAccept` sigue en `:124`).
 - **Resultado:** ✅ `-SelfTest` 16/16 + 22/22 · `-Diff` CLOSURE OK · harness contract 0 nuevas (1 ajena FASE-A) · parity OK · review P2-01 `vanta-review` ✅ approve (3 rondas; ronda 1: 3 high / 7 medium, todas aplicadas y medidas) · commit `.opencode` `cbf039f` · commit padre `4552e5cfe`.
 - **Commit:** cbf039f (repo `.opencode`) · 4552e5cfe (padre)
+
+### FIND-1137: targets npm y interlock exacto (ADR-0068)
+- **Fecha:** 2026-12-25
+- **Objetivo:** alinear metadatos/README e interlock de `release-npm.yml` con los 7 `napi.targets` reales preservando el modelo fat tarball de ADR-0068 (sin `optionalDependencies`).
+- **Resultado:** ✅ `vantadb/native/package.json` (`repository.directory`), `README.md` (links + `VantaDb` + tabla 7 targets + nota D7 `win32-arm64` → WASM) e interlock exact-set en `release-npm.yml` (`actionlint` exit 0, `npm pack --dry-run --json` OK). P2-01 `REQUEST_CHANGES` (M-1/L-1/L-2) corregido.
+- **Commit:** 281527f5d (local, sin push)

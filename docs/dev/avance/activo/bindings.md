@@ -3867,3 +3867,21 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Fecha:** 2026-12-18
 - **Resultado:** ✅
 - **Commit:** fb2e60ff0
+
+### FIND-1136: paridad de superficie Python/WASM vs Node
+- **Fecha:** 2026-12-25
+- **Objetivo:** extender el gate y la matriz de paridad a 3 columnas (WASM, Node, Python) declarando subsets explícitos sin portar operaciones FS a WASM.
+- **Resultado:** ✅ `dev-tools/check-bindings-parity.mjs` (+`pyiMethodsOf`, `--self-test`), `docs/api/bindings-parity.json` (+63 miembros `python`; `wasm`/`native`/`ts` intactos) y `docs/api/BINDINGS_PARITY.md` (3 columnas + subsets). P2-01 `APPROVE` (5 Low no bloqueantes). `pytest` diferido a `FIND-1139`.
+- **Commit:** 6931191ab (local, sin push)
+
+### FIND-1138: mapeo de `CoreError::Wal` a `StorageError` en Python
+- **Fecha:** 2026-12-25
+- **Objetivo:** alinear `CoreError::Wal(_)` con `VANTADB_IO_ERROR` (retriable) sin romper `Serialization` ni `NodeIdCollision`.
+- **Resultado:** ✅ `vantadb-python/src/convert.rs` mueve `Wal` a `StorageError` y alinea docstring; `test_wal_error_maps_to_storage_error_with_io_code` verifica CRC corrupto real (`pytest` 27 passed, `cargo nextest` 83 passed). P2-01 `APPROVE`.
+- **Commit:** 62602f587 (local, sin push)
+
+### FIND-1141: conteos de tools MCP sincronizados y protegidos en gate
+- **Fecha:** 2026-12-25
+- **Objetivo:** eliminar deriva entre `config.rs`, `MCP.md`, `test-mcp.py` y referencias, extendiendo `check_mcp_parity.mjs`.
+- **Resultado:** ✅ conteos derivados (`104 defined`, `brain=16`, `memory=24`, `agent=41`, `dev=40`, `full=89`, `absorbed=12`) sincronizados; `check_mcp_parity.mjs` añade `checkConfigDocs`/`checkTestMcpPy` (16 assertions OK); P2-01 `REQUEST_CHANGES` corregido (`memory_forget` en `brain`).
+- **Commit:** 9160b6973 (local, sin push)

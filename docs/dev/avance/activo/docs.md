@@ -285,3 +285,9 @@ tags: [vantadb, avance, docs]
 - **Resultado:** ✅ `docs/business/manual-estrategico.md` (negocio verbatim + banner snapshot) · `docs/dev/strategy/VantaDB_Estado_Tecnico.md` (Anexo VI verbatim) · stub `status: deprecated` en la ruta original (preserva las referencias entrantes) · el árbol histórico `docs/business/` de `167a8d4c3^` NO se restaura (contenido de la era ConnectomeDB, superseded; recuperable por git) · la cita al research inexistente se marca, no se borra.
 - **Verificación:** reconstrucción mecánica byte a byte contra el blob de HEAD (153 302 + 7 659 chars) · `check-links` 0 roto · `check-docs` GATING all clear · `gen-index --check` exit 0 · `validate-docs-coverage` 0 gaps.
 - **Commit:** este commit (`docs(GOV-05)`, local).
+
+### FIND-1149: `check-structure` budget 0 y falsos positivos de headings
+- **Fecha:** 2026-12-25
+- **Objetivo:** alcanzar `--budget=0` sin relajar `MALFORMED_HEADING` (`#Fjall`), filtrando falsos positivos `#<digits>`/hashtags y reparando los defectos reales.
+- **Resultado:** ✅ 38 archivos dañados / 39 defectos → **0/0** (`files scanned: 1451`, exit 0); `--budget=0` cableado en `.github/workflows/docs-gates.yml:531` y `docs/dev/workflow/docs-gates.md:32`; P2-01 `APPROVE`.
+- **Commit:** d0df857ae (local, sin push)

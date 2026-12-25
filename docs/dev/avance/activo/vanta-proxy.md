@@ -66,3 +66,9 @@ tags: [vantadb, avance, vanta-proxy, proxy, gateway, knowledge, wiki, rate-limit
 - **Objetivo:** la métrica principal (sesiones con put + search en ventana de 7 días, computada del proxy store) existía pero nadie la veía; publicarla como evidencia externa.
 - **Resultado:** ✅ Sección `### North Star` en `README.md` (definición + comando reproducible `python scripts/north_star_metric.py --db <proxy-db-path>` + estado "first measurement pending") + fila Agent (MCP) alineada. **Sin datos reales** (5 probes de stores → `proxy-turns` vacío; proxy frozen) → stop condition aplicada: 0 números inventados (Regla 11). Gates docs 5/5 + `--self-test` ✅. Review P2-01 APPROVE.
 - **Commit:** 68781ec6 (principal: README + task file + índices)
+
+### FIND-1144: cap de captura SSE en `vanta-proxy` (`MAX_SSE_CAPTURE_BYTES`)
+- **Fecha:** 2026-12-25
+- **Objetivo:** acotar la memoria de `sse_intercept::drain` (4 MiB), eliminar la doble copia `full`/`chunks` e impedir ejecución de tool calls parciales.
+- **Resultado:** ✅ `Bytes` único refcounted compartido, `drain_with_cap`, `truncated: bool` + `full` vacío al exceder cap, terminador `\n\n` exigido en `data_events`; `cargo nextest` 332 passed / 4 skipped, `clippy -D warnings` 0. P2-01 `APPROVE` (acotado a `sse_intercept.rs`). **Seguimiento High (release):** `server.rs:790-810` aún no lee `truncated` ni hace pass-through de la cola (ver `docs/dev/tasks/complete/FIND-1144.md`).
+- **Commit:** 7594b7c63 (local, sin push)
