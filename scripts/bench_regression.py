@@ -176,15 +176,25 @@ def extract_command(args: argparse.Namespace) -> None:
     print(f"Extracted {len(results)} benchmarks -> {output_path}")
 
 
-def load_baseline() -> dict:
-    if BASELINE_PATH.exists():
-        return json.loads(BASELINE_PATH.read_text())
+def load_baseline(baseline_path: Path = BASELINE_PATH) -> dict:
+    if baseline_path.exists():
+        return json.loads(baseline_path.read_text())
     return {"metadata": {"description": "empty"}, "benchmarks": {}}
 
 
 def compare_command(args: argparse.Namespace) -> None:
-    report = json.loads(Path(args.report).read_text())
-    baseline = load_baseline()
+    report_path = Path(args.report)
+    if not report_path.exists():
+        print(f"::error::Benchmark report not found: {report_path}", file=sys.stderr)
+        sys.exit(3)
+    report = json.loads(report_path.read_text())
+    baseline_path = Path(args.baseline) if args.baseline else BASELINE_PATH
+    if not baseline_path.exists():
+        print(
+            f"::notice::No baseline found at {baseline_path} - treating all benchmarks as new "
+            f"(cold-start; seed via `python scripts/bench_regression.py update-baseline <report>`)."
+        )
+    baseline = load_baseline(baseline_path)
     threshold = args.threshold
 
     new_benchmarks = report.get("benchmarks", {})
@@ -200,7 +210,7 @@ def compare_command(args: argparse.Namespace) -> None:
     ignored = placeholder or other_host
     if ignored:
         print(
-            f"::notice::Ignoring baseline {BASELINE_PATH}: {ignored}. Every label is "
+            f"::notice::Ignoring baseline {baseline_path}: {ignored}. Every label is "
             f"reported as new until a comparable baseline is captured "
             f"(python scripts/bench_regression.py update-baseline <report>)."
         )
@@ -377,6 +387,8 @@ def main() -> None:
     # compare
     cmp = sub.add_parser("compare", help="Compare a report against the stored baseline")
     cmp.add_argument("report", help="Path to benchmark report JSON")
+    cmp.add_argument("--baseline", default="",
+                    help=f"Path to baseline JSON (default: {BASELINE_PATH})")
     cmp.add_argument("--threshold", type=float, default=REGRESSION_THRESHOLD,
                     help=f"Regression threshold %% (default: {REGRESSION_THRESHOLD})")
     cmp.add_argument("--format", choices=["markdown", "json"], default="markdown",
