@@ -988,10 +988,10 @@ pub(crate) fn py_dict_to_sparse_vector(
 /// Mapping (variant core → subclase Python):
 /// - `NotFound` / `NodeNotFound` → `NotFoundError`
 /// - `Validation`, `DuplicateNode`, `DimensionMismatch`,
-///   `Serialization`, `InvalidInput`, `Schema`, `NodeIdCollision`,
-///   `IqlParse`, `Iql` → `ValidationError`
-/// - `IncompatibleFormat`, `WALVersionMismatch`, `Wal` → `CorruptError`
-/// - `Io`, `Backend` → `StorageError`
+///   `InvalidInput`, `NodeIdCollision`, `IqlParse`, `Iql` → `ValidationError`
+/// - `IncompatibleFormat`, `WALVersionMismatch`, `Serialization`,
+///   `Schema` → `CorruptError`
+/// - `Io`, `Backend`, `Wal` → `StorageError`
 /// - `ExecutionConflict`, `CycleDetected` → `ConflictError`
 /// - `UnsupportedOperation` → `UnsupportedError`
 /// - `ResourceLimit` → `ResourceLimitError`
@@ -1003,7 +1003,9 @@ pub(crate) fn py_dict_to_sparse_vector(
 pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
     use vantadb::error::Error as CoreError;
     let py_err = match &err {
-        CoreError::Io(_) | CoreError::Backend(_) => StorageError::new_err(err.to_string()),
+        CoreError::Io(_) | CoreError::Backend(_) | CoreError::Wal(_) => {
+            StorageError::new_err(err.to_string())
+        }
         CoreError::NotFound { .. } | CoreError::NodeNotFound(_) => {
             NotFoundError::new_err(err.to_string())
         }
@@ -1017,8 +1019,7 @@ pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
         CoreError::IncompatibleFormat { .. }
         | CoreError::WALVersionMismatch { .. }
         | CoreError::Serialization(_)
-        | CoreError::Schema(_)
-        | CoreError::Wal(_) => CorruptError::new_err(err.to_string()),
+        | CoreError::Schema(_) => CorruptError::new_err(err.to_string()),
         CoreError::Timeout { .. } => TimeoutError::new_err(err.to_string()),
         CoreError::ResourceLimit(_) => ResourceLimitError::new_err(err.to_string()),
         CoreError::ExecutionConflict { .. } | CoreError::CycleDetected => {

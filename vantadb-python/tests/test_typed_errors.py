@@ -114,6 +114,45 @@ def test_validation_error_carries_canonical_code():
         db.close()
 
 
+def test_wal_error_maps_to_storage_error_with_io_code():
+    """FIND-1138: Core Error::Wal maps to StorageError (not CorruptError) with
+    canonical .code == VANTADB_IO_ERROR and .retriable == True."""
+    from pathlib import Path
+
+    path = _unique_path()
+    db = vanta.Client(path, memory_limit_bytes=128 * 1024 * 1024)
+    try:
+        db.put("ns", "k", "payload")
+        db.flush()
+    finally:
+        db.close()
+
+    wal_files = sorted(
+        p for p in Path(path).rglob("*.wal") if p.is_file() and p.stat().st_size >= 20
+    )
+    assert wal_files, f"expected at least one WAL file with header under {path}"
+    target = wal_files[0]
+    raw = bytearray(target.read_bytes())
+    # Bytes 16..20 hold the WalHeader CRC; flipping byte 16 keeps magic/version
+    # intact so WalHeader::deserialize returns Error::Wal (CRC mismatch).
+    raw[16] ^= 0xFF
+    target.write_bytes(raw)
+
+    with pytest.raises(vanta.StorageError) as exc:
+        vanta.Client(path, memory_limit_bytes=128 * 1024 * 1024)
+    assert not isinstance(exc.value, vanta.CorruptError)
+    assert isinstance(exc.value, vanta.Error)
+    assert isinstance(exc.value, RuntimeError)
+    assert exc.value.code == "VANTADB_IO_ERROR"
+    assert exc.value.retriable is True
+    assert isinstance(exc.value.hint, str) and exc.value.hint
+    d = vanta.error_to_dict(exc.value)
+    assert d["name"] == "StorageError"
+    assert d["code"] == "VANTADB_IO_ERROR"
+    assert d["retriable"] is True
+    assert d["hint"] == exc.value.hint
+
+
 def test_error_to_dict_plain_shape():
     """vanta.error_to_dict mirrors the TS toJSON() shape (create_exception
     types cannot carry methods, so the plain-dict helper is the contract)."""
