@@ -769,6 +769,268 @@ def run_harness(
     }
 
 
+# ---------------------------------------- MEMG-23: opt-in experience & forgetting
+def compute_experience_gain(round_metrics: list[dict]) -> dict:
+    """Compute test-time learning gain and token economy across rounds (pure).
+
+    Inspired by STATE-Bench / MemoryAgentBench (external datasets are NOT
+    bundled in this repo; callers supply per-round measurements). Each item in
+    ``round_metrics`` accepts:
+      - ``round`` (optional int; defaults to 1-based position)
+      - ``accuracy`` (float in [0, 1] or None)
+      - ``tokens`` (int/float, default 0; whitespace word-count proxy)
+      - ``est_cost_usd`` (optional float, default 0.0)
+
+    ``cost_per_accuracy_point`` is marginal ``delta_tokens / delta_accuracy``
+    when ``delta_accuracy > 0`` (negative means net token savings per gained
+    unit of accuracy). It is ``None`` when there is no positive gain or when
+    accuracy is missing in round 1 or round N.
+    """
+    if not round_metrics:
+        return {
+            "rounds": 0,
+            "accuracy_round_1": None,
+            "accuracy_round_n": None,
+            "delta_accuracy": None,
+            "tokens_round_1": None,
+            "tokens_round_n": None,
+            "delta_tokens": None,
+            "tokens_total": 0,
+            "cost_per_accuracy_point": None,
+            "economy_pairs": [],
+            "by_round": [],
+            "note": (
+                "STATE-Bench/MemoryAgentBench test-time learning proxy "
+                "(no external dataset bundled; caller supplies round metrics)"
+            ),
+        }
+
+    r1 = round_metrics[0]
+    rn = round_metrics[-1]
+    acc1 = r1.get("accuracy")
+    accn = rn.get("accuracy")
+    tok1 = int(r1.get("tokens", 0))
+    tokn = int(rn.get("tokens", 0))
+    delta_acc = (accn - acc1) if (acc1 is not None and accn is not None) else None
+    delta_tokens = tokn - tok1
+    tokens_total = sum(int(r.get("tokens", 0)) for r in round_metrics)
+    cost_per_point = (
+        (delta_tokens / delta_acc)
+        if (delta_acc is not None and delta_acc > 0)
+        else None
+    )
+
+    economy_pairs: list[dict] = []
+    by_round: list[dict] = []
+    for idx, r in enumerate(round_metrics, start=1):
+        round_num = r.get("round", idx)
+        acc = r.get("accuracy")
+        tok = int(r.get("tokens", 0))
+        cost_usd = float(r.get("est_cost_usd", 0.0))
+        tokens_per_acc = (tok / acc) if (acc is not None and acc > 0) else None
+        delta_vs_r1 = (acc - acc1) if (acc is not None and acc1 is not None) else None
+        economy_pairs.append(
+            {
+                "round": round_num,
+                "accuracy": acc,
+                "tokens": tok,
+                "tokens_per_accuracy": tokens_per_acc,
+                "est_cost_usd": cost_usd,
+            }
+        )
+        by_round.append(
+            {
+                "round": round_num,
+                "accuracy": acc,
+                "tokens": tok,
+                "est_cost_usd": cost_usd,
+                "delta_vs_round_1": delta_vs_r1,
+            }
+        )
+
+    return {
+        "rounds": len(round_metrics),
+        "accuracy_round_1": acc1,
+        "accuracy_round_n": accn,
+        "delta_accuracy": delta_acc,
+        "tokens_round_1": tok1,
+        "tokens_round_n": tokn,
+        "delta_tokens": delta_tokens,
+        "tokens_total": tokens_total,
+        "cost_per_accuracy_point": cost_per_point,
+        "economy_pairs": economy_pairs,
+        "by_round": by_round,
+        "note": (
+            "STATE-Bench/MemoryAgentBench test-time learning proxy "
+            "(no external dataset bundled; tokens use whitespace word-count proxy)"
+        ),
+    }
+
+
+def compute_selective_forgetting(
+    retained_ids,
+    forgotten_ids,
+    recovered_ids,
+) -> dict:
+    """Compute retrieval-level selective forgetting metrics (pure).
+
+    Follows the MemoryAgentBench / GDPR Art. 17 framing:
+      - ``forget_recall = |forgotten ∩ ¬recovered| / |forgotten|``
+        (``None`` if ``forgotten_ids`` is empty)
+      - ``retention_rate = |retained ∩ recovered| / |retained|``
+        (``None`` if ``retained_ids`` is empty)
+    """
+    retained = set(retained_ids)
+    forgotten = set(forgotten_ids)
+    recovered = set(recovered_ids)
+
+    leaked = forgotten & recovered
+    removed = forgotten - recovered
+    kept = retained & recovered
+    overlap = retained & forgotten
+
+    forget_recall = (len(removed) / len(forgotten)) if forgotten else None
+    retention_rate = (len(kept) / len(retained)) if retained else None
+
+    return {
+        "retained_total": len(retained),
+        "retained_recovered": len(kept),
+        "forgotten_total": len(forgotten),
+        "forgotten_removed": len(removed),
+        "forgotten_leaked": len(leaked),
+        "forget_recall": forget_recall,
+        "retention_rate": retention_rate,
+        "input_overlap_count": len(overlap),
+        "leaked_ids": sorted(leaked, key=str),
+        "note": (
+            "MemoryAgentBench / GDPR Art. 17 selective-forgetting proxy "
+            "(retrieval-level only; does not certify erasure in weights or external backups)"
+        ),
+    }
+
+
+def run_experience_eval(
+    store,
+    rounds: list[list[dict]],
+    top_k: int = TOP_K,
+    namespace_prefix: str = "exp",
+    forget_ids: list[str] | set[str] | None = None,
+    retained_ids: list[str] | set[str] | None = None,
+) -> dict:
+    """Opt-in multi-round experience & selective-forgetting protocol (MEMG-23).
+
+    Separate from ``run_harness`` so the default VER-08 path and all existing
+    consumers (``eval_beam.py``, ``adapters.py``, ``head_to_head.py``) remain
+    byte-for-byte unchanged.
+
+    Sessions are accumulated across rounds in a single shared namespace
+    (``namespace_prefix``); each ``(namespace, session_id)`` is put once.
+    After each round, non-``_abs`` questions in that round are evaluated via
+    ``store.search`` for ``recall_any`` (primary ``accuracy``), ``recall_all``,
+    and whitespace token-economy proxy.
+
+    If ``forget_ids`` or ``retained_ids`` is supplied, the store is probed for
+    optional ``forget(ns, key)`` or ``delete(ns, key)``. ``VantaStore`` does
+    not currently expose ``forget``; when absent, ``forget_supported`` is
+    ``False`` and ``selective_forgetting`` is ``None`` (never simulated).
+    """
+    seen_sids: set[str] = set()
+    round_metrics: list[dict] = []
+
+    for round_idx, questions in enumerate(rounds, start=1):
+        new_docs = 0
+        reused_docs = 0
+        for q in questions:
+            ids = list(q.get("haystack_session_ids", []))
+            sessions = list(q.get("haystack_sessions", []))
+            for sid, sess in zip(ids, sessions):
+                if sid in seen_sids:
+                    reused_docs += 1
+                    continue
+                seen_sids.add(sid)
+                store.put(namespace_prefix, sid, f"Session {sid}:\n{session_text(sess)}")
+                new_docs += 1
+
+        any_hits: list[int] = []
+        all_hits: list[int] = []
+        round_tokens = 0
+        for q in questions:
+            hits = store.search(namespace_prefix, q["question"], top_k)
+            round_tokens += sum(len(h.get("payload", "").split()) for h in hits)
+            if question_is_abs(q):
+                continue
+            gold = set(q.get("answer_session_ids", []))
+            top_keys = {h["key"] for h in hits}
+            any_hits.append(1 if (gold & top_keys) else 0)
+            all_hits.append(1 if (bool(gold) and gold.issubset(top_keys)) else 0)
+
+        acc_any = (sum(any_hits) / len(any_hits)) if any_hits else None
+        acc_all = (sum(all_hits) / len(all_hits)) if all_hits else None
+        round_metrics.append(
+            {
+                "round": round_idx,
+                "questions": len(questions),
+                "nonabs": len(any_hits),
+                "new_docs": new_docs,
+                "reused_docs": reused_docs,
+                "accuracy": acc_any,
+                "recall_any": acc_any,
+                "recall_all": acc_all,
+                "tokens": round_tokens,
+                "est_cost_usd": 0.0,
+            }
+        )
+
+    experience = compute_experience_gain(round_metrics)
+
+    forget_supported: bool | None = None
+    selective: dict | None = None
+    forget_note: str | None = None
+    if forget_ids is not None or retained_ids is not None:
+        forget_set = set(forget_ids or ())
+        retained_set = set(retained_ids or ())
+        forget_fn = getattr(store, "forget", None)
+        if not callable(forget_fn):
+            forget_fn = getattr(store, "delete", None)
+        if not callable(forget_fn):
+            forget_supported = False
+            forget_note = (
+                "store does not expose forget/delete; selective forgetting not executed"
+            )
+        else:
+            forget_supported = True
+            for fid in sorted(forget_set, key=str):
+                forget_fn(namespace_prefix, fid)
+            probe_ids = forget_set | retained_set
+            recovered_ids: set = set()
+            for target_id in sorted(probe_ids, key=str):
+                hits = store.search(namespace_prefix, str(target_id), top_k)
+                for h in hits:
+                    if h["key"] in probe_ids:
+                        recovered_ids.add(h["key"])
+            selective = compute_selective_forgetting(retained_set, forget_set, recovered_ids)
+
+    return {
+        "meta": {
+            "protocol": "memg-23-experience-eval",
+            "namespace_prefix": namespace_prefix,
+            "top_k": top_k,
+            "rounds": len(rounds),
+            "llm_calls": 0,
+            "est_cost_usd": 0.0,
+            "dataset_note": (
+                "STATE-Bench / MemoryAgentBench external datasets are not bundled; "
+                "metrics are deterministic retrieval-level proxies"
+            ),
+        },
+        "rounds": round_metrics,
+        "experience_gain": experience,
+        "forget_supported": forget_supported,
+        "forget_note": forget_note,
+        "selective_forgetting": selective,
+    }
+
+
 # ------------------------------------------------------------------ self-test
 class FakeStore:
     """Deterministic store for --self-test (no vantadb, no network)."""
@@ -956,7 +1218,126 @@ def _selftest() -> int:
         sys.argv = old_argv
     assert abs_out not in cmd and "out.json" in cmd, cmd
 
-    print("memory_harness selftest: OK (EVAL-02 + summary verified)")
+    # MEMG-23: default run_harness report remains intact (no opt-in keys)
+    assert "experience_gain" not in rep_default, rep_default.keys()
+    assert "selective_forgetting" not in rep_default, rep_default.keys()
+
+    # MEMG-23: pure helper compute_experience_gain (empty, +, 0, -, token-saving, None)
+    eg_empty = compute_experience_gain([])
+    assert eg_empty["rounds"] == 0 and eg_empty["delta_accuracy"] is None
+    assert eg_empty["cost_per_accuracy_point"] is None and eg_empty["economy_pairs"] == []
+
+    eg_pos = compute_experience_gain([
+        {"round": 1, "accuracy": 0.25, "tokens": 100},
+        {"round": 2, "accuracy": 0.75, "tokens": 150},
+    ])
+    assert abs(eg_pos["delta_accuracy"] - 0.5) < 1e-9, eg_pos
+    assert eg_pos["delta_tokens"] == 50 and eg_pos["tokens_total"] == 250, eg_pos
+    assert abs(eg_pos["cost_per_accuracy_point"] - 100.0) < 1e-9, eg_pos
+    assert len(eg_pos["economy_pairs"]) == 2 and eg_pos["economy_pairs"][1]["tokens_per_accuracy"] == 200.0
+
+    eg_zero = compute_experience_gain([
+        {"accuracy": 0.5, "tokens": 100},
+        {"accuracy": 0.5, "tokens": 120},
+    ])
+    assert eg_zero["delta_accuracy"] == 0.0 and eg_zero["cost_per_accuracy_point"] is None, eg_zero
+
+    eg_neg = compute_experience_gain([
+        {"accuracy": 0.8, "tokens": 100},
+        {"accuracy": 0.4, "tokens": 110},
+    ])
+    assert abs(eg_neg["delta_accuracy"] - (-0.4)) < 1e-9 and eg_neg["cost_per_accuracy_point"] is None, eg_neg
+
+    eg_save = compute_experience_gain([
+        {"accuracy": 0.4, "tokens": 200},
+        {"accuracy": 0.9, "tokens": 150},
+    ])
+    assert abs(eg_save["delta_accuracy"] - 0.5) < 1e-9, eg_save
+    assert eg_save["delta_tokens"] == -50 and abs(eg_save["cost_per_accuracy_point"] - (-100.0)) < 1e-9, eg_save
+
+    eg_none = compute_experience_gain([
+        {"accuracy": None, "tokens": 50},
+        {"accuracy": 0.6, "tokens": 60},
+    ])
+    assert eg_none["delta_accuracy"] is None and eg_none["cost_per_accuracy_point"] is None, eg_none
+
+    # MEMG-23: pure helper compute_selective_forgetting (total, partial, zero, empties, overlap)
+    sf_total = compute_selective_forgetting(["a", "b"], ["c", "d"], ["a", "b"])
+    assert sf_total["forget_recall"] == 1.0 and sf_total["retention_rate"] == 1.0 and sf_total["forgotten_leaked"] == 0
+
+    sf_part = compute_selective_forgetting(["a", "b"], ["c", "d"], ["a", "c"])
+    assert sf_part["forget_recall"] == 0.5 and sf_part["retention_rate"] == 0.5 and sf_part["leaked_ids"] == ["c"]
+
+    sf_zero = compute_selective_forgetting(["a"], ["c", "d"], ["a", "c", "d"])
+    assert sf_zero["forget_recall"] == 0.0 and sf_zero["retention_rate"] == 1.0 and sf_zero["forgotten_leaked"] == 2
+
+    sf_no_f = compute_selective_forgetting(["a"], [], ["a"])
+    assert sf_no_f["forget_recall"] is None and sf_no_f["retention_rate"] == 1.0
+
+    sf_no_r = compute_selective_forgetting([], ["c"], [])
+    assert sf_no_r["forget_recall"] == 1.0 and sf_no_r["retention_rate"] is None
+
+    sf_both_empty = compute_selective_forgetting([], [], [])
+    assert sf_both_empty["forget_recall"] is None and sf_both_empty["retention_rate"] is None
+
+    sf_overlap = compute_selective_forgetting(["a", "b"], ["b", "c"], ["a", "b"])
+    assert sf_overlap["input_overlap_count"] == 1, sf_overlap
+
+    # MEMG-23: opt-in run_experience_eval (multi-round accumulation + optional forget)
+    exp_rounds = [
+        [
+            {
+                "question_id": "exp_q1",
+                "question": "exp-gold",
+                "answer_session_ids": ["s_exp_gold"],
+                "haystack_session_ids": ["s_exp_fill"],
+                "haystack_sessions": [[{"role": "user", "content": "distractor filler"}]],
+            }
+        ],
+        [
+            {
+                "question_id": "exp_q1_r2",
+                "question": "exp-gold",
+                "answer_session_ids": ["s_exp_gold"],
+                "haystack_session_ids": ["s_exp_fill", "s_exp_gold"],
+                "haystack_sessions": [
+                    [{"role": "user", "content": "distractor filler"}],
+                    [{"role": "user", "content": "exp-gold lesson learned"}],
+                ],
+            }
+        ],
+    ]
+    exp_no_forget = run_experience_eval(
+        FakeStore(),
+        exp_rounds,
+        top_k=2,
+        namespace_prefix="exp_st",
+        forget_ids=["s_exp_fill"],
+        retained_ids=["s_exp_gold"],
+    )
+    assert exp_no_forget["experience_gain"]["accuracy_round_1"] == 0.0, exp_no_forget
+    assert exp_no_forget["experience_gain"]["accuracy_round_n"] == 1.0, exp_no_forget
+    assert exp_no_forget["experience_gain"]["delta_accuracy"] == 1.0, exp_no_forget
+    assert exp_no_forget["rounds"][1]["reused_docs"] == 1, exp_no_forget
+    assert exp_no_forget["forget_supported"] is False and exp_no_forget["selective_forgetting"] is None
+
+    class _ForgettableFakeStore(FakeStore):
+        def forget(self, ns: str, key: str) -> None:
+            self.docs.pop((ns, key), None)
+
+    exp_forget = run_experience_eval(
+        _ForgettableFakeStore(),
+        exp_rounds,
+        top_k=2,
+        namespace_prefix="exp_st_f",
+        forget_ids=["s_exp_fill"],
+        retained_ids=["s_exp_gold"],
+    )
+    assert exp_forget["forget_supported"] is True, exp_forget
+    assert exp_forget["selective_forgetting"]["forget_recall"] == 1.0, exp_forget
+    assert exp_forget["selective_forgetting"]["retention_rate"] == 1.0, exp_forget
+
+    print("memory_harness selftest: OK (EVAL-02 + summary + MEMG-23 verified)")
     return 0
 
 
