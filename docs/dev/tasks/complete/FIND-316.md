@@ -1,6 +1,7 @@
 ---
 title: "FIND-316: agregaciones avanzadas IQL (AVG/MIN/MAX/HAVING, multi-field GROUP BY, paginación de grupos)"
 kind: task
+status: completed
 description: "AVG/MIN/MAX + HAVING post-agregación, GROUP BY compuesto multi-campo y paginación LIMIT/OFFSET sobre grupos first-seen; AS OF pre-agregación sigue rechazado loud (FIND-316d)."
 ---
 

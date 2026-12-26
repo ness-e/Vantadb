@@ -1,6 +1,7 @@
 ---
 title: "FIND-485: `INSERT` no puede persistir sin vector en silencio"
 kind: task
+status: active
 description: verde con dos tests nuevos
 ---
 

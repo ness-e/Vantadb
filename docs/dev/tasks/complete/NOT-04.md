@@ -1,7 +1,7 @@
 ---
 title: "NOT-04: poda dinámica por entropía semántica — spec, benchmark y bug bytes/chars"
 kind: task
-status: in-progress
+status: completed
 description: "Spec de la poda L0→L1 por entropía (criterio, métrica de retención/calidad), benchmark medido sobre corpus etiquetado y fix del bug que cuenta bytes en vez de chars (el texto CJK/emoji corto nunca se podaba)."
 ---
 

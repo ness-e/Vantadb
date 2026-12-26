@@ -1,7 +1,7 @@
 ---
 title: "FIND-450: conteos del harness medidos, no citados; refs de CONSTRAINTS exactas"
 kind: task
-status: in-progress
+status: completed
 description: "AUD-10 vivo: .opencode/AGENTS.md citaba `CONSTRAINTS.md` a secas y el fichero real es docs/specs/CONSTRAINTS.md. AUD-08 parcial: SKILLS-MANIFEST.md:13-16 y release-ci.md:40 fijaban conteos que ya envejecieron (196/197, 160, 8 instancias). Se reemplazan por el comando de medición + lectura fechada, y las refs de fichero quedan exactas. Zona: repo separado .opencode (configOpencode)."
 ---
 

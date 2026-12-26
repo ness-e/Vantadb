@@ -1,6 +1,7 @@
 ---
 title: "FIND-317: el bench canónico en CI nunca completaba — retiro registrado y presupuesto declarado"
 kind: task
+status: active
 description: "El workflow bench-canonical-p99-informational.yml ya no existe: el diagnóstico real es lentitud extrema medida (698 s/iter × 10 muestras), no hang"
 ---
 

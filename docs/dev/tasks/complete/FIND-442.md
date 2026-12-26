@@ -1,7 +1,7 @@
 ---
 title: "FIND-442: audit del Core Rust (VDB-02..08) — 4 vivos y 3 cierres"
 kind: task
-status: active
+status: completed
 description: "Cierre del lote VDB-02..08 del ledger 2026-10-20: VDB-05/06/08 arreglados con test, VDB-03 documentado con test de techo, y VDB-02 (refutada) / VDB-04 (stale) / VDB-07 (no verificado) cerrados con veredicto medido"
 tags: [audit, core, rust]
 ---

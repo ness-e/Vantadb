@@ -1,7 +1,7 @@
 ---
 title: "MEMG-25 — Tipos SDK `MemoryScope` (spec ya escrita)"
 kind: task
-status: active
+status: completed
 description: "Implementar los tipos SDK del spec docs/api/memory-scopes.md: MemoryScope + enums wire lowercase con rechazo en parse + defaults por campo, sin enforcement y sin tocar MemoryRecord"
 tags: [vantadb, memory, scopes, sdk-types, memg]
 ---

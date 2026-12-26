@@ -1,7 +1,7 @@
 ---
 title: "MGR-06 — Resolución de conflictos entre axiomas (AGM/TMS): spec + slice mínimo"
 kind: task
-status: active
+status: completed
 description: "Spec del modelo AGM/TMS para conflictos entre axiomas (justificaciones IN/OUT, nogoods, retirada) + slice mínimo de entrenchment en src/sdk/merge.rs sin cambiar comportamiento ni API pública"
 tags: [vantadb, memory-governance, agm, tms, conflict-resolution]
 ---

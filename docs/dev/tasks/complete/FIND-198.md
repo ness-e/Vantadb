@@ -1,7 +1,7 @@
 ---
 title: "FIND-198: registrar BEAM como sistema documentado-no-ejecutable"
 kind: task
-status: active
+status: completed
 description: "beam queda en el registro de runners como skip documentado (dataset externo MIT, ~4.6 MB por conversación, descarga local, nunca CI), reusando RunnerSkipped; sin runner nuevo (FIND-677 lo cubre)"
 tags: [evals, runners, skip]
 ---

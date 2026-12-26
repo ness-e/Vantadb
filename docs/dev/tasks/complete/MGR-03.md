@@ -1,7 +1,7 @@
 ---
 title: "MGR-03: Interacción de las 8 dimensiones en una operación (precedencia medida + fallo parcial)"
 kind: task
-status: active
+status: completed
 description: "Research-doc con D1-D8: qué implementa cada dimensión hoy (archivo:línea), qué falta, dueño medido, solapes con filas MGR vivas y preguntas al owner; más la precedencia implícita medida en put/search y la matriz de fallo parcial"
 ---
 

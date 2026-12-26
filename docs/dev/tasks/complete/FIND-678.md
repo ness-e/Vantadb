@@ -1,7 +1,7 @@
 ---
 title: "FIND-678: GraphRAG bench con Support-Recall@k de soporte oro computable"
 kind: task
-status: in-progress
+status: completed
 description: "benchmarks/graphrag_bench.rs registra la adyacencia que el propio generador escribe y pregunta multi-hop con soporte oro = camino más corto X→Y, midiendo |retrieved(k) ∩ soporte| / |soporte| a hops 0/1/2/3 junto a latencia, con pin que hace fallar el bench si el recall baja."
 id: FIND-678
 type: feature

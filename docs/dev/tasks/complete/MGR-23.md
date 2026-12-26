@@ -1,7 +1,7 @@
 ---
 title: "MGR-23: PI-2 memoria de proyecto (ADRs, convenciones, skills) — Cierre MGR"
 kind: task
-status: active
+status: completed
 description: "Cierre MGR de MGR-23 (PI-2): re-mide las piezas de §2 contra HEAD (el recall de ADRs/convenciones existe; adr_propose/adr_approve y el store de convenciones no), corrige las cifras stale de la fila y deja preguntas al owner, sin reabrir §8 (MGR-24) ni duplicar §9 (cierre del track)"
 ---
 

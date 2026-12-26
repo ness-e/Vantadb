@@ -1,7 +1,7 @@
 ---
 title: "FIND-215: jemalloc/mimalloc — evaluar default y medir (features ya existen)"
 kind: task
-status: active
+status: completed
 description: "Allocator A/B on canonical_p99: keep jemalloc/mimalloc opt-in (p99 -6.9%, under the 10% bar, identical recall)"
 ---
 

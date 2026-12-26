@@ -1,7 +1,7 @@
 ---
 title: "MGR-02: Contrato de marcas REAL/PARCIAL/PROPUESTA formalizado in-repo"
 kind: task
-status: active
+status: completed
 description: "Sección en .github/CONTRIBUTING.md con las 3 marcas, criterios de evidencia por marca y checklist de release. Checklist como mecanismo de validación (sin gate nuevo sin self-test)"
 ---
 

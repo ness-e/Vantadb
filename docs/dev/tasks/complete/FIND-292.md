@@ -1,7 +1,7 @@
 ---
 title: "FIND-292: los informes de estrategia afirman que el pipeline L1→L3 no corre en ningún binario shipped"
 kind: task
-status: active
+status: completed
 description: "Nota datada en las 3 citas de docs/dev/strategy/ que afirman que el scheduler de vanta-memory no tiene host: superadas por WIRE-16/ADR-0054, sin reescribir el análisis."
 tags: [vantadb, vanta-memory, scheduler, docs, strategy]
 ---

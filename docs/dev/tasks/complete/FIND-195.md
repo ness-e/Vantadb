@@ -1,6 +1,7 @@
 ---
 title: "FIND-195: create-skill persiste el prompt sin redactar y copias transitorias de clave sin zeroizar"
 kind: task
+status: completed
 description: "Completado = create-skill aplica la redacción on-write (VER-03) al prompt antes de persistirlo (test de masking con email + AWS key), las copias transitorias de clave se zeroizan y raw_key_bytes devuelve un holder que se limpia al dropear."
 ---
 

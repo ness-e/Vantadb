@@ -1,7 +1,7 @@
 ---
 title: "EGO-13: vectores por Float32Array en el binding Node - bulk copy (no cero-copia), bench ruido-dominado"
 kind: task
-status: in-progress
+status: completed
 description: "put/putBatch/search/graphragSearch aceptan Float32Array (bulk copy: un memcpy, no cero-copia) y el bench A/B en el mismo binario no reproduce una mejora: ruido-dominado a 384d y 1536d en la re-medición 2026-12-24. Queda la mitad PyO3 (que la fila ya descarta) y medir la presión de GC."
 id: EGO-13
 ---

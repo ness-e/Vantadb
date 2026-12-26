@@ -1,7 +1,7 @@
 ---
 title: "FIND-671: calidad/determinismo ANN subóptimos en tres rutas"
 kind: task
-status: in-progress
+status: completed
 description: "IVF construye determinista (entries ordenadas por id antes del shuffle seeded), warn cuando la métrica de query difiere de la de build en HNSW, y knobs RECALL_M/RECALL_EFC con m=32 medido (recall@10 0.9195 vs 0.8375 de m=16, subset 10k). El partial select lexical se midió y se descartó."
 tags: [vantadb, index, ann, determinism]
 ---

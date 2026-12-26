@@ -1,7 +1,7 @@
 ---
 title: "FIND-981: docs afirman que vantadb-node nunca se publicó y 2 números sin fuente"
 kind: task
-status: in-progress
+status: completed
 ---
 
 # FIND-981: docs afirman que `vantadb-node` nunca se publicó (+2 números sin fuente)

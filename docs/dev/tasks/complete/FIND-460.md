@@ -1,7 +1,7 @@
 ---
 title: "FIND-460: audit embeddings W4 — comentarios del downloader alineados con manifest (10) y lock (9)"
 kind: task
-status: active
+status: completed
 description: "Los comentarios de embeddings/download.py coinciden con el manifest de 10 modelos y el lock de 9 entradas ONNX (qwen exento, merge_lock acumulativo por diseño): se corrigen los claims de :71 y :380 sin fijar números que envejecen, se borra el _embed_scratch local gitignored (268 MB, sin referencias en scripts) y el lock no se toca."
 ---
 

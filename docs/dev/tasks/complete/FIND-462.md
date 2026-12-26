@@ -1,7 +1,7 @@
 ---
 title: "FIND-462: 7 hallazgos P2/P3 de la wave W6 (Tests)"
 kind: task
-status: active
+status: completed
 description: "El docstring de tests/api/public_api.rs apunta al #[ignore] real (por símbolo, no por línea) y la barrera de 1 s del stress test de src/index/core.rs usa Condvar::wait_timeout_while en vez de sleep fijo; los 5 hallazgos W6 restantes quedan cerrados con veredicto medido."
 ---
 

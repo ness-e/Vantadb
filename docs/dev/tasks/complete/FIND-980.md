@@ -1,6 +1,7 @@
 ---
 title: "FIND-980: gates que miran menos de lo que anuncian (3 instancias)"
 kind: task
+status: completed
 description: "Cerrar los 3 gates que verifican menos de lo que declaran: documented_only contra Cargo.toml/release-plz, contenido de los .sha256 de cada binario, y entradas linkeadas del package-lock en el sync de versiones."
 ---
 

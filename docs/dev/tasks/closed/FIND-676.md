@@ -1,7 +1,7 @@
 ---
 title: "FIND-676: medir L2/L3 del ciclo cognitivo por el arnés MCP (L1 como control)"
 kind: task
-status: in-progress
+status: completed
 description: "cognitive_cycle_bench.py gana un modo MCP que arranca vantadb-server --mcp con storage temporal y LLM scripted, mide scene_list/read/query (L2) y dream_list/consolidate/load (L3) contra memory_recall (L1) y publica bytes + precisión de hechos por capa."
 id: FIND-676
 type: bug

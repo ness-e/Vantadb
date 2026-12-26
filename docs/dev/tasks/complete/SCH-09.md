@@ -1,7 +1,7 @@
 ---
 title: "SCH-09: Propiedades y ventana temporal (valid_at/invalid_at) en aristas"
 kind: task
-status: active
+status: completed
 description: "Añadir properties + ventana de validez a Edge dentro del envelope v2 (sin segundo breaking), copiar la ventana al par directo+reverse y cablear el filtro temporal del traversal."
 ---
 

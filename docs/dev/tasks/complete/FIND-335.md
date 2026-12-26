@@ -1,7 +1,7 @@
 ---
 title: "FIND-335: backfill de reviews P2-01 de los 4 diffs de la Ola 1 (EGO-01..04)"
 kind: task
-status: active
+status: completed
 description: "Registro del veredicto P2-01 de los commits EGO-01..04 (Ola 1) en FIND-335 y en avance/activo/bindings.md, sin tocar los task files historicos."
 ---
 

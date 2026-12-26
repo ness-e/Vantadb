@@ -1,7 +1,7 @@
 ---
 title: "FIND-451: los twins de integrations no declaran el nombre canónico de los providers"
 kind: task
-status: in-progress
+status: completed
 description: "Renombrar SOLO la distribución de los twins openai/ollama (módulo intacto) y agregar un assert en integrations/test_pins.py que falle si una integración reusa el nombre PyPI de un provider."
 ---
 

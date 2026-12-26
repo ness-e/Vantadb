@@ -1,7 +1,7 @@
 ---
 title: "FIND-952: 80 targets de test en un solo paquete (tiempo/espacio de build)"
 kind: task
-status: active
+status: completed
 description: "Consolidación de 10 binarios de test en 4 agregados por directorio y fate de nextest, sin unión de features; 80→46 [[test]] y 117→110 test targets."
 ---
 

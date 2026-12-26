@@ -1,7 +1,7 @@
 ---
 title: "GOV-05: Split del manual estratégico (negocio vs técnico)"
 kind: task
-status: active
+status: completed
 description: Separar el contenido de negocio del Manual Estratégico Unificado (docs/business/) del estado técnico (Anexo VI, docs/dev/strategy/), con banner de deprecación y sin reescribir el análisis
 ---
 

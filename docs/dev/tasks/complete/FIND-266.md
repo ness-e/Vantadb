@@ -1,6 +1,7 @@
 ---
 title: "FIND-266: MCP sin verify del WAL hash-chain (tool read-only `wal_verify`)"
 kind: task
+status: completed
 description: "Exponer la verificación VER-01 del hash-chain del WAL por MCP: función pública del SDK con report Serialize, tool read-only wal_verify con paridad de veredicto al vanta-cli verify, y smoke de cadena limpia y tampered."
 ---
 

@@ -1,6 +1,7 @@
 ---
 title: "FIND-280: derived dream promotion lineage and configurable T1b quarantine"
 kind: task
+status: completed
 description: "Dream promotion writes a declared-lineage ADD as Derived (no score, parents resolved by storage key) and quarantines it as derived_promotion unless the DreamConfig gate is off; MemoryInput carries quarantine reason/by; the md import exposes the T1c option."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "FIND-446: audit MCP/registry — A8 parity del proxy, A13 panic→error JSON-RPC, A11 doc"
 kind: task
-status: in-progress
+status: completed
 description: "A8 PARCIAL: /api/v2/mcp/proxy vive en vantadb-mcp/src/server.rs:297 y el parity script solo escaneaba src/server/router.rs (openapi sin la ruta). A11 PARCIAL: MCP_REGISTRY.md:39-41 stale 0.8.0/develop; server.json ya es 0.10.0/main. A13 VIVO: dispatch inline sin catch_unwind y JoinError descartado en el drain."
 ---
 

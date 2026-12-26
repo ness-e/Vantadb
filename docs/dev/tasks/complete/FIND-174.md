@@ -1,7 +1,7 @@
 ---
 title: "FIND-174: docs del gate docs-gates.yml al día (jobs reales y required del ruleset)"
 kind: task
-status: active
+status: completed
 ---
 
 # FIND-174: docs del gate `docs-gates.yml` al día (jobs reales y required del ruleset)

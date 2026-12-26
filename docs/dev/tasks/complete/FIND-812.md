@@ -1,7 +1,7 @@
 ---
 title: "FIND-812: el rebuild borraba el id sin prueba de ausencia"
 kind: task
-status: complete
+status: completed
 description: "El rebuild del indice borraba un id cuando la deserializacion fallaba, indistinguible de "no existe": la fila seguia en el backend y el registro desaparecia sin poder purgarse. Ahora enumera el conjunto real de filas del backend, conserva el id ante corrupcion, cuenta y reporta cada caso, y tombstonea las borradas por transaccion."
 ---
 

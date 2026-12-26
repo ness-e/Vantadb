@@ -1,7 +1,7 @@
 ---
 title: "FIND-951: build-jobs del pre-push — ya derivado de $Jobs; alinear los comandos de CI_POLICY"
 kind: task
-status: active
+status: completed
 description: "Premisa REFUTADA en HEAD: verify.ps1 ya usa $Jobs (RAM-aware) en los 5 sitios de nextest, sin ningún --build-jobs 1 fijo. Se cierra como ya implementada con la evidencia re-ejecutada (AST 0 errores, rg 5/5 $Jobs) y se anotan los 2 --build-jobs 1 que quedan en CI_POLICY (coste medido de mcp_tests y coverage del nightly) para que no se lean como regresión del gate."
 ---
 

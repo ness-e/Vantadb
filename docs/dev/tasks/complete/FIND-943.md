@@ -1,7 +1,7 @@
 ---
 title: "FIND-943: verify_clean_installs.py certifica instalaciones limpias sin instalar de ningún registro"
 kind: task
-status: active
+status: completed
 description: "Certificación offline real de los artefactos de distribución (wheel de pip en venv limpio --no-index; tarball npm instalado offline) y corrección de la etiqueta de FASE-A que atribuía instalaciones de registro a DX-10"
 ---
 

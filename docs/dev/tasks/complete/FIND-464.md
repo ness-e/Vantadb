@@ -1,7 +1,7 @@
 ---
 title: "FIND-464: cierre de los hallazgos W8 (tooling y periferia)"
 kind: task
-status: active
+status: completed
 description: "Cierre documental de los 6 hallazgos W8 con veredicto medido por hallazgo (stale/verificado/refutado), sin fijar números que envejecen"
 tags: [tooling, audit, docs]
 ---

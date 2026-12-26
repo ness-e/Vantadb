@@ -1,6 +1,7 @@
 ---
 title: "FIND-470: required checks vacuamente verdes por el guard de actor de Dependabot"
 kind: task
+status: completed
 description: "ningún job required queda vacuamente verde por un guard de actor; la exención es por scope medido"
 ---
 

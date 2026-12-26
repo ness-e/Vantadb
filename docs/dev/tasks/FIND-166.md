@@ -1,6 +1,7 @@
 ---
 title: "FIND-166: prosa del harness post-HARD-07"
 kind: task
+status: in-progress
 description: "La prosa del harness ensena un contrato anterior al gate real: C0-unified.md no documenta el guard mecanizado REVIEW->ACCEPT (HARD-07) y recitation-template.md fija 6 claves MCP cuando el schema tiene 7 (review incluida). El tercer sub-item (iter-loop-tools.md) se retira: ese archivo nunca tuvo HARD-07."
 ---
 

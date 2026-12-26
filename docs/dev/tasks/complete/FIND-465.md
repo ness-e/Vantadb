@@ -1,7 +1,7 @@
 ---
 title: "FIND-465: W9 cross-cutting — el bench scores_semantics corre en el gate y las 3 filas de verificación en PUBLISH"
 kind: task
-status: active
+status: completed
 description: "scores_semantics se ejecuta en ci-rust.yml (smoke criterion en el job test de Linux, mismo string de features que el step vecino) y PUBLISH.md gana las 3 filas de 'métodos que mienten' (check-runs truncado, 405 de Invoke-WebRequest -Form, env sin OIDC); W9-03/04/06/08 se cierran con veredicto medido."
 ---
 

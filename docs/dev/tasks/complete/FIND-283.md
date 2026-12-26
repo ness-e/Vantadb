@@ -1,6 +1,7 @@
 ---
 title: "FIND-283: BM25 sobre payload JSON — revisar el campo indexado (calidad del recall híbrido)"
 kind: task
+status: completed
 description: "Completado = el text arm indexa el contenido del payload JSON (campo content), no el ruido estructural: mismo content con distinto ruido da las mismas terms/doc_len/postings, sin postings huérfanos, con TEXT_INDEX_SCHEMA_VERSION bumpeada y rebuild declarado."
 ---
 

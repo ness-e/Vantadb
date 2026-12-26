@@ -1,7 +1,7 @@
 ---
 title: "FIND-205: fechar el claim «verificado» de Zep y documentar su límite"
 kind: task
-status: active
+status: completed
 description: "El adapter de Zep queda declarado como verificado por contrato con SDK fake el 2026-12-17 (no corrida viva), con su límite (ZEP_API_KEY + créditos) y los supuestos duros de la API documentados como límites a revisar si la API driftea"
 tags: [evals, runners, zep, verification]
 ---

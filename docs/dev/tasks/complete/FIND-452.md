@@ -1,7 +1,7 @@
 ---
 title: "FIND-452: re-verificación en runtime de una muestra del audit con veredicto por hallazgo"
 kind: task
-status: active
+status: completed
 description: "Re-verificación medible de 17 hallazgos del audit profundo 2026-10-20: suite -p vantadb (3446/3448, 2 rojos wire-schema), lane ignorada (3/4), bench scores_semantics (release NO-EJECUTABLE por disco; debug 6/6), gates de docs sobre HEAD limpio (2/5 verdes) y veredicto CONFIRMADO-EN-RUNTIME / NO-EJECUTABLE / SIGUE-ESTÁTICO por hallazgo con su comando."
 tags: [audit, verification, runtime, nextest]
 ---

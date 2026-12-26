@@ -1,7 +1,7 @@
 ---
 title: "FIND-456: harness W0 residuales - release-ci sin numero congelado, Entry Points 1:1 y conteos medidos"
 kind: task
-status: active
+status: completed
 description: "release-ci.md no cita «8 instancias» (cita el comando de medición), la tabla Entry Points lista 1:1 los 15 commands reales (telemetry-inspect/report) y los conteos de skills son lecturas fechadas o comandos; harness contract verde."
 ---
 

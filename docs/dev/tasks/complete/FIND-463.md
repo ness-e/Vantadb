@@ -1,7 +1,7 @@
 ---
 title: "FIND-463: benches W7 — quitar el texto stale del baseline y cerrar W7-05/06/07"
 kind: task
-status: active
+status: completed
 description: "BENCHMARKS.md §30: el seed pendiente del baseline ya no aplica (7 labels medidos, host Windows-AMD64); W7-05/W7-07 se cierran como stale y W7-06 se deduplica en FIND-393"
 tags: [benchmarks, baseline, docs]
 ---

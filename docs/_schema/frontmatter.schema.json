@@ -35,10 +35,12 @@
     },
     "status": {
       "type": "string",
-      "description": "Lifecycle state. For kind:adr the MADR vocabulary applies (proposed/accepted/rejected/superseded/deprecated) so existing ADRs are not rewritten. For every other kind use draft/active/stable/deprecated/archived. 'archived' requires the file to live under a directory containing 'archive'.",
+      "description": "Lifecycle state. For kind:adr the MADR vocabulary applies (proposed/accepted/rejected/superseded/deprecated) so existing ADRs are not rewritten. For kind:task the harness lifecycle applies (active/in-progress/completed, validated by dev-tools/check-harness-contract.mjs FIND-274). For every other kind use draft/active/stable/deprecated/archived. 'archived' requires the file to live under a directory containing 'archive'.",
       "enum": [
         "draft",
         "active",
+        "in-progress",
+        "completed",
         "stable",
         "proposed",
         "accepted",

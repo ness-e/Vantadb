@@ -1,7 +1,7 @@
 ---
 title: "FIND-478: sync de release con adds explícitos"
 kind: task
-status: active
+status: completed
 description: "El step de sync del Release PR usaba `git add -A`; se reemplaza por adds explícitos de los 27 paths que `sync-workspace-version.mjs --write` y `gen-index.mjs --write` pueden tocar, derivados del propio script y verificados por contrato rg + actionlint"
 tags: [vantadb, release, ci]
 ---

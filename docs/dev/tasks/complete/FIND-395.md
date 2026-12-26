@@ -1,7 +1,7 @@
 ---
 title: "FIND-395: Declarar la clase de cada bench Rust (Fast / Heavy / local-only / no mantenido)"
 kind: task
-status: active
+status: completed
 description: "Los 27 benches de benches/*.rs quedan clasificados en BENCHMARKS.md §26 con clase y razón (15 Heavy, 12 local-only, 0 Fast, 0 no mantenido); la fila del Backlog se corrige de 13/23 a 12/27."
 ---
 

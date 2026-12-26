@@ -1,12 +1,13 @@
 ---
 title: "FIND-592 — Vector canary: bytes IEEE-754 cifrados en vstore_L*.vanta y vector_index.bin"
 kind: task
+status: active
 ---
 
 # FIND-592 — Vector canary: bytes IEEE-754 cifrados en vstore_L*.vanta y vector_index.bin
 
 - Origen: plan 2026-11-07-consolidacion-tecnica-pre-v0100.md · Task 15
-- Estado: COMPLETED · commit ebda11821
+- **Estado:** ✅ COMPLETED · commit ebda11821
 - SDP: test-driven-development, security-and-hardening, doubt-driven-development
 - Contrato: `cargo nextest run --profile audit -p vantadb --features encryption --test encryption_canary --locked --build-jobs 2`
 

@@ -1,6 +1,7 @@
 ---
 title: "FIND-759: veredicto por sitio de los unsafe de src/** y lint undocumented_unsafe_blocks"
 kind: task
+status: completed
 description: "cada sitio unsafe tiene veredicto registrado y el lint undocumented_unsafe_blocks queda como gate warn"
 ---
 

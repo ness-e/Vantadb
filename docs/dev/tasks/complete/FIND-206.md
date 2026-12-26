@@ -1,7 +1,7 @@
 ---
 title: "FIND-206: documentar el límite de Letta (QA-level LLM-in-the-loop, no ejecutable offline)"
 kind: task
-status: active
+status: completed
 description: "El skip de Letta queda documentado con su límite exacto: QA-level = LLM-in-the-loop (agente + juez), no ejecutable offline; sin fake runner que certifique nada y sin claim de métricas; la corrida viva es del lane owner"
 tags: [evals, runners, letta, documentation]
 ---

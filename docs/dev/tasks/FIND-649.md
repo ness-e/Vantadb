@@ -1,6 +1,7 @@
 ---
 title: "FIND-649: Reparar la matriz semanal de compatibilidad de adaptadores (`ci-fleet.yml` `compat-matrix`)"
 kind: task
+status: active
 description: "actionlint .github/workflows/ci-fleet.yml limpio + las 18 filas de compat-matrix declaran package: explícito coincidente con los pyproject.toml de integrations/ (langchain-core>=0.3.81), con instalación fail-closed y verificación..."
 ---
 

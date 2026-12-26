@@ -1,6 +1,7 @@
 ---
 title: "FIND-182: batching patas diferidas — decidir (a)/(b) con medición o re-definir a CPIndex::insert_hnsw"
 kind: task
+status: completed
 description: "Re-medir el batching (A/B pareado + atribución del hold + WAL-only) antes de construir las patas diferidas (a) segmentos appendables y (b) variant engine-level con watermark; cerrar con decisión medida y FIND-1105 para la palanca real CPIndex::insert_hnsw, sin ack-antes-de-fsync."
 ---
 

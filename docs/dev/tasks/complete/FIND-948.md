@@ -1,7 +1,7 @@
 ---
 title: "FIND-948: winget vendido en docs pero no publicado (404)"
 kind: task
-status: active
+status: completed
 description: "Los 3 strategy docs dejan de vender `winget install ness-e.VantaDB` (404 en winget-pkgs) y lo marcan como planned, not yet available; el manifest no se toca"
 ---
 

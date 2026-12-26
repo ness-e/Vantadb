@@ -1,7 +1,7 @@
 ---
 title: "FIND-175: telemetría local del install-loop"
 kind: task
-status: active
+status: completed
 description: "En src/telemetry.rs: enum cerrado de 3 eventos del install-loop (install_completed/first_recall/fallback_used), campos whitelisted, escritor JSONL local best-effort con cap 1 MiB, sin red y opt-out DO_NOT_TRACK/VANTADB_TELEMETRY=0; install scripts y fallback de embeddings emiten. first_recall sin call site (fuera de zona) y O2/O3 quedan FIND del owner."
 ---
 

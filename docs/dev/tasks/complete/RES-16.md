@@ -1,7 +1,7 @@
 ---
 title: "RES-16: Personalización query-aware del GraphRAG (PageRank con seeds) medida"
 kind: task
-status: active
+status: completed
 description: "PPR personalizado por seeds integrado en el ranking GraphRAG, medido con graphrag_bench: recall hops 2-3 0.3025 -> 0.5075, reach intacto, pins actualizados como guard."
 ---
 

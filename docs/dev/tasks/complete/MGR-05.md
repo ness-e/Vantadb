@@ -1,7 +1,7 @@
 ---
 title: "MGR-05 — Entity resolution automática: spec final + slice mínimo"
 kind: task
-status: active
+status: completed
 description: "Spec final de entity resolution (determinista vs LLM-juez, placement ADR-0070, blocking, merge policy) + slice mínimo en src/entity/linking.rs sin romper la API pública"
 tags: [vantadb, entity-resolution, fellegi-sunter, memory-governance]
 ---

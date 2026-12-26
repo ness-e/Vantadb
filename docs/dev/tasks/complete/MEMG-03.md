@@ -1,7 +1,7 @@
 ---
 title: "MEMG-03: Linaje L1-L3: query de linaje con scope para persona + procedencia a nivel mensaje"
 kind: task
-status: active
+status: completed
 description: "Residual real de MEMG-03: la query de linaje del layer con scope de persona (ausente, ADR-0066:460-461) se cierra como composición de API pública con el límite de scope pineado por tests; la procedencia a nivel mensaje se decide/documenta con techo. D1b ya está implementado y no se rehace."
 tags: [vantadb, vanta-memory, graph, lineage, scope, persona]
 ---

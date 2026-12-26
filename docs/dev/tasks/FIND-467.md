@@ -1,6 +1,7 @@
 ---
 title: Endurecer selector de rama release-plz y eliminar doble disparo TOCTOU en release-wheels.yml
 kind: task
+status: active
 description: Dos defectos del post-mortem de v0.9.0 (docs/dev/reviews/2026-10-20-release-v0.9.0-postmortem.md)
 id: FIND-467
 type: fix
@@ -10,6 +11,8 @@ absorbe: FIND-472
 ---
 
 # FIND-467 — Endurecer selector release-plz + dedup trigger release-wheels
+
+- **Estado:** ✅ COMPLETED
 
 ## Objetivo
 

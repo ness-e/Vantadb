@@ -1,6 +1,7 @@
 ---
 title: "DIST-07: Backup a unidad externa — destino por defecto verificable"
 kind: task
+status: completed
 description: "Política de destino externo/sincronizado en scripts/git-backup.ps1: el default mismo-volumen se rechaza (exit 1), -Dest explícito se mantiene, bundle verificado con git bundle verify y harness dev-tools/tests/git-backup.tests.ps1."
 ---
 

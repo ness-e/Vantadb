@@ -1,6 +1,7 @@
 ---
 title: "FIND-284: angostar la sección crítica de put_batch (DUR-03) con medición"
 kind: task
+status: completed
 description: "Decisión por evidencia: el purge_lock write-guard único de put_batch_inner no es angostable sin romper DUR-03 (purga inline en Stage A, RMW de stats en Stage C); orden de locks documentado en Regla 8 y wiki."
 ---
 

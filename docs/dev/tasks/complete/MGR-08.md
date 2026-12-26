@@ -1,7 +1,7 @@
 ---
 title: "MGR-08: Consolidación automática y grafo de reemplazo (spec + slice)"
 kind: task
-status: active
+status: completed
 description: "Re-define «consolidación L2→L3» contra el modelo real (el dream consolida L1; L2=escenas y L3=persona son stages separados) y especifica el grafo de reemplazo en sus dos planos (payload canónico vs aristas derivadas). Slice: nombre y test del gate TEC-18 (score de prioridad, no confianza)."
 id: MGR-08
 ---

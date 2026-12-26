@@ -1,7 +1,7 @@
 ---
 title: "FIND-666: metodología de 10 harnesses de bench"
 kind: task
-status: active
+status: completed
 description: "Corrige los defectos metodológicos de 10 harnesses (prefetch OFF/OFF y warmup reusado, OnceLock en el A/B de Rust, clave fija en stress_test, backend_compare sin required-features ni vectores, get espejo en memory_harness, caché sin modo en precompute, dataset gate solo-insert, reporte en TempDir, clone dentro del timer, recall con queries de entrenamiento) y re-mide/fecha los números publicados."
 tags: [benchmarks, harness, methodology, rust, python, evals]
 ---

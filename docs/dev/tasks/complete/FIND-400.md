@@ -1,7 +1,7 @@
 ---
 title: "FIND-400: README afirma entorno de benchmark versionado"
 kind: task
-status: active
+status: completed
 description: "README.md:534 afirmaba «environment versioned in-repo» para las cifras §1 del Stress Protocol, cuando BENCHMARKS.md:20 dice que GitHub rota el hardware del runner y los valores son run-scoped. Se corrige SOLO esa línea: harness y comando versionados; runner CI-hosted ubuntu-latest run-scoped, con link al ancla §1 de BENCHMARKS."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "MEMG-05: Residual multi-escritor real + ADR-0055 stale + MergePolicy sin consumidor"
 kind: task
-status: active
+status: completed
 description: "Residual multi-escritor cerrado por medición: ADR-0055 corregido (lock por engine desde FIND-661; HTTP/MCP entregados por FIND-303), MergePolicy::Supersede documentado con su consumidor real en put/FastGate, y el techo de vector clocks/transporte declarado post-1.0 con dueño vanta-arch y sin implementación"
 tags: [vantadb, memory, multi-writer, merge, memg]
 ---

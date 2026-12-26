@@ -1,6 +1,7 @@
 ---
 title: "FIND-167: el gate HARD-07 no deja trace auditable"
 kind: task
+status: completed
 description: "Completado = el trace task.completed lleva review{mode,reviewer,reviewer_context,author_context,verdict}, waiverRecorded se propaga y fromState usa findTaskById; node --test .opencode/task-system/mcp/ sin fallos nuevos."
 ---
 

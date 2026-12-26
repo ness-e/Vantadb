@@ -1,7 +1,7 @@
 ---
 title: "FIND-458: audit bindings W2 - refs por símbolo y decisión proxy/dual API"
 kind: task
-status: active
+status: completed
 description: "Cierre de los 7 hallazgos W2 (bindings/SDKs) con veredicto medido: refs file:line corregidas por símbolo (AGENTS.md P2-5, R-8 de api-contract) y decisión documentada de la dual API put_batch y de la superficie pública de vanta-proxy"
 tags: [bindings, audit, docs, api]
 ---

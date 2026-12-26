@@ -1,6 +1,7 @@
 ---
 title: COMP-009 — Binary Bulk Import
 kind: task
+status: completed
 description: Implementar un protocolo binario de importación masiva (.vdbdump) que sea 5-10x más rápido que putbatch() actual. Hoy putbatch() itera cada registro con validación individual + putone() por registro — sin aprovechar batch commits ni...
 ---
 

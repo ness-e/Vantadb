@@ -1,6 +1,7 @@
 ---
 title: Hacer observable el descarte L1 por `type` inválido y documentar el set válido
 kind: task
+status: active
 description: "Contador de fallos de decodificación L1 (invalid_type vs unparseable) sin cambiar el reader + los 7 valores válidos en VANTA_MEMORY.md"
 id: FIND-259
 type: fix
@@ -10,6 +11,8 @@ depends_on: FIND-699
 ---
 
 # FIND-259 — Descarte L1 por `type` inválido: superficie de diagnóstico
+
+- **Estado:** ✅ COMPLETED (commit `1f1095769`)
 
 ## Objetivo
 

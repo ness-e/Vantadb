@@ -1,6 +1,7 @@
 ---
 title: "FIND-710: una política de vector sintético y degradación explícita (absorbe FIND-711 y FIND-712)"
 kind: task
+status: active
 description: "Un solo criterio para el vector sintético, limpieza de la marca obsoleta y `degraded` en el resultado de escritura"
 ---
 

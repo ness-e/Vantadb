@@ -1,7 +1,7 @@
 ---
 title: "FIND-677: runner BEAM opt-in con --data, ingesta única y caché .npz"
 kind: task
-status: in-progress
+status: completed
 description: "evals/eval_beam.py ejecuta BEAM (chat + probing_questions) sobre el harness VER-08: una ingesta por conversación (fin del O(n²) por pregunta), juez determinista sin LLM, caché .npz reusada y modo rag opcional con aviso sin key; evals/data/README.md corrige licencia (CC BY-SA 4.0) y split (128K)."
 id: FIND-677
 type: feature

@@ -1,6 +1,7 @@
 ---
 title: "FIND-529: tests del parser que fijan silent-drops (re-definida: pinar el contrato loud a nivel statement)"
 kind: task
+status: completed
 description: "Pinar a nivel parse_statement el contrato loud de WHERE mal formado y añadir property tests acotados del parser IQL (no-panic + profundidad)."
 ---
 

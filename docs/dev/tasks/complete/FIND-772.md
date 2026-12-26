@@ -1,7 +1,7 @@
 ---
 title: "FIND-772 - backfill de linaje: los records escritos antes del fix no ganan aristas hasta reescribirse"
 kind: task
-status: active
+status: completed
 description: "Censo read-only de linaje declarado vs aristas materializadas (`lineage_audit --json`) y un pase único idempotente de backfill en `l1_writer`, o la decisión escrita de no hacerlo con la medición en mano"
 tags: [vantadb, vanta-memory, graph, lineage]
 ---

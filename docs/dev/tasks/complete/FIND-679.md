@@ -1,7 +1,7 @@
 ---
 title: "FIND-679: bench híbrido multi-dominio (>10K) con filtros y perfil streaming"
 kind: task
-status: active
+status: completed
 description: "El harness BEIR y el bench ACORN se amplían a >10K docs multi-dominio, con filtros por metadata (1-50 % selectividad) midiendo QPS/recall, y un perfil streaming que intercala ingesta con queries."
 ---
 

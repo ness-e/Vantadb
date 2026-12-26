@@ -1,7 +1,7 @@
 ---
 title: "FIND-309: firma del export — propuesta de esquema y gestión de clave para Gate D"
 kind: task
-status: active
+status: completed
 description: "Propuesta escrita para Gate D (vanta-audit): opciones de firma del manifest de export (HMAC-SHA256 con clave del engine, Ed25519 con keypair del caller, COSE_Sign1/ML-DSA), custodia de la clave, formato del campo, payload canónico, semántica de verificación y compat de exports viejos. No implementa: cero cambios en src/."
 tags: [export, signature, gate-d, research]
 ---

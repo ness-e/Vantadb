@@ -1,7 +1,7 @@
 ---
 title: "MGR-17: Evaluación multi-hop de GraphRAG + capa causal-LLM (spec + slice medido)"
 kind: task
-status: in-progress
+status: completed
 description: "Parte residual de MGR-17: harness de evaluación multi-hop en el contrato de nextest, contrato unitario de los pesos de ranking 0.6/0.3/0.1 y spec de la capa causal-LLM (vanta-memory + MCP, gated remote-inference/embed-local) con decisión razonada de no meter LLM en el core (ADR-0070)."
 id: MGR-17
 ---

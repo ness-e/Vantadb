@@ -1,7 +1,7 @@
 ---
 title: "FIND-394: canonical_p99 nunca se mide en el gate de PR"
 kind: task
-status: in-progress
+status: completed
 description: "Decidir con evidencia si canonical_p99 se mide acotado en PR o si el compile-gate se declara suficiente por escrito."
 tags: [vantadb, ci, benchmark]
 ---

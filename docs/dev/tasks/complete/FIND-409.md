@@ -1,7 +1,7 @@
 ---
 title: "FIND-409: ADR-0030 afirma una verificación falsa de los workflows del README"
 kind: task
-status: active
+status: completed
 description: "ADR-0030:46 certifica que los 4 workflows citados por el README existen; solo ci-rust.yml existe. El ADR está proposed (no accepted como dice el Backlog), así que se corrige con una enmienda fechada que conserva el texto original y mapea los 3 nombres viejos a docs-gates.yml, platform-ops.yml y certification.yml."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "MGR-09: Vigencia auditable (audit_vigency) + Cierre MGR"
 kind: task
-status: active
+status: completed
 description: "Cierra MGR-09: el research de retención ya existe; especifica audit_vigency como reporte read-only de los ejes de vigencia ya persistidos por namespace y deja el Cierre MGR (preguntas al owner + plan). Sin API pública nueva en esta tarea: Gate D."
 id: MGR-09
 ---

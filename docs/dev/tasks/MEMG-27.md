@@ -1,12 +1,13 @@
 ---
 title: MEMG-27 — L1Writer flush write-first (eliminar ventana de pérdida)
 kind: task
+status: in-progress
 description: applydedupbatch (vanta-memory/src/core/record/l1writer.rs) borra las claves
 ---
 
 # MEMG-27 — L1Writer flush write-first (eliminar ventana de pérdida)
 
-- **Estado:** IN PROGRESS
+- **Estado:** ✅ COMPLETED
 - **Plan:** docs/dev/plans/2026-11-07-consolidacion-tecnica-pre-v0100.md (Wave 2)
 - **Origen:** plan Wave 2; depende de FIND-221 (put_batch group-commit, MEMG-11)
 - **Prioridad:** 🔴 · **Esfuerzo:** 🟡 2h · **Appetite:** 4h · **Cynefin:** 🟨 complicado

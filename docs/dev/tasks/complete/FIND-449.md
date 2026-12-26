@@ -1,7 +1,7 @@
 ---
 title: "FIND-449: audit CI/release — rama muerta never-published, gate de cobertura del SDK/MCP y skip silencioso del release"
 kind: task
-status: active
+status: completed
 description: "AUD-05 cerrada borrando la rama never-published y su fixture/checks; AUD-07 ampliada a src/sdk/**/*.rs (54 ficheros, baseline 47 declarada) y a las 9 fuentes tools.extend() de MCP; AUD-13 con retry 3x10 s y ::warning:: en vez de skip mudo"
 tags: [ci, release, gates, docs-coverage, npm]
 ---

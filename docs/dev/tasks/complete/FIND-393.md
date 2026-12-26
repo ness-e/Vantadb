@@ -1,7 +1,7 @@
 ---
 title: "FIND-393: artefacto versionado de recall (BEIR SciFact + north-star LongMemEval)"
 kind: task
-status: active
+status: completed
 description: "Un JSON resumen fechado y determinista en evals/results/ (maquina, commit, comandos y celdas recall/nDCG de BEIR SciFact + recall_all@5/any@5 de LongMemEval), generado por --summary-out en los benches; el reporte completo sigue gitignored en metricas/"
 tags: [benchmarks, evals, recall, reproducibility, artifact]
 ---

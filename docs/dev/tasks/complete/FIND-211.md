@@ -1,7 +1,7 @@
 ---
 title: "FIND-211 - helpers cognitivos inexistentes del SDK de Python: wontfix documentado + tabla de mapeo"
 kind: task
-status: active
+status: completed
 description: "Los 7 helpers cognitivos (ask/chat/query_ollama/knowledge/from_documents/from_url/split_text) nunca existieron en el SDK de Python: se cierran como wontfix en PYTHON_SDK.md con tabla de mapeo a la API real y el README apunta al mapeo. Sin tocar bindings."
 ---
 

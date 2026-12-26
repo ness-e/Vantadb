@@ -1,7 +1,7 @@
 ---
 title: "FIND-180: $or no representable en filtros de bindings"
 kind: task
-status: active
+status: completed
 description: "MemoryFilter es AND-only plano y los parsers DSL no conocen $or: se malinterpreta como nombre de campo. Se agrega FilterAny (OR de cláusulas AND) aditivo con evaluación por rama, métodos list/count/delete con $or y la clave $or en los parsers Python/MCP/CLI, con cap de 64 ramas. TS/Node/WASM ausentes en este checkout → FIND documentado."
 ---
 

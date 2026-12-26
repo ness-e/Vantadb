@@ -1,7 +1,7 @@
 ---
 title: "MGR-14: Versionado de resúmenes del context engine (spec + slice)"
 kind: task
-status: active
+status: completed
 description: "Versiona el resumen de compactación del context engine: formato [compacted vN M chars] con el legacy como v1, resumen terminal al recomprimir, y promoción fuera del engine (dream + MemoryRecord.version). Spec + slice con tests."
 id: MGR-14
 ---

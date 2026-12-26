@@ -1,7 +1,7 @@
 ---
 title: "FIND-187: abstención page-shaped por binding"
 kind: task
-status: active
+status: completed
 description: "Abstención page-shaped por binding: el core produce MemorySearchPage.abstained/abstention_reason y HTTP/MCP la transportan, pero los 4 bindings devuelven arrays. Evaluada la opción aditiva search_page/searchPage y descartada por YAGNI (sin consumidor): se mantiene la paridad declarada con decisión fechada y trigger de revisión en BINDINGS_NAMESPACES.md."
 ---
 

@@ -1,6 +1,7 @@
 ---
 title: "FIND-585 — Unificar predicado \"base recién creada\" + fail-closed ante modo mixto o pérdida de `encryption.registry`"
 kind: task
+status: active
 description: "Vulnerabilidad P0 de integridad/confidencialidad en cifrado at-rest (ADR-0057, feature v0.10.0)"
 ---
 

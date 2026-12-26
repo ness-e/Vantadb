@@ -1,7 +1,7 @@
 ---
 title: "MGR-11: Señal temporal en el ranking de búsqueda (spec + slice medido)"
 kind: task
-status: active
+status: completed
 description: "El SDK rankea solo por relevancia (RRF) y el tiempo es post-filtro; el decay vive en vanta-memory. Especifica la señal temporal del ranking, mide el slice que no requiere fórmula (tie-break por valid_at bajo vista temporal explícita) y declara por qué el decay en el core espera a N-09 + ADR-0028."
 id: MGR-11
 ---

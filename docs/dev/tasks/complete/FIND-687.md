@@ -1,7 +1,7 @@
 ---
 title: "FIND-687 - deuda de superficie A1+A2+B2+C4: deprecar python/integrations con ventana y documentar el shim cli_server"
 kind: task
-status: active
+status: completed
 description: "`src/python.rs` (feature `python_sdk`, 0 consumidores) y `src/integrations.rs` (solo superficie: 57 líneas del golden, handler simulado) se deprecan con `#[deprecated]` y ventana de 1 MINOR registrada en DEPRECATIONS.md; `cli_server.rs` es un shim VIVO (29 ficheros non-md lo referencian) y se documenta como shim con plan de migración en vez de borrarse o deprecarse en falso."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "FIND-648: read-only físico en el backend Fjall"
 kind: task
-status: active
+status: completed
 description: "Cierra la apertura read-only física de Fjall como upstream-blocked (fjall 3.1.12 no expone modo RO: 0 hits de read_only en su fuente, lock exclusivo, journal persistido) y rechaza el lector-por-copia (sin snapshot API → copia rasgada; costo unbounded)."
 ---
 

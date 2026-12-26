@@ -1,6 +1,7 @@
 ---
 title: "FIND-298: ingestores html/pdf/docx"
 kind: task
+status: completed
 description: "html entra sin dep nueva y pdf/docx tienen decisión (Gate D o FIND) con registry y tests"
 ---
 

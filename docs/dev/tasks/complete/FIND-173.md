@@ -1,6 +1,7 @@
 ---
 title: "FIND-173: campaign_verify_cmd - el exit -1 enmascara el error real"
 kind: task
+status: completed
 ---
 
 # FIND-173: `campaign_verify_cmd` — el exit `-1` determinista enmascara el error real

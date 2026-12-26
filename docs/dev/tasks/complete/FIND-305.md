@@ -1,7 +1,7 @@
 ---
 title: "FIND-305: sharing en server/MCP y recall por grant"
 kind: task
-status: active
+status: completed
 description: "Gate por asset en records get/put/batch/merge y post-filtro de search para identidades User, superficie de gestión /api/v2/sharing/* con gate admin RBAC, y RecallConfig::enforce_grants opt-in en read_scoped_records; EXE-07 post-1.0 documentado"
 id: FIND-305
 ---

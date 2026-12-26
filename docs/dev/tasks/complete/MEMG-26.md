@@ -1,7 +1,7 @@
 ---
 title: "MEMG-26 — Event log semántico de memoria (spec-first + slice mínimo)"
 kind: task
-status: active
+status: completed
 description: "Frontera del log semántico de memoria (eventos, IDs estables, actor/sesión, retención/GC, GDPR) + slice mínimo: envelope con event_id content-addressed, store per-sesión con cap, emisión MemoryCaptured en el write L1 y purga en el cascade forget"
 tags: [vantadb, memory, event-log, provenance, gdpr, memg]
 ---

@@ -1,6 +1,7 @@
 ---
 title: Fallar cerrado (exit 1) en sync-workspace-version.mjs y cablear --check en docs-gates.yml
 kind: task
+status: active
 description: Dos defectos
 id: FIND-468
 type: fix
@@ -11,6 +12,8 @@ depends: FIND-466
 ---
 
 # FIND-468 — sync-workspace-version: fail-closed + gate CI
+
+- **Estado:** ✅ COMPLETED
 
 ## Objetivo
 

@@ -1,7 +1,7 @@
 ---
 title: "FIND-459: MCP tool-inventory parity gate (MCP.md + vanta-mcp SKILL.md)"
 kind: task
-status: active
+status: completed
 description: "W3-06: a mechanical gate compares the tools defined by handle_tools_list() against docs/api/MCP.md and skills/vantadb-mcp/SKILL.md (name sets, not just counts) and fails with an actionable diff."
 ---
 

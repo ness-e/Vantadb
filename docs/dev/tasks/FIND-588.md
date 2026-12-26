@@ -1,6 +1,7 @@
 ---
 title: "FIND-588 — Redactar secretos en las implementaciones `Debug` de `src/config.rs`"
 kind: task
+status: active
 description: "Config y sus vistas de dominio (RbacCfg, StorageCfg, ServerCfg, LlmCfg)"
 ---
 

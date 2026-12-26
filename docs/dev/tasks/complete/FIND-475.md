@@ -1,7 +1,7 @@
 ---
 title: "FIND-475: re-publicación manual de wheels — la vía es --ref <tag>"
 kind: task
-status: active
+status: completed
 description: "Premisa refutada en review: el dispatch con --ref de tag ya pasaba el gate tag-only; la rama dispatch desde rama moría en el step de GitHub Release. Se revirtió y quedó documentado en el workflow."
 tags: [vantadb, ci, release-wheels, workflow-dispatch]
 ---

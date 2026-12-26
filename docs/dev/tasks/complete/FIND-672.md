@@ -1,7 +1,7 @@
 ---
 title: "FIND-672: atribución de la latencia de §24 (M1 sync mode · M4 candidate_k) y cierre de la mitad de calidad como fantasma"
 kind: task
-status: active
+status: completed
 description: "Mide M1 (sqlite synchronous FULL/NORMAL/OFF vs el ack de VantaDB) y M4 (candidate_k 32 vs 5) con knobs opt-in del harness: la durabilidad explica ~0% del delta de escritura y el presupuesto de candidatos ~49% de la lectura híbrida; la mitad de calidad se cierra como fantasma (§21 es vector-only y empata 0.6451)."
 ---
 

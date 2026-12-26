@@ -1,7 +1,7 @@
 ---
 title: "FIND-303: transporte de sync y merge (corte 3d) — endpoint HTTP de merge + tool MCP memory_merge"
 kind: task
-status: in-progress
+status: completed
 description: "El merge multi-escritor se expone por HTTP (POST /api/v2/records/merge) y MCP (memory_merge) como glue sobre merge_record, con test de convergencia; transporte del event-log y vector clocks quedan en la épica"
 id: FIND-303
 ---

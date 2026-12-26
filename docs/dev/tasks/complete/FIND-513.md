@@ -1,7 +1,7 @@
 ---
 title: "FIND-513: el indice de texto dejaba el token y la clave del registro en claro"
 kind: task
-status: complete
+status: completed
 description: "La clave de un posting era namespace/token/record_key: el token y la clave del registro quedaban legibles en disco aunque el valor estuviera cifrado. Entregado: el limite declarado en SECURITY.md, el diseno de la clave ciega y su implementacion (marcador vanta_text_v4 + rebuild). La clave pasa a ser namespace + tag8(token) + tag8(record_key) y las stats se keyean por tag."
 ---
 

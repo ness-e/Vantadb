@@ -1,7 +1,7 @@
 ---
 title: "MGR-01: Placement de la gobernanza — dónde vive cada dimensión D1-D8"
 kind: task
-status: active
+status: completed
 description: "Research-doc con la tabla de duplicación por dimensión (evidencia cargo tree + rg) y ADR-0070 en status proposed: la decisión de placement la articula el owner, la IA solo aporta evidencia y preguntas"
 ---
 
