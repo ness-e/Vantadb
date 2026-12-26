@@ -55,6 +55,32 @@ tags: [vantadb, ci, security, publish, release, runbook]
 son un permiso por workflow, se renuevan solos y no se pueden robar de un
 secret (ver `docs/dev/workflow/PUBLISH.md`, seccion de auth model).
 
+### 1.1 Mapeo con variables locales de `.env.tokens` (`FIND-1065`)
+
+Verificacion segura realizada el 2026-12-26 (solo nombres de variable y conteos;
+**ningun valor fue leido ni impreso**). `.env.tokens` esta ignorado en
+`.gitignore:219`, sin tracking y sin commits en el historial de git; el riesgo
+se limita al disco local, sesiones y backups.
+
+| Linea | Variable en `.env.tokens` | Estado local | Correspondencia en este runbook | Accion |
+|---|---|---|---|---|
+| L2 | `DISCORD_BOT_TOKEN` | redactado (sin valor antes de `#`) | No cubierto en la tabla de los 6 tokens | `owner-gated`: confirmar revocacion/reset en Discord Developer Portal si estuvo expuesto |
+| L3 | `DISCORD_CLIENT_ID` | redactado (sin valor antes de `#`) | No cubierto en la tabla de los 6 tokens | `owner-gated`: confirmar estado en Discord Developer Portal |
+| L4 | `DISCORD_SECRET_CLIENT` | redactado (sin valor antes de `#`) | No cubierto en la tabla de los 6 tokens | `owner-gated`: confirmar rotacion/revocacion en Discord Developer Portal |
+| L5 | `DISCORD_PUBLIC_KEY` | redactado (sin valor antes de `#`) | No cubierto en la tabla de los 6 tokens | `owner-gated`: confirmar estado en Discord Developer Portal |
+| L9 | `VERCEL_TOKEN` | activo (asignacion no vacia) | No cubierto en la tabla de los 6 tokens | `owner-gated`: ver §3.6 (rotar/revocar o eliminar si no se usa) |
+| L13 | `CRATES_IO_TOKEN` | activo (asignacion no vacia) | Alias local de `CARGO_REGISTRY_TOKEN` (#1) | `owner-gated`: ver §3.1 |
+| L17 | `PYPI_GLOBAL_TOKEN` | activo (asignacion no vacia) | Alias local de `PYPI_TOKEN` (#2) | `owner-gated`: ver §3.2 |
+| L18 | `PYPI_USERNAME` | activo (asignacion no vacia) | Identificador/usuario asociado a PyPI (no es token por nombre) | `owner-gated`: confirmar si sigue siendo necesario con el owner |
+| L22 | `TEST_PYPI_GLOBAL_TOKEN` | activo (asignacion no vacia) | Alias local de `TEST_PYPI_TOKEN` (#3) | `owner-gated`: ver §3.2 |
+| L23 | `USERNAME_TEST_PYPI` | activo (asignacion no vacia) | Identificador/usuario asociado a TestPyPI (no es token por nombre) | `owner-gated`: confirmar si sigue siendo necesario con el owner |
+| L27 | `NPM_TOKEN` | activo (asignacion no vacia) | Coincide con `NPM_TOKEN` (#4) | `owner-gated`: ver §3.3 |
+
+Resumen: **7 asignaciones activas** (no vacias, no comentadas) y **4
+asignaciones redactadas** (sin valor antes de `#`). Los nombres de #5 (GitHub
+PAT) y #6 (tokens de providers) no aparecen en `.env.tokens`, pero siguen
+siendo obligatorios en el inventario de rotacion de `BIZ-18`.
+
 ## 2. Orden de rotacion
 
 Se rota de menos blast radius a mas blast radius, y **en este orden** para que
@@ -131,6 +157,28 @@ un fallo a mitad no deje el release sin publicar:
 Mismo procedimiento que el PAT, pero en el secret que use
 `release-providers.yml`. Revoca los antiguos.
 
+### 3.6 Vercel (`VERCEL_TOKEN`)
+
+Variable presente en `.env.tokens:9` fuera del inventario original de 6 tokens
+de publicacion (sin referencias en `.github/` ni en `scripts/`; el historico
+`CODE-079` ya confirmo que `web-deploy.yml` no existe).
+
+1. **Owner:** verifica en Vercel > Account Settings > Tokens si el token sigue
+   en uso fuera de este repo.
+2. Si no se usa, **revocalo** en el panel de Vercel y elimina/redacta la linea
+   local en `.env.tokens`.
+3. Si si se usa, rotalo y muevelo a un gestor de secretos fuera del workspace.
+
+### 3.7 Discord (`DISCORD_*`)
+
+En la verificacion segura de `.env.tokens` (2026-12-26), las 4 variables
+`DISCORD_BOT_TOKEN` (L2), `DISCORD_CLIENT_ID` (L3), `DISCORD_SECRET_CLIENT`
+(L4) y `DISCORD_PUBLIC_KEY` (L5) figuran sin valor antes del comentario inline
+(`#`). La redaccion local **no** invalida un secreto ya expuesto:
+
+1. **Owner:** en Discord Developer Portal, confirma que el bot token y el
+   client secret previamente expuestos hayan sido reseteados/revocados.
+
 ## 4. Verificacion (por canal, con un publish real)
 
 ```powershell
@@ -148,7 +196,7 @@ pwsh scripts/verify-release.ps1 -Tag v0.9.0 -Smoke
 
 ### 4.1 Blindaje y Verificación Anti-Fugas Local y CI (`TEC-10` / `Q27 Opción B`)
 
-Para garantizar que ningún token rotado ni credencial nueva vuelva a quedar expuesta en el árbol de trabajo, commits o ramas locales, se enforza el escaneo automatizado con `gitleaks` y `secretlint`:
+Para garantizar que ningún token rotado ni credencial nueva vuelva a quedar expuesta en el árbol de trabajo, commits o ramas locales, se enforza el escaneo automatizado con `gitleaks` y `secretlint` (nota: en el entorno local auditado el 2026-12-26 bajo `FIND-1065`, ni `gitleaks` ni `secretlint` estaban instalados en `PATH`):
 
 ```bash
 # 1) Verificación local de secretos e historial git con Gitleaks:
@@ -198,3 +246,7 @@ llego a usar con el token de staging).
 - [ ] Job CI `secret-scan` en `.github/workflows/ci-rust.yml` verificado en verde
 - [ ] `verify-release.ps1 -Smoke` en verde
 - [ ] `BIZ-18` y `BIZ-19` actualizadas en el backlog
+- [ ] `VERCEL_TOKEN` (`.env.tokens:9`): revocado/rotado o eliminado en local (`owner-gated`, `FIND-1065`)
+- [ ] `PYPI_USERNAME` y `USERNAME_TEST_PYPI` (`.env.tokens:18,23`): confirmar uso/alcance con el owner (`FIND-1065`)
+- [ ] `DISCORD_BOT_TOKEN` y `DISCORD_SECRET_CLIENT` (`.env.tokens:2,4`): ya redactados en local; confirmar reset/revocacion en Discord Developer Portal (`owner-gated`, `FIND-1065`)
+- [ ] `.env.tokens` local limpio (alias `CRATES_IO_TOKEN`, `PYPI_GLOBAL_TOKEN`, `TEST_PYPI_GLOBAL_TOKEN`, `NPM_TOKEN` vaciados o movidos a gestor de secretos tras la rotacion)
