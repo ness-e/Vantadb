@@ -44,14 +44,204 @@
 //! [`SwapGuard`] restores it on every exit path (panic included) so a reader
 //! can never observe it empty.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::backend::{BackendPartition, BackendWriteOp, Compactable, Scannable, StorageBackend};
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::{ChainedError, Error, Result};
+use crate::utils::fs::sync_parent_dir;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 use tracing::info;
+
+// ─── Error & durability helpers ──────────────────────────────────────────────
+
+/// Wrap a backend or filesystem error while preserving its `.source()` chain.
+#[inline]
+fn backend_err(
+    ctx: impl std::fmt::Display,
+    source: impl std::error::Error + Send + Sync + 'static,
+) -> Error {
+    Error::Backend(ChainedError::with_source(ctx, source))
+}
+
+/// fsync a directory so preceding renames/removals become durable on POSIX.
+///
+/// Reuses [`sync_parent_dir`] via a synthetic child path (same convention as
+/// `storage::engine`): on POSIX it opens `dir` and calls `sync_all()`; on
+/// Windows it is a documented no-op because opening a directory as a `File`
+/// fails with `PermissionDenied` and NTFS does not rely on directory fsync.
+#[inline]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    sync_parent_dir(&dir.join(".sync"))
+}
+
+/// Read every entry name inside `dir` in deterministic order without silently
+/// dropping per-entry `io::Error`s.
+fn read_dir_names(dir: &Path, ctx: &str) -> Result<Vec<OsString>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| backend_err(ctx, e))? {
+        let entry = entry.map_err(|e| backend_err(format!("{ctx} entry"), e))?;
+        names.push(entry.file_name());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Tracks how far `swap_and_reopen` has progressed on disk so `compact()` can
+/// roll back a half-completed swap after catching a panic (outside the unwind,
+/// where `FjallInner::reopen` is safe from fjall's poison guard).
+#[derive(Default)]
+struct SwapProgress {
+    moved_to_backup: Vec<OsString>,
+    installed_from_tmp: Vec<OsString>,
+    /// Set once every compacted entry is in `data_path` and only post-Phase-2
+    /// `sync_dir` failed. In that state `data_path` holds the complete new DB
+    /// (not yet fsync'd on POSIX), and `backup_path` is intentionally kept on
+    /// disk rather than rolled back.
+    phase2_unsynced: bool,
+    /// Set once `swap.commit(final_inner)` has succeeded.
+    committed: bool,
+}
+
+/// Best-effort rollback of a failed surgical swap.
+///
+/// Moves newly installed entries back to `tmp_path` and restores backed-up
+/// original entries from `backup_path` into `data_path`, then syncs
+/// `data_path` (POSIX). Returns `true` iff every touched entry was restored
+/// without error (so callers know whether `tmp_path` is safe to delete).
+fn rollback_swap(
+    data_path: &Path,
+    tmp_path: &Path,
+    backup_path: &Path,
+    moved_to_backup: &[OsString],
+    installed_from_tmp: &[OsString],
+) -> bool {
+    let mut all_restored = true;
+    for entry_name in installed_from_tmp.iter().rev() {
+        let src = data_path.join(entry_name);
+        let dst = tmp_path.join(entry_name);
+        if src.exists() {
+            if let Err(e) = std::fs::rename(&src, &dst) {
+                all_restored = false;
+                tracing::error!(
+                    entry = ?entry_name,
+                    error = %e,
+                    "compact(Fjall): rollback failed to move compacted entry back to tmp"
+                );
+            }
+        }
+    }
+    for entry_name in moved_to_backup.iter().rev() {
+        let src = backup_path.join(entry_name);
+        let dst = data_path.join(entry_name);
+        if src.exists() {
+            if let Err(e) = std::fs::rename(&src, &dst) {
+                all_restored = false;
+                tracing::error!(
+                    entry = ?entry_name,
+                    error = %e,
+                    "compact(Fjall): rollback failed to restore original entry from backup"
+                );
+            }
+        }
+    }
+    if let Err(e) = sync_dir(data_path) {
+        tracing::error!(
+            error = %e,
+            "compact(Fjall): rollback failed to sync data directory"
+        );
+    }
+    all_restored
+}
+
+/// Roll back a failed or panicked swap, remove the emptied `backup_path`
+/// (preserving it with a warning if any restore failed), and remove `tmp_path`
+/// when all original entries were safely restored.
+fn rollback_and_cleanup(
+    data_path: &Path,
+    tmp_path: &Path,
+    backup_path: &Path,
+    progress: &SwapProgress,
+) {
+    let all_restored = rollback_swap(
+        data_path,
+        tmp_path,
+        backup_path,
+        &progress.moved_to_backup,
+        &progress.installed_from_tmp,
+    );
+    if let Err(rm_err) = std::fs::remove_dir(backup_path) {
+        if rm_err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(
+                path = %backup_path.display(),
+                error = %rm_err,
+                "compact(Fjall): could not remove backup directory after rollback"
+            );
+        }
+    }
+    if all_restored && tmp_path.exists() {
+        cleanup_compaction_dir(tmp_path, "tmp (after rollback)");
+    } else if !all_restored && tmp_path.exists() {
+        tracing::warn!(
+            path = %tmp_path.display(),
+            "compact(Fjall): rollback was incomplete; preserving tmp directory for recovery"
+        );
+    }
+}
+
+/// Warn about leftover sibling backup directories from other PIDs without
+/// deleting them (another live process may still own them).
+fn warn_other_pid_backups(parent: &Path, db_name: &str, own_backup: &Path) {
+    let prefix = format!(".{db_name}.fjall_compaction_bak_");
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(
+                path = %parent.display(),
+                error = %e,
+                "compact(Fjall): could not inspect parent directory for leftover backups"
+            );
+            return;
+        }
+    };
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!(
+                    path = %parent.display(),
+                    error = %e,
+                    "compact(Fjall): failed to read parent directory entry while checking backups"
+                );
+                continue;
+            }
+        };
+        let path = entry.path();
+        if path == own_backup {
+            continue;
+        }
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            tracing::warn!(
+                path = %path.display(),
+                "compact(Fjall): leftover compaction backup from another PID detected (not removed automatically)"
+            );
+        }
+    }
+}
+
+/// Remove a staging or backup directory after a committed swap, logging any
+/// error instead of failing an already-committed compaction.
+fn cleanup_compaction_dir(dir: &Path, label: &str) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        tracing::warn!(
+            path = %dir.display(),
+            error = %e,
+            "compact(Fjall): failed to remove {label} directory after commit"
+        );
+    }
+}
 
 // ─── Inner state ──────────────────────────────────────────────────────────────
 
@@ -79,7 +269,7 @@ impl FjallInner {
         macro_rules! ks {
             ($db:expr, $name:expr) => {
                 $db.keyspace($name, KeyspaceCreateOptions::default)
-                    .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?
+                    .map_err(|e| backend_err(format!("open keyspace '{}'", $name), e))?
             };
         }
 
@@ -113,9 +303,11 @@ impl FjallInner {
     ///
     /// Used by `compact()` to install the post-rewrite handles and by
     /// [`SwapGuard`] to repair the lock slot if the swap unwinds.
-    fn reopen(path: &Path) -> std::result::Result<Self, fjall::Error> {
-        let db = Database::builder(path).open()?;
-        Self::open_keyspaces(db).map_err(|e| fjall::Error::Io(std::io::Error::other(e.to_string())))
+    fn reopen(path: &Path) -> Result<Self> {
+        let db = Database::builder(path)
+            .open()
+            .map_err(|e| backend_err("reopen database", e))?;
+        Self::open_keyspaces(db)
     }
 
     /// Resolve a `BackendPartition` to the corresponding `Keyspace` handle.
@@ -155,7 +347,7 @@ impl FjallInner {
             for item in ks.iter() {
                 let kv = item
                     .into_inner()
-                    .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+                    .map_err(|e| backend_err("collect live pair", e))?;
                 pairs.push((partition, kv.0.to_vec(), kv.1.to_vec()));
             }
         }
@@ -266,7 +458,7 @@ impl FjallBackend {
                     ),
                 ))
             }
-            other => Error::Io(std::io::Error::other(other.to_string())),
+            other => backend_err(format!("open Fjall database at '{path}'"), other),
         }
     }
 
@@ -341,13 +533,60 @@ impl FjallBackend {
         Ok(())
     }
 
+    /// Compute a sibling directory path for compaction staging or backup.
+    ///
+    /// Keeping it next to `self.path` guarantees the same filesystem/volume so
+    /// `std::fs::rename` is atomic on POSIX and Windows, and naming it after
+    /// the database avoids races across concurrent databases (FIND-826).
+    fn sibling_compaction_dir(&self, suffix: &str) -> Result<PathBuf> {
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| {
+                Error::backend_error("FjallBackend::compact: data path has no parent directory")
+            })?
+            .to_path_buf();
+        let db_name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Ok(parent.join(format!(
+            ".{db_name}.fjall_compaction_{suffix}_{}",
+            std::process::id()
+        )))
+    }
+
     /// Steps 6–8 of `compact()`: move the live handles out, drop them, swap
-    /// the Fjall-owned files on disk, reopen and write the handles back.
+    /// the Fjall-owned files on disk using a non-destructive backup directory
+    /// with rollback on any error, fsync directory entries on POSIX, reopen
+    /// and write the handles back.
     ///
     /// Runs under the exclusive write lock (`slot` is borrowed from it). On
-    /// `Err` the [`SwapGuard`] has already restored the slot; on unwind
-    /// `compact()` repairs it after catching the panic.
-    fn swap_and_reopen(&self, slot: &mut Option<FjallInner>, tmp_path: &Path) -> Result<()> {
+    /// `Err` before post-Phase-2 `sync_dir`, `rollback_and_cleanup` restores
+    /// the original entries and cleans up `backup_path`/`tmp_path` before
+    /// [`SwapGuard`] reopens `self.path`. If post-Phase-2 `sync_dir` fails on
+    /// POSIX, `self.path` holds the complete (unsynced) compacted DB,
+    /// `backup_path` is intentionally preserved on disk, `progress.phase2_unsynced`
+    /// is set, and `SwapGuard` reopens `self.path` while `compact()` returns
+    /// `Err` so callers do not treat the swap as durable. On unwind,
+    /// `compact()` reads `progress` and runs `rollback_and_cleanup` (unless
+    /// `committed` or `phase2_unsynced`) before calling `FjallInner::reopen`.
+    ///
+    /// Note on power-loss atomicity: because `self.path` mixes Fjall-owned
+    /// entries with `StorageEngine`-owned entries (`data/`, `.vanta.lock`),
+    /// swapping cannot be a single directory rename without a storage layout
+    /// migration. Moving old entries into `backup_path` (instead of deleting
+    /// them up front) plus POSIX `sync_dir` makes in-process failures and
+    /// panics reversible and leaves `backup_path` on disk for recovery after a
+    /// hard crash.
+    fn swap_and_reopen(
+        &self,
+        slot: &mut Option<FjallInner>,
+        tmp_path: &Path,
+        backup_path: &Path,
+        progress: &mut SwapProgress,
+    ) -> Result<()> {
         let Some(old_inner) = slot.take() else {
             unreachable!("live Fjall handles under the write lock");
         };
@@ -373,53 +612,103 @@ impl FjallBackend {
         // replace the corresponding stale entry in self.path.
         // Entries owned by StorageEngine (data/, .vanta.lock, etc.) live
         // only in self.path and are NEVER touched by this loop.
-        let tmp_entries: Vec<std::ffi::OsString> = std::fs::read_dir(tmp_path)
-            .map_err(|e| Error::Io(std::io::Error::other(format!("compact: read tmp dir: {e}"))))?
-            .filter_map(|e| e.ok().map(|e| e.file_name()))
-            .collect();
+        let tmp_entries = read_dir_names(tmp_path, "compact: read tmp dir")?;
 
-        // Remove stale Fjall entries from self.path (those that the fresh
-        // compact database also has, so we know they're Fjall-owned).
+        if let Err(e) = std::fs::create_dir(backup_path) {
+            rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+            return Err(backend_err("compact: create backup dir", e));
+        }
+
+        // Phase 1: move stale Fjall entries into `backup_path` (reversible).
         for entry_name in &tmp_entries {
             let old_entry = self.path.join(entry_name);
             if !old_entry.exists() {
                 continue;
             }
-            let r = if old_entry.is_dir() {
-                std::fs::remove_dir_all(&old_entry)
-            } else {
-                std::fs::remove_file(&old_entry)
-            };
-            if let Err(e) = r {
-                return Err(Error::Io(std::io::Error::other(format!(
-                    "compact: remove old entry {:?}: {e}",
-                    entry_name
-                ))));
+            let backup_entry = backup_path.join(entry_name);
+            if let Err(e) = std::fs::rename(&old_entry, &backup_entry) {
+                rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+                return Err(backend_err(
+                    format!("compact: backup old entry {entry_name:?}"),
+                    e,
+                ));
             }
+            progress.moved_to_backup.push(entry_name.clone());
         }
 
-        // Move compacted entries from tmp_path into self.path.
+        // Persist phase-1 directory mutations before installing new entries.
+        if let Err(e) = sync_dir(backup_path).and_then(|()| sync_dir(&self.path)) {
+            rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+            return Err(backend_err("compact: sync backup/data dirs", e));
+        }
+
+        // Phase 2: move compacted entries from `tmp_path` into `self.path`.
         for entry_name in &tmp_entries {
             let src = tmp_path.join(entry_name);
             let dst = self.path.join(entry_name);
             if let Err(e) = std::fs::rename(&src, &dst) {
-                return Err(Error::Io(std::io::Error::other(format!(
-                    "compact: move entry {:?}: {e}",
-                    entry_name
-                ))));
+                rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+                return Err(backend_err(
+                    format!("compact: move entry {entry_name:?}"),
+                    e,
+                ));
+            }
+            progress.installed_from_tmp.push(entry_name.clone());
+
+            #[cfg(feature = "failpoints")]
+            {
+                let mut injected: Option<std::io::Error> = None;
+                let _ = fail::eval("fjall_compact_mid_swap", |_| {
+                    injected = Some(std::io::Error::other("injected mid-swap failure"));
+                });
+                if let Some(e) = injected {
+                    rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+                    return Err(backend_err("compact: mid-swap failpoint", e));
+                }
             }
         }
 
-        // Clean up the (now-empty) temp directory.
-        let _ = std::fs::remove_dir_all(tmp_path);
+        // Durability barrier: persist all new entries in `self.path` on POSIX
+        // before removing the backup directory. If syncing fails, `self.path`
+        // already holds the complete new DB; keep `backup_path` on disk, mark
+        // `phase2_unsynced` so unwind recovery will not roll it back blindly,
+        // and return `Err` so callers do not treat the swap as durable
+        // (matches `utils::fs::write_atomic`). `SwapGuard::drop` then reopens
+        // `self.path`.
+        if let Err(e) = sync_dir(&self.path) {
+            progress.phase2_unsynced = true;
+            tracing::warn!(
+                path = %backup_path.display(),
+                error = %e,
+                "compact(Fjall): data dir sync failed after Phase 2; keeping backup directory and returning error"
+            );
+            return Err(backend_err("compact: sync data dir after swap", e));
+        }
 
-        // Open final handles at the canonical path and write them back.
-        let final_inner = FjallInner::reopen(&self.path).map_err(|e| {
-            Error::Io(std::io::Error::other(format!(
-                "compact: reopen final db: {e}"
-            )))
-        })?;
+        // Open final handles at the canonical path; on failure roll back so
+        // `SwapGuard` reopens the intact original database instead of aborting.
+        let final_inner = match FjallInner::reopen(&self.path) {
+            Ok(inner) => inner,
+            Err(e) => {
+                rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+                return Err(backend_err("compact: reopen final db", e));
+            }
+        };
         swap.commit(final_inner);
+        progress.committed = true;
+
+        // Post-commit cleanup: log errors without failing the committed swap.
+        cleanup_compaction_dir(backup_path, "backup");
+        cleanup_compaction_dir(tmp_path, "tmp");
+        if let Some(parent) = self.path.parent() {
+            if let Err(e) = sync_dir(parent) {
+                tracing::warn!(
+                    path = %parent.display(),
+                    error = %e,
+                    "compact(Fjall): failed to sync parent directory after cleanup"
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -432,15 +721,19 @@ impl StorageBackend for FjallBackend {
         self.read_inner()
             .keyspace(partition)
             .insert(key, value)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+            .map_err(|e| backend_err("put", e))
     }
 
     fn get(&self, partition: BackendPartition, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        // FIND-1150: `slice.to_vec()` is required by the current
+        // `StorageBackend::get` trait signature (`Result<Option<Vec<u8>>>` in
+        // `src/backend.rs`). Avoiding this copy requires changing the trait
+        // contract (tracked in Wave 2 / FIND-1152), not this backend alone.
         self.read_inner()
             .keyspace(partition)
             .get(key)
             .map(|opt| opt.map(|slice| slice.to_vec()))
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+            .map_err(|e| backend_err("get", e))
     }
 
     fn get_many(
@@ -454,7 +747,7 @@ impl StorageBackend for FjallBackend {
             .filter_map(|k| match ks.get(k) {
                 Ok(Some(val)) => Some(Ok((k.to_vec(), val.to_vec()))),
                 Ok(None) => None,
-                Err(e) => Some(Err(Error::Io(std::io::Error::other(e.to_string())))),
+                Err(e) => Some(Err(backend_err("get_many", e))),
             })
             .collect()
     }
@@ -464,7 +757,7 @@ impl StorageBackend for FjallBackend {
         self.read_inner()
             .keyspace(partition)
             .remove(key)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+            .map_err(|e| backend_err("delete", e))
     }
 
     fn write_batch(&self, ops: Vec<BackendWriteOp>) -> Result<()> {
@@ -490,7 +783,7 @@ impl StorageBackend for FjallBackend {
         }
         batch
             .commit()
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+            .map_err(|e| backend_err("write_batch commit", e))
     }
 
     /// Flush pending writes to durable storage.
@@ -507,7 +800,7 @@ impl StorageBackend for FjallBackend {
         self.read_inner()
             .db
             .persist(PersistMode::SyncAll)
-            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+            .map_err(|e| backend_err("flush", e))
     }
 
     fn capabilities(&self) -> crate::backend::BackendCapabilities {
@@ -541,7 +834,7 @@ impl StorageBackend for FjallBackend {
         ] {
             let empty = keyspace
                 .is_empty()
-                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+                .map_err(|e| backend_err("is_empty", e))?;
             if !empty {
                 return Ok(false);
             }
@@ -568,9 +861,7 @@ impl Scannable for FjallBackend {
     fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let mut result = Vec::new();
         for item in self.snapshot_iter(partition, None) {
-            let kv = item
-                .into_inner()
-                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+            let kv = item.into_inner().map_err(|e| backend_err("scan", e))?;
             result.push((kv.0.to_vec(), kv.1.to_vec()));
         }
         Ok(result)
@@ -598,7 +889,7 @@ impl Scannable for FjallBackend {
             let (key, value) = match item.into_inner() {
                 Ok(kv) => kv,
                 Err(e) => {
-                    results.push(Err(Error::Io(std::io::Error::other(e.to_string()))));
+                    results.push(Err(backend_err("scan_prefix_iter", e)));
                     break;
                 }
             };
@@ -686,12 +977,18 @@ impl Drop for SwapGuard<'_> {
 /// 1. Acquire exclusive write lock — no reads or writes proceed during compaction.
 /// 2. Flush current state to durable storage (`SyncAll`).
 /// 3. Collect all live (non-tombstoned) KV pairs from every partition.
-/// 4. Open a brand-new `Database` at `.<db>_fjall_compaction_tmp_<pid>` (sibling
+/// 4. Open a brand-new `Database` at `.<db>.fjall_compaction_tmp_<pid>` (sibling
 ///    of the data dir, per database — FIND-826).
 /// 5. Write all live KV pairs to the new `Database`, flush, then drop it.
 /// 6. Drop the old `Database` handle (releases all file locks — critical on Windows).
-/// 7. Delete old data directory, rename temp dir into its place.
-/// 8. Reopen `Database` at the original path and update `inner`.
+/// 7. Two-phase surgical swap (preserving `StorageEngine`-owned entries):
+///    move stale Fjall entries into `.<db>.fjall_compaction_bak_<pid>`, sync
+///    directories on POSIX, move compacted entries from `tmp` into `self.path`,
+///    and sync `self.path` on POSIX. Any error (prior to post-Phase-2 sync) or
+///    panic rolls back from `backup` before reopening.
+/// 8. Reopen `Database` at the original path **before** removing `backup`/`tmp`,
+///    commit the handles, and clean up staging/backup directories (logging any
+///    cleanup error without failing the committed swap).
 ///
 /// # Windows constraints
 ///
@@ -718,7 +1015,7 @@ impl Compactable for FjallBackend {
             inner
                 .db
                 .persist(PersistMode::SyncAll)
-                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+                .map_err(|e| backend_err("compact: persist source db", e))?;
             inner.collect_live_pairs()?
         };
         tracing::info!(
@@ -726,56 +1023,42 @@ impl Compactable for FjallBackend {
             "compact(Fjall): collected live pairs; starting atomic keyspace rewrite"
         );
 
-        // ── 4. Compute temporary path ─────────────────────────────────────────
-        // FIND-826 D1: the temp directory must be **per database**, not per
+        // ── 4. Compute temporary and backup paths ─────────────────────────────
+        // FIND-826 D1: sibling directories must be **per database**, not per
         // process. Keyed by pid alone, every database opened under the same
-        // parent (`%TEMP%/a`, `%TEMP%/b` — or N databases in one process, as
-        // the test harness does) wrote into the *same*
-        // `.fjall_compaction_tmp_<pid>`, so concurrent compactions raced each
-        // other: "remove stale tmp: Acceso denegado (os error 5)",
-        // "directorio no está vacío (os error 145)", "open tmp db: NotFound".
-        // `compact_wal` downgraded those to a `warn!`, and the purge receipt
-        // was signed with the payload still in `0.jnl` — measured: 10/13 at
-        // 12 threads, including the FIND-343 canary. Naming it after the data
-        // directory keeps it a sibling (Windows rename needs that) while making
-        // it unique; the stale-tmp cleanup below stays safe because no other
-        // database ever points at this path.
-        let tmp_path: PathBuf = {
-            let parent = self
-                .path
-                .parent()
-                .ok_or_else(|| {
-                    Error::Io(std::io::Error::other(
-                        "FjallBackend::compact: data path has no parent directory",
-                    ))
-                })?
-                .to_path_buf();
+        // parent wrote into the *same* `.fjall_compaction_tmp_<pid>` and raced
+        // each other.
+        let tmp_path = self.sibling_compaction_dir("tmp")?;
+        let backup_path = self.sibling_compaction_dir("bak")?;
+
+        // Remove stale temp/backup dirs if present (e.g. previous failed compaction).
+        if tmp_path.exists() {
+            std::fs::remove_dir_all(&tmp_path)
+                .map_err(|e| backend_err("compact: remove stale tmp", e))?;
+        }
+        if backup_path.exists() {
+            tracing::warn!(
+                path = %backup_path.display(),
+                "compact(Fjall): removing leftover backup directory from a previous attempt of this PID"
+            );
+            std::fs::remove_dir_all(&backup_path)
+                .map_err(|e| backend_err("compact: remove stale backup", e))?;
+        }
+        if let Some(parent) = self.path.parent() {
             let db_name = self
                 .path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            parent.join(format!(
-                ".{db_name}.fjall_compaction_tmp_{}",
-                std::process::id()
-            ))
-        };
-
-        // Remove stale temp dir if present (e.g. previous failed compaction).
-        if tmp_path.exists() {
-            std::fs::remove_dir_all(&tmp_path).map_err(|e| {
-                Error::Io(std::io::Error::other(format!(
-                    "compact: remove stale tmp: {e}"
-                )))
-            })?;
+            warn_other_pid_backups(parent, &db_name, &backup_path);
         }
 
         // ── 5. Write live data to new Database and flush it ───────────────────
         // All handles to tmp_path are dropped at the end of this block.
         {
-            let tmp_db = Database::builder(&tmp_path).open().map_err(|e| {
-                Error::Io(std::io::Error::other(format!("compact: open tmp db: {e}")))
-            })?;
+            let tmp_db = Database::builder(&tmp_path)
+                .open()
+                .map_err(|e| backend_err("compact: open tmp db", e))?;
 
             let tmp_inner = FjallInner::open_keyspaces(tmp_db)?;
 
@@ -783,16 +1066,13 @@ impl Compactable for FjallBackend {
                 tmp_inner
                     .keyspace(*partition)
                     .insert(key, value)
-                    .map_err(|e| {
-                        Error::Io(std::io::Error::other(format!(
-                            "compact: insert to tmp: {e}"
-                        )))
-                    })?;
+                    .map_err(|e| backend_err("compact: insert to tmp", e))?;
             }
 
-            tmp_inner.db.persist(PersistMode::SyncAll).map_err(|e| {
-                Error::Io(std::io::Error::other(format!("compact: flush tmp db: {e}")))
-            })?;
+            tmp_inner
+                .db
+                .persist(PersistMode::SyncAll)
+                .map_err(|e| backend_err("compact: flush tmp db", e))?;
 
             // tmp_inner (db + all keyspace handles) dropped here →
             // ALL file locks on tmp_path are released.
@@ -816,16 +1096,20 @@ impl Compactable for FjallBackend {
         // reader observes the empty slot, and the slot is `Option` (never
         // uninitialized memory): an unwinding panic cannot leave a value to be
         // dropped twice.
+        let mut progress = SwapProgress::default();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.swap_and_reopen(&mut guard, &tmp_path)
+            self.swap_and_reopen(&mut guard, &tmp_path, &backup_path, &mut progress)
         }));
 
         match outcome {
             Ok(result) => result?,
             Err(payload) => {
-                // The thread is no longer panicking here, so this reopen is
-                // healthy (unlike one from inside the unwind). The slot is
-                // empty only if the panic hit after the handles were moved out.
+                // The thread is no longer panicking here, so rollback and
+                // reopen are safe (unlike running reopen inside the unwind,
+                // which triggers fjall's poison guard).
+                if !progress.committed && !progress.phase2_unsynced {
+                    rollback_and_cleanup(&self.path, &tmp_path, &backup_path, &progress);
+                }
                 if guard.is_none() {
                     match FjallInner::reopen(&self.path) {
                         Ok(recovered) => *guard = Some(recovered),
@@ -1231,6 +1515,213 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some(b"2" as &[u8])
+        );
+    }
+
+    /// FIND-1150: backend and filesystem errors must preserve their `.source()`
+    /// chain via `Error::Backend(ChainedError::with_source(...))` while keeping
+    /// the canonical `VANTADB_IO_ERROR` wire code.
+    ///
+    /// Note: `Error::Backend(ChainedError)` in `src/error.rs` does not carry
+    /// `#[source]` (outside FIND-1150's exclusive zone), so tests inspect the
+    /// wrapped `ChainedError::source()` directly.
+    #[test]
+    fn test_fjall_error_preserves_source_chain() {
+        use std::error::Error as StdError;
+
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+
+        let read_err = read_dir_names(&missing, "compact: read tmp dir")
+            .expect_err("reading missing dir must fail");
+        assert_eq!(read_err.code(), "VANTADB_IO_ERROR");
+        let Error::Backend(ref chained) = read_err else {
+            panic!("expected Error::Backend, got: {read_err}");
+        };
+        assert!(
+            chained.source().is_some(),
+            "ChainedError must retain the underlying io::Error source"
+        );
+
+        let mapped = FjallBackend::map_open_error(
+            fjall::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "corrupt manifest",
+            )),
+            "db_path",
+            false,
+        );
+        assert_eq!(mapped.code(), "VANTADB_IO_ERROR");
+        let Error::Backend(ref chained) = mapped else {
+            panic!("expected Error::Backend, got: {mapped}");
+        };
+        assert!(
+            chained
+                .source()
+                .is_some_and(|inner| inner.to_string().contains("corrupt manifest")),
+            "map_open_error must preserve the fjall::Error source chain"
+        );
+    }
+
+    /// FIND-1150: a failure midway through `swap_and_reopen` (after old entries
+    /// are moved to backup and at least one compacted entry is installed) must
+    /// roll back cleanly, preserve live data and engine-owned sibling entries,
+    /// surface `Error::Backend` with `.source()`, and allow subsequent writes
+    /// and compaction to succeed.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn test_fjall_compact_mid_swap_rollback_preserves_data() {
+        use std::error::Error as StdError;
+
+        let dir = tempdir().unwrap();
+        // Keep the DB inside a child dir so sibling tmp/backup dirs stay inside
+        // `TempDir` and are cleaned up automatically by RAII.
+        let db_path = dir.path().join("db");
+        std::fs::create_dir(&db_path).unwrap();
+        let sentinel_path = db_path.join(".vanta.lock");
+        std::fs::write(&sentinel_path, b"engine-owned").unwrap();
+
+        let config = Config::default();
+        let backend = FjallBackend::open(db_path.to_str().unwrap(), &config).unwrap();
+        let tmp_path = backend.sibling_compaction_dir("tmp").unwrap();
+        let backup_path = backend.sibling_compaction_dir("bak").unwrap();
+        backend
+            .put(BackendPartition::Default, b"before_1", b"alpha")
+            .unwrap();
+        backend
+            .put(BackendPartition::Default, b"before_2", b"beta")
+            .unwrap();
+        backend.flush().unwrap();
+
+        fail::cfg("fjall_compact_mid_swap", "1*return").expect("arm fjall_compact_mid_swap");
+        let res = backend.as_compactable().unwrap().compact();
+        fail::cfg("fjall_compact_mid_swap", "off").expect("disarm fjall_compact_mid_swap");
+
+        let err = res.expect_err("mid-swap failpoint must return an error");
+        let Error::Backend(ref chained) = err else {
+            panic!("expected Error::Backend, got: {err}");
+        };
+        assert!(
+            chained.source().is_some(),
+            "mid-swap ChainedError must retain its underlying source"
+        );
+        assert!(
+            !backup_path.exists(),
+            "backup directory must be cleaned up immediately after rollback: {}",
+            backup_path.display()
+        );
+        assert!(
+            !tmp_path.exists(),
+            "tmp directory must be cleaned up immediately after rollback: {}",
+            tmp_path.display()
+        );
+
+        // Engine-owned files and all live data must survive intact.
+        assert_eq!(std::fs::read(&sentinel_path).unwrap(), b"engine-owned");
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"before_1")
+                .unwrap()
+                .as_deref(),
+            Some(b"alpha" as &[u8])
+        );
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"before_2")
+                .unwrap()
+                .as_deref(),
+            Some(b"beta" as &[u8])
+        );
+
+        // Subsequent mutations and compaction must succeed cleanly.
+        backend
+            .put(BackendPartition::Default, b"after", b"gamma")
+            .unwrap();
+        backend.flush().unwrap();
+        assert!(backend
+            .as_compactable()
+            .unwrap()
+            .compact()
+            .expect("second compact must succeed"));
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"after")
+                .unwrap()
+                .as_deref(),
+            Some(b"gamma" as &[u8])
+        );
+
+        assert!(
+            !backup_path.exists(),
+            "backup directory must be cleaned up after commit: {}",
+            backup_path.display()
+        );
+        assert!(
+            !tmp_path.exists(),
+            "tmp directory must be cleaned up after commit: {}",
+            tmp_path.display()
+        );
+    }
+
+    /// FIND-1150: a panic midway through `swap_and_reopen` (after Phase 1 and
+    /// after installing at least one compacted entry in Phase 2) must roll back
+    /// before `FjallInner::reopen` runs in `catch_unwind`, leaving live data
+    /// and engine-owned files intact with no leftover tmp/backup directories.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn test_fjall_compact_mid_swap_panic_rolls_back_before_reopen() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db");
+        std::fs::create_dir(&db_path).unwrap();
+        let sentinel_path = db_path.join(".vanta.lock");
+        std::fs::write(&sentinel_path, b"engine-owned").unwrap();
+
+        let config = Config::default();
+        let backend = FjallBackend::open(db_path.to_str().unwrap(), &config).unwrap();
+        let tmp_path = backend.sibling_compaction_dir("tmp").unwrap();
+        let backup_path = backend.sibling_compaction_dir("bak").unwrap();
+        backend
+            .put(BackendPartition::Default, b"k1", b"v1")
+            .unwrap();
+        backend
+            .put(BackendPartition::Default, b"k2", b"v2")
+            .unwrap();
+        backend.flush().unwrap();
+
+        fail::cfg("fjall_compact_mid_swap", "1*panic").expect("arm fjall_compact_mid_swap");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            backend.as_compactable().unwrap().compact()
+        }));
+        fail::cfg("fjall_compact_mid_swap", "off").expect("disarm fjall_compact_mid_swap");
+
+        assert!(
+            panicked.is_err(),
+            "the mid-swap failpoint panic must unwind out of compact()"
+        );
+        assert!(
+            !backup_path.exists(),
+            "backup directory must be cleaned up after panic rollback: {}",
+            backup_path.display()
+        );
+        assert!(
+            !tmp_path.exists(),
+            "tmp directory must be cleaned up after panic rollback: {}",
+            tmp_path.display()
+        );
+        assert_eq!(std::fs::read(&sentinel_path).unwrap(), b"engine-owned");
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"k1")
+                .unwrap()
+                .as_deref(),
+            Some(b"v1" as &[u8])
+        );
+        assert_eq!(
+            backend
+                .get(BackendPartition::Default, b"k2")
+                .unwrap()
+                .as_deref(),
+            Some(b"v2" as &[u8])
         );
     }
 }
