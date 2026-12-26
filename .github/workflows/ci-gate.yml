@@ -194,17 +194,25 @@ jobs:
           # ADR Gate excluded: guard event==pull_request skips it on push/schedule (no check-run → false red).
           # EST-03 policy (owner-approved 2026-09-24): latest completed
           # conclusion per check name; success|skipped|neutral pass (some guards skip
-          # by design); failure|timed_out|cancelled|action_required fail; checks with
-          # no completed runs are tolerated with a WARN (never-run != red:
-          # path-filtered workflows leave no check-run on docs-only commits).
+          # by design — path filtering, never actor guards: enforced by
+          # check-harness-contract.mjs `required-actor-guard`);
+          # failure|timed_out|cancelled|action_required|startup_failure|stale fail;
+          # `<missing>` (no completed runs) is tolerated with a WARN (never-run !=
+          # red: path-filtered workflows leave no check-run on docs-only commits);
+          # any other/unknown conclusion (e.g. `-` from a null conclusion) FAILS
+          # CLOSED instead of being mislabelled as never-run.
           FAILED=0
           for c in "${REQUIRED[@]}"; do
             CONCLUSION="${SEEN["${c}"]:-<missing>}"
             echo "  ${c} -> ${CONCLUSION}"
             case "${CONCLUSION}" in
               success|skipped|neutral) ;;
-              failure|timed_out|cancelled|action_required) FAILED=1 ;;
-              *) echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;
+              "<missing>") echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;
+              failure|timed_out|cancelled|action_required|startup_failure|stale) FAILED=1 ;;
+              *)
+                echo "::error::${c} has unknown conclusion '${CONCLUSION}' on ${SHA} - failing closed (FIND-1148)"
+                FAILED=1
+                ;;
             esac
           done
           if [ "${FAILED}" = "1" ]; then

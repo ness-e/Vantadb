@@ -597,6 +597,74 @@ export function actorGuardViolations(workflows, required) {
   return bad;
 }
 
+/** Required contexts declared in `.github/workflows/ci-gate.yml` `REQUIRED=(...)`. */
+export function ciGateRequiredContexts(text) {
+  const m = text.match(/^[ \t]*REQUIRED=\(([\s\S]*?)^[ \t]*\)/m);
+  if (!m) return [];
+  const out = [];
+  for (const line of m[1].split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) continue;
+    const item = /^\s*"([^"]+)"/.exec(line);
+    if (item) out.push(item[1]);
+  }
+  return out;
+}
+
+/**
+ * FIND-1148: `ci-gate.yml`'s verdict `case` must preserve EST-03 for legitimate
+ * skips and `<missing>`, while failing closed on unknown conclusions instead of
+ * treating them as never-run warnings.
+ */
+export function ciGateVerdictViolations(text) {
+  const m = text.match(/^[ \t]*case "\$\{CONCLUSION\}" in\r?\n([\s\S]*?)^[ \t]*esac/m);
+  if (!m) {
+    return [
+      'ci-gate-verdict: missing `case "${CONCLUSION}" in ... esac` verdict block in ci-gate.yml',
+    ];
+  }
+  const body = m[1];
+  const bad = [];
+  const arms = [];
+  let cur = null;
+  for (const line of body.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const open = /^([^)]*)\)\s*(.*)$/.exec(t);
+    if (open && (!cur || cur.closed)) {
+      cur = { pattern: open[1].trim(), body: open[2], closed: open[2].includes(";;") };
+      arms.push(cur);
+    } else if (cur) {
+      cur.body += `\n${t}`;
+      if (t.includes(";;")) cur.closed = true;
+    }
+  }
+  const passArm = arms.find((a) => /\bskipped\b/.test(a.pattern));
+  if (!passArm || /\bFAILED=1\b/.test(passArm.body)) {
+    bad.push(
+      "ci-gate-verdict: EST-03 broken — `skipped` must remain in a non-failing arm for legitimate path-filtered skips",
+    );
+  }
+  const missingArm = arms.find((a) => /^["']?<missing>["']?$/.test(a.pattern));
+  if (!missingArm || /\bFAILED=1\b/.test(missingArm.body)) {
+    bad.push(
+      "ci-gate-verdict: `<missing>` must have its own non-failing EST-03 arm (distinct from unknown conclusions)",
+    );
+  }
+  const failArm = arms.find(
+    (a) => /\bstartup_failure\b/.test(a.pattern) && /\bstale\b/.test(a.pattern),
+  );
+  if (!failArm || !/\bFAILED=1\b/.test(failArm.body)) {
+    bad.push("ci-gate-verdict: `startup_failure` and `stale` must explicitly set FAILED=1");
+  }
+  const catchAll = arms.find((a) => a.pattern === "*");
+  if (!catchAll || !/\bFAILED=1\b/.test(catchAll.body)) {
+    bad.push(
+      "ci-gate-verdict: catch-all `*)` arm must fail closed (FAILED=1) — unknown conclusions must not be tolerated as EST-03 warnings",
+    );
+  }
+  return bad;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // FIND-794: a nextest `-E` that selects nothing is not a gate
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1712,7 +1780,7 @@ function checkNextestSelect() {
   return bad;
 }
 
-/** FIND-470: no required context may be skipped by an actor guard. */
+/** FIND-470 + FIND-1148: no required context may be skipped by an actor guard. */
 function checkRequiredActorGuards() {
   const bad = [];
   const ops = join(OPENCODE, "ops");
@@ -1751,8 +1819,33 @@ function checkRequiredActorGuards() {
     return bad;
   }
   const workflows = files.map((f) => ({ file: `.github/workflows/${f}`, text: read(join(wf, f)) }));
+  // FIND-1148: `main` ruleset (16844590) has no local snapshot in .opencode/ops,
+  // so also merge the declared REQUIRED=(...) list from ci-gate.yml (which
+  // mirrors main's required checks + declared pre-ruleset entries).
+  const ciGate = workflows.find((w) => w.file === ".github/workflows/ci-gate.yml");
+  if (ciGate) {
+    const gateContexts = ciGateRequiredContexts(ciGate.text);
+    if (!gateContexts.length) {
+      bad.push(
+        "required-actor-guard: .github/workflows/ci-gate.yml carries no REQUIRED=(...) contexts — cannot judge main required contexts against actor guards",
+      );
+    }
+    for (const c of gateContexts) required.add(c);
+  }
   bad.push(...actorGuardViolations(workflows, required));
   return bad;
+}
+
+/** FIND-1148: ci-gate.yml verdict case must preserve EST-03 and fail closed on unknown conclusions. */
+function checkCiGateVerdict() {
+  const path = join(ROOT, ".github/workflows/ci-gate.yml");
+  let text;
+  try {
+    text = read(path);
+  } catch (e) {
+    return [`ci-gate-verdict: cannot read .github/workflows/ci-gate.yml: ${e.message}`];
+  }
+  return ciGateVerdictViolations(text);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2127,6 +2220,7 @@ const CHECKS = [
   ["plan-fields (plan template)", checkPlanFields],
   ["nextest-select (FIND-794)", checkNextestSelect],
   ["required-actor-guard (FIND-470)", checkRequiredActorGuards],
+  ["ci-gate-verdict (FIND-1148)", checkCiGateVerdict],
   ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
   ["js-test-hasAssertions (2026-11-28)", checkJsTestHasAssertions],
   ["references anti-drift (2026-12-14)", checkReferencesAntiDrift],
@@ -3089,6 +3183,97 @@ function runSelfTest() {
     "required-actor-guard: a quoted condition loses only its outer quotes",
     workflowJobs("jobs:\n  miri:\n    if: \"github.actor != 'dependabot[bot]'\"\n")[0].cond ===
       "github.actor != 'dependabot[bot]'",
+  );
+
+  // FIND-1148: ci-gate.yml REQUIRED=(...) feeds required-actor-guard (covering
+  // main's declared checks without a live ruleset snapshot), and the verdict
+  // case must preserve EST-03 while failing closed on unknown conclusions.
+  const gateReqParsed = ciGateRequiredContexts(
+    '          REQUIRED=(\n            # comment\n            "Tests (Linux)"\n            "Cross-language conformance (Py/Node/WASM)"\n          )\n',
+  );
+  ok(
+    "ci-gate-required: parses REQUIRED=(...) with parens and skips comments",
+    gateReqParsed.length === 2 &&
+      gateReqParsed[0] === "Tests (Linux)" &&
+      gateReqParsed[1] === "Cross-language conformance (Py/Node/WASM)",
+  );
+  ok(
+    "ci-gate-required: returns empty array when REQUIRED=(...) is absent",
+    ciGateRequiredContexts("echo nothing\n").length === 0,
+  );
+  ok(
+    "required-actor-guard: ci-gate REQUIRED catches actor-guarded parity job",
+    actorGuardViolations(
+      [
+        {
+          file: ".github/workflows/ci-fleet.yml",
+          text: wfText(
+            "  parity:\n    if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')\n    name: Cross-language conformance (Py/Node/WASM)\n",
+          ),
+        },
+      ],
+      new Set(gateReqParsed),
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: parity job without actor guard (schedule-only skip) passes",
+    actorGuardViolations(
+      [
+        {
+          file: ".github/workflows/ci-fleet.yml",
+          text: wfText(
+            "  parity:\n    if: github.event_name != 'schedule'\n    name: Cross-language conformance (Py/Node/WASM)\n",
+          ),
+        },
+      ],
+      new Set(gateReqParsed),
+    ).length === 0,
+  );
+  const verdictGood = [
+    '            case "${CONCLUSION}" in',
+    "              success|skipped|neutral) ;;",
+    '              "<missing>") echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;',
+    "              failure|timed_out|cancelled|action_required|startup_failure|stale) FAILED=1 ;;",
+    "              *)",
+    '                echo "::error::${c} has unknown conclusion"',
+    "                FAILED=1",
+    "                ;;",
+    "            esac",
+  ].join("\n");
+  ok(
+    "ci-gate-verdict: hardened case block passes",
+    ciGateVerdictViolations(verdictGood).length === 0,
+  );
+  ok(
+    "ci-gate-verdict: catch-all WARN without FAILED=1 fails (pre-FIND-1148 regression)",
+    ciGateVerdictViolations(
+      [
+        '            case "${CONCLUSION}" in',
+        "              success|skipped|neutral) ;;",
+        "              failure|timed_out|cancelled|action_required) FAILED=1 ;;",
+        '              *) echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;',
+        "            esac",
+      ].join("\n"),
+    ).some((v) => v.includes("catch-all")),
+  );
+  ok(
+    "ci-gate-verdict: missing <missing> arm fails",
+    ciGateVerdictViolations(
+      verdictGood.replace(
+        '              "<missing>") echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;\n',
+        "",
+      ),
+    ).some((v) => v.includes("<missing>")),
+  );
+  ok(
+    "ci-gate-verdict: removing skipped from pass arm fails (protects EST-03)",
+    ciGateVerdictViolations(
+      verdictGood.replace("success|skipped|neutral)", "success|neutral)"),
+    ).some((v) => v.includes("EST-03")),
+  );
+  ok(
+    "ci-gate-verdict: missing verdict case block fails",
+    ciGateVerdictViolations("echo hi\n").length === 1,
   );
 
   // FIND-274: the task tree has ONE home per ID. Each fixture asserts WHICH

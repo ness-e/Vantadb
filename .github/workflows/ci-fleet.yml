@@ -201,7 +201,10 @@ jobs:
       - name: "Python smoke: semantic_kernel_memory"
         run: python examples/python/semantic_kernel_memory.py
   parity:
-    if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')
+    # FIND-1148 (extends FIND-470): required on `main` (ci-gate.yml REQUIRED).
+    # No actor guard — a skipped job counts as Success in GitHub, so skipping
+    # on dependabot PRs left this required check vacuously green.
+    if: github.event_name != 'schedule'
 
     name: Cross-language conformance (Py/Node/WASM)
     runs-on: ubuntu-latest
