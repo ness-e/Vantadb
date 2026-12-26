@@ -9,7 +9,7 @@ write-quality, abstention proxy, token-economy, isolation) for every system.
 Store contract (defined by `evals/memory_harness.py:174-357` — reused, never forked):
     name: str
     put(ns, key, text) -> None
-    get(ns, key) -> {"payload", "namespace", "confidence"} | None
+    get(ns, key) -> {"payload", "namespace", "confidence", "source"} | None
     search(ns, query, top_k) -> [{"key", "score", "confidence", "namespace", "payload"}]
     close() -> None
 
@@ -284,6 +284,7 @@ class Mem0Store:
                     "payload": record.get("memory") or "",
                     "namespace": ns,
                     "confidence": 1.0,
+                    "source": "db",
                 }
         return None
 
@@ -320,8 +321,12 @@ class Mem0Store:
                 try:
                     target.close()
                 except Exception:
+                    # Best-effort idempotent teardown: vector_store clients (e.g.
+                    # qdrant-client) expose no shared close exception hierarchy.
                     pass
             except Exception:
+                # Best-effort idempotent teardown: memory.close() may raise on
+                # double-close or already-closed in-memory backends.
                 pass
 
     # -- internals ----------------------------------------------------------
