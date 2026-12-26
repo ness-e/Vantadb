@@ -1,7 +1,7 @@
 ---
 title: "Plan de ejecución: Batch 5/6 — seguridad, docs y performance"
 kind: plan
-status: active
+status: completed
 description: "Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155), docs/IQL (FIND-1156/57/58/59), bindings TS/Py (FIND-1160/61), MSRV (FIND-1162), WASM (FIND-1163), MCP (FIND-1164), proxy (FIND-1165), vanta-memory (FIND-1166), benches (FIND-1167), métricas (FIND-1168), CI (FIND-1169), adaptadores/providers (FIND-1170/71). Paso 0 verificado por subagente."
 ---
 
@@ -9,7 +9,7 @@ description: "Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155)
 
 > **Campaign ID:** 57013073-2222-4acf-90bb-a7fcd2eca54c
 > **Inicio:** 2026-12-21
-> **Estado:** ⏳ EN PROGRESO
+> **Estado:** ✅ COMPLETED (18/18 — 2026-12-26 -0400)
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
 > **Regla del lote:** `todas se ejecutan` (sobre las seleccionadas) — **Fuente del lote:** `usuario`
 > **Exclusiones del usuario (2026-12-21):** «excluir las bloqueadas y las que no sean de codigo» → fuera del batch: `NOT-06`, `MKT-19`, `FIND-334`, `FIND-654`, `OLD-01`, `FIND-272`, `FIND-333`.
@@ -26,9 +26,9 @@ description: "Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155)
 | ❌ SKIP | 0 |
 | 🔴 BLOQUEADO | 0 |
 
-Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
+Status: ⬇️ downhill = 0 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
 
-> **Checkpoints:** Review 5/18: OK (Wave 0 cerrada: `FIND-1154` `683767df9`, `FIND-1155` `9155e3806`, `FIND-1160` `7bf3a1547`, `FIND-1163` `941662b89`, `FIND-1164` `9415ae307`) · Review 10/18: OK (Wave 1 cerrada: `FIND-1156` `eb7c1f59b`, `FIND-1161` `8aa30f296`, `FIND-1165` `a8770b565`, `FIND-1166` `e9d96ed19`, `FIND-1167` `3127a7b51`) · Wave 2 cerrada 14/18 (`FIND-1157` `9c9a597ee`, `FIND-1162` `026547061`, `FIND-1168` `b8d82e4a0`, `FIND-1170` `bf3f54486`) · Review 15/18: OK (Wave 3 cerrada 16/18: `FIND-1158` `77bec09fb`, `FIND-1171` `10764e2b2`) · Wave 4 cerrada 17/18 (`FIND-1169` `6b86e61eb`).
+> **Checkpoints:** Review 5/18: OK (Wave 0 cerrada: `FIND-1154` `683767df9`, `FIND-1155` `9155e3806`, `FIND-1160` `7bf3a1547`, `FIND-1163` `941662b89`, `FIND-1164` `9415ae307`) · Review 10/18: OK (Wave 1 cerrada: `FIND-1156` `eb7c1f59b`, `FIND-1161` `8aa30f296`, `FIND-1165` `a8770b565`, `FIND-1166` `e9d96ed19`, `FIND-1167` `3127a7b51`) · Wave 2 cerrada 14/18 (`FIND-1157` `9c9a597ee`, `FIND-1162` `026547061`, `FIND-1168` `b8d82e4a0`, `FIND-1170` `bf3f54486`) · Review 15/18: OK (Wave 3 cerrada 16/18: `FIND-1158` `77bec09fb`, `FIND-1171` `10764e2b2`) · Wave 4 cerrada 17/18 (`FIND-1169` `6b86e61eb`) · Wave 5 cerrada 18/18 (`FIND-1159` `883b6f38e`).
 
 > **Premisas re-definidas por el Paso 0:** `FIND-1155` (dos de los cinco follow-ups ya están resueltos o mal registrados: PERF-27 marcado ✅ sin diversidad real), `FIND-1156` (3 de 8 sub-ítems ya resueltos; fuzz de `parse_statement` ya existe), `FIND-1159` (el censo «284 vs 61» no es reproducible), `FIND-1160` (el contrato `index.d.ts` ni siquiera typechequea solo: 8×TS2304), `FIND-1161` (faltan 8 métodos async, no 6), `FIND-1162` (5 manifests desalineados, no 1), `FIND-1163` (`estimate()` ya existe; el hook es `visibilitychange`/`pagehide`, no `beforeunload`), `FIND-1164` (la feature `sysinfo` sí tiene consumidor), `FIND-1167` (11 benches sin workflow, no 12), `FIND-1169` (hay 5 toolchains nightly flotantes, no 2).
 
@@ -55,7 +55,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
 | FIND-1158 | 3 | `PUBLISH.md`, `.opencode/skills/progreso/SKILL.md`, `.opencode/rules/release-ci.md`, `ADR-0011`, `docs/specs/SPEC.md`, `docs/dev/strategy/ROADMAP.md` | FIND-1157 | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs && node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/complete/FIND-1158.md` | 1d | 🟢 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | FIND-1169 | 4 | `.github/workflows/`, `docs/`, `release-plz.toml` | FIND-1117 (Plan 1) | `actionlint` + `node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/complete/FIND-1169.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
 | FIND-1171 | 3 | `providers/` (`openai`, `ollama`, `litellm`) | FIND-333 (fuera del batch: solo la parte de publicación) | `cargo clippy --manifest-path providers/<p>/Cargo.toml --all-targets -- -D warnings` ×3 + `maturin develop --release && pytest providers/<p>/tests` ×3 | `docs/dev/tasks/complete/FIND-1171.md` | 4d | 🟠 | 🟠 Media | 🟨 | ✅ COMPLETED |
-| FIND-1159 | 5 | `docs/dev/tasks/**`, `docs/dev/Backlog.md` | FIND-1113 (Plan 2) | `node dev-tools/check-harness-contract.mjs --root .` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/FIND-1159.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
+| FIND-1159 | 5 | `docs/dev/tasks/**`, `docs/dev/Backlog.md` | FIND-1113 (Plan 2) | `node dev-tools/check-harness-contract.mjs --root .` + `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` | `docs/dev/tasks/complete/FIND-1159.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
 
 ### Task 1: FIND-1154 — Caps de entrada y deserialización (DoS/OOM)
 
@@ -73,7 +73,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🔴 | UB en `ops.rs:126` | `checked_mul` + test | CI |
   | 🟡×🟠 | cap rompe replay | cap justificado por tamaño máximo real | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | caps + tests | pendiente | nextest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `683767df9` | git
 - **Notas:** test inline por módulo (`lock.rs:136`, `ops.rs:474`, `version_history.rs:420`, `text_index.rs:1276`, `wal.rs:2725`); callers de `read_lock_metadata`: `cli_handlers/{config,encryption,diagnostics}.rs` y `init.rs:405`. **SKILLS_CARGADAS:** `systematic-debugging`, `writing-plans`, `security-and-hardening`, `codebase-memory`.
 
 ### Task 2: FIND-1155 — Follow-ups HNSW (paraguas U-28..U-34)
@@ -92,7 +92,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🔴 | recall cae | bench recall@10 antes/después | CI |
   | 🟡×🟠 | formato on-disk | bump de versión HNSW | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | split y medir | pendiente | bench |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `9155e3806` | git
 - **Notas:** paraguas de follow-ups; depende de FIND-1125; comparte `src/sdk/search` y `src/server` con FIND-1168. **SKILLS_CARGADAS:** `writing-plans`, `systematic-debugging`, `performance-optimization`, `unified-review`.
 
 ### Task 3: FIND-1160 — Contrato Node/TS (`any` en index.d.ts)
@@ -111,7 +111,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | editar generado | corregir en Rust + regenerar | review |
   | 🟡×🔴 | vendor drift | check de versión en vendor script | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | tipar en Rust | pendiente | tsc |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `7bf3a1547` | git
 - **Notas:** `buildSearchRequestBase` (`guards.ts:208`), `fromNativeError` (`errors.ts:270`), `_mapRecord` (`guards.ts:169`); `MemoryRecord` duplicado en frontera (`types.ts:108` vs `index.d.ts:72`). **SKILLS_CARGADAS:** `api-and-interface-design`, `code-review-and-quality`, `vantadb`.
 
 ### Task 4: FIND-1163 — Persistencia OPFS del WASM
@@ -130,7 +130,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | pérdida de datos al cerrar | hook correcto + test | e2e |
   | 🟡×🟠 | romper npm | deprecación aditiva | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | persist + dedup | pendiente | wasm-pack |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `941662b89` | git
 - **Notas:** 78 `#[wasm_bindgen_test]` + 41 tests en `lib.rs:2978`; e2e `e2e/e2e-persistence.mjs` (OPFS no en chromium bundled); `append_file` reescribe entero (`opfs.rs:529-544`, ponytail declarado). **SKILLS_CARGADAS:** `systematic-debugging`, `writing-plans`, `test-driven-development`, `playwright-cli`.
 
 ### Task 5: FIND-1164 — Hardening del MCP (9 ítems)
@@ -149,7 +149,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | respuesta engañosa | `invalid_params` en vez de default | review |
   | 🟡×🟠 | reabrir MOD-11 | solo ítems no decididos | kickoff |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | triage y split | pendiente | nextest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `9415ae307` | git
 - **Notas:** `handlers/tools.rs` 3200+ líneas (god-match); patrón de deadline `tests/find782_probe_deadline.rs`. **SKILLS_CARGADAS:** `vantadb-mcp`, `systematic-debugging`, `writing-plans`, `documentation-skill`.
 
 ### Task 6: FIND-1156 — IQL: deudas de documentación y semántica
@@ -168,7 +168,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | cambio de superficie | deprecación + public-api | review |
   | 🟡×🟠 | silencio de PROFILE | warn en runtime | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | docs + tests | pendiente | nextest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `eb7c1f59b` | git
 - **Notas:** `optimize_and_compile_with` ~378 líneas (`planner.rs:353-730`, V.4 🟡); `PhysicalAggregate::open` ~118 (`aggregate.rs:295-412`). **SKILLS_CARGADAS:** `documentation-skill`, `writing-plans`, `systematic-debugging`.
 
 ### Task 7: FIND-1161 — Deuda del SDK Python
@@ -187,7 +187,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | drift sync/async | generación o test de paridad | CI |
   | 🟡×🟠 | wheel stale | rebuild antes de medir | local |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | alinear stub + tests | pendiente | pytest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `8aa30f296` | git
 - **Notas:** FIND-1170 va después; no paralelizar tareas del mismo directorio (`meta.md:119`). **SKILLS_CARGADAS:** `systematic-debugging`, `writing-plans`, `test-driven-development`, `documentation-skill`.
 
 ### Task 8: FIND-1165 — Hardening de vanta-proxy (6 ítems)
@@ -206,7 +206,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🔴 | doble efecto en POST | no reintentar no-idempotentes | review |
   | 🟡×🟠 | SSE roto | test de stream largo | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | 6 fixes + tests | pendiente | nextest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `a8770b565` | git
 - **Notas:** 19 suites en `vanta-proxy/tests/`; `server.rs` 1301 líneas (god file); `send_once`/`forward_with_failover` 5 args (V.4). **SKILLS_CARGADAS:** `test-driven-development`, `security-and-hardening`, `systematic-debugging`.
 
 ### Task 9: FIND-1166 — vanta-memory: orquestadores solapados y contratos
@@ -225,7 +225,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | romper re-exports | grep de consumidores antes | review |
   | 🟡×🟠 | contrato falso | test que pinne el single-writer | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | consolidar + doc | pendiente | nextest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `e9d96ed19` | git
 - **Notas:** `record_turn_with_options` ~150 líneas (`l0_recorder.rs:346-499`, V.4); `#[allow(unused_imports)]` en la fachada (`sanitize.rs:20`). **SKILLS_CARGADAS:** `writing-plans`, `code-simplification`, `performance-optimization`, `cargo-nextest`.
 
 ### Task 10: FIND-1167 — Benchmarks: clasificación y calidad
@@ -244,7 +244,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | datasets gigantes en git | decidir política con FIND-1172 | kickoff |
   | 🟡×🟠 | benches sin medir | workflow o marcar como manual | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | dedupe + workflow | pendiente | cargo bench |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `3127a7b51` | git
 - **Notas:** `benches/common/mod.rs:14` allow `dead_code`; `stress_test.rs:1-2` y `param_sweep.rs:1-2` allow clippy blanket. **SKILLS_CARGADAS:** `performance-optimization`, `test-driven-development`, `vantadb`.
 
 ### Task 11: FIND-1157 — Doc drift de contratos core (11 sub-hallazgos)
@@ -263,7 +263,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | doc vuelve a derivar | gate doc↔código con self-test | CI |
   | 🟡×🟠 | historial reescrito | excluir ADRs/avances | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | corregir + gate | pendiente | node |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `9c9a597ee` | git
 - **Notas:** FIND-1158 comparte rutas docs; FIND-1135 comparte corpus; el residuo de claims perf va a FIND-1174. **SKILLS_CARGADAS:** `documentation-skill`, `documentation-and-adrs`, `source-driven-development`.
 
 ### Task 12: FIND-1162 — MSRV desalineado en workspaces aislados
@@ -282,7 +282,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | MSRV falso | `cargo +1.95.0 check` en el job | CI |
   | 🟡×🟠 | drift doc | corregir las 5 citas | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | alinear + job | pendiente | cargo check |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `026547061` | git
 - **Notas:** `release-ci.md` §3 (MSRV del build ≥ rust-version); precedentes FIND-1064/705/701. **SKILLS_CARGADAS:** `constraint-driven-development`, `source-driven-development`, `ci-cd-and-automation`.
 
 ### Task 13: FIND-1168 — Observabilidad y hot paths
@@ -301,7 +301,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | dashboards rotos | mantener label viejo un release | review |
   | 🟡×🟠 | sin flamegraph | generar antes/después | bench |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | medir y corregir | pendiente | cargo test |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `b8d82e4a0` | git
 - **Notas:** tests `registry.rs:1356,1467`, `cache_warmer.rs:355-663`, `get.rs:1029-1085`; `route` miente (es un path). **SKILLS_CARGADAS:** `observability-and-instrumentation`, `performance-optimization`, `systematic-debugging`.
 
 ### Task 14: FIND-1170 — Lote de adaptadores de integraciones
@@ -320,7 +320,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | matriz no corre | agregador con nombre literal | CI |
   | 🟡×🟠 | deps ocultas | declarar en pyproject | review |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | 9 fixes + matrix | pendiente | pytest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `bf3f54486` | git
 - **Notas:** 192 funciones de test en 9 suites; `langchain` 47, `mem0` 44. **SKILLS_CARGADAS:** `ci-cd-and-automation`, `python-packaging`, `source-driven-development`.
 
 ### Task 15: FIND-1158 — Rutas de docs inexistentes
@@ -339,7 +339,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | rutas stale en historial | solo vigentes | review |
   | 🟡×🟠 | gate ciego | ampliar check-links a code spans | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | corregir 3 rutas | pendiente | node |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `77bec09fb` | git
 - **Notas:** molde `docs/dev/tasks/complete/FIND-399.md` (reparación de links). **SKILLS_CARGADAS:** `documentation-skill`, `progreso`, `writing-plans`.
 
 ### Task 16: FIND-1169 — Lote CI y docs del release
@@ -358,7 +358,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | pinear nightly rompe | pinear y correr el job | CI |
   | 🟡×🟠 | cron sin release | solo tras FIND-1117 | kickoff |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | 7 ítems | pendiente | actionlint |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `6b86e61eb` | git
 - **Notas:** `actionlint` instalado; `gen-index.mjs --check` exit 0 hoy (1297 docs). **SKILLS_CARGADAS:** `ci-cd-and-automation`, `systematic-debugging`, `documentation-skill`.
 
 ### Task 17: FIND-1171 — Providers (openai/ollama/litellm)
@@ -377,7 +377,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🔴 | keys en claro | validar + redactar + test | CI |
   | 🟡×🟠 | crate común no standalone | probar con el linker real | CI MSVC |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | dedupe + hardening | pendiente | pytest |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `10764e2b2` | git
 - **Notas:** LOC 404/408/401 + shared_py 339; `new()` ~30 líneas (`openai:86-117`); campo muerto `timeout` (`openai:31-33`). **SKILLS_CARGADAS:** `test-driven-development`, `incremental-implementation`, `doubt-driven-development`.
 
 ### Task 18: FIND-1159 — Normalizar estado de task files
@@ -396,7 +396,7 @@ Status: ⬇️ downhill = 1 steps pendientes · ⬆️ uphill = 0 incógnitas ab
   |---|---|---|---|
   | 🟠×🟠 | mover el árbol mientras se normaliza | FIND-1113 antes | wave |
   | 🟡×🟠 | romper el archivado | mantener vocabulario aceptado por el parser | CI |
-- **Iteraciones:** | # | Acción | Resultado | Herramienta | · | 1 | normalizar | pendiente | check-harness |
+- **Iteraciones:** 1 | completada, revisada P2-01 (`APPROVE`) y commiteada en `883b6f38e` | git
 - **Notas:** `master-index.md` y `gen-index` como índices; 113 task files en `docs/dev/tasks/`. **SKILLS_CARGADAS:** `documentation-skill`, `progreso`, `campaign-executor`.
 
 ---
