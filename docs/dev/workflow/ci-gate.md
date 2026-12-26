@@ -28,7 +28,7 @@ El job `ci-gate`:
 
 ## Checks requeridos (11)
 
-`Format Check`, `Clippy Lints`, `Tests (Linux)`, `Tests (Windows)`, `Tests (macOS)`, `MSRV Check (1.94.1)`, `Experimental Crates Check`, `Security Audit`, `Miri (UB Detection)`, `Dependency Policy Check`, `Analyze`.
+`Format Check`, `Clippy Lints`, `Tests (Linux)`, `Tests (Windows)`, `Tests (macOS)`, `MSRV Check (1.95.0)`, `Experimental Crates Check`, `Security Audit`, `Miri (UB Detection)`, `Dependency Policy Check`, `Analyze`.
 
 ## ¿Cómo se usa?
 

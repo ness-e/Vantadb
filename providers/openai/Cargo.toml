@@ -2,7 +2,7 @@
 name = "vantadb-openai"
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.94.1"
+rust-version = "1.95.0"
 license = "Apache-2.0"
 description = "OpenAI embedding API wrapper + VantaDB storage — generate embeddings via OpenAI and store/search them in VantaDB"
 publish = false

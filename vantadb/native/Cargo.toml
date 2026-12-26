@@ -2,7 +2,7 @@
 name = "vantadb-node"
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.94.1"
+rust-version = "1.95.0"
 description = "Native Node.js bindings for VantaDB via napi-rs (additional backend to WASM)"
 license = "Apache-2.0"
 publish = false

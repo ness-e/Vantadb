@@ -2,7 +2,7 @@
 name = "vantadb-wasm-threads-kernel"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.94"
+rust-version = "1.95.0"
 publish = false
 description = "STRAT-04 slice: lock-free parallel scoring kernel for wasm32 threads (shared memory + atomics). Standalone spike — see docs/dev/architecture/WASM_THREADS.md"
 license = "Apache-2.0"
