@@ -15,6 +15,8 @@ use vantadb::node::FieldValue;
 
 const USER_KEY: &str = "sk-test";
 const USER_ID: &str = "usr-test";
+const USER_KEY_B: &str = "sk-test-b";
+const USER_ID_B: &str = "usr-test-b";
 
 fn seeded_engine() -> std::sync::Arc<vantadb::storage::StorageEngine> {
     let config = vantadb::config::Config {
@@ -24,16 +26,18 @@ fn seeded_engine() -> std::sync::Arc<vantadb::storage::StorageEngine> {
     };
     let engine = vantadb::storage::StorageEngine::open_with_config(":memory:", Some(config))
         .expect("engine");
-    let mut fields: HashMap<String, FieldValue> = HashMap::new();
-    fields.insert("user_key".into(), FieldValue::String(USER_KEY.to_string()));
-    EntityStore::new(&engine)
-        .set(EntityWrite {
-            namespace: "default",
-            collection: "user",
-            id: USER_ID,
-            fields,
-        })
-        .expect("seed user");
+    for (id, key) in [(USER_ID, USER_KEY), (USER_ID_B, USER_KEY_B)] {
+        let mut fields: HashMap<String, FieldValue> = HashMap::new();
+        fields.insert("user_key".into(), FieldValue::String(key.to_string()));
+        EntityStore::new(&engine)
+            .set(EntityWrite {
+                namespace: "default",
+                collection: "user",
+                id,
+                fields,
+            })
+            .expect("seed user");
+    }
     for (collection, id) in [("team", "team-1"), ("agent", "agent-1"), ("task", "task-1")] {
         EntityStore::new(&engine)
             .set(EntityWrite {
@@ -48,10 +52,23 @@ fn seeded_engine() -> std::sync::Arc<vantadb::storage::StorageEngine> {
 }
 
 fn state_for(upstream_url: &str) -> vanta_proxy::server::AppState {
+    state_for_with_limit(
+        upstream_url,
+        vanta_proxy::config::ServerConfig::default().rate_limit_per_minute,
+    )
+}
+
+fn state_for_with_limit(
+    upstream_url: &str,
+    rate_limit_per_minute: u32,
+) -> vanta_proxy::server::AppState {
     let cfg = vanta_proxy::config::ProxyConfig {
         report: Default::default(),
         cost: Default::default(),
-        server: vanta_proxy::config::ServerConfig::default(),
+        server: vanta_proxy::config::ServerConfig {
+            rate_limit_per_minute,
+            ..vanta_proxy::config::ServerConfig::default()
+        },
         upstream: vanta_proxy::config::UpstreamConfig {
             url: upstream_url.to_string(),
             api_key: String::new(),
@@ -104,16 +121,25 @@ fn client() -> reqwest::Client {
 
 // ── S2: classifier routing ─────────────────────────────────────────────
 
-async fn post_messages(env: &TestEnv, session: &str, body: Value) -> reqwest::Response {
+async fn post_messages_with_key(
+    env: &TestEnv,
+    user_key: &str,
+    session: &str,
+    body: Value,
+) -> reqwest::Response {
     client()
         .post(format!("{}/agent/space/v1/messages", env.proxy_url))
         .header("content-type", "application/json")
-        .header("x-vanta-user-key", USER_KEY)
+        .header("x-vanta-user-key", user_key)
         .header("x-vanta-session", session)
         .json(&body)
         .send()
         .await
         .unwrap()
+}
+
+async fn post_messages(env: &TestEnv, session: &str, body: Value) -> reqwest::Response {
+    post_messages_with_key(env, USER_KEY, session, body).await
 }
 
 fn turns_for(state: &vanta_proxy::server::AppState, session: &str) -> Vec<String> {
@@ -311,4 +337,104 @@ async fn upstream_503_trips_degraded_and_200s_recover() {
         !snapshot_degraded(&env.proxy_url).await,
         "5×éxito must recover out of degraded"
     );
+}
+
+#[tokio::test]
+async fn upstream_429_does_not_trip_degraded_or_disable_limiter() {
+    // FIND-1146: upstream 429 must NEVER flip degraded or allow-all.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_up = calls.clone();
+    let upstream = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let calls_up = calls_up.clone();
+            async move {
+                calls_up.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "error": { "type": "upstream_rate_limit" } })),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let upstream_url = spawn(upstream).await;
+    let proxy_url = spawn(vanta_proxy::server::router(state_for_with_limit(
+        &upstream_url,
+        3,
+    )))
+    .await;
+    let env = TestEnv { proxy_url };
+
+    let body = || {
+        json!({
+            "model": "claude-x",
+            "messages": [{"role": "user", "content": "rate probe"}],
+        })
+    };
+    for _ in 0..3 {
+        let resp = post_messages(&env, "sess-429-1", body()).await;
+        assert_eq!(resp.status(), 429);
+        let payload: Value = resp.json().await.unwrap();
+        assert_eq!(payload["error"]["type"], "upstream_rate_limit");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(
+        !snapshot_degraded(&env.proxy_url).await,
+        "3×upstream 429 must NOT flip degraded"
+    );
+
+    // 4th request must be rejected by the proxy's own limiter, never forwarded.
+    let resp = post_messages(&env, "sess-429-1", body()).await;
+    assert_eq!(resp.status(), 429);
+    assert_eq!(resp.headers()["x-ratelimit-limit"], "3");
+    let payload: Value = resp.json().await.unwrap();
+    assert_eq!(payload["error"]["type"], "rate_limit_error");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "limiter must stay enforced after 3×upstream 429"
+    );
+}
+
+#[tokio::test]
+async fn distinct_authenticated_users_get_separate_rate_limit_buckets() {
+    // FIND-1146: exhausting user A on (space, model) must NOT throttle user B.
+    let upstream = Router::new().route(
+        "/v1/messages",
+        post(|| async { Json(json!({ "id": "msg-1", "content": [] })) }),
+    );
+    let upstream_url = spawn(upstream).await;
+    let proxy_url = spawn(vanta_proxy::server::router(state_for_with_limit(
+        &upstream_url,
+        2,
+    )))
+    .await;
+    let env = TestEnv { proxy_url };
+
+    let body = || {
+        json!({
+            "model": "claude-x",
+            "messages": [{"role": "user", "content": "quota isolation"}],
+        })
+    };
+    for _ in 0..2 {
+        let resp = post_messages_with_key(&env, USER_KEY, "sess-iso-a", body()).await;
+        assert_eq!(resp.status(), 200);
+    }
+    let blocked_a = post_messages_with_key(&env, USER_KEY, "sess-iso-a", body()).await;
+    assert_eq!(blocked_a.status(), 429);
+    let blocked_a_body: Value = blocked_a.json().await.unwrap();
+    assert_eq!(blocked_a_body["error"]["type"], "rate_limit_error");
+
+    for _ in 0..2 {
+        let resp = post_messages_with_key(&env, USER_KEY_B, "sess-iso-b", body()).await;
+        assert_eq!(
+            resp.status(),
+            200,
+            "user B must have an independent bucket from user A"
+        );
+    }
+    let blocked_b = post_messages_with_key(&env, USER_KEY_B, "sess-iso-b", body()).await;
+    assert_eq!(blocked_b.status(), 429);
 }

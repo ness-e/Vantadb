@@ -54,8 +54,8 @@ pub struct AppState {
     pub sessions: Arc<SessionStore>,
     /// In-process sliding-window rate limiter (D24/D35).
     pub limiter: Arc<RateLimiter>,
-    /// Upstream health tracker (PRX-01 S4): flips `limiter` degraded on
-    /// 3×429/5xx, recovers on 5×éxito.
+    /// Upstream health tracker (PRX-01 S4 + FIND-1146): flips `limiter`
+    /// degraded on 3×5xx, recovers on 5×éxito (429 never degrades).
     pub upstream_health: Arc<UpstreamHealth>,
     /// L0 write-back coordinator (MEM-27).
     pub writeback: Arc<WriteBack>,
@@ -392,11 +392,17 @@ impl AppState {
             .into_response();
         }
 
-        // 2) D24/D35: sliding-window limit keyed by space_id×model.
-        match self.limiter.check(space_id, model) {
+        // 2) D24/D35 + FIND-1146: sliding-window limit keyed by authenticated
+        // identity (`user_id`)×`space_id`×`model`.
+        match self.limiter.check(&identity.user_id, space_id, model) {
             RateDecision::Allowed { .. } => {}
             limited @ RateDecision::Limited { .. } => {
-                tracing::warn!(space_id = %space_id, model = %model, "rate limit exceeded");
+                tracing::warn!(
+                    user_id = %identity.user_id,
+                    space_id = %space_id,
+                    model = %model,
+                    "rate limit exceeded"
+                );
                 return rate_limit::limited_response(
                     space_id,
                     model,
