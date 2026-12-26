@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use crate::backend::{BackendPartition, BackendWriteOp, Compactable, Scannable, StorageBackend};
 use crate::config::Config;
 use crate::error::{ChainedError, Error, Result};
-use crate::utils::fs::sync_parent_dir;
+use crate::utils::fs::{sync_parent_dir, write_atomic_unique};
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 use tracing::info;
@@ -135,6 +135,9 @@ fn rollback_swap(
         }
     }
     for entry_name in moved_to_backup.iter().rev() {
+        if is_swap_state_artifact(entry_name) {
+            continue;
+        }
         let src = backup_path.join(entry_name);
         let dst = data_path.join(entry_name);
         if src.exists() {
@@ -157,6 +160,59 @@ fn rollback_swap(
     all_restored
 }
 
+const SWAP_STATE_FILE: &str = ".vanta_swap_state";
+const SWAP_STATE_IN_PROGRESS: &str = "in_progress";
+const SWAP_STATE_COMMITTED: &str = "committed";
+const SWAP_STATE_PHASE2_UNSYNCED: &str = "phase2_unsynced";
+
+/// Persist the durable swap phase marker inside `backup_path` atomically.
+fn write_swap_state(backup_path: &Path, state: &str) -> Result<()> {
+    let marker_path = backup_path.join(SWAP_STATE_FILE);
+    write_atomic_unique(&marker_path, state.as_bytes())
+        .map_err(|e| backend_err(format!("compact: write swap state '{state}'"), e))
+}
+
+/// True for the swap state marker itself or an interrupted atomic-write temp
+/// file belonging to that marker inside `backup_path`.
+#[inline]
+fn is_swap_state_artifact(name: &std::ffi::OsStr) -> bool {
+    let s = name.to_string_lossy();
+    s == SWAP_STATE_FILE || (s.starts_with(SWAP_STATE_FILE) && s.ends_with(".tmp"))
+}
+
+/// True if `path` exists as a directory entry (does not follow symlinks).
+#[inline]
+fn path_exists_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// True if `path` itself (without following symlinks) is a directory.
+#[inline]
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Remove the swap state marker (and any leftover `.vanta_swap_state.*.tmp`
+/// temp files) inside `backup_path` so `remove_dir(backup_path)` succeeds.
+fn remove_swap_state_artifacts(backup_path: &Path) {
+    let Ok(names) = read_dir_names(backup_path, "compact: list swap state artifacts") else {
+        return;
+    };
+    for name in names {
+        if is_swap_state_artifact(&name) {
+            if let Err(e) = std::fs::remove_file(backup_path.join(&name)) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        path = %backup_path.join(&name).display(),
+                        error = %e,
+                        "compact(Fjall): failed to remove swap state artifact"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Roll back a failed or panicked swap, remove the emptied `backup_path`
 /// (preserving it with a warning if any restore failed), and remove `tmp_path`
 /// when all original entries were safely restored.
@@ -173,6 +229,9 @@ fn rollback_and_cleanup(
         &progress.moved_to_backup,
         &progress.installed_from_tmp,
     );
+    if all_restored {
+        remove_swap_state_artifacts(backup_path);
+    }
     if let Err(rm_err) = std::fs::remove_dir(backup_path) {
         if rm_err.kind() != std::io::ErrorKind::NotFound {
             tracing::warn!(
@@ -182,9 +241,9 @@ fn rollback_and_cleanup(
             );
         }
     }
-    if all_restored && tmp_path.exists() {
+    if all_restored && path_exists_no_follow(tmp_path) {
         cleanup_compaction_dir(tmp_path, "tmp (after rollback)");
-    } else if !all_restored && tmp_path.exists() {
+    } else if !all_restored && path_exists_no_follow(tmp_path) {
         tracing::warn!(
             path = %tmp_path.display(),
             "compact(Fjall): rollback was incomplete; preserving tmp directory for recovery"
@@ -192,9 +251,253 @@ fn rollback_and_cleanup(
     }
 }
 
+/// Normalize an empty `Path::parent()` (`""` for relative single-segment paths
+/// like `"db"`) to `Path::new(".")` so filesystem calls succeed.
+#[inline]
+fn normalize_parent(parent: &Path) -> &Path {
+    if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    }
+}
+
+/// Remove a file, symlink, or directory without following symlinks.
+/// Returns `Ok(())` when `path` does not exist.
+fn remove_path_if_exists(path: &Path, ctx: &str) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(backend_err(ctx, e)),
+    };
+    let res = if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    res.map_err(|e| backend_err(ctx, e))
+}
+
+/// Recover (or warn about, when `read_only`) orphaned compaction backup
+/// directories `.{db_name}.fjall_compaction_bak_*` left beside `db_path` by a
+/// hard crash or power loss during `compact()`'s two-phase surgical swap.
+///
+/// Safety invariants (durable `.vanta_swap_state` marker):
+/// - When `read_only` is `true`, **never** mutates disk (preserves the
+///   FIND-632 logical read-only barrier); only emits `tracing::warn!` with the
+///   observed marker state (if readable).
+/// - When `read_only` is `false`:
+///   - Multiple orphaned backups fail closed (`Err`) because generation
+///     ordering cannot be proven from PID strings.
+///   - `"committed"`: the swap already committed and only cleanup failed;
+///     **never** modifies `db_path` — discards stale `backup_path` and its
+///     matching `tmp_path` sibling.
+///   - `"in_progress"`: the swap crashed mid-flight before commit; restores
+///     only backup entries excluding `.vanta_swap_state` (and any atomic-write
+///     temp artifact), removes colliding partial entries, never touches
+///     `data/`, `.vanta.lock`, or other `StorageEngine`-owned entries, fsyncs
+///     `db_path` (POSIX), removes the backup and matching `tmp_path` sibling.
+///     If any restore step fails, returns `Err` without deleting `backup_path`.
+///   - `"phase2_unsynced"`, missing, unreadable, or any unknown value: fails
+///     closed (`Err`) because automatic rollback cannot prove no
+///     post-compaction writes occurred (preventing silent data loss or
+///     FIND-343 resurrection of deleted data).
+fn recover_orphaned_compaction_backups(db_path: &Path, read_only: bool) -> Result<()> {
+    let Some(db_name_os) = db_path.file_name() else {
+        return Ok(());
+    };
+    let db_name = db_name_os.to_string_lossy();
+    if db_name.is_empty() || db_name == "." || db_name == ".." {
+        return Ok(());
+    }
+    let Some(raw_parent) = db_path.parent() else {
+        return Ok(());
+    };
+    let parent = normalize_parent(raw_parent);
+    if !parent.is_dir() {
+        return Ok(());
+    }
+
+    let prefix = format!(".{db_name}.fjall_compaction_bak_");
+    let parent_names = match read_dir_names(parent, "open: inspect parent dir for orphaned backups")
+    {
+        Ok(names) => names,
+        Err(e) => {
+            tracing::warn!(
+                path = %parent.display(),
+                error = %e,
+                "open(Fjall): could not inspect parent directory for orphaned compaction backups"
+            );
+            return Ok(());
+        }
+    };
+
+    let mut backups: Vec<(PathBuf, String)> = Vec::new();
+    for name in parent_names {
+        let name_str = name.to_string_lossy();
+        if let Some(pid_suffix) = name_str.strip_prefix(&prefix) {
+            let candidate = parent.join(&name);
+            if is_real_dir(&candidate) {
+                backups.push((candidate, pid_suffix.to_string()));
+            }
+        }
+    }
+
+    if backups.is_empty() {
+        return Ok(());
+    }
+
+    if read_only {
+        for (backup_path, _) in backups {
+            let marker_path = backup_path.join(SWAP_STATE_FILE);
+            let swap_state = match std::fs::read_to_string(&marker_path) {
+                Ok(raw) => raw.trim().to_string(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => "<missing>".to_string(),
+                Err(e) => format!("<unreadable: {e}>"),
+            };
+            tracing::warn!(
+                path = %backup_path.display(),
+                swap_state = %swap_state,
+                "open(Fjall): orphaned compaction backup detected on read_only open (not modified)"
+            );
+        }
+        return Ok(());
+    }
+
+    if backups.len() > 1 {
+        let listed = backups
+            .iter()
+            .map(|(p, _)| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::backend_error(format!(
+            "open(Fjall): multiple orphaned compaction backups detected for '{}': [{listed}]; \
+             refusing automatic recovery because generation ordering cannot be proven. \
+             Inspect and remove stale backups manually.",
+            db_path.display()
+        )));
+    }
+
+    let Some((backup_path, pid_suffix)) = backups.into_iter().next() else {
+        return Ok(());
+    };
+    let marker_path = backup_path.join(SWAP_STATE_FILE);
+    let raw_state = std::fs::read_to_string(&marker_path).map_err(|e| {
+        backend_err(
+            format!(
+                "open(Fjall): refusing automatic rollback of orphaned compaction backup '{}' \
+                 because swap state marker '{}' is missing or unreadable (cannot prove no \
+                 post-compaction writes occurred); inspect and remove it manually",
+                backup_path.display(),
+                marker_path.display()
+            ),
+            e,
+        )
+    })?;
+
+    let tmp_path = parent.join(format!(".{db_name}.fjall_compaction_tmp_{pid_suffix}"));
+
+    match raw_state.trim() {
+        SWAP_STATE_COMMITTED => {
+            cleanup_compaction_dir(&backup_path, "committed backup (after open)");
+            let tmp_cleaned = if path_exists_no_follow(&tmp_path) {
+                cleanup_compaction_dir(&tmp_path, "tmp (after committed backup cleanup)");
+                !path_exists_no_follow(&tmp_path)
+            } else {
+                false
+            };
+            if let Err(e) = sync_dir(parent) {
+                tracing::warn!(
+                    path = %parent.display(),
+                    error = %e,
+                    "open(Fjall): failed to sync parent directory after discarding committed backup"
+                );
+            }
+            tracing::warn!(
+                backup = %backup_path.display(),
+                tmp_cleaned,
+                "open(Fjall): discarded stale committed compaction backup without modifying live database"
+            );
+            Ok(())
+        }
+        SWAP_STATE_IN_PROGRESS => {
+            let entries = read_dir_names(&backup_path, "open: read orphaned backup dir")?;
+            let restore_entries: Vec<OsString> = entries
+                .into_iter()
+                .filter(|name| !is_swap_state_artifact(name))
+                .collect();
+
+            if !restore_entries.is_empty() {
+                if !path_exists_no_follow(db_path) {
+                    std::fs::create_dir_all(db_path)
+                        .map_err(|e| backend_err("open: create db dir for backup recovery", e))?;
+                }
+
+                for entry_name in &restore_entries {
+                    let src = backup_path.join(entry_name);
+                    let dst = db_path.join(entry_name);
+                    remove_path_if_exists(
+                        &dst,
+                        &format!("open: remove partial entry {entry_name:?} before backup restore"),
+                    )?;
+                    std::fs::rename(&src, &dst).map_err(|e| {
+                        backend_err(format!("open: restore backup entry {entry_name:?}"), e)
+                    })?;
+                }
+
+                sync_dir(db_path)
+                    .map_err(|e| backend_err("open: sync db dir after backup recovery", e))?;
+            }
+
+            remove_swap_state_artifacts(&backup_path);
+
+            if let Err(e) = std::fs::remove_dir(&backup_path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        path = %backup_path.display(),
+                        error = %e,
+                        "open(Fjall): failed to remove emptied compaction backup directory after recovery"
+                    );
+                }
+            }
+
+            let tmp_cleaned = if path_exists_no_follow(&tmp_path) {
+                cleanup_compaction_dir(&tmp_path, "tmp (after open recovery)");
+                !path_exists_no_follow(&tmp_path)
+            } else {
+                false
+            };
+
+            if let Err(e) = sync_dir(parent) {
+                tracing::warn!(
+                    path = %parent.display(),
+                    error = %e,
+                    "open(Fjall): failed to sync parent directory after backup recovery"
+                );
+            }
+
+            tracing::warn!(
+                backup = %backup_path.display(),
+                restored_entries = restore_entries.len(),
+                tmp_cleaned,
+                "open(Fjall): recovered orphaned compaction backup after power loss"
+            );
+            Ok(())
+        }
+        other => Err(Error::backend_error(format!(
+            "open(Fjall): refusing automatic rollback of orphaned compaction backup '{}' \
+             with swap state '{}' (cannot prove no post-compaction writes occurred); \
+             inspect the database and backup directory and remove the backup manually",
+            backup_path.display(),
+            other
+        ))),
+    }
+}
+
 /// Warn about leftover sibling backup directories from other PIDs without
 /// deleting them (another live process may still own them).
 fn warn_other_pid_backups(parent: &Path, db_name: &str, own_backup: &Path) {
+    let parent = normalize_parent(parent);
     let prefix = format!(".{db_name}.fjall_compaction_bak_");
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
@@ -403,7 +706,17 @@ impl FjallBackend {
     /// physical read-only mode) but the backend enforces a logical barrier:
     /// no `StorageBackend` mutation is performed afterwards. Two failure
     /// modes are mapped to typed errors (see [`Self::map_open_error`]).
+    ///
+    /// # Concurrency precondition
+    ///
+    /// Callers must hold the exclusive `.vanta.lock` (guaranteed by
+    /// `StorageEngine::open`) before invoking `FjallBackend::open`: during
+    /// `compact()`, `swap_and_reopen` drops Fjall's own handle lock before
+    /// moving files, so an unlocked concurrent `FjallBackend::open` could race
+    /// orphaned compaction backup recovery against a live swap.
     pub(crate) fn open(path: &str, config: &Config) -> Result<Self> {
+        recover_orphaned_compaction_backups(Path::new(path), config.read_only)?;
+
         let db = Database::builder(path)
             .open()
             .map_err(|e| Self::map_open_error(e, path, config.read_only))?;
@@ -645,6 +958,15 @@ impl FjallBackend {
             return Err(backend_err("compact: create backup dir", e));
         }
 
+        // Durable phase marker written BEFORE Phase 1 moves any entry so open-
+        // time recovery can distinguish an interrupted swap ("in_progress")
+        // from a committed swap whose cleanup failed ("committed") or an
+        // unsynced Phase 2 ("phase2_unsynced").
+        if let Err(e) = write_swap_state(backup_path, SWAP_STATE_IN_PROGRESS) {
+            rollback_and_cleanup(&self.path, tmp_path, backup_path, progress);
+            return Err(e);
+        }
+
         // Phase 1: move stale Fjall entries into `backup_path` (reversible).
         for entry_name in &tmp_entries {
             let old_entry = self.path.join(entry_name);
@@ -703,6 +1025,13 @@ impl FjallBackend {
         // `self.path`.
         if let Err(e) = sync_dir(&self.path) {
             progress.phase2_unsynced = true;
+            if let Err(state_err) = write_swap_state(backup_path, SWAP_STATE_PHASE2_UNSYNCED) {
+                tracing::warn!(
+                    path = %backup_path.display(),
+                    error = %state_err,
+                    "compact(Fjall): failed to persist phase2_unsynced swap state marker"
+                );
+            }
             tracing::warn!(
                 path = %backup_path.display(),
                 error = %e,
@@ -723,10 +1052,33 @@ impl FjallBackend {
         swap.commit(final_inner);
         progress.committed = true;
 
+        // Mark the backup as committed BEFORE deleting it so that if cleanup
+        // fails or the process crashes before removal completes, the next open
+        // discards the stale backup instead of rolling back committed data.
+        let marker_ok = match write_swap_state(backup_path, SWAP_STATE_COMMITTED) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    path = %backup_path.display(),
+                    error = %e,
+                    "compact(Fjall): failed to mark backup as committed before cleanup"
+                );
+                false
+            }
+        };
+
         // Post-commit cleanup: log errors without failing the committed swap.
         cleanup_compaction_dir(backup_path, "backup");
+        if !marker_ok && path_exists_no_follow(backup_path) {
+            tracing::error!(
+                path = %backup_path.display(),
+                "compact(Fjall): committed backup could neither be marked committed nor removed; \
+                 remove it manually before next restart"
+            );
+        }
         cleanup_compaction_dir(tmp_path, "tmp");
         if let Some(parent) = self.path.parent() {
+            let parent = normalize_parent(parent);
             if let Err(e) = sync_dir(parent) {
                 tracing::warn!(
                     path = %parent.display(),
@@ -1877,6 +2229,317 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some(b"v2" as &[u8])
+        );
+    }
+
+    /// Simulates a hard crash / power loss mid-Phase-2 of `compact()`:
+    /// Fjall entries are parked in `.db.fjall_compaction_bak_99999`, a partial
+    /// colliding entry sits in `db/`, and `.db.fjall_compaction_tmp_99999`
+    /// remains alongside it. Reopening writable must restore all backup
+    /// entries, preserve `StorageEngine`-owned files (`data/`, `.vanta.lock`),
+    /// and clean up both orphaned sibling directories.
+    #[test]
+    fn test_fjall_open_recovers_orphaned_compaction_backup_after_power_loss() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db");
+        let config = Config::default();
+
+        {
+            let backend = FjallBackend::open(db_path.to_str().unwrap(), &config).unwrap();
+            backend
+                .put(BackendPartition::Default, b"k1", b"v1")
+                .unwrap();
+            backend
+                .put(BackendPartition::Default, b"k2", b"v2")
+                .unwrap();
+            backend.flush().unwrap();
+        }
+
+        // Engine-owned entries that must never be touched by recovery.
+        let lock_path = db_path.join(".vanta.lock");
+        std::fs::write(&lock_path, b"engine-lock").unwrap();
+        let data_dir = db_path.join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        let meta_path = data_dir.join("meta.bin");
+        std::fs::write(&meta_path, b"engine-meta").unwrap();
+
+        let backup_path = dir.path().join(".db.fjall_compaction_bak_99999");
+        let tmp_path = dir.path().join(".db.fjall_compaction_tmp_99999");
+        std::fs::create_dir(&backup_path).unwrap();
+        write_swap_state(&backup_path, SWAP_STATE_IN_PROGRESS).unwrap();
+        std::fs::write(
+            backup_path.join(format!("{SWAP_STATE_FILE}.123.tmp")),
+            b"stray-marker-tmp",
+        )
+        .unwrap();
+        std::fs::create_dir(&tmp_path).unwrap();
+        std::fs::write(tmp_path.join("partial.tmp"), b"incomplete").unwrap();
+
+        // Move every Fjall entry out of `db/` into the orphaned backup dir.
+        let mut moved = Vec::new();
+        for entry in std::fs::read_dir(&db_path).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if name == ".vanta.lock" || name == "data" {
+                continue;
+            }
+            std::fs::rename(entry.path(), backup_path.join(&name)).unwrap();
+            moved.push(name);
+        }
+        assert!(
+            !moved.is_empty(),
+            "expected at least one Fjall entry to move into backup"
+        );
+
+        // Place a partial/corrupt entry in `db/` colliding with the first moved entry.
+        let first = &moved[0];
+        let partial_path = db_path.join(first);
+        if backup_path.join(first).is_dir() {
+            std::fs::create_dir(&partial_path).unwrap();
+            std::fs::write(partial_path.join("corrupt"), b"garbage").unwrap();
+        } else {
+            std::fs::write(&partial_path, b"corrupt-partial").unwrap();
+        }
+
+        let reopened = FjallBackend::open(db_path.to_str().unwrap(), &config)
+            .expect("writable open must recover orphaned compaction backup");
+
+        assert_eq!(
+            reopened
+                .get(BackendPartition::Default, b"k1")
+                .unwrap()
+                .as_deref(),
+            Some(b"v1" as &[u8])
+        );
+        assert_eq!(
+            reopened
+                .get(BackendPartition::Default, b"k2")
+                .unwrap()
+                .as_deref(),
+            Some(b"v2" as &[u8])
+        );
+        assert_eq!(std::fs::read(&lock_path).unwrap(), b"engine-lock");
+        assert_eq!(std::fs::read(&meta_path).unwrap(), b"engine-meta");
+        assert!(
+            !db_path.join(SWAP_STATE_FILE).exists(),
+            "swap state marker must never be restored into db_path"
+        );
+        assert!(
+            !db_path.join(format!("{SWAP_STATE_FILE}.123.tmp")).exists(),
+            "swap state temp artifact must never be restored into db_path"
+        );
+        assert!(
+            !backup_path.exists(),
+            "orphaned backup directory must be removed after recovery"
+        );
+        assert!(
+            !tmp_path.exists(),
+            "orphaned tmp directory must be removed after recovery"
+        );
+    }
+
+    /// Preserves post-compaction writes and physical deletions (FIND-343) when
+    /// a stale backup marked `"committed"` remains on disk after cleanup failed.
+    #[test]
+    fn test_fjall_open_discards_committed_backup_without_overwriting_live_data() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db");
+        let config = Config::default();
+
+        {
+            let backend = FjallBackend::open(db_path.to_str().unwrap(), &config).unwrap();
+            backend
+                .put(BackendPartition::Default, b"k1", b"v1_old")
+                .unwrap();
+            backend
+                .put(BackendPartition::Default, b"erased", b"secret")
+                .unwrap();
+            backend.flush().unwrap();
+
+            // Simulate committed compaction + post-compaction mutation + deletion.
+            backend
+                .delete(BackendPartition::Default, b"erased")
+                .unwrap();
+            backend
+                .put(BackendPartition::Default, b"k1", b"v2_new")
+                .unwrap();
+            backend
+                .put(BackendPartition::Default, b"k_post", b"after_compact")
+                .unwrap();
+            backend.flush().unwrap();
+        }
+
+        let backup_path = dir.path().join(".db.fjall_compaction_bak_99997");
+        let tmp_path = dir.path().join(".db.fjall_compaction_tmp_99997");
+        std::fs::create_dir(&backup_path).unwrap();
+        write_swap_state(&backup_path, SWAP_STATE_COMMITTED).unwrap();
+        std::fs::write(backup_path.join("stale.jnl"), b"pre-compaction-secret").unwrap();
+        std::fs::create_dir(&tmp_path).unwrap();
+        std::fs::write(tmp_path.join("old.tmp"), b"stale-tmp").unwrap();
+
+        let reopened = FjallBackend::open(db_path.to_str().unwrap(), &config)
+            .expect("open must discard committed backup without rolling back live db");
+
+        assert_eq!(
+            reopened
+                .get(BackendPartition::Default, b"k1")
+                .unwrap()
+                .as_deref(),
+            Some(b"v2_new" as &[u8])
+        );
+        assert_eq!(
+            reopened
+                .get(BackendPartition::Default, b"k_post")
+                .unwrap()
+                .as_deref(),
+            Some(b"after_compact" as &[u8])
+        );
+        assert!(
+            reopened
+                .get(BackendPartition::Default, b"erased")
+                .unwrap()
+                .is_none(),
+            "deleted key must stay deleted (no FIND-343 resurrection)"
+        );
+        assert!(
+            !backup_path.exists(),
+            "committed backup directory must be discarded"
+        );
+        assert!(
+            !tmp_path.exists(),
+            "tmp sibling directory for committed backup must be cleaned up"
+        );
+    }
+
+    /// Multiple orphaned compaction backups cannot be ordered safely by PID
+    /// string, so writable open must fail closed without touching any backup.
+    #[test]
+    fn test_fjall_open_fails_closed_on_multiple_backups() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db");
+        let config = Config::default();
+
+        {
+            let backend = FjallBackend::open(db_path.to_str().unwrap(), &config).unwrap();
+            backend
+                .put(BackendPartition::Default, b"k1", b"v1")
+                .unwrap();
+            backend.flush().unwrap();
+        }
+
+        let bak1 = dir.path().join(".db.fjall_compaction_bak_10001");
+        let bak2 = dir.path().join(".db.fjall_compaction_bak_10002");
+        std::fs::create_dir(&bak1).unwrap();
+        std::fs::create_dir(&bak2).unwrap();
+        write_swap_state(&bak1, SWAP_STATE_IN_PROGRESS).unwrap();
+        write_swap_state(&bak2, SWAP_STATE_IN_PROGRESS).unwrap();
+
+        let err = match FjallBackend::open(db_path.to_str().unwrap(), &config) {
+            Ok(_) => panic!("open must fail closed when multiple orphaned backups exist"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string()
+                .contains("multiple orphaned compaction backups"),
+            "unexpected error message: {err}"
+        );
+        assert!(bak1.exists(), "bak1 must remain untouched on fail-closed");
+        assert!(bak2.exists(), "bak2 must remain untouched on fail-closed");
+    }
+
+    /// Missing, `"phase2_unsynced"`, or unrecognized swap state markers cannot
+    /// prove no post-compaction writes occurred, so writable open must fail
+    /// closed without deleting the backup or modifying `db_path`.
+    #[test]
+    fn test_fjall_open_fails_closed_on_unknown_swap_state() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db");
+        let config = Config::default();
+
+        {
+            let backend = FjallBackend::open(db_path.to_str().unwrap(), &config).unwrap();
+            backend
+                .put(BackendPartition::Default, b"k1", b"v1")
+                .unwrap();
+            backend.flush().unwrap();
+        }
+
+        let backup_path = dir.path().join(".db.fjall_compaction_bak_99996");
+        std::fs::create_dir(&backup_path).unwrap();
+        let sentinel = backup_path.join("stale.jnl");
+        std::fs::write(&sentinel, b"keep-me").unwrap();
+
+        // Case 1: missing `.vanta_swap_state` marker.
+        assert!(
+            FjallBackend::open(db_path.to_str().unwrap(), &config).is_err(),
+            "missing swap state marker must fail closed"
+        );
+        assert!(backup_path.exists());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep-me");
+
+        // Case 2: `phase2_unsynced`.
+        write_swap_state(&backup_path, SWAP_STATE_PHASE2_UNSYNCED).unwrap();
+        assert!(
+            FjallBackend::open(db_path.to_str().unwrap(), &config).is_err(),
+            "phase2_unsynced swap state must fail closed"
+        );
+        assert!(backup_path.exists());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep-me");
+
+        // Case 3: unrecognized state value.
+        write_swap_state(&backup_path, "unknown_future_state").unwrap();
+        assert!(
+            FjallBackend::open(db_path.to_str().unwrap(), &config).is_err(),
+            "unknown swap state must fail closed"
+        );
+        assert!(backup_path.exists());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep-me");
+    }
+
+    /// Preserves the FIND-632 logical read-only barrier: opening with
+    /// `config.read_only = true` must leave orphaned compaction backup
+    /// directories completely untouched.
+    #[test]
+    fn test_fjall_open_read_only_does_not_mutate_orphaned_backup() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db");
+
+        {
+            let backend =
+                FjallBackend::open(db_path.to_str().unwrap(), &Config::default()).unwrap();
+            backend
+                .put(BackendPartition::Default, b"k1", b"v1")
+                .unwrap();
+            backend.flush().unwrap();
+        }
+
+        let backup_path = dir.path().join(".db.fjall_compaction_bak_99998");
+        std::fs::create_dir(&backup_path).unwrap();
+        let sentinel = backup_path.join("stale.jnl");
+        std::fs::write(&sentinel, b"backup-sentinel").unwrap();
+
+        let ro_config = Config {
+            read_only: true,
+            ..Config::default()
+        };
+        let reopened = FjallBackend::open(db_path.to_str().unwrap(), &ro_config)
+            .expect("read_only open must succeed without mutating orphaned backup");
+
+        assert_eq!(
+            reopened
+                .get(BackendPartition::Default, b"k1")
+                .unwrap()
+                .as_deref(),
+            Some(b"v1" as &[u8])
+        );
+        assert!(
+            backup_path.exists(),
+            "read_only open must not remove orphaned backup directory"
+        );
+        assert_eq!(
+            std::fs::read(&sentinel).unwrap(),
+            b"backup-sentinel",
+            "read_only open must not modify orphaned backup contents"
         );
     }
 }
