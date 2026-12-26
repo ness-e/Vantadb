@@ -558,7 +558,7 @@ fn test_evict_cold_nodes_reason_oom_with_governor() {
     );
     assert_eq!(report.reason, EvictionReason::Oom);
     assert!(
-        engine.memory_governor.is_some(),
+        engine.governors.memory_governor.is_some(),
         "memory_governor should still exist"
     );
 }
@@ -1099,9 +1099,9 @@ fn test_run_quantization_maintenance_quantize() {
     node.vector = crate::node::VectorRepresentations::Full(vec![0.1, 0.2, 0.3]);
     node.tier = NodeTier::Hot;
     engine.insert(&node).expect("insert");
-    engine.quantization_governor.record_access(42);
+    engine.governors.quantization_governor.record_access(42);
     for _ in 0..105 {
-        engine.quantization_governor.tick();
+        engine.governors.quantization_governor.tick();
     }
     let report = engine
         .run_quantization_maintenance()
@@ -1134,10 +1134,10 @@ fn test_run_quantization_maintenance_promote() {
         );
     }
     for _ in 0..6 {
-        engine.quantization_governor.record_access(7);
+        engine.governors.quantization_governor.record_access(7);
     }
-    engine.quantization_governor.tick();
-    let action = engine.quantization_governor.evaluate(7, true);
+    engine.governors.quantization_governor.tick();
+    let action = engine.governors.quantization_governor.evaluate(7, true);
     assert_eq!(
         action,
         crate::vector::governor::QuantizationAction::Promote,
@@ -1483,9 +1483,9 @@ fn test_flush_after_quantization_maintenance() {
     let mut node = sample_node(55);
     node.vector = crate::node::VectorRepresentations::Full(vec![0.7, 0.2, 0.5]);
     engine.insert(&node).expect("insert");
-    engine.quantization_governor.record_access(55);
+    engine.governors.quantization_governor.record_access(55);
     for _ in 0..105 {
-        engine.quantization_governor.tick();
+        engine.governors.quantization_governor.tick();
     }
     engine
         .run_quantization_maintenance()

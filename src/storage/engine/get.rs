@@ -607,7 +607,7 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get(&self, id: u128) -> Result<Option<UnifiedNode>> {
         self.touch_activity();
-        self.quantization_governor.record_access(id);
+        self.governors.quantization_governor.record_access(id);
 
         // D1a: thin orchestrator — fast paths, one materialization, prefetch tail.
         if let Some(hit) = self.lookup_txn_buffer(id)? {
@@ -770,7 +770,7 @@ impl StorageEngine {
         match self.cache.volatile.try_write() {
             Some(mut guard) => {
                 for (i, &id) in ids.iter().enumerate() {
-                    self.quantization_governor.record_access(id);
+                    self.governors.quantization_governor.record_access(id);
                     if let Some(node) = guard.get_mut(&id) {
                         if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE)
                             || !gate(&node.relational)
@@ -792,7 +792,7 @@ impl StorageEngine {
             None => {
                 let guard = self.cache.volatile.read();
                 for (i, &id) in ids.iter().enumerate() {
-                    self.quantization_governor.record_access(id);
+                    self.governors.quantization_governor.record_access(id);
                     if let Some(node) = guard.get(&id) {
                         if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE)
                             || !gate(&node.relational)

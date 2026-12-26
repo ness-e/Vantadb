@@ -627,7 +627,7 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get_with_snapshot(&self, id: u128, snapshot: &Snapshot) -> Result<Option<UnifiedNode>> {
         self.touch_activity();
-        self.quantization_governor.record_access(id);
+        self.governors.quantization_governor.record_access(id);
 
         // Read from committed store with MVCC filter
         let key = id.to_le_bytes();

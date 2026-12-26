@@ -151,12 +151,14 @@ impl StorageEngine {
 
         // PERF-10: Check MemoryGovernor watermarks
         let above_high_water = self
+            .governors
             .memory_governor
             .as_ref()
             .map(|g| g.should_evict())
             .unwrap_or(false);
         if above_rss_limit || above_high_water {
             let reason = if self
+                .governors
                 .memory_governor
                 .as_ref()
                 .map(|g| g.needs_urgent_eviction())
@@ -185,7 +187,7 @@ impl StorageEngine {
         }
 
         // PERF-10: Periodic MemoryGovernor sync for used_bytes
-        if let Some(ref gov) = self.memory_governor {
+        if let Some(ref gov) = self.governors.memory_governor {
             // FIND-642: `effective` is process RSS and already includes the
             // resident ONNX session, which `used_bytes()` adds on top from the
             // global reservation — subtract it here or it is counted twice.

@@ -521,7 +521,7 @@ fn test_scalar_index_rebuilt_on_reopen() {
 fn test_memory_governor_field() {
     let engine = in_memory_engine();
     assert!(
-        engine.memory_governor.is_some(),
+        engine.governors.memory_governor.is_some(),
         "memory_governor should start Some"
     );
 }

@@ -279,14 +279,16 @@ impl StorageEngine {
             #[cfg(feature = "encryption")]
             _crypto_guard: encryption.take_guard(),
             backend: backend.clone(),
-            memory_governor: Some(std::sync::Arc::new(
-                crate::memory_governor::MemoryGovernor::new(&config),
-            )),
-            quantization_governor: std::sync::Arc::new(
-                crate::vector::governor::QuantizationGovernor::new(
-                    crate::vector::governor::QuantizationConfig::default(),
+            governors: super::GovernorsState {
+                memory_governor: Some(std::sync::Arc::new(
+                    crate::memory_governor::MemoryGovernor::new(&config),
+                )),
+                quantization_governor: std::sync::Arc::new(
+                    crate::vector::governor::QuantizationGovernor::new(
+                        crate::vector::governor::QuantizationConfig::default(),
+                    ),
                 ),
-            ),
+            },
             indexes: super::SecondaryIndexes {
                 hnsw: arc_swap::ArcSwap::new(Arc::new(hnsw)),
                 pending_hnsw_batch: parking_lot::Mutex::new(Vec::new()),

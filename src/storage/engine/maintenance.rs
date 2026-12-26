@@ -504,7 +504,7 @@ impl StorageEngine {
 
         // PERF-10: if MemoryGovernor is installed, record OOM preemptively
         if reason == EvictionReason::Oom {
-            if let Some(ref gov) = self.memory_governor {
+            if let Some(ref gov) = self.governors.memory_governor {
                 gov.record_oom();
             }
         }
@@ -870,11 +870,12 @@ impl StorageEngine {
         let mut scanned = 0u64;
 
         // Tick the governor
-        self.quantization_governor.tick();
+        self.governors.quantization_governor.tick();
 
         let actions = {
             let hnsw = self.indexes.hnsw.load();
-            self.quantization_governor
+            self.governors
+                .quantization_governor
                 .collect_actions(|node_id| hnsw.is_sq8_vector(node_id))
         };
 
@@ -913,7 +914,7 @@ impl StorageEngine {
                                 offset,
                             )?;
                             crate::metrics::record_quantization();
-                            self.quantization_governor.reset(node_id);
+                            self.governors.quantization_governor.reset(node_id);
                             quantized += 1;
                         }
                     }
@@ -943,7 +944,7 @@ impl StorageEngine {
                                 offset,
                             )?;
                             crate::metrics::record_promotion();
-                            self.quantization_governor.reset(node_id);
+                            self.governors.quantization_governor.reset(node_id);
                             promoted += 1;
                         }
                     }
